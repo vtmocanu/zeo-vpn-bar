@@ -60,12 +60,16 @@ struct PendingDeletionView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(verbatim: row.title)
-                .font(.title2)
-            Text("This profile was deleted, but its cleanup is not finished.")
-            ForEach(Array(row.steps.enumerated()), id: \.offset) { _, step in
-                Text(verbatim: step.text)
-                    .foregroundStyle(.secondary)
+                .font(.title.bold())
+                .accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("This profile was deleted, but its cleanup is not finished.")
+                outcome(.done, "Removed from your profiles")
+                ForEach(Array(row.steps.enumerated()), id: \.offset) { _, step in
+                    outcome(step.outcome, step.text)
+                }
             }
+            .pageCard()
             if let message = model.profileMessages[row.id] {
                 Text(verbatim: message.text)
                     .foregroundStyle(.red)
@@ -82,6 +86,23 @@ struct PendingDeletionView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("These steps failed in a way that retrying is not expected to fix. Each is tried once more.")
+        }
+    }
+
+    /// The text says the outcome too, so the symbol is hidden from VoiceOver.
+    private func outcome(_ outcome: PendingCleanupStep.Outcome, _ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Group {
+                switch outcome {
+                case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(StatusColor.good)
+                case .pending: Image(systemName: "clock").foregroundStyle(.secondary)
+                case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(StatusColor.warning)
+                }
+            }
+            .frame(width: 18)
+            .accessibilityHidden(true)
+            Text(verbatim: text)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

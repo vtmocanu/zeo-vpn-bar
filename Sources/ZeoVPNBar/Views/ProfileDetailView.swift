@@ -2,7 +2,8 @@ import SwiftUI
 import VPNCore
 import VPNRuntime
 
-/// One profile: connection control, status, credentials, and edit/delete.
+/// One profile: its status card, then what the tunnel reports, its saved
+/// credentials, and edit/delete.
 struct ProfileDetailView: View {
     let model: AppModel
     let profile: VPNProfile
@@ -10,113 +11,103 @@ struct ProfileDetailView: View {
     @State private var confirmingDelete = false
 
     private var state: ProfileRuntimeState { model.runtimeStates[profile.id] ?? .disconnected }
+    private var details: RuntimeConnectionDetails? {
+        ProfileStatusDisplay.current(model.connectionDetails[profile.id], for: state)
+    }
 
     var body: some View {
-        let name = DisplayText.sanitize(profile.displayName)
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(verbatim: name)
-                    .font(.title2)
-                    .accessibilityLabel(Text(verbatim: name))
-                Text(verbatim: UIText.backend(profile.backend) + " · " + endpointSummary)
-                    .foregroundStyle(.secondary)
-                Text(verbatim: RuntimeText.state(state))
-                ReconnectStatusView(model: model, profileID: profile.id)
-                ConnectControlView(model: model, profile: profile)
-                if let message = model.profileMessages[profile.id] {
-                    Text(verbatim: message.text)
-                        .foregroundStyle(.red)
-                }
-                AttemptSection(model: model, profileID: profile.id, state: state)
-                if let details = model.connectionDetails[profile.id], details.attemptID != nil {
+            VStack(alignment: .leading, spacing: 16) {
+                header
+                statusCard
+                CertificateWarningView(warning: model.certificateWarning(for: profile))
+                if let details {
                     let display = ConnectionDetailsDisplay(details)
                     ConnectionDetailsView(details: display)
-                    DiagnosticsView(lines: display.diagnostics)
+                    DiagnosticsView(lines: display.diagnostics).pageCard()
                 }
-                LeaseCleanupSection(model: model, profileID: profile.id, state: state)
-                CertificateWarningView(warning: model.certificateWarning(for: profile))
                 CredentialsSection(model: model, profileID: profile.id)
-                HStack {
-                    Button("Edit…", action: onEdit)
-                    Button("Delete…", role: .destructive) { confirmingDelete = true }
-                }
-                .disabled(model.profileEditingBlock != nil)
-                if let block = model.profileEditingBlock {
-                    Text(verbatim: block.text)
-                        .foregroundStyle(.secondary)
-                }
+                Button("Delete…", role: .destructive) { confirmingDelete = true }
+                    .disabled(model.profileEditingBlock != nil)
+                    .padding(.top, 8)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .confirmationDialog(Text(verbatim: "Delete " + name + "?"), isPresented: $confirmingDelete) {
+        .confirmationDialog(
+            Text(verbatim: "Delete " + DisplayText.sanitize(profile.displayName) + "?"), isPresented: $confirmingDelete
+        ) {
             Button("Delete Profile", role: .destructive) { Task { await model.deleteProfile(profile.id) } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Any connection is stopped, and its saved credentials and helper lease are removed.")
+            Text("Any connection is stopped, then its saved credentials, client certificate copy and helper lease are cleaned up. If a cleanup step fails, the profile stays under Pending deletion until it finishes. This cannot be undone.")
         }
     }
 
-    private var endpointSummary: String {
-        let first = profile.endpoints.first.map { "\($0.host):\($0.port)" } ?? ""
-        let more = profile.endpoints.count - 1
-        return more > 0 ? first + " and \(more) more" : first
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(verbatim: DisplayText.sanitize(profile.displayName))
+                    .font(.title.bold())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                Button("Edit…", action: onEdit)
+                    .disabled(model.profileEditingBlock != nil)
+            }
+            Text(verbatim: ProfileSummary.text(profile))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let block = model.profileEditingBlock {
+                Text(verbatim: block.text)
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
-}
 
-struct ConnectControlView: View {
-    let model: AppModel
-    let profile: VPNProfile
+    private var statusCard: some View {
+        StatusCardView(
+            display: StatusCardDisplay(
+                state: state, control: model.connectControl(for: profile), details: details,
+                reconnect: model.shownReconnect(profile.id), message: model.profileMessages[profile.id],
+                offersReplacement: model.offersReplacement(profile.id)
+            ),
+            perform: { action in Task { await perform(action) } },
+            retryTitle: { ReconnectStatusView(model: model, profileID: profile.id) },
+            content: {
+                AttemptSection(model: model, profileID: profile.id, state: state)
+                LeaseCleanupSection(model: model, profileID: profile.id, state: state)
+            }
+        )
+    }
 
-    var body: some View {
-        switch model.connectControl(for: profile) {
-        case .notInstalled(let backend):
-            Text(verbatim: "The " + UIText.backend(backend) + " engine is not installed in this build, so this profile cannot connect.")
-                .foregroundStyle(.secondary)
-        case .connect:
-            Button("Connect") { Task { await model.connect(profile.id) } }
-        case .disconnect:
-            Button("Disconnect") { Task { await model.disconnect(profile.id) } }
-        case .cancel:
-            Button("Cancel") { Task { await model.disconnect(profile.id) } }
-        case .unavailable(let reason):
-            Text(verbatim: reason.text)
-                .foregroundStyle(.secondary)
+    private func perform(_ action: StatusCardDisplay.Action) async {
+        switch action {
+        case .connect, .tryAgain: await model.connect(profile.id)
+        case .disconnect, .cancel, .cancelReconnect: await model.disconnect(profile.id)
+        case .retryCredentialAccess: await model.retryCredentialAccess(profile.id)
+        case .retrySave: await model.retryCredentialSave(profile.id)
+        case .replaceSavedCredential: await model.replaceSavedCredential(profile.id)
         }
     }
 }
 
-/// The retry that waits or runs, or why the last sequence stopped. Connect
-/// stays available beside it and replaces the retry.
+/// The retry that waits or runs. A waiting one counts down; every second
+/// reads the model's clock.
 struct ReconnectStatusView: View {
     let model: AppModel
     let profileID: ProfileID
 
     var body: some View {
-        switch model.shownReconnect(profileID) {
-        case .waiting?, .trying?:
-            HStack {
-                // Counts the wait down; every second reads the model's clock.
-                TimelineView(.periodic(from: .now, by: 1)) { _ in
-                    if let status = model.shownReconnect(profileID) {
-                        Text(verbatim: ReconnectText.status(status, at: model.reconnectNow().continuous))
-                    }
-                }
-                // With an attempt, the connection control offers Cancel.
-                if model.runtimeStates[profileID]?.attemptID == nil {
-                    Button("Cancel") { Task { await model.disconnect(profileID) } }
-                        .accessibilityLabel("Cancel reconnecting")
-                }
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            if let status = model.shownReconnect(profileID), status.tryNumber != nil {
+                Text(verbatim: ReconnectText.status(status, at: model.reconnectNow().continuous))
             }
-        case .stopped(let reason)?:
-            Text(verbatim: ReconnectText.note(reason))
-                .foregroundStyle(.secondary)
-        case nil:
-            EmptyView()
         }
     }
 }
 
-/// Credential prompts and attempt-level recovery actions.
+/// The prompt an attempt waits for. A locked Keychain is not a rejection, so
+/// it shows no secret field; the status card has its text and buttons.
 struct AttemptSection: View {
     let model: AppModel
     let profileID: ProfileID
@@ -131,24 +122,6 @@ struct AttemptSection: View {
             GatewayChallengeView(model: model, profileID: profileID, attemptID: attemptID,
                                  form: GatewayChallengeDisplay(form))
                 .id(GatewayChallengeIdentity(profileID: profileID, attemptID: attemptID, promptID: form.promptID))
-        case .waitingForCredentialAccess:
-            // No secret fields here: a locked Keychain is not a rejection.
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Waiting for Keychain. Unlock this Mac, then try again.")
-                HStack {
-                    Button("Try Again") { Task { await model.retryCredentialAccess(profileID) } }
-                    Button("Cancel") { Task { await model.disconnect(profileID) } }
-                }
-            }
-        case .connectedWithPersistenceWarning:
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Connected, but a credential could not be saved. The previously saved value is unchanged.")
-                Button("Retry Save") { Task { await model.retryCredentialSave(profileID) } }
-            }
-        case .failed(.authenticationRejected):
-            if model.offersReplacement(profileID) {
-                Button("Replace Saved Credential…") { Task { await model.replaceSavedCredential(profileID) } }
-            }
         default:
             EmptyView()
         }
@@ -183,16 +156,19 @@ struct CredentialsSection: View {
 
     var body: some View {
         let slots = model.credentialSlots[profileID] ?? []
-        if !slots.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
+        let undeclared = model.forgottenSlotsWithoutDescriptor(profileID)
+        if !slots.isEmpty || !undeclared.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
                 Text("Credentials")
                     .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
                 ForEach(slots, id: \.id.rawValue) { slot in
                     let display = model.slotDisplay(profileID, slot.id)
-                    HStack {
+                    HStack(alignment: .firstTextBaseline) {
                         Text(verbatim: DisplayText.sanitize(slot.label))
                         Text(verbatim: display.text)
                             .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
                         if display.offersForget {
                             Button(display == .state(.saved) ? "Forget" : "Retry Forget") {
                                 Task { await model.forget(profileID, slot.id) }
@@ -200,16 +176,18 @@ struct CredentialsSection: View {
                         }
                     }
                 }
-            }
-        }
-        ForEach(model.forgottenSlotsWithoutDescriptor(profileID), id: \.rawValue) { slot in
-            let key = CredentialKey(profileID: profileID, slotID: slot)
-            if let status = model.forgetFailures[key] {
-                HStack {
-                    Text(verbatim: "A previously saved credential could not be removed. " + UIText.keychain(status: status))
-                    Button("Retry Forget") { Task { await model.forget(profileID, slot) } }
+                ForEach(undeclared, id: \.rawValue) { slot in
+                    let key = CredentialKey(profileID: profileID, slotID: slot)
+                    if let status = model.forgetFailures[key] {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(verbatim: "A previously saved credential could not be removed. " + UIText.keychain(status: status))
+                            Spacer(minLength: 0)
+                            Button("Retry Forget") { Task { await model.forget(profileID, slot) } }
+                        }
+                    }
                 }
             }
+            .pageCard()
         }
     }
 }

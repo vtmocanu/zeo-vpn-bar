@@ -79,6 +79,14 @@ OpenConnect profiles can be configured, but current builds have no live helper
 and Connect is unavailable. OpenVPN reports that its engine is not installed.
 An incomplete OpenConnect profile needs its marked settings saved first.
 
+The status card on a failed profile's page gives the cause and a next step:
+
+- **Connection failed.** The connection could not be made, or one that was up ended. The card names the cause, for example a gateway that could not be reached.
+- **The server's public key failed this profile's pin check.** Ask your VPN administrator for the full public-key pin and compare it before you change the profile. Zeo VPN Bar never accepts a different key on its own.
+- **Sign-in rejected.** The sign-in was not accepted. If a saved credential was used, Replace Saved Credential… asks for a new one and saves it only if the sign-in succeeds.
+- **Waiting for the Keychain.** Unlock this Mac and choose Try again. It does not mean that the saved credential is wrong.
+- **Can't connect yet**, or an engine that is not installed: the card gives the reason instead of a Connect button.
+
 In the verification lane, terminal failures distinguish a wrong pin, rejected
 authentication, unreachable gateway, unusable gateway route, unsupported SAML
 or HIP/CSD, invalid auth result, rejected session and engine exit. Do not retry

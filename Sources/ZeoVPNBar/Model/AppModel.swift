@@ -63,6 +63,11 @@ final class AppModel {
     /// Nil until the store has been read; every option then counts as off.
     var localPreferences: LocalPreferences?
     var pendingDeletions: [PendingDeletion] = []
+    /// Both sidebar lists as last read together; see `showPendingDeletions`.
+    var settledSidebar: SettledSidebar?
+    /// Reads of the pending deletions: begun, and the latest one shown.
+    @ObservationIgnored var cleanupReadsBegun: UInt64 = 0
+    @ObservationIgnored var cleanupReadShown: UInt64 = 0
     /// Live profiles with helper lease records still outstanding.
     var profilesWithLeaseRecords: Set<ProfileID> = []
     /// A corrupt profiles file kept by a restore in this session.

@@ -4,38 +4,80 @@ struct ConnectionDetailsView: View {
     let details: ConnectionDetailsDisplay
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Connection details").font(.headline)
-            if let interface = details.interface {
-                HStack {
-                    Text("Interface")
-                    Text(verbatim: interface.value)
-                        .accessibilityLabel(Text(verbatim: interface.value))
-                }
+        // Nothing at all while there is nothing to show, so the page has no gap.
+        if hasHost || !details.receivedRows.isEmpty {
+            VStack(alignment: .leading, spacing: 16) {
+                if hasHost { host.pageCard() }
+                if !details.receivedRows.isEmpty { received.pageCard() }
             }
-            if details.isReconnecting { Text("Reconnecting…") }
+        }
+    }
+
+    private var hasHost: Bool { details.interface != nil || !details.hostRows.isEmpty }
+
+    private var host: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            heading("Connection details")
             if !details.hostRows.isEmpty {
-                Text(details.hostsApplied ? "Host address and MTU applied" : "Host settings received")
-                    .font(.subheadline)
+                note(details.hostsApplied ? "Host address and MTU applied" : "Host settings received")
+            }
+            grid {
+                if let interface = details.interface {
+                    VStack(alignment: .leading, spacing: 2) {
+                        label("Interface")
+                        Text(verbatim: interface.value)
+                            .font(.body.monospaced())
+                            .accessibilityLabel(Text(verbatim: interface.value))
+                    }
+                }
                 rows(details.hostRows)
             }
-            if !details.receivedRows.isEmpty {
-                Text("Received, not applied").font(.subheadline)
-                Text("Routes and DNS are recorded only. They do not configure this Mac's routing or name resolution.")
-                    .font(.caption)
-                rows(details.receivedRows)
-            }
-            if details.overflow { Text("Additional received entries were omitted by the engine.").font(.caption) }
         }
+    }
+
+    private var received: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            heading("Reported by the VPN gateway")
+            Text("Received, not applied").font(.subheadline)
+            note("Routes and DNS are recorded only. They do not configure this Mac's routing or name resolution.")
+            grid { rows(details.receivedRows) }
+            if details.overflow { note("Additional received entries were omitted by the engine.") }
+        }
+    }
+
+    private func heading(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(.headline)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func label(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+    }
+
+    /// As many columns as fit.
+    private func grid(@ViewBuilder _ content: () -> some View) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 16, alignment: .topLeading)],
+                  alignment: .leading, spacing: 12, content: content)
     }
 
     private func rows(_ rows: [ConnectionDisplayRow]) -> some View {
         ForEach(rows, id: \.id) { row in
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: row.title)
+                label(row.title)
                 if row.values.isEmpty { Text("None received").foregroundStyle(.secondary) }
                 ForEach(Array(row.values.enumerated()), id: \.offset) { _, value in
                     Text(verbatim: value.value)
+                        .font(.body.monospaced())
                         .accessibilityLabel(Text(verbatim: value.value))
                 }
             }

@@ -31,6 +31,11 @@ struct FixtureView: View {
                 GroupBox("Production popover") {
                     PopoverContentView(display: popover, refusal: { _ in nil }, perform: { _, _ in }, open: { _ in }, quit: {})
                 }
+                ForEach(Array(AXFixtures.statusCards.enumerated()), id: \.offset) { _, card in
+                    GroupBox("Production status card") {
+                        StatusCardView(display: card, perform: { _ in }, retryTitle: {}, content: {}).disabled(true)
+                    }
+                }
                 GroupBox("Production details") { ConnectionDetailsView(details: details) }
                 GroupBox("Production diagnostics") { DiagnosticsView(lines: details.diagnostics) }
             }
@@ -41,7 +46,12 @@ struct FixtureView: View {
 }
 
 @MainActor
-final class AXHost: NSObject, NSApplicationDelegate {
+protocol FixtureHost: NSApplicationDelegate {
+    var failed: Bool { get }
+}
+
+@MainActor
+final class AXHost: NSObject, FixtureHost {
     private var windows: [NSWindow] = []
     private var model: AppModel?
     private(set) var failed = false
@@ -91,13 +101,13 @@ final class AXHost: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
-@MainActor func runAXHost() throws {
+@MainActor func runAXHost(_ makeHost: (URL) -> any FixtureHost) throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-m9-ax-\(UUID())")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: directory) }
     let application = NSApplication.shared
     application.setActivationPolicy(.regular)
-    let host = AXHost(directory: directory)
+    let host = makeHost(directory)
     application.delegate = host
     withExtendedLifetime(host) { application.run() }
     if host.failed { throw AXObservationFailure.unavailable }
