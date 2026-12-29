@@ -212,4 +212,40 @@ struct PopoverRenderTests {
         }.padding(12)
         for appearance in [NSAppearance.Name.aqua, .darkAqua] { try Self.write(strip, "menubar-icons", appearance) }
     }
+
+    @Test("menu bar letters, plain and tinted, and the editor's field")
+    func letters() async throws {
+        typealias T = PopoverDisplayTests
+        func up(_ name: String) -> PopoverRowDisplay { T.row(.connected(T.attempt), .disconnect, name: name) }
+        let form = try GatewayChallengeUITests.form()
+        let asking = T.row(.waitingForAuthentication(T.attempt, .engineChallenge(form)), .cancel, name: "Client Portal")
+        let off = T.row(.disconnected, .connect, name: "Work VPN")
+        let failed = T.row(.failed(.gatewayUnreachable), .connect, name: "Staging")
+        let states: [[PopoverRowDisplay]] = [
+            [off], [up("Work VPN")], [up("Work VPN"), up("Lab")], [up("Work VPN"), asking], [up("Work VPN"), failed],
+            [up("Work VPN"), up("Web"), up("Lab")], ["Work VPN", "Lab", "Client", "Web", "Home"].map(up), [up("🚀")],
+        ]
+        let strip = VStack(alignment: .leading, spacing: 14) {
+            ForEach(states.indices, id: \.self) { index in
+                Image(nsImage: MenuBarIcon.image(MenuBarIconDisplay(storeStatus: .ready, rows: states[index])))
+            }
+        }.padding(12).frame(width: 150, alignment: .leading)
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            try Self.write(strip, "menubar-letters", appearance)
+            try Self.write(strip.foregroundStyle(.teal), "menubar-letters-tinted", appearance)
+        }
+
+        let work = try UIFixtures.profile("Work VPN"), web = try UIFixtures.profile("Web")
+        let h = try await UIHarness.make(profiles: [work, web])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        #expect(await h.model.setMenuBarLabel("W", for: work.id) == nil)
+        let editor = ProfileEditor(model: h.model, mode: .edit(web.id))
+        let refused = ProfileEditor(model: h.model, mode: .edit(web.id))
+        refused.typedMenuBarLabel = "w"
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            let size = NSSize(width: 720, height: 680)
+            try Self.write(ProfileEditorView(editor: editor), "letter-editor", appearance, size: size)
+            try Self.write(ProfileEditorView(editor: refused), "letter-editor-refused", appearance, size: size)
+        }
+    }
 }

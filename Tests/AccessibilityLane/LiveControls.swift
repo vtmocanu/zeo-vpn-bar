@@ -156,8 +156,18 @@ func liveCheckControls() throws {
 
     // What the popover must say.
     let mixed = LiveExpectation.counts([profile("a", "connected", up: true), profile("b", "waitingForChallenge"), profile("c", "failed", cause: "x"),
-                                        profile("d", "failed", cause: "userCancelled"), profile("e", "connected", up: true, reconnecting: true)])
-    try expect(mixed == ("1 of 5 connected · 1 needs you", "Zeo VPN Bar: 1 of 5 connected, 1 needs you, 1 failed, 1 reconnecting"))
+                                        profile("d", "failed", cause: "userCancelled"), profile("e", "connected", up: true, reconnecting: true),
+                                        profile("f", "connectedWithPersistenceWarning", up: true), profile("g", "connecting")])
+    try expect(mixed == ("2 of 7 connected · 1 needs you",
+                         "Zeo VPN Bar, 2 connected: a, f; 1 needs you; 1 failed; 1 connecting; 1 reconnecting"))
+    // A retry that waits beside a failure or runs is neither failed nor
+    // connecting, and one still listed during teardown does not count.
+    let retried = LiveExpectation.counts([("a", "failed"), ("b", "connecting"), ("c", "disconnecting"), ("d", "finalizingCredentials")].map { id, state in
+        var value = profile(id, state)
+        if id != "d" { value.reconnect = .init(limit: 5) }
+        return value
+    })
+    try expect(retried == ("0 of 4 connected", "Zeo VPN Bar: 0 of 4 connected, 1 connecting, 2 reconnecting"))
     try expect(LiveExpectation.inOrder(["A", "B"], in: [["x A"], [], ["B"]]))
     try expect(!LiveExpectation.inOrder(["A", "B"], in: [["B"], ["A"]]) && !LiveExpectation.inOrder(["A", "B"], in: [["A B"]]))
     let screen = CGRect(x: 0, y: 0, width: 1000, height: 800), icon = CGRect(x: 900, y: 0, width: 30, height: 24)

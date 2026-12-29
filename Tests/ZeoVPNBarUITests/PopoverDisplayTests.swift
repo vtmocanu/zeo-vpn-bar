@@ -261,19 +261,26 @@ struct PopoverDisplayTests {
         let waiting = Self.row(.waitingForCredentialAccess(Self.attempt), .cancel)
         let owed = Self.row(.cleanupPending(Self.lease), .connect)
         let recovering = Self.row(.connected(Self.attempt), .disconnect, details: try Self.details(reconnecting: true))
+        let lab = Self.row(.connected(Self.attempt), .disconnect, name: "Lab")
+        let starting = Self.row(.connecting(Self.attempt), .cancel)
+        let retrying = Self.row(.failed(.gatewayUnreachable), .connect, reconnect: .trying(number: 1))
         let cases: [([Row], MenuBarIconDisplay.Kind, String, String)] = [
-            ([off], .idle, "0 of 1 connected", "0 of 1 connected"),
-            ([up, off], .connected, "1 of 2 connected", "1 of 2 connected"),
-            ([up, failed], .failed, "1 of 2 connected", "1 of 2 connected, 1 failed"),
-            ([up, failed, waiting], .needsAttention, "1 of 3 connected · 1 needs you", "1 of 3 connected, 1 needs you, 1 failed"),
-            ([waiting, owed], .needsAttention, "0 of 2 connected · 2 need you", "0 of 2 connected, 2 need you"),
-            ([recovering], .idle, "0 of 1 connected", "0 of 1 connected, 1 reconnecting"),
+            ([off], .idle, "0 of 1 connected", ": 0 of 1 connected"),
+            ([up, off], .connected, "1 of 2 connected", ", 1 connected: Profile A"),
+            ([up, lab], .connected, "2 of 2 connected", ", 2 connected: Profile A, Lab"),
+            ([up, failed], .failed, "1 of 2 connected", ", 1 connected: Profile A; 1 failed"),
+            ([up, failed, waiting, starting, recovering], .needsAttention, "1 of 5 connected · 1 needs you",
+             ", 1 connected: Profile A; 1 needs you; 1 failed; 1 connecting; 1 reconnecting"),
+            ([waiting, owed], .needsAttention, "0 of 2 connected · 2 need you", ": 0 of 2 connected, 2 need you"),
+            ([starting, off], .idle, "0 of 2 connected", ": 0 of 2 connected, 1 connecting"),
+            ([recovering], .idle, "0 of 1 connected", ": 0 of 1 connected, 1 reconnecting"),
+            ([retrying], .idle, "0 of 1 connected", ": 0 of 1 connected, 1 reconnecting"),
         ]
         for (rows, kind, header, summary) in cases {
             let icon = MenuBarIconDisplay(storeStatus: .ready, rows: rows)
             #expect(icon.kind == kind, "\(summary)")
             #expect(icon.header == header)
-            #expect(icon.summary == "Zeo VPN Bar: " + summary)
+            #expect(icon.summary == "Zeo VPN Bar" + summary)
         }
     }
 

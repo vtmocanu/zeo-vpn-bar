@@ -79,6 +79,7 @@ extension AppModel {
         let message = entry.value.text
         switch entry.key {
         case .displayName: return ControlFieldError(field: "name", message: message)
+        case .menuBarLabel: return ControlFieldError(field: "menuBarLabel", message: message)
         case .endpointCount: return ControlFieldError(field: "endpoints", message: message)
         case .host(let index): return ControlFieldError(field: "host", index: index, message: message)
         case .port(let index): return ControlFieldError(field: "port", index: index, message: message)

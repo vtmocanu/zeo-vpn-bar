@@ -9,6 +9,8 @@ open DerivedData/Build/Products/Development/ZeoVPNBar.app
 
 A shield icon appears in the macOS menu bar. It is a dimmed outline when nothing is connected, carries a check mark when a profile is connected, an exclamation mark when a profile (or profile storage) needs you, and a cross when a connection failed. Needing you outranks a failure, and a failure outranks connected.
 
+Next to the shield, each connected profile adds its letter, in the order of the profile list. A solid letter means that the tunnel is up; a dashed one means that the profile is connecting or reconnecting, also while it waits for a sign-in or for the next automatic try. The icon shows at most three letters and then a count, such as `+2`, for the other profiles that are connected or on their way. The letter is the first one of the profile's name, or the first two if another profile already has it. You can choose another letter in the profile editor. VoiceOver reads the names of the connected profiles instead of the letters.
+
 Clicking the icon opens a popover:
 
 - The header counts the connected profiles and those that need you ("1 of 2 connected · 1 needs you"). The + button creates a profile.
@@ -21,6 +23,7 @@ Clicking the icon opens a popover:
 "Open Zeo VPN Bar…" opens the main window: a sidebar of profiles and pending deletions, a New Profile button, and a detail pane for the selected item. From there you can:
 
 - Create a profile: name, engine (OpenConnect or OpenVPN, fixed once created), and one to sixteen servers in the order they are tried, each with its own port. The editor has two tabs. General holds the name, the protocol, the GlobalProtect entry, the servers and the username; Sign-in and trust holds the authentication group, the client certificate and the server pins. Move a server with its up and down buttons or by dragging its handle; the first row is labelled First and the others Backup. An invalid entry is marked as you type, with its error under the field, and the footer counts the marked fields; Save keeps the editor open until they are fixed. Editing a profile can change everything but the engine.
+- Choose the profile's menu bar letter, on the General tab: 1 or 2 letters or digits. While the field is empty, it shows the letter the profile gets by itself. Two profiles cannot be given the same letter. If your choice is the letter another profile got by itself, that profile gets another one.
 - Save and connect: saves the profile, selects it, and connects once its settings check finishes. If Connect is not available, the profile stays saved and its page shows why. If you asked for another profile in the popover while the editor was open, the window shows that one instead; the saved profile still connects. A profile with an active attempt offers Save only.
 - Delete a profile, which stops any attempt and moves it out of the catalog into a pending-deletion tombstone right away; removing its saved credentials and helper lease runs afterward, so a saved credential can outlive the deleted profile until that cleanup finishes.
 - Configure AnyConnect-compatible or GlobalProtect settings, full server pins, an optional username or AnyConnect authentication group, and an AnyConnect client certificate. Portal mode requires every gateway host the portal may return to be listed as a server.

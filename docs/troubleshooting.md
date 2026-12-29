@@ -17,6 +17,19 @@ open DerivedData/Build/Products/Development/ZeoVPNBar.app
 
 `open` hands launch to LaunchServices and does not attach to your terminal's stdio, and the app itself writes no console, stdio, or log output by design. If the icon still does not appear, check Console.app for a crash report instead.
 
+## The menu bar icon disappears when a VPN connects
+
+The icon gets wider while profiles are connected or connecting, because it shows their letters. When the menu bar has no room, for example beside a camera housing or with many other icons, macOS or a menu bar manager can hide it. The connection is not affected, and the app is not told that its icon is hidden.
+
+You can still see and end connections from a terminal, with the tool inside the app bundle:
+
+```bash
+ZeoVPNBar.app/Contents/Helpers/zeovpn status
+ZeoVPNBar.app/Contents/Helpers/zeovpn disconnect "Profile A"
+```
+
+To bring the icon back, make room in the menu bar: quit or hide other menu bar apps, or switch to an app with fewer menus. The icon is as narrow as before once nothing is connected or connecting.
+
 ## The package does not build
 
 Confirm the active Swift toolchain:

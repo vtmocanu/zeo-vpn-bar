@@ -89,16 +89,27 @@ struct LiveFixtureProfiles {
 enum LiveExpectation {
     /// "1 of 2 connected, 1 needs you, 1 failed"
     static func counts(_ profiles: [LiveStatus.Profile]) -> (header: String, icon: String) {
-        let connected = profiles.count { ["connected", "connectedWithPersistenceWarning"].contains($0.state) && $0.connection?.reconnecting != true }
-        let recovering = profiles.count { ["connected", "connectedWithPersistenceWarning"].contains($0.state) && $0.connection?.reconnecting == true }
+        let tunnels = profiles.filter { ["connected", "connectedWithPersistenceWarning"].contains($0.state) }
+        let up = tunnels.filter { $0.connection?.reconnecting != true }
+        let connected = up.count
+        // A retry can still be listed for a moment in another state; the app
+        // then shows that state.
+        let retrying = Set(profiles.filter {
+            $0.reconnect != nil && ["disconnected", "failed", "connecting", "finalizingCredentials"].contains($0.state)
+        }.map(\.id))
+        let recovering = tunnels.count - connected + retrying.count
+        let connecting = profiles.count { ["connecting", "finalizingCredentials"].contains($0.state) && !retrying.contains($0.id) }
         let waiting = profiles.count { ["waitingForCredentials", "waitingForChallenge", "waitingForKeychain", "cleanupPending"].contains($0.state) }
-        let failed = profiles.count { $0.state == "failed" && $0.failureCause != "userCancelled" }
+        let failed = profiles.count { $0.state == "failed" && $0.failureCause != "userCancelled" && !retrying.contains($0.id) }
         var parts = ["\(connected) of \(profiles.count) connected"]
         if waiting > 0 { parts.append(waiting == 1 ? "1 needs you" : "\(waiting) need you") }
         let header = parts.joined(separator: " · ")
         if failed > 0 { parts.append("\(failed) failed") }
+        if connecting > 0 { parts.append("\(connecting) connecting") }
         if recovering > 0 { parts.append("\(recovering) reconnecting") }
-        return (header, "Zeo VPN Bar: " + parts.joined(separator: ", "))
+        guard connected > 0 else { return (header, "Zeo VPN Bar: " + parts.joined(separator: ", ")) }
+        parts[0] = "Zeo VPN Bar, \(connected) connected: " + up.map(\.name).joined(separator: ", ")
+        return (header, parts.joined(separator: "; "))
     }
 
     /// Whether each text appears in an element after the one before it.
