@@ -30,6 +30,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 - The profile editor shows the name and expiry date of the client certificate. From 45 days before it expires, the editor, the profile page and the popover show a warning. For a certificate imported earlier, choose Show details and enter its passphrase once. See [Usage](docs/usage.md).
 - The menu bar icon shows a letter for each connected profile: solid when the tunnel is up, dashed while it connects or reconnects, at most three and then a count. The letter can be chosen in the profile editor. The icon is wider while something is connected; see [Troubleshooting](docs/troubleshooting.md#the-menu-bar-icon-disappears-when-a-vpn-connects) if the menu bar has no room for it. See [Usage](docs/usage.md).
 - Redesigned main window: the sidebar shows each profile's status mark and state, and a profile's page opens with a status card that says what is happening, why and what to do next. A failed connection shows its cause with a next step, and pending deletions show the outcome of each cleanup step. New Profile moved from the toolbar to the end of the sidebar. See [Usage](docs/usage.md).
+- First-run setup: without profiles, the main window shows three steps with their real state: install the helper, add your first VPN (GlobalProtect or AnyConnect compatible), and connect from the menu bar. See [Usage](docs/usage.md#first-run).
 
 ### Changed
 

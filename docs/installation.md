@@ -31,6 +31,8 @@ Launch it with:
 open DerivedData/Build/Products/Development/ZeoVPNBar.app
 ```
 
+With no profiles yet, the main window shows a setup page with three steps. This build has no usable helper, so step 1 says that it is not included; you can still add and edit profiles. See [First run](usage.md#first-run).
+
 The Development bundle contains `arm64` and `x86_64` app and helper binaries. The helper is embedded at `Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper`, with its launch-daemon property list under `Contents/Library/LaunchDaemons`.
 The separately verified OpenConnect runner is embedded under `Contents/Helpers`.
 OpenConnect profile editing, certificate import and credential UI are present;

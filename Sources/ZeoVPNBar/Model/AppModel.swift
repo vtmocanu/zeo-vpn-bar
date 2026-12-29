@@ -63,8 +63,11 @@ final class AppModel {
     /// Nil until the store has been read; every option then counts as off.
     var localPreferences: LocalPreferences?
     var pendingDeletions: [PendingDeletion] = []
-    /// Both sidebar lists as last read together; see `showPendingDeletions`.
+    /// Both sidebar lists as last read together, or nil once a later read
+    /// failed; see `showPendingDeletions`.
     var settledSidebar: SettledSidebar?
+    /// The last read of the profiles succeeded.
+    @ObservationIgnored var catalogIsCurrent = false
     /// Reads of the pending deletions: begun, and the latest one shown.
     @ObservationIgnored var cleanupReadsBegun: UInt64 = 0
     @ObservationIgnored var cleanupReadShown: UInt64 = 0

@@ -29,7 +29,41 @@ struct ProfilesView: View {
     @State private var selection: SidebarItem?
     @State private var editor: ProfileEditor?
 
+    /// `editor` is an editor that is open from the start.
+    init(model: AppModel, editor: ProfileEditor? = nil) {
+        self.model = model
+        _editor = State(initialValue: editor)
+    }
+
     var body: some View {
+        // A container of its own: the sheet below belongs to it, so an open
+        // editor survives when the first saved profile replaces the setup page.
+        VStack(spacing: 0) {
+            if model.showsSetup {
+                SetupView(model: model) { editor = ProfileEditor(model: model, mode: .create, preset: $0) }
+            } else {
+                profileList
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: model.settledSidebar) { _, lists in
+            // The lists as published: the model's own may be newer by now.
+            if let lists {
+                selection = SidebarItem.settled(selection, profiles: lists.profiles, pending: lists.pending)
+            }
+        }
+        .sheet(item: $editor) { editor in
+            ProfileEditorView(editor: editor) { selection = .profile($0) }
+        }
+        .modifier(WindowRequestConsumer(model: model, editorIsOpen: editor != nil) { request in
+            switch request {
+            case .profile(let id): selection = .profile(id)
+            case .newProfile: editor = ProfileEditor(model: model, mode: .create)
+            }
+        })
+    }
+
+    private var profileList: some View {
         NavigationSplitView {
             List(selection: Binding(
                 get: { selection },
@@ -61,21 +95,6 @@ struct ProfilesView: View {
             }
             .padding()
         }
-        .onChange(of: model.settledSidebar) { _, lists in
-            // The lists as published: the model's own may be newer by now.
-            if let lists {
-                selection = SidebarItem.settled(selection, profiles: lists.profiles, pending: lists.pending)
-            }
-        }
-        .sheet(item: $editor) { editor in
-            ProfileEditorView(editor: editor) { selection = .profile($0) }
-        }
-        .modifier(WindowRequestConsumer(model: model, editorIsOpen: editor != nil) { request in
-            switch request {
-            case .profile(let id): selection = .profile(id)
-            case .newProfile: editor = ProfileEditor(model: model, mode: .create)
-            }
-        })
     }
 
     @ViewBuilder
@@ -131,9 +150,11 @@ struct ProfilesView: View {
 /// Helper status, cleanup-record recovery, retained copies, and notices.
 struct StatusBanners: View {
     let model: AppModel
+    /// The setup page shows the helper in its first step instead.
+    var includesHelper = true
 
     var body: some View {
-        HelperBanner(model: model)
+        if includesHelper { HelperBanner(model: model) }
         if model.manifestInRecovery {
             CleanupRecordsBanner(model: model)
         }
@@ -168,20 +189,35 @@ struct StatusBanners: View {
 
 struct HelperBanner: View {
     let model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: model.helperStatus.summary)
+            HelperControls(model: model, actions: model.helperStatus.actions)
+        }
+    }
+}
+
+/// What the helper's status offers, with the questions that come first, the
+/// notice on leases that remain, and the last action's error.
+struct HelperControls: View {
+    let model: AppModel
+    let actions: [HelperAction]
     @State private var explainingInstall = false
     @State private var confirmingRemoval = false
     @State private var confirmingRemoveAnyway = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: model.helperStatus.summary)
             if case .notInstalled = model.helperStatus, !model.profilesWithLeaseRecords.isEmpty {
                 Text("Helper lease records remain for some profiles. Their cleanup finishes when the helper is reinstalled.")
                     .foregroundStyle(.secondary)
             }
-            HStack {
-                ForEach(model.helperStatus.actions, id: \.title) { action in
-                    Button(action.title) { choose(action) }
+            if !actions.isEmpty {
+                HStack {
+                    ForEach(actions, id: \.title) { action in
+                        Button(action.title) { choose(action) }
+                    }
                 }
             }
             if let message = model.helperMessage {

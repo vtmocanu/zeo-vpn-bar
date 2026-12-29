@@ -9,6 +9,8 @@ enum AccessibilityRole: String {
     case host = "--ui-host"
     /// Only the main window, light and dark; the argument names the active one.
     case mainWindow = "--main-window"
+    /// Shows a window for a few seconds and checks the editor's sheet by itself.
+    case setupSheet = "--setup-sheet"
     case client = "--ax-client"
     case livePermissions = "--live-permissions"
     case liveCheck = "--live-check"
@@ -47,6 +49,9 @@ do {
     case .mainWindow:
         guard CommandLine.arguments.count == 3, let active = MainWindowAppearance(rawValue: CommandLine.arguments[2]) else { exit(64) }
         try runAXHost { MainWindowHost(directory: $0, active: active) }
+    case .setupSheet:
+        guard CommandLine.arguments.count == 2 else { exit(64) }
+        try runAXHost(SetupSheetHost.init)
     case .client:
         guard (3...4).contains(CommandLine.arguments.count), let pid = Int32(CommandLine.arguments[2]), pid > 1 else { exit(64) }
         let appPID: Int32?
