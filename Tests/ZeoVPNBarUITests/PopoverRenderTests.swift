@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ProfileStore
 import SwiftUI
 import Testing
 import VPNCore
@@ -130,6 +131,78 @@ struct PopoverRenderTests {
             try Self.write(ProfileEditorView(editor: editor), "reconnect-editor", appearance, size: NSSize(width: 720, height: 1000))
         }
         await h.model.disconnect(profile.id)
+    }
+
+    @Test("client certificate card, warning and row in each expiry state")
+    func certificates() throws {
+        typealias T = PopoverDisplayTests
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+        let now = try Date("2026-12-29T12:00:00Z", strategy: .iso8601)
+        func details(days: Double?, name: String? = "alex@example.com") throws -> ClientIdentityDetails {
+            try #require(ClientIdentityDetails(name: name, expires: days.map { now.addingTimeInterval($0 * 86_400) }))
+        }
+        let states: [(String, CertificateCardDisplay.Details?, CertificateStatus)] = [
+            ("Soon", .known(try details(days: 41)), .saved),
+            ("Valid", .known(try details(days: 400)), .saved),
+            ("Today", .known(try details(days: 0.1)), .imported),
+            ("Expired", .known(try details(days: -3)), .saved),
+            ("No name", .known(try details(days: 400, name: nil)), .saved),
+            ("No date", .known(try details(days: nil)), .saved),
+            ("Not saved", .notSaved(try details(days: 41)), .saved),
+            ("Unreadable", .unreadable, .imported),
+            ("Not available", .missing, .saved),
+            ("None", nil, .none),
+        ]
+        let cards = VStack(alignment: .leading, spacing: 12) {
+            ForEach(states, id: \.0) { _, details, status in
+                CertificateCardText(display: CertificateCardDisplay(
+                    status: status, details: details, canReadDetails: true, now: now, calendar: calendar))
+                    .padding(14).frame(width: 480, alignment: .leading).editorCard()
+            }
+        }.padding(16)
+        let warnings = try [41, 1, 0.1, -3].map {
+            ClientIdentityExpiry(try details(days: $0), now: now, calendar: calendar).warning(in: calendar.timeZone)
+        }
+        let rows = warnings.map { T.row(.disconnected, .connect, name: "Work VPN", warning: $0) }
+            + [T.row(.failed(.authenticationRejected), .connect, name: "Rejected", warning: warnings[3])]
+        let pages = VStack(alignment: .leading, spacing: 12) {
+            ForEach(warnings.indices, id: \.self) { CertificateWarningView(warning: warnings[$0]) }
+        }.padding(16)
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            try Self.write(cards, "certificate-cards", appearance)
+            try Self.write(pages, "certificate-page-warning", appearance)
+            try Self.write(Self.popover(.rows(rows), rows: rows), "certificate-popover", appearance)
+        }
+    }
+
+    @Test("the editor and the profile page with a certificate that expires soon, and Show details")
+    func certificateScreens() async throws {
+        let identity = ClientIdentityID()
+        let profile = try VPNProfile(
+            displayName: "Work VPN", backend: .openConnect, endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443)],
+            backendExtension: .openConnect(OpenConnectSettings(
+                engineProtocol: .anyConnect, gpEntry: nil, authGroup: nil, username: nil,
+                serverPins: [ServerPin(rawValue: OpenConnectEditorTests.pin)!], clientIdentityID: identity)))
+        let h = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let now = try Date("2026-12-29T12:00:00Z", strategy: .iso8601)
+        h.model.certificateDate = { now }
+        h.model.refreshCertificateExpiry()
+        let asking = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        asking.requestCertificateDetails()
+        let size = NSSize(width: 720, height: 760)
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            try Self.write(ProfileEditorView(editor: asking, tab: .signInAndTrust), "certificate-show-details", appearance, size: size)
+        }
+        h.model.certificateDetails = [identity: try #require(ClientIdentityDetails(
+            name: "alex@example.com", expires: now.addingTimeInterval(41 * 86_400)))]
+        let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            try Self.write(ProfileEditorView(editor: editor, tab: .signInAndTrust), "certificate-editor", appearance, size: size)
+            try Self.write(ProfileDetailView(model: h.model, profile: profile, onEdit: {}), "certificate-page", appearance,
+                           size: NSSize(width: 560, height: 360))
+        }
     }
 
     @Test("menu bar icon kinds")

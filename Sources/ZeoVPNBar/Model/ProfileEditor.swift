@@ -30,6 +30,7 @@ enum CertificateStatus: Equatable, Sendable {
 /// What the Return key does in the editor.
 enum ProfileEditorReturnAction: Equatable, Sendable {
     case importCertificate
+    case showCertificateDetails
     case saveAndConnect
     case save
 }
@@ -56,6 +57,11 @@ final class ProfileEditor {
     /// A chosen certificate file that was not imported yet. It is kept when an
     /// import fails, so only the passphrase is typed again.
     private(set) var pendingCertificateFile: URL?
+    /// Details read in this editor, by certificate. A saved certificate's
+    /// stored details come from the model.
+    private var detailsRead: [ClientIdentityID: CertificateCardDisplay.Details] = [:]
+    /// The user asked for the details, which needs the passphrase.
+    private var detailsRequested = false
     private var savedIdentity: ClientIdentityID?
     @ObservationIgnored private var discarded = false
     /// A throwing write may already have installed a catalog referencing
@@ -172,16 +178,99 @@ final class ProfileEditor {
         return selected == savedIdentity ? .saved : .imported
     }
 
+    var certificateCard: CertificateCardDisplay {
+        CertificateCardDisplay(
+            status: certificateStatus, details: draftDetails, canReadDetails: Self.canReadDetails,
+            now: model.certificateNow, calendar: model.certificateCalendar()
+        )
+    }
+
+    private var draftDetails: CertificateCardDisplay.Details? {
+        guard let identity = draft.openConnect?.clientIdentityID else { return nil }
+        return detailsRead[identity] ?? model.certificateDetails[identity].map { .known($0) } ?? .missing
+    }
+
+    private static var canReadDetails: Bool {
+        if #available(macOS 15, *) { return true }
+        return false
+    }
+
+    /// Whether the passphrase entry of Show details is open.
+    var asksForDetails: Bool { detailsRequested && certificateCard.offersDetails }
+
+    func requestCertificateDetails() {
+        guard !saving, !importing, !discarded, certificateCard.offersDetails else { return }
+        formMessage = nil
+        detailsRequested = true
+    }
+
+    func cancelCertificateDetails() { detailsRequested = false }
+
+    /// Reads the details of the selected certificate's copy. This needs no
+    /// Save and leaves a connection that uses the certificate alone. It counts
+    /// as an import while it runs, so nothing else changes the draft.
+    /// `passphrase` is used as in ``importPendingCertificate(passphrase:)``.
+    @discardableResult
+    func showCertificateDetails(passphrase: @MainActor () -> SecretBytes?) -> Task<Void, Never>? {
+        guard !saving, !importing, !discarded, asksForDetails,
+              let identity = draft.openConnect?.clientIdentityID else { return nil }
+        if let block = model.profileEditingBlock {
+            formMessage = .profileEditingBlocked(block)
+            return nil
+        }
+        guard let passphrase = passphrase() else {
+            importEntryTooLong()
+            return nil
+        }
+        importing = true
+        formMessage = nil
+        let handoff = SecretHandoff(passphrase)
+        return Task { await readDetails(of: identity, handoff) }
+    }
+
+    private func readDetails(of identity: ClientIdentityID, _ handoff: SecretHandoff) async {
+        defer { importing = false }
+        guard let secret = handoff.take() else { return }
+        do {
+            let result = try await model.profileStore.readDetails(of: identity, passphrase: secret)
+            if case .saved = result { await model.reloadCertificateDetails() }
+            guard !discarded, draft.openConnect?.clientIdentityID == identity else { return }
+            detailsRead[identity] = switch result {
+            case .saved(let details): .known(details)
+            case .notSaved(let details): .notSaved(details)
+            case .unreadable: .unreadable
+            }
+            detailsRequested = false
+            draftCertificateChanged()
+        } catch let error as ClientIdentityError {
+            if !discarded { formMessage = .clientIdentity(error) }
+        } catch let error as ProfileStoreError {
+            if !discarded { formMessage = .profileStore(error) }
+        } catch {
+            if !discarded { formMessage = .unexpected }
+        }
+    }
+
+    /// Lets the model's timer cover a certificate no saved profile has.
+    private func draftCertificateChanged() {
+        switch draftDetails {
+        case .known(let details)?, .notSaved(let details)?: model.setDraftCertificateExpiry(details.expires)
+        case .missing?, .unreadable?, nil: model.setDraftCertificateExpiry(nil)
+        }
+    }
+
     /// Return imports a chosen file while its passphrase field is showing.
     /// Elsewhere it saves, and a save imports the file first.
     func returnAction(on tab: ProfileEditorTab) -> ProfileEditorReturnAction {
         if hasPendingCertificate, tab == .signInAndTrust { return .importCertificate }
+        if asksForDetails, tab == .signInAndTrust { return .showCertificateDetails }
         return offersSaveAndConnect ? .saveAndConnect : .save
     }
 
     func chooseCertificateFile(_ file: URL) {
         guard !saving, !importing, !discarded else { return }
         pendingCertificateFile = file
+        detailsRequested = false
         formMessage = nil
     }
 
@@ -252,7 +341,8 @@ final class ProfileEditor {
         let access = source.startAccessingSecurityScopedResource()
         defer { if access { source.stopAccessingSecurityScopedResource() } }
         do {
-            let identity = try await model.profileStore.importClientIdentity(from: source, passphrase: secret)
+            let imported = try await model.profileStore.importClientIdentity(from: source, passphrase: secret)
+            let identity = imported.id
             guard !discarded, draft.backend == .openConnect, draft.openConnect?.engineProtocol == .anyConnect else {
                 await model.discardClientIdentity(identity)
                 return false
@@ -260,6 +350,14 @@ final class ProfileEditor {
             let previous = draft.openConnect?.clientIdentityID
             importedIdentities.insert(identity)
             draft.openConnect?.clientIdentityID = identity
+            switch imported.details {
+            case .saved(let details): detailsRead[identity] = .known(details)
+            case .unreadable: detailsRead[identity] = .unreadable
+            // Not stored with the copy, so Show details is offered to try again.
+            case .notSaved: break
+            }
+            detailsRequested = false
+            draftCertificateChanged()
             if let previous, importedIdentities.remove(previous) != nil {
                 await discardImport(previous)
             }
@@ -277,6 +375,8 @@ final class ProfileEditor {
     func removeDraftIdentity() async {
         let previous = draft.openConnect?.clientIdentityID
         draft.openConnect?.clientIdentityID = nil
+        detailsRequested = false
+        draftCertificateChanged()
         recheck()
         if let previous, importedIdentities.remove(previous) != nil {
             await discardImport(previous)
@@ -285,6 +385,7 @@ final class ProfileEditor {
 
     func discard() async {
         discarded = true
+        model.setDraftCertificateExpiry(nil)
         pendingCertificateFile = nil
         // A save may already be persisting this ID. Let its outcome settle
         // before discarding copies, so dismissal cannot delete a saved file.

@@ -42,6 +42,21 @@ enum AXFixtures {
         draft.openConnect = OpenConnectDraft()
         return draft
     }
+    static let certificateEditorTitle = "PRD 56 editor with a certificate"
+    /// A draft with a certificate that has no stored details.
+    static func certificateDraft() -> ProfileDraft {
+        var draft = editorDraft()
+        draft.openConnect?.clientIdentityID = ClientIdentityID()
+        return draft
+    }
+    static var certificateNames: [String] {
+        var names = ["Client certificate", CertificateCardDisplay.notAvailable, "Remove client certificate"]
+        if #available(macOS 15, *) { names += ["Replace client certificate", "Show details"] }
+        return names
+    }
+    static func requireCertificate(_ values: [String]) throws {
+        guard certificateNames.allSatisfy(values.contains) else { throw AXObservationFailure.missingExpectedText }
+    }
     static func requireEditor(_ values: [String], tab: ProfileEditorTab) throws {
         guard editorNames(tab).allSatisfy(values.contains) else { throw AXObservationFailure.missingExpectedText }
         guard !values.contains(editorHiddenName(tab)) else { throw AXObservationFailure.unsafeText }
@@ -59,8 +74,9 @@ enum AXFixtures {
     static var sanitizedValues: [String] { rawValues.map { GatewayDisplayText($0, maximumCharacters: 1024).value } }
     static var requiredValues: [String] {
         sanitizedValues + [diagnostic, "Connection details", "Diagnostics", "Received, not applied", "192.0.2.10/32", "1400", "domain.example.com", overdraw,
-                           "Server asks a question", "utun256 · 192.0.2.10", "Answer, AX-profile B"]
+                           "Server asks a question", "utun256 · 192.0.2.10", "Answer, AX-profile B", certificateWarning]
     }
+    static let certificateWarning = "Client certificate expires today"
     static func form() throws -> GatewayAuthForm {
         try GatewayAuthForm(promptID: ChallengePromptID(rawValue: 1)!, formID: GatewayFormID(rawValue: "_challenge")!,
             message: rawMessage, banner: rawBanner, errorText: rawError, fields: [
@@ -72,14 +88,16 @@ enum AXFixtures {
     }
     static func popover() throws -> PopoverDisplay {
         let attempt = AttemptID(rawValue: "dddddddd-dddd-4ddd-8ddd-dddddddddddd")!
-        func row(_ id: String, _ name: String, _ state: ProfileRuntimeState, _ control: ConnectControl) throws -> PopoverRowDisplay {
+        func row(_ id: String, _ name: String, _ state: ProfileRuntimeState, _ control: ConnectControl,
+                 warning: String? = nil) throws -> PopoverRowDisplay {
             var details = try runtimeDetails()
             details.attemptID = attempt
             return PopoverRowDisplay(id: ProfileID(rawValue: id)!, name: name, state: state, details: details,
-                                     control: control, canRetryCleanup: true)
+                                     control: control, canRetryCleanup: true, warning: warning)
         }
         let rows = [
-            try row("00000000-0000-4000-8000-000000000021", "AX-profile A", .connected(attempt), .disconnect),
+            try row("00000000-0000-4000-8000-000000000021", "AX-profile A", .connected(attempt), .disconnect,
+                    warning: certificateWarning),
             try row("00000000-0000-4000-8000-000000000022", "AX-profile B",
                     .waitingForAuthentication(attempt, .engineChallenge(try form())), .cancel),
             try row("00000000-0000-4000-8000-000000000023", "AX-profile C", .failed(.gatewayUnreachable), .connect),
@@ -127,6 +145,9 @@ struct AXTextPolicy {
               GatewayDisplayText(AXFixtures.overdraw, maximumCharacters: 1024).value == AXFixtures.overdraw,
               AXFixtures.overdraw.unicodeScalars.count > AXFixtures.overdraw.count else { throw AXObservationFailure.unavailable }
         _ = try AXFixtures.form(); _ = try AXFixtures.details(); _ = try AXFixtures.popover()
+        try AXFixtures.requireCertificate(AXFixtures.certificateNames)
+        do { try AXFixtures.requireCertificate(Array(AXFixtures.certificateNames.dropLast())); throw AXObservationFailure.unavailable }
+        catch AXObservationFailure.missingExpectedText {}
         for tab in ProfileEditorTab.allCases {
             let names = AXFixtures.editorNames(tab)
             try AXFixtures.requireEditor(names, tab: tab)

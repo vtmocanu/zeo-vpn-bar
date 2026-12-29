@@ -69,6 +69,16 @@ struct PopoverHeightTests {
         #expect(Self.measure([failed]).minimum > Self.measure(Self.rows(1)).minimum)
     }
 
+    @Test("a certificate warning adds its full line to the row")
+    func certificateWarning() {
+        let warning = ClientIdentityExpiry.expires(inDays: 45, on: Date(timeIntervalSince1970: 1_800_000_000)).warning(in: .gmt)
+        #expect(warning != nil)
+        let warned = Self.measure([PopoverDisplayTests.row(.disconnected, .connect, name: "VPN 0", warning: warning)])
+        // The height of a caption line.
+        #expect(warned.minimum - Self.measure(Self.rows(1)).minimum >= 13)
+        #expect(warned.scroll == nil)
+    }
+
     @Test("without profiles the popover offers to add one")
     func noProfiles() {
         #expect(Self.measure([], content: .empty).minimum - frame >= 60)

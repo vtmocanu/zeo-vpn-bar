@@ -89,6 +89,7 @@ extension AppModel {
             profilesWithLeaseRecords = []
             profileReadiness = [:]
             connectionDetails = [:]
+            await reloadCertificateDetails()
             settleReadiness()
             return
         }
@@ -103,6 +104,7 @@ extension AppModel {
         for profile in profiles {
             namesSeen[profile.id] = profile.displayName
         }
+        await reloadCertificateDetails()
         await reloadCleanupLists()
         await reloadCredentialSlots()
         await reloadReadiness()
@@ -246,7 +248,7 @@ extension AppModel {
         }
     }
 
-    private static func clientIdentity(_ backendExtension: BackendExtension?) -> ClientIdentityID? {
+    static func clientIdentity(_ backendExtension: BackendExtension?) -> ClientIdentityID? {
         switch backendExtension {
         case .openConnect(let settings)?: settings.clientIdentityID
         case nil: nil

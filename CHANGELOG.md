@@ -27,6 +27,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 - `zeovpn status --refresh` has the app read the helper again before it answers, instead of reporting its last reading; it only reads and never registers, installs or removes the helper. A read the app cannot finish in time exits 75, never reports the earlier reading. See [Usage](docs/usage.md#command-line).
 
 - Automatic reconnect: a profile option, off by default, that starts a new connection when an established one ends because the network failed. It makes up to 5 tries with a growing pause, and at most 10 tries and 2 sign-in attempts in an hour. The popover and the profile page show the retry with Cancel, or why it stopped. `zeovpn status` reports it too, and `zeovpn disconnect` cancels a waiting one. See [Usage](docs/usage.md#automatic-reconnect).
+- The profile editor shows the name and expiry date of the client certificate. From 45 days before it expires, the editor, the profile page and the popover show a warning. For a certificate imported earlier, choose Show details and enter its passphrase once. See [Usage](docs/usage.md).
 
 ### Changed
 

@@ -124,7 +124,7 @@ struct OpenConnectEndToEndTests {
         let source = URL(fileURLWithPath: world.sandbox.base).appendingPathComponent("source.p12")
         try gateway.identity(at: source)
         let identity = try await world.profileStore.importClientIdentity(from: source,
-            passphrase: SecretBytes(copying: Array(EngineGateway.passphrase.utf8)))
+            passphrase: SecretBytes(copying: Array(EngineGateway.passphrase.utf8))).id
         let encrypted = try Data(contentsOf: source)
         logs.addMarker(encrypted)
         try await world.addProfile(gateway: gateway, id: world.profileID, identity: identity)

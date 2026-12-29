@@ -73,6 +73,13 @@ a pin failure by removing the pin check. Portal profiles must list every
 returned gateway host as an endpoint. If cleanup is still pending, use Retry
 Cleanup and wait before changing the certificate or starting another attempt.
 
+If a certificate profile's sign-in is rejected although the password is right,
+look for a warning that the client certificate expired, on the profile's page
+or under its name in the popover. An expired certificate is rejected like a
+wrong password. Get a new certificate from its issuer and choose **Replace…**
+in the profile editor. "Details not available" on the certificate card means
+that the app does not know the date; choose **Show details** there.
+
 Connection details separate the applied host addresses/MTU from received
 routes, DNS and domains. **Received, not applied** does not establish that VPN
 destinations are routed or names resolve through the tunnel. Diagnostics are
