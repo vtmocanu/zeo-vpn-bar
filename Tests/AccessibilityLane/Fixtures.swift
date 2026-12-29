@@ -21,7 +21,8 @@ enum AXFixtures {
     static let diagnostic = "AX-diagnostic **literal** [label](https://example.com)"
     static var sanitizedValues: [String] { rawValues.map { GatewayDisplayText($0, maximumCharacters: 1024).value } }
     static var requiredValues: [String] {
-        sanitizedValues + [diagnostic, "Connection details", "Diagnostics", "Received, not applied", "192.0.2.10/32", "1400", "domain.example.com", overdraw]
+        sanitizedValues + [diagnostic, "Connection details", "Diagnostics", "Received, not applied", "192.0.2.10/32", "1400", "domain.example.com", overdraw,
+                           "Server asks a question", "utun256 · 192.0.2.10", "Answer, AX-profile B"]
     }
     static func form() throws -> GatewayAuthForm {
         try GatewayAuthForm(promptID: ChallengePromptID(rawValue: 1)!, formID: GatewayFormID(rawValue: "_challenge")!,
@@ -32,7 +33,25 @@ enum AXFixtures {
                       kind: .select([.init(index: 3, label: rawOptionLabel)])),
             ])
     }
-    static func details() throws -> ConnectionDetailsDisplay {
+    static func popover() throws -> PopoverDisplay {
+        let attempt = AttemptID(rawValue: "dddddddd-dddd-4ddd-8ddd-dddddddddddd")!
+        func row(_ id: String, _ name: String, _ state: ProfileRuntimeState, _ control: ConnectControl) throws -> PopoverRowDisplay {
+            var details = try runtimeDetails()
+            details.attemptID = attempt
+            return PopoverRowDisplay(id: ProfileID(rawValue: id)!, name: name, state: state, details: details,
+                                     control: control, canRetryCleanup: true)
+        }
+        let rows = [
+            try row("00000000-0000-4000-8000-000000000021", "AX-profile A", .connected(attempt), .disconnect),
+            try row("00000000-0000-4000-8000-000000000022", "AX-profile B",
+                    .waitingForAuthentication(attempt, .engineChallenge(try form())), .cancel),
+            try row("00000000-0000-4000-8000-000000000023", "AX-profile C", .failed(.gatewayUnreachable), .connect),
+        ]
+        return PopoverDisplay(header: MenuBarIconDisplay(storeStatus: .ready, rows: rows).header, content: .rows(rows),
+                              pendingDeletions: nil, helper: HelperStatus.notIncludedInThisBuild.title, version: "0", canAddProfile: true)
+    }
+    static func details() throws -> ConnectionDetailsDisplay { ConnectionDetailsDisplay(try runtimeDetails()) }
+    static func runtimeDetails() throws -> RuntimeConnectionDetails {
         var value = RuntimeConnectionDetails.empty
         value.interfaceName = TunnelInterfaceName(rawValue: "utun256")!
         value.metadata = try EngineNetworkMetadata(
@@ -42,7 +61,7 @@ enum AXFixtures {
             ipv4SplitInclude: [], ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [],
             gatewayAddress: IPAddressLiteral(rawValue: "203.0.113.1")!, overflow: false)
         value.diagnostics = [EngineDiagnosticLine(rawValue: diagnostic)!]
-        return ConnectionDetailsDisplay(value)
+        return value
     }
 }
 
@@ -70,7 +89,7 @@ struct AXTextPolicy {
         guard AXFixtures.rawValues.allSatisfy({ !AXFixtures.sanitizedValues.contains($0) }),
               GatewayDisplayText(AXFixtures.overdraw, maximumCharacters: 1024).value == AXFixtures.overdraw,
               AXFixtures.overdraw.unicodeScalars.count > AXFixtures.overdraw.count else { throw AXObservationFailure.unavailable }
-        _ = try AXFixtures.form(); _ = try AXFixtures.details()
+        _ = try AXFixtures.form(); _ = try AXFixtures.details(); _ = try AXFixtures.popover()
     }
 }
 #endif

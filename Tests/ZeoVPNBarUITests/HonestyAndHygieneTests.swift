@@ -250,6 +250,19 @@ struct HonestyAndHygieneTests {
         #expect(Self.violations(["Views/Planted.swift": "@State private var entry = \"\"\nSecureField(text: $entry)"]) == [])
     }
 
+    @Test("no text in the popover's sources claims a route count, applied settings or an elapsed time")
+    func popoverSourceClaims() throws {
+        let files = try Self.uiSources()
+        let literal = Self.regex(#""([^"\n]*)""#)
+        #expect(PopoverDisplayTests.overclaims(Self.captures(literal, in: #"Text("3 routes")"#).joined()))
+        for path in ["Views/PopoverView.swift", "Views/MenuBarLabel.swift", "Model/ProfileStatusDisplay.swift",
+                     "Model/PopoverRowDisplay.swift", "Model/MenuBarIconDisplay.swift", "Model/AppModel+Popover.swift"] {
+            let texts = Self.captures(literal, in: try #require(files[path]))
+            #expect(!texts.isEmpty, "\(path)")
+            #expect(texts.filter(PopoverDisplayTests.overclaims) == [], "\(path)")
+        }
+    }
+
     // MARK: Sentinels (D11.6)
 
     @Test("after a full credential journey no view model contains a sentinel secret")

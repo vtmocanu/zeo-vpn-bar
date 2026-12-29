@@ -69,6 +69,12 @@ struct ProfilesView: View {
         .sheet(item: $editor) { editor in
             ProfileEditorView(editor: editor)
         }
+        .modifier(WindowRequestConsumer(model: model, editorIsOpen: editor != nil) { request in
+            switch request {
+            case .profile(let id): selection = .profile(id)
+            case .newProfile: editor = ProfileEditor(model: model, mode: .create)
+            }
+        })
     }
 
     @ViewBuilder

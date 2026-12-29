@@ -3,7 +3,7 @@
 - **Issue:** [#41](https://github.com/vtmocanu/zeo-vpn-bar/issues/41)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** High
-- **Status:** Not started
+- **Status:** Implementation complete: M1 and M2 are in one pull request. Checks that need the real menu bar item or a usable helper are open on [#52](https://github.com/vtmocanu/zeo-vpn-bar/issues/52).
 - **Depends on:** Nothing unfinished.
 - **Design mock:** `prds/mockups/40-ux-redesign/popover.html`, `popover-states.html`, and the shield rows of `menubar-states.html` (static HTML; open in a browser, or start at `index.html`).
 
@@ -87,3 +87,10 @@ Blocked by: M1.
 - **A switch for connect and disconnect, buttons for everything else.** A switch reads as on or off at a glance; Cancel, Answer and Retry are not on or off states.
 - **No secrets in the popover in this PRD.** Focus and dismissal behaviour of a menu bar window with secure fields needs its own verification (PRD #45).
 - **State is carried by shape as well as colour** so it survives the monochrome menu bar and colour-blind users.
+- **A cancelled attempt is not shown as a failure** (2026-12-29, agreed by lead, reviewer and the umbrella's coordinator). The runtime publishes `failed(.userCancelled)` after Cancel. That one cause shows "Cancelled" with the off mark, no Details link and no failed icon; every other cause keeps the failed presentation. The rule is in `ProfileStatusDisplay`, so PRD #42 inherits it.
+- **A reconnecting profile is not counted as connected** and shows no address, because the tunnel is down. Its switch stays on, as `ConnectControl` offers Disconnect. If nothing else is connected, the icon is idle.
+- **Details are used only for the attempt they belong to.** States and connection details arrive as separate events, so an interface, address or reconnecting flag from an earlier attempt is ignored.
+- **Wording claims only what the state backs.** "Connection failed" replaces the mock's "Couldn't connect" (the state does not say whether the tunnel had been up), and "Needs credentials" replaces "Needs your password" (it can be a certificate passphrase).
+- **A refused popover action says why on its row**, until the profile's state changes. Only the popover's own refusals show there; the window's messages stay in the window.
+- **A window request waits for an open editor to close,** so a draft is never replaced and the requested prompt is never hidden behind the sheet. A request for a new profile is dropped instead.
+- **The row has room for one warning line that does not depend on the runtime state.** PRD #4's route-cleanup warning uses it when that PRD merges.

@@ -318,26 +318,30 @@ extension AppModel {
     /// Retries owed cleanup for one profile. Refused unless the profile store
     /// and the cleanup records are both readable. `includingPermanentFailures`
     /// is only honoured for a pending deletion with a permanently failed
-    /// step, after the user confirmed it.
-    func retryCleanup(_ id: ProfileID, includingPermanentFailures: Bool = false) async {
+    /// step, after the user confirmed it. Returns why this call was refused,
+    /// if it was.
+    @discardableResult
+    func retryCleanup(_ id: ProfileID, includingPermanentFailures: Bool = false) async -> UIMessage? {
         if let block = profileEditingBlock {
             profileMessages[id] = .profileEditingBlocked(block)
-            return
+            return .profileEditingBlocked(block)
         }
         let row = pendingDeletions.first { $0.id == id }
-        if includingPermanentFailures, row?.hasPermanentFailure != true { return }
+        if includingPermanentFailures, row?.hasPermanentFailure != true { return nil }
+        var refusal: UIMessage?
         do {
             try await coordinator.retryCleanup(profileID: id, includingPermanentFailures: includingPermanentFailures)
-            profileMessages[id] = nil
         } catch let error as RuntimeError {
-            profileMessages[id] = .runtime(error)
+            refusal = .runtime(error)
         } catch {
-            profileMessages[id] = .unexpected
+            refusal = .unexpected
         }
+        profileMessages[id] = refusal
         await reloadLists()
         if let row, isConfirmedGone(id) {
             notice = .cleanupCompleted(name: row.name)
         }
+        return refusal
     }
 
     /// A live profile's unreleased lease. Retry cleanup is offered whether or
