@@ -8,6 +8,11 @@ enum AccessibilityRole: String {
     case selfTest = "--self-test"
     case host = "--ui-host"
     case client = "--ax-client"
+    case livePermissions = "--live-permissions"
+    case liveCheck = "--live-check"
+    case liveRehearsal = "--live-rehearsal"
+    case rehearsalHost = "--rehearsal-host"
+    case rehearsalTool = "--rehearsal-tool"
 }
 
 func axReport(_ caseID: String, _ status: String, _ reason: String) {
@@ -32,6 +37,7 @@ do {
         guard CommandLine.arguments.count == 2 else { exit(64) }
         try AXTextPolicy.selfTest()
         try axObservationControls()
+        try liveCheckControls()
         axReport("self-test", "pass", "fixture-types-and-attribute-policy-controls")
     case .host:
         guard CommandLine.arguments.count == 2 else { exit(64) }
@@ -44,6 +50,24 @@ do {
             appPID = value
         } else { appPID = nil }
         try runAXClient(hostPID: pid, developmentPID: appPID)
+    case .livePermissions:
+        guard CommandLine.arguments.count == 2 else { exit(64) }
+        exit(LiveCheck.permissions().rawValue)
+    case .liveCheck:
+        guard let arguments = LiveArguments(Array(CommandLine.arguments.dropFirst(2))) else { exit(LiveExit.usage.rawValue) }
+        // One line per check as it ends, also into a pipe.
+        setvbuf(stdout, nil, _IOLBF, 0)
+        exit(LiveCheck.run(arguments).rawValue)
+    case .liveRehearsal:
+        guard CommandLine.arguments.count == 2 || CommandLine.arguments.count == 3 && CommandLine.arguments[2].hasPrefix("/") else { exit(64) }
+        setvbuf(stdout, nil, _IOLBF, 0)
+        exit(LiveCheck.rehearse(evidence: CommandLine.arguments.count == 3 ? URL(fileURLWithPath: CommandLine.arguments[2]) : nil).rawValue)
+    case .rehearsalHost:
+        guard CommandLine.arguments.count == 3, CommandLine.arguments[2].hasPrefix("/") else { exit(64) }
+        try runRehearsalHost(RehearsalFolder(url: URL(fileURLWithPath: CommandLine.arguments[2])))
+    case .rehearsalTool:
+        guard CommandLine.arguments.count > 3, CommandLine.arguments[2].hasPrefix("/") else { exit(64) }
+        exit(runRehearsalTool(RehearsalFolder(url: URL(fileURLWithPath: CommandLine.arguments[2])), Array(CommandLine.arguments.dropFirst(3))))
     }
 } catch AXObservationFailure.untrusted { exit(77) }
 catch { axReport("accessibility", "fail", axFailureReason(error)); exit(70) }

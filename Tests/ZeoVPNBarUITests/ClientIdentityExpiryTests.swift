@@ -118,6 +118,8 @@ struct ClientCertificateDetailsTests {
         let model: AppModel
         let clock: TestClock
         let delays = HeldDelays()
+        /// Its own, so a notice another test posts cannot restart this timer.
+        let notices = NotificationCenter()
         let profile: VPNProfile
         let identity: ClientIdentityID
 
@@ -166,6 +168,8 @@ struct ClientCertificateDetailsTests {
         let (_, model) = ClientIdentityUITests.observedModel(paths: paths, store: store)
         let clock = TestClock(date(now))
         let w = World(paths: paths, model: model, clock: clock, profile: profile, identity: identity)
+        #expect(model.certificateNotices === NotificationCenter.default, "the app listens where the system posts")
+        model.certificateNotices = w.notices
         model.certificateDate = { clock.now }
         model.certificateCalendar = { clock.calendar }
         let start = ContinuousClock.now
@@ -256,7 +260,7 @@ struct ClientCertificateDetailsTests {
         #expect(w.warning == "Client certificate expires in 1 day, on 8 February 2027")
         w.clock.now = date("2027-02-07T23:00:01Z")
         w.clock.calendar.timeZone = try #require(TimeZone(identifier: "America/New_York"))
-        NotificationCenter.default.post(name: name, object: nil)
+        w.notices.post(name: name, object: nil)
         #expect(await eventually { w.model.certificateNow == w.clock.now })
         #expect(w.warning == "Client certificate expires today")
         #expect(await eventually { w.delays.requested.last == .seconds(3 * 3600 - 1) })

@@ -51,7 +51,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "ZeoVPNAccessibilityLane",
-            dependencies: ["ZeoVPNBarUI", "VPNCore", "VPNRuntime", "ProfileStore", "CredentialStore"],
+            dependencies: [
+                "ZeoVPNBarUI", "VPNCore", "VPNRuntime", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport",
+                "PrivilegedIPC", "AppControl",
+            ],
             path: "Tests/AccessibilityLane"
         ),
         .target(name: "VPNCore"),

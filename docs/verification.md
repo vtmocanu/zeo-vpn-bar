@@ -650,6 +650,102 @@ Measured so far: the stub-based setup tests, an end-to-end run of the built
 setup role against a stub `zeovpn`, and a run against the real app, including
 a rerun after an interrupted first run (issue #22).
 
+## Live popover check
+
+`ZeoVPNAccessibilityLane --live-check` clicks through the menu bar popover
+and the profile editor of the running app and reads the result through the
+Accessibility API. It asks no questions. Run it on the installed app only with
+somebody at the Mac, hands off the mouse and keyboard, and with other windows
+closed or hidden, for at most 3 minutes. Any key, click or pointer move that is
+not its own ends the run with status `75`, unless it comes within 0.3 seconds of
+one of its own. It makes real clicks on the app's menu bar icon and on the
+popover's New profile, Open, Details and Answer, because macOS 27 opens nothing
+on an accessibility press of the icon and may leave the app behind others after
+one of the rest. It
+puts the pointer back after each click, and clicks only what is on top there. A
+window that appears in the moment between that look and the click could still
+get the click. Keys go only to the app itself. If
+the popover does not open at all, the later checks are not tried. A
+click elsewhere closes the popover; that check is then reported as `blocked`
+and tried once more.
+
+Before it starts: the app is running with a ready helper, no profile editor is
+open, the fixture gateways are being served, and `Scripts/setup-live-fixtures`
+has been completed. It checks all of this first, and that both fixture
+profiles still point at this Mac's own gateways, that automatic reconnect is
+off for both, and that `zeovpn` talks to the
+app it clicks. No window but the main one may be open. The app's icon must also
+be visible in the menu bar and not covered; the check waits up to 15 seconds
+for it. If anything is wrong it stops before the first click, with the reason
+in the `ready` line. `icon-not-visible`
+means that the icon must be moved into the visible part of the menu bar, for
+example because a menu bar manager hides it. Then start the check again.
+
+```bash
+ZeoVPNAccessibilityLane --live-permissions
+ZeoVPNAccessibilityLane --live-check --pin-a PIN --pin-b PIN \
+    --app /Applications/ZeoVPNBar.app --evidence /absolute/private/folder \
+    --stop-gateways /absolute/stop --start-gateways /absolute/start
+```
+
+`--pin-a` and `--pin-b` are required: the pins the running fixture gateways
+printed in their start lines. Both profiles must trust exactly those. Every
+other option may be left out. `--stop-gateways` and `--start-gateways` name
+two executables, called without arguments, that return when done; without them
+the failed-connection check is skipped. `--fixture-state` names another
+fixture state directory. The evidence folder must be yours with mode 0700.
+
+- **What it touches:** only "Fixture Gateway A" and "Fixture Gateway B",
+  matched by name and by the recorded ID. It saves and deletes no profile,
+  never enters the one-time code and never quits the app. An editor it opens
+  is cancelled. It imports no certificate: that step says `by-hand`, because the
+  check has not found the path field of the system's open dialog yet. Only the
+  rehearsal tries it, with a certificate it makes in a temporary folder. A failed
+  import alone does not fail the rehearsal; if its dialog, editor or files cannot
+  be put back, the exit status is still 2.
+- **How it ends:** also after a failure, a time limit or an interrupt, it
+  cancels its editor, ends its attempts and starts the gateways again. Both
+  fixture profiles must then be `disconnected` or `failed` with no connection
+  and no cleanup owed, and every other profile must be as it was. If a step
+  cannot be put back, no later step runs. The hard limit of 3 minutes ends the
+  run without clean-up.
+- **Permissions:** the terminal app that starts it needs Accessibility.
+  Screen Recording is only used for screenshots, which never decide a result.
+  Neither command makes macOS ask. Screenshots show one window or the icon,
+  but the popover lists all profile names: never commit or share them.
+- **Output:** one JSON line per check with fixed words, never text read from
+  the app.
+
+| Exit | Meaning |
+|---|---|
+| `0` | Every required check passed; for `--live-permissions`, both are granted |
+| `1` | A required check failed or stayed blocked; the state is clean |
+| `2` | Something may be left over, or the hard limit of 3 minutes was reached |
+| `64` | Wrong arguments |
+| `69` | Not ready; nothing was clicked |
+| `75` | The time limit, an interrupt or input by somebody else ended it; the state is clean |
+| `77` | Accessibility is not granted |
+| `78` | `--live-permissions` only: Screen Recording is not granted |
+
+If a step does not pass, the evidence folder gets a `tree-<step>.txt` with
+the roles, labels and frames the app reported, never what is in a field or an
+open dialog. It holds profile names too. If the open dialog shows no field for a
+path, a `focus-go-to-folder.txt` lists which kinds of elements had the keyboard,
+without their names.
+
+`--live-rehearsal [/absolute/private/folder]` runs the same checks against a
+stand-in app that it starts and ends itself: the production popover and main
+window in a real menu bar item, with a scripted engine and helper. Its stores
+and control socket are in a temporary folder. It does not use the installed
+app, its profiles, the Keychain, the helper or any network, but it opens
+windows and needs the same permissions and an untouched Mac. Only the rehearsal
+drags a server to another place: nothing can promise where a drag ends once
+another window gets in the way.
+
+Not covered on the installed app: importing a certificate, dragging a server, ⌘Q, ⌘O, tab order, many
+profiles, Enter, reconnecting, a credential that could not be saved, and
+cleanup owed.
+
 ## Unattended live sessions
 
 One command checks a reviewed build on this Mac with a single sudo password:

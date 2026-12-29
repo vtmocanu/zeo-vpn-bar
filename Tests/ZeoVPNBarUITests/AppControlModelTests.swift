@@ -192,7 +192,9 @@ struct AppControlModelTests {
         try server.start()
         let endpoint = AppControlEndpoint(server: server)
 
-        let established = QuitFollower(location: location)
+        // Its answer needs a turn on the main actor, which can take over 5 s in
+        // a full sanitizer run. This limit guards the set-up only.
+        let established = QuitFollower(location: location, answerTimeoutSeconds: 30)
         #expect(await eventually { established.started.get() && h.model.controlFollows.count == 1 })
         #expect(handler.entered.get() == 1)
         session.emit(.diagnosticsUpdated(EngineDiagnostics(localAppended: 1, localWindow: [Self.line("queued before quit")], helperWindow: [])))
@@ -288,7 +290,7 @@ final class QuitFollower: @unchecked Sendable {
     let outcome = LockedValue(Outcome.running)
     private let done = DispatchSemaphore(value: 0)
 
-    init(location: ControlEndpointLocation, answerTimeoutSeconds: Int = 5) {
+    init(location: ControlEndpointLocation, answerTimeoutSeconds: Int) {
         let started = started, lines = lines, outcome = outcome, done = done
         Thread.detachNewThread {
             do throws(ControlClientError) {

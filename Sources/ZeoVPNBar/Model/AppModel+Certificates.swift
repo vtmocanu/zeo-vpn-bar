@@ -64,7 +64,7 @@ extension AppModel {
             NSApplication.didBecomeActiveNotification,
         ]
         certificateObservers = names.map { name in
-            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+            certificateNotices.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in self?.refreshCertificateExpiry() }
             }
         }
