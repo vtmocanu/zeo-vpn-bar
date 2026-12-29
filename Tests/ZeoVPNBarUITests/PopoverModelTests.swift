@@ -273,4 +273,29 @@ struct PopoverModelTests {
         #expect(await Self.settle(host) { window.shown == [.profile(a.id)] })
         #expect(h.model.windowRequest == nil)
     }
+
+    @Test("a profile asked for while the editor is open wins over the one Save and connect selects")
+    func requestWinsOverSaveAndConnect() async throws {
+        let a = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [a])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let window = Window()
+        window.editorIsOpen = true
+        let host = Self.mount(h.model, window)
+        let editor = ProfileEditor(model: h.model, mode: .create)
+        editor.draft = ProfileDraft(displayName: "Profile C", endpoints: [.init(host: "vpn.example.com", port: "443")])
+        editor.draft.openConnect = OpenConnectDraft(try OpenConnectEditorTests.settings())
+        h.model.requestWindow(.profile(a.id))
+        // The editor's order: select the saved profile, then close.
+        let saved = try #require(await editor.saveAndConnect())
+        #expect(saved.profileID != a.id)
+        #expect(h.model.windowRequest == .profile(a.id))
+        window.shown.append(.profile(saved.profileID))
+        window.editorIsOpen = false
+        #expect(await Self.settle(host) { window.shown == [.profile(saved.profileID), .profile(a.id)] })
+        #expect(h.model.windowRequest == nil)
+        // Showing another profile does not stop the connection.
+        guard case .started? = await saved.start.value else { Issue.record("no attempt was started"); return }
+        await h.model.disconnect(saved.profileID)
+    }
 }

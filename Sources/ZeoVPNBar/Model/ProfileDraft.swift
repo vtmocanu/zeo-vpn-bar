@@ -51,6 +51,34 @@ enum ProfileField: Hashable, Sendable {
     case serverPinCount
     case serverPin(Int)
     case clientIdentity
+
+    /// The server row this field belongs to, if any.
+    var endpointRow: Int? {
+        switch self {
+        case .host(let row), .port(let row), .duplicate(let row): row
+        default: nil
+        }
+    }
+
+    var pinRow: Int? {
+        if case .serverPin(let row) = self { return row }
+        return nil
+    }
+
+    /// The same field after its server row moved; nil when the row is gone.
+    func movingEndpointRow(_ newRow: (Int) -> Int?) -> ProfileField? {
+        switch self {
+        case .host(let row): newRow(row).map(ProfileField.host)
+        case .port(let row): newRow(row).map(ProfileField.port)
+        case .duplicate(let row): newRow(row).map(ProfileField.duplicate)
+        default: self
+        }
+    }
+
+    func movingPinRow(_ newRow: (Int) -> Int?) -> ProfileField? {
+        guard case .serverPin(let row) = self else { return self }
+        return newRow(row).map(ProfileField.serverPin)
+    }
 }
 
 enum ProfileFieldError: Equatable, Sendable {
@@ -109,6 +137,8 @@ struct ProfileDraftValidation: Equatable, Sendable {
 /// Maps a draft to field-specific errors using the VPNCore validators, so the
 /// form accepts exactly what ``VPNCore/VPNProfile`` accepts.
 enum ProfileDraftValidator {
+    static let maximumEndpoints = 16
+
     /// A fixed neutral endpoint used to check the name when a row is invalid.
     private static let probeEndpoint = try? VPNEndpoint(host: "vpn.example.com", port: 443)
 
@@ -135,7 +165,7 @@ enum ProfileDraftValidator {
             rowsValid = false
         }
 
-        if !(1...16).contains(draft.endpoints.count) {
+        if !(1...maximumEndpoints).contains(draft.endpoints.count) {
             errors[.endpointCount] = .invalidEndpointCount
         }
 

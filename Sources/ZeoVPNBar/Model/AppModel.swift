@@ -98,6 +98,9 @@ final class AppModel {
     var profileMessages: [ProfileID: UIMessage] = [:]
     var profileReadiness: [ProfileID: ProfileReadinessDisplay] = [:]
     @ObservationIgnored var readinessGeneration: UInt64 = 0
+    /// The newest generation whose query ended, and who waits for the next.
+    @ObservationIgnored var settledReadinessGeneration: UInt64 = 0
+    @ObservationIgnored var readinessWaiters: [CheckedContinuation<Void, Never>] = []
     /// Covers a connect call before its runtime state reaches the mirror.
     var connectionStarts: [ProfileID: Int] = [:]
     /// Held through identity persistence and cleanup, independently of queries.

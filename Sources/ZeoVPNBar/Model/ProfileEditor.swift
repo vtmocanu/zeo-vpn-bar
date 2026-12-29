@@ -3,32 +3,77 @@ import Foundation
 import ProfileStore
 import VPNCore
 
+/// What the editor knows about the client certificate, in words. Only a
+/// connection can show that a certificate is in use, so no text claims it.
+enum CertificateStatus: Equatable, Sendable {
+    case none
+    /// A file was chosen. Import, or either save, still has to read it.
+    case chosen(fileName: String, replacing: Bool)
+    case imported
+    case saved
+    /// The saved certificate was removed in this editor.
+    case removed
+
+    var text: String {
+        switch self {
+        case .none: "No client certificate is selected."
+        case .chosen(let name, let replacing):
+            "\(name) is chosen but not imported yet. Enter its passphrase, then import it or save."
+                + (replacing ? " Until then the current certificate stays." : "")
+        case .imported: "The new certificate is imported. It is used for connections once you save this profile."
+        case .saved: "A client certificate is saved with this profile."
+        case .removed: "The client certificate is removed once you save this profile."
+        }
+    }
+}
+
+/// What the Return key does in the editor.
+enum ProfileEditorReturnAction: Equatable, Sendable {
+    case importCertificate
+    case saveAndConnect
+    case save
+}
+
 /// The editor for one create or edit. The draft is kept exactly as typed
 /// until a save succeeds.
 @MainActor @Observable
 final class ProfileEditor {
     let mode: ProfileEditorMode
+    /// Names the profile as it was opened, ready to show.
+    let title: String
     var draft: ProfileDraft
     private(set) var fieldErrors: [ProfileField: ProfileFieldError] = [:]
     private(set) var formMessage: UIMessage?
     private(set) var saving = false
     private(set) var importing = false
     private(set) var importedIdentities: Set<ClientIdentityID> = []
+    /// A chosen certificate file that was not imported yet. It is kept when an
+    /// import fails, so only the passphrase is typed again.
+    private(set) var pendingCertificateFile: URL?
+    private var savedIdentity: ClientIdentityID?
     @ObservationIgnored private var discarded = false
     /// A throwing write may already have installed a catalog referencing
     /// these IDs. The store's unsavedImports protects them until restart,
     /// when the on-disk catalog and startup sweep decide their ownership.
     @ObservationIgnored private var uncertainImports: Set<ClientIdentityID> = []
     @ObservationIgnored private let model: AppModel
+    /// Names this editor's server list in a drag, so a row dragged from
+    /// another editor or from an older list is refused.
+    @ObservationIgnored private let dragID = UUID()
+    /// Advanced whenever a server is added, removed or moved.
+    private(set) var endpointRevision: UInt64 = 0
 
     init(model: AppModel, mode: ProfileEditorMode) {
         self.model = model
         self.mode = mode
         if case .edit(let id) = mode, let profile = model.profiles.first(where: { $0.id == id }) {
             draft = ProfileDraft(profile)
+            title = "Edit " + DisplayText.sanitize(profile.displayName)
         } else {
             draft = ProfileDraft()
+            title = mode == .create ? "New VPN" : "Edit VPN"
         }
+        savedIdentity = draft.openConnect?.clientIdentityID
     }
 
     /// Ordinary edits apply on the next attempt; changing the client identity
@@ -38,9 +83,139 @@ final class ProfileEditor {
         return model.runtimeStates[id]?.attemptID != nil
     }
 
+    /// Save and connect is offered only while the profile has no attempt.
+    var offersSaveAndConnect: Bool { !appliesOnNextConnect }
+
+    /// An OpenConnect profile whose settings were never configured.
+    var needsConfiguration: Bool { draft.backend == .openConnect && draft.openConnect == nil }
+
+    /// The footer's count of marked fields.
+    var fieldErrorSummary: String? {
+        switch fieldErrors.count {
+        case 0: nil
+        case 1: "1 field needs fixing"
+        case let count: "\(count) fields need fixing"
+        }
+    }
+
     func configureOpenConnect() {
-        guard draft.backend == .openConnect, draft.openConnect == nil else { return }
+        guard needsConfiguration else { return }
         draft.openConnect = OpenConnectDraft()
+    }
+
+    // MARK: Field edits
+
+    /// The name as typed.
+    var typedName: String {
+        get { draft.displayName }
+        set { edit(.displayName) { $0.displayName = newValue } }
+    }
+
+    /// Applies one typed change and marks its field if the value is invalid.
+    /// Other fields stay unmarked until they are edited or saved.
+    func edit(_ field: ProfileField?, _ change: (inout ProfileDraft) -> Void) {
+        change(&draft)
+        recheck(marking: field)
+    }
+
+    /// Recomputes the errors of the fields already marked, plus `field`. An
+    /// edit can create or resolve a repeat on another row of the same list.
+    private func recheck(marking field: ProfileField? = nil) {
+        var marked = Set(fieldErrors.keys)
+        if let field { marked.insert(field) }
+        fieldErrors = ProfileDraftValidator.validate(draft).errors.filter { key, error in
+            if marked.contains(key) { return true }
+            switch error {
+            case .duplicateEndpoint: return field?.endpointRow != nil
+            case .duplicateServerPin: return field?.pinRow != nil
+            default: return false
+            }
+        }
+    }
+
+    /// Follows rows to their new positions, then recomputes the marked
+    /// errors. `newField` returns nil for a field whose row is gone.
+    private func reindexErrors(_ newField: (ProfileField) -> ProfileField?) {
+        let marked = Set(fieldErrors.keys.compactMap(newField))
+        let showsEndpointErrors = fieldErrors.keys.contains { $0.endpointRow != nil }
+        let showsPinErrors = fieldErrors.keys.contains { $0.pinRow != nil }
+        fieldErrors = ProfileDraftValidator.validate(draft).errors.filter { key, error in
+            switch error {
+            case .duplicateEndpoint: showsEndpointErrors
+            case .duplicateServerPin: showsPinErrors
+            default: marked.contains(key)
+            }
+        }
+    }
+
+    // MARK: Client certificate
+
+    /// A chosen file belongs only to an AnyConnect profile.
+    private var hasPendingCertificate: Bool {
+        pendingCertificateFile != nil && draft.backend == .openConnect && draft.openConnect?.engineProtocol == .anyConnect
+    }
+
+    var certificateStatus: CertificateStatus {
+        let selected = draft.openConnect?.clientIdentityID
+        if let file = pendingCertificateFile {
+            return .chosen(fileName: DisplayText.sanitize(file.lastPathComponent), replacing: selected != nil)
+        }
+        guard let selected else { return savedIdentity == nil ? .none : .removed }
+        return selected == savedIdentity ? .saved : .imported
+    }
+
+    /// Return imports a chosen file while its passphrase field is showing.
+    /// Elsewhere it saves, and a save imports the file first.
+    func returnAction(on tab: ProfileEditorTab) -> ProfileEditorReturnAction {
+        if hasPendingCertificate, tab == .signInAndTrust { return .importCertificate }
+        return offersSaveAndConnect ? .saveAndConnect : .save
+    }
+
+    func chooseCertificateFile(_ file: URL) {
+        guard !saving, !importing, !discarded else { return }
+        pendingCertificateFile = file
+        formMessage = nil
+    }
+
+    func cancelCertificateImport() { pendingCertificateFile = nil }
+
+    /// The engine and the protocol stay fixed while a chosen file waits, so
+    /// switching to a type without certificates cannot drop it unnoticed.
+    var typeIsLocked: Bool { hasPendingCertificate || saving || importing }
+
+    /// Imports the chosen file without saving the profile. The import is
+    /// claimed before this returns, so a second call for the same key press
+    /// does nothing.
+    ///
+    /// `passphrase` empties the secure field into one secret, or returns nil if
+    /// the entry is too long. It is called at most once, only for an import
+    /// that starts, and never stored: the entry belongs to the view.
+    @discardableResult
+    func importPendingCertificate(passphrase: @MainActor () -> SecretBytes?) -> Task<Bool, Never>? {
+        saving ? nil : startChosenImport(passphrase)
+    }
+
+    /// The task's value is true once the chosen file is this draft's
+    /// certificate. A failure keeps the file and the previous certificate,
+    /// with the reason; nil means that no import was started.
+    private func startChosenImport(_ takePassphrase: @MainActor () -> SecretBytes?) -> Task<Bool, Never>? {
+        guard !importing, !discarded, hasPendingCertificate, let file = pendingCertificateFile else { return nil }
+        if let block = model.profileEditingBlock {
+            formMessage = .profileEditingBlocked(block)
+            return nil
+        }
+        guard let passphrase = takePassphrase() else {
+            importEntryTooLong()
+            return nil
+        }
+        importing = true
+        formMessage = nil
+        let handoff = SecretHandoff(passphrase)
+        return Task {
+            guard await runImport(from: file, handoff) else { return false }
+            pendingCertificateFile = nil
+            return true
+        }
     }
 
     /// The task owns the passphrase, never an observable editor property.
@@ -59,36 +234,42 @@ final class ProfileEditor {
         importing = true
         formMessage = nil
         let handoff = SecretHandoff(passphrase)
-        return Task {
-            defer { importing = false }
-            guard let secret = handoff.take() else { return }
-            let access = source.startAccessingSecurityScopedResource()
-            defer { if access { source.stopAccessingSecurityScopedResource() } }
-            do {
-                let identity = try await model.profileStore.importClientIdentity(from: source, passphrase: secret)
-                guard !discarded, draft.openConnect?.engineProtocol == .anyConnect else {
-                    await model.discardClientIdentity(identity)
-                    return
-                }
-                let previous = draft.openConnect?.clientIdentityID
-                importedIdentities.insert(identity)
-                draft.openConnect?.clientIdentityID = identity
-                if let previous, importedIdentities.remove(previous) != nil {
-                    await discardImport(previous)
-                }
-            } catch let error as ClientIdentityError {
-                if !discarded { formMessage = .clientIdentity(error) }
-            } catch let error as ProfileStoreError {
-                if !discarded { formMessage = .profileStore(error) }
-            } catch {
-                if !discarded { formMessage = .unexpected }
+        return Task { _ = await runImport(from: source, handoff) }
+    }
+
+    /// Reads and validates one file. `importing` is already set by the caller.
+    private func runImport(from source: URL, _ handoff: SecretHandoff) async -> Bool {
+        defer { importing = false }
+        guard let secret = handoff.take() else { return false }
+        let access = source.startAccessingSecurityScopedResource()
+        defer { if access { source.stopAccessingSecurityScopedResource() } }
+        do {
+            let identity = try await model.profileStore.importClientIdentity(from: source, passphrase: secret)
+            guard !discarded, draft.backend == .openConnect, draft.openConnect?.engineProtocol == .anyConnect else {
+                await model.discardClientIdentity(identity)
+                return false
             }
+            let previous = draft.openConnect?.clientIdentityID
+            importedIdentities.insert(identity)
+            draft.openConnect?.clientIdentityID = identity
+            if let previous, importedIdentities.remove(previous) != nil {
+                await discardImport(previous)
+            }
+            return true
+        } catch let error as ClientIdentityError {
+            if !discarded { formMessage = .clientIdentity(error) }
+        } catch let error as ProfileStoreError {
+            if !discarded { formMessage = .profileStore(error) }
+        } catch {
+            if !discarded { formMessage = .unexpected }
         }
+        return false
     }
 
     func removeDraftIdentity() async {
         let previous = draft.openConnect?.clientIdentityID
         draft.openConnect?.clientIdentityID = nil
+        recheck()
         if let previous, importedIdentities.remove(previous) != nil {
             await discardImport(previous)
         }
@@ -96,6 +277,7 @@ final class ProfileEditor {
 
     func discard() async {
         discarded = true
+        pendingCertificateFile = nil
         // A save may already be persisting this ID. Let its outcome settle
         // before discarding copies, so dismissal cannot delete a saved file.
         guard !saving else { return }
@@ -119,45 +301,126 @@ final class ProfileEditor {
 
     func addEndpoint() {
         draft.endpoints.append(ProfileDraft.Endpoint())
+        endpointRevision &+= 1
+        recheck()
     }
 
     func removeEndpoint(at index: Int) {
         guard draft.endpoints.indices.contains(index) else { return }
         draft.endpoints.remove(at: index)
-        // Row errors are keyed by index, so shown errors are recomputed.
-        if !fieldErrors.isEmpty {
-            fieldErrors = ProfileDraftValidator.validate(draft).errors
+        endpointRevision &+= 1
+        // Row errors are keyed by index, so they follow their rows.
+        reindexErrors { $0.movingEndpointRow { $0 == index ? nil : $0 > index ? $0 - 1 : $0 } }
+    }
+
+    /// Moves a server so that it ends up at `destination`. The order is the
+    /// order the servers are tried in.
+    func moveEndpoint(from source: Int, to destination: Int) {
+        guard source != destination, draft.endpoints.indices.contains(source),
+              draft.endpoints.indices.contains(destination) else { return }
+        var endpoints = draft.endpoints
+        endpoints.insert(endpoints.remove(at: source), at: destination)
+        draft.endpoints = endpoints
+        endpointRevision &+= 1
+        reindexErrors {
+            $0.movingEndpointRow { row in
+                if row == source { return destination }
+                if source < row, row <= destination { return row - 1 }
+                if destination <= row, row < source { return row + 1 }
+                return row
+            }
         }
     }
 
-    /// Validates, then saves. Returns true only when the profile was saved.
-    func save() async -> Bool {
-        guard !saving, !importing, !discarded else { return false }
+    /// Describes a dragged server row: this editor, its current list, the row.
+    func endpointDragPayload(row: Int) -> String {
+        "\(dragID.uuidString)/\(endpointRevision)/\(row)"
+    }
+
+    /// Moves a dropped row, or refuses anything this list did not offer.
+    func dropEndpoint(_ payload: String, onto destination: Int) -> Bool {
+        guard let source = draft.endpoints.indices.first(where: { endpointDragPayload(row: $0) == payload }),
+              source != destination, draft.endpoints.indices.contains(destination) else { return false }
+        moveEndpoint(from: source, to: destination)
+        return true
+    }
+
+    func addPin() {
+        guard let count = draft.openConnect?.serverPins.count,
+              count < OpenConnectSettings.maximumServerPins else { return }
+        draft.openConnect?.serverPins.append("")
+        recheck()
+    }
+
+    func removePin(at index: Int) {
+        guard draft.openConnect?.serverPins.indices.contains(index) == true else { return }
+        draft.openConnect?.serverPins.remove(at: index)
+        reindexErrors { $0.movingPinRow { $0 == index ? nil : $0 > index ? $0 - 1 : $0 } }
+    }
+
+    // MARK: Saving
+
+    /// Validates, imports a chosen certificate file, then saves. Returns true
+    /// only when the profile was saved; a failed import saves nothing.
+    /// `passphrase` is used as in ``importPendingCertificate(passphrase:)``.
+    func save(passphrase: @MainActor () -> SecretBytes?) async -> Bool { await saveProfile(passphrase) != nil }
+
+    /// A saved profile and the connection attempt that follows its save.
+    struct SavedConnection {
+        let profileID: ProfileID
+        /// Its value is nil when Connect was not available and nothing was started.
+        let start: Task<AttemptStart?, Never>
+    }
+
+    /// Saves, then connects through the ordinary Connect once the settings
+    /// check that the save restarted has finished. Returns nil when nothing
+    /// was saved; the draft and its errors are then kept.
+    func saveAndConnect(passphrase: @MainActor () -> SecretBytes?) async -> SavedConnection? {
+        guard offersSaveAndConnect, let saved = await saveProfile(passphrase) else { return nil }
+        return SavedConnection(profileID: saved.id, start: Task { [model] in await model.connectOnceChecked(saved) })
+    }
+
+    /// Returns the exact profile this save wrote, or nil.
+    private func saveProfile(_ takePassphrase: @MainActor () -> SecretBytes?) async -> VPNProfile? {
+        guard !saving, !importing, !discarded else { return nil }
         fieldErrors = ProfileDraftValidator.validate(draft).errors
         formMessage = nil
-        guard fieldErrors.isEmpty else { return false }
+        guard fieldErrors.isEmpty else { return nil }
+        if hasPendingCertificate, appliesOnNextConnect {
+            // The save would be refused, so the passphrase stays in its field.
+            formMessage = .certificateNeedsIdle
+            return nil
+        }
         saving = true
         defer { saving = false }
-        switch await model.save(draft, mode: mode) {
+        if hasPendingCertificate {
+            let imported = await startChosenImport(takePassphrase)?.value ?? false
+            // Dismissed meanwhile: `discard` left the copies to this save.
+            if discarded { await discardOwnedImports() }
+            guard imported, !discarded else { return nil }
+        }
+        var stored: VPNProfile?
+        switch await model.save(draft, mode: mode, onStored: { stored = $0 }) {
         case .saved:
             // The persisted identity now belongs to the profile. Discard only
             // unused imports, including when another backend was selected.
             if draft.backend == .openConnect, let identity = draft.openConnect?.clientIdentityID {
                 importedIdentities.remove(identity)
             }
+            savedIdentity = draft.backend == .openConnect ? draft.openConnect?.clientIdentityID : nil
             let unused = importedIdentities
             importedIdentities.removeAll()
             for identity in unused { await discardImport(identity) }
-            return true
+            return stored
         case .invalid:
             if discarded { await discardOwnedImports() }
             fieldErrors = ProfileDraftValidator.validate(draft).errors
-            return false
+            return nil
         case .failed(let message):
             if case .profileStore = message { uncertainImports.formUnion(importedIdentities) }
             if discarded { await discardOwnedImports() }
             formMessage = message
-            return false
+            return nil
         }
     }
 }

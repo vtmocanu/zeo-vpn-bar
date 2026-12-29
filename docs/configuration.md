@@ -26,7 +26,8 @@ pin.
 Endpoints are ordered candidates. The engine tries the next candidate only
 after a transport failure before a certificate decision; pin rejection,
 authentication rejection and unsupported forms are terminal for that attempt.
-For portal mode, list every gateway the portal may return as an endpoint.
+For portal mode, list every gateway the portal may return as a server.
+The editor's General tab sets the order; the first server is tried first.
 A returned gateway whose host is absent is refused with `invalidAuthResult`.
 
 AnyConnect profiles can refer to an imported encrypted client identity by

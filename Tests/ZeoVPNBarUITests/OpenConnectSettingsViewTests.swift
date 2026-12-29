@@ -25,6 +25,11 @@ struct OpenConnectSettingsViewTests {
             let host = NSHostingView(rootView: OpenConnectSettingsSection(editor: editor))
             host.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
             host.layoutSubtreeIfNeeded()
+            for tab in ProfileEditorTab.allCases {
+                let full = NSHostingView(rootView: ProfileEditorView(editor: editor, tab: tab))
+                full.frame = NSRect(x: 0, y: 0, width: 720, height: 680)
+                full.layoutSubtreeIfNeeded()
+            }
         }
         // Construction/layout does not assert the hosted accessibility tree.
         #expect(editor.draft.openConnect?.serverPins == ["pin-sha256:AAAA"])

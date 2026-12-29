@@ -9,6 +9,42 @@ import VPNCore
 enum AXFixtures {
     static let productionTitle = "M9 production views"
     static let controlTitle = "M9 unfiltered control"
+    static let editorTitles: [ProfileEditorTab: String] = [
+        .general: "PRD 43 editor general", .signInAndTrust: "PRD 43 editor sign-in and trust",
+    ]
+    /// Names a screen reader must find on each editor tab. The tab strip and
+    /// the footer are on both; the hidden tab's controls are on neither.
+    static func editorNames(_ tab: ProfileEditorTab) -> [String] {
+        let shared = ["General", "Sign-in and trust", "Cancel", "Save", "Save and connect"]
+        switch tab {
+        case .general:
+            return shared + ["Server 1 host", "Server 1 port", "Remove server 1", "Move server 1 down",
+                             "Server 2 host", "Server 2 port", "Remove server 2", "Move server 2 up", "Add backup server"]
+        case .signInAndTrust:
+            // Before macOS 15 the card explains why there is no Import button.
+            let certificate: String
+            if #available(macOS 15, *) {
+                certificate = "Import client certificate"
+            } else {
+                certificate = UIText.clientIdentity(.importRequiresMacOS15)
+            }
+            return shared + [certificate, "Server pin 1", "Remove pin 1", "Add pin"]
+        }
+    }
+    static func editorHiddenName(_ tab: ProfileEditorTab) -> String {
+        tab == .general ? "Server pin 1" : "Server 1 host"
+    }
+    static func editorDraft() -> ProfileDraft {
+        var draft = ProfileDraft(displayName: "Profile A", endpoints: [
+            .init(host: "vpn.example.com", port: "443"), .init(host: "vpn-b.example.com", port: "8443"),
+        ])
+        draft.openConnect = OpenConnectDraft()
+        return draft
+    }
+    static func requireEditor(_ values: [String], tab: ProfileEditorTab) throws {
+        guard editorNames(tab).allSatisfy(values.contains) else { throw AXObservationFailure.missingExpectedText }
+        guard !values.contains(editorHiddenName(tab)) else { throw AXObservationFailure.unsafeText }
+    }
     static let rawMessage = "AX-message\nline\u{202E}direction"
     static let rawBanner = "AX-banner\rline\u{200B}hidden"
     static let rawError = "AX-error\u{2028}separator"
@@ -90,6 +126,14 @@ struct AXTextPolicy {
               GatewayDisplayText(AXFixtures.overdraw, maximumCharacters: 1024).value == AXFixtures.overdraw,
               AXFixtures.overdraw.unicodeScalars.count > AXFixtures.overdraw.count else { throw AXObservationFailure.unavailable }
         _ = try AXFixtures.form(); _ = try AXFixtures.details(); _ = try AXFixtures.popover()
+        for tab in ProfileEditorTab.allCases {
+            let names = AXFixtures.editorNames(tab)
+            try AXFixtures.requireEditor(names, tab: tab)
+            do { try AXFixtures.requireEditor(Array(names.dropLast()), tab: tab); throw AXObservationFailure.unavailable }
+            catch AXObservationFailure.missingExpectedText {}
+            do { try AXFixtures.requireEditor(names + [AXFixtures.editorHiddenName(tab)], tab: tab); throw AXObservationFailure.unavailable }
+            catch AXObservationFailure.unsafeText {}
+        }
     }
 }
 #endif
