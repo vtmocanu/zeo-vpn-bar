@@ -263,6 +263,62 @@ struct HonestyAndHygieneTests {
         }
     }
 
+    // MARK: Failure copy (PRD #42)
+
+    /// Claims the runtime's failure cause cannot back, each with a sentence
+    /// that makes it.
+    private static let bannedFailureClaims: [(pattern: String, planted: String)] = [
+        // Why a server's key is different.
+        (#"\b(renewed|rotated|replaced its|new (key|certificate)|key changed|changed its key)\b"#, "The server renewed its certificate."),
+        (#"\b(attack\w*|intercept\w*|man.in.the.middle|impersonat\w*|not safe)\b"#, "Someone may intercept this connection."),
+        // When in the attempt it happened, and what had been sent by then.
+        (#"\b(before|after|during|while) (\w+ ){0,3}(password|sign-in|signing in|handshake|connecting|connected)\b"#,
+         "Stopped before any password was sent."),
+        (#"\b(nothing|no password|no credential)s? (was|were) sent\b"#, "Nothing was sent."),
+        (#"\b(couldn't|could not) connect\b"#, "Couldn't connect"),
+        (#"\bno saved pin\b|\bany (saved )?pin\b"#, "The key matches no saved pin."),
+        (#"\b(certificate|key|pin) (has |is |was )?(expired|out of date)\b"#, "The server's certificate has expired."),
+        // What was done with the gateway's settings, and what cleanup did.
+        (#"\b(routes?|dns|names?|settings) (\w+ ){0,3}applied\b"#, "Routes and DNS were applied."),
+        (#"\b(released|removed|cleaned up) (everything|all)\b"#, "The helper released everything."),
+        (#"\bcleanup (is )?(finished|complete)"#, "Cleanup finished."),
+        // Facts the model does not hold.
+        (#"\b(first|next|backup) server\b"#, "The first server did not answer."),
+        (#"\b\d+ (s|seconds|minutes|h) ago\b"#, "Last tried 20 s ago"),
+    ]
+
+    private static func failureClaims(_ text: String) -> [String] {
+        bannedFailureClaims.map(\.pattern).filter {
+            text.range(of: $0, options: [.regularExpression, .caseInsensitive]) != nil
+        }
+    }
+
+    @Test("no failure text guesses a reason, a phase of the attempt or a finished cleanup")
+    func failureCopyClaims() throws {
+        for (pattern, planted) in Self.bannedFailureClaims {
+            #expect(Self.failureClaims(planted).contains(pattern), "\(planted)")
+        }
+        for cause in PopoverDisplayTests.failures + [.userCancelled] {
+            let retries: [ReconnectStatus] = [
+                .waiting(number: 1, next: .now), .trying(number: 1), .stopped(.policy(.triesUsed)),
+                .stopped(.policy(.hourlyLimit(.tries))), .stopped(.policy(.hourlyLimit(.signInAttempts))),
+                .stopped(.policy(.causeNotEligible(cause))), .stopped(.connectUnavailable(.unavailable(.helperNotReady))), .stopped(.refused),
+            ]
+            for retry in retries {
+                for text in StatusCardDisplayTests.texts(try StatusCardDisplayTests.card(.failed(cause), .connect, reconnect: retry)) {
+                    #expect(Self.failureClaims(text) == [], "\(text)")
+                }
+            }
+            for offersReplacement in [false, true] {
+                let copy = FailureCopy(cause, offersReplacement: offersReplacement)
+                let card = try StatusCardDisplayTests.card(.failed(cause), .connect, offersReplacement: offersReplacement)
+                for text in [copy.title, copy.explanation, copy.nextStep ?? ""] + StatusCardDisplayTests.texts(card) {
+                    #expect(Self.failureClaims(text) == [], "\(text)")
+                }
+            }
+        }
+    }
+
     // MARK: Sentinels (D11.6)
 
     @Test("after a full credential journey no view model contains a sentinel secret")

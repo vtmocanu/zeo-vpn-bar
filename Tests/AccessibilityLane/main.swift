@@ -7,6 +7,8 @@ import Foundation
 enum AccessibilityRole: String {
     case selfTest = "--self-test"
     case host = "--ui-host"
+    /// Only the main window, light and dark; the argument names the active one.
+    case mainWindow = "--main-window"
     case client = "--ax-client"
     case livePermissions = "--live-permissions"
     case liveCheck = "--live-check"
@@ -41,7 +43,10 @@ do {
         axReport("self-test", "pass", "fixture-types-and-attribute-policy-controls")
     case .host:
         guard CommandLine.arguments.count == 2 else { exit(64) }
-        try runAXHost()
+        try runAXHost(AXHost.init)
+    case .mainWindow:
+        guard CommandLine.arguments.count == 3, let active = MainWindowAppearance(rawValue: CommandLine.arguments[2]) else { exit(64) }
+        try runAXHost { MainWindowHost(directory: $0, active: active) }
     case .client:
         guard (3...4).contains(CommandLine.arguments.count), let pid = Int32(CommandLine.arguments[2]), pid > 1 else { exit(64) }
         let appPID: Int32?

@@ -222,7 +222,7 @@ func axObservationControls() throws {
 
 func axMissingRequiredControls() throws {
     let required = AXFixtures.requiredValues
-    guard required.count == 19, try AXMissingRequiredValues(observed: required, elements: 3).indices.isEmpty else {
+    guard required.count == 24, try AXMissingRequiredValues(observed: required, elements: 3).indices.isEmpty else {
         throw AXObservationFailure.identity
     }
     for count in [-1, 0, 4097] {
@@ -288,7 +288,7 @@ func axMissingRequiredControls() throws {
         throw AXObservationFailure.identity
     } catch let failure as AXStageFailure {
         guard failure.missingRequired?.indices == [14],
-              axFailureReason(failure) == prefix + "14:elements-3:strings-18" else { throw AXObservationFailure.identity }
+              axFailureReason(failure) == prefix + "14:elements-3:strings-" + String(required.count - 1) else { throw AXObservationFailure.identity }
     }
     let successful: [String] = try awaitAXProductionText(now: { time }, pause: {}, read: { required }, strings: { $0 }, elements: { _ in 3 })
     guard successful == required else { throw AXObservationFailure.identity }

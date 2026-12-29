@@ -74,7 +74,9 @@ enum AXFixtures {
     static var sanitizedValues: [String] { rawValues.map { GatewayDisplayText($0, maximumCharacters: 1024).value } }
     static var requiredValues: [String] {
         sanitizedValues + [diagnostic, "Connection details", "Diagnostics", "Received, not applied", "192.0.2.10/32", "1400", "domain.example.com", overdraw,
-                           "Server asks a question", "utun256 · 192.0.2.10", "Answer, AX-profile B", certificateWarning]
+                           "Server asks a question", "utun256 · 192.0.2.10", "Answer, AX-profile B",
+                           "Reported by the VPN gateway", "Waiting for the Keychain", "Try again",
+                           FailureCopy(.pinMismatch).explanation, "Cancel reconnecting", certificateWarning]
     }
     static let certificateWarning = "Client certificate expires today"
     static func form() throws -> GatewayAuthForm {
@@ -104,6 +106,14 @@ enum AXFixtures {
         ]
         return PopoverDisplay(header: MenuBarIconDisplay(storeStatus: .ready, rows: rows).header, content: .rows(rows),
                               pendingDeletions: nil, helper: HelperStatus.notIncludedInThisBuild.title, version: "0", canAddProfile: true)
+    }
+    static var statusCards: [StatusCardDisplay] {
+        let attempt = AttemptID(rawValue: "dddddddd-dddd-4ddd-8ddd-dddddddddddd")!
+        return [
+            StatusCardDisplay(state: .waitingForCredentialAccess(attempt), control: .cancel),
+            StatusCardDisplay(state: .failed(.pinMismatch), control: .connect),
+            StatusCardDisplay(state: .failed(.gatewayUnreachable), control: .connect, reconnect: .waiting(number: 1, next: .now)),
+        ]
     }
     static func details() throws -> ConnectionDetailsDisplay { ConnectionDetailsDisplay(try runtimeDetails()) }
     static func runtimeDetails() throws -> RuntimeConnectionDetails {

@@ -1,0 +1,100 @@
+import VPNRuntime
+
+/// What a profile's page says about an attempt that failed. The runtime gives
+/// a cause, not when it happened: several causes can also end a tunnel that
+/// was up, so no text says whether one was. Some causes also cover a reply
+/// the app did not get, and the texts say no more than that.
+struct FailureCopy: Equatable, Sendable {
+    let title: String
+    let explanation: String
+    let nextStep: String?
+
+    /// `offersReplacement` is true while the page offers to replace a saved
+    /// credential that the server rejected.
+    init(_ cause: RuntimeFailureCause, offersReplacement: Bool = false) {
+        switch cause {
+        case .userCancelled:
+            self.init(title: "Cancelled", "The connection attempt was cancelled.")
+        case .authenticationRejected:
+            self.init(
+                title: "Sign-in rejected",
+                "The sign-in was not accepted. Automatic reconnect does not try again after this.",
+                offersReplacement
+                    ? "If the saved credential is out of date, replace it."
+                    : "Check the username and what you enter, then try again."
+            )
+        case .helperDenied(.helper(let failure)):
+            self.init(
+                "The privileged helper did not confirm a request for this connection ("
+                    + UIText.cleanupCode(CleanupFailureCode(failure)) + ").",
+                "Check the helper's status, then try again."
+            )
+        case .helperDenied(.leaseIntentNotRecorded):
+            self.init("The helper lease for this connection could not be recorded on this Mac.", Self.tryAgain)
+        case .timedOut(.connecting):
+            self.init("The connection was not ready in time.", "Check this Mac's network connection, then try again.")
+        case .timedOut(.disconnecting):
+            self.init("The app timed out waiting for the VPN engine to stop.")
+        case .processExited(let status):
+            self.init(status.map { "The VPN engine exited (status \($0))." } ?? "The VPN engine exited.", Self.tryAgain)
+        case .cleanupFailed:
+            self.init("Cleanup of this connection failed.")
+        case .credentialStoreFailure(let status):
+            self.init("A saved credential could not be read. " + UIText.keychain(status: status), Self.tryAgain)
+        case .pinMismatch:
+            // Sign-in checks every saved pin, the tunnel only one of them, so
+            // the text does not say that no saved pin matches.
+            self.init(
+                "The server's public key failed this profile's pin check, so this attempt was stopped.",
+                "Verify the full public-key pin with your VPN administrator before changing it."
+            )
+        case .samlRequired:
+            self.init("The gateway requires browser sign-in, which this app does not support.", Self.askAdministrator)
+        case .unsupportedForm:
+            self.init("The gateway sent a sign-in form this app cannot show.", Self.askAdministrator)
+        case .gatewayUnreachable:
+            self.init(
+                "The gateway could not be reached.",
+                "Check this Mac's network connection and the servers of this profile, then try again."
+            )
+        case .gatewayRouteUnusable:
+            self.init(
+                "There was no usable route to the gateway.",
+                "Check this Mac's network connection and any other VPN on it, then try again."
+            )
+        case .runnerUntrusted:
+            self.init("The VPN engine's program failed verification.", "Install the app again, then try again.")
+        case .interfaceUnavailable:
+            self.init("The tunnel interface could not be set up.", "Disconnect a VPN you do not need, then try again.")
+        case .identityUnavailable:
+            self.init("The helper could not reserve a local user ID for the VPN engine.", "Disconnect a profile you do not need, then try again.")
+        case .identityFileFailed:
+            self.init("The client certificate could not be used.", "Choose Edit to check or import it again.")
+        case .launchFailed:
+            self.init("The VPN engine could not be started.", Self.tryAgain)
+        case .engineCrashed:
+            self.init("The VPN engine stopped unexpectedly, or its state could not be read.", Self.tryAgain)
+        case .engineExited:
+            self.init("The VPN engine exited.", Self.tryAgain)
+        case .helperStopped:
+            self.init("The VPN engine was not available through the helper.", "Check the helper's status, then try again.")
+        case .invalidMetadata:
+            self.init("The network settings for this connection could not be used.", "If this keeps happening, ask your VPN administrator.")
+        case .ipChangedOnReconnect:
+            self.init("The tunnel's address changed when the engine reconnected.", Self.tryAgain)
+        case .sessionRejected:
+            self.init("The gateway rejected the VPN session.", "Try again to start a new sign-in.")
+        case .invalidAuthResult:
+            self.init("The result of the sign-in could not be used.", Self.tryAgain)
+        }
+    }
+
+    private static let tryAgain = "Try again."
+    private static let askAdministrator = "Ask your VPN administrator for another way to sign in."
+
+    private init(title: String = "Connection failed", _ explanation: String, _ nextStep: String? = nil) {
+        self.title = title
+        self.explanation = explanation
+        self.nextStep = nextStep
+    }
+}

@@ -23,11 +23,6 @@ struct MainWindowView: View {
     }
 }
 
-enum SidebarItem: Hashable {
-    case profile(ProfileID)
-    case pendingDeletion(ProfileID)
-}
-
 /// Profiles and pending deletions, with the selected item's detail.
 struct ProfilesView: View {
     let model: AppModel
@@ -36,10 +31,13 @@ struct ProfilesView: View {
 
     var body: some View {
         NavigationSplitView {
-            List(selection: $selection) {
+            List(selection: Binding(
+                get: { selection },
+                set: { selection = SidebarItem.chosen($0, over: selection, profiles: model.profiles.map(\.id)) }
+            )) {
                 Section("Profiles") {
                     ForEach(model.profiles) { profile in
-                        Text(verbatim: sidebarName(profile))
+                        sidebarRow(profile)
                             .tag(SidebarItem.profile(profile.id))
                     }
                 }
@@ -52,12 +50,9 @@ struct ProfilesView: View {
                     }
                 }
             }
-            .toolbar {
-                Button("New Profile") {
-                    editor = ProfileEditor(model: model, mode: .create)
-                }
-                .disabled(model.profileEditingBlock != nil)
-            }
+            // Below the list, so it stays in view with any number of profiles.
+            .safeAreaInset(edge: .bottom, spacing: 0) { newProfile }
+            .navigationSplitViewColumnWidth(min: 190, ideal: 230, max: 340)
         } detail: {
             VStack(alignment: .leading, spacing: 12) {
                 StatusBanners(model: model)
@@ -65,6 +60,12 @@ struct ProfilesView: View {
                 Spacer(minLength: 0)
             }
             .padding()
+        }
+        .onChange(of: model.settledSidebar) { _, lists in
+            // The lists as published: the model's own may be newer by now.
+            if let lists {
+                selection = SidebarItem.settled(selection, profiles: lists.profiles, pending: lists.pending)
+            }
         }
         .sheet(item: $editor) { editor in
             ProfileEditorView(editor: editor) { selection = .profile($0) }
@@ -101,11 +102,29 @@ struct ProfilesView: View {
         }
     }
 
-    /// Without readable cleanup records, a listed profile may already be
-    /// pending deletion.
-    private func sidebarName(_ profile: VPNProfile) -> String {
-        let name = DisplayText.sanitize(profile.displayName)
-        return model.manifestInRecovery ? name + " (may be pending deletion)" : name
+    private func sidebarRow(_ profile: VPNProfile) -> some View {
+        SidebarRowView(
+            name: DisplayText.sanitize(profile.displayName),
+            status: ProfileStatusDisplay(
+                model.runtimeStates[profile.id] ?? .disconnected, details: model.connectionDetails[profile.id],
+                reconnect: model.shownReconnect(profile.id)
+            ),
+            mayBePendingDeletion: model.manifestInRecovery
+        )
+    }
+
+    private var newProfile: some View {
+        Button {
+            editor = ProfileEditor(model: model, mode: .create)
+        } label: {
+            Label("New Profile", systemImage: "plus")
+                .frame(maxWidth: .infinity)
+        }
+        .accessibilityLabel("New Profile")
+        .disabled(model.profileEditingBlock != nil)
+        .controlSize(.large)
+        .padding(10)
+        .background(.bar)
     }
 }
 

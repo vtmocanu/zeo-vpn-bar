@@ -14,6 +14,21 @@ struct PendingCleanupStep: Equatable, Sendable {
     let kind: Kind
     let status: CleanupStepStatus
 
+    /// How far the step is, for its symbol.
+    enum Outcome: Equatable, Sendable {
+        case done
+        case pending
+        case failed
+    }
+
+    var outcome: Outcome {
+        switch status {
+        case .completed: return .done
+        case .pending: return .pending
+        case .failed: return .failed
+        }
+    }
+
     var isPermanentFailure: Bool {
         if case .failed(retryable: false, _) = status { return true }
         return false
@@ -61,6 +76,18 @@ struct PendingDeletion: Identifiable, Equatable, Sendable {
         if let name { return DisplayText.sanitize(name) + " (" + shortID + ")" }
         return "Profile " + shortID
     }
+}
+
+/// One read of the pending deletions: its order, and the profiles then listed.
+struct CleanupRead: Equatable, Sendable {
+    let number: UInt64
+    let profiles: [ProfileID]
+}
+
+/// The profiles and the pending deletions that were read for them.
+struct SettledSidebar: Equatable, Sendable {
+    let profiles: [ProfileID]
+    let pending: [ProfileID]
 }
 
 /// How a profile edit ended.
@@ -117,28 +144,50 @@ extension AppModel {
     /// listed while the cleanup records need recovery: they cannot be read.
     func reloadCleanupLists() async {
         manifestInRecovery = await profileStore.manifestState == .recovery
+        let read = beginCleanupRead()
         guard storeStatus == .ready, !manifestInRecovery else {
+            cleanupReadShown = read.number
             pendingDeletions = []
             profilesWithLeaseRecords = []
             return
         }
         do {
             let entries = try await profileStore.cleanupEntries()
-            pendingDeletions = entries.map { entry in
+            let rows = entries.map { entry in
                 PendingDeletion(
                     id: entry.profileID,
                     name: namesSeen[entry.profileID],
                     steps: entry.steps.map(Self.step)
                 )
             }
+            guard showPendingDeletions(rows, from: read) else { return }
             let pending = Set(entries.map(\.profileID))
-            profilesWithLeaseRecords = Set(try await profileStore.leaseIntents().map(\.profileID))
-                .subtracting(pending)
+            let leased = Set(try await profileStore.leaseIntents().map(\.profileID))
+            guard cleanupReadShown == read.number else { return }
+            profilesWithLeaseRecords = leased.subtracting(pending)
         } catch let error as ProfileStoreError {
             storeMessage = .profileStore(error)
         } catch {
             storeMessage = .unexpected
         }
+    }
+
+    /// Call right before reading the pending deletions.
+    func beginCleanupRead() -> CleanupRead {
+        cleanupReadsBegun &+= 1
+        return CleanupRead(number: cleanupReadsBegun, profiles: profiles.map(\.id))
+    }
+
+    /// Shows the rows of one read and settles the sidebar with them. Refuses a
+    /// read that ends after a newer one was shown, or that began before the
+    /// profiles changed; the reload that changed them reads again. A deleted
+    /// profile's row can then not be lost to an older read.
+    func showPendingDeletions(_ rows: [PendingDeletion], from read: CleanupRead) -> Bool {
+        guard read.number > cleanupReadShown, read.profiles == profiles.map(\.id) else { return false }
+        cleanupReadShown = read.number
+        pendingDeletions = rows
+        settledSidebar = SettledSidebar(profiles: read.profiles, pending: rows.map(\.id))
+        return true
     }
 
     private static func step(_ step: CleanupStep) -> PendingCleanupStep {

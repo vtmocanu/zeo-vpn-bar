@@ -7,7 +7,7 @@ import VPNCore
 import VPNRuntime
 @testable import ZeoVPNBarUI
 
-private let renderDirectory = ProcessInfo.processInfo.environment["ZEOVPN_RENDER_DIR"]
+let renderDirectory = ProcessInfo.processInfo.environment["ZEOVPN_RENDER_DIR"]
 
 /// Writes the popover, the menu bar icon and the automatic reconnect views as
 /// images, for the side-by-side comparison with the design mock. Runs only when asked, with
@@ -17,7 +17,7 @@ private let renderDirectory = ProcessInfo.processInfo.environment["ZEOVPN_RENDER
 @Suite("Popover images", .enabled(if: renderDirectory != nil))
 @MainActor
 struct PopoverRenderTests {
-    private static func write(_ view: some View, _ name: String, _ appearance: NSAppearance.Name, size: NSSize? = nil) throws {
+    static func write(_ view: some View, _ name: String, _ appearance: NSAppearance.Name, size: NSSize? = nil) throws {
         let host = NSHostingView(rootView: view.background(Color(nsColor: .windowBackgroundColor)))
         host.appearance = NSAppearance(named: appearance)
         host.frame = NSRect(origin: .zero, size: size ?? host.fittingSize)
