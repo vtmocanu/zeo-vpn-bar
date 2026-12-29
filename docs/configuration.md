@@ -2,7 +2,9 @@
 
 Profile persistence uses atomic, versioned JSON and a separate cleanup manifest. The app loads profiles under `~/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar/ProfileStore/`. The editor supports OpenConnect settings and AnyConnect client-certificate import. Route and DNS policy application remains unavailable.
 
-Automatic reconnect is set for each profile, but it is not part of the profile: it is kept on this Mac only, in `local-preferences.json` in the same folder. Without that file the option is off for every profile. A damaged file also counts as off and is kept aside at the next change. A file with a newer schema version than the app knows is left untouched: the option counts as off, and changing it or restoring profiles from a backup is refused until the app is updated.
+Automatic reconnect is set for each profile, but it is not part of the profile: it is kept on this Mac only, in `local-preferences.json` in the same folder. A menu bar letter you chose for a profile is kept in the same file, as `menuBarLabel`. Without that file the option is off for every profile, and every profile has its default letter. A damaged file also counts as off and is kept aside at the next change. A file with a newer schema version than the app knows is left untouched: the option counts as off, and changing it or restoring profiles from a backup is refused until the app is updated. The same holds for the letters.
+
+A letter read from the file is reduced to at most two uppercase letters or digits and 16 bytes, and one with nothing left counts as not set. If two profiles have the same letter in the file, the first one in the profile list keeps it and the other gets its default.
 
 Each profile contains:
 

@@ -49,6 +49,9 @@ final class ProfileEditor {
     /// A write of the option failed and may still be on disk, so what the
     /// model reads back does not prove it: the next save writes again.
     private var reconnectOptionUnconfirmed = false
+    /// As typed; empty means the default. Saved like the option above.
+    private var menuBarLabelText: String
+    private var menuBarLabelUnconfirmed = false
     private(set) var fieldErrors: [ProfileField: ProfileFieldError] = [:]
     private(set) var formMessage: UIMessage?
     private(set) var saving = false
@@ -81,9 +84,11 @@ final class ProfileEditor {
         if case .edit(let id) = mode, let profile = model.profiles.first(where: { $0.id == id }) {
             draft = ProfileDraft(profile)
             reconnectAutomatically = model.localPreferences?.reconnectAutomatically(id) ?? false
+            menuBarLabelText = model.storedMenuBarLabels[id] ?? ""
             title = "Edit " + DisplayText.sanitize(profile.displayName)
         } else {
             draft = ProfileDraft()
+            menuBarLabelText = ""
             reconnectAutomatically = false
             title = mode == .create ? "New VPN" : "Edit VPN"
         }
@@ -125,6 +130,45 @@ final class ProfileEditor {
         set { edit(.displayName) { $0.displayName = newValue } }
     }
 
+    var typedMenuBarLabel: String {
+        get { menuBarLabelText }
+        set {
+            menuBarLabelText = newValue
+            recheck(marking: .menuBarLabel)
+        }
+    }
+
+    /// The letter this profile gets while the field is empty; nil when its
+    /// name has none that is free.
+    var defaultMenuBarLabel: String? {
+        let stored = model.storedMenuBarLabels
+        var own = ProfileID()
+        if case .edit(let id) = mode { own = id }
+        let draft = MenuBarLabels.Profile(id: own, name: draft.displayName)
+        var profiles = model.profiles.map {
+            $0.id == own ? draft : MenuBarLabels.Profile(id: $0.id, name: $0.displayName, stored: stored[$0.id])
+        }
+        if !profiles.contains(where: { $0.id == own }) { profiles.append(draft) }
+        return MenuBarLabels.effective(profiles)[own]
+    }
+
+    /// The letter as the icon will show it.
+    var menuBarLabelPreview: String? { ProfileLabel.normalized(menuBarLabelText) ?? defaultMenuBarLabel }
+
+    private var menuBarLabelError: ProfileFieldError? {
+        guard !menuBarLabelText.allSatisfy(\.isWhitespace) else { return nil }
+        guard let label = ProfileLabel.normalized(menuBarLabelText) else { return .invalidMenuBarLabel }
+        let stored = model.storedMenuBarLabels
+        guard let holder = model.profiles.first(where: { mode != .edit($0.id) && stored[$0.id] == label }) else { return nil }
+        return .menuBarLabelInUse(name: DisplayText.sanitize(holder.displayName))
+    }
+
+    private func currentErrors() -> [ProfileField: ProfileFieldError] {
+        var errors = ProfileDraftValidator.validate(draft).errors
+        errors[.menuBarLabel] = menuBarLabelError
+        return errors
+    }
+
     /// Applies one typed change and marks its field if the value is invalid.
     /// Other fields stay unmarked until they are edited or saved.
     func edit(_ field: ProfileField?, _ change: (inout ProfileDraft) -> Void) {
@@ -137,7 +181,7 @@ final class ProfileEditor {
     private func recheck(marking field: ProfileField? = nil) {
         var marked = Set(fieldErrors.keys)
         if let field { marked.insert(field) }
-        fieldErrors = ProfileDraftValidator.validate(draft).errors.filter { key, error in
+        fieldErrors = currentErrors().filter { key, error in
             if marked.contains(key) { return true }
             switch error {
             case .duplicateEndpoint: return field?.endpointRow != nil
@@ -153,7 +197,7 @@ final class ProfileEditor {
         let marked = Set(fieldErrors.keys.compactMap(newField))
         let showsEndpointErrors = fieldErrors.keys.contains { $0.endpointRow != nil }
         let showsPinErrors = fieldErrors.keys.contains { $0.pinRow != nil }
-        fieldErrors = ProfileDraftValidator.validate(draft).errors.filter { key, error in
+        fieldErrors = currentErrors().filter { key, error in
             switch error {
             case .duplicateEndpoint: showsEndpointErrors
             case .duplicateServerPin: showsPinErrors
@@ -493,7 +537,7 @@ final class ProfileEditor {
     /// Returns the exact profile this save wrote, or nil.
     private func saveProfile(_ takePassphrase: @MainActor () -> SecretBytes?) async -> VPNProfile? {
         guard !saving, !importing, !discarded else { return nil }
-        fieldErrors = ProfileDraftValidator.validate(draft).errors
+        fieldErrors = currentErrors()
         formMessage = nil
         guard fieldErrors.isEmpty else { return nil }
         if hasPendingCertificate, appliesOnNextConnect {
@@ -521,7 +565,7 @@ final class ProfileEditor {
             let unused = importedIdentities
             importedIdentities.removeAll()
             for identity in unused { await discardImport(identity) }
-            if let stored, let refusal = await saveReconnectOption(stored.id) {
+            if let stored, let refusal = await savePreferences(stored.id) {
                 // The profile exists now, so the next Save must edit it.
                 mode = .edit(stored.id)
                 title = "Edit " + DisplayText.sanitize(stored.displayName)
@@ -533,13 +577,42 @@ final class ProfileEditor {
             return stored
         case .invalid:
             if discarded { await discardOwnedImports() }
-            fieldErrors = ProfileDraftValidator.validate(draft).errors
+            fieldErrors = currentErrors()
             return nil
         case .failed(let message):
             if case .profileStore = message { uncertainImports.formUnion(importedIdentities) }
             if discarded { await discardOwnedImports() }
             formMessage = message
             return nil
+        }
+    }
+
+    /// Saves what is kept beside the profile. One that fails does not keep the
+    /// other from being saved.
+    private func savePreferences(_ id: ProfileID) async -> UIMessage? {
+        let refusals = [await saveReconnectOption(id), await saveMenuBarLabel(id)].compactMap { $0 }
+        return refusals.count > 1 ? .several(refusals) : refusals.first
+    }
+
+    /// Like ``saveReconnectOption(_:)``.
+    private func saveMenuBarLabel(_ id: ProfileID) async -> UIMessage? {
+        let label = ProfileLabel.normalized(menuBarLabelText)
+        guard menuBarLabelUnconfirmed || label != model.storedMenuBarLabels[id] else { return nil }
+        switch await model.setMenuBarLabel(label, for: id) {
+        case nil:
+            menuBarLabelUnconfirmed = false
+            return nil
+        case .localPreferences(let error)?:
+            if error == .newerVersion { menuBarLabelUnconfirmed = false }
+            if case .labelInUse(let holder) = error {
+                // Taken since the check at the start of this save.
+                let name = model.profiles.first { $0.id == holder }?.displayName ?? "Another VPN"
+                fieldErrors[.menuBarLabel] = .menuBarLabelInUse(name: DisplayText.sanitize(name))
+            }
+            return .menuBarLabelNotSaved(.localPreferences(error))
+        case let failure?:
+            menuBarLabelUnconfirmed = true
+            return .menuBarLabelUnconfirmed(failure)
         }
     }
 

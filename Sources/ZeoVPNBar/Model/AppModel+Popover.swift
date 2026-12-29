@@ -41,7 +41,7 @@ extension AppModel {
     }
 
     var menuBarIcon: MenuBarIconDisplay {
-        MenuBarIconDisplay(storeStatus: storeStatus, rows: popoverRows)
+        MenuBarIconDisplay(storeStatus: storeStatus, rows: popoverRows, storedLabels: storedMenuBarLabels)
     }
 
     var popoverDisplay: PopoverDisplay {

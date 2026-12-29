@@ -99,7 +99,7 @@ struct EditorChecks {
 
     func namesAndOrder() throws {
         let draft = try openDraft()
-        try requireOrder(Self.tabs + ["Name", "Engine", "Protocol", "Server 1 host", "Server 1 port",
+        try requireOrder(Self.tabs + ["Name", "Menu bar letter", "Engine", "Protocol", "Server 1 host", "Server 1 port",
                                       "Remove server 1", "Add backup server"] + Self.footer, absent: "Server pin 1")
         try show(tab: "Sign-in and trust", until: "Import client certificate")
         try requireOrder(Self.tabs + ["Import client certificate", "Add pin"] + Self.footer, absent: "Server 1 host")

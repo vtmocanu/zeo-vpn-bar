@@ -1,3 +1,5 @@
+import VPNCore
+
 /// What the menu bar icon and the popover header say about all profiles.
 struct MenuBarIconDisplay: Equatable, Sendable {
     enum Kind: CaseIterable, Equatable, Sendable {
@@ -12,8 +14,13 @@ struct MenuBarIconDisplay: Equatable, Sendable {
     let header: String?
     /// The status item's accessibility label.
     let summary: String
+    /// The letters beside the shield.
+    let labels: MenuBarLabels
 
-    init(storeStatus: StoreStatus, rows: [PopoverRowDisplay]) {
+    init(storeStatus: StoreStatus, rows: [PopoverRowDisplay], storedLabels: [ProfileID: String] = [:]) {
+        labels = storeStatus == .ready ? MenuBarLabels(rows.map {
+            .init(id: $0.id, name: $0.name, stored: storedLabels[$0.id], phase: $0.phase)
+        }) : .none
         let app = "Zeo VPN Bar: "
         switch storeStatus {
         case .loading:
@@ -39,7 +46,9 @@ struct MenuBarIconDisplay: Equatable, Sendable {
         let connected = count(.connected)
         let waiting = count(.needsUser)
         let failed = count(.failed)
-        let recovering = count(.recovering)
+        // A profile that needs the user is counted there only.
+        let connecting = rows.count { $0.phase == .connecting && $0.mark != .needsUser }
+        let reconnecting = rows.count { $0.phase == .reconnecting }
 
         // Attention outranks failed, and failed outranks connected.
         if waiting > 0 {
@@ -54,7 +63,15 @@ struct MenuBarIconDisplay: Equatable, Sendable {
         if waiting > 0 { parts.append(waiting == 1 ? "1 needs you" : "\(waiting) need you") }
         header = parts.joined(separator: " · ")
         if failed > 0 { parts.append("\(failed) failed") }
-        if recovering > 0 { parts.append("\(recovering) reconnecting") }
-        summary = app + parts.joined(separator: ", ")
+        if connecting > 0 { parts.append("\(connecting) connecting") }
+        if reconnecting > 0 { parts.append("\(reconnecting) reconnecting") }
+        guard connected > 0 else {
+            summary = app + parts.joined(separator: ", ")
+            return
+        }
+        // Every name, also of those the icon only counts.
+        let names = rows.filter { $0.mark == .connected }.map(\.name).joined(separator: ", ")
+        parts[0] = "Zeo VPN Bar, \(connected) connected: \(names)"
+        summary = parts.joined(separator: "; ")
     }
 }

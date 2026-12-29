@@ -756,8 +756,8 @@ drags a server to another place: nothing can promise where a drag ends once
 another window gets in the way.
 
 Not covered on the installed app: importing a certificate, dragging a server, ⌘Q, ⌘O, tab order, many
-profiles, Enter, reconnecting, a credential that could not be saved, and
-cleanup owed.
+profiles, Enter, reconnecting, a credential that could not be saved, the letters on the icon,
+and cleanup owed.
 
 ## Unattended live sessions
 

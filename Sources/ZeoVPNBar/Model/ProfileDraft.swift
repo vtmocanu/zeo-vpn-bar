@@ -40,6 +40,8 @@ struct ProfileDraft: Equatable, Sendable {
 /// The form field an error belongs to.
 enum ProfileField: Hashable, Sendable {
     case displayName
+    /// Not part of the profile; the editor checks it.
+    case menuBarLabel
     case endpointCount
     case host(Int)
     case port(Int)
@@ -83,6 +85,9 @@ enum ProfileField: Hashable, Sendable {
 
 enum ProfileFieldError: Equatable, Sendable {
     case invalidDisplayName
+    case invalidMenuBarLabel
+    /// `name` is the other profile's, ready to show.
+    case menuBarLabelInUse(name: String)
     case invalidEndpointCount
     case invalidHost
     case invalidPort
@@ -101,6 +106,8 @@ enum ProfileFieldError: Equatable, Sendable {
         switch self {
         case .invalidDisplayName:
             return "Enter a name of 1 to 80 characters (at most 256 bytes) without control characters or line breaks."
+        case .invalidMenuBarLabel: return "Enter 1 or 2 letters or digits, or leave the field empty for the default."
+        case .menuBarLabelInUse(let name): return "\(name) already has this menu bar letter. Choose another one."
         case .invalidEndpointCount:
             return "Add between 1 and 16 endpoints."
         case .invalidHost:
