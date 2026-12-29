@@ -1,89 +1,196 @@
 import SwiftUI
 import VPNCore
 
-/// The backend-selected settings seam. Other engines add their own section.
+extension OpenConnectProtocol {
+    var editorTitle: String {
+        switch self {
+        case .anyConnect: "AnyConnect compatible"
+        case .globalProtect: "GlobalProtect"
+        }
+    }
+}
+
+/// The backend-selected settings seam on the General tab: the protocol and
+/// the GlobalProtect entry. Other engines add their own section.
 struct OpenConnectSettingsSection: View {
     @Bindable var editor: ProfileEditor
 
-    private var settings: OpenConnectDraft { editor.draft.openConnect ?? OpenConnectDraft() }
-
     var body: some View {
-        Section("OpenConnect settings") {
-            if editor.draft.openConnect == nil {
-                Text("Connection settings are incomplete. Configure and save this profile before connecting.")
-                Button("Configure OpenConnect") { editor.configureOpenConnect() }
-            } else {
-                Picker("Protocol", selection: binding(\.engineProtocol)) {
-                    Text("AnyConnect compatible").tag(OpenConnectProtocol.anyConnect)
-                    Text("GlobalProtect").tag(OpenConnectProtocol.globalProtect)
-                }
-                if settings.engineProtocol == .globalProtect || settings.gpEntry != nil {
-                    Picker("GlobalProtect entry", selection: binding(\.gpEntry)) {
-                        Text("Choose an entry").tag(Optional<GlobalProtectEntry>.none)
-                        Text("Gateway").tag(Optional(GlobalProtectEntry.gateway))
-                        Text("Portal").tag(Optional(GlobalProtectEntry.portal))
-                    }
-                    error(.gpEntry)
-                    if settings.gpEntry == .portal {
-                        Text(verbatim: Self.portalHint)
-                            .font(.caption)
+        if let settings = editor.draft.openConnect {
+            VStack(alignment: .leading, spacing: 22) {
+                Picker("Protocol", selection: editor.openConnectBinding(\.engineProtocol)) {
+                    ForEach([OpenConnectProtocol.anyConnect, .globalProtect], id: \.self) { item in
+                        Text(verbatim: item.editorTitle).tag(item)
                     }
                 }
-                TextField("Username (optional)", text: binding(\.username))
-                error(.username)
-                if settings.engineProtocol == .anyConnect || !settings.authGroup.isEmpty {
-                    TextField("AnyConnect authentication group (optional)", text: binding(\.authGroup))
-                    error(.authGroup)
+                .fixedSize()
+                .disabled(editor.typeIsLocked)
+                if editor.pendingCertificateFile != nil {
+                    EditorNote("Import or cancel the chosen certificate file before changing the type.")
                 }
-                ForEach(settings.serverPins.indices, id: \.self) { index in
-                    HStack {
-                        TextField("Full server public-key pin", text: pinBinding(index))
-                        Button("Remove Pin") {
-                            guard editor.draft.openConnect?.serverPins.indices.contains(index) == true else { return }
-                            editor.draft.openConnect?.serverPins.remove(at: index)
+                if settings.engineProtocol == .globalProtect {
+                    entry(settings)
+                } else if settings.gpEntry != nil {
+                    VStack(alignment: .leading, spacing: 6) {
+                        EditorNote("The GlobalProtect entry chosen earlier does not apply to AnyConnect.")
+                        error(.gpEntry)
+                        Button("Clear GlobalProtect Entry") {
+                            editor.edit(.gpEntry) { $0.openConnect?.gpEntry = nil }
                         }
                     }
-                    error(.serverPin(index))
-                }
-                Button("Add Pin") { editor.draft.openConnect?.serverPins.append("") }
-                    .disabled(settings.serverPins.count >= OpenConnectSettings.maximumServerPins)
-                error(.serverPinCount)
-                Text("Use full pin-sha256: values. Prefixes and truncated pins are refused.")
-                    .font(.caption)
-                if settings.engineProtocol == .globalProtect, settings.clientIdentityID != nil {
-                    Text("GlobalProtect cannot use the selected AnyConnect client certificate.")
-                    Button("Remove Certificate") { Task { await editor.removeDraftIdentity() } }
-                    error(.clientIdentity)
-                }
-                if !editor.fieldErrors.isEmpty {
-                    Text("Fix the marked fields and try Save again.")
-                        .font(.caption)
                 }
             }
+            .disabled(editor.saving || editor.importing)
         }
-        .disabled(editor.saving || editor.importing)
     }
 
-    static let portalHint = "List every gateway the portal may hand over as an endpoint. A gateway whose host is not listed as an endpoint is refused."
-
-    private func binding<Value>(_ keyPath: WritableKeyPath<OpenConnectDraft, Value>) -> Binding<Value> {
-        Binding(get: { settings[keyPath: keyPath] }, set: { value in
-            guard var draft = editor.draft.openConnect else { return }
-            draft[keyPath: keyPath] = value
-            editor.draft.openConnect = draft
-        })
+    private func entry(_ settings: OpenConnectDraft) -> some View {
+        EditorGroup(title: "Connect to") {
+            Picker("GlobalProtect entry", selection: editor.openConnectBinding(\.gpEntry, marking: .gpEntry)) {
+                Text("Gateway").tag(Optional(GlobalProtectEntry.gateway))
+                Text("Portal").tag(Optional(GlobalProtectEntry.portal))
+            }
+            .pickerStyle(.radioGroup)
+            .horizontalRadioGroupLayout()
+            .labelsHidden()
+            switch settings.gpEntry {
+            case .gateway: EditorNote("You know the gateway address.")
+            case .portal: Text(verbatim: Self.portalHint).font(.caption).fixedSize(horizontal: false, vertical: true)
+            case nil: EmptyView()
+            }
+            error(.gpEntry)
+        }
     }
 
-    private func pinBinding(_ index: Int) -> Binding<String> {
-        Binding(get: { settings.serverPins.indices.contains(index) ? settings.serverPins[index] : "" }, set: { value in
+    static let portalHint = "The portal picks a gateway. List every gateway the portal may hand over as a server below. A gateway whose host is not listed is refused."
+
+    private func error(_ field: ProfileField) -> FieldErrorText { FieldErrorText(error: editor.fieldErrors[field]) }
+}
+
+/// The username, below the servers on the General tab.
+struct OpenConnectUsernameSection: View {
+    @Bindable var editor: ProfileEditor
+
+    var body: some View {
+        if editor.draft.openConnect != nil {
+            EditorGroup(title: "Username (optional)") {
+                TextField("Username (optional)", text: editor.openConnectBinding(\.username, marking: .username))
+                    .markedInvalid(editor.fieldErrors[.username])
+                    .frame(maxWidth: 320)
+                error(.username)
+                EditorNote("The password is asked when you connect, where you can choose to keep it in the Keychain.")
+            }
+            .disabled(editor.saving || editor.importing)
+        }
+    }
+
+    private func error(_ field: ProfileField) -> FieldErrorText { FieldErrorText(error: editor.fieldErrors[field]) }
+}
+
+/// The Sign-in and trust tab: authentication group, client certificate, pins.
+struct OpenConnectTrustSection<Certificate: View>: View {
+    @Bindable var editor: ProfileEditor
+    /// The AnyConnect client certificate's section.
+    @ViewBuilder let certificate: Certificate
+
+    var body: some View {
+        if let settings = editor.draft.openConnect {
+            VStack(alignment: .leading, spacing: 24) {
+                if settings.engineProtocol == .anyConnect || !settings.authGroup.isEmpty {
+                    EditorGroup(title: "How you sign in") {
+                        Text("Authentication group (optional)")
+                        TextField("AnyConnect authentication group (optional)",
+                                  text: editor.openConnectBinding(\.authGroup, marking: .authGroup))
+                            .markedInvalid(editor.fieldErrors[.authGroup])
+                            .frame(maxWidth: 320)
+                        error(.authGroup)
+                    }
+                    .disabled(editor.saving || editor.importing)
+                }
+                if settings.engineProtocol == .anyConnect {
+                    certificate
+                } else if settings.clientIdentityID != nil {
+                    EditorGroup(title: "Client certificate") {
+                        Text("GlobalProtect cannot use the selected AnyConnect client certificate.")
+                        Button("Remove Certificate") { Task { await editor.removeDraftIdentity() } }
+                        error(.clientIdentity)
+                    }
+                    .disabled(editor.saving || editor.importing)
+                }
+                pins(settings)
+                    .disabled(editor.saving || editor.importing)
+            }
+        } else {
+            EditorNote("Configure OpenConnect to set the sign-in and trust settings.")
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func pins(_ settings: OpenConnectDraft) -> some View {
+        EditorGroup(title: "Server identity", note: "Up to \(OpenConnectSettings.maximumServerPins) pins") {
+            Text("Zeo connects only to a server whose public key matches one of these pins. Get the pin from your VPN administrator.")
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(settings.serverPins.indices, id: \.self) { index in
+                HStack(spacing: 8) {
+                    TextField("Full server public-key pin", text: pin(index))
+                        .markedInvalid(editor.fieldErrors[.serverPin(index)])
+                        .fontDesign(.monospaced)
+                        .accessibilityLabel(Text(verbatim: "Server pin \(index + 1)"))
+                    Button { editor.removePin(at: index) } label: { Image(systemName: "xmark").frame(width: 18, height: 22) }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(Text(verbatim: "Remove pin \(index + 1)"))
+                        .help(Text(verbatim: "Remove pin \(index + 1)"))
+                }
+                error(.serverPin(index))
+            }
+            Button { editor.addPin() } label: { Label("Add pin", systemImage: "plus") }
+                .buttonStyle(.borderless)
+                .disabled(settings.serverPins.count >= OpenConnectSettings.maximumServerPins)
+            error(.serverPinCount)
+            EditorNote("Use full pin-sha256: values. Prefixes and truncated pins are refused.")
+        }
+    }
+
+    private func pin(_ index: Int) -> Binding<String> {
+        Binding(get: {
+            guard let pins = editor.draft.openConnect?.serverPins, pins.indices.contains(index) else { return "" }
+            return pins[index]
+        }, set: { value in
             guard editor.draft.openConnect?.serverPins.indices.contains(index) == true else { return }
-            editor.draft.openConnect?.serverPins[index] = value
+            editor.edit(.serverPin(index)) { $0.openConnect?.serverPins[index] = value }
         })
     }
 
-    @ViewBuilder private func error(_ field: ProfileField) -> some View {
-        if let error = editor.fieldErrors[field] {
-            Text(verbatim: error.text).foregroundStyle(.red).font(.caption)
+    private func error(_ field: ProfileField) -> FieldErrorText { FieldErrorText(error: editor.fieldErrors[field]) }
+}
+
+/// The footer notice for a profile without OpenConnect settings.
+struct OpenConnectIncompleteNotice: View {
+    let editor: ProfileEditor
+    let onConfigure: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Connection settings are incomplete. Configure and save this profile before connecting.")
+            EditorNote("Needs attention: " + ProfileEditorTab.signInAndTrust.title)
+            Button("Configure OpenConnect") {
+                editor.configureOpenConnect()
+                onConfigure()
+            }
+            .disabled(editor.saving || editor.importing)
         }
+    }
+}
+
+extension ProfileEditor {
+    /// Edits one OpenConnect setting, marking `field` if it became invalid.
+    func openConnectBinding<Value>(
+        _ keyPath: WritableKeyPath<OpenConnectDraft, Value>, marking field: ProfileField? = nil
+    ) -> Binding<Value> {
+        Binding(get: { (self.draft.openConnect ?? OpenConnectDraft())[keyPath: keyPath] }, set: { value in
+            guard self.draft.openConnect != nil else { return }
+            self.edit(field) { $0.openConnect?[keyPath: keyPath] = value }
+        })
     }
 }

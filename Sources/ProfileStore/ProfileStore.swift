@@ -30,7 +30,7 @@ public enum ManifestState: Equatable, Sendable {
 public actor ProfileStore {
     let paths: ProfileStorePaths
     private let migrators: [ProfileMigrator]
-    private let writer: AtomicFileWriter
+    let writer: AtomicFileWriter
 
     private var loaded = false
     private var recovery: RecoveryReport?
@@ -39,6 +39,9 @@ public actor ProfileStore {
     /// True when the manifest on disk failed to decode; the corrupt file is kept
     /// byte-identical and the in-memory manifest stays empty until recovery.
     private var manifestCorrupt = false
+
+    /// The local preferences as last read or written.
+    var localPreferencesFile = LocalPreferencesFile.missing
 
     /// Validates a PKCS#12 file before it is imported.
     let identityValidator: any ClientIdentityValidating
@@ -108,6 +111,7 @@ public actor ProfileStore {
     public func load() throws {
         try loadProfiles()
         loadManifest()
+        loadLocalPreferences()
         loaded = true
     }
 
@@ -429,8 +433,10 @@ public actor ProfileStore {
 
     // MARK: Recovery actions
 
-    /// Validates the backup, quarantines the corrupt original by copy (never
-    /// move), then atomically installs the backup as the new primary.
+    /// Validates the backup, clears every automatic flag in the local
+    /// preferences, quarantines the corrupt original by copy (never move), then
+    /// atomically installs the backup as the new primary. If the flags cannot be
+    /// cleared and confirmed, the profile files are not touched.
     public func restoreFromValidatedBackup() throws {
         try requireLoaded()
         guard recovery != nil else { throw ProfileStoreError.notInRecovery }
@@ -444,6 +450,7 @@ public actor ProfileStore {
         guard case .success(let restored) = ProfilesCodec.decodeStrict(backupData) else {
             throw ProfileStoreError.backupUnavailable
         }
+        try clearAutomaticActionsForRestore()
 
         // Retain the corrupt original (never move) before it is overwritten,
         // including when it is oversized (copied uncapped) so byte-retention
@@ -605,7 +612,7 @@ public actor ProfileStore {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    private func timestamp() -> String {
+    func timestamp() -> String {
         "\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(8))"
     }
 

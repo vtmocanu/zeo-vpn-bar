@@ -156,6 +156,25 @@ struct RouteReportDisplayTests {
             == "Route cleanup not confirmed")
     }
 
+    @Test("the popover row warns of owed cleanup only after the attempt ended, and while it is not confirmed")
+    @MainActor func popoverWarning() async throws {
+        let profile = try UIFixtures.profile("Profile A")
+        let h = try await M8UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.rig.paths.baseDirectory) }
+        #expect(h.model.popoverRows.first?.warning == nil)
+        var details = RuntimeConnectionDetails.empty
+        details.endedNetwork = EndedNetworkSummary(attemptID: AttemptID(), report: try report(retained: 1), cleanupConfirmed: false)
+        h.model.connectionDetails[profile.id] = details
+        #expect(h.model.popoverRows.first?.warning == "Route cleanup not confirmed (last seen: 1 protection route)")
+        details.endedNetwork?.cleanupConfirmed = true
+        h.model.connectionDetails[profile.id] = details
+        #expect(h.model.popoverRows.first?.warning == nil)
+        var running = RuntimeConnectionDetails(attemptID: AttemptID())
+        running.endedNetwork = EndedNetworkSummary(attemptID: AttemptID(), report: nil, cleanupConfirmed: false)
+        h.model.connectionDetails[profile.id] = running
+        #expect(h.model.popoverRows.first?.warning == nil)
+    }
+
     @Test("the route failure cause and the busy refusal have their own text")
     func causes() {
         #expect(RuntimeText.failure(.networkApplyFailed) == "the route plan failed")

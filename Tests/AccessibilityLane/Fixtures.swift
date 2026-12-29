@@ -9,6 +9,43 @@ import VPNCore
 enum AXFixtures {
     static let productionTitle = "M9 production views"
     static let controlTitle = "M9 unfiltered control"
+    static let editorTitles: [ProfileEditorTab: String] = [
+        .general: "PRD 43 editor general", .signInAndTrust: "PRD 43 editor sign-in and trust",
+    ]
+    /// Names a screen reader must find on each editor tab. The tab strip and
+    /// the footer are on both; the hidden tab's controls are on neither.
+    static func editorNames(_ tab: ProfileEditorTab) -> [String] {
+        let shared = ["General", "Sign-in and trust", "Cancel", "Save", "Save and connect"]
+        switch tab {
+        case .general:
+            return shared + ["Server 1 host", "Server 1 port", "Remove server 1", "Move server 1 down",
+                             "Server 2 host", "Server 2 port", "Remove server 2", "Move server 2 up", "Add backup server",
+                             "Start a new connection automatically if this one ends"]
+        case .signInAndTrust:
+            // Before macOS 15 the card explains why there is no Import button.
+            let certificate: String
+            if #available(macOS 15, *) {
+                certificate = "Import client certificate"
+            } else {
+                certificate = UIText.clientIdentity(.importRequiresMacOS15)
+            }
+            return shared + [certificate, "Server pin 1", "Remove pin 1", "Add pin"]
+        }
+    }
+    static func editorHiddenName(_ tab: ProfileEditorTab) -> String {
+        tab == .general ? "Server pin 1" : "Server 1 host"
+    }
+    static func editorDraft() -> ProfileDraft {
+        var draft = ProfileDraft(displayName: "Profile A", endpoints: [
+            .init(host: "vpn.example.com", port: "443"), .init(host: "vpn-b.example.com", port: "8443"),
+        ])
+        draft.openConnect = OpenConnectDraft()
+        return draft
+    }
+    static func requireEditor(_ values: [String], tab: ProfileEditorTab) throws {
+        guard editorNames(tab).allSatisfy(values.contains) else { throw AXObservationFailure.missingExpectedText }
+        guard !values.contains(editorHiddenName(tab)) else { throw AXObservationFailure.unsafeText }
+    }
     static let rawMessage = "AX-message\nline\u{202E}direction"
     static let rawBanner = "AX-banner\rline\u{200B}hidden"
     static let rawError = "AX-error\u{2028}separator"
@@ -21,7 +58,8 @@ enum AXFixtures {
     static let diagnostic = "AX-diagnostic **literal** [label](https://example.com)"
     static var sanitizedValues: [String] { rawValues.map { GatewayDisplayText($0, maximumCharacters: 1024).value } }
     static var requiredValues: [String] {
-        sanitizedValues + [diagnostic, "Connection details", "Diagnostics", "Received, not applied", "192.0.2.10/32", "1400", "domain.example.com", overdraw]
+        sanitizedValues + [diagnostic, "Connection details", "Diagnostics", "Received, not applied", "192.0.2.10/32", "1400", "domain.example.com", overdraw,
+                           "Server asks a question", "utun256 · 192.0.2.10", "Answer, AX-profile B"]
     }
     static func form() throws -> GatewayAuthForm {
         try GatewayAuthForm(promptID: ChallengePromptID(rawValue: 1)!, formID: GatewayFormID(rawValue: "_challenge")!,
@@ -32,7 +70,25 @@ enum AXFixtures {
                       kind: .select([.init(index: 3, label: rawOptionLabel)])),
             ])
     }
-    static func details() throws -> ConnectionDetailsDisplay {
+    static func popover() throws -> PopoverDisplay {
+        let attempt = AttemptID(rawValue: "dddddddd-dddd-4ddd-8ddd-dddddddddddd")!
+        func row(_ id: String, _ name: String, _ state: ProfileRuntimeState, _ control: ConnectControl) throws -> PopoverRowDisplay {
+            var details = try runtimeDetails()
+            details.attemptID = attempt
+            return PopoverRowDisplay(id: ProfileID(rawValue: id)!, name: name, state: state, details: details,
+                                     control: control, canRetryCleanup: true)
+        }
+        let rows = [
+            try row("00000000-0000-4000-8000-000000000021", "AX-profile A", .connected(attempt), .disconnect),
+            try row("00000000-0000-4000-8000-000000000022", "AX-profile B",
+                    .waitingForAuthentication(attempt, .engineChallenge(try form())), .cancel),
+            try row("00000000-0000-4000-8000-000000000023", "AX-profile C", .failed(.gatewayUnreachable), .connect),
+        ]
+        return PopoverDisplay(header: MenuBarIconDisplay(storeStatus: .ready, rows: rows).header, content: .rows(rows),
+                              pendingDeletions: nil, helper: HelperStatus.notIncludedInThisBuild.title, version: "0", canAddProfile: true)
+    }
+    static func details() throws -> ConnectionDetailsDisplay { ConnectionDetailsDisplay(try runtimeDetails()) }
+    static func runtimeDetails() throws -> RuntimeConnectionDetails {
         var value = RuntimeConnectionDetails.empty
         value.interfaceName = TunnelInterfaceName(rawValue: "utun256")!
         value.metadata = try EngineNetworkMetadata(
@@ -42,7 +98,7 @@ enum AXFixtures {
             ipv4SplitInclude: [], ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [],
             gatewayAddress: IPAddressLiteral(rawValue: "203.0.113.1")!, overflow: [])
         value.diagnostics = [EngineDiagnosticLine(rawValue: diagnostic)!]
-        return ConnectionDetailsDisplay(value)
+        return value
     }
 }
 
@@ -70,7 +126,15 @@ struct AXTextPolicy {
         guard AXFixtures.rawValues.allSatisfy({ !AXFixtures.sanitizedValues.contains($0) }),
               GatewayDisplayText(AXFixtures.overdraw, maximumCharacters: 1024).value == AXFixtures.overdraw,
               AXFixtures.overdraw.unicodeScalars.count > AXFixtures.overdraw.count else { throw AXObservationFailure.unavailable }
-        _ = try AXFixtures.form(); _ = try AXFixtures.details()
+        _ = try AXFixtures.form(); _ = try AXFixtures.details(); _ = try AXFixtures.popover()
+        for tab in ProfileEditorTab.allCases {
+            let names = AXFixtures.editorNames(tab)
+            try AXFixtures.requireEditor(names, tab: tab)
+            do { try AXFixtures.requireEditor(Array(names.dropLast()), tab: tab); throw AXObservationFailure.unavailable }
+            catch AXObservationFailure.missingExpectedText {}
+            do { try AXFixtures.requireEditor(names + [AXFixtures.editorHiddenName(tab)], tab: tab); throw AXObservationFailure.unavailable }
+            catch AXObservationFailure.unsafeText {}
+        }
     }
 }
 #endif

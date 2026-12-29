@@ -3,6 +3,7 @@ import AppKit
 import ApplicationServices
 import Darwin
 import Foundation
+@testable import ZeoVPNBarUI
 
 /// Internal test seam; the client always uses the actual Apple operations.
 struct AXReadOperations {
@@ -112,6 +113,20 @@ func runAXClient(hostPID: pid_t, developmentPID: pid_t?) throws {
         catch AXObservationFailure.unsafeText {}
     }
     axReport("hosted-accessibility", "pass", "production-attribute-text-sanitized-unfiltered-ax-control-rejected")
+    try withAXStage(.editorTabs) {
+        let host = AXUIElementCreateApplication(hostPID)
+        for tab in ProfileEditorTab.allCases {
+            try awaitAXObservation(timeoutFailure: .missingExpectedText) { () throws -> Void? in
+                let windows = try AXSnapshot.attribute(host, kAXWindowsAttribute) as? [AXUIElement] ?? []
+                guard let window = try windows.first(where: {
+                    try AXSnapshot.attribute($0, kAXTitleAttribute) as? String == AXFixtures.editorTitles[tab]
+                }) else { return nil }
+                try AXFixtures.requireEditor(try AXSnapshot.read(window, coverage: coverage).strings, tab: tab)
+                return ()
+            }
+        }
+    }
+    axReport("editor-tabs", "pass", "tabs-server-rows-move-remove-and-pin-controls-named")
     if let developmentPID {
         try withAXStage(.developmentApp) {
             guard developmentPID != hostPID, let app = NSRunningApplication(processIdentifier: developmentPID),

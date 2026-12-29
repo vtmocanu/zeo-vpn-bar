@@ -7,10 +7,11 @@ import ProfileStore
 import VPNCore
 import VPNRuntime
 
-/// Both callbacks enqueue into this stream, preserving each runtime's order.
+/// All callbacks enqueue into this stream, preserving each runtime's order.
 enum RuntimeEvent: Sendable {
     case state(ProfileID, ProfileRuntimeState)
     case details(ProfileID, RuntimeConnectionDetails)
+    case ended(ProfileID, AttemptEndReport)
 }
 
 /// Whether the profile store could be loaded, and in which state.
@@ -59,6 +60,8 @@ final class AppModel {
     /// Fail-closed until the store has been read.
     var manifestInRecovery = true
     var profiles: [VPNProfile] = []
+    /// Nil until the store has been read; every option then counts as off.
+    var localPreferences: LocalPreferences?
     var pendingDeletions: [PendingDeletion] = []
     /// Live profiles with helper lease records still outstanding.
     var profilesWithLeaseRecords: Set<ProfileID> = []
@@ -72,6 +75,8 @@ final class AppModel {
     /// Why the last cleanup resume was refused, if it was.
     var cleanupResumeMessage: UIMessage?
     var notice: UINotice?
+    /// What the popover asked the main window to show; the window takes it once.
+    var windowRequest: WindowRequest?
     /// Display names seen this session, so a pending deletion can still be
     /// named after its profile left the catalog.
     @ObservationIgnored var namesSeen: [ProfileID: String] = [:]
@@ -80,6 +85,9 @@ final class AppModel {
 
     /// The latest state per profile, in runtime order.
     var runtimeStates: [ProfileID: ProfileRuntimeState] = [:]
+    /// Advanced each time a profile's state changes, so a caller can tell that
+    /// a state ended even if an equal one follows later.
+    var runtimeStateRevisions: [ProfileID: UInt64] = [:]
     var connectionDetails: [ProfileID: RuntimeConnectionDetails] = [:]
     @ObservationIgnored var detailsGeneration: [ProfileID: UInt64] = [:]
     /// Open `logs --follow` connections, keyed by registration identity.
@@ -93,11 +101,29 @@ final class AppModel {
     var profileMessages: [ProfileID: UIMessage] = [:]
     var profileReadiness: [ProfileID: ProfileReadinessDisplay] = [:]
     @ObservationIgnored var readinessGeneration: UInt64 = 0
+    /// The newest generation whose query ended, and who waits for the next.
+    @ObservationIgnored var settledReadinessGeneration: UInt64 = 0
+    @ObservationIgnored var readinessWaiters: [CheckedContinuation<Void, Never>] = []
     /// Covers a connect call before its runtime state reaches the mirror.
     var connectionStarts: [ProfileID: Int] = [:]
     /// Held through identity persistence and cleanup, independently of queries.
     var identitySaves: Set<ProfileID> = []
     var identityCleanupFailures: [ClientIdentityID: UIMessage] = [:]
+
+    // MARK: Automatic reconnect
+
+    @ObservationIgnored private(set) lazy var reconnect = makeReconnectSupervisor()
+    /// Requests to turn the option off that are still being saved.
+    @ObservationIgnored var reconnectOffRequests: [ProfileID: Int] = [:]
+    /// Test seam: awaited after a change of the option was written, before it
+    /// is read back.
+    @ObservationIgnored var beforePreferencesReadback: (@MainActor () async -> Void)?
+    /// The clocks and the wait of the retry delays; tests replace them before
+    /// the model starts.
+    @ObservationIgnored var reconnectNow: @MainActor () -> ReconnectClockReading = { .current() }
+    @ObservationIgnored var reconnectSleep: @Sendable (Duration) async throws -> Void = {
+        try await Task.sleep(for: $0, clock: .continuous)
+    }
 
     // MARK: Credentials
 
@@ -109,8 +135,8 @@ final class AppModel {
     var forgetFailures: [CredentialKey: Int32] = [:]
     /// Secrets submitted without Remember for the current attempt.
     var memoryOnly: Set<MemoryOnlyCredential> = []
-    /// Slots whose Remember starts checked in the next prompt (replacement).
-    var rememberPresets: [ProfileID: Set<CredentialSlotID>] = [:]
+    /// Slots whose Remember starts checked in the attempt's prompt (replacement).
+    var rememberPresets: [AttemptID: Set<CredentialSlotID>] = [:]
 
     // MARK: Helper
 
@@ -211,6 +237,9 @@ final class AppModel {
             },
             detailsObserver: { profileID, details in
                 continuation.yield(.details(profileID, details))
+            },
+            attemptEndObserver: { profileID, report in
+                continuation.yield(.ended(profileID, report))
             }
         )
         drain = Task { [weak self] in
@@ -259,15 +288,19 @@ final class AppModel {
         await reloadLists()
     }
 
-    /// Reads both states before publishing either, so no gate opens on a
-    /// half-read store.
+    /// Reads both states and the preferences before publishing either state,
+    /// so no gate opens on a half-read store.
     func readStoreState() async {
         let state = await profileStore.state
         let manifest = await profileStore.manifestState
+        await readLocalPreferences()
         manifestInRecovery = manifest == .recovery
         switch state {
-        case .ready: storeStatus = .ready
-        case .recovery(let report): storeStatus = .recovery(report)
+        case .ready:
+            storeStatus = .ready
+        case .recovery(let report):
+            reconnect.disarmAll()
+            storeStatus = .recovery(report)
         }
     }
 
@@ -294,6 +327,9 @@ final class AppModel {
             connectionDetails[id] = details
             notifyControlFollowers(id, details)
             return
+        case .ended(let id, let report):
+            reconnect.attemptEnded(id, report)
+            return
         case .state(let id, let value):
             profileID = id
             state = value
@@ -315,12 +351,13 @@ final class AppModel {
     }
 
     private func apply(_ profileID: ProfileID, _ state: ProfileRuntimeState) {
+        let previous = runtimeStates[profileID]?.attemptID
+        if runtimeStates[profileID] != state { runtimeStateRevisions[profileID, default: 0] &+= 1 }
         runtimeStates[profileID] = state
+        reconnect.stateChanged(profileID, state)
         let current = state.attemptID
         memoryOnly = memoryOnly.filter { $0.profileID != profileID || $0.attemptID == current }
-        if current == nil {
-            rememberPresets[profileID] = nil
-        }
+        if let previous, previous != current { rememberPresets[previous] = nil }
     }
 
     /// Seeds a state for profiles the runtime has not reported on yet.

@@ -67,8 +67,14 @@ struct ProfilesView: View {
             .padding()
         }
         .sheet(item: $editor) { editor in
-            ProfileEditorView(editor: editor)
+            ProfileEditorView(editor: editor) { selection = .profile($0) }
         }
+        .modifier(WindowRequestConsumer(model: model, editorIsOpen: editor != nil) { request in
+            switch request {
+            case .profile(let id): selection = .profile(id)
+            case .newProfile: editor = ProfileEditor(model: model, mode: .create)
+            }
+        })
     }
 
     @ViewBuilder
@@ -76,13 +82,17 @@ struct ProfilesView: View {
         switch selection {
         case .profile(let id):
             if let profile = model.profiles.first(where: { $0.id == id }) {
+                // A question about one profile, such as Delete, must close with
+                // it and never carry over to the next one selected.
                 ProfileDetailView(model: model, profile: profile) { editor = ProfileEditor(model: model, mode: .edit(id)) }
+                    .id(id)
             } else {
                 Text("Select a profile.")
             }
         case .pendingDeletion(let id):
             if let row = model.pendingDeletions.first(where: { $0.id == id }) {
                 PendingDeletionView(model: model, row: row)
+                    .id(id)
             } else {
                 Text("Select a profile.")
             }

@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Window, helper</title>
+</head>
+<body>
+
+<style>
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased;background:#FFFFFF}
+a{color:#0B63CE}a:hover{color:#084A9C}
+button{font-family:inherit;cursor:pointer}
+</style>
+
+<div style="min-height: 1220px; box-sizing: border-box; padding: 28px 32px 36px; display: flex; flex-direction: column; gap: 20px; color: #1D1D1F">
+  <header style="display: flex; flex-direction: column; gap: 4px; max-width: 720px">
+    <h1 style="margin: 0; font-size: 26px; font-weight: 700; letter-spacing: -0.01em">Helper</h1>
+    <span style="font-size: 13px; line-height: 1.5; color: #5F6368">A small background service with administrator rights. It is the only part of Zeo that creates tunnels and changes network settings, one lease per connected profile.</span>
+  </header>
+
+  <section aria-label="Current status" style="background: #EEF7F1; border: 1px solid #BFDFCB; border-radius: 12px; padding: 18px 20px; display: flex; flex-wrap: wrap; align-items: center; gap: 16px">
+    <span aria-hidden="true" style="width: 14px; height: 14px; border-radius: 50%; background: #1A7F45; flex: none"></span>
+    <div style="flex: 1 1 320px; display: flex; flex-direction: column; gap: 3px">
+      <span style="font-size: 18px; font-weight: 650; color: #125C32">Ready</span>
+      <span style="font-size: 13px; color: #3C4047">Version matches this app · holding 1 lease, for Work VPN</span>
+    </div>
+    <div style="display: flex; gap: 8px">
+      <button style="height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid #C4C8CF; background: #FFFFFF; font-size: 13px; color: #1D1D1F">Check again</button>
+      <button style="height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid #C4C8CF; background: #FFFFFF; font-size: 13px; color: #B3261E">Remove helper…</button>
+    </div>
+  </section>
+  <span style="font-size: 12.5px; color: #5F6368; margin-top: -10px">Remove is refused while any profile has an attempt in progress, including sign-in and disconnecting, and names those profiles.</span>
+
+  <h2 style="margin: 8px 0 0; font-size: 14px; font-weight: 650">Every other state, and its one next step</h2>
+
+  <section style="border: 1px solid #E1E4E9; border-radius: 12px; display: flex; flex-direction: column">
+    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 14px 18px">
+      <div style="flex: 1 1 380px; display: flex; flex-direction: column; gap: 3px"><span style="font-size: 14px; font-weight: 600">Not installed</span><span style="font-size: 12.5px; line-height: 1.45; color: #5F6368">Connecting needs the helper. macOS will ask you to approve it once.</span></div>
+      <button style="height: 32px; padding: 0 14px; border-radius: 8px; border: none; background: #0B63CE; font-size: 13px; font-weight: 600; color: #FFFFFF">Install helper…</button>
+    </div>
+    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 14px 18px; border-top: 1px solid #EEF0F3; background: #FFFBF3">
+      <div style="flex: 1 1 380px; display: flex; flex-direction: column; gap: 3px"><span style="font-size: 14px; font-weight: 600; color: #5C3200">Waiting for your approval</span><span style="font-size: 12.5px; line-height: 1.45; color: #3C4047">In System Settings, open General, then Login Items and Extensions, and turn on Zeo VPN Bar. This page updates by itself.</span></div>
+      <button style="height: 32px; padding: 0 14px; border-radius: 8px; border: none; background: #0B63CE; font-size: 13px; font-weight: 600; color: #FFFFFF">Open System Settings</button>
+    </div>
+    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 14px 18px; border-top: 1px solid #EEF0F3">
+      <div style="flex: 1 1 380px; display: flex; flex-direction: column; gap: 3px"><span style="font-size: 14px; font-weight: 600">Paused</span><span style="font-size: 12.5px; line-height: 1.45; color: #5F6368">An earlier removal paused it. It serves no connections until you resume it.</span></div>
+      <button style="height: 32px; padding: 0 14px; border-radius: 8px; border: none; background: #0B63CE; font-size: 13px; font-weight: 600; color: #FFFFFF">Resume helper</button>
+    </div>
+    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 14px 18px; border-top: 1px solid #EEF0F3">
+      <div style="flex: 1 1 380px; display: flex; flex-direction: column; gap: 3px"><span style="font-size: 14px; font-weight: 600">Not responding</span><span style="font-size: 12.5px; line-height: 1.45; color: #5F6368">Installed, but it has not answered for a minute. <a href="window-helper.html" style="font-weight: 500; text-decoration: none">How to restart it</a></span></div>
+      <button style="height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 13px; color: #1D1D1F">Check again</button>
+    </div>
+    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 14px 18px; border-top: 1px solid #EEF0F3">
+      <div style="flex: 1 1 380px; display: flex; flex-direction: column; gap: 3px"><span style="font-size: 14px; font-weight: 600">Incompatible</span><span style="font-size: 12.5px; line-height: 1.45; color: #5F6368">The installed helper cannot be used by this app.</span></div>
+      <button style="height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 13px; color: #1D1D1F">Open System Settings</button>
+    </div>
+    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 14px 18px; border-top: 1px solid #EEF0F3">
+      <div style="flex: 1 1 380px; display: flex; flex-direction: column; gap: 3px"><span style="font-size: 14px; font-weight: 600">Removing</span><span style="font-size: 12.5px; line-height: 1.45; color: #5F6368">Paused, releasing every lease, then unregistering. No action until it ends.</span></div>
+      <span style="font-size: 12.5px; color: #5F6368">In progress…</span>
+    </div>
+    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 14px 18px; border-top: 1px solid #EEF0F3">
+      <div style="flex: 1 1 380px; display: flex; flex-direction: column; gap: 3px"><span style="font-size: 14px; font-weight: 600">Unreachable or untrusted</span><span style="font-size: 12.5px; line-height: 1.45; color: #5F6368">Zeo could not confirm that the installed helper is its own, so it will not use it.</span></div>
+      <button style="height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 13px; color: #1D1D1F">Check again</button>
+    </div>
+    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 14px 18px; border-top: 1px solid #EEF0F3">
+      <div style="flex: 1 1 380px; display: flex; flex-direction: column; gap: 3px"><span style="font-size: 14px; font-weight: 600">Not included in this build</span><span style="font-size: 12.5px; line-height: 1.45; color: #5F6368">This copy of the app has no helper, so it cannot connect. No action is offered.</span></div>
+      <span style="font-size: 12.5px; color: #5F6368">Nothing to do here</span>
+    </div>
+    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 14px 18px; border-top: 1px solid #EEF0F3">
+      <div style="flex: 1 1 380px; display: flex; flex-direction: column; gap: 3px"><span style="font-size: 14px; font-weight: 600">Removal needs attention</span><span style="font-size: 12.5px; line-height: 1.45; color: #5F6368">The removal stopped part way and the helper is paused. Resume it to keep using it, or try the removal again.</span></div>
+      <button style="height: 32px; padding: 0 14px; border-radius: 8px; border: none; background: #0B63CE; font-size: 13px; font-weight: 600; color: #FFFFFF">Resume helper</button>
+    </div>
+    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 14px 18px; border-top: 1px solid #EEF0F3; background: #FDF6F5; border-radius: 0 0 12px 12px">
+      <div style="flex: 1 1 380px; display: flex; flex-direction: column; gap: 3px"><span style="font-size: 14px; font-weight: 600; color: #8C1D17">Removal did not finish</span><span style="font-size: 12.5px; line-height: 1.45; color: #3C4047">Lease records remain for Staging and Lab, so the helper stays paused. Retry first. Remove anyway leaves those records behind until the helper is installed again.</span></div>
+      <div style="display: flex; gap: 8px">
+        <button style="height: 32px; padding: 0 14px; border-radius: 8px; border: none; background: #0B63CE; font-size: 13px; font-weight: 600; color: #FFFFFF">Retry</button>
+        <button style="height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 13px; color: #B3261E">Remove anyway…</button>
+      </div>
+    </div>
+  </section>
+
+  <section style="border: 1px solid #D5D8DE; border-radius: 14px; padding: 20px; display: flex; flex-direction: column; gap: 10px; max-width: 520px; box-shadow: 0 10px 30px rgba(20,24,32,0.14)">
+    <span style="font-size: 12px; font-weight: 600; color: #5F6368; letter-spacing: 0.04em">DIALOG BEFORE INSTALLING</span>
+    <span style="font-size: 16px; font-weight: 650">Install the helper?</span>
+    <span style="font-size: 13px; line-height: 1.5">It runs with administrator rights so it can manage network resources for each profile. macOS asks you to approve it in System Settings. You can remove it here at any time.</span>
+    <div style="display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px"><button style="height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 13px; color: #1D1D1F">Cancel</button><button style="height: 32px; padding: 0 16px; border-radius: 8px; border: none; background: #0B63CE; font-size: 13px; font-weight: 600; color: #FFFFFF">Install</button></div>
+  </section>
+</div>
+
+</body>
+</html>

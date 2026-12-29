@@ -4,6 +4,7 @@ import Foundation
 enum AXObservationStage: String {
     case windows, productionText = "production-text", controlText = "control-text"
     case controlSafety = "control-safety", developmentApp = "development-app"
+    case editorTabs = "editor-tabs"
 }
 
 struct AXStageFailure: Error {
@@ -141,7 +142,8 @@ func axObservationControls() throws {
         var description: String { "sentinel-AX-string" }
     }
     let stages: [(AXObservationStage, String)] = [(.windows, "windows"), (.productionText, "production-text"),
-        (.controlText, "control-text"), (.controlSafety, "control-safety"), (.developmentApp, "development-app")]
+        (.controlText, "control-text"), (.controlSafety, "control-safety"), (.developmentApp, "development-app"),
+        (.editorTabs, "editor-tabs")]
     let causes: [(AXObservationFailure, String)] = [(.missingExpectedText, "missingExpectedText"), (.unsafeText, "unsafeText"),
         (.unavailable, "unavailable"), (.limit, "limit"), (.untrusted, "untrusted"), (.identity, "identity")]
     for (stage, name) in stages {
@@ -220,7 +222,7 @@ func axObservationControls() throws {
 
 func axMissingRequiredControls() throws {
     let required = AXFixtures.requiredValues
-    guard required.count == 15, try AXMissingRequiredValues(observed: required, elements: 3).indices.isEmpty else {
+    guard required.count == 18, try AXMissingRequiredValues(observed: required, elements: 3).indices.isEmpty else {
         throw AXObservationFailure.identity
     }
     for count in [-1, 0, 4097] {
@@ -286,7 +288,7 @@ func axMissingRequiredControls() throws {
         throw AXObservationFailure.identity
     } catch let failure as AXStageFailure {
         guard failure.missingRequired?.indices == [14],
-              axFailureReason(failure) == prefix + "14:elements-3:strings-14" else { throw AXObservationFailure.identity }
+              axFailureReason(failure) == prefix + "14:elements-3:strings-17" else { throw AXObservationFailure.identity }
     }
     let successful: [String] = try awaitAXProductionText(now: { time }, pause: {}, read: { required }, strings: { $0 }, elements: { _ in 3 })
     guard successful == required else { throw AXObservationFailure.identity }

@@ -1,0 +1,275 @@
+import AppKit
+import SwiftUI
+import VPNCore
+
+/// The menu bar popover over the live model.
+struct PopoverView: View {
+    let model: AppModel
+    @State private var actions: PopoverActions
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismiss) private var dismiss
+
+    init(model: AppModel) {
+        self.model = model
+        _actions = State(initialValue: PopoverActions(model: model))
+    }
+
+    var body: some View {
+        PopoverContentView(
+            display: model.popoverDisplay,
+            refusal: actions.refusal(for:),
+            perform: { action, id in Task { await actions.perform(action, on: id) } },
+            open: open,
+            quit: model.quitFromMenu
+        )
+    }
+
+    private func open(_ request: WindowRequest?) {
+        if let request { model.requestWindow(request) }
+        dismiss()
+        openWindow(id: MainWindow.id)
+        NSApp.activate()
+    }
+}
+
+/// The popover's content. It reads values only, so it can be shown without a
+/// running model.
+struct PopoverContentView: View {
+    let display: PopoverDisplay
+    let refusal: (ProfileID) -> String?
+    let perform: (PopoverActions.Action, ProfileID) -> Void
+    /// Opens the main window, on what is asked for when given.
+    let open: (WindowRequest?) -> Void
+    let quit: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            Divider()
+            content
+            if let pending = display.pendingDeletions {
+                Divider()
+                Text(verbatim: pending)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+            }
+            Divider()
+            HStack {
+                Text(verbatim: display.helper)
+                Spacer()
+                Text(verbatim: "Version " + display.version)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            Divider()
+            footer
+        }
+        .frame(width: 372)
+    }
+
+    private var header: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Zeo VPN")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                if let counts = display.header {
+                    Text(verbatim: counts)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            Button { open(.newProfile) } label: { Image(systemName: "plus") }
+                .accessibilityLabel("New profile")
+                .help("New profile")
+                .disabled(!display.canAddProfile)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch display.content {
+        case .loading:
+            Text("Loading profiles…")
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(20)
+        case .storageNeedsAttention:
+            VStack(spacing: 10) {
+                Text("Profile storage needs attention")
+                Button("Open") { open(nil) }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(20)
+        case .empty:
+            VStack(spacing: 10) {
+                Text("No VPNs yet").font(.headline)
+                Button("Add a VPN") { open(.newProfile) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!display.canAddProfile)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(20)
+        case .rows(let rows):
+            // Scrolls only when the rows do not fit, so the header and the
+            // footer always stay on screen.
+            ViewThatFits(in: .vertical) {
+                list(rows)
+                ScrollView { list(rows) }
+            }
+            .frame(maxHeight: 440)
+        }
+    }
+
+    private func list(_ rows: [PopoverRowDisplay]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(rows) { row in
+                if row.id != rows.first?.id { Divider() }
+                PopoverRowView(row: row, refusal: refusal(row.id), perform: { perform($0, row.id) }, open: { open(.profile(row.id)) })
+            }
+        }
+    }
+
+    private var footer: some View {
+        VStack(spacing: 0) {
+            Button { open(nil) } label: { footerLabel("Open Zeo VPN Bar…", "⌘O") }
+                .keyboardShortcut("o")
+            Button(action: quit) { footerLabel("Quit", "⌘Q") }
+                .keyboardShortcut("q")
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+    }
+
+    private func footerLabel(_ title: String, _ shortcut: String) -> some View {
+        HStack {
+            Text(verbatim: title)
+            Spacer()
+            Text(verbatim: shortcut)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+        }
+        .padding(.vertical, 6)
+        .contentShape(Rectangle())
+    }
+}
+
+struct PopoverRowView: View {
+    let row: PopoverRowDisplay
+    let refusal: String?
+    let perform: (PopoverActions.Action) -> Void
+    /// Opens the main window on this profile.
+    let open: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            StatusMarkView(mark: row.mark)
+            VStack(alignment: .leading, spacing: 3) {
+                text
+                if row.secondary == .details {
+                    Button("Details") { run(.details) }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                        .accessibilityLabel(Text(verbatim: "Details for " + row.name))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            secondary
+            primary
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+        .background(row.mark == .needsUser ? StatusColor.warning.opacity(0.1) : .clear)
+    }
+
+    private var text: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(verbatim: row.name)
+                .fontWeight(.semibold)
+                .lineLimit(2)
+            Text(verbatim: row.line)
+                .font(.callout)
+                .foregroundStyle(row.mark.color)
+            ForEach(row.notes, id: \.self) { note in
+                Text(verbatim: note)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if let facts = row.facts {
+                Text(verbatim: facts)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+            if let warning = row.warning {
+                Text(verbatim: warning)
+                    .font(.caption)
+                    .foregroundStyle(StatusColor.warning)
+            }
+            if let refusal {
+                Text(verbatim: refusal)
+                    .font(.caption)
+                    .foregroundStyle(StatusColor.bad)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private var secondary: some View {
+        switch row.secondary {
+        case .enter?: button(.enter, prominent: true)
+        case .answer?: button(.answer, prominent: true)
+        case .tryAgain?: button(.tryAgain)
+        case .retryCleanup?: button(.retryCleanup)
+        // Shown as a link under the state line.
+        case .details?, nil: EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private func button(_ kind: PopoverRowDisplay.Secondary, prominent: Bool = false) -> some View {
+        let label = Button(kind.title) { run(kind) }
+            .accessibilityLabel(Text(verbatim: kind.title + ", " + row.name))
+        if prominent {
+            label.buttonStyle(.borderedProminent)
+        } else {
+            label
+        }
+    }
+
+    private func run(_ kind: PopoverRowDisplay.Secondary) {
+        if let action = kind.action { perform(action) } else { open() }
+    }
+
+    @ViewBuilder
+    private var primary: some View {
+        switch row.primary {
+        case .connect: connection(isOn: false) { perform(.connect) }
+        case .disconnect: connection(isOn: true) { perform(.disconnect) }
+        case .cancel:
+            Button("Cancel") { perform(.disconnect) }
+                .accessibilityLabel(Text(verbatim: "Cancel, " + row.name))
+        case .disabled: connection(isOn: false) {}.disabled(true)
+        }
+    }
+
+    /// The switch follows the runtime state; flipping it only asks for a change.
+    private func connection(isOn: Bool, flip: @escaping () -> Void) -> some View {
+        Toggle(isOn: Binding(get: { isOn }, set: { _ in flip() })) {
+            Text(verbatim: row.name + " connection")
+        }
+        .toggleStyle(.switch)
+        .labelsHidden()
+        .tint(StatusColor.good)
+    }
+}

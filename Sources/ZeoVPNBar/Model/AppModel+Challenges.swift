@@ -33,6 +33,7 @@ extension AppModel {
 
     func cancelChallenge(profileID: ProfileID, attemptID: AttemptID, promptID: ChallengePromptID) async -> UIMessage? {
         guard challengeIsCurrent(profileID, attemptID, promptID) else { return .runtime(.stalePrompt) }
+        reconnect.disarm(profileID, onlyIfArmed: attemptID)
         do {
             try await coordinator.cancelChallenge(profileID: profileID, attemptID: attemptID, promptID: promptID)
             return nil

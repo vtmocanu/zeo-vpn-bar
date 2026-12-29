@@ -2,6 +2,8 @@
 
 Profile persistence uses atomic, versioned JSON and a separate cleanup manifest. The app loads profiles under `~/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar/ProfileStore/`. The editor supports OpenConnect settings and AnyConnect client-certificate import. Route and DNS policy application remains unavailable.
 
+Automatic reconnect is set for each profile, but it is not part of the profile: it is kept on this Mac only, in `local-preferences.json` in the same folder. Without that file the option is off for every profile. A damaged file also counts as off and is kept aside at the next change. A file with a newer schema version than the app knows is left untouched: the option counts as off, and changing it or restoring profiles from a backup is refused until the app is updated.
+
 Each profile contains:
 
 - A stable, opaque UUID
@@ -26,7 +28,8 @@ pin.
 Endpoints are ordered candidates. The engine tries the next candidate only
 after a transport failure before a certificate decision; pin rejection,
 authentication rejection and unsupported forms are terminal for that attempt.
-For portal mode, list every gateway the portal may return as an endpoint.
+For portal mode, list every gateway the portal may return as a server.
+The editor's General tab sets the order; the first server is tried first.
 A returned gateway whose host is absent is refused with `invalidAuthResult`.
 
 AnyConnect profiles can refer to an imported encrypted client identity by

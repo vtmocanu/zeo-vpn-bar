@@ -268,6 +268,11 @@ extension ProfileRuntimeState {
 }
 
 extension AppModel {
+    /// Asks for whichever attempt is current, as an up-to-date prompt does.
+    func remembersByDefault(_ profileID: ProfileID, _ slot: CredentialSlotDescriptor) -> Bool {
+        remembersByDefault(runtimeStates[profileID]?.attemptID ?? AttemptID(), slot)
+    }
+
     /// Submits for whichever attempt is current, as an up-to-date prompt does.
     @discardableResult
     func submitCredential(profileID: ProfileID, slotID: CredentialSlotID, secret: consuming SecretBytes, remember: Bool) -> Task<Void, Never>? {

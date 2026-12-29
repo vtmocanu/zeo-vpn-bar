@@ -17,11 +17,11 @@ public struct ZeoVPNBarApplication: App {
 
     public var body: some Scene {
         MenuBarExtra {
-            MenuContentView(model: appDelegate.model)
+            PopoverView(model: appDelegate.model)
         } label: {
-            Label("Zeo VPN Bar", systemImage: "network.badge.shield.half.filled")
+            MenuBarLabel(model: appDelegate.model)
         }
-        .menuBarExtraStyle(.menu)
+        .menuBarExtraStyle(.window)
 
         Window("Zeo VPN Bar", id: MainWindow.id) {
             MainWindowView(model: appDelegate.model)

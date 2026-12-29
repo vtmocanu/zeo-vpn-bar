@@ -94,7 +94,9 @@ struct MetadataRenderContractTests {
         for field in [".gpEntry", ".username", ".authGroup", ".serverPin(index)", ".serverPinCount", ".clientIdentity"] {
             #expect(source.contains("error(\(field))"))
         }
-        #expect(source.contains("try Save again"))
+        // The footer counts the marked fields instead of a caption here.
+        #expect(editor.contains("editor.fieldErrorSummary"))
+        #expect(editor.contains("OpenConnectIncompleteNotice(editor: editor)"))
         #expect(source.contains("Configure and save this profile before connecting."))
         #expect(!source.contains("Configure them to enable Connect."))
     }

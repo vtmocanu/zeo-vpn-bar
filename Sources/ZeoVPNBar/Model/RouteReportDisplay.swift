@@ -168,4 +168,18 @@ struct EndedRouteDisplay: Equatable, Sendable {
             + RouteReportDisplay.plural(Int(report.retainedProtectionCount), "protection route") + ")"
     }
 }
+
+extension AppModel {
+    /// Cleanup the ended attempt may still owe, for the profile's popover row.
+    func popoverWarning(for profileID: ProfileID) -> String? {
+        guard let details = connectionDetails[profileID], details.attemptID == nil, let ended = details.endedNetwork else { return nil }
+        return EndedRouteDisplay.cleanupWarning(ended)
+    }
+}
+#else
+import VPNCore
+
+extension AppModel {
+    func popoverWarning(for profileID: ProfileID) -> String? { nil }
+}
 #endif

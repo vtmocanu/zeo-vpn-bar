@@ -247,6 +247,75 @@ struct OpenConnectEditorTests {
         await model.reloadReadiness()
         #expect(model.profileMessages[profile.id] == .runtime(.stalePrompt))
     }
+
+    @Test("Save and connect never connects a version that another save wrote before its own finished")
+    func saveAndConnectReplacedMeanwhile() async throws {
+        let profile = try UIFixtures.profile("Profile A")
+        let harness = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: harness.base) }
+        let adapter = ReadinessProbeAdapter()
+        let model = Self.probedModel(harness, adapter)
+        await model.start()
+        let editor = ProfileEditor(model: model, mode: .edit(profile.id))
+        editor.typedName = "Profile B"
+        adapter.arm()
+        defer { adapter.releaseAll() }
+        let saving = Task { await editor.saveAndConnect() }
+        #expect(await eventually { adapter.waiting >= 1 })
+        let replacement = try VPNProfile(id: profile.id, displayName: "Profile C", backend: profile.backend, endpoints: profile.endpoints)
+        try await model.profileStore.upsert(replacement)
+        let reload = Task { await model.reloadLists() }
+        #expect(await eventually { model.profiles == [replacement] })
+        adapter.releaseAll()
+        let saved = try #require(await saving.value)
+        #expect(await saved.start.value == nil)
+        await reload.value
+        #expect(model.connectControl(for: replacement) == .connect)
+        #expect(await model.coordinator.state(of: profile.id).attemptID == nil)
+    }
+
+    private static func probedModel(_ harness: UIHarness, _ adapter: ReadinessProbeAdapter) -> AppModel {
+        let dependencies = harness.model.dependencies
+        return AppModel(dependencies: AppDependencies(
+            profileStore: dependencies.profileStore, credentialStore: dependencies.credentialStore,
+            helperLeaseService: dependencies.helperLeaseService, helperStatusSource: dependencies.helperStatusSource,
+            adapters: EngineAdapterRegistry(adapters: [adapter]), clock: dependencies.clock,
+            timeouts: dependencies.timeouts
+        )).ignoringUnresponsiveHelper()
+    }
+
+    @Test("Save and connect waits for the newer settings check when its own was superseded, then connects once")
+    func saveAndConnectSupersededCheck() async throws {
+        let profile = try UIFixtures.profile("Profile A")
+        let harness = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: harness.base) }
+        let adapter = ReadinessProbeAdapter()
+        let model = Self.probedModel(harness, adapter)
+        await model.start()
+        let editor = ProfileEditor(model: model, mode: .edit(profile.id))
+        editor.typedName = "Profile B"
+        adapter.arm()
+        defer { adapter.releaseAll() }
+        let saving = Task { await editor.saveAndConnect() }
+        #expect(await eventually { adapter.waiting >= 1 })
+        let generation = model.readinessGeneration
+        let newer = Task { await model.reloadReadiness() }
+        #expect(await eventually { model.readinessGeneration > generation })
+        adapter.release(1)
+        let saved = try #require(await saving.value)
+        #expect(saved.profileID == profile.id)
+        #expect(await eventually { !model.readinessWaiters.isEmpty })
+        #expect(model.profileReadiness[profile.id] == nil)
+        #expect(model.runtimeStates[profile.id]?.attemptID == nil)
+        adapter.releaseAll()
+        await newer.value
+        guard case .started(let attempt)? = await saved.start.value else {
+            Issue.record("no attempt was started")
+            return
+        }
+        #expect(await model.coordinator.state(of: profile.id).attemptID == attempt)
+        await model.disconnect(profile.id)
+    }
 }
 
 /// Only the synchronous adapter query is blocked, never the test's main actor.

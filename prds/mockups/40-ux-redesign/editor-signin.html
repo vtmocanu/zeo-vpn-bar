@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Profile editor, Sign-in and trust</title>
+</head>
+<body>
+
+<style>
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:#0B63CE}a:hover{color:#084A9C}
+button,input{font-family:inherit}
+button{cursor:pointer}
+</style>
+
+<div style="width: 720px; height: 980px; box-sizing: border-box; background: #FFFFFF; color: #1D1D1F; display: flex; flex-direction: column">
+  <header style="padding: 22px 28px 0; display: flex; flex-direction: column; gap: 14px">
+    <div style="display: flex; flex-direction: column; gap: 4px">
+      <h1 style="margin: 0; font-size: 20px; font-weight: 700">Edit Staging</h1>
+      <span style="font-size: 13px; color: #5F6368">AnyConnect compatible · the type cannot change after a profile is created</span>
+    </div>
+    <div role="tablist" style="display: flex; gap: 22px; border-bottom: 1px solid #E1E4E9">
+      <a role="tab" aria-selected="false" href="editor-general.html" style="padding: 8px 0; font-size: 13.5px; color: #3C4047; text-decoration: none">General</a>
+      <a role="tab" aria-selected="true" href="editor-signin.html" style="padding: 8px 0; font-size: 13.5px; font-weight: 600; color: #0B63CE; border-bottom: 2px solid #0B63CE; text-decoration: none">Sign-in and trust</a>
+      <a role="tab" aria-selected="false" href="editor-routing.html" style="padding: 8px 0; font-size: 13.5px; color: #3C4047; text-decoration: none">Routes and DNS</a>
+      <a role="tab" aria-selected="false" href="editor-checks.html" style="padding: 8px 0; font-size: 13.5px; color: #3C4047; text-decoration: none">Checks</a>
+    </div>
+  </header>
+
+  <div style="flex: 1; padding: 22px 28px; display: flex; flex-direction: column; gap: 24px">
+
+    <section style="display: flex; flex-direction: column; gap: 10px">
+      <h2 style="margin: 0; font-size: 14px; font-weight: 650">How you sign in</h2>
+      <div style="display: flex; gap: 16px">
+        <div style="flex: 1; display: flex; flex-direction: column; gap: 6px">
+          <label for="u" style="font-size: 12.5px; font-weight: 600">Username <span style="font-weight: 400; color: #5F6368">(optional)</span></label>
+          <input id="u" type="text" value="alex" style="height: 36px; border: 1px solid #C4C8CF; border-radius: 8px; padding: 0 10px; font-size: 14px; color: #1D1D1F; box-sizing: border-box; width: 100%">
+        </div>
+        <div style="flex: 1; display: flex; flex-direction: column; gap: 6px">
+          <label for="g" style="font-size: 12.5px; font-weight: 600">Authentication group <span style="font-weight: 400; color: #5F6368">(optional)</span></label>
+          <input id="g" type="text" value="Staff" style="height: 36px; border: 1px solid #C4C8CF; border-radius: 8px; padding: 0 10px; font-size: 14px; color: #1D1D1F; box-sizing: border-box; width: 100%">
+        </div>
+      </div>
+    </section>
+
+    <section style="display: flex; flex-direction: column; gap: 10px">
+      <h2 style="margin: 0; font-size: 14px; font-weight: 650">Client certificate</h2>
+      <div style="border: 1px solid #E1E4E9; border-radius: 10px; padding: 14px 16px; display: flex; align-items: center; gap: 14px">
+        <svg aria-hidden="true" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#3C4047" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" style="flex: none"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M7 9h7M7 12.5h4"/><circle cx="16.5" cy="16" r="2.6"/><path d="M15 18.2V22l1.5-1 1.5 1v-3.8"/></svg>
+        <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px">
+          <span style="font-size: 13.5px; font-weight: 600">alex@example.com</span>
+          <span style="font-size: 12px; color: #5F6368">Issued by Example Corp CA · kept in a private folder of the app, not in the profile</span>
+          <span style="font-size: 12px; color: #8A4A00; font-weight: 500">Expires in 41 days, on 8 February 2027</span>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 6px">
+          <button style="height: 30px; padding: 0 12px; border-radius: 7px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 12.5px; color: #1D1D1F">Replace…</button>
+          <button style="height: 30px; padding: 0 12px; border-radius: 7px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 12.5px; color: #B3261E">Remove</button>
+        </div>
+      </div>
+      <span style="font-size: 12px; line-height: 1.45; color: #5F6368">Import a .p12 or .pfx file. The passphrase is used during import to check the file, and asked again when you connect, where you can choose to remember it. Disconnect before changing the certificate of a connected profile.</span>
+    </section>
+
+    <section style="display: flex; flex-direction: column; gap: 10px">
+      <div style="display: flex; align-items: baseline; justify-content: space-between">
+        <h2 style="margin: 0; font-size: 14px; font-weight: 650">Server identity</h2>
+        <span style="font-size: 12px; color: #5F6368">Up to 4 pins</span>
+      </div>
+      <span style="font-size: 12.5px; line-height: 1.45; color: #3C4047">Zeo connects only to a server whose public key matches one of these pins. Get the pin from your VPN administrator.</span>
+      <div style="display: flex; align-items: center; gap: 8px">
+        <input type="text" aria-label="Server pin 1" value="pin-sha256:ExampleExampleExampleExampleExampleExample0=" style="flex: 1; min-width: 0; height: 34px; border: 1px solid #C4C8CF; border-radius: 8px; padding: 0 10px; font-size: 12px; font-family: ui-monospace,'SF Mono',Menlo,monospace; color: #1D1D1F; box-sizing: border-box">
+        <button aria-label="Remove pin 1" style="width: 30px; height: 30px; border: none; background: transparent; border-radius: 6px"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="#5F6368" stroke-width="1.8" stroke-linecap="round"><path d="M2 2l8 8M10 2l-8 8"/></svg></button>
+      </div>
+      <div style="display: flex; gap: 8px">
+        <button style="height: 30px; padding: 0 10px; border: none; background: transparent; font-size: 13px; font-weight: 500; color: #0B63CE">+ Add pin</button>
+        <button style="height: 30px; padding: 0 12px; border-radius: 7px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 12.5px; color: #1D1D1F">Observe server key…</button>
+      </div>
+      <div style="background: #FFF6E6; border: 1px solid #EBCB94; border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px">
+        <span style="font-size: 13px; font-weight: 600; color: #5C3200">The key observed at vpn-a.example.com:443 does not match your saved pins</span>
+        <span style="font-size: 12px; font-family: ui-monospace,'SF Mono',Menlo,monospace; overflow-wrap: anywhere">pin-sha256:DifferentDifferentDifferentDifferentDiffer1=</span>
+        <span style="font-size: 12px; line-height: 1.45; color: #3C4047">Observed without sending any credentials, and unverified. Add it only after your administrator confirms it. Zeo never adds a pin by itself, and shortened pins are refused.</span>
+      </div>
+    </section>
+
+    <section style="display: flex; flex-direction: column; gap: 8px">
+      <h2 style="margin: 0; font-size: 14px; font-weight: 650">Saved in the Keychain</h2>
+      <div style="display: flex; align-items: center; justify-content: space-between; font-size: 13px; padding: 4px 0"><span>Login password <span style="color: #5F6368">· saved</span></span><button style="height: 28px; padding: 0 12px; border-radius: 7px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 12.5px; color: #1D1D1F">Forget</button></div>
+      <div style="display: flex; align-items: center; justify-content: space-between; font-size: 13px; padding: 4px 0; border-top: 1px solid #EEF0F3"><span>Certificate passphrase <span style="color: #5F6368">· saved</span></span><button style="height: 28px; padding: 0 12px; border-radius: 7px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 12.5px; color: #1D1D1F">Forget</button></div>
+    </section>
+  </div>
+
+  <footer style="border-top: 1px solid #E1E4E9; padding: 14px 28px; display: flex; align-items: center; justify-content: flex-end; gap: 8px">
+    <button style="height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 13px; color: #1D1D1F">Cancel</button>
+    <button style="height: 34px; padding: 0 18px; border-radius: 8px; border: none; background: #0B63CE; font-size: 13px; font-weight: 600; color: #FFFFFF">Save</button>
+  </footer>
+</div>
+
+</body>
+</html>

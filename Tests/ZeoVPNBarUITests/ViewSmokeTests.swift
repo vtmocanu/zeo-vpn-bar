@@ -14,11 +14,11 @@ struct ViewSmokeTests {
         hosting.layoutSubtreeIfNeeded()
     }
 
-    @Test("menu, window, detail, editor, and prompt views build")
+    @Test("popover, window, detail, editor, and prompt views build")
     func readyStateViews() async throws {
         let a = try UIFixtures.profile(UIFixtures.nameA)
         let h = try await UIHarness.make(profiles: [a])
-        Self.host(MenuContentView(model: h.model))
+        Self.host(PopoverView(model: h.model))
         Self.host(MainWindowView(model: h.model))
         Self.host(ProfileDetailView(model: h.model, profile: a) {})
         Self.host(ProfileEditorView(editor: ProfileEditor(model: h.model, mode: .create)))

@@ -11,6 +11,7 @@ struct FixtureView: View {
     let model: AppModel
     let form: GatewayChallengeDisplay
     let details: ConnectionDetailsDisplay
+    let popover: PopoverDisplay
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
@@ -26,6 +27,9 @@ struct FixtureView: View {
                         DiagnosticsView(lines: [GatewayDisplayText(AXFixtures.overdraw, maximumCharacters: 1024)])
                         Text("Neighbour row below")
                     }
+                }
+                GroupBox("Production popover") {
+                    PopoverContentView(display: popover, refusal: { _ in nil }, perform: { _, _ in }, open: { _ in }, quit: {})
                 }
                 GroupBox("Production details") { ConnectionDetailsView(details: details) }
                 GroupBox("Production diagnostics") { DiagnosticsView(lines: details.diagnostics) }
@@ -49,7 +53,8 @@ final class AXHost: NSObject, NSApplicationDelegate {
             // contact the helper, load real profiles or read Keychain items.
             let model = AppModel(dependencies: AppComposition.make(profileStorePaths: ProfileStorePaths(baseDirectory: directory)))
             self.model = model
-            let view = FixtureView(model: model, form: GatewayChallengeDisplay(try AXFixtures.form()), details: try AXFixtures.details())
+            let view = FixtureView(model: model, form: GatewayChallengeDisplay(try AXFixtures.form()), details: try AXFixtures.details(),
+                                   popover: try AXFixtures.popover())
             let production = window(AXFixtures.productionTitle, size: NSSize(width: 900, height: 950))
             production.contentView = NSHostingView(rootView: view)
             production.center(); production.makeKeyAndOrderFront(nil)
@@ -60,6 +65,13 @@ final class AXHost: NSObject, NSApplicationDelegate {
                 }
             }.padding(20))
             control.setFrameOrigin(NSPoint(x: 30, y: 30)); control.orderFront(nil)
+            for tab in ProfileEditorTab.allCases {
+                let editor = ProfileEditor(model: model, mode: .create)
+                editor.draft = AXFixtures.editorDraft()
+                let editorWindow = window(AXFixtures.editorTitles[tab]!, size: NSSize(width: 720, height: 680))
+                editorWindow.contentView = NSHostingView(rootView: ProfileEditorView(editor: editor, tab: tab).disabled(true))
+                editorWindow.orderFront(nil)
+            }
             NSApplication.shared.activate(ignoringOtherApps: true)
             axReport("fixture-host", "ready", "production-views-and-unfiltered-ax-control")
         } catch { failed = true; axReport("fixture-host", "fail", "fixture-construction-failed"); NSApplication.shared.terminate(nil) }

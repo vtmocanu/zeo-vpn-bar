@@ -50,6 +50,10 @@ public struct ProfileStorePaths: Sendable {
         storeDirectory.appendingPathComponent("cleanup-manifest.backup.json")
     }
 
+    var localPreferencesFile: URL {
+        storeDirectory.appendingPathComponent("local-preferences.json")
+    }
+
     /// The owner-only directory (0700) of imported client identities: one
     /// 0600 file per identity, named by its ID.
     var identitiesDirectory: URL {
@@ -66,6 +70,12 @@ public struct ProfileStorePaths: Sendable {
     /// restore (never overwritten, never moved).
     func quarantineURL(timestamp: String) -> URL {
         storeDirectory.appendingPathComponent("profiles.corrupt-\(timestamp).json")
+    }
+
+    /// A timestamped location for an unreadable local preferences file kept
+    /// before it is replaced.
+    func localPreferencesQuarantineURL(timestamp: String) -> URL {
+        storeDirectory.appendingPathComponent("local-preferences.corrupt-\(timestamp).json")
     }
 
     /// A timestamped quarantine location for a corrupt cleanup manifest

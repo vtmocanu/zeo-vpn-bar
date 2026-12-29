@@ -117,15 +117,17 @@ extension AppModel {
 
     // MARK: Prompt
 
-    /// The prompt's slot descriptors, in prompt order.
-    func promptedSlots(_ profileID: ProfileID) -> [CredentialSlotDescriptor] {
-        guard case .waitingForAuthentication(_, .credentials(let ids))? = runtimeStates[profileID] else { return [] }
+    /// The prompt's slot descriptors, in prompt order. With `attempt`, only
+    /// while that attempt is the one that asks.
+    func promptedSlots(_ profileID: ProfileID, of attempt: AttemptID? = nil) -> [CredentialSlotDescriptor] {
+        guard case .waitingForAuthentication(let current, .credentials(let ids))? = runtimeStates[profileID],
+              attempt == nil || attempt == current else { return [] }
         let declared = credentialSlots[profileID] ?? []
         return ids.compactMap { id in declared.first { $0.id == id } }
     }
 
-    func remembersByDefault(_ profileID: ProfileID, _ slot: CredentialSlotDescriptor) -> Bool {
-        slot.persistencePolicy == .allowed && rememberPresets[profileID]?.contains(slot.id) == true
+    func remembersByDefault(_ attemptID: AttemptID, _ slot: CredentialSlotDescriptor) -> Bool {
+        slot.persistencePolicy == .allowed && rememberPresets[attemptID]?.contains(slot.id) == true
     }
 
     /// Submits a secret typed for the prompt of `attemptID`. The secret is
@@ -187,15 +189,21 @@ extension AppModel {
     // MARK: Keychain access and persistence
 
     /// Re-reads saved credentials for a profile waiting on the Keychain.
-    func retryCredentialAccess(_ profileID: ProfileID) async {
-        guard case .waitingForCredentialAccess(let attemptID)? = runtimeStates[profileID] else { return }
+    /// Returns why this call was refused, if it was.
+    @discardableResult
+    func retryCredentialAccess(_ profileID: ProfileID) async -> UIMessage? {
+        guard case .waitingForCredentialAccess(let attemptID)? = runtimeStates[profileID] else { return nil }
+        let refusal: UIMessage
         do {
             try await coordinator.retryCredentialAccess(profileID: profileID, attemptID: attemptID)
+            return nil
         } catch let error as RuntimeError {
-            profileMessages[profileID] = .runtime(error)
+            refusal = .runtime(error)
         } catch {
-            profileMessages[profileID] = .unexpected
+            refusal = .unexpected
         }
+        profileMessages[profileID] = refusal
+        return refusal
     }
 
     /// The unlock notification is only a hint: it retries every profile that
@@ -246,15 +254,20 @@ extension AppModel {
     /// checked for them, so the replacement is saved only if it signs in.
     func replaceSavedCredential(_ profileID: ProfileID) async {
         let slots = replaceableSlots(profileID)
-        guard !slots.isEmpty, let profile = profiles.first(where: { $0.id == profileID }) else { return }
-        let control = connectControl(for: profile)
-        guard control == .connect else {
+        guard !slots.isEmpty else { return }
+        let attemptID = AttemptID()
+        let begun = beginManualConnect(profileID, attemptID)
+        await begun.ending?.task.value
+        let profile = profiles.first { $0.id == profileID }
+        let control = profile.map { connectControl(for: $0, ignoring: begun.ending?.attemptID) }
+        guard control == .connect || !begun.permit.isValid else {
+            reconnect.manualAttemptRefused(profileID, attemptID)
             if case .unavailable(let reason) = control {
                 profileMessages[profileID] = .connectUnavailable(reason)
             }
             return
         }
-        rememberPresets[profileID] = slots
-        await startAttempt(profileID, promptingFor: slots)
+        rememberPresets[attemptID] = slots
+        await startAttempt(profileID, promptingFor: slots, attemptID: attemptID, permit: begun.permit)
     }
 }

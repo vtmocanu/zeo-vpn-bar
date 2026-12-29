@@ -199,7 +199,7 @@ struct CredentialJourneyAcceptanceTests {
                 rig.engine.drive(.authenticationRejected, attempt)
                 #expect(await rig.wait(profile.id) { $0 == .failed(.authenticationRejected) })
                 #expect(slots.map { rig.backend.storedBytes(key(profile.id, $0)) } == old)
-                #expect(rig.model.rememberPresets[profile.id] == nil)
+                #expect(rig.model.rememberPresets.isEmpty)
             } else {
                 #expect(await rig.signIn(profile.id, attempt))
                 #expect(slots.map { rig.backend.storedBytes(key(profile.id, $0)) } == replacements.map { Array($0.utf8) })

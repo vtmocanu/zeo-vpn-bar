@@ -57,7 +57,10 @@ struct CredentialTests {
         let a = try UIFixtures.profile(UIFixtures.nameA)
         let h = try await UIHarness.make(profiles: [a], policy: .forbidden)
         let slots = try #require(h.model.credentialSlots[a.id])
-        h.model.rememberPresets[a.id] = Set(slots.map(\.id))
+        await h.model.connect(a.id)
+        #expect(await h.awaitState(a.id) { $0.isPrompting })
+        let attempt = try #require(h.state(a.id)?.attemptID)
+        h.model.rememberPresets[attempt] = Set(slots.map(\.id))
         #expect(slots.allSatisfy { $0.persistencePolicy == .forbidden && !h.model.remembersByDefault(a.id, $0) })
     }
 
@@ -213,6 +216,31 @@ struct CredentialTests {
         #expect(h.model.remembersByDefault(a.id, slot))
         let certificate = try #require(h.model.credentialSlots[a.id]?.first { $0.id == FakeEngineAdapter.certificatePassphrase })
         #expect(!h.model.remembersByDefault(a.id, certificate))
+    }
+
+    @Test("a withdrawn Connect does not change the Remember selection of a newer replacement")
+    func withdrawnConnectKeepsTheNewerPreset() async throws {
+        let a = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [a])
+        try await h.saveCredential(UIFixtures.loginSentinel, profileID: a.id, slot: Self.login)
+        await h.model.refreshCredentialStates(a.id)
+        let old = AttemptID()
+        let withdrawn = h.model.beginManualConnect(a.id, old)
+        await h.model.disconnect(a.id)
+
+        await h.model.connect(a.id)
+        #expect(await h.awaitState(a.id) { $0.isPrompting })
+        let newer = try #require(h.state(a.id)?.attemptID)
+        h.model.rememberPresets[newer] = [Self.login]
+        h.model.rememberPresets[old] = []
+        #expect(await h.model.startAttempt(
+            a.id, promptingFor: [Self.login], attemptID: old, permit: withdrawn.permit
+        ) == .withdrawn)
+        #expect(h.model.rememberPresets == [newer: [Self.login]])
+
+        await h.model.disconnect(a.id)
+        #expect(await h.awaitState(a.id) { $0.attemptID == nil })
+        #expect(h.model.rememberPresets.isEmpty)
     }
 
     @Test("Forget during an attempt withdraws a staged Remember: sign-in then saves nothing")

@@ -38,10 +38,13 @@ enum ProfileReadinessDisplay: Equatable, Sendable {
     case unavailable
 }
 
-/// What one connect call did: the attempt it started, or why it was refused.
+/// What one connect call did: the attempt it started, or why there is none.
 enum AttemptStart: Equatable, Sendable {
     case started(AttemptID)
     case refused(UIMessage)
+    /// The user stopped it before an attempt existed. Not an error: the app
+    /// shows nothing for it.
+    case withdrawn
 }
 
 /// The one connection control a profile shows. With no engine installed for
@@ -55,11 +58,15 @@ enum ConnectControl: Equatable, Sendable {
 }
 
 extension AppModel {
-    func connectControl(for profile: VPNProfile) -> ConnectControl {
+    /// `ending` names an attempt that has ended although its state can still
+    /// be on the way here.
+    func connectControl(for profile: VPNProfile, ignoring ending: AttemptID? = nil) -> ConnectControl {
         if case .backendNotInstalled(let backend) = dependencies.adapters.availability(for: profile.backend) {
             return .notInstalled(backend)
         }
-        switch runtimeStates[profile.id] ?? .disconnected {
+        var state = runtimeStates[profile.id] ?? .disconnected
+        if let ending, state.attemptID == ending { state = .disconnected }
+        switch state {
         case .connecting, .waitingForAuthentication, .waitingForCredentialAccess, .finalizingCredentials:
             return .cancel
         case .connected, .connectedWithPersistenceWarning:
@@ -88,32 +95,51 @@ extension AppModel {
     /// Starts an attempt when the control offers Connect. Returns this
     /// call's own outcome (the attempt it started, or why the runtime
     /// refused), or nil when the control did not offer Connect.
+    ///
+    /// `begun` is given by a caller that already announced this Connect.
     @discardableResult
-    func connect(_ profileID: ProfileID, attemptID: AttemptID = AttemptID()) async -> AttemptStart? {
-        guard let profile = profiles.first(where: { $0.id == profileID }) else { return nil }
-        let control = connectControl(for: profile)
-        guard control == .connect else {
-            if case .unavailable(.checkingSettings) = control {
+    func connect(
+        _ profileID: ProfileID, attemptID: AttemptID = AttemptID(), begun: ManualConnect? = nil
+    ) async -> AttemptStart? {
+        let begun = begun ?? beginManualConnect(profileID, attemptID)
+        // The checks come after this wait: anything can change during it. A
+        // Connect withdrawn by now skips them: startAttempt says how it ended.
+        await begun.ending?.task.value
+        let profile = profiles.first { $0.id == profileID }
+        let control = profile.map { connectControl(for: $0, ignoring: begun.ending?.attemptID) }
+        guard control == .connect || !begun.permit.isValid else {
+            reconnect.manualAttemptRefused(profileID, attemptID)
+            if control == .unavailable(.checkingSettings) {
                 profileMessages[profileID] = .connectUnavailable(.checkingSettings)
             }
             return nil
         }
-        return await startAttempt(profileID, promptingFor: [], attemptID: attemptID)
+        return await startAttempt(profileID, promptingFor: [], attemptID: attemptID, permit: begun.permit)
     }
 
     /// Cancels an attempt in progress or disconnects a connected one.
     func disconnect(_ profileID: ProfileID) async {
+        reconnect.disarm(profileID)
         await coordinator.disconnect(profileID: profileID)
     }
 
+    /// The runtime admits the attempt only while `permit` is valid. An
+    /// automatic one was already recorded by the supervisor and writes the
+    /// profile's message only while the supervisor says it owns it.
     @discardableResult
     func startAttempt(
-        _ profileID: ProfileID, promptingFor slots: Set<CredentialSlotID>, attemptID: AttemptID = AttemptID()
+        _ profileID: ProfileID, promptingFor slots: Set<CredentialSlotID>, attemptID: AttemptID,
+        permit: ReconnectPermit, automatic: Bool = false
     ) async -> AttemptStart {
+        func show(_ message: UIMessage?) {
+            guard !automatic || reconnect.ownsMessage(profileID, attemptID) else { return }
+            profileMessages[profileID] = message
+        }
         // Defence in depth for future callers; the current public Connect
         // path rejects this marker before entering startAttempt.
-        guard !identitySaves.contains(profileID) else {
-            profileMessages[profileID] = .connectUnavailable(.profileSaveBusy)
+        guard !identitySaves.contains(profileID) || !permit.isValid else {
+            if !automatic { reconnect.manualAttemptRefused(profileID, attemptID) }
+            show(.connectUnavailable(.profileSaveBusy))
             return .refused(.connectUnavailable(.profileSaveBusy))
         }
         connectionStarts[profileID, default: 0] += 1
@@ -121,19 +147,29 @@ extension AppModel {
             let remaining = connectionStarts[profileID, default: 1] - 1
             connectionStarts[profileID] = remaining > 0 ? remaining : nil
         }
+        let refusal: UIMessage
         do {
-            let attempt = try await coordinator.connect(profileID: profileID, promptingFor: slots, attemptID: attemptID)
-            profileMessages[profileID] = nil
+            let attempt = try await coordinator.connect(
+                profileID: profileID, promptingFor: slots, attemptID: attemptID,
+                refusingOwedCleanup: automatic, stillWanted: { permit.isValid }
+            )
+            show(nil)
             return .started(attempt)
         } catch let error as RuntimeError {
-            rememberPresets[profileID] = nil
-            profileMessages[profileID] = .runtime(error)
-            return .refused(.runtime(error))
+            refusal = .runtime(error)
         } catch {
-            rememberPresets[profileID] = nil
-            profileMessages[profileID] = .unexpected
-            return .refused(.unexpected)
+            refusal = .unexpected
         }
+        if !automatic {
+            reconnect.manualAttemptRefused(profileID, attemptID)
+            rememberPresets[attemptID] = nil
+        }
+        guard permit.isValid else {
+            // A quit also withdraws every start; that reason says more.
+            return refusal == .runtime(.appQuitting) ? .refused(refusal) : .withdrawn
+        }
+        show(refusal)
+        return .refused(refusal)
     }
 }
 

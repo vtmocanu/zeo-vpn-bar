@@ -36,10 +36,28 @@ enum RuntimeFixtures {
     }
 }
 
-/// Records every state the coordinator emits, in order.
+/// Records every state and end report the coordinator emits, in order.
 final class StateRecorder: @unchecked Sendable {
+    struct End: Equatable, Sendable {
+        let profileID: ProfileID
+        let report: AttemptEndReport
+        /// The profile's last state when the report arrived.
+        let state: ProfileRuntimeState?
+    }
+
     private let lock = NSLock()
     private var log: [(ProfileID, ProfileRuntimeState)] = []
+    private var endLog: [End] = []
+
+    var attemptEndObserver: RuntimeAttemptEndObserver {
+        { [self] id, report in
+            lock.withLock { endLog.append(End(profileID: id, report: report, state: log.last { $0.0 == id }?.1)) }
+        }
+    }
+
+    var ends: [End] {
+        lock.withLock { endLog }
+    }
 
     var observer: RuntimeStateObserver {
         { [self] id, state in lock.withLock { log.append((id, state)) } }
@@ -122,7 +140,8 @@ struct RuntimeHarness {
             adapters: installFake ? EngineAdapterRegistry(adapters: [adapter]) : .none,
             clock: clock,
             timeouts: timeouts,
-            observer: recorder.observer
+            observer: recorder.observer,
+            attemptEndObserver: recorder.attemptEndObserver
         )
         return RuntimeHarness(
             base: base,

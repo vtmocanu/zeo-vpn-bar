@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Window, connected profile</title>
+</head>
+<body>
+
+<style>
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased;background:#FFFFFF}
+a{color:#0B63CE}a:hover{color:#084A9C}
+button{font-family:inherit;cursor:pointer}
+</style>
+
+<div style="display: flex; flex-wrap: wrap; min-height: 900px; color: #1D1D1F">
+
+  <nav aria-label="Profiles" style="flex: 1 1 240px; background: #F1F2F5; border-right: 1px solid #DFE2E7; padding: 18px 12px; box-sizing: border-box; display: flex; flex-direction: column; gap: 4px">
+    <span style="font-size: 11.5px; font-weight: 600; color: #5F6368; letter-spacing: 0.04em; padding: 0 10px 6px">PROFILES</span>
+    <a href="window.html" aria-current="page" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; background: #0B63CE; text-decoration: none">
+      <span aria-hidden="true" style="width: 9px; height: 9px; border-radius: 50%; background: #FFFFFF; flex: none"></span>
+      <span style="display: flex; flex-direction: column; gap: 1px"><span style="font-size: 13.5px; font-weight: 600; color: #FFFFFF">Work VPN</span><span style="font-size: 11.5px; color: #FFFFFF">Connected · 2 h 14 min</span></span>
+    </a>
+    <a href="window.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none">
+      <span aria-hidden="true" style="width: 9px; height: 9px; border-radius: 2px; background: #9A5200; transform: rotate(45deg); flex: none"></span>
+      <span style="display: flex; flex-direction: column; gap: 1px"><span style="font-size: 13.5px; font-weight: 600; color: #1D1D1F">Client Portal</span><span style="font-size: 11.5px; color: #8A4A00">Needs second factor</span></span>
+    </a>
+    <a href="window-failed.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none">
+      <svg aria-hidden="true" width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="#B3261E" stroke-width="2.4" stroke-linecap="round" style="flex: none"><path d="M2 2l8 8M10 2l-8 8"/></svg>
+      <span style="display: flex; flex-direction: column; gap: 1px"><span style="font-size: 13.5px; font-weight: 600; color: #1D1D1F">Staging</span><span style="font-size: 11.5px; color: #B3261E">Couldn't connect</span></span>
+    </a>
+    <a href="window.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none">
+      <span aria-hidden="true" style="width: 9px; height: 9px; border-radius: 50%; border: 2px solid #7A7F88; box-sizing: border-box; flex: none"></span>
+      <span style="display: flex; flex-direction: column; gap: 1px"><span style="font-size: 13.5px; font-weight: 600; color: #1D1D1F">Lab</span><span style="font-size: 11.5px; color: #5F6368">Disconnected</span></span>
+    </a>
+    <button style="margin-top: 6px; height: 34px; border: 1px dashed #B4B9C2; border-radius: 8px; background: transparent; font-size: 13px; color: #3C4047">+ New profile</button>
+
+    <span style="font-size: 11.5px; font-weight: 600; color: #5F6368; letter-spacing: 0.04em; padding: 22px 10px 6px">THIS MAC</span>
+    <a href="window-health.html" style="display: flex; align-items: center; justify-content: space-between; padding: 9px 10px; border-radius: 8px; text-decoration: none">
+      <span style="font-size: 13.5px; font-weight: 500; color: #1D1D1F">Checks</span>
+      <span style="font-size: 11.5px; font-weight: 600; color: #6B3A00; background: #F6DFBE; border-radius: 10px; padding: 2px 8px">1 failed</span>
+    </a>
+    <a href="window-helper.html" style="display: flex; align-items: center; justify-content: space-between; padding: 9px 10px; border-radius: 8px; text-decoration: none">
+      <span style="font-size: 13.5px; font-weight: 500; color: #1D1D1F">Helper</span>
+      <span style="font-size: 11.5px; color: #1A7F45; font-weight: 600">Ready</span>
+    </a>
+  </nav>
+
+  <main style="flex: 999 1 560px; min-width: 0; padding: 28px 32px 36px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+
+    <header style="display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 16px">
+      <div style="display: flex; flex-direction: column; gap: 4px">
+        <h1 style="margin: 0; font-size: 26px; font-weight: 700; letter-spacing: -0.01em">Work VPN</h1>
+        <span style="font-size: 13px; color: #5F6368">OpenConnect · GlobalProtect gateway · vpn.example.com:443 and 1 backup</span>
+      </div>
+      <div style="display: flex; gap: 8px">
+        <button style="height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 13px; font-weight: 500; color: #1D1D1F">Edit…</button>
+        <button style="height: 34px; padding: 0 16px; border-radius: 8px; border: 1px solid #1D1D1F; background: #1D1D1F; font-size: 13px; font-weight: 600; color: #FFFFFF">Disconnect</button>
+      </div>
+    </header>
+
+    <section aria-label="Status" style="background: #EEF7F1; border: 1px solid #BFDFCB; border-radius: 12px; padding: 18px 20px; display: flex; flex-direction: column; gap: 16px">
+      <div style="display: flex; align-items: center; gap: 12px">
+        <span aria-hidden="true" style="width: 14px; height: 14px; border-radius: 50%; background: #1A7F45; flex: none"></span>
+        <span style="font-size: 18px; font-weight: 650; color: #125C32">Connected</span>
+        <span style="font-size: 13px; color: #3C4047">for 2 h 14 min · reconnected once after wake</span>
+      </div>
+      <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px">
+        <div style="display: flex; flex-direction: column; gap: 3px"><span style="font-size: 11.5px; color: #4A4F57">Interface</span><span style="font-size: 14px; font-family: ui-monospace,'SF Mono',Menlo,monospace">utun20</span></div>
+        <div style="display: flex; flex-direction: column; gap: 3px"><span style="font-size: 11.5px; color: #4A4F57">Address</span><span style="font-size: 14px; font-family: ui-monospace,'SF Mono',Menlo,monospace">198.51.100.17</span></div>
+        <div style="display: flex; flex-direction: column; gap: 3px"><span style="font-size: 11.5px; color: #4A4F57">MTU</span><span style="font-size: 14px; font-family: ui-monospace,'SF Mono',Menlo,monospace">1422</span></div>
+        <div style="display: flex; flex-direction: column; gap: 3px"><span style="font-size: 11.5px; color: #4A4F57">Endpoint in use</span><span style="font-size: 14px; font-family: ui-monospace,'SF Mono',Menlo,monospace; overflow-wrap: anywhere">vpn.example.com:443</span></div>
+      </div>
+    </section>
+
+    <div style="display: flex; flex-wrap: wrap; gap: 16px">
+      <section style="flex: 1 1 280px; border: 1px solid #E1E4E9; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px">
+        <div style="display: flex; align-items: center; justify-content: space-between"><h2 style="margin: 0; font-size: 14px; font-weight: 650">Routes through this VPN</h2><span style="font-size: 11.5px; font-weight: 600; color: #125C32; background: #DDF0E4; border-radius: 10px; padding: 2px 8px">3 applied</span></div>
+        <div style="display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-family: ui-monospace,'SF Mono',Menlo,monospace">
+          <span>198.51.100.0/24</span><span>203.0.113.0/26</span><span>203.0.113.128/25</span>
+        </div>
+        <span style="font-size: 12px; color: #5F6368; line-height: 1.45">Installed by the helper for this connection. The helper removes what it installed when the connection ends.</span>
+      </section>
+      <section style="flex: 1 1 280px; border: 1px solid #E1E4E9; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px">
+        <div style="display: flex; align-items: center; justify-content: space-between"><h2 style="margin: 0; font-size: 14px; font-weight: 650">Names resolved by this VPN</h2><span style="font-size: 11.5px; font-weight: 600; color: #125C32; background: #DDF0E4; border-radius: 10px; padding: 2px 8px">2 domains</span></div>
+        <div style="display: flex; flex-direction: column; gap: 6px; font-size: 13px">
+          <div style="display: flex; justify-content: space-between; gap: 12px"><span style="font-family: ui-monospace,'SF Mono',Menlo,monospace">work.example.com</span><span style="color: #5F6368; font-family: ui-monospace,'SF Mono',Menlo,monospace">198.51.100.53</span></div>
+          <div style="display: flex; justify-content: space-between; gap: 12px"><span style="font-family: ui-monospace,'SF Mono',Menlo,monospace">apps.example.net</span><span style="color: #5F6368; font-family: ui-monospace,'SF Mono',Menlo,monospace">198.51.100.53</span></div>
+        </div>
+        <span style="font-size: 12px; color: #5F6368; line-height: 1.45">Scoped to these domains for this connection only.</span>
+      </section>
+    </div>
+
+    <section style="border: 1px solid #E1E4E9; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px">
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px">
+        <h2 style="margin: 0; font-size: 14px; font-weight: 650">Checks for this profile</h2>
+        <div style="display: flex; align-items: center; gap: 12px"><span style="font-size: 12px; color: #5F6368">Last run 12 s ago</span><a href="editor-checks.html" style="font-size: 12.5px; font-weight: 600; text-decoration: none">Edit checks</a><button style="height: 28px; padding: 0 12px; border-radius: 7px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 12.5px; color: #1D1D1F">Run now</button></div>
+      </div>
+      <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 24px; font-size: 13px">
+        <div style="display: flex; gap: 8px; align-items: baseline"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#1A7F45" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>git.work.example.com resolves inside 198.51.100.0/24 <span style="color: #5F6368">· got 198.51.100.14</span></span></div>
+        <div style="display: flex; gap: 8px; align-items: baseline"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#1A7F45" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>198.51.100.53 answers when asked directly <span style="color: #5F6368">· 18 ms</span></span></div>
+        <div style="display: flex; gap: 8px; align-items: baseline"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#1A7F45" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Route to 198.51.100.53 uses utun20</span></div>
+        <div style="display: flex; gap: 8px; align-items: baseline"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#1A7F45" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span style="color: #8C1D17; font-weight: 500">intranet.work.example.com:443 connects <span style="font-weight: 400">· timed out after 3 s</span></span></div>
+      </div>
+    </section>
+
+    <div style="display: flex; flex-wrap: wrap; gap: 16px">
+      <section style="flex: 1 1 280px; border: 1px solid #E1E4E9; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px">
+        <h2 style="margin: 0; font-size: 14px; font-weight: 650">Credentials</h2>
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px"><span>Password <span style="color: #5F6368">· saved in Keychain</span></span><button style="height: 28px; padding: 0 12px; border-radius: 7px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 12.5px; color: #1D1D1F">Forget</button></div>
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px"><span>Second factor <span style="color: #5F6368">· asked every time</span></span></div>
+      </section>
+      <section style="flex: 1.4 1 340px; min-width: 0; border: 1px solid #E1E4E9; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px">
+        <div style="display: flex; align-items: center; justify-content: space-between"><h2 style="margin: 0; font-size: 14px; font-weight: 650">Activity</h2><button style="height: 28px; padding: 0 12px; border-radius: 7px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 12.5px; color: #1D1D1F">Copy</button></div>
+        <div style="background: #F6F7F9; border-radius: 8px; padding: 10px 12px; font-size: 12px; line-height: 1.6; font-family: ui-monospace,'SF Mono',Menlo,monospace; color: #2B2F36; overflow-wrap: anywhere">
+          <div><span style="color: #5F6368">12:18:04</span> Tunnel up on utun20</div>
+          <div><span style="color: #5F6368">12:18:04</span> Applied 3 routes, 2 DNS domains</div>
+          <div><span style="color: #5F6368">13:41:52</span> Wake detected, reconnecting</div>
+          <div><span style="color: #5F6368">13:41:57</span> Reconnected</div>
+        </div>
+        <span style="font-size: 12px; color: #5F6368">Current connection only. Secrets are never logged.</span>
+      </section>
+    </div>
+  </main>
+</div>
+
+</body>
+</html>

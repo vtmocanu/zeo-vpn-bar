@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Window, storage recovery</title>
+</head>
+<body>
+
+<style>
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased;background:#F6F7F9}
+a{color:#0B63CE}a:hover{color:#084A9C}
+button{font-family:inherit;cursor:pointer}
+</style>
+
+<div style="min-height: 900px; box-sizing: border-box; padding: 56px 24px; display: flex; justify-content: center; color: #1D1D1F">
+  <main style="width: 100%; max-width: 720px; display: flex; flex-direction: column; gap: 20px">
+    <header style="display: flex; flex-direction: column; gap: 8px">
+      <svg aria-hidden="true" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#8A4A00" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4l9 16H3l9-16z"/><path d="M12 10v4M12 17v.5"/></svg>
+      <h1 style="margin: 0; font-size: 26px; font-weight: 700; letter-spacing: -0.01em">Your profiles need attention</h1>
+      <p style="margin: 0; font-size: 14px; line-height: 1.5; color: #3C4047">A file Zeo keeps on this Mac could not be read. Nothing has been changed or deleted. New connections wait until this is resolved.</p>
+    </header>
+
+    <section style="background: #FFFFFF; border: 1px solid #E1E4E9; border-radius: 12px; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px">
+      <div style="display: flex; flex-direction: column; gap: 4px">
+        <h2 style="margin: 0; font-size: 15px; font-weight: 650">The profile list is damaged</h2>
+        <span style="font-size: 13px; line-height: 1.5; color: #3C4047">Zeo found a backup from yesterday at 18:04 with 4 profiles. Restoring it keeps a copy of the damaged file, so you can still inspect it.</span>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; gap: 8px">
+        <button style="height: 34px; padding: 0 16px; border-radius: 8px; border: none; background: #0B63CE; font-size: 13px; font-weight: 600; color: #FFFFFF">Restore from backup</button>
+        <button style="height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 13px; color: #1D1D1F">Try reading again</button>
+        <button style="height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 13px; color: #1D1D1F">Show file in Finder</button>
+        <button style="height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 13px; color: #1D1D1F">Export diagnostics…</button>
+      </div>
+    </section>
+
+    <section style="background: #FFFFFF; border: 1px solid #E1E4E9; border-radius: 12px; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px">
+      <div style="display: flex; flex-direction: column; gap: 4px">
+        <h2 style="margin: 0; font-size: 15px; font-weight: 650">Cleanup records are damaged</h2>
+        <span style="font-size: 13px; line-height: 1.5; color: #3C4047">These records track deletions in progress and what the helper holds. Until they are restored or discarded, profiles cannot be changed, deleted or connected, and a listed profile may already be pending deletion.</span>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; gap: 8px">
+        <button style="height: 34px; padding: 0 16px; border-radius: 8px; border: none; background: #0B63CE; font-size: 13px; font-weight: 600; color: #FFFFFF">Restore cleanup records</button>
+        <button style="height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 13px; color: #B3261E">Discard…</button>
+      </div>
+      <span style="font-size: 12.5px; line-height: 1.45; color: #5F6368">Discarding loses pending deletions. Saved credentials of deleted profiles may stay in the Keychain, and helper leases may stay until the helper is removed.</span>
+    </section>
+
+    <section style="background: #FFFFFF; border: 1px solid #E1E4E9; border-radius: 12px; padding: 16px 20px; display: flex; flex-direction: column; gap: 8px">
+      <h2 style="margin: 0; font-size: 14px; font-weight: 650">Other cases this screen handles</h2>
+      <span style="font-size: 13px; line-height: 1.5; color: #3C4047"><strong>No usable backup:</strong> Restore is not offered. You can try reading again or export diagnostics; nothing is deleted for you.</span>
+      <span style="font-size: 13px; line-height: 1.5; color: #3C4047"><strong>Written by a newer version:</strong> this app will not change the file. Update Zeo VPN Bar to open it.</span>
+    </section>
+
+    <section style="background: #FFFFFF; border: 1px solid #E1E4E9; border-radius: 12px; padding: 14px 20px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px">
+      <div style="flex: 1 1 340px; display: flex; flex-direction: column; gap: 3px">
+        <h2 style="margin: 0; font-size: 14px; font-weight: 650">After a restore: a copy of the damaged file is kept</h2>
+        <span style="font-size: 12.5px; line-height: 1.45; color: #5F6368">Shown as a quiet banner in the window, not a blocker. It can only be removed before you quit the app.</span>
+      </div>
+      <button style="height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 13px; color: #1D1D1F">Remove the copy</button>
+    </section>
+  </main>
+</div>
+
+</body>
+</html>

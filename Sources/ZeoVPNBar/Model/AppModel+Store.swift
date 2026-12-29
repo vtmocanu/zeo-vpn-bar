@@ -89,6 +89,7 @@ extension AppModel {
             profilesWithLeaseRecords = []
             profileReadiness = [:]
             connectionDetails = [:]
+            settleReadiness()
             return
         }
         do {
@@ -157,12 +158,16 @@ extension AppModel {
 
     /// Creates or updates a profile from a draft that already validated.
     /// Create mints a new profile ID; edit keeps the existing profile ID.
-    func save(_ draft: ProfileDraft, mode: ProfileEditorMode) async -> ProfileSaveOutcome {
+    /// `onStored` gets the exact profile once it is written.
+    func save(
+        _ draft: ProfileDraft, mode: ProfileEditorMode, onStored: (VPNProfile) -> Void = { _ in }
+    ) async -> ProfileSaveOutcome {
         if let block = profileEditingBlock { return .failed(.profileEditingBlocked(block)) }
         var markedProfile: ProfileID?
         defer { if let id = markedProfile { identitySaves.remove(id) } }
         var effectiveDraft = draft
         if case .edit(let id) = mode {
+            reconnect.endSequence(id)
             do {
                 guard let existing = try await profileStore.profile(id: id) else {
                     return .failed(.profileStore(.profileNotFound))
@@ -220,6 +225,7 @@ extension AppModel {
             readinessGeneration &+= 1
             profileReadiness[profile.id] = nil
             try await profileStore.upsert(profile)
+            onStored(profile)
             if let releasedIdentity {
                 await discardClientIdentity(releasedIdentity)
                 // A2 exception: retire this engine's passphrase after changing
@@ -268,6 +274,7 @@ extension AppModel {
     func reloadReadiness() async {
         readinessGeneration &+= 1
         let generation = readinessGeneration
+        defer { if readinessGeneration == generation { settleReadiness() } }
         profileReadiness = [:]
         for profile in profiles {
             let result: ProfileReadinessDisplay
@@ -280,10 +287,47 @@ extension AppModel {
             } catch { result = .unavailable }
             guard readinessGeneration == generation, profiles.contains(profile) else { return }
             profileReadiness[profile.id] = result
+            reconnect.readinessChanged(profile.id)
             if profileMessages[profile.id] == .connectUnavailable(.checkingSettings) {
                 profileMessages[profile.id] = nil
             }
         }
+    }
+
+    /// The newest settings check ended, with or without a result for every
+    /// profile. Waiters look again; being resumed is not itself a result.
+    private func settleReadiness() {
+        settledReadinessGeneration = readinessGeneration
+        let waiters = readinessWaiters
+        readinessWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
+
+    /// Connects `saved` once its settings check has a result, through the
+    /// ordinary ``connect(_:attemptID:)`` and its checks. Starts nothing if
+    /// the profile was deleted or changed again meanwhile, or the store
+    /// stopped being ready.
+    func connectOnceChecked(_ saved: VPNProfile) async -> AttemptStart? {
+        // Announced now, so a Disconnect during the check withdraws it.
+        let attemptID = AttemptID()
+        let begun = beginManualConnect(saved.id, attemptID)
+        while storeStatus == .ready, profiles.contains(saved) {
+            if profileReadiness[saved.id] != nil {
+                // The list can be older than the store while another save
+                // finishes, and a new check can start during this read.
+                guard let stored = try? await profileStore.profile(id: saved.id), stored == saved else { break }
+                if storeStatus == .ready, profiles.contains(saved), profileReadiness[saved.id] != nil {
+                    return await connect(saved.id, attemptID: attemptID, begun: begun)
+                }
+            } else if settledReadinessGeneration == readinessGeneration {
+                // The last check ended without reaching this profile.
+                await reloadReadiness()
+            } else {
+                await withCheckedContinuation { readinessWaiters.append($0) }
+            }
+        }
+        reconnect.manualAttemptRefused(saved.id, attemptID)
+        return nil
     }
 
     // MARK: Deletion and cleanup
@@ -295,6 +339,7 @@ extension AppModel {
             profileMessages[id] = .profileEditingBlocked(block)
             return
         }
+        reconnect.disarm(id)
         let name = namesSeen[id]
         // A waiting `zeovpn connect` or `disconnect` holds its final state
         // until the outcome is known: deleted if the profile is removed, its
@@ -311,6 +356,7 @@ extension AppModel {
         await reloadLists()
         endControlDeletion(id)
         if isConfirmedGone(id) {
+            reconnect.remove(id)
             notice = .profileDeleted(name: name)
         }
     }
@@ -318,26 +364,30 @@ extension AppModel {
     /// Retries owed cleanup for one profile. Refused unless the profile store
     /// and the cleanup records are both readable. `includingPermanentFailures`
     /// is only honoured for a pending deletion with a permanently failed
-    /// step, after the user confirmed it.
-    func retryCleanup(_ id: ProfileID, includingPermanentFailures: Bool = false) async {
+    /// step, after the user confirmed it. Returns why this call was refused,
+    /// if it was.
+    @discardableResult
+    func retryCleanup(_ id: ProfileID, includingPermanentFailures: Bool = false) async -> UIMessage? {
         if let block = profileEditingBlock {
             profileMessages[id] = .profileEditingBlocked(block)
-            return
+            return .profileEditingBlocked(block)
         }
         let row = pendingDeletions.first { $0.id == id }
-        if includingPermanentFailures, row?.hasPermanentFailure != true { return }
+        if includingPermanentFailures, row?.hasPermanentFailure != true { return nil }
+        var refusal: UIMessage?
         do {
             try await coordinator.retryCleanup(profileID: id, includingPermanentFailures: includingPermanentFailures)
-            profileMessages[id] = nil
         } catch let error as RuntimeError {
-            profileMessages[id] = .runtime(error)
+            refusal = .runtime(error)
         } catch {
-            profileMessages[id] = .unexpected
+            refusal = .unexpected
         }
+        profileMessages[id] = refusal
         await reloadLists()
         if let row, isConfirmedGone(id) {
             notice = .cleanupCompleted(name: row.name)
         }
+        return refusal
     }
 
     /// A live profile's unreleased lease. Retry cleanup is offered whether or
@@ -383,17 +433,23 @@ extension AppModel {
 
     func restoreProfilesFromBackup() async {
         guard canRestoreProfiles else { return }
+        reconnect.disarmAll()
+        var failure: UIMessage?
         do {
             try await profileStore.restoreFromValidatedBackup()
             retainedProfilesCopy = await profileStore.hasRetainedCorruptProfiles
-            storeMessage = nil
         } catch let error as ProfileStoreError {
-            storeMessage = .profileStore(error)
-            return
+            failure = .profileStore(error)
+        } catch let error as LocalPreferencesError {
+            failure = .localPreferences(error)
         } catch {
-            storeMessage = .unexpected
-            return
+            failure = .unexpected
         }
+        // The restore clears the automatic options first, so they can be
+        // cleared although it then failed.
+        await readLocalPreferences()
+        storeMessage = failure
+        guard failure == nil else { return }
         await readStoreState()
         await resumeCleanupIfReady()
         await reloadLists()

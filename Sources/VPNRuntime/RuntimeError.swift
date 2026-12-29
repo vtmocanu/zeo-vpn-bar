@@ -26,6 +26,11 @@ public enum RuntimeError: Error, Equatable, Sendable {
     /// The app is quitting, or checking whether it may quit; no new attempt
     /// may start.
     case appQuitting
+    /// The caller withdrew the start before the attempt existed.
+    case startWithdrawn
+    /// An automatic start was refused: an earlier lease is still to be cleaned
+    /// up. A start by the user is allowed.
+    case cleanupOwed
     /// The named attempt is not the profile's current attempt.
     case staleAttempt
     /// The request does not apply to the attempt's current phase.

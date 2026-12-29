@@ -1,0 +1,90 @@
+import VPNCore
+import VPNRuntime
+
+/// What another surface asked the main window to show.
+enum WindowRequest: Equatable, Sendable {
+    case profile(ProfileID)
+    case newProfile
+}
+
+/// Everything the popover shows, as values.
+struct PopoverDisplay: Equatable, Sendable {
+    enum Content: Equatable, Sendable {
+        case loading
+        case storageNeedsAttention
+        case empty
+        case rows([PopoverRowDisplay])
+    }
+
+    let header: String?
+    let content: Content
+    let pendingDeletions: String?
+    let helper: String
+    let version: String
+    let canAddProfile: Bool
+}
+
+extension AppModel {
+    var popoverRows: [PopoverRowDisplay] {
+        profiles.map { profile in
+            PopoverRowDisplay(
+                id: profile.id,
+                name: profile.displayName,
+                state: runtimeStates[profile.id] ?? .disconnected,
+                details: connectionDetails[profile.id],
+                control: connectControl(for: profile),
+                canRetryCleanup: profileEditingBlock == nil,
+                warning: popoverWarning(for: profile.id),
+                reconnect: reconnect.statuses[profile.id]
+            )
+        }
+    }
+
+    var menuBarIcon: MenuBarIconDisplay {
+        MenuBarIconDisplay(storeStatus: storeStatus, rows: popoverRows)
+    }
+
+    var popoverDisplay: PopoverDisplay {
+        let rows = popoverRows
+        let content: PopoverDisplay.Content
+        switch storeStatus {
+        case .loading: content = .loading
+        case .recovery, .unreadable: content = .storageNeedsAttention
+        case .ready: content = rows.isEmpty ? .empty : .rows(rows)
+        }
+        let pending = storeStatus == .ready ? pendingDeletions.count : 0
+        return PopoverDisplay(
+            header: MenuBarIconDisplay(storeStatus: storeStatus, rows: rows).header,
+            content: content,
+            pendingDeletions: pending == 0 ? nil : pending == 1 ? "1 deletion pending" : "\(pending) deletions pending",
+            helper: helperStatus.title,
+            version: AppVersion.current,
+            canAddProfile: profileEditingBlock == nil
+        )
+    }
+
+    /// Asks the main window to show something. A profile still waiting for an
+    /// open editor is kept over a new-profile request, which that editor would
+    /// refuse anyway.
+    func requestWindow(_ request: WindowRequest) {
+        if request == .newProfile, case .profile? = windowRequest { return }
+        windowRequest = request
+    }
+
+    /// Takes the pending window request, once, when the window can act on it.
+    /// With an editor open, a profile request waits until it closes, and a
+    /// new-profile request is dropped so the open draft is never replaced.
+    func takeWindowRequest(editorIsOpen: Bool) -> WindowRequest? {
+        switch windowRequest {
+        case nil:
+            return nil
+        case .profile(let id)?:
+            if editorIsOpen { return nil }
+            windowRequest = nil
+            return profiles.contains { $0.id == id } ? .profile(id) : nil
+        case .newProfile?:
+            windowRequest = nil
+            return editorIsOpen || profileEditingBlock != nil ? nil : .newProfile
+        }
+    }
+}

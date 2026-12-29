@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Window, first run</title>
+</head>
+<body>
+
+<style>
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased;background:#F6F7F9}
+a{color:#0B63CE}a:hover{color:#084A9C}
+button{font-family:inherit;cursor:pointer}
+</style>
+
+<div style="min-height: 900px; box-sizing: border-box; padding: 56px 24px; display: flex; justify-content: center; color: #1D1D1F">
+  <main style="width: 100%; max-width: 680px; display: flex; flex-direction: column; gap: 24px">
+    <header style="display: flex; flex-direction: column; gap: 8px">
+      <svg aria-hidden="true" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#1D1D1F" stroke-width="1.8" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4" stroke-linecap="round"/></svg>
+      <h1 style="margin: 0; font-size: 28px; font-weight: 700; letter-spacing: -0.01em">Set up Zeo VPN Bar</h1>
+      <p style="margin: 0; font-size: 14px; line-height: 1.5; color: #4A4F57">Three steps. You can connect several VPNs at once, and each one only touches its own routes and domains.</p>
+    </header>
+
+    <section style="background: #FFFFFF; border: 1px solid #BFDFCB; border-radius: 12px; padding: 18px 20px; display: flex; gap: 16px">
+      <span aria-hidden="true" style="width: 28px; height: 28px; border-radius: 50%; background: #1A7F45; display: flex; align-items: center; justify-content: center; flex: none">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+      </span>
+      <div style="flex: 1; display: flex; flex-direction: column; gap: 4px">
+        <h2 style="margin: 0; font-size: 15px; font-weight: 650">Install the helper</h2>
+        <span style="font-size: 13px; line-height: 1.5; color: #4A4F57">Done. The helper creates tunnels, routes and DNS rules, and releases them when a VPN disconnects.</span>
+      </div>
+      <span style="font-size: 12px; font-weight: 600; color: #125C32">Ready</span>
+    </section>
+
+    <section style="background: #FFFFFF; border: 2px solid #0B63CE; border-radius: 12px; padding: 18px 20px; display: flex; gap: 16px">
+      <span aria-hidden="true" style="width: 28px; height: 28px; border-radius: 50%; background: #0B63CE; color: #FFFFFF; font-size: 13px; font-weight: 700; display: flex; align-items: center; justify-content: center; flex: none">2</span>
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 14px">
+        <div style="display: flex; flex-direction: column; gap: 4px">
+          <h2 style="margin: 0; font-size: 15px; font-weight: 650">Add your first VPN</h2>
+          <span style="font-size: 13px; line-height: 1.5; color: #4A4F57">Pick what your organisation uses. You can add more later.</span>
+        </div>
+        <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px">
+          <button style="text-align: left; border: 1px solid #D5D8DE; border-radius: 10px; background: #FFFFFF; padding: 12px; display: flex; flex-direction: column; gap: 4px; color: #1D1D1F">
+            <span style="font-size: 13.5px; font-weight: 600">GlobalProtect</span>
+            <span style="font-size: 12px; line-height: 1.4; color: #5F6368">Portal or gateway, password and second factor</span>
+          </button>
+          <button style="text-align: left; border: 1px solid #D5D8DE; border-radius: 10px; background: #FFFFFF; padding: 12px; display: flex; flex-direction: column; gap: 4px; color: #1D1D1F">
+            <span style="font-size: 13.5px; font-weight: 600">AnyConnect compatible</span>
+            <span style="font-size: 12px; line-height: 1.4; color: #5F6368">Password or a client certificate file</span>
+          </button>
+          <button style="text-align: left; border: 1px solid #D5D8DE; border-radius: 10px; background: #FFFFFF; padding: 12px; display: flex; flex-direction: column; gap: 4px; color: #1D1D1F">
+            <span style="font-size: 13.5px; font-weight: 600">OpenVPN file</span>
+            <span style="font-size: 12px; line-height: 1.4; color: #5F6368">Not available yet</span>
+          </button>
+        </div>
+        <span style="font-size: 12px; color: #5F6368">Passwords and passphrases can be saved in the Keychain. An imported client certificate is kept in a private folder of the app. Neither is written to a profile file or a log.</span>
+      </div>
+    </section>
+
+    <section style="background: #FFFFFF; border: 1px solid #E1E4E9; border-radius: 12px; padding: 18px 20px; display: flex; gap: 16px">
+      <span aria-hidden="true" style="width: 28px; height: 28px; border-radius: 50%; border: 2px solid #8A8F98; box-sizing: border-box; color: #4A4F57; font-size: 13px; font-weight: 700; display: flex; align-items: center; justify-content: center; flex: none">3</span>
+      <div style="flex: 1; display: flex; flex-direction: column; gap: 4px">
+        <h2 style="margin: 0; font-size: 15px; font-weight: 650; color: #4A4F57">Connect from the menu bar</h2>
+        <span style="font-size: 13px; line-height: 1.5; color: #5F6368">Flip a switch in the menu bar popover. Sign-in prompts appear right there, and the icon shows a letter for each VPN that is up.</span>
+      </div>
+    </section>
+
+    <footer style="display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; font-size: 12.5px; color: #5F6368">
+      <span>Add your own checks to each VPN to confirm it works the way you expect.</span>
+      <a href="window-health.html" style="font-weight: 600; text-decoration: none">See checks</a>
+    </footer>
+  </main>
+</div>
+
+</body>
+</html>
