@@ -71,7 +71,7 @@ struct LoginConnectPlanTests {
     }
 
     @Test("a profile that is gone or already has an attempt is neither started nor reported",
-          arguments: [nil, ConnectControl.cancel, .disconnect])
+          arguments: [nil, ConnectControl.cancel, .disconnect, .unavailable(.busy)])
     func nothingToDo(control: ConnectControl?) throws {
         for seconds in [1.0, 120] {
             var plan = try plan([a])
