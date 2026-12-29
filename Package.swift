@@ -58,6 +58,9 @@ let package = Package(
             path: "Tests/AccessibilityLane"
         ),
         .target(name: "VPNCore"),
+        // Runs the user's own checks of this Mac (PRD #48). It depends on the
+        // domain types only, so it cannot reach the helper or a credential.
+        .target(name: "LocalChecks", dependencies: ["VPNCore"]),
         // A strict, bounded JSON scanner that rejects duplicate keys: the
         // profile store and the control channel's create request. Foundation only.
         .target(name: "StrictJSON"),
@@ -175,6 +178,7 @@ let package = Package(
             name: "VPNCoreTests",
             dependencies: ["VPNCore"]
         ),
+        .testTarget(name: "LocalChecksTests", dependencies: ["LocalChecks", "VPNCore"]),
         .testTarget(
             name: "PrivilegedIPCTests",
             dependencies: ["PrivilegedIPC"]
