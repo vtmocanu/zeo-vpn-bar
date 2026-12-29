@@ -2658,6 +2658,40 @@ observed exposure shortly after initial publication; its duration and cause
 are not established. The next measurement asks whether fresh names still
 reach a physical destination after the first receipt-backed fixture answer.
 
+### DNS pilot: first use with two real profiles (2026-12-29)
+
+The approved pilot ran on one host with real gateways: Profile A is a
+GlobalProtect gateway, Profile B an AnyConnect-compatible one with a client
+certificate. The app was built from `7bc99f6` and later the same day from
+`2ad70c0`, which adds approved extra names. The session script ran the checks;
+no resolver address, name or route is kept here.
+
+Observed on both builds:
+
+- Both profiles connected side by side, each with its own tunnel, routes and
+  scoped DNS. Profile B's split route lies inside a wider one of Profile A;
+  the more specific route won.
+- The tested work names resolved through their respective profiles' servers.
+  A public name still resolved, and the default route stayed on the physical
+  interface.
+
+On `2ad70c0` only: a name Profile A's gateway does not push, approved as an
+extra name, resolved through Profile A.
+
+Across the runs, not matched to a build:
+
+- Each profile was disconnected once with the other connected: nothing of it
+  was left, and the other kept its tunnel, DNS and routes.
+- Ethernet was turned off and on with both connected, Wi-Fi available. In one
+  run both stayed connected with everything in place. In another, Profile B's
+  connection ended by itself while Ethernet was off and left nothing behind;
+  Profile A stayed connected.
+
+Limits: this host, these gateways and these two builds only. Not run with real
+gateways: sleep and wake, a restart of the Mac, sustained use over days, and a
+crash of the helper. The pilot does not complete the M3
+acceptance evidence.
+
 ### Separate production exhaustion risk
 
 Production's `TunnelInterfaceName.unitRange` is `256...1023`
