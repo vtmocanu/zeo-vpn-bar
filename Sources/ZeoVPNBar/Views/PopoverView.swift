@@ -32,6 +32,25 @@ struct PopoverView: View {
     }
 }
 
+/// As high as its content wants to be, up to a maximum, whatever height is
+/// offered. Without it the list had no height in the menu bar window: the scroll
+/// view was taken, and that can shrink to nothing.
+private struct CappedHeight: Layout {
+    let maximum: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        // Text measured at no width would be endlessly high.
+        let width = proposal.width.flatMap { $0 > 0 && $0.isFinite ? $0 : nil }
+        let ideal = content.sizeThatFits(ProposedViewSize(width: width, height: nil))
+        return CGSize(width: width ?? ideal.width, height: min(ideal.height, maximum))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
 /// The popover's content. It reads values only, so it can be shown without a
 /// running model.
 struct PopoverContentView: View {
@@ -120,11 +139,12 @@ struct PopoverContentView: View {
         case .rows(let rows):
             // Scrolls only when the rows do not fit, so the header and the
             // footer always stay on screen.
-            ViewThatFits(in: .vertical) {
-                list(rows)
-                ScrollView { list(rows) }
+            CappedHeight(maximum: 440) {
+                ViewThatFits(in: .vertical) {
+                    list(rows)
+                    ScrollView { list(rows) }
+                }
             }
-            .frame(maxHeight: 440)
         }
     }
 
