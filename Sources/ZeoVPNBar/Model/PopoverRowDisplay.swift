@@ -54,38 +54,46 @@ struct PopoverRowDisplay: Equatable, Sendable, Identifiable {
     let primary: Primary
     let secondary: Secondary?
 
+    /// While a retry waits, the primary is Cancel, although the runtime has no
+    /// attempt and Connect stays available elsewhere.
+    ///
     /// `canRetryCleanup` is false while the model would refuse a cleanup retry.
     init(
         id: ProfileID, name: String, state: ProfileRuntimeState, details: RuntimeConnectionDetails?,
-        control: ConnectControl, canRetryCleanup: Bool, warning: String? = nil
+        control: ConnectControl, canRetryCleanup: Bool, warning: String? = nil,
+        reconnect: ReconnectStatus? = nil
     ) {
         self.id = id
         self.name = DisplayText.sanitize(name)
         self.warning = warning
-        let status = ProfileStatusDisplay(state, details: details)
+        let retry = reconnect?.shown(beside: state)
+        let status = ProfileStatusDisplay(state, details: details, reconnect: retry)
         mark = status.mark
 
         var reason: String?
+        let offered: Primary
         switch control {
-        case .connect: primary = .connect
-        case .disconnect: primary = .disconnect
-        case .cancel: primary = .cancel
+        case .connect: offered = .connect
+        case .disconnect: offered = .disconnect
+        case .cancel: offered = .cancel
         case .notInstalled(let backend):
-            primary = .disabled
+            offered = .disabled
             reason = UIText.backend(backend) + " engine not installed"
         case .unavailable(let unavailable):
-            primary = .disabled
+            offered = .disabled
             reason = unavailable.text
         }
-        if state == .disconnected, let reason {
+        primary = retry?.tryNumber != nil && state.attemptID == nil ? .cancel : offered
+        var notes: [String] = []
+        if state == .disconnected, retry?.tryNumber == nil, let reason {
             line = reason
-            notes = []
         } else {
             line = status.line
-            var notes = status.detail.map { [$0] } ?? []
+            notes = status.detail.map { [$0] } ?? []
             if let reason, reason != status.line, !notes.contains(reason) { notes.append(reason) }
-            self.notes = notes
         }
+        if case .stopped(let stop)? = retry { notes.append(ReconnectText.note(stop)) }
+        self.notes = notes
 
         facts = status.mark == .connected
             ? Self.facts(ProfileStatusDisplay.current(details, for: state))

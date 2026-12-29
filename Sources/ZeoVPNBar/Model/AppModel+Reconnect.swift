@@ -81,6 +81,11 @@ extension AppModel {
         return refusal
     }
 
+    /// The retry, or the reason it stopped, as the profile's page shows it.
+    func shownReconnect(_ profileID: ProfileID) -> ReconnectStatus? {
+        reconnect.statuses[profileID]?.shown(beside: runtimeStates[profileID] ?? .disconnected)
+    }
+
     func readLocalPreferences() async {
         localPreferences = await profileStore.localPreferences
     }

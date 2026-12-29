@@ -308,13 +308,16 @@ extension AppModel {
     /// the profile was deleted or changed again meanwhile, or the store
     /// stopped being ready.
     func connectOnceChecked(_ saved: VPNProfile) async -> AttemptStart? {
+        // Announced now, so a Disconnect during the check withdraws it.
+        let attemptID = AttemptID()
+        let begun = beginManualConnect(saved.id, attemptID)
         while storeStatus == .ready, profiles.contains(saved) {
             if profileReadiness[saved.id] != nil {
                 // The list can be older than the store while another save
                 // finishes, and a new check can start during this read.
-                guard let stored = try? await profileStore.profile(id: saved.id), stored == saved else { return nil }
+                guard let stored = try? await profileStore.profile(id: saved.id), stored == saved else { break }
                 if storeStatus == .ready, profiles.contains(saved), profileReadiness[saved.id] != nil {
-                    return await connect(saved.id)
+                    return await connect(saved.id, attemptID: attemptID, begun: begun)
                 }
             } else if settledReadinessGeneration == readinessGeneration {
                 // The last check ended without reaching this profile.
@@ -323,6 +326,7 @@ extension AppModel {
                 await withCheckedContinuation { readinessWaiters.append($0) }
             }
         }
+        reconnect.manualAttemptRefused(saved.id, attemptID)
         return nil
     }
 

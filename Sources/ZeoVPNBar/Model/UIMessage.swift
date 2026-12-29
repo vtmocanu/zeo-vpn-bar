@@ -13,6 +13,10 @@ enum UIMessage: Equatable, Sendable {
     case credentialStore(CredentialStoreError)
     case clientIdentity(ClientIdentityError)
     case localPreferences(LocalPreferencesError)
+    /// The profile itself was saved.
+    indirect case reconnectOptionNotSaved(UIMessage)
+    /// The profile itself was saved; the option can be on disk or not.
+    indirect case reconnectOptionUnconfirmed(UIMessage)
     case certificateNeedsIdle
     case profileSaveBusy
     case helperRegistrationFailed
@@ -40,6 +44,10 @@ enum UIMessage: Equatable, Sendable {
         case .credentialStore(let error): return UIText.credentialStore(error)
         case .clientIdentity(let error): return UIText.clientIdentity(error)
         case .localPreferences(let error): return UIText.localPreferences(error)
+        case .reconnectOptionNotSaved(let reason):
+            return "The profile was saved, but the automatic reconnect option was not. " + reason.text
+        case .reconnectOptionUnconfirmed(let reason):
+            return "The profile was saved, but saving the automatic reconnect option could not be confirmed. Save again. " + reason.text
         case .certificateNeedsIdle: return "The client certificate can change only while this profile is disconnected."
         case .profileSaveBusy: return "A client certificate change is already being saved for this profile."
         case .helperRegistrationFailed: return "The helper could not be registered. Check its status in System Settings."

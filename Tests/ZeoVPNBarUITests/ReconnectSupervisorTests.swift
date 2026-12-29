@@ -542,22 +542,15 @@ struct ReconnectSupervisorTests {
         await bench.passDelay(asleep: true)
         #expect(bench.tries.isEmpty)
         #expect(await bench.pendingDelay() == .seconds(2))
-        // The wake notice arrives after the timer noticed: no second restart.
-        let status = bench.status
-        bench.advance(.seconds(1))
-        bench.supervisor.systemDidWake()
-        #expect(bench.status == status)
         _ = try await bench.admitTry()
     }
 
     @Test
-    func theWakeNoticeRestartsARunningDelay() async throws {
+    func aShortSleepDuringADelayRestartsItOnceItHasPassed() async throws {
         bench.drop()
         _ = await bench.pendingDelay()
-        let status = bench.status
-        bench.advance(.seconds(600), asleep: true)
-        bench.supervisor.systemDidWake()
-        #expect(bench.status != status)
+        bench.advance(.seconds(1), asleep: true)
+        await bench.passDelay()
         #expect(await bench.pendingDelay() == .seconds(2))
         #expect(bench.tries.isEmpty)
         _ = try await bench.admitTry()

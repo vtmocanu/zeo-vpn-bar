@@ -1,6 +1,8 @@
 import AppControl
+import AppKit
 import Foundation
 import ProfileStore
+import SwiftUI
 import Testing
 import VPNCore
 import VPNRuntime
@@ -225,6 +227,29 @@ struct ReconnectWiringTests {
         #expect(w.model.controlStatus(of: w.profile).reconnect == nil)
         // Nothing left to cancel: the answer is the same as before PRD #47.
         #expect(await disconnect()?.message == nil)
+    }
+
+    @Test("the popover shows the waiting retry, and its Cancel ends it")
+    func popoverCancel() async throws {
+        let w = try await Self.world()
+        defer { w.cleanUp() }
+        _ = try await Self.dropped(w)
+        let waiting = try #require(w.model.popoverRows.first)
+        #expect(waiting.line == "Reconnecting, try 1 of 5")
+        #expect(waiting.primary == .cancel)
+        #expect(w.model.shownReconnect(w.id) == w.status)
+        let page = NSHostingView(rootView: ReconnectStatusView(model: w.model, profileID: w.id))
+        page.layoutSubtreeIfNeeded()
+        #expect(page.fittingSize.height > 0)
+
+        await PopoverActions(model: w.model).perform(.disconnect, on: w.id)
+        #expect(w.status == nil)
+        let cancelled = try #require(w.model.popoverRows.first)
+        #expect(cancelled.mark == .failed)
+        #expect(cancelled.primary == .connect)
+        w.delays.release()
+        await Self.settle()
+        #expect(w.attempts == 1)
     }
 
     @Test("a stopped sequence is reported with its reason and never as a retry")

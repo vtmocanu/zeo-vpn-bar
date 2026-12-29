@@ -10,6 +10,29 @@ enum ReconnectStatus: Equatable, Sendable {
     case waiting(number: Int, next: ContinuousClock.Instant)
     case trying(number: Int)
     case stopped(ReconnectStop)
+
+    /// The try that waits or runs.
+    var tryNumber: Int? {
+        switch self {
+        case .waiting(let number, _), .trying(let number): return number
+        case .stopped: return nil
+        }
+    }
+
+    /// What every surface of the app shows beside `state`. The supervisor
+    /// hears of an attempt's end after the runtime state changed, so a try can
+    /// still be listed during teardown, cleanup, a prompt or a connection;
+    /// the state wins there.
+    func shown(beside state: ProfileRuntimeState) -> ReconnectStatus? {
+        guard tryNumber != nil else { return self }
+        switch state {
+        case .disconnected, .failed, .connecting, .finalizingCredentials:
+            return self
+        case .waitingForAuthentication, .waitingForCredentialAccess, .connected,
+             .connectedWithPersistenceWarning, .disconnecting, .cleanupPending:
+            return nil
+        }
+    }
 }
 
 /// Why a sequence ended without a connection.
@@ -307,12 +330,6 @@ final class ReconnectSupervisor {
 
     // MARK: Waiting
 
-    /// Call after wake. The timer makes the same check, so a wake that is
-    /// never announced restarts the delay as well.
-    func systemDidWake() {
-        for profileID in records.keys { restartDelayIfSlept(profileID) }
-    }
-
     /// Call whenever this profile's readiness is published.
     func readinessChanged(_ profileID: ProfileID) {
         guard case .waiting(let wait)? = records[profileID]?.sequence?.phase, wait.isDue else { return }
@@ -344,8 +361,8 @@ final class ReconnectSupervisor {
         await startIfPossible(profileID, waitID)
     }
 
-    /// Returns whether the delay started again from zero.
-    @discardableResult
+    /// Checked when the delay has passed, so no wake notice is needed. Returns
+    /// whether the delay started again from zero.
     private func restartDelayIfSlept(_ profileID: ProfileID) -> Bool {
         guard case .waiting(let wait)? = records[profileID]?.sequence?.phase,
               wait.since.slept(until: dependencies.now())

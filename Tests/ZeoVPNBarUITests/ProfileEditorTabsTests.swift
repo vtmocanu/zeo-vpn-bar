@@ -1,5 +1,6 @@
 import Foundation
-import ProfileStore
+import os
+@testable import ProfileStore
 import Testing
 import VPNCore
 import VPNRuntime
@@ -244,6 +245,128 @@ struct ProfileEditorTabsTests {
         #expect(await h.model.connectOnceChecked(newer) == nil)
         #expect(await h.model.coordinator.state(of: saved.id).attemptID == nil)
         #expect(h.model.runtimeStates.values.allSatisfy { $0.attemptID == nil })
+    }
+
+    @Test("a Disconnect while Save and connect still checks the settings stops the connect")
+    func disconnectDuringTheCheck() async throws {
+        let profile = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        // A check that has started and has no result yet.
+        h.model.profileReadiness[profile.id] = nil
+        h.model.readinessGeneration &+= 1
+        let connecting = Task { await h.model.connectOnceChecked(profile) }
+        #expect(await eventually { !h.model.readinessWaiters.isEmpty })
+        await h.model.disconnect(profile.id)
+        await h.model.reloadReadiness()
+        #expect(await connecting.value == .withdrawn)
+        #expect(await h.model.coordinator.state(of: profile.id).attemptID == nil)
+        #expect(h.model.profileMessages[profile.id] == nil)
+    }
+
+    // MARK: Automatic reconnect
+
+    @Test("the reconnect option is off for a new profile, saved with it, and shown and cleared by a later edit")
+    func reconnectOption() async throws {
+        let h = try await UIHarness.make()
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = Self.editor(h, [("vpn.example.com", "443")])
+        #expect(!editor.reconnectAutomatically)
+        editor.reconnectAutomatically = true
+        #expect(await editor.save())
+        let id = try #require(h.model.profiles.first?.id)
+        #expect(h.model.localPreferences?.reconnectAutomatically(id) == true)
+
+        let edit = ProfileEditor(model: h.model, mode: .edit(id))
+        #expect(edit.reconnectAutomatically)
+        edit.reconnectAutomatically = false
+        #expect(await edit.save())
+        #expect(h.model.localPreferences?.reconnectAutomatically(id) == false)
+    }
+
+    @Test("a refused option keeps the editor open on the saved profile, so another Save creates no second one")
+    func refusedReconnectOption() async throws {
+        let h = try await UIHarness.make(beforeLoad: { directory in
+            try Data(#"{"schemaVersion":2}"#.utf8).write(to: directory.appendingPathComponent("local-preferences.json"))
+        })
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = Self.editor(h, [("vpn.example.com", "443")])
+        editor.reconnectAutomatically = true
+        #expect(await editor.saveAndConnect() == nil)
+        #expect(editor.formMessage == .reconnectOptionNotSaved(.localPreferences(.newerVersion)))
+        let id = try #require(h.model.profiles.first?.id)
+        #expect(editor.mode == .edit(id))
+        #expect(editor.title == "Edit Profile A")
+        #expect(await h.model.coordinator.state(of: id).attemptID == nil)
+
+        editor.reconnectAutomatically = false
+        #expect(await editor.save())
+        #expect(h.model.profiles.map(\.id) == [id])
+    }
+
+    @Test("an option whose write failed after the rename is written again by the next Save, unless a newer settings file replaced it",
+          arguments: [false, true])
+    func unconfirmedReconnectOption(replacedByNewerFile: Bool) async throws {
+        let profile = try UIFixtures.profile(UIFixtures.nameA)
+        let paths = AccFixtures.temporaryPaths()
+        defer { try? FileManager.default.removeItem(at: paths.baseDirectory) }
+        try await AccFixtures.seed(paths, profiles: [profile])
+        let file = paths.localPreferencesFile
+        let fail = OSAllocatedUnfairLock(initialState: true)
+        // The file exists only once the option itself has been renamed.
+        let writer = AtomicFileWriter(failureHook: { phase in
+            guard phase == .afterRename, fail.withLock({ $0 }), FileManager.default.fileExists(atPath: file.path) else { return }
+            throw ProfileStoreError.writeVerificationFailed
+        })
+        let store = ProfileStore(paths: paths, migrators: [], writer: writer)
+        let (_, model) = ClientIdentityUITests.observedModel(paths: paths, store: store)
+        await model.start()
+        let editor = ProfileEditor(model: model, mode: .edit(profile.id))
+        editor.reconnectAutomatically = true
+        #expect(await !editor.save())
+        #expect(editor.formMessage == .reconnectOptionUnconfirmed(.profileStore(.writeVerificationFailed)))
+        #expect(model.localPreferences?.reconnectAutomatically(profile.id) == true)
+
+        fail.withLock { $0 = false }
+        if replacedByNewerFile {
+            let newer = Data(#"{"schemaVersion":2}"#.utf8)
+            try newer.write(to: file)
+            #expect(await !editor.save())
+            #expect(editor.formMessage == .reconnectOptionNotSaved(.localPreferences(.newerVersion)))
+            // Off is what the newer file counts as, so nothing is left to write.
+            editor.reconnectAutomatically = false
+            #expect(await editor.save())
+            #expect(try Data(contentsOf: file) == newer)
+            return
+        }
+        // Without the file, only a new write can bring the option back.
+        try FileManager.default.removeItem(at: file)
+        #expect(await editor.save())
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        #expect(model.localPreferences?.reconnectAutomatically(profile.id) == true)
+    }
+
+    @Test("an editor dismissed while Save and connect still saves the option keeps the profile and connects nothing")
+    func dismissedDuringTheOption() async throws {
+        let h = try await UIHarness.make()
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let (gate, open) = AsyncStream.makeStream(of: Void.self)
+        defer { open.finish() }
+        var held = false
+        h.model.beforePreferencesReadback = {
+            held = true
+            for await _ in gate {}
+        }
+        let editor = Self.editor(h, [("vpn.example.com", "443")])
+        editor.reconnectAutomatically = true
+        let saving = Task { await editor.saveAndConnect() }
+        #expect(await eventually { held })
+        await editor.discard()
+        open.finish()
+        #expect(await saving.value == nil)
+        let id = try #require(h.model.profiles.first?.id)
+        #expect(h.model.localPreferences?.reconnectAutomatically(id) == true)
+        #expect(await h.model.coordinator.state(of: id).attemptID == nil)
     }
 
     @Test("a check that ended without a result for the profile is run again")

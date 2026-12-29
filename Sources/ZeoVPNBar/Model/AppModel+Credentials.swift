@@ -110,16 +110,17 @@ extension AppModel {
 
     // MARK: Prompt
 
-    /// The prompt's slot descriptors, in prompt order.
-    func promptedSlots(_ profileID: ProfileID) -> [CredentialSlotDescriptor] {
-        guard case .waitingForAuthentication(_, .credentials(let ids))? = runtimeStates[profileID] else { return [] }
+    /// The prompt's slot descriptors, in prompt order. With `attempt`, only
+    /// while that attempt is the one that asks.
+    func promptedSlots(_ profileID: ProfileID, of attempt: AttemptID? = nil) -> [CredentialSlotDescriptor] {
+        guard case .waitingForAuthentication(let current, .credentials(let ids))? = runtimeStates[profileID],
+              attempt == nil || attempt == current else { return [] }
         let declared = credentialSlots[profileID] ?? []
         return ids.compactMap { id in declared.first { $0.id == id } }
     }
 
-    func remembersByDefault(_ profileID: ProfileID, _ slot: CredentialSlotDescriptor) -> Bool {
-        guard slot.persistencePolicy == .allowed, let attempt = runtimeStates[profileID]?.attemptID else { return false }
-        return rememberPresets[attempt]?.contains(slot.id) == true
+    func remembersByDefault(_ attemptID: AttemptID, _ slot: CredentialSlotDescriptor) -> Bool {
+        slot.persistencePolicy == .allowed && rememberPresets[attemptID]?.contains(slot.id) == true
     }
 
     /// Submits a secret typed for the prompt of `attemptID`. The secret is

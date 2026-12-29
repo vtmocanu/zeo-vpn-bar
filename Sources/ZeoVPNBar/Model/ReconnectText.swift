@@ -20,8 +20,14 @@ enum ReconnectText {
         return Int(seconds) + (fraction > 0 ? 1 : 0)
     }
 
-    private static func progress(_ number: Int) -> String {
+    static func progress(_ number: Int) -> String {
         "Reconnecting, try \(number) of \(ReconnectPolicy.maximumTries)"
+    }
+
+    /// The reason beside a state line that already names the failure.
+    static func note(_ reason: ReconnectStop) -> String {
+        if case .policy(.causeNotEligible) = reason { return "Not reconnecting automatically after this failure" }
+        return stopped(reason)
     }
 
     static func stopped(_ reason: ReconnectStop) -> String {

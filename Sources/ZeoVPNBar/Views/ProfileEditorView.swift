@@ -1,6 +1,7 @@
 import ProfileStore
 import SwiftUI
 import VPNCore
+import VPNRuntime
 
 extension ProfileEditor: Identifiable {}
 
@@ -170,8 +171,18 @@ struct ProfileEditorView: View {
             }
             ServerListSection(editor: editor)
             if editor.draft.backend == .openConnect { OpenConnectUsernameSection(editor: editor) }
+            EditorGroup(title: "If the connection drops") {
+                Toggle("Start a new connection automatically if this one ends", isOn: $editor.reconnectAutomatically)
+                EditorNote(Self.reconnectNote)
+            }
         }
     }
+
+    /// The numbers come from the policy, so the note cannot drift from it.
+    static let reconnectNote = "When the network fails and the connection ends: up to \(ReconnectPolicy.maximumTries) tries with a growing pause, and a Cancel in the menu bar. "
+        + "Each try can make a sign-in attempt, which can send a request to your phone; at most \(ReconnectPolicy.maximumSignInAttemptsPerHour) automatic sign-in attempts are made in an hour. "
+        + "It stops and tells you when anything needs you or cleanup is still owed. "
+        + "Brief drops are already recovered by the VPN engine, with or without this."
 
     @ViewBuilder
     private var signInAndTrust: some View {

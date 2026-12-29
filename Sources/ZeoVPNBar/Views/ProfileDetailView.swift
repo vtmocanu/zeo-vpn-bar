@@ -21,6 +21,7 @@ struct ProfileDetailView: View {
                 Text(verbatim: UIText.backend(profile.backend) + " · " + endpointSummary)
                     .foregroundStyle(.secondary)
                 Text(verbatim: RuntimeText.state(state))
+                ReconnectStatusView(model: model, profileID: profile.id)
                 ConnectControlView(model: model, profile: profile)
                 if let message = model.profileMessages[profile.id] {
                     Text(verbatim: message.text)
@@ -79,6 +80,37 @@ struct ConnectControlView: View {
         case .unavailable(let reason):
             Text(verbatim: reason.text)
                 .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// The retry that waits or runs, or why the last sequence stopped. Connect
+/// stays available beside it and replaces the retry.
+struct ReconnectStatusView: View {
+    let model: AppModel
+    let profileID: ProfileID
+
+    var body: some View {
+        switch model.shownReconnect(profileID) {
+        case .waiting?, .trying?:
+            HStack {
+                // Counts the wait down; every second reads the model's clock.
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    if let status = model.shownReconnect(profileID) {
+                        Text(verbatim: ReconnectText.status(status, at: model.reconnectNow().continuous))
+                    }
+                }
+                // With an attempt, the connection control offers Cancel.
+                if model.runtimeStates[profileID]?.attemptID == nil {
+                    Button("Cancel") { Task { await model.disconnect(profileID) } }
+                        .accessibilityLabel("Cancel reconnecting")
+                }
+            }
+        case .stopped(let reason)?:
+            Text(verbatim: ReconnectText.note(reason))
+                .foregroundStyle(.secondary)
+        case nil:
+            EmptyView()
         }
     }
 }
@@ -199,7 +231,7 @@ struct CredentialPromptView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Enter credentials")
                 .font(.headline)
-            ForEach(model.promptedSlots(profileID), id: \.id.rawValue) { slot in
+            ForEach(model.promptedSlots(profileID, of: attemptID), id: \.id.rawValue) { slot in
                 SecretSlotEntryView(model: model, profileID: profileID, attemptID: attemptID, slot: slot)
             }
             Button("Cancel") { Task { await model.disconnect(profileID) } }
@@ -221,7 +253,7 @@ struct SecretSlotEntryView: View {
         self.profileID = profileID
         self.attemptID = attemptID
         self.slot = slot
-        _remember = State(initialValue: model.remembersByDefault(profileID, slot))
+        _remember = State(initialValue: model.remembersByDefault(attemptID, slot))
     }
 
     var body: some View {

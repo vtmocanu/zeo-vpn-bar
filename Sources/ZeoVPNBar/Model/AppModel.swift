@@ -52,7 +52,6 @@ final class AppModel {
     @ObservationIgnored let coordinator: RuntimeCoordinator
     @ObservationIgnored private var drain: Task<Void, Never>?
     @ObservationIgnored private var unlockObserver: (any NSObjectProtocol)?
-    @ObservationIgnored private var wakeObserver: (any NSObjectProtocol)?
     @ObservationIgnored private var started = false
 
     // MARK: Store
@@ -257,7 +256,7 @@ final class AppModel {
     // MARK: Startup
 
     /// Loads the stores, resumes owed cleanup, reads the helper status, and
-    /// listens for the unlock hint and for wake. Runs once.
+    /// listens for the unlock hint. Runs once.
     func start() async {
         guard !started else { return }
         started = true
@@ -269,11 +268,6 @@ final class AppModel {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in await self?.keychainMayHaveUnlocked() }
-        }
-        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in self?.reconnect.systemDidWake() }
         }
     }
 
