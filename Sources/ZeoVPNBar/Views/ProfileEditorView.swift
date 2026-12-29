@@ -153,6 +153,7 @@ struct ProfileEditorView: View {
         VStack(alignment: .leading, spacing: 22) {
             EditorGroup(title: "Name") {
                 TextField("Name", text: $editor.typedName)
+                    .accessibilityLabel("Name")
                     .markedInvalid(editor.fieldErrors[.displayName])
                 FieldErrorText(error: editor.fieldErrors[.displayName])
             }
