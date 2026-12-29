@@ -11,7 +11,7 @@ public enum LiveGatewayMain {
     /// lifetime or attempt limit; 78 state directory or key file refused; 69
     /// a fixed port is in use; 70 anything else. Refusals print one fixed
     /// reason, never a path, request text or library error.
-    public static func serve(directoryPath: String, stopOnEndOfInput: Bool) -> Int32 {
+    public static func serve(directoryPath: String, stopOnEndOfInput: Bool, slots: [LiveSlotConfiguration] = slots) -> Int32 {
         let output = LiveOutput()
         let directory: LiveStateDirectory
         var servers: [LiveSlotServer] = []
