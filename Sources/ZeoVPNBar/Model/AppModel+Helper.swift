@@ -220,6 +220,7 @@ extension AppModel {
             helperMessage = .helperRemovalBusy
             return .refused(UIMessage.helperRemovalBusy.text)
         }
+        reconnect.endAllSequences()
         let previous = helperRemovalPhase
         setHelperRemovalPhase(.removing)
         helperMessage = nil

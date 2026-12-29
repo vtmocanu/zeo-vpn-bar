@@ -74,6 +74,7 @@ public enum CLIRender {
         for profile in status.profiles {
             out += "\n" + CLIText.clean(profile.name) + ": " + CLIText.clean(profile.stateText) + "\n"
             out += "  id: " + CLIText.clean(profile.id) + "\n"
+            if let line = profile.reconnect?.text ?? profile.reconnectStopped { out += "  " + CLIText.clean(line) + "\n" }
             if let cleanup = profile.cleanup {
                 for failure in cleanup.failures { out += "  cleanup: " + CLIText.clean(failure) + "\n" }
                 out += cleanup.retryable ? "  cleanup can be retried in the app\n" : "  cleanup needs attention in the app\n"

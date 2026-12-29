@@ -159,6 +159,32 @@ struct RecoveryTests {
         #expect(!h.model.retainedProfilesCopy)
     }
 
+    @Test("a restore turns automatic reconnect off, and a newer settings file refuses the restore", arguments: [1, 2])
+    func restoreClearsAutomaticReconnect(settingsVersion: Int) async throws {
+        let a = try UIFixtures.profile(UIFixtures.nameA)
+        let settings = Data(
+            #"{"profiles":{"\#(a.id.rawValue)":{"automatic":{"reconnectAutomatically":true}}},"schemaVersion":\#(settingsVersion)}"#.utf8
+        )
+        let h = try await UIHarness.make(profiles: [a], beforeLoad: { directory in
+            try Data(contentsOf: directory.appendingPathComponent("profiles.json"))
+                .write(to: directory.appendingPathComponent("profiles.backup.json"))
+            try Self.corruptProfiles.write(to: Self.profilesFile(directory))
+            try settings.write(to: directory.appendingPathComponent("local-preferences.json"))
+        })
+        #expect(h.model.canRestoreProfiles)
+        await h.model.restoreProfilesFromBackup()
+
+        #expect(h.model.localPreferences?.reconnectAutomatically(a.id) == false)
+        if settingsVersion == 1 {
+            #expect(h.model.storeStatus == .ready)
+            #expect(h.model.profiles.map(\.id) == [a.id])
+        } else {
+            #expect(h.model.storeMessage == .localPreferences(.newerVersion))
+            #expect(h.model.canRestoreProfiles)
+            #expect(try Data(contentsOf: Self.profilesFile(h.storeDirectory)) == Self.corruptProfiles)
+        }
+    }
+
     @Test("without a backup, recovery offers export only and nothing replaces the damaged file")
     func noBackupNoEmptyStore() async throws {
         let h = try await UIHarness.make(beforeLoad: { directory in

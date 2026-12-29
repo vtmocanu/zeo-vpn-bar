@@ -490,6 +490,31 @@ public struct ControlCleanup: Codable, Equatable, Sendable {
 }
 
 /// One profile's runtime state.
+/// An automatic reconnect that is waiting or running.
+public struct ControlReconnect: Codable, Equatable, Sendable {
+    /// The current try, from 1.
+    public let number: Int
+    /// The most tries in a row.
+    public let limit: Int
+    /// Whole seconds until the try starts, rounded up; 0 when it is due and
+    /// absent while it runs.
+    public let secondsToNext: Int?
+    /// In the app's own wording.
+    public let text: String
+
+    private enum CodingKeys: String, CodingKey {
+        case number = "try"
+        case limit, secondsToNext, text
+    }
+
+    public init(number: Int, limit: Int, secondsToNext: Int?, text: String) {
+        self.number = number
+        self.limit = limit
+        self.secondsToNext = secondsToNext
+        self.text = text
+    }
+}
+
 public struct ControlProfileStatus: Codable, Equatable, Sendable {
     public let id: String
     public let name: String
@@ -503,6 +528,10 @@ public struct ControlProfileStatus: Codable, Equatable, Sendable {
     public let failureCause: String?
     public let cleanup: ControlCleanup?
     public let connection: ControlConnection?
+    /// Present only while an automatic reconnect is waiting or running.
+    public let reconnect: ControlReconnect?
+    /// Why automatic reconnect stopped, in the app's own wording.
+    public let reconnectStopped: String?
 
     public init(
         id: String,
@@ -512,7 +541,9 @@ public struct ControlProfileStatus: Codable, Equatable, Sendable {
         stateText: String,
         failureCause: String? = nil,
         cleanup: ControlCleanup? = nil,
-        connection: ControlConnection? = nil
+        connection: ControlConnection? = nil,
+        reconnect: ControlReconnect? = nil,
+        reconnectStopped: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -522,6 +553,8 @@ public struct ControlProfileStatus: Codable, Equatable, Sendable {
         self.failureCause = failureCause
         self.cleanup = cleanup
         self.connection = connection
+        self.reconnect = reconnect
+        self.reconnectStopped = reconnectStopped
     }
 }
 

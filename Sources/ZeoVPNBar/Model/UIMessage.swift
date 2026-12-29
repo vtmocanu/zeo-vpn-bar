@@ -12,6 +12,7 @@ enum UIMessage: Equatable, Sendable {
     case profileStore(ProfileStoreError)
     case credentialStore(CredentialStoreError)
     case clientIdentity(ClientIdentityError)
+    case localPreferences(LocalPreferencesError)
     case certificateNeedsIdle
     case profileSaveBusy
     case helperRegistrationFailed
@@ -38,6 +39,7 @@ enum UIMessage: Equatable, Sendable {
         case .profileStore(let error): return UIText.profileStore(error)
         case .credentialStore(let error): return UIText.credentialStore(error)
         case .clientIdentity(let error): return UIText.clientIdentity(error)
+        case .localPreferences(let error): return UIText.localPreferences(error)
         case .certificateNeedsIdle: return "The client certificate can change only while this profile is disconnected."
         case .profileSaveBusy: return "A client certificate change is already being saved for this profile."
         case .helperRegistrationFailed: return "The helper could not be registered. Check its status in System Settings."
@@ -108,6 +110,15 @@ enum UIText {
         }
     }
 
+    static func localPreferences(_ error: LocalPreferencesError) -> String {
+        switch error {
+        case .newerVersion:
+            return "A newer version of Zeo VPN Bar wrote this Mac's settings file. Update the app and try again. Nothing was changed."
+        case .tooLarge:
+            return "This Mac's settings file would become too large. Nothing was changed."
+        }
+    }
+
     static func backend(_ backend: VPNBackend) -> String {
         switch backend {
         case .openConnect: return "OpenConnect"
@@ -140,6 +151,10 @@ enum UIText {
             return "Connecting waits until the helper removal finishes."
         case .appQuitting:
             return "Zeo VPN Bar is quitting; it starts no new connection."
+        case .startWithdrawn:
+            return "The connection was cancelled before it started."
+        case .cleanupOwed:
+            return "Cleanup of the last connection has not finished."
         case .staleAttempt:
             return "That connection attempt has already ended."
         case .invalidPhase:

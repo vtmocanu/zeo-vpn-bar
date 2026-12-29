@@ -12,7 +12,9 @@ struct ControlCodecTests {
             interface: "utun7", reconnecting: true,
             settings: [ControlSettingRow(group: "received", id: "dns", title: "DNS servers", values: ["192.0.2.53"])],
             settingsOverflow: true
-        )
+        ),
+        reconnect: ControlReconnect(number: 2, limit: 5, secondsToNext: 5, text: "Reconnecting, try 2 of 5, in 5 s"),
+        reconnectStopped: "Gave up after 5 tries"
     )
 
     static let everyResponse: [ControlResponse] = [

@@ -26,17 +26,19 @@ private final class Bench {
     private(set) var supervisor: ReconnectSupervisor!
 
     init() {
+        // Weak: work the supervisor started can outlive a test.
         var dependencies = ReconnectSupervisor.Dependencies(
-            isEnabled: { [unowned self] _ in self.enabled },
-            control: { [unowned self] _ in self.control },
-            connect: { [unowned self] (_: ProfileID, attempt: AttemptID, permit: ReconnectPermit) in
+            isEnabled: { [weak self] _ in self?.enabled ?? false },
+            control: { [weak self] _ in self?.control },
+            connect: { [weak self] (_: ProfileID, attempt: AttemptID, permit: ReconnectPermit) in
+                guard let self else { return .refused }
                 self.tries.append((id: attempt, permit: permit))
                 await self.duringConnect?()
                 return self.outcome
             },
-            endAttempt: { [unowned self] (_: ProfileID, attempt: AttemptID) in self.ended.append(attempt) }
+            endAttempt: { [weak self] (_: ProfileID, attempt: AttemptID) in self?.ended.append(attempt) }
         )
-        dependencies.now = { [unowned self] in self.clock }
+        dependencies.now = { [weak self] in self?.clock ?? .current() }
         dependencies.sleep = { [weak self] (duration: Duration) in
             guard let self else { throw CancellationError() }
             try await self.sleep(duration)
@@ -449,6 +451,64 @@ struct ReconnectSupervisorTests {
     }
 
     @Test
+    func aDisconnectWithdrawsAManualConnectOnItsWayUnlessItNamesAnotherAttempt() {
+        let live = bench.manualConnect()
+        let next = bench.supervisor.manualAttemptRequested(bench.id, AttemptID())
+        bench.supervisor.disarm(bench.id, onlyIfArmed: live)
+        #expect(next.isValid)
+        #expect(!bench.supervisor.disarm(bench.id))
+        #expect(!next.isValid)
+    }
+
+    @Test
+    func cleanupOwedOnTheWayToTheRuntimeStopsWithThatReason() async throws {
+        bench.drop()
+        bench.outcome = .cleanupOwed
+        await bench.passDelay()
+        #expect(bench.tries.count == 1)
+        #expect(bench.status == .stopped(.policy(.cleanupUnconfirmed)))
+    }
+
+    @Test
+    func cleanupOwedDuringTheDelayStopsTheRetry() async throws {
+        bench.drop()
+        let summary = CleanupSummary(scope: .leaseRelease, retryable: true, failures: [.helper(.unavailable)])
+        bench.state(.cleanupPending(summary))
+        await bench.passDelay()
+        #expect(bench.tries.isEmpty)
+        #expect(bench.status == .stopped(.policy(.cleanupUnconfirmed)))
+    }
+
+    @Test
+    func aDisconnectEndsAManualConnectTheRuntimeMayHaveAdmitted() async {
+        let attempt = AttemptID()
+        bench.supervisor.manualConnectWillStart(bench.id)
+        bench.supervisor.manualAttemptRequested(bench.id, attempt)
+        // Not a retry, so there is none to report as cancelled.
+        #expect(!bench.supervisor.disarm(bench.id))
+        await bench.settle()
+        #expect(bench.ended == [attempt])
+    }
+
+    @Test(arguments: ["prompt and cancel", "own end", "newer Connect", "disconnect"])
+    func aTryStopsOwningTheMessage(because reason: String) async throws {
+        bench.drop()
+        let attempt = try await bench.admitTry()
+        #expect(bench.supervisor.ownsMessage(bench.id, attempt))
+        switch reason {
+        case "prompt and cancel":
+            bench.state(.waitingForCredentialAccess(attempt))
+            #expect(bench.status == .stopped(.needsUser))
+            #expect(bench.supervisor.ownsMessage(bench.id, attempt))
+            bench.state(.failed(.userCancelled))
+        case "own end": bench.state(.failed(.gatewayUnreachable))
+        case "newer Connect": bench.supervisor.manualAttemptRequested(bench.id, AttemptID())
+        default: bench.supervisor.disarm(bench.id)
+        }
+        #expect(!bench.supervisor.ownsMessage(bench.id, attempt))
+    }
+
+    @Test
     func aConnectRefusedOnAStaleLiveStateKeepsTheCount() async throws {
         bench.drop()
         for _ in 1...3 { bench.end(try await bench.admitTry(), connected: false) }
@@ -467,7 +527,8 @@ struct ReconnectSupervisorTests {
         await bench.passDelay()
         let teardown = bench.supervisor.manualConnectWillStart(bench.id)
         #expect(teardown != nil)
-        await teardown?.value
+        await teardown?.task.value
+        #expect(teardown?.attemptID == bench.tries[0].id)
         #expect(bench.ended == bench.tries.map(\.id))
         #expect(!bench.tries[0].permit.isValid)
         #expect(bench.status == nil)

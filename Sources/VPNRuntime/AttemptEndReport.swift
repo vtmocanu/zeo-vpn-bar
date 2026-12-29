@@ -1,5 +1,8 @@
 import VPNCore
 
+/// Receives one report per ended attempt, after that attempt's final state.
+public typealias RuntimeAttemptEndObserver = @Sendable (ProfileID, AttemptEndReport) -> Void
+
 /// What is known about one attempt after it ended. Terminal states carry no
 /// attempt identity and a lease release can return unconfirmed, so a decision
 /// to start another attempt is made from this report, never from

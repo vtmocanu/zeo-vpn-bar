@@ -7,10 +7,11 @@ import ProfileStore
 import VPNCore
 import VPNRuntime
 
-/// Both callbacks enqueue into this stream, preserving each runtime's order.
+/// All callbacks enqueue into this stream, preserving each runtime's order.
 enum RuntimeEvent: Sendable {
     case state(ProfileID, ProfileRuntimeState)
     case details(ProfileID, RuntimeConnectionDetails)
+    case ended(ProfileID, AttemptEndReport)
 }
 
 /// Whether the profile store could be loaded, and in which state.
@@ -51,6 +52,7 @@ final class AppModel {
     @ObservationIgnored let coordinator: RuntimeCoordinator
     @ObservationIgnored private var drain: Task<Void, Never>?
     @ObservationIgnored private var unlockObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var wakeObserver: (any NSObjectProtocol)?
     @ObservationIgnored private var started = false
 
     // MARK: Store
@@ -59,6 +61,8 @@ final class AppModel {
     /// Fail-closed until the store has been read.
     var manifestInRecovery = true
     var profiles: [VPNProfile] = []
+    /// Nil until the store has been read; every option then counts as off.
+    var localPreferences: LocalPreferences?
     var pendingDeletions: [PendingDeletion] = []
     /// Live profiles with helper lease records still outstanding.
     var profilesWithLeaseRecords: Set<ProfileID> = []
@@ -107,6 +111,21 @@ final class AppModel {
     var identitySaves: Set<ProfileID> = []
     var identityCleanupFailures: [ClientIdentityID: UIMessage] = [:]
 
+    // MARK: Automatic reconnect
+
+    @ObservationIgnored private(set) lazy var reconnect = makeReconnectSupervisor()
+    /// Requests to turn the option off that are still being saved.
+    @ObservationIgnored var reconnectOffRequests: [ProfileID: Int] = [:]
+    /// Test seam: awaited after a change of the option was written, before it
+    /// is read back.
+    @ObservationIgnored var beforePreferencesReadback: (@MainActor () async -> Void)?
+    /// The clocks and the wait of the retry delays; tests replace them before
+    /// the model starts.
+    @ObservationIgnored var reconnectNow: @MainActor () -> ReconnectClockReading = { .current() }
+    @ObservationIgnored var reconnectSleep: @Sendable (Duration) async throws -> Void = {
+        try await Task.sleep(for: $0, clock: .continuous)
+    }
+
     // MARK: Credentials
 
     var credentialSlots: [ProfileID: [CredentialSlotDescriptor]] = [:]
@@ -117,8 +136,8 @@ final class AppModel {
     var forgetFailures: [CredentialKey: Int32] = [:]
     /// Secrets submitted without Remember for the current attempt.
     var memoryOnly: Set<MemoryOnlyCredential> = []
-    /// Slots whose Remember starts checked in the next prompt (replacement).
-    var rememberPresets: [ProfileID: Set<CredentialSlotID>] = [:]
+    /// Slots whose Remember starts checked in the attempt's prompt (replacement).
+    var rememberPresets: [AttemptID: Set<CredentialSlotID>] = [:]
 
     // MARK: Helper
 
@@ -219,6 +238,9 @@ final class AppModel {
             },
             detailsObserver: { profileID, details in
                 continuation.yield(.details(profileID, details))
+            },
+            attemptEndObserver: { profileID, report in
+                continuation.yield(.ended(profileID, report))
             }
         )
         drain = Task { [weak self] in
@@ -235,7 +257,7 @@ final class AppModel {
     // MARK: Startup
 
     /// Loads the stores, resumes owed cleanup, reads the helper status, and
-    /// listens for the unlock hint. Runs once.
+    /// listens for the unlock hint and for wake. Runs once.
     func start() async {
         guard !started else { return }
         started = true
@@ -247,6 +269,11 @@ final class AppModel {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in await self?.keychainMayHaveUnlocked() }
+        }
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.reconnect.systemDidWake() }
         }
     }
 
@@ -267,15 +294,19 @@ final class AppModel {
         await reloadLists()
     }
 
-    /// Reads both states before publishing either, so no gate opens on a
-    /// half-read store.
+    /// Reads both states and the preferences before publishing either state,
+    /// so no gate opens on a half-read store.
     func readStoreState() async {
         let state = await profileStore.state
         let manifest = await profileStore.manifestState
+        await readLocalPreferences()
         manifestInRecovery = manifest == .recovery
         switch state {
-        case .ready: storeStatus = .ready
-        case .recovery(let report): storeStatus = .recovery(report)
+        case .ready:
+            storeStatus = .ready
+        case .recovery(let report):
+            reconnect.disarmAll()
+            storeStatus = .recovery(report)
         }
     }
 
@@ -302,6 +333,9 @@ final class AppModel {
             connectionDetails[id] = details
             notifyControlFollowers(id, details)
             return
+        case .ended(let id, let report):
+            reconnect.attemptEnded(id, report)
+            return
         case .state(let id, let value):
             profileID = id
             state = value
@@ -319,13 +353,13 @@ final class AppModel {
     }
 
     private func apply(_ profileID: ProfileID, _ state: ProfileRuntimeState) {
+        let previous = runtimeStates[profileID]?.attemptID
         if runtimeStates[profileID] != state { runtimeStateRevisions[profileID, default: 0] &+= 1 }
         runtimeStates[profileID] = state
+        reconnect.stateChanged(profileID, state)
         let current = state.attemptID
         memoryOnly = memoryOnly.filter { $0.profileID != profileID || $0.attemptID == current }
-        if current == nil {
-            rememberPresets[profileID] = nil
-        }
+        if let previous, previous != current { rememberPresets[previous] = nil }
     }
 
     /// Seeds a state for profiles the runtime has not reported on yet.

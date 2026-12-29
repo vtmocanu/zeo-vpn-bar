@@ -23,7 +23,8 @@ public actor RuntimeCoordinator {
         clock: any Clock<Duration> = ContinuousClock(),
         timeouts: RuntimeTimeouts = .default,
         observer: RuntimeStateObserver? = nil,
-        detailsObserver: RuntimeDetailsObserver? = nil
+        detailsObserver: RuntimeDetailsObserver? = nil,
+        attemptEndObserver: RuntimeAttemptEndObserver? = nil
     ) {
         self.init(
             dependencies: RuntimeDependencies(
@@ -34,7 +35,8 @@ public actor RuntimeCoordinator {
                 clock: clock,
                 timeouts: timeouts,
                 observer: observer,
-                detailsObserver: detailsObserver
+                detailsObserver: detailsObserver,
+                attemptEndObserver: attemptEndObserver
             ),
             adapters: adapters
         )
@@ -206,11 +208,19 @@ public actor RuntimeCoordinator {
     /// With no adapter for the backend this throws `backendNotInstalled`, and
     /// for a profile its adapter reports incomplete `profileIncomplete`, both
     /// before any CredentialStore or helper call.
-    @discardableResult
+    ///
     /// `attemptID` names the attempt this call creates, so a caller can
     /// follow it before the call returns; a fresh one by default.
+    ///
+    /// `stillWanted` is asked in the same step that makes the attempt
+    /// current; false throws `startWithdrawn` and no attempt exists. With
+    /// `refusingOwedCleanup` that step also throws `cleanupOwed` while an
+    /// earlier lease is still to be cleaned up.
+    @discardableResult
     public func connect(
-        profileID: ProfileID, promptingFor: Set<CredentialSlotID> = [], attemptID: AttemptID = AttemptID()
+        profileID: ProfileID, promptingFor: Set<CredentialSlotID> = [], attemptID: AttemptID = AttemptID(),
+        refusingOwedCleanup: Bool = false,
+        stillWanted: @escaping @Sendable () -> Bool = { true }
     ) async throws -> AttemptID {
         // Defence in depth that returns the typed error before any store read.
         // The load-bearing gate is ProfileRuntime.connect's own check, which
@@ -226,7 +236,8 @@ public actor RuntimeCoordinator {
             throw RuntimeError.profileIncomplete
         }
         return try await runtime(for: profileID).connect(
-            profile: profile, adapter: adapter, promptingFor: promptingFor, attemptID: attemptID
+            profile: profile, adapter: adapter, promptingFor: promptingFor, attemptID: attemptID,
+            refusingOwedCleanup: refusingOwedCleanup, stillWanted: stillWanted
         )
     }
 

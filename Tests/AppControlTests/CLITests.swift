@@ -296,6 +296,56 @@ struct CLITests {
         """)
     }
 
+    @Test("status shows a waiting and a stopped reconnect; --json has reconnect only for one that waits or runs")
+    func reconnectStatus() throws {
+        func profile(_ id: String, _ reconnect: ControlReconnect? = nil, stopped: String? = nil) -> ControlProfileStatus {
+            ControlProfileStatus(
+                id: id, name: "Profile " + id, backend: "openConnect", state: "failed", stateText: "Failed",
+                reconnect: reconnect, reconnectStopped: stopped
+            )
+        }
+        let answer = ControlStatus(app: Fixture.app, profiles: [
+            profile("A", ControlReconnect(number: 2, limit: 5, secondsToNext: 5, text: "Reconnecting, try 2 of 5, in 5 s")),
+            profile("B", ControlReconnect(number: 3, limit: 5, secondsToNext: nil, text: "Reconnecting, try 3 of 5")),
+            profile("C", stopped: "Gave up after 5 tries\u{1B}"),
+            profile("D"),
+        ])
+        let (_, text) = run(["status"], FakeTransport(statusAnswer: answer))
+        #expect(text.outText == """
+        Helper ready
+
+        Profile A: Failed
+          id: A
+          Reconnecting, try 2 of 5, in 5 s
+
+        Profile B: Failed
+          id: B
+          Reconnecting, try 3 of 5
+
+        Profile C: Failed
+          id: C
+          Gave up after 5 tries\u{FFFD}
+
+        Profile D: Failed
+          id: D
+
+        """)
+
+        let (_, json) = run(["status", "--json"], FakeTransport(statusAnswer: answer))
+        let root = try #require(JSONSerialization.jsonObject(with: Data(json.outText.utf8)) as? [String: Any])
+        let profiles = try #require(root["profiles"] as? [[String: Any]])
+        let waiting = try #require(profiles[0]["reconnect"] as? [String: Any])
+        #expect(waiting.keys.sorted() == ["limit", "secondsToNext", "text", "try"])
+        #expect(waiting["try"] as? Int == 2)
+        #expect(waiting["limit"] as? Int == 5)
+        #expect(waiting["secondsToNext"] as? Int == 5)
+        let running = try #require(profiles[1]["reconnect"] as? [String: Any])
+        #expect(running.keys.sorted() == ["limit", "text", "try"])
+        #expect(profiles[2]["reconnect"] == nil)
+        #expect((profiles[2]["reconnectStopped"] as? String)?.hasPrefix("Gave up") == true)
+        #expect(profiles[3].keys.allSatisfy { !$0.hasPrefix("reconnect") })
+    }
+
     @Test("status --refresh asks for the fresh reading and prints it; plain status never does")
     func refreshRoutesToFreshStatus() throws {
         let cached = ControlStatus(app: ControlAppStatus(store: "ready", helperText: "Needs approval", helper: "approvalRequired"), profiles: [])

@@ -23,7 +23,7 @@ enum ReconnectStop: Equatable, Sendable {
     case refused
 }
 
-/// Lets a try be withdrawn until the runtime makes it the current attempt.
+/// Lets a start be withdrawn until the runtime makes it the current attempt.
 /// The runtime checks it in that same step, because starting an attempt
 /// suspends first and a Disconnect then finds nothing to end.
 final class ReconnectPermit: @unchecked Sendable {
@@ -32,6 +32,12 @@ final class ReconnectPermit: @unchecked Sendable {
 
     var isValid: Bool { lock.withLock { !revoked } }
     func revoke() { lock.withLock { revoked = true } }
+}
+
+/// The teardown of a withdrawn try that the runtime may already have admitted.
+struct EndingTry: Sendable {
+    let attemptID: AttemptID
+    let task: Task<Void, Never>
 }
 
 /// Both clocks at one moment. The Mac slept between two readings when the
@@ -62,6 +68,8 @@ final class ReconnectSupervisor {
         case started
         /// Refused before an attempt existed.
         case refused
+        /// Refused as well: cleanup became owed on the way to the runtime.
+        case cleanupOwed
     }
 
     struct Dependencies {
@@ -84,16 +92,20 @@ final class ReconnectSupervisor {
 
     private struct Record {
         /// Started, but no state of it seen yet: the runtime may still refuse.
-        var requested: Set<AttemptID> = []
+        var requested: [AttemptID: ReconnectPermit] = [:]
         var armed: Armed?
         var sequence: Sequence?
         var ledger = ReconnectTryLedger()
         /// Whether the last state seen names an attempt.
         var showsAttempt = false
+        /// Whether the last state seen still owes cleanup.
+        var owesCleanup = false
+        /// The try whose start may still write the profile's message.
+        var messageOwner: AttemptID?
 
         /// A try that was sent to the runtime and has shown no state yet.
         var unseenTry: AttemptID? {
-            guard case .trying(let id)? = sequence?.phase, requested.contains(id) else { return nil }
+            guard case .trying(let id)? = sequence?.phase, requested[id] != nil else { return nil }
             return id
         }
     }
@@ -145,24 +157,35 @@ final class ReconnectSupervisor {
     /// Returns the teardown of a try the runtime may already have admitted;
     /// wait for it before connecting, or the runtime can refuse the Connect.
     @discardableResult
-    func manualConnectWillStart(_ profileID: ProfileID) -> Task<Void, Never>? {
+    func manualConnectWillStart(_ profileID: ProfileID) -> EndingTry? {
         guard var record = records[profileID], !record.showsAttempt else { return nil }
         if record.armed?.ended == true { record.armed = nil }
         let unseen = record.unseenTry
-        if let unseen { record.requested.remove(unseen) }
+        if let unseen { record.requested[unseen] = nil }
         records[profileID] = record
         endSequence(profileID)
-        return unseen.map { endUnseenTry(profileID, $0) }
+        return unseen.map { EndingTry(attemptID: $0, task: endUnseen(profileID, $0)) }
     }
 
-    /// A manual attempt is about to be sent to the runtime under this ID.
-    func manualAttemptRequested(_ profileID: ProfileID, _ attemptID: AttemptID) {
-        records[profileID, default: Record()].requested.insert(attemptID)
+    /// A manual attempt is about to be sent to the runtime under this ID. A
+    /// Disconnect revokes the permit until the attempt's first state is seen.
+    @discardableResult
+    func manualAttemptRequested(_ profileID: ProfileID, _ attemptID: AttemptID) -> ReconnectPermit {
+        let permit = ReconnectPermit()
+        records[profileID, default: Record()].requested[attemptID] = permit
+        records[profileID]?.messageOwner = nil
+        return permit
+    }
+
+    /// Whether the start of this automatic try may write the profile's
+    /// message: not once it ended, was withdrawn or a newer start began.
+    func ownsMessage(_ profileID: ProfileID, _ attemptID: AttemptID) -> Bool {
+        records[profileID]?.messageOwner == attemptID
     }
 
     /// The runtime refused that attempt before it existed.
     func manualAttemptRefused(_ profileID: ProfileID, _ attemptID: AttemptID) {
-        records[profileID]?.requested.remove(attemptID)
+        records[profileID]?.requested[attemptID] = nil
     }
 
     /// Ends the sequence. A live attempt goes on as an ordinary one, and its
@@ -177,14 +200,28 @@ final class ReconnectSupervisor {
     }
 
     /// Ends the sequence and ignores the end of the current attempt: the user
-    /// wants the profile down. With `attempt`, only when that one is armed.
-    func disarm(_ profileID: ProfileID, onlyIfArmed attempt: AttemptID? = nil) {
-        if let attempt, records[profileID]?.armed?.id != attempt { return }
+    /// wants the profile down. Starts still on their way are withdrawn. With
+    /// `attempt`, only when that one is armed, and other starts go on.
+    /// Returns whether this cancelled a retry that no state shows yet.
+    @discardableResult
+    func disarm(_ profileID: ProfileID, onlyIfArmed attempt: AttemptID? = nil) -> Bool {
+        if let attempt, records[profileID]?.armed?.id != attempt { return false }
         let unseen = records[profileID]?.unseenTry
+        var waited = false
+        if case .waiting? = records[profileID]?.sequence?.phase { waited = true }
         endSequence(profileID)
         records[profileID]?.armed = nil
-        records[profileID]?.requested.removeAll()
-        if let unseen { _ = endUnseenTry(profileID, unseen) }
+        records[profileID]?.messageOwner = nil
+        // The runtime may have admitted any of these already, with the state
+        // still on its way here, so revoking the permit is not enough.
+        var ending = Set([unseen].compactMap { $0 })
+        if attempt == nil, let requested = records[profileID]?.requested {
+            requested.values.forEach { $0.revoke() }
+            ending.formUnion(requested.keys)
+            records[profileID]?.requested.removeAll()
+        }
+        for attemptID in ending { _ = endUnseen(profileID, attemptID) }
+        return waited || unseen != nil
     }
 
     func disarmAll() {
@@ -207,13 +244,16 @@ final class ReconnectSupervisor {
     func stateChanged(_ profileID: ProfileID, _ state: ProfileRuntimeState) {
         var record = records[profileID, default: Record()]
         defer { records[profileID] = record }
+        record.owesCleanup = if case .cleanupPending = state { true } else { false }
         guard let attemptID = state.attemptID else {
+            // Until its first state, the owner is not what ended here.
+            if record.showsAttempt { record.messageOwner = nil }
             record.showsAttempt = false
             record.armed?.ended = true
             return
         }
         record.showsAttempt = true
-        if record.requested.remove(attemptID) != nil {
+        if record.requested.removeValue(forKey: attemptID) != nil {
             // Its first state proves that the runtime admitted it.
             record.armed = Armed(id: attemptID)
         }
@@ -328,6 +368,8 @@ final class ReconnectSupervisor {
         else { return }
         guard dependencies.isEnabled(profileID) else { return endSequence(profileID) }
         if restartDelayIfSlept(profileID) { return }
+        // Confirmed when the wait began, but it must still hold now.
+        if record.owesCleanup { return stop(profileID, .policy(.cleanupUnconfirmed)) }
         let now = dependencies.now().continuous
         if let limit = record.ledger.limit(at: now) { return stop(profileID, .policy(.hourlyLimit(limit))) }
         guard let control = dependencies.control(profileID) else { return endSequence(profileID) }
@@ -335,22 +377,26 @@ final class ReconnectSupervisor {
         guard control == .connect else { return stop(profileID, .connectUnavailable(control)) }
 
         let attemptID = AttemptID()
-        records[profileID]?.requested.insert(attemptID)
+        records[profileID]?.requested[attemptID] = sequence.permit
+        records[profileID]?.messageOwner = attemptID
         records[profileID]?.ledger.recordStart(attemptID, at: now)
         records[profileID]?.sequence?.triesUsed = wait.number
         records[profileID]?.sequence?.phase = .trying(attemptID)
         statuses[profileID] = .trying(number: wait.number)
-        guard await dependencies.connect(profileID, attemptID, sequence.permit) == .refused else { return }
-        tryRefused(profileID, attemptID)
+        switch await dependencies.connect(profileID, attemptID, sequence.permit) {
+        case .started: break
+        case .refused: tryRefused(profileID, attemptID, .refused)
+        case .cleanupOwed: tryRefused(profileID, attemptID, .policy(.cleanupUnconfirmed))
+        }
     }
 
-    private func tryRefused(_ profileID: ProfileID, _ attemptID: AttemptID) {
-        records[profileID]?.requested.remove(attemptID)
+    private func tryRefused(_ profileID: ProfileID, _ attemptID: AttemptID, _ reason: ReconnectStop) {
+        records[profileID]?.requested[attemptID] = nil
         records[profileID]?.ledger.removeRefused(attemptID)
-        if records[profileID]?.sequence?.isTrying(attemptID) == true { stop(profileID, .refused) }
+        if records[profileID]?.sequence?.isTrying(attemptID) == true { stop(profileID, reason) }
     }
 
-    private func endUnseenTry(_ profileID: ProfileID, _ attemptID: AttemptID) -> Task<Void, Never> {
+    private func endUnseen(_ profileID: ProfileID, _ attemptID: AttemptID) -> Task<Void, Never> {
         Task { await dependencies.endAttempt(profileID, attemptID) }
     }
 

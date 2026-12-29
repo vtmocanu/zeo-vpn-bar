@@ -33,6 +33,7 @@ extension AppModel {
     @discardableResult
     func acceptQuit() -> Bool {
         coordinator.markQuitting()
+        reconnect.disarmAll()
         guard !controlQuitRequested else { return false }
         controlQuitRequested = true
         return true
@@ -83,6 +84,7 @@ extension AppModel {
             }
             switch await coordinator.commitGuardedQuit(hold, stillWanted: stillWanted) {
             case .accepted:
+                reconnect.disarmAll()
                 // A plain quit answered while the commit ran found the app
                 // already quitting and requested its own terminate; this one
                 // joins it.
