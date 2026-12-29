@@ -88,3 +88,61 @@ Blocked by: M1 (shares `PromptSession` and the clearing triggers).
 - **"Emptied", not "erased".** The promise matches what the app can show.
 - **Sleep means system sleep, and the popover depends on being told about it.** If the app cannot register for sleep messages at its start, the popover takes no sign-in text, and Enter and Answer open the main window as before. The main window then stays usable, but keeps a half-typed answer through sleep unless the screen locks, as it does today. A display that turns off without a lock empties nothing.
 - **The main window keeps a half-typed answer across an app switch (user, 2026-12-29).** The window stays on screen, and emptying it would break copying a password in two steps, for example from a password manager. It is still emptied on submit, cancel, a replaced or ended prompt, screen lock and sleep. The popover is always emptied. Rejected: the same triggers on both surfaces, as this PRD first said.
+
+## State of the work and next step
+
+Remove this section before the PR is merged. Written on 2026-12-29.
+
+**Done on this branch, built and tested, used by no view yet**
+
+| Part | Where |
+|---|---|
+| One submission at a time holds the displayed prompt; released when it ends, fails or is cancelled | `VPNRuntime`: `answeringPrompt`, `PromptClaim`, `cancelCredentialPrompt` |
+| Answering several slots in one go, with refusals returned to the surface that asked | `AppModel+CredentialAnswer.swift` |
+| When typed text is emptied, which press still counts, which result is shown | `PromptSession.swift` |
+| Which prompt an attempt shows, registering a surface, emptying all surfaces | `AppModel+Prompts.swift` |
+| Screen lock and system sleep; without sleep messages `offersPopoverSignIn` is false | `SystemPauseObserver.swift` |
+| User documentation of the finished feature | `docs/usage.md`, `docs/credentials.md` |
+
+**Waiting for: the observed popover probe.** A throwaway program, not in this repository, opens a popover like ours, types into its field and closes it in every way we know, with a person watching. It answers one question: does a popover window lose the keyboard (`NSWindow.didResignKeyNotification`) every time it closes?
+
+How to read it. The run counts only if both `click-opens-the-popover` and `closed-before-the-tests` are `PASS`. Each way of closing then prints one line, and one for reopening. A verdict is a summary; the events on the same line say what happened. Read those before choosing a fix.
+
+| Line | What it proves | What to do |
+|---|---|---|
+| `CLOSED AND CLEARED`, reopening `PASS` | The window went away, the keyboard signal came, editing ended, the text was gone, and the next field was empty and had the cursor | This way of closing is proven |
+| `FAIL` with `closed not-cleared` | At least one of three things is missing | No `key=0`: no signal; look whether `visible=0` or `will-close` came and could be a second one. `editing-ended=0`: the system's text editor did not let go. The last `text` is not 0: emptying did not work. Fix that one and repeat the probe |
+| `CLEARED, NOT CLOSED` | It was emptied, and the window stayed on screen | Check that a click into the field brings the keyboard back |
+| `NO EFFECT` | Only that the window stayed and that not everything was cleared. Not that the action worked, nor that nothing changed | Find out from the events and the person watching. Unexplained means not proven |
+| Reopening `FAIL` | The field was not empty, had no cursor, or took no letter | Not proven. For a missing cursor, set the focus when the window gets the keyboard, not when the view appears |
+| `BLOCKED` | Nothing | Repeat that case |
+| `pop-up-menu-…` `FAIL` | While the list was open or after it, the keyboard was lost, the window went away, or the text changed | Look which. If only the keyboard signal is the cause, it alone must not empty the fields while a menu of our own is open. A real dismissal must still empty them, also during that time. Needed for M2 |
+| `accessibility-press-on-the-icon` | Nothing; for information | Nothing |
+
+The exit status is 0 only if everything passed; 2 means that something was not tested or needs a person's judgement. The person must have pressed Command-Tab. The lines go into the PR as evidence.
+
+**The gate for sign-in inside the popover.** `offersPopoverSignIn` looks only at sleep messages today, and nothing reads it yet. Before a view uses it, it must also require that the popover's own window has its observer attached. Until every way of closing is proven, Enter and Answer keep opening the main window; `BLOCKED`, an unexplained `NO EFFECT` or a failed reopening keep it that way. The probe only chooses the signal, on a stand-in: emptying and focus are checked again in the finished app before this ships.
+
+**Then build, in this order**
+
+1. Merge `main`, with the fix that brings the main window to the front, because the fallback uses it, and with PRD #56, which changes the popover row. If `ProfileRuntime` has a new `warnings` dictionary next to `claim`, keep both.
+2. M1, the popover's window observer: it turns the proven signal into `clear(.dismissed)`, reports that it is attached, and is part of the gate above. The session follows `show(model.promptIdentity(id))` on every state change and is registered with `model.watch`. `endEditing` is `makeFirstResponder(nil)` on that window. A deleted profile ends its prompt.
+3. M1, `PopoverPromptView` for passwords and passphrases, after `popover-password.html`: it replaces the rows, for one profile at a time. The fields are view `@State`, and the view has `.id(session.key)`. What Connect does; steps 1 to 3 run in one go on the main actor:
+   1. Take the key that the view was made with. If `session.accepts(key)` is false, call `begin(key)` only to get its notice, and stop.
+   2. Check that every slot that was shown is filled, also if the button is disabled otherwise: `takeAll` skips empty ones and would send only a part. Then `SecretEntry.takeAll`: checks the lengths and moves the values out. If it refuses, show why, leave the fields as they are, and stop.
+   3. `session.begin(key)`. It steps the generation, so the view and its fields are replaced; that is why the values must have been taken before. If it returns nothing, drop them.
+   4. `answerCredentialPrompt`, with every slot that was shown as `displayed` and `session.maySend(submission)` as `maySend`, then `session.finish`.
+
+   Cancel calls `clear(.cancelled)` and `cancelCredentialPrompt`.
+4. M1, Enter opens this prompt when the gate is open. Answer still opens the main window.
+5. M1, the main window uses the same functions: a `PromptSession(surface: .window)`, one slot per submission, the text of the other slots kept. Then remove the old `submitCredential` and `secretTooLong` in `AppModel` if nothing else calls them.
+6. M1, check the real popover: every way of closing, focus, clicking away to look up a code, a choice of Remember, both surfaces. Tests from "Testing decisions", images next to the mock.
+7. M2, `GatewayChallengeView` in both surfaces with a `PromptSession`, after `popover-signin.html`. Message, banner, error and fields scroll within a fixed height; profile name, "Requested by the VPN server" and Cancel stay in view. Its fields and lists get their own check of closing and focus. Only then Answer opens it in the popover.
+8. M2, the live steps `popover-answer` and `popover-answer-keeps-draft` expect Answer to open the main window; they and their stand-in change with this, once the live check is on `main`. Accessibility lane: the new controls.
+9. Read the docs once more against the finished views. Full gate, TSan, review, PR with `Mock deviations`, the probe's lines, and the live checks for #52.
+
+**Not to be lost**
+
+- The source scan refuses `NSWorkspace`, `Process` and `print(` in `Sources` and `App`.
+- Text typed into a field may be copied by the system's text editor. The promise is "emptied", never "erased".
+- A second question in a row and a question with a choice list need the fixture slots C and D, on the branch `feature/fixture-two-questions`, not merged yet. Slots A and B ask at most for one code.
