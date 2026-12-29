@@ -230,11 +230,17 @@ struct FixtureLaunchTests {
             let stub = try StubFixture(body: body)
             let child = try FixtureLaunch.start(executable: stub.script, stateDirectory: "/state", user: stub.user,
                                                 errorLog: stub.errorLog)
-            #expect(throws: failure) { try FixtureLaunch.readReadiness(from: child.output, within: .milliseconds(800)) }
+            let started = ContinuousClock.now
+            let thrown = #expect(throws: FixtureLaunchFailure.self) { try FixtureLaunch.readReadiness(from: child.output, within: .milliseconds(800)) }
+            let took = ContinuousClock.now - started
             close(child.input)
+            // Whether the stub had ended by itself, looked at without reaping it.
+            var end = siginfo_t()
+            let looked = waitid(P_PID, id_t(child.pid), &end, WEXITED | WNOHANG | WNOWAIT)
             kill(-child.pid, SIGKILL)
             _ = reap(child.pid)
             close(child.output)
+            #expect(thrown == failure, "after \(took); waitid \(looked), ended pid \(end.si_pid), code \(end.si_code), status \(end.si_status); stderr: \(stub.errorText)")
         }
     }
 }
