@@ -22,6 +22,18 @@ Clicking the icon opens a popover:
 
 "Open Zeo VPN Bar…" opens the main window. Its sidebar lists the profiles, each with its status mark and state, and the pending deletions; New Profile is below the list. The rest of the window shows the selected item.
 
+### First run
+
+Without profiles, the main window shows "Set up Zeo VPN Bar" with three steps, each with its real state:
+
+1. **Install the helper.** Offers what the helper's status allows, such as Install Helper… or Open System Settings. After you approve the helper in System Settings, return to the app or choose Check Again. A build without the helper says so.
+2. **Add your first VPN.** Choose GlobalProtect or AnyConnect compatible to open the editor with that protocol. OpenVPN file is not available yet. You can do this before the helper is ready.
+3. **Connect from the menu bar.** Use the profile's switch in the popover.
+
+The page ends when the first profile is saved. It comes back when you delete the last profile, once that deletion's cleanup is finished.
+
+### Profiles
+
 A profile's page starts with a status card. It says what is happening, why, and what you can do next: Connect, Disconnect, Cancel or Try again, and the prompt while the profile waits for a password or a sign-in answer. A failed connection shows its cause and a next step. If automatic reconnect is waiting, the card counts down to the next try and offers Cancel, and Connect if the profile can connect now. Below the card are the connection details, what the VPN gateway reported, the diagnostics of the current attempt, and the saved credentials. Edit… is at the top of the page and Delete… at its end.
 
 In the window you can:

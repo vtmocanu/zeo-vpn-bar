@@ -120,13 +120,31 @@ struct MainWindowRenderTests {
         await h.model.disconnect(work.id)
     }
 
-    @Test("smallest window with many profiles and long names, and no profile")
+    @Test("smallest window with many profiles and long names")
     func manyProfiles() async throws {
         let first = try UIFixtures.profile(Self.longName)
         let many = try [first] + (2...30).map { try UIFixtures.profile("Profile \($0)") }
         let h = try await UIHarness.make(profiles: many)
         try await Self.writeWindow(h.model, "window-many", size: NSSize(width: 680, height: 440), select: first.id)
-        try await Self.writeWindow(try await UIHarness.make().model, "window-empty", size: NSSize(width: 680, height: 440))
+    }
+
+    @Test("setup page for the helper states, in the default and the smallest window")
+    func setup() async throws {
+        let states: [(String, HelperObservation)] = [
+            ("ready", FixedHelperStatusSource.ready),
+            ("not-installed", HelperObservation(registration: .notRegistered, probe: nil)),
+            ("approval", HelperObservation(registration: .requiresApproval, probe: nil)),
+            ("not-included", HelperObservation(registration: nil, probe: nil)),
+        ]
+        for (name, observation) in states {
+            let model = try await UIHarness.make(helperObservation: observation).model
+            #expect(model.showsSetup)
+            try await Self.writeWindow(model, "setup-" + name, size: NSSize(width: 960, height: 760))
+            try await Self.writeWindow(model, "setup-" + name + "-small", size: NSSize(width: 680, height: 440))
+        }
+        // Narrower than the window allows, so that the choices wrap.
+        let narrow = SetupView(model: try await UIHarness.make().model) { _ in }
+        try await Self.writeWindow(narrow, "setup-narrow", size: NSSize(width: 460, height: 900))
     }
 
     /// The sidebar list does not draw its text and selection colours offscreen,

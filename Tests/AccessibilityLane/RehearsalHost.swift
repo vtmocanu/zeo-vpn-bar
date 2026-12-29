@@ -25,7 +25,7 @@ struct RehearsalFolder {
     var gatewaysStopped: URL { url.appendingPathComponent("gateways-stopped") }
 }
 
-private struct RehearsalHelper: HelperStatusSource, HelperLeaseService {
+struct RehearsalHelper: HelperStatusSource, HelperLeaseService {
     func observe() async -> HelperObservation {
         HelperObservation(registration: .enabled, probe: .healthy(mode: .active, activeLeaseCount: 0))
     }
@@ -42,7 +42,7 @@ private struct RehearsalHelper: HelperStatusSource, HelperLeaseService {
 }
 
 /// Slot A connects, slot B asks a question, and neither reaches a network.
-private struct RehearsalEngine: EngineAdapter {
+struct RehearsalEngine: EngineAdapter {
     let backend = VPNBackend.openConnect
     let gatewaysStopped: URL
     func credentialSlots(for profile: VPNProfile) -> [CredentialSlotDescriptor] { [] }

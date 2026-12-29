@@ -78,7 +78,8 @@ final class ProfileEditor {
     /// Advanced whenever a server is added, removed or moved.
     private(set) var endpointRevision: UInt64 = 0
 
-    init(model: AppModel, mode: ProfileEditorMode) {
+    /// `preset` is the protocol a new profile starts with; an edit ignores it.
+    init(model: AppModel, mode: ProfileEditorMode, preset: OpenConnectProtocol? = nil) {
         self.model = model
         self.mode = mode
         if case .edit(let id) = mode, let profile = model.profiles.first(where: { $0.id == id }) {
@@ -87,7 +88,13 @@ final class ProfileEditor {
             menuBarLabelText = model.storedMenuBarLabels[id] ?? ""
             title = "Edit " + DisplayText.sanitize(profile.displayName)
         } else {
-            draft = ProfileDraft()
+            var new = ProfileDraft()
+            if let preset, mode == .create {
+                var settings = OpenConnectDraft()
+                settings.engineProtocol = preset
+                new.openConnect = settings
+            }
+            draft = new
             menuBarLabelText = ""
             reconnectAutomatically = false
             title = mode == .create ? "New VPN" : "Edit VPN"

@@ -222,7 +222,7 @@ func axObservationControls() throws {
 
 func axMissingRequiredControls() throws {
     let required = AXFixtures.requiredValues
-    guard required.count == 24, try AXMissingRequiredValues(observed: required, elements: 3).indices.isEmpty else {
+    guard required.count == 29, try AXMissingRequiredValues(observed: required, elements: 3).indices.isEmpty else {
         throw AXObservationFailure.identity
     }
     for count in [-1, 0, 4097] {

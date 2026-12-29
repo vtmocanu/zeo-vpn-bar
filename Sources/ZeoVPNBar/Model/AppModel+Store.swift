@@ -111,6 +111,7 @@ extension AppModel {
     func reloadLists() async {
         storeMessage = nil
         guard storeStatus == .ready else {
+            catalogReadFailed()
             profiles = []
             pendingDeletions = []
             profilesWithLeaseRecords = []
@@ -122,10 +123,13 @@ extension AppModel {
         }
         do {
             profiles = try await profileStore.profiles()
+            catalogIsCurrent = true
             endControlActionsForRemovedProfiles()
         } catch let error as ProfileStoreError {
+            catalogReadFailed()
             storeMessage = .profileStore(error)
         } catch {
+            catalogReadFailed()
             storeMessage = .unexpected
         }
         for profile in profiles {
@@ -146,7 +150,7 @@ extension AppModel {
         manifestInRecovery = await profileStore.manifestState == .recovery
         let read = beginCleanupRead()
         guard storeStatus == .ready, !manifestInRecovery else {
-            cleanupReadShown = read.number
+            cleanupReadFailed(read)
             pendingDeletions = []
             profilesWithLeaseRecords = []
             return
@@ -166,10 +170,27 @@ extension AppModel {
             guard cleanupReadShown == read.number else { return }
             profilesWithLeaseRecords = leased.subtracting(pending)
         } catch let error as ProfileStoreError {
+            cleanupReadFailed(read)
             storeMessage = .profileStore(error)
         } catch {
+            cleanupReadFailed(read)
             storeMessage = .unexpected
         }
+    }
+
+    /// The profiles listed are not known to be the stored ones, so no pair is
+    /// settled until they are read again.
+    func catalogReadFailed() {
+        catalogIsCurrent = false
+        settledSidebar = nil
+    }
+
+    /// Counts as shown, so that an older read that succeeds later cannot
+    /// settle the lists again. An older failure changes nothing.
+    func cleanupReadFailed(_ read: CleanupRead) {
+        guard read.number >= cleanupReadShown else { return }
+        cleanupReadShown = read.number
+        settledSidebar = nil
     }
 
     /// Call right before reading the pending deletions.
@@ -181,12 +202,13 @@ extension AppModel {
     /// Shows the rows of one read and settles the sidebar with them. Refuses a
     /// read that ends after a newer one was shown, or that began before the
     /// profiles changed; the reload that changed them reads again. A deleted
-    /// profile's row can then not be lost to an older read.
+    /// profile's row can then not be lost to an older read. Without a current
+    /// catalog the rows are shown, but nothing is settled.
     func showPendingDeletions(_ rows: [PendingDeletion], from read: CleanupRead) -> Bool {
         guard read.number > cleanupReadShown, read.profiles == profiles.map(\.id) else { return false }
         cleanupReadShown = read.number
         pendingDeletions = rows
-        settledSidebar = SettledSidebar(profiles: read.profiles, pending: rows.map(\.id))
+        settledSidebar = catalogIsCurrent ? SettledSidebar(profiles: read.profiles, pending: rows.map(\.id)) : nil
         return true
     }
 

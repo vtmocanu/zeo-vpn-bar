@@ -3,7 +3,7 @@
 - **Issue:** [#42](https://github.com/vtmocanu/zeo-vpn-bar/issues/42)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** High
-- **Status:** In progress
+- **Status:** Implementation complete: all three milestones are in one pull request. Checks that need a displayed window or a usable helper are open on [#52](https://github.com/vtmocanu/zeo-vpn-bar/issues/52).
 - **Depends on:** PRD #41 (it owns `ProfileStatusDisplay`, the shared mark and state line), merged. PRD #47 is merged too; its automatic retry states are part of this page.
 - **Design mock:** `prds/mockups/40-ux-redesign/window.html`, `window-states.html`, `window-failed.html` (static HTML; open in a browser, or start at `index.html`).
 
