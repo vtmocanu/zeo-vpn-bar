@@ -99,8 +99,9 @@ struct AttemptSection: View {
 
     var body: some View {
         switch state {
-        case .waitingForAuthentication(_, .credentials):
-            CredentialPromptView(model: model, profileID: profileID)
+        case .waitingForAuthentication(let attemptID, .credentials):
+            CredentialPromptView(model: model, profileID: profileID, attemptID: attemptID)
+                .id(CredentialPromptIdentity(profileID: profileID, attemptID: attemptID))
         case .waitingForAuthentication(let attemptID, .engineChallenge(let form)):
             GatewayChallengeView(model: model, profileID: profileID, attemptID: attemptID,
                                  form: GatewayChallengeDisplay(form))
@@ -188,18 +189,26 @@ struct CredentialsSection: View {
     }
 }
 
+/// Slot names repeat across profiles and attempts, so typed text and the
+/// Remember choice belong to this pair and are dropped when it changes.
+struct CredentialPromptIdentity: Hashable {
+    let profileID: ProfileID
+    let attemptID: AttemptID
+}
+
 /// One secure field per prompted slot. Remember starts off unless this is a
 /// replacement, and is hidden for slots that may not be remembered.
 struct CredentialPromptView: View {
     let model: AppModel
     let profileID: ProfileID
+    let attemptID: AttemptID
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Enter credentials")
                 .font(.headline)
             ForEach(model.promptedSlots(profileID), id: \.id.rawValue) { slot in
-                SecretSlotEntryView(model: model, profileID: profileID, slot: slot)
+                SecretSlotEntryView(model: model, profileID: profileID, attemptID: attemptID, slot: slot)
             }
             Button("Cancel") { Task { await model.disconnect(profileID) } }
         }
@@ -209,14 +218,16 @@ struct CredentialPromptView: View {
 struct SecretSlotEntryView: View {
     let model: AppModel
     let profileID: ProfileID
+    let attemptID: AttemptID
     let slot: CredentialSlotDescriptor
     /// View-local; never stored in a model.
     @State private var entry = ""
     @State private var remember: Bool
 
-    init(model: AppModel, profileID: ProfileID, slot: CredentialSlotDescriptor) {
+    init(model: AppModel, profileID: ProfileID, attemptID: AttemptID, slot: CredentialSlotDescriptor) {
         self.model = model
         self.profileID = profileID
+        self.attemptID = attemptID
         self.slot = slot
         _remember = State(initialValue: model.remembersByDefault(profileID, slot))
     }
@@ -237,6 +248,7 @@ struct SecretSlotEntryView: View {
                 }
                 model.submitCredential(
                     profileID: profileID,
+                    attemptID: attemptID,
                     slotID: slot.id,
                     secret: secret,
                     remember: remember && slot.persistencePolicy == .allowed

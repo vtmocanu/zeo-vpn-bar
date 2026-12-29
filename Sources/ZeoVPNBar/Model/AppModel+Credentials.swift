@@ -128,17 +128,18 @@ extension AppModel {
         slot.persistencePolicy == .allowed && rememberPresets[profileID]?.contains(slot.id) == true
     }
 
-    /// Submits a prompted secret for the profile's current attempt. The secret
-    /// is moved into the returned task; with no matching prompt it is dropped
-    /// unread, a message says so, and nil is returned.
+    /// Submits a secret typed for the prompt of `attemptID`. The secret is
+    /// moved into the returned task; if that attempt no longer waits on the
+    /// slot it is dropped unread, a message says so, and nil is returned.
     @discardableResult
     func submitCredential(
         profileID: ProfileID,
+        attemptID: AttemptID,
         slotID: CredentialSlotID,
         secret: consuming SecretBytes,
         remember: Bool
     ) -> Task<Void, Never>? {
-        guard case .waitingForAuthentication(let attemptID, .credentials(let slots))? = runtimeStates[profileID],
+        guard case .waitingForAuthentication(attemptID, .credentials(let slots))? = runtimeStates[profileID],
               slots.contains(slotID)
         else {
             _ = consume secret
