@@ -1,0 +1,144 @@
+import VPNCore
+
+/// A check in words: what it tries, what it expects, and where it sends
+/// traffic. All of it comes from the definition.
+struct CheckDisplay: Equatable, Sendable {
+    let title: String
+    let expectation: String
+    /// Shown before saving and before a run.
+    let egress: String
+
+    init(_ check: CheckDefinition) {
+        let seconds = check.timeout.rawValue
+        switch check.kind {
+        case .tcpConnect(let endpoint, let expect):
+            let address = IPAddressLiteral(rawValue: endpoint.host)
+            title = "Connect to " + (address?.family == .ipv6 ? "[\(endpoint.host)]" : endpoint.host) + ":\(endpoint.port)"
+            switch expect {
+            case .connects?: expectation = "Expect a connection within \(seconds) s"
+            case .isRefused?: expectation = "Expect a refusal within \(seconds) s"
+            case nil: expectation = Self.noExpectation
+            }
+            egress = address == nil
+                ? "The name is looked up with this Mac's normal resolver, then a connection is opened from this Mac's current network. Nothing is sent over it."
+                : "A connection is opened from this Mac's current network. Nothing is sent over it."
+        case .resolverQuery(let resolver, let name, let expect):
+            title = "Ask \(resolver.rawValue) for \(name.rawValue)"
+            expectation = Self.text(expect)
+            egress = "The name is sent unencrypted to \(resolver.rawValue), port 53, from this Mac's current network. Only \(Self.family(check)) addresses are asked for."
+        case .systemLookup(let name, let expect):
+            title = "Look up \(name.rawValue)"
+            expectation = Self.text(expect)
+            egress = "The name is sent to whichever resolver this Mac uses at that moment."
+        }
+    }
+
+    static let noExpectation = "No expectation, shows the result"
+
+    static func family(_ check: CheckDefinition) -> String { check.askedFamily == .ipv6 ? "IPv6" : "IPv4" }
+
+    private static func text(_ expect: CheckDefinition.LookupExpectation?) -> String {
+        switch expect {
+        case .anyAddress?: return "Expect an address"
+        case .addressWithin(let prefix)?: return "Expect an address in \(prefix.rawValue)"
+        case nil: return noExpectation
+        }
+    }
+}
+
+/// The result of one run in words, built from a closed set of outcomes. It
+/// says what was seen and never why, unless the outcome itself says so.
+struct CheckResultDisplay: Equatable, Sendable {
+    enum Mark: Equatable, Sendable {
+        case pass
+        case failed
+        /// The check expects nothing.
+        case observed
+    }
+
+    static let maximumAddresses = 4
+
+    let mark: Mark
+    let text: String
+    /// What the outcome leaves open.
+    let detail: String?
+
+    init(_ check: CheckDefinition, observation: CheckObservation, elapsed: Duration) {
+        switch check.verdict(for: observation) {
+        case .pass?: mark = .pass
+        case .failed?: mark = .failed
+        case nil: mark = .observed
+        }
+        let time = " · " + Self.text(elapsed)
+        var detail: String?
+        switch observation {
+        case .connected(let address):
+            text = "Connected to \(address.rawValue)" + time
+        case .refused(let candidates):
+            text = (candidates == 1 ? "Refused" : "Refused by all \(candidates) addresses returned during this check") + time
+        case .notConnected:
+            text = "Could not connect" + time
+            detail = "The host may be unreachable, or macOS may not allow this app on the local network. The two cannot be told apart here."
+        case .incomplete:
+            text = "Incomplete" + time
+            detail = "Not every address of the name could be found or tried."
+        case .addresses(let addresses):
+            text = Self.text(addresses, for: check) + time
+        case .noAddress:
+            if check.askedFamily == nil {
+                text = "No address returned" + time
+            } else {
+                text = "No \(CheckDisplay.family(check)) address returned" + time
+                detail = "Only \(CheckDisplay.family(check)) addresses were asked for. The name may have others."
+            }
+        case .nameNotFound:
+            text = "The resolver says that the name does not exist" + time
+        case .lookupFailed:
+            text = "The lookup failed" + time
+        case .malformedAnswer:
+            text = "Malformed answer" + time
+        case .truncatedAnswer:
+            text = "Truncated answer" + time
+            detail = "The answer did not fit and is not asked for again another way."
+        case .serverFailure:
+            text = "The resolver answered with an error" + time
+        case .noMatchingReply:
+            text = "No matching reply" + time
+            detail = "Something arrived, but no answer to this question."
+        case .queryRefused:
+            text = "UDP query refused" + time
+        case .notSent:
+            text = "The query could not be sent"
+            detail = "The resolver may be unreachable, or macOS may not allow this app on the local network. The two cannot be told apart here."
+        case .timedOut:
+            text = "Timed out after \(check.timeout.rawValue) s"
+        }
+        self.detail = detail
+    }
+
+    /// At most four, with one that met the expectation first.
+    private static func text(_ addresses: [IPAddressLiteral], for check: CheckDefinition) -> String {
+        var shown = addresses
+        if let prefix = expectedPrefix(check), let index = shown.firstIndex(where: prefix.contains) {
+            shown.insert(shown.remove(at: index), at: 0)
+        }
+        let rest = shown.count - maximumAddresses
+        return shown.prefix(maximumAddresses).map(\.rawValue).joined(separator: ", ") + (rest > 0 ? " and \(rest) more" : "")
+    }
+
+    private static func expectedPrefix(_ check: CheckDefinition) -> IPPrefix? {
+        switch check.kind {
+        case .resolverQuery(_, _, .addressWithin(let prefix)?), .systemLookup(_, .addressWithin(let prefix)?): return prefix
+        default: return nil
+        }
+    }
+
+    /// Whole milliseconds below a second, then tenths of a second.
+    private static func text(_ elapsed: Duration) -> String {
+        let milliseconds = max(0, elapsed / .milliseconds(1))
+        if milliseconds < 1 { return "under 1 ms" }
+        if milliseconds < 1000 { return "\(Int(milliseconds)) ms" }
+        let tenths = Int(milliseconds / 100)
+        return "\(tenths / 10).\(tenths % 10) s"
+    }
+}
