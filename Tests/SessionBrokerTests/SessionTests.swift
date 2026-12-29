@@ -94,8 +94,9 @@ final class OutputCollector: @unchecked Sendable {
         return finished
     }
 
-    /// Blocks: call through `offPool`.
-    func wait(timeout: Double = 30, _ predicate: ([String: Any]) -> Bool) -> Line? {
+    /// Blocks: call through `offPool`. Returns as soon as the line is there; the
+    /// limit only ends a broken session's wait, and matches `outcome`'s.
+    func wait(timeout: Double = 90, _ predicate: ([String: Any]) -> Bool) -> Line? {
         condition.lock()
         defer { condition.unlock() }
         let deadline = Date().addingTimeInterval(timeout)

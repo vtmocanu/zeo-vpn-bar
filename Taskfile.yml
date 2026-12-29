@@ -127,11 +127,13 @@ tasks:
       TSAN_FORK_SELECTOR: '^(ZeoVPNHelperCoreTests[.]LaunchShimTests|SessionBrokerTests[.]FixtureLaunchTests)/'
     # Fork under TSan can deadlock against a thread holding a libSystem
     # at-fork lock, so the suites that fork run serially, apart from the
-    # parallel rest.
+    # parallel rest. That rest runs at most 8 tests at once: unbounded, they
+    # queue for the main actor and the CPU while their own readiness limits
+    # run. A toolchain without this setting ignores it.
     cmds:
       - task: test:engine-driver
       - swift test --sanitize=thread --no-parallel --filter {{.TSAN_FORK_SELECTOR | shellQuote}}
-      - swift test --skip-build --sanitize=thread --skip {{.TSAN_FORK_SELECTOR | shellQuote}}
+      - SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8 swift test --skip-build --sanitize=thread --skip {{.TSAN_FORK_SELECTOR | shellQuote}}
 
   test:engine-driver:
     desc: Build the unprivileged auth runner fixture for tests
