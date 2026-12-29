@@ -522,7 +522,7 @@ private struct UnavailableIdentityValidator: ClientIdentityValidating {
     }
 }
 
-private final class M8IdentityGate: @unchecked Sendable {
+final class M8IdentityGate: @unchecked Sendable {
     private let condition = NSCondition()
     private var reached = false
     private var released = false
@@ -545,7 +545,7 @@ private final class M8IdentityGate: @unchecked Sendable {
     }
 }
 
-private struct GatedIdentityValidator: ClientIdentityValidating {
+struct GatedIdentityValidator: ClientIdentityValidating {
     let isAvailable = true
     let gate: M8IdentityGate
     func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws { gate.wait() }

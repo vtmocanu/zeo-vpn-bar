@@ -30,6 +30,7 @@ Acceptance examples:
 3. Choosing Portal shows that every gateway the portal may hand over must be listed as a server.
 4. Save and connect on a valid new profile closes the editor; when the settings check that follows a save finishes, the profile starts connecting. If Connect is then unavailable, the profile stays saved and the status shows the app's own reason.
 5. Editing a profile that has an active attempt (connecting, signing in, connected or tearing down) offers Save only, and its client certificate cannot be changed, as today.
+6. With a certificate file chosen but not imported, Save (and Save and connect) imports it first. A wrong passphrase saves nothing, keeps the editor open on Sign-in and trust with the error, and keeps the file, so only the passphrase is typed again. Return in the passphrase field imports the file without saving.
 
 ## Out of scope
 
@@ -37,8 +38,10 @@ Acceptance examples:
 - Any change to validation rules, limits, error text, or what is stored.
 - Known `Mock deviations`:
   - "Observe server key" and its result panel. It needs a new credential-free network probe with its own review; it is not scheduled.
-  - Certificate subject, issuer and expiry. The identity store does not keep that metadata.
+  - Certificate subject, issuer and expiry. The identity store does not keep that metadata; PRD #56 adds it.
   - The saved-credentials list in the editor. Forget stays on the profile page.
+  - The engine and protocol pickers are locked while a chosen certificate file waits to be imported or cancelled.
+  - The GlobalProtect entry is a native radio choice with an explanation below it, not two cards.
   - The "change type" link. The engine stays fixed after creation; the protocol picker stays editable as today.
   - Username appears on the General tab only.
   - "Up to 4 pins" is replaced by the app's real pin limit.
@@ -66,7 +69,7 @@ Blocked by: none.
 
 - Both tabs with every existing field regrouped: name, protocol, GlobalProtect entry with the portal note, ordered servers with move and remove, username; authentication group, client certificate card with Replace and Remove (existing import flow), pin list with the full-pin note. Field errors in place, footer count, Save.
 - `docs/usage.md` and `docs/configuration.md` updated.
-- Acceptance: examples 1, 2, 3 and 5; importing, replacing and removing a certificate and adding and removing pins behave as today; mock parity with `editor-general.html` and `editor-signin.html` minus the listed deviations.
+- Acceptance: examples 1, 2, 3, 5 and 6; importing, replacing and removing a certificate and adding and removing pins behave as today; mock parity with `editor-general.html` and `editor-signin.html` minus the listed deviations.
 
 ### M2: Save and connect
 
@@ -80,4 +83,6 @@ Blocked by: M1.
 - **Regroup existing fields, change no rules or wording.** The outcome is clarity, and validation is already tested. Rejected: a new draft model.
 - **Move controls plus drag.** Buttons keep reordering reachable by keyboard and VoiceOver; drag is an addition.
 - **Save and connect waits for readiness, then reuses `connect`.** One connect path keeps the same checks everywhere. Rejected: bypassing the readiness gate.
+- **A save imports a chosen certificate file first (2026-12-29).** The chosen file and its passphrase lived only in the import view, so Save closed the editor, kept the old certificate and said nothing; a user failed twice to replace a certificate this way. Now the editor knows the chosen file, the passphrase stays in the secure field until one import takes it, and a failed import saves nothing. Field errors and an active attempt are checked before the passphrase is taken. The card says whether a certificate is chosen, imported or saved, and never that it is in use. Rejected: warning on Save, which keeps the extra step that was missed.
+- **Return saves and connects.** It triggers the mock's primary button: Save and connect, or Save during an active attempt. While a chosen file waits on Sign-in and trust, Return imports it instead.
 - **Observe server key left out.** A probe that contacts a server before trust is established has security questions (what it sends, redirects, how the result is labelled) that deserve their own PRD.

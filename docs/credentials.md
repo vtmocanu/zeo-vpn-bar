@@ -79,8 +79,10 @@ Remembering and biometric protection are separate choices. Biometric access cont
 ## Client certificate import
 
 On macOS 15 or newer, edit an idle AnyConnect profile and choose
-**Import PKCS#12…**. Select the encrypted `.p12` outside the repository, enter
-its passphrase, import it and save the profile. The passphrase here validates
+**Import…** under Client certificate on the Sign-in and trust tab. Select the encrypted `.p12` outside the repository, enter
+its passphrase, and choose Import (or press Return), then save the profile.
+Saving with a chosen file imports it first; if the import fails, nothing is
+saved and the file stays chosen, so only the passphrase is typed again. The passphrase here validates
 the file; Connect requests it again and offers Remember. The app stores an
 encrypted copy under an opaque identity ID, without adding the identity to a
 Keychain. GlobalProtect profiles do not accept client certificates. Replacing

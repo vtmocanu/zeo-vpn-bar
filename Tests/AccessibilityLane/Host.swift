@@ -65,6 +65,13 @@ final class AXHost: NSObject, NSApplicationDelegate {
                 }
             }.padding(20))
             control.setFrameOrigin(NSPoint(x: 30, y: 30)); control.orderFront(nil)
+            for tab in ProfileEditorTab.allCases {
+                let editor = ProfileEditor(model: model, mode: .create)
+                editor.draft = AXFixtures.editorDraft()
+                let editorWindow = window(AXFixtures.editorTitles[tab]!, size: NSSize(width: 720, height: 680))
+                editorWindow.contentView = NSHostingView(rootView: ProfileEditorView(editor: editor, tab: tab).disabled(true))
+                editorWindow.orderFront(nil)
+            }
             NSApplication.shared.activate(ignoringOtherApps: true)
             axReport("fixture-host", "ready", "production-views-and-unfiltered-ax-control")
         } catch { failed = true; axReport("fixture-host", "fail", "fixture-construction-failed"); NSApplication.shared.terminate(nil) }

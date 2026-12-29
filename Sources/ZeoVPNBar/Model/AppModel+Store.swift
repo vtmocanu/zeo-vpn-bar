@@ -89,6 +89,7 @@ extension AppModel {
             profilesWithLeaseRecords = []
             profileReadiness = [:]
             connectionDetails = [:]
+            settleReadiness()
             return
         }
         do {
@@ -157,7 +158,10 @@ extension AppModel {
 
     /// Creates or updates a profile from a draft that already validated.
     /// Create mints a new profile ID; edit keeps the existing profile ID.
-    func save(_ draft: ProfileDraft, mode: ProfileEditorMode) async -> ProfileSaveOutcome {
+    /// `onStored` gets the exact profile once it is written.
+    func save(
+        _ draft: ProfileDraft, mode: ProfileEditorMode, onStored: (VPNProfile) -> Void = { _ in }
+    ) async -> ProfileSaveOutcome {
         if let block = profileEditingBlock { return .failed(.profileEditingBlocked(block)) }
         var markedProfile: ProfileID?
         defer { if let id = markedProfile { identitySaves.remove(id) } }
@@ -220,6 +224,7 @@ extension AppModel {
             readinessGeneration &+= 1
             profileReadiness[profile.id] = nil
             try await profileStore.upsert(profile)
+            onStored(profile)
             if let releasedIdentity {
                 await discardClientIdentity(releasedIdentity)
                 // A2 exception: retire this engine's passphrase after changing
@@ -268,6 +273,7 @@ extension AppModel {
     func reloadReadiness() async {
         readinessGeneration &+= 1
         let generation = readinessGeneration
+        defer { if readinessGeneration == generation { settleReadiness() } }
         profileReadiness = [:]
         for profile in profiles {
             let result: ProfileReadinessDisplay
@@ -284,6 +290,38 @@ extension AppModel {
                 profileMessages[profile.id] = nil
             }
         }
+    }
+
+    /// The newest settings check ended, with or without a result for every
+    /// profile. Waiters look again; being resumed is not itself a result.
+    private func settleReadiness() {
+        settledReadinessGeneration = readinessGeneration
+        let waiters = readinessWaiters
+        readinessWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
+
+    /// Connects `saved` once its settings check has a result, through the
+    /// ordinary ``connect(_:attemptID:)`` and its checks. Starts nothing if
+    /// the profile was deleted or changed again meanwhile, or the store
+    /// stopped being ready.
+    func connectOnceChecked(_ saved: VPNProfile) async -> AttemptStart? {
+        while storeStatus == .ready, profiles.contains(saved) {
+            if profileReadiness[saved.id] != nil {
+                // The list can be older than the store while another save
+                // finishes, and a new check can start during this read.
+                guard let stored = try? await profileStore.profile(id: saved.id), stored == saved else { return nil }
+                if storeStatus == .ready, profiles.contains(saved), profileReadiness[saved.id] != nil {
+                    return await connect(saved.id)
+                }
+            } else if settledReadinessGeneration == readinessGeneration {
+                // The last check ended without reaching this profile.
+                await reloadReadiness()
+            } else {
+                await withCheckedContinuation { readinessWaiters.append($0) }
+            }
+        }
+        return nil
     }
 
     // MARK: Deletion and cleanup

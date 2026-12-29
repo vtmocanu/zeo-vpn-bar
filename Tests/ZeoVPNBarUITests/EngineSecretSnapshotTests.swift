@@ -126,6 +126,28 @@ struct EngineSecretSnapshotTests {
         #expect(Set(names) == ["AppModel", "ProfileEditor", "PopoverActions"])
     }
 
+    @Test("a chosen certificate file keeps the passphrase out of the editor before, during, and after a failed and a good import")
+    func pendingImportSnapshot() async throws {
+        let h = try await UIHarness.make()
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = ProfileEditor(model: h.model, mode: .create)
+        editor.configureOpenConnect()
+        let source = h.base.appendingPathComponent("source.p12")
+        for (file, imports) in [(h.base.appendingPathComponent("missing.p12"), false), (source, true)] {
+            if imports { try M8IdentityFixture.data.write(to: source) }
+            let field = ClientCertificateSaveTests.Field(M8IdentityFixture.passphrase)
+            editor.chooseCertificateFile(file)
+            snapshot(h.model, editor)
+            let started = try #require(editor.importPendingCertificate(passphrase: field.take))
+            #expect(field.text.isEmpty)
+            snapshot(h.model, editor)
+            #expect(await started.value == imports)
+            snapshot(h.model, editor)
+        }
+        await editor.discard()
+        snapshot(h.model, editor)
+    }
+
     @Test("the real import passphrase never enters the editor or observable model before, during, or after import and discard")
     func importSnapshot() async throws {
         let h = try await UIHarness.make()

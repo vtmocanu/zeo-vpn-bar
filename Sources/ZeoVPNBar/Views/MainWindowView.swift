@@ -67,7 +67,7 @@ struct ProfilesView: View {
             .padding()
         }
         .sheet(item: $editor) { editor in
-            ProfileEditorView(editor: editor)
+            ProfileEditorView(editor: editor) { selection = .profile($0) }
         }
         .modifier(WindowRequestConsumer(model: model, editorIsOpen: editor != nil) { request in
             switch request {

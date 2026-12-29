@@ -41,11 +41,11 @@ A human runs this checklist against a build; it covers the PRD's "Validation str
 
 Lane: unsigned Development. The duplicate-endpoint check only runs once every row is individually valid, so exercise it separately from the per-field errors.
 
-Open "Open Zeo VPN Bar…", then New Profile (it starts with Name empty and one endpoint row, host empty and port `443`). Leave Name empty, set the endpoint's Host to `https://vpn.example.com`, and set its Port to `0`; Save.
+Open "Open Zeo VPN Bar…", then New Profile (it starts on the General tab with Name empty and one server row, host empty and port `443`). Leave Name empty, set the endpoint's Host to `https://vpn.example.com`, and set its Port to `0`; Save.
 
 Expected: the sheet stays open, the typed values are kept, and each field shows its own error: "Enter a name of 1 to 80 characters (at most 256 bytes) without control characters or line breaks.", "Enter a hostname or an IP address, without a scheme, port, or path.", "Enter a port from 1 to 65535."
 
-Fix Name to a valid value and the endpoint to Host `vpn.example.com`, Port `443`. Click Add Endpoint (the new row again defaults to host empty, port `443`), then set its Host to `vpn.example.com` and Port to `443` too, matching the first row exactly; Save.
+Fix Name to a valid value and the endpoint to Host `vpn.example.com`, Port `443`. Click Add backup server (the new row again defaults to host empty, port `443`), then set its Host to `vpn.example.com` and Port to `443` too, matching the first row exactly; Save.
 
 Expected: the sheet stays open, and the second row shows "This endpoint repeats an earlier one."
 

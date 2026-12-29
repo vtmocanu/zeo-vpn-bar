@@ -4,6 +4,7 @@ import Foundation
 enum AXObservationStage: String {
     case windows, productionText = "production-text", controlText = "control-text"
     case controlSafety = "control-safety", developmentApp = "development-app"
+    case editorTabs = "editor-tabs"
 }
 
 struct AXStageFailure: Error {
@@ -141,7 +142,8 @@ func axObservationControls() throws {
         var description: String { "sentinel-AX-string" }
     }
     let stages: [(AXObservationStage, String)] = [(.windows, "windows"), (.productionText, "production-text"),
-        (.controlText, "control-text"), (.controlSafety, "control-safety"), (.developmentApp, "development-app")]
+        (.controlText, "control-text"), (.controlSafety, "control-safety"), (.developmentApp, "development-app"),
+        (.editorTabs, "editor-tabs")]
     let causes: [(AXObservationFailure, String)] = [(.missingExpectedText, "missingExpectedText"), (.unsafeText, "unsafeText"),
         (.unavailable, "unavailable"), (.limit, "limit"), (.untrusted, "untrusted"), (.identity, "identity")]
     for (stage, name) in stages {
