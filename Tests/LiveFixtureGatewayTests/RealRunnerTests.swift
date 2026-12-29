@@ -6,14 +6,14 @@ import LiveFixtureGateway
 import Testing
 import VPNCore
 
-private func secret(_ text: String) throws -> SecretBytes {
+func secret(_ text: String) throws -> SecretBytes {
     var builder = try SecretBytesBuilder(capacity: text.utf8.count)
     for byte in text.utf8 { try builder.append(byte) }
     return builder.finish()
 }
 
 /// The real auth runner on its own thread, over a socket pair.
-private final class AuthRun: @unchecked Sendable {
+final class AuthRun: @unchecked Sendable {
     let app: Int32
     let runner: Int32
     private let done = DispatchSemaphore(value: 0)

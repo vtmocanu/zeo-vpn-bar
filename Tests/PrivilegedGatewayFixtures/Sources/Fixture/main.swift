@@ -166,6 +166,14 @@ func selfTest() async throws {
 
 guard geteuid() != 0, getuid() != 0 else { emit("fail", "desktop-required"); exit(77) }
 let arguments = Array(CommandLine.arguments.dropFirst())
+// Slots C and D, with the arguments of --serve-live.
+if arguments.first == "--serve-live-questions" {
+    guard arguments.count == 2 || (arguments.count == 3 && arguments[2] == "--stop-on-eof") else {
+        emit("fail", "invalid-role"); exit(64)
+    }
+    exit(LiveGatewayMain.serve(directoryPath: arguments[1], stopOnEndOfInput: arguments.count == 3,
+                               slots: LiveSlotConfiguration.questionSlots))
+}
 // --serve-live takes the state directory and, optionally, --stop-on-eof;
 // --setup-live takes --zeovpn PATH and the state directory; every other role
 // takes no argument.

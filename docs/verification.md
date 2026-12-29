@@ -602,6 +602,19 @@ request or end of input; `75` its run lifetime (4 hours) or a slot's attempt
 limit (64 connections) ended it; `78` the state directory or a key file was
 refused; `69` a port is in use; `77` run as root.
 
+### Slots for more questions
+
+`--serve-live-questions DIR` serves two other slots instead, for sign-in
+screens that A and B do not produce. It takes the same options and prints the
+same kinds of lines. Give it a state directory of its own. The setup below does
+not know these slots: create a profile for one with `zeovpn profile add`, using
+the port and pin from its readiness line.
+
+| Slot | Listens on | Login | Pushes |
+|---|---|---|---|
+| C | IPv4 loopback, port 18445 | username and password, then the code `first-code`, then a second question with the code `second-code` | 203.0.113.17/28, split-include 203.0.113.16/28 |
+| D | IPv4 loopback, port 18446 | username and password, then a list, where only "Fixture message" is accepted, and the code `fixture-code` | 203.0.113.33/28, split-include 203.0.113.32/28 |
+
 ### One-time setup
 
 Start Zeo VPN Bar, then run this once from a terminal, as yourself:
