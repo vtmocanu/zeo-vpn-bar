@@ -16,9 +16,12 @@ struct RuntimeDependencies: Sendable {
     let timeouts: RuntimeTimeouts
     let observer: RuntimeStateObserver?
     var detailsObserver: RuntimeDetailsObserver? = nil
+    var attemptEndObserver: RuntimeAttemptEndObserver? = nil
     var removalGate = HelperRemovalGate()
     /// Test seam: awaited before each per-profile query of a removal's scan.
     var beforeRemovalScanQuery: (@Sendable (ProfileID) async -> Void)?
+    /// Test seam: awaited before an end report's read of the lease ledger.
+    var beforeEndLedgerRead: (@Sendable () async -> Void)?
 }
 
 /// Proof of which hold closed the admission gate (a helper removal's or a
@@ -164,6 +167,12 @@ actor ProfileRuntime {
         /// create's compensation, or by explicit retry, startup, or the next
         /// connect, and the attempt reports its failure cause.
         var owedCleanup: CleanupFailureCode?
+        /// Set before the lease intent is written; cleared once the lease is
+        /// held, or the create that gave none is confirmed gone. While set, an
+        /// intent or a create may still be open although nothing is held.
+        var leaseWorkOpen = false
+        /// How long the attempt has been connected; nil until it is.
+        var connectedFor: (@Sendable () -> Duration)?
         /// True while the engine holds the borrowed credentials view. The box
         /// is wiped when `start` returns, never underneath it.
         var starting = false
@@ -227,12 +236,17 @@ actor ProfileRuntime {
 
     /// `attemptID` lets a caller know the attempt before any of its work
     /// runs (a sign-in prompt can keep this call suspended for as long as the
-    /// user takes); it must be fresh.
+    /// user takes); it must be fresh. `stillWanted` is asked in the same actor
+    /// job that makes the attempt current: a start withdrawn before that never
+    /// becomes an attempt, and a disconnect after it finds one to end.
+    /// `refusingOwedCleanup` is for a start no user asked for.
     func connect(
         profile: VPNProfile,
         adapter: any EngineAdapter,
         promptingFor prompting: Set<CredentialSlotID>,
-        attemptID: AttemptID = AttemptID()
+        attemptID: AttemptID = AttemptID(),
+        refusingOwedCleanup: Bool = false,
+        stillWanted: @Sendable () -> Bool = { true }
     ) async throws -> AttemptID {
         guard !deleting else { throw RuntimeError.profileDeletionInProgress }
         if let refusal = dependencies.removalGate.refusal { throw refusal }
@@ -242,11 +256,13 @@ actor ProfileRuntime {
             break
         case .cleanupPending(let summary) where summary.scope == .leaseRelease:
             // An unreleased earlier lease stays in the ledger for explicit
-            // retry, startup, or deletion; it does not block a new attempt.
-            break
+            // retry, startup, or deletion; it does not block a new attempt
+            // of the user's.
+            if refusingOwedCleanup { throw RuntimeError.cleanupOwed }
         default:
             throw RuntimeError.attemptInProgress
         }
+        guard stillWanted() else { throw RuntimeError.startWithdrawn }
 
         let attempt = Attempt(id: attemptID, profile: profile, adapter: adapter, prompting: prompting)
         current = attempt
@@ -596,6 +612,7 @@ actor ProfileRuntime {
     }
 
     private func publishConnected(_ attempt: Attempt) {
+        if attempt.connectedFor == nil { attempt.connectedFor = Self.stopwatch(dependencies.clock) }
         if attempt.warnings.isEmpty {
             attempt.phase = .connected
             publish(.connected(attempt.id))
@@ -603,6 +620,12 @@ actor ProfileRuntime {
             attempt.phase = .connectedWithPersistenceWarning
             publish(.connectedWithPersistenceWarning(attempt.id, slots: attempt.warnings))
         }
+    }
+
+    /// The time since this call, on `clock`.
+    private static func stopwatch<C: Clock>(_ clock: C) -> @Sendable () -> Duration where C.Duration == Duration {
+        let start = clock.now
+        return { start.duration(to: clock.now) }
     }
 
     // MARK: Timeouts
@@ -669,9 +692,11 @@ actor ProfileRuntime {
     /// Ends an attempt: stop the engine, discard every staged candidate, drop
     /// secrets (unless a start is in flight: the post-start wipe then empties
     /// the box when `start` returns, so a start that never returns keeps it),
-    /// release the lease. No automatic reconnect.
+    /// release the lease. It starts nothing: the end report lets the app decide
+    /// whether another attempt follows.
     private func end(_ attempt: Attempt, _ reason: EndReason, cancelPromptID: ChallengePromptID? = nil) async {
         guard current === attempt else { return }
+        let connectedFor = attempt.connectedFor?()
         current = nil
         connectionDetails = .empty
         publishDetails()
@@ -683,8 +708,9 @@ actor ProfileRuntime {
         var cause: RuntimeFailureCause?
         if case .failure(let failure) = reason { cause = failure }
 
+        var stopped = true
         if let session = attempt.session {
-            let stopped = await stopWithinDeadline(session, cancelPromptID: cancelPromptID)
+            stopped = await stopWithinDeadline(session, cancelPromptID: cancelPromptID)
             if !stopped, cause == nil { cause = .timedOut(.disconnecting) }
         }
         attempt.consumer?.cancel()
@@ -725,6 +751,33 @@ actor ProfileRuntime {
         let waiters = teardownWaiters
         teardownWaiters.removeAll()
         for waiter in waiters { waiter.resume() }
+
+        reportEnd(
+            attempt.id, cause: cause, connectedFor: connectedFor,
+            released: pending == nil && stopped && !attempt.leaseWorkOpen
+        )
+    }
+
+    /// Sends the attempt's one end report, after its final state. Cleanup is
+    /// confirmed only when this attempt released everything and the ledger
+    /// lists no intent of this profile. The ledger is read in its own task, so
+    /// a disconnect or deletion never waits for it.
+    private func reportEnd(_ attemptID: AttemptID, cause: RuntimeFailureCause?, connectedFor: Duration?, released: Bool) {
+        guard let observer = dependencies.attemptEndObserver else { return }
+        let (profileID, dependencies) = (self.profileID, self.dependencies)
+        Task {
+            var confirmed = false
+            if released {
+                await dependencies.beforeEndLedgerRead?()
+                if let intents = try? await dependencies.profileStore.leaseIntents() {
+                    confirmed = !intents.contains { $0.profileID == profileID }
+                }
+            }
+            observer(profileID, AttemptEndReport(
+                attemptID: attemptID, cause: cause, connectedFor: connectedFor,
+                cleanup: confirmed ? .confirmed : .unconfirmed
+            ))
+        }
     }
 
     private func waitForTeardown() async {
@@ -756,6 +809,7 @@ actor ProfileRuntime {
             let operationID = OperationID()
             guard let reference = operationID.reference else { continue }
             activeOperations.insert(operationID)
+            attempt.leaseWorkOpen = true
             do {
                 try await profileStore.recordLeaseIntent(profileID: profileID, operation: reference)
             } catch {
@@ -788,6 +842,7 @@ actor ProfileRuntime {
                         service: dependencies.engineService
                     )
                 )
+                attempt.leaseWorkOpen = false
                 return true
             case .alreadyCreated:
                 // The operation was applied but its capability is gone.
@@ -802,6 +857,8 @@ actor ProfileRuntime {
                     guard isCurrent(attempt) else { return false }
                     if case .failed(let recoverFailure) = recovered {
                         attempt.owedCleanup = CleanupFailureCode(recoverFailure)
+                    } else {
+                        attempt.leaseWorkOpen = false
                     }
                     await end(attempt, .failure(.helperDenied(.helper(failure))))
                     return false
@@ -820,6 +877,7 @@ actor ProfileRuntime {
                 await end(attempt, .failure(.helperDenied(.helper(failure))))
                 return false
             }
+            attempt.leaseWorkOpen = false
         }
         guard isCurrent(attempt) else { return false }
         await end(attempt, .failure(.helperDenied(.helper(lastFailure))))

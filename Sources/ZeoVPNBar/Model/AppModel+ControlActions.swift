@@ -136,11 +136,13 @@ extension AppModel {
         let watch: ControlActionWatch
         switch request.operation {
         case .connect, .connectTracked:
+            let attempt = requested
+            let begun = beginManualConnect(profile.id, attempt)
             let control = connectControl(for: profile)
             guard control == .connect else {
+                reconnect.manualAttemptRefused(profile.id, attempt)
                 return immediate(.refused, message: Self.controlRefusal(control))
             }
-            let attempt = requested
             watch = ControlActionWatch(
                 kind: .connect, profileID: profile.id, name: name, queue: queue, owned: attempt, tracked: tracked
             )
@@ -148,19 +150,23 @@ extension AppModel {
             Task {
                 // A deletion that already ended this action must not be
                 // followed by a connect it no longer reports on.
-                guard !watch.done else { return }
-                switch await connect(profile.id, attemptID: attempt) {
+                guard !watch.done else { return reconnect.manualAttemptRefused(profile.id, attempt) }
+                switch await connect(profile.id, attemptID: attempt, begun: begun) {
                 case .started?: break
                 case .refused(let message)?: watch.finish(.refused, current, message: message.text)
+                case .withdrawn?: watch.finish(.refused, current, message: UIText.runtime(.startWithdrawn))
                 case nil: watch.finish(.refused, current, message: Self.controlRefusal(connectControl(for: profile)))
                 }
                 unregisterFinished(watch)
             }
         case .disconnect:
+            // Also when the state shows no attempt: a retry can be waiting,
+            // or on its way to the runtime.
+            let cancelled = reconnect.disarm(profile.id) ? "The waiting automatic reconnect was cancelled." : nil
             switch current {
-            case .disconnected: return immediate(.reached)
-            case .failed: return immediate(.failed)
-            case .cleanupPending: return immediate(.cleanupPending)
+            case .disconnected: return immediate(.reached, message: cancelled)
+            case .failed: return immediate(.failed, message: cancelled)
+            case .cleanupPending: return immediate(.cleanupPending, message: cancelled)
             case .connecting(let attempt), .waitingForAuthentication(let attempt, _),
                  .waitingForCredentialAccess(let attempt), .finalizingCredentials(let attempt),
                  .connected(let attempt), .connectedWithPersistenceWarning(let attempt, _):
@@ -189,6 +195,7 @@ extension AppModel {
             guard let token = request.attempt, let attempt = AttemptID(rawValue: token), current.attemptID == attempt else {
                 return immediate(.staleAttempt, message: Self.staleAttemptMessage)
             }
+            reconnect.disarm(profile.id, onlyIfArmed: attempt)
             watch = ControlActionWatch(kind: .disconnect, profileID: profile.id, name: name, queue: queue, owned: attempt)
             register(watch)
             if case .disconnecting = current { break }

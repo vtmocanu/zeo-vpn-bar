@@ -19,7 +19,8 @@ enum AXFixtures {
         switch tab {
         case .general:
             return shared + ["Server 1 host", "Server 1 port", "Remove server 1", "Move server 1 down",
-                             "Server 2 host", "Server 2 port", "Remove server 2", "Move server 2 up", "Add backup server"]
+                             "Server 2 host", "Server 2 port", "Remove server 2", "Move server 2 up", "Add backup server",
+                             "Start a new connection automatically if this one ends"]
         case .signInAndTrust:
             // Before macOS 15 the card explains why there is no Import button.
             let certificate: String

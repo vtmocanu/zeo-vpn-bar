@@ -38,10 +38,16 @@ enum ProfileEditorReturnAction: Equatable, Sendable {
 /// until a save succeeds.
 @MainActor @Observable
 final class ProfileEditor {
-    let mode: ProfileEditorMode
+    /// Becomes an edit once a new profile was saved while the editor stays open.
+    private(set) var mode: ProfileEditorMode
     /// Names the profile as it was opened, ready to show.
-    let title: String
+    private(set) var title: String
     var draft: ProfileDraft
+    /// Not part of the profile: saved right after it, in the preferences file.
+    var reconnectAutomatically: Bool
+    /// A write of the option failed and may still be on disk, so what the
+    /// model reads back does not prove it: the next save writes again.
+    private var reconnectOptionUnconfirmed = false
     private(set) var fieldErrors: [ProfileField: ProfileFieldError] = [:]
     private(set) var formMessage: UIMessage?
     private(set) var saving = false
@@ -68,9 +74,11 @@ final class ProfileEditor {
         self.mode = mode
         if case .edit(let id) = mode, let profile = model.profiles.first(where: { $0.id == id }) {
             draft = ProfileDraft(profile)
+            reconnectAutomatically = model.localPreferences?.reconnectAutomatically(id) ?? false
             title = "Edit " + DisplayText.sanitize(profile.displayName)
         } else {
             draft = ProfileDraft()
+            reconnectAutomatically = false
             title = mode == .create ? "New VPN" : "Edit VPN"
         }
         savedIdentity = draft.openConnect?.clientIdentityID
@@ -374,9 +382,10 @@ final class ProfileEditor {
 
     /// Saves, then connects through the ordinary Connect once the settings
     /// check that the save restarted has finished. Returns nil when nothing
-    /// was saved; the draft and its errors are then kept.
+    /// was saved; the draft and its errors are then kept. An editor dismissed
+    /// during the save connects nothing, although the profile may be saved.
     func saveAndConnect(passphrase: @MainActor () -> SecretBytes?) async -> SavedConnection? {
-        guard offersSaveAndConnect, let saved = await saveProfile(passphrase) else { return nil }
+        guard offersSaveAndConnect, let saved = await saveProfile(passphrase), !discarded else { return nil }
         return SavedConnection(profileID: saved.id, start: Task { [model] in await model.connectOnceChecked(saved) })
     }
 
@@ -411,6 +420,15 @@ final class ProfileEditor {
             let unused = importedIdentities
             importedIdentities.removeAll()
             for identity in unused { await discardImport(identity) }
+            if let stored, let refusal = await saveReconnectOption(stored.id) {
+                // The profile exists now, so the next Save must edit it.
+                mode = .edit(stored.id)
+                title = "Edit " + DisplayText.sanitize(stored.displayName)
+                formMessage = refusal
+                // Dismissed meanwhile: the profile's page shows it instead.
+                if discarded { model.profileMessages[stored.id] = refusal }
+                return nil
+            }
             return stored
         case .invalid:
             if discarded { await discardOwnedImports() }
@@ -421,6 +439,26 @@ final class ProfileEditor {
             if discarded { await discardOwnedImports() }
             formMessage = message
             return nil
+        }
+    }
+
+    /// Saves the option if it was changed or its last write is unconfirmed.
+    /// Returns what to tell the user when that did not succeed.
+    private func saveReconnectOption(_ id: ProfileID) async -> UIMessage? {
+        let shown = model.localPreferences?.reconnectAutomatically(id) ?? false
+        guard reconnectOptionUnconfirmed || reconnectAutomatically != shown else { return nil }
+        switch await model.setReconnectAutomatically(reconnectAutomatically, for: id) {
+        case nil:
+            reconnectOptionUnconfirmed = false
+            return nil
+        case .localPreferences(let error)?:
+            // Refused before anything was written. A newer file has also
+            // replaced whatever an earlier write left behind.
+            if error == .newerVersion { reconnectOptionUnconfirmed = false }
+            return .reconnectOptionNotSaved(.localPreferences(error))
+        case let failure?:
+            reconnectOptionUnconfirmed = true
+            return .reconnectOptionUnconfirmed(failure)
         }
     }
 }

@@ -11,7 +11,8 @@ struct M8UIHarness {
     let clock: M8ManualClock
 
     static func make(profiles: [VPNProfile], slots: [CredentialSlotDescriptor] = [],
-                     expectedCredentials: [CredentialSlotID: [UInt8]] = [:]) async throws -> Self {
+                     expectedCredentials: [CredentialSlotID: [UInt8]] = [:],
+                     beforeStart: @MainActor (AppModel) -> Void = { _ in }) async throws -> Self {
         let paths = AccFixtures.temporaryPaths()
         try await AccFixtures.seed(paths, profiles: profiles)
         let rig = AccRig.make(paths: paths)
@@ -23,6 +24,7 @@ struct M8UIHarness {
             helperLeaseService: dependencies.helperLeaseService, helperStatusSource: dependencies.helperStatusSource,
             adapters: EngineAdapterRegistry(adapters: [engine]), clock: clock, timeouts: .default
         ))
+        beforeStart(model)
         await model.start()
         return Self(rig: rig, engine: engine, model: model, clock: clock)
     }

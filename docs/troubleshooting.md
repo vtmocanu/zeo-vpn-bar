@@ -80,3 +80,16 @@ bounded to the current attempt and clear when it ends; they contain fixed
 engine messages, not gateway credentials or raw response bodies. The
 [verification guide](verification.md) records measured results and pending
 root, real-gateway and accessibility checks.
+
+## Automatic reconnect stopped
+
+The profile's row, its page and `zeovpn status` give the reason:
+
+- **Gave up after 5 tries.** The gateway stayed unreachable. Connect when the network is back.
+- **An hourly limit.** A profile gets at most 10 automatic tries and 2 automatic sign-in attempts in an hour, so that a connection that keeps dropping does not send request after request to your phone. Connecting by hand still works.
+- **Cleanup is not confirmed.** The app could not confirm that the helper released the last connection. If the profile shows Retry (Retry Cleanup on its page), use it, then connect.
+- **Not reconnecting after this failure.** Only three causes are retried: the gateway could not be reached, the route to it was unusable, or the tunnel's address changed when the engine reconnected.
+- **The sign-in needs you.** Answer the prompt; the attempt goes on.
+- **Connect was not available or was refused**, for example because the helper is not ready.
+
+Retries can also end earlier than you expect. When several of a server's addresses do not answer, the attempt can run into the 60 second limit for the automated part of connecting, and a timeout is not retried. Brief drops are recovered by the VPN engine and never show as a retry.

@@ -33,7 +33,8 @@ extension AppModel {
                 state: runtimeStates[profile.id] ?? .disconnected,
                 details: connectionDetails[profile.id],
                 control: connectControl(for: profile),
-                canRetryCleanup: profileEditingBlock == nil
+                canRetryCleanup: profileEditingBlock == nil,
+                reconnect: reconnect.statuses[profile.id]
             )
         }
     }

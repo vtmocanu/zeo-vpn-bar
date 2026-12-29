@@ -167,6 +167,7 @@ extension AppModel {
         defer { if let id = markedProfile { identitySaves.remove(id) } }
         var effectiveDraft = draft
         if case .edit(let id) = mode {
+            reconnect.endSequence(id)
             do {
                 guard let existing = try await profileStore.profile(id: id) else {
                     return .failed(.profileStore(.profileNotFound))
@@ -286,6 +287,7 @@ extension AppModel {
             } catch { result = .unavailable }
             guard readinessGeneration == generation, profiles.contains(profile) else { return }
             profileReadiness[profile.id] = result
+            reconnect.readinessChanged(profile.id)
             if profileMessages[profile.id] == .connectUnavailable(.checkingSettings) {
                 profileMessages[profile.id] = nil
             }
@@ -306,13 +308,16 @@ extension AppModel {
     /// the profile was deleted or changed again meanwhile, or the store
     /// stopped being ready.
     func connectOnceChecked(_ saved: VPNProfile) async -> AttemptStart? {
+        // Announced now, so a Disconnect during the check withdraws it.
+        let attemptID = AttemptID()
+        let begun = beginManualConnect(saved.id, attemptID)
         while storeStatus == .ready, profiles.contains(saved) {
             if profileReadiness[saved.id] != nil {
                 // The list can be older than the store while another save
                 // finishes, and a new check can start during this read.
-                guard let stored = try? await profileStore.profile(id: saved.id), stored == saved else { return nil }
+                guard let stored = try? await profileStore.profile(id: saved.id), stored == saved else { break }
                 if storeStatus == .ready, profiles.contains(saved), profileReadiness[saved.id] != nil {
-                    return await connect(saved.id)
+                    return await connect(saved.id, attemptID: attemptID, begun: begun)
                 }
             } else if settledReadinessGeneration == readinessGeneration {
                 // The last check ended without reaching this profile.
@@ -321,6 +326,7 @@ extension AppModel {
                 await withCheckedContinuation { readinessWaiters.append($0) }
             }
         }
+        reconnect.manualAttemptRefused(saved.id, attemptID)
         return nil
     }
 
@@ -333,6 +339,7 @@ extension AppModel {
             profileMessages[id] = .profileEditingBlocked(block)
             return
         }
+        reconnect.disarm(id)
         let name = namesSeen[id]
         // A waiting `zeovpn connect` or `disconnect` holds its final state
         // until the outcome is known: deleted if the profile is removed, its
@@ -349,6 +356,7 @@ extension AppModel {
         await reloadLists()
         endControlDeletion(id)
         if isConfirmedGone(id) {
+            reconnect.remove(id)
             notice = .profileDeleted(name: name)
         }
     }
@@ -425,17 +433,23 @@ extension AppModel {
 
     func restoreProfilesFromBackup() async {
         guard canRestoreProfiles else { return }
+        reconnect.disarmAll()
+        var failure: UIMessage?
         do {
             try await profileStore.restoreFromValidatedBackup()
             retainedProfilesCopy = await profileStore.hasRetainedCorruptProfiles
-            storeMessage = nil
         } catch let error as ProfileStoreError {
-            storeMessage = .profileStore(error)
-            return
+            failure = .profileStore(error)
+        } catch let error as LocalPreferencesError {
+            failure = .localPreferences(error)
         } catch {
-            storeMessage = .unexpected
-            return
+            failure = .unexpected
         }
+        // The restore clears the automatic options first, so they can be
+        // cleared although it then failed.
+        await readLocalPreferences()
+        storeMessage = failure
+        guard failure == nil else { return }
         await readStoreState()
         await resumeCleanupIfReady()
         await reloadLists()

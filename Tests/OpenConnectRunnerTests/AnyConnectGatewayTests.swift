@@ -75,9 +75,12 @@ private final class GatewayFixture: @unchecked Sendable {
     private let requestArrived = DispatchSemaphore(value: 0)
     private let releaseResponse = DispatchSemaphore(value: 0)
 
-    init(rsa: Bool = false) throws {
+    /// `canStopListening` reserves the port, so nothing else can answer on it
+    /// after the gateway stops listening.
+    init(rsa: Bool = false, canStopListening: Bool = false) throws {
         var error: Int32 = 0
-        let created = rsa ? fake_gateway_new_rsa(&error) : fake_gateway_new(&error)
+        let created = canStopListening ? fake_gateway_new_with_refusal_lease(&error)
+            : rsa ? fake_gateway_new_rsa(&error) : fake_gateway_new(&error)
         pointer = try #require(created, "gateway creation failed with code \(error)")
         host = String(cString: fake_gateway_host(pointer))
         port = fake_gateway_port(pointer)
@@ -134,6 +137,20 @@ private final class GatewayFixture: @unchecked Sendable {
                 result = step.xml.withCString { fake_gateway_respond_status(self.pointer, Int32(step.status), $0) }
                 if result != 0 { break }
             }
+            self.complete(result)
+        }.start()
+    }
+
+    /// Answers the first request with `form`, then disappears once the
+    /// password has arrived: no answer, and no new connection is possible.
+    func startLosingTheNetworkAfterThePassword(form: String) {
+        Thread {
+            var result = fake_gateway_read_request(self.pointer)
+            if result == 0 { result = form.withCString { fake_gateway_respond(self.pointer, $0) } }
+            if result == 0 { result = fake_gateway_read_request(self.pointer) }
+            if result == 0, fake_gateway_request_contains(self.pointer, "fixture-password") != 1 { result = -EINVAL }
+            if result == 0 { result = fake_gateway_stop_listening(self.pointer) }
+            fake_gateway_close_connection(self.pointer)
             self.complete(result)
         }.start()
     }
@@ -1421,6 +1438,42 @@ func stressEligibleFailoverWithFixedTraces() async {
     case .diagnostic: Issue.record("unexpected diagnostic")
     }
     try runner.finish()
+}
+
+/// Automatic reconnect does not count a try that ended as unreachable during
+/// sign-in as a sign-in attempt, because no password was sent. So a network
+/// that fails after the password must never be reported as unreachable, and
+/// must not send the password to the next candidate.
+@Test(arguments: [OpenConnectProtocol.anyConnect, .globalProtect])
+func aNetworkLostAfterThePasswordIsNotReportedAsUnreachable(engineProtocol: OpenConnectProtocol) throws {
+    let gateway = try GatewayFixture(canStopListening: true)
+    defer { withExtendedLifetime(gateway) {} }
+    let second = try GatewayFixture()
+    defer { withExtendedLifetime(second) {} }
+    let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    try second.startMonitoring()
+    let isGlobalProtect = engineProtocol == .globalProtect
+    gateway.startLosingTheNetworkAfterThePassword(form: isGlobalProtect ? gpPrelogin : loginXML)
+    runner.start()
+    let endpoints = try [
+        VPNEndpoint(host: gateway.host, port: Int(gateway.port)),
+        VPNEndpoint(host: second.host, port: Int(second.port)),
+    ]
+    try sendStart(
+        to: runner, gateway: gateway, engineProtocol: engineProtocol, gpEntry: isGlobalProtect ? .gateway : nil,
+        endpoints: endpoints, pins: [gateway.pin, second.pin]
+    )
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .failed(let code): #expect(code == .engineExited)
+    case .succeeded: Issue.record("a lost network succeeded")
+    case .form: Issue.record("unexpected prompt")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try gateway.finish()
+    try second.finishMonitoring(expected: 0)
 }
 
 @Test func aRouteUnusableCandidateControlsTheExhaustedFailureCode() throws {

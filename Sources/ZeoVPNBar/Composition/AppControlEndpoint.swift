@@ -52,6 +52,7 @@ final class AppControlEndpoint: Sendable {
         // Every terminate path ends here: from now on no new attempt starts,
         // also one already on its way to the runtime.
         model.coordinator.markQuitting()
+        model.reconnect.disarmAll()
         model.finishControlFollows()
         endpoint?.stop()
     }

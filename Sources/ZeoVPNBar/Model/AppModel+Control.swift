@@ -126,6 +126,7 @@ extension AppModel {
 
     func controlStatus(of profile: VPNProfile) -> ControlProfileStatus {
         let state = runtimeStates[profile.id] ?? .disconnected
+        let (retry, retryStopped) = controlReconnect(profile.id)
         var cause: String?
         var cleanup: ControlCleanup?
         switch state {
@@ -142,8 +143,27 @@ extension AppModel {
             stateText: RuntimeText.state(state),
             failureCause: cause,
             cleanup: cleanup,
-            connection: connectionDetails[profile.id].flatMap(Self.controlConnection)
+            connection: connectionDetails[profile.id].flatMap(Self.controlConnection),
+            reconnect: retry,
+            reconnectStopped: retryStopped
         )
+    }
+
+    /// The retry that waits or runs, or else why the last sequence stopped.
+    private func controlReconnect(_ profileID: ProfileID) -> (ControlReconnect?, stopped: String?) {
+        guard let status = reconnect.statuses[profileID] else { return (nil, nil) }
+        let now = reconnectNow().continuous
+        let text = ReconnectText.status(status, at: now)
+        let limit = ReconnectPolicy.maximumTries
+        switch status {
+        case .waiting(let number, let next):
+            let seconds = ReconnectText.seconds(until: next, from: now)
+            return (ControlReconnect(number: number, limit: limit, secondsToNext: seconds, text: text), nil)
+        case .trying(let number):
+            return (ControlReconnect(number: number, limit: limit, secondsToNext: nil, text: text), nil)
+        case .stopped:
+            return (nil, text)
+        }
     }
 
     static func controlCleanup(_ summary: CleanupSummary) -> ControlCleanup {

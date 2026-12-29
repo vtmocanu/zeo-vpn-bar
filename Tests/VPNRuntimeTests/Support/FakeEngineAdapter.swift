@@ -22,6 +22,7 @@ final class FakeEngineAdapter: EngineAdapter, @unchecked Sendable {
     private var expected: [ProfileID: [CredentialSlotID: [UInt8]]] = [:]
     private var stopGate: AsyncGate?
     private var startGate: AsyncGate?
+    private var readinessHook: (@Sendable () -> Void)?
 
     init(backend: VPNBackend = .openConnect, slots: [CredentialSlotID]? = nil) {
         self.backend = backend
@@ -34,6 +35,12 @@ final class FakeEngineAdapter: EngineAdapter, @unchecked Sendable {
 
     func expect(_ bytes: [UInt8], profileID: ProfileID, slot: CredentialSlotID) {
         lock.withLock { expected[profileID, default: [:]][slot] = bytes }
+    }
+
+    /// Runs inside every later readiness check. During a connect that is after
+    /// the coordinator read the profile and before the runtime admits it.
+    func onReadiness(_ hook: (@Sendable () -> Void)?) {
+        lock.withLock { readinessHook = hook }
     }
 
     /// Future sessions park in `stop()` until the gate opens.
@@ -72,7 +79,9 @@ final class FakeEngineAdapter: EngineAdapter, @unchecked Sendable {
     }
 
     func readiness(for profile: VPNProfile) -> EngineProfileReadiness {
-        .ready
+        let hook = lock.withLock { readinessHook }
+        hook?()
+        return .ready
     }
 
     func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession {

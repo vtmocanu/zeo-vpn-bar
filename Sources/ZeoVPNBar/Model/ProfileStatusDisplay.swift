@@ -62,6 +62,15 @@ struct ProfileStatusDisplay: Equatable, Sendable {
         self.init(state, isReconnecting: Self.current(details, for: state)?.isReconnecting ?? false)
     }
 
+    /// With a retry that waits or runs, the row says so in the "working" tone
+    /// and keeps the state it covers as the detail.
+    init(_ state: ProfileRuntimeState, details: RuntimeConnectionDetails?, reconnect: ReconnectStatus?) {
+        let base = Self(state, details: details)
+        self = base
+        guard let number = reconnect?.shown(beside: state)?.tryNumber else { return }
+        self.init(.working, ReconnectText.progress(number), base.line)
+    }
+
     /// States and details arrive as separate events, so details can belong to
     /// an earlier attempt; those are never shown.
     static func current(_ details: RuntimeConnectionDetails?, for state: ProfileRuntimeState) -> RuntimeConnectionDetails? {

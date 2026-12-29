@@ -47,10 +47,11 @@ struct PopoverDisplayTests {
 
     static func row(
         _ state: ProfileRuntimeState, _ control: ConnectControl, details: RuntimeConnectionDetails? = nil,
-        name: String = "Profile A", canRetryCleanup: Bool = true, warning: String? = nil
+        name: String = "Profile A", canRetryCleanup: Bool = true, warning: String? = nil,
+        reconnect: ReconnectStatus? = nil, id: ProfileID = ProfileID()
     ) -> Row {
-        Row(id: ProfileID(), name: name, state: state, details: details, control: control,
-            canRetryCleanup: canRetryCleanup, warning: warning)
+        Row(id: id, name: name, state: state, details: details, control: control,
+            canRetryCleanup: canRetryCleanup, warning: warning, reconnect: reconnect)
     }
 
     // MARK: Status
@@ -185,6 +186,69 @@ struct PopoverDisplayTests {
             #expect(Self.row(state, .connect, warning: "Example warning").warning == "Example warning")
             #expect(Self.row(state, .connect).warning == nil)
         }
+    }
+
+    // MARK: Automatic reconnect
+
+    @Test("a waiting or running retry shows its number in the working tone with Cancel, and is no failure")
+    func retry() {
+        let waiting = ReconnectStatus.waiting(number: 2, next: .now.advanced(by: .seconds(5)))
+        let failed = ProfileRuntimeState.failed(.gatewayUnreachable)
+        for control in [ConnectControl.connect, .unavailable(.checkingSettings)] {
+            let row = Self.row(failed, control, reconnect: waiting)
+            #expect(row.mark == .working)
+            #expect(row.line == "Reconnecting, try 2 of 5")
+            #expect(row.notes.first == "Connection failed · " + RuntimeText.failure(.gatewayUnreachable))
+            #expect(row.primary == .cancel)
+            #expect(!Self.overclaims(([row.line] + row.notes).joined(separator: " ")))
+            #expect(MenuBarIconDisplay(storeStatus: .ready, rows: [row]).kind == .idle)
+        }
+        let trying = Self.row(.connecting(Self.attempt), .cancel, reconnect: .trying(number: 2))
+        #expect(trying.line == "Reconnecting, try 2 of 5")
+        #expect(trying.notes == ["Connecting…"])
+        #expect(trying.primary == .cancel)
+    }
+
+    @Test("a try the supervisor still lists never covers teardown, cleanup, a prompt or a connection")
+    func stateWinsOverRetry() throws {
+        let trying = ReconnectStatus.trying(number: 2)
+        let id = ProfileID()
+        let states: [(ProfileRuntimeState, ConnectControl)] = [
+            (.disconnecting(Self.attempt), .unavailable(.busy)), (.cleanupPending(Self.lease), .connect),
+            (.cleanupPending(Self.deletion), .unavailable(.deletionPending)),
+            (.waitingForAuthentication(Self.attempt, .credentials([Self.slot])), .cancel),
+            (.waitingForAuthentication(Self.attempt, .engineChallenge(try GatewayChallengeUITests.form())), .cancel),
+            (.waitingForCredentialAccess(Self.attempt), .cancel), (.connected(Self.attempt), .disconnect),
+            (.connectedWithPersistenceWarning(Self.attempt, slots: [Self.slot]), .disconnect),
+        ]
+        for (state, control) in states {
+            #expect(trying.shown(beside: state) == nil)
+            #expect(Self.row(state, control, reconnect: trying, id: id) == Self.row(state, control, id: id))
+        }
+        for state in [ProfileRuntimeState.disconnected, .failed(.gatewayUnreachable), .connecting(Self.attempt), .finalizingCredentials(Self.attempt)] {
+            #expect(trying.shown(beside: state) == trying)
+            #expect(Self.row(state, .connect, reconnect: trying).line == "Reconnecting, try 2 of 5")
+        }
+    }
+
+    @Test("a stopped sequence adds its reason, and the row stays what it was")
+    func stoppedRetry() {
+        let failed = ProfileRuntimeState.failed(.gatewayUnreachable)
+        let row = Self.row(failed, .connect, reconnect: .stopped(.policy(.triesUsed)))
+        #expect(row.mark == .failed)
+        #expect(row.line == Self.row(failed, .connect).line)
+        #expect(row.notes == ["Gave up after 5 tries"])
+        #expect(row.primary == .connect)
+        let ended = Self.row(.failed(.sessionRejected), .connect, reconnect: .stopped(.policy(.causeNotEligible(.sessionRejected))))
+        #expect(ended.notes == ["Not reconnecting automatically after this failure"])
+        let asks = Self.row(.waitingForCredentialAccess(Self.attempt), .cancel, reconnect: .stopped(.needsUser))
+        #expect(asks.mark == .needsUser)
+        #expect(asks.notes.contains("Stopped reconnecting: the sign-in needs you"))
+        let unavailable = Self.row(.disconnected, .unavailable(.helperNotReady), reconnect: .stopped(.policy(.triesUsed)))
+        #expect(unavailable.line == ConnectUnavailableReason.helperNotReady.text)
+        #expect(unavailable.notes == ["Gave up after 5 tries"])
+        let owed = Self.row(.cleanupPending(Self.lease), .connect, reconnect: .stopped(.policy(.cleanupUnconfirmed)))
+        #expect(owed.notes.last == "Not reconnecting: cleanup of the last connection is not confirmed")
     }
 
     // MARK: Icon and header

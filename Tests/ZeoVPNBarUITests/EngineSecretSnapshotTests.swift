@@ -123,7 +123,7 @@ struct EngineSecretSnapshotTests {
             }
         }
         #expect(declarations == names.count)
-        #expect(Set(names) == ["AppModel", "ProfileEditor", "PopoverActions"])
+        #expect(Set(names) == ["AppModel", "ProfileEditor", "PopoverActions", "ReconnectSupervisor"])
     }
 
     @Test("a chosen certificate file keeps the passphrase out of the editor before, during, and after a failed and a good import")
@@ -146,6 +146,30 @@ struct EngineSecretSnapshotTests {
         }
         await editor.discard()
         snapshot(h.model, editor)
+    }
+
+    /// The supervisor is handed no secret, but it sees every runtime state,
+    /// and a sign-in state carries the gateway's form. It must keep none of it.
+    @Test("the reconnect supervisor keeps nothing of a gateway sign-in form")
+    func reconnectSupervisorSnapshot() throws {
+        let supervisor = ReconnectSupervisor(.init(
+            isEnabled: { _ in true }, control: { _ in .connect },
+            connect: { _, _, _ in .started }, endAttempt: { _, _ in }
+        ))
+        let profile = ProfileID()
+        let attempt = AttemptID()
+        let form = try GatewayChallengeUITests.form(error: Self.sentinels[0])
+        let state = ProfileRuntimeState.waitingForAuthentication(attempt, .engineChallenge(form))
+        #expect(Self.leaks(accDeepDump(state)) == [Self.sentinels[0]])
+
+        supervisor.manualAttemptRequested(profile, attempt)
+        supervisor.stateChanged(profile, .connecting(attempt))
+        supervisor.stateChanged(profile, state)
+        let dump = accDeepDump(supervisor)
+        // The dump reaches the private record, so an empty result means something.
+        #expect(dump.contains(attempt.rawValue))
+        #expect(Self.leaks(dump).isEmpty)
+        #expect(!dump.contains("Enter answers"))
     }
 
     @Test("the real import passphrase never enters the editor or observable model before, during, or after import and discard")
