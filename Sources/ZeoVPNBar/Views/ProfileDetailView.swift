@@ -34,6 +34,7 @@ struct ProfileDetailView: View {
                     DiagnosticsView(lines: display.diagnostics)
                 }
                 LeaseCleanupSection(model: model, profileID: profile.id, state: state)
+                CertificateWarningView(warning: model.certificateWarning(for: profile))
                 CredentialsSection(model: model, profileID: profile.id)
                 HStack {
                     Button("Edit…", action: onEdit)

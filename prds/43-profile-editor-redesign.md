@@ -3,7 +3,7 @@
 - **Issue:** [#43](https://github.com/vtmocanu/zeo-vpn-bar/issues/43)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Medium
-- **Status:** Not started
+- **Status:** Implementation complete: M1 and M2 are in one pull request. Checks that need the real app are open on [#52](https://github.com/vtmocanu/zeo-vpn-bar/issues/52).
 - **Depends on:** Nothing unfinished.
 - **Design mock:** `prds/mockups/40-ux-redesign/editor-general.html`, `editor-signin.html` (static HTML; open in a browser, or start at `index.html`).
 

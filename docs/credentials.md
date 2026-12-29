@@ -88,11 +88,22 @@ encrypted copy under an opaque identity ID, without adding the identity to a
 Keychain. GlobalProtect profiles do not accept client certificates. Replacing
 or removing one requires no active attempt, lease or pending cleanup.
 
+The certificate's name and expiry date are stored with the encrypted copy, as
+an extended attribute of that file, and disappear with it. They are not
+secret, but the name can identify a person: it is not logged and not part of a
+diagnostic export. A tool that copies files without extended attributes loses
+them; **Show details** on the certificate card reads them again from the copy.
+Its passphrase is used once for that and is not stored. A file that holds
+several certificates with private keys imports without these details, because
+the app cannot tell which one the engine will use.
+
 Import distinguishes missing/nonregular/oversized files, unsupported
 protection, excessive visible iteration counts, no certificate/private-key
 identity and decode failure. A wrong passphrase and a damaged file share a
 Security-framework status and cannot be distinguished.
-Synthetic PBES2/AES-256 exports were refused by `SecPKCS12Import`; synthetic
+Synthetic PBES2/AES-256 exports were refused by `SecPKCS12Import` in an earlier
+test, while six made with OpenSSL 4.1 were accepted on macOS 27.2.1; other
+macOS versions were not tested with those files. Synthetic
 SHA1/3DES legacy exports imported and worked in the real runner. A real-file
 result remains on the user session list. The accepted residual for an EC key
 with explicit curve parameters is an import-time framework exception; obtain

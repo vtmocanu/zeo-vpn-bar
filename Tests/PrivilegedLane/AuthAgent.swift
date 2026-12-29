@@ -211,7 +211,7 @@ func runAuthAgent() async throws {
     var identity: ClientIdentityID?
     if let file = setup.identityFile {
         identity = try await store.importClientIdentity(from: URL(fileURLWithPath: file),
-            passphrase: SecretBytes(copying: Array("fixture-passphrase".utf8)))
+            passphrase: SecretBytes(copying: Array("fixture-passphrase".utf8))).id
     }
     let id = ProfileID(rawValue: "00000000-0000-4000-8000-000000000009")!
     let endpoint = try VPNEndpoint(host: setup.host, port: Int(setup.port))

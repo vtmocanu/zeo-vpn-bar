@@ -45,6 +45,8 @@ public actor ProfileStore {
 
     /// Validates a PKCS#12 file before it is imported.
     let identityValidator: any ClientIdentityValidating
+    /// Writes the display details of an imported identity.
+    let detailsStorage: ClientIdentityDetailsStorage
     /// Identities imported in this session that no saved profile references
     /// yet. The unreferenced-identity sweep keeps them, so an import survives
     /// until the profile that uses it is saved. A later session no longer
@@ -68,12 +70,14 @@ public actor ProfileStore {
         paths: ProfileStorePaths,
         migrators: [ProfileMigrator],
         writer: AtomicFileWriter,
-        identityValidator: any ClientIdentityValidating = SystemClientIdentityValidator()
+        identityValidator: any ClientIdentityValidating = SystemClientIdentityValidator(),
+        detailsStorage: ClientIdentityDetailsStorage = ClientIdentityDetailsStorage()
     ) {
         self.paths = paths
         self.migrators = migrators
         self.writer = writer
         self.identityValidator = identityValidator
+        self.detailsStorage = detailsStorage
     }
 
     public var state: LoadState {

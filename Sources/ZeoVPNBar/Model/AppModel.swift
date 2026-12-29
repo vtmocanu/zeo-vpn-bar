@@ -110,6 +110,26 @@ final class AppModel {
     var identitySaves: Set<ProfileID> = []
     var identityCleanupFailures: [ClientIdentityID: UIMessage] = [:]
 
+    // MARK: Client certificates
+
+    /// What the certificates of saved profiles show about themselves. One
+    /// without stored details has no entry.
+    var certificateDetails: [ClientIdentityID: ClientIdentityDetails] = [:]
+    /// The time every shown expiry is measured from.
+    var certificateNow = Date()
+    @ObservationIgnored var draftCertificateExpiry: Date?
+    @ObservationIgnored var certificateGeneration: UInt64 = 0
+    @ObservationIgnored var certificateTimer: Task<Void, Never>?
+    @ObservationIgnored var certificateObservers: [any NSObjectProtocol] = []
+    /// The date, the calendar, the clock and the wait of the expiry timer;
+    /// tests replace them before the model starts.
+    @ObservationIgnored var certificateDate: @MainActor () -> Date = { Date() }
+    @ObservationIgnored var certificateCalendar: @MainActor () -> Calendar = { .current }
+    @ObservationIgnored var certificateInstant: @MainActor () -> ContinuousClock.Instant = { .now }
+    @ObservationIgnored var certificateSleep: @Sendable (ContinuousClock.Instant) async throws -> Void = {
+        try await Task.sleep(until: $0, clock: .continuous)
+    }
+
     // MARK: Automatic reconnect
 
     @ObservationIgnored private(set) lazy var reconnect = makeReconnectSupervisor()
@@ -269,6 +289,7 @@ final class AppModel {
         ) { [weak self] _ in
             Task { @MainActor in await self?.keychainMayHaveUnlocked() }
         }
+        observeCertificateDates()
     }
 
     /// Loads both stores. Cleanup resumes only when the profiles and the

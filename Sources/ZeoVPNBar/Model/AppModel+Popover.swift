@@ -34,6 +34,7 @@ extension AppModel {
                 details: connectionDetails[profile.id],
                 control: connectControl(for: profile),
                 canRetryCleanup: profileEditingBlock == nil,
+                warning: certificateWarning(for: profile),
                 reconnect: reconnect.statuses[profile.id]
             )
         }

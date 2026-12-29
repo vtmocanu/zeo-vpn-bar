@@ -72,6 +72,12 @@ final class AXHost: NSObject, NSApplicationDelegate {
                 editorWindow.contentView = NSHostingView(rootView: ProfileEditorView(editor: editor, tab: tab).disabled(true))
                 editorWindow.orderFront(nil)
             }
+            let certificateEditor = ProfileEditor(model: model, mode: .create)
+            certificateEditor.draft = AXFixtures.certificateDraft()
+            let certificateWindow = window(AXFixtures.certificateEditorTitle, size: NSSize(width: 720, height: 680))
+            certificateWindow.contentView = NSHostingView(
+                rootView: ProfileEditorView(editor: certificateEditor, tab: .signInAndTrust).disabled(true))
+            certificateWindow.orderFront(nil)
             NSApplication.shared.activate(ignoringOtherApps: true)
             axReport("fixture-host", "ready", "production-views-and-unfiltered-ax-control")
         } catch { failed = true; axReport("fixture-host", "fail", "fixture-construction-failed"); NSApplication.shared.terminate(nil) }

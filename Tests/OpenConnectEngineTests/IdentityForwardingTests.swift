@@ -20,7 +20,7 @@ struct IdentityForwardingTests {
         let store = ProfileStore(paths: paths)
         try await store.load()
         let passphrase = SecretBytes(copying: Array("fixture-pass".utf8))
-        let identity = try await store.importClientIdentity(from: source, passphrase: passphrase)
+        let identity = try await store.importClientIdentity(from: source, passphrase: passphrase).id
         let settings = try OpenConnectSettings(engineProtocol: .anyConnect, gpEntry: nil, authGroup: nil, username: nil,
             serverPins: [ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!], clientIdentityID: identity)
         let profile = try VPNProfile(displayName: "Profile A", backend: .openConnect,

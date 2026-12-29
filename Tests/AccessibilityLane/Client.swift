@@ -115,18 +115,22 @@ func runAXClient(hostPID: pid_t, developmentPID: pid_t?) throws {
     axReport("hosted-accessibility", "pass", "production-attribute-text-sanitized-unfiltered-ax-control-rejected")
     try withAXStage(.editorTabs) {
         let host = AXUIElementCreateApplication(hostPID)
-        for tab in ProfileEditorTab.allCases {
+        func check(_ title: String?, _ require: ([String]) throws -> Void) throws {
             try awaitAXObservation(timeoutFailure: .missingExpectedText) { () throws -> Void? in
                 let windows = try AXSnapshot.attribute(host, kAXWindowsAttribute) as? [AXUIElement] ?? []
                 guard let window = try windows.first(where: {
-                    try AXSnapshot.attribute($0, kAXTitleAttribute) as? String == AXFixtures.editorTitles[tab]
+                    try AXSnapshot.attribute($0, kAXTitleAttribute) as? String == title
                 }) else { return nil }
-                try AXFixtures.requireEditor(try AXSnapshot.read(window, coverage: coverage).strings, tab: tab)
+                try require(try AXSnapshot.read(window, coverage: coverage).strings)
                 return ()
             }
         }
+        for tab in ProfileEditorTab.allCases {
+            try check(AXFixtures.editorTitles[tab]) { try AXFixtures.requireEditor($0, tab: tab) }
+        }
+        try check(AXFixtures.certificateEditorTitle, AXFixtures.requireCertificate)
     }
-    axReport("editor-tabs", "pass", "tabs-server-rows-move-remove-and-pin-controls-named")
+    axReport("editor-tabs", "pass", "tabs-server-rows-move-remove-pin-and-certificate-controls-named")
     if let developmentPID {
         try withAXStage(.developmentApp) {
             guard developmentPID != hostPID, let app = NSRunningApplication(processIdentifier: developmentPID),
