@@ -23,7 +23,7 @@ struct NetworkSpikePlanTests {
         #expect(lines.filter { $0.hasPrefix("- ") } == [
             "- task: test:engine-driver",
             "- swift test --sanitize=thread --no-parallel --filter {{.TSAN_FORK_SELECTOR | shellQuote}}",
-            "- swift test --skip-build --sanitize=thread --skip {{.TSAN_FORK_SELECTOR | shellQuote}}"])
+            "- SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8 swift test --skip-build --sanitize=thread --skip {{.TSAN_FORK_SELECTOR | shellQuote}}"])
         let selector = "^(ZeoVPNHelperCoreTests[.]LaunchShimTests|SessionBrokerTests[.]FixtureLaunchTests)/"
         #expect(lines.filter { $0.hasPrefix("TSAN_FORK_SELECTOR:") } == ["TSAN_FORK_SELECTOR: '\(selector)'"])
         #expect(!recipe.contains("ignore_error") && !recipe.contains("deps:") && !recipe.contains("TSAN_OPTIONS"))
