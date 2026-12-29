@@ -11,9 +11,11 @@ public enum PilotStoreFailure: Error, Equatable, Sendable {
     case directory(String)
     /// The helper or another run of this tool kept the directory locked.
     case busy
-    /// Limited to one profile, but another is waiting or in the approval.
+    /// The profiles waiting or approved are not the ones asked for.
     case otherProfile
-    /// Limited to one profile, but the valid approval is another user's.
+    /// Two profiles meant to stand side by side want the same or nested names.
+    case competingNames
+    /// Limited to named profiles, but the valid approval is another user's.
     case otherUser
     /// A file is there but is not a private regular file of the owner.
     case refused(String)
@@ -21,6 +23,33 @@ public enum PilotStoreFailure: Error, Equatable, Sendable {
     case changed(String)
     case io(String, Int32)
     case readBack(String)
+}
+
+/// Which profiles an approval may touch.
+public enum PilotScope: Equatable, Sendable {
+    case any
+    /// Only this profile may be waiting. Alone, it must be the whole approval.
+    /// `beside` a profile this user has already approved, the approval must
+    /// hold exactly the two, with that one's entry as it stands and no name
+    /// of one the same as, above or below a name of the other.
+    case only(ProfileID, beside: ProfileID? = nil)
+
+    /// Why `entries` may not become the approval; nil when they may.
+    func refusal(entries: [DNSPilotSubject], waiting: [DNSPilotSubject], standing: PilotStore.Grant, uid: UInt32) -> PilotStoreFailure? {
+        guard case .only(let only, let beside) = self else { return nil }
+        var approved: DNSPilotGrant?
+        if case .valid(let grant) = standing { approved = grant }
+        if let approved, approved.uid != uid { return .otherUser }
+        let wanted = [only] + (beside.map { [$0] } ?? [])
+        guard entries.count == wanted.count, Set(entries.map(\.profileID)) == Set(wanted), waiting.map(\.profileID) == [only] else { return .otherProfile }
+        // What is approved for it is what it asked for.
+        guard entries.contains(waiting[0]) else { return .changed(DNSPilotProposal.fileName(for: only.rawValue)) }
+        guard let beside else { return nil }
+        guard let approved, approved.entries.allSatisfy({ wanted.contains($0.profileID) }),
+              let kept = approved.entries.first(where: { $0.profileID == beside }), entries.contains(kept) else { return .otherProfile }
+        guard !waiting[0].domains.contains(where: { name in kept.domains.contains { DNSDomainOverlap.overlaps(name, $0) } }) else { return .competingNames }
+        return nil
+    }
 }
 
 /// The DNS pilot directory from the administrator's side: the only code that
@@ -166,16 +195,15 @@ public final class PilotStore {
     /// every reviewed proposal, and the approval it replaces, is still byte
     /// for byte the one shown; then reads it back and removes those
     /// proposals. One lock covers all of it, so the helper cannot replace a
-    /// proposal between its check and the rename or its removal. With `only`,
-    /// the approval must hold that one profile, no other may be waiting,
-    /// and a valid approval of another user is never replaced.
-    public func commit(_ grant: DNSPilotGrant, reviewed: [Reviewed], replacing standing: Data?, only: ProfileID? = nil,
+    /// proposal between its check and the rename or its removal. `scope` is
+    /// checked again here, against what is waiting and standing now.
+    public func commit(_ grant: DNSPilotGrant, reviewed: [Reviewed], replacing standing: Data?, scope: PilotScope = .any,
                        now: Int64) throws(PilotStoreFailure) {
         try locked { () throws(PilotStoreFailure) in
-            if let only {
-                guard grant.entries.map(\.profileID) == [only], try proposalsLocked(uid: grant.uid).allSatisfy({ $0.proposal.subject.profileID == only })
-                else { throw .otherProfile }
-                if case .valid(let old) = try grantLocked(now: now).grant, old.uid != grant.uid { throw .otherUser }
+            if scope != .any {
+                let waiting = try proposalsLocked(uid: grant.uid), current = try grantLocked(now: now).grant
+                if let refusal = scope.refusal(entries: grant.entries, waiting: waiting.map(\.proposal.subject), standing: current, uid: grant.uid) { throw refusal }
+                guard waiting == reviewed else { throw .changed(waiting[0].name) }
             }
             try commitLocked(grant, reviewed: reviewed, replacing: standing, now: now)
         }

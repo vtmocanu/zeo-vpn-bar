@@ -7,7 +7,7 @@ import VPNCore
 /// it prints, asks and writes. Runs as root through `sudo`; approvals are
 /// bound to the user who ran `sudo`.
 public struct PilotCommand {
-    public static let usage = "usage: dns-pilot-admin arm | status | approve [--days 1-30] [--only PROFILE_ID] | revoke"
+    public static let usage = "usage: dns-pilot-admin arm | status | approve [--days 1-30] [--only PROFILE_ID [--beside APPROVED_ID]] | revoke"
 
     public let rootPath: String
     public let owner: uid_t
@@ -41,7 +41,7 @@ public struct PilotCommand {
                 return 0
             case "approve":
                 guard let options = Self.options(Array(arguments.dropFirst())) else { break }
-                return try approve(days: options.days, only: options.only)
+                return try approve(days: options.days, scope: options.scope)
             default: break
             }
         } catch {
@@ -52,8 +52,8 @@ public struct PilotCommand {
         return 2
     }
 
-    static func options(_ arguments: [String]) -> (days: Int64, only: ProfileID?)? {
-        var days: Int64?, only: ProfileID?, rest = arguments[...]
+    static func options(_ arguments: [String]) -> (days: Int64, scope: PilotScope)? {
+        var days: Int64?, only: ProfileID?, beside: ProfileID?, rest = arguments[...]
         while let name = rest.popFirst() {
             guard let value = rest.popFirst() else { return nil }
             switch name {
@@ -63,10 +63,18 @@ public struct PilotCommand {
             case "--only":
                 guard only == nil, let profile = ProfileID(rawValue: value) else { return nil }
                 only = profile
+            case "--beside":
+                guard beside == nil, let profile = ProfileID(rawValue: value) else { return nil }
+                beside = profile
             default: return nil
             }
         }
-        return (days ?? 30, only)
+        switch (only, beside) {
+        case (nil, nil): return (days ?? 30, .any)
+        case (let only?, nil): return (days ?? 30, .only(only))
+        case (let only?, let beside?) where only != beside: return (days ?? 30, .only(only, beside: beside))
+        default: return nil
+        }
     }
 
     private func status() throws(PilotStoreFailure) -> Int32 {
@@ -88,10 +96,9 @@ public struct PilotCommand {
     }
 
     /// Shows the whole approval that would result, then writes exactly it.
-    /// A standing entry for a profile with no new proposal is kept. With
-    /// `only`, any other profile waiting or approved, or
-    /// another user's standing approval, refuses the whole.
-    private func approve(days: Int64, only: ProfileID?) throws(PilotStoreFailure) -> Int32 {
+    /// A standing entry for a profile with no new proposal is kept. Anything
+    /// outside `scope` refuses the whole, here and again in `commit`.
+    private func approve(days: Int64, scope: PilotScope) throws(PilotStoreFailure) -> Int32 {
         guard interactive else {
             print("Approving needs a terminal, so you can read what you approve. Nothing was changed.")
             return 1
@@ -108,13 +115,17 @@ public struct PilotCommand {
         if case .valid(let standing) = shown.grant, standing.uid == uid {
             entries += standing.entries.filter { !proposed.contains($0.profileID) }
         }
-        if let only, entries.contains(where: { $0.profileID != only }) {
-            print("Another VPN is waiting or approved too, and only one was asked for. Nothing was changed.")
-            return 1
-        }
-        if only != nil, case .valid(let standing) = shown.grant, standing.uid != uid {
+        switch scope.refusal(entries: entries, waiting: reviewed.map(\.proposal.subject), standing: shown.grant, uid: uid) {
+        case .otherUser?:
             print("Another user's approval is in place. Nothing was changed.")
             return 1
+        case .competingNames?:
+            print("The two VPNs want competing names. Nothing was changed.")
+            return 1
+        case .some:
+            print("The VPNs waiting and approved are not exactly the ones asked for. Nothing was changed.")
+            return 1
+        case nil: break
         }
         guard entries.count <= DNSPilotGrant.maximumEntries else {
             print("\(entries.count) VPNs would be approved; at most \(DNSPilotGrant.maximumEntries) are allowed. Nothing was changed.")
@@ -140,7 +151,7 @@ public struct PilotCommand {
             print("The approval is out of bounds. Nothing was changed.")
             return 1
         }
-        try store.commit(grant, reviewed: reviewed, replacing: shown.bytes, only: only, now: issued)
+        try store.commit(grant, reviewed: reviewed, replacing: shown.bytes, scope: scope, now: issued)
         print("Approved until \(Self.date(grant.expiresAt)). Disconnect and reconnect each VPN to use it.")
         return 0
     }
@@ -162,7 +173,8 @@ public struct PilotCommand {
     static func text(_ failure: any Error) -> String {
         switch failure as? PilotStoreFailure {
         case .notArmed?: "this Mac is not set up for the pilot yet; run arm first."
-        case .otherProfile?: "another VPN asked for approval while you were reading. Nothing was approved."
+        case .otherProfile?: "the VPNs waiting or approved are no longer exactly the ones asked for. Nothing was approved."
+        case .competingNames?: "the two VPNs want competing names. Nothing was approved."
         case .otherUser?: "another user's approval is in place. Nothing was approved."
         case .busy?: "the app's helper or another approval is using the approval folder. Try again."
         case .changed(let name)?: "\(name) changed while you were reading it. Nothing was approved; run approve again."

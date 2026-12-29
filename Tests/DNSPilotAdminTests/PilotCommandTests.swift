@@ -177,7 +177,7 @@ struct PilotCommandTests {
         // Arrives after the list was shown: caught under the commit's own lock.
         box.onAsk = { try? box.propose(profileB, domains: ["lab.example"]) }
         #expect(box.run("approve", "--only", profileA) == 1 && box.grant == nil && box.files.count == 2)
-        #expect(box.output.contains { $0.contains("another VPN asked for approval") })
+        #expect(box.output.contains { $0.contains("no longer exactly the ones asked for") })
         // Already waiting: refused before anything is asked.
         box.onAsk = nil
         box.answers = ["yes"]
@@ -190,6 +190,94 @@ struct PilotCommandTests {
         try box.propose(profileB, domains: ["lab.example"])
         box.answers = ["yes"]
         #expect(box.run("approve", "--only", profileB) == 1 && box.grant == grant)
+    }
+
+    @Test("beside an approved profile: exactly the two, that one's entry unchanged, and only the new one waiting")
+    func beside() throws {
+        let box = try Sandbox()
+        try box.propose(profileB, domains: ["lab.example"])
+        // Nothing is approved yet to stand beside; nothing is asked.
+        box.answers = ["yes"]
+        #expect(box.run("approve", "--only", profileB, "--beside", profileA) == 1 && box.grant == nil && box.answers.count == 1)
+        unlink(box.pilot + "/" + DNSPilotProposal.fileName(for: profileB))
+        try box.propose()
+        #expect(box.run("approve", "--only", profileA) == 0)
+        let first = try #require(box.grant)
+        // Without `beside`, the approved one is in the way.
+        try box.propose(profileB, domains: ["lab.example"])
+        box.answers = ["yes"]
+        #expect(box.run("approve", "--only", profileB) == 1 && box.grant == first)
+        // The approved one wants something new too: before asking, then while the user reads.
+        try box.propose(domains: ["other.example"])
+        #expect(box.run("approve", "--only", profileB, "--beside", profileA) == 1 && box.grant == first && box.answers.count == 1)
+        unlink(box.pilot + "/" + DNSPilotProposal.fileName(for: profileA))
+        for late in [profileA, profileC] {
+            box.answers = ["yes"]
+            box.onAsk = { try? box.propose(late, domains: ["other.example"]) }
+            #expect(box.run("approve", "--only", profileB, "--beside", profileA) == 1 && box.grant == first && box.answers.isEmpty)
+            unlink(box.pilot + "/" + DNSPilotProposal.fileName(for: late))
+        }
+        box.onAsk = nil
+        // Competing names are refused here, not only pointed out.
+        try box.propose(profileB, domains: ["corp.example"])
+        box.answers = ["yes"]
+        #expect(box.run("approve", "--only", profileB, "--beside", profileA) == 1 && box.grant == first && box.answers.count == 1)
+        try box.propose(profileB, domains: ["lab.example"])
+        #expect(box.run("approve", "--days", "7", "--only", profileB, "--beside", profileA) == 0)
+        let both = try #require(box.grant)
+        #expect(Set(both.entries.map(\.profileID.rawValue)) == [profileA, profileB] && both.entries.contains(first.entries[0]))
+        #expect(both.id != first.id && box.files == ["grant.json"])
+    }
+
+    @Test("beside an approved profile, the commit's lock refuses a changed kept entry, a third profile and another user's approval")
+    func besideUnderTheLock() throws {
+        let box = try Sandbox()
+        try box.propose()
+        box.answers = ["yes"]
+        #expect(box.run("approve") == 0)
+        let store = try PilotStore.open(rootPath: box.root, owner: getuid())
+        let first = try #require(box.grant), standing = try store.grant(now: now).bytes, kept = first.entries[0]
+        try box.propose(profileB, domains: ["lab.example"])
+        let reviewed = try store.proposals(uid: 501), new = reviewed[0].proposal.subject
+        let altered = try #require(DNSPilotSubject(profileID: kept.profileID, endpoint: kept.endpoint, serverPin: kept.serverPin,
+                                                   servers: kept.servers, domains: [DNSDomain(rawValue: "other.example")!]))
+        let scope = PilotScope.only(new.profileID, beside: kept.profileID)
+        for (uid, entries, failure) in [(UInt32(501), [new, altered], PilotStoreFailure.otherProfile), (501, [new], .otherProfile), (502, [new, kept], .otherUser)] {
+            let grant = try #require(DNSPilotGrant(id: UUID(), uid: uid, issuedAt: now, expiresAt: now + 60, entries: entries))
+            #expect(throws: failure) { try store.commit(grant, reviewed: reviewed, replacing: standing, scope: scope, now: now) }
+            #expect(box.grant == first && box.files.count == 2)
+        }
+        // Other values than the ones proposed, though the proposal itself is the reviewed one.
+        let invented = try #require(DNSPilotSubject(profileID: new.profileID, endpoint: new.endpoint, serverPin: new.serverPin,
+                                                    servers: [IPAddressLiteral(rawValue: "203.0.113.53")!], domains: new.domains))
+        let files = box.files, proposalName = reviewed[0].name
+        for only in [scope, .only(new.profileID)] {
+            let entries = only == scope ? [invented, kept] : [invented]
+            let grant = try #require(DNSPilotGrant(id: UUID(), uid: 501, issuedAt: now, expiresAt: now + 60, entries: entries))
+            #expect(throws: PilotStoreFailure.changed(proposalName)) { try store.commit(grant, reviewed: reviewed, replacing: standing, scope: only, now: now) }
+            #expect(box.grant == first && box.files == files)
+        }
+        let grant = try #require(DNSPilotGrant(id: UUID(), uid: 501, issuedAt: now, expiresAt: now + 60, entries: [new, kept]))
+        // The proposal waiting is not the one reviewed.
+        #expect(throws: PilotStoreFailure.changed(proposalName)) { try store.commit(grant, reviewed: [], replacing: standing, scope: scope, now: now) }
+        #expect(try box.grant == first && box.files == files && store.proposals(uid: 501) == reviewed)
+        // Equal or nested names, in either direction.
+        for (mine, theirs) in [("lab.example", "lab.example"), ("a.lab.example", "lab.example"), ("lab.example", "a.lab.example")] {
+            let other = try Sandbox()
+            try other.propose(domains: [theirs])
+            other.answers = ["yes"]
+            #expect(other.run("approve") == 0)
+            try other.propose(profileB, domains: [mine])
+            let store = try PilotStore.open(rootPath: other.root, owner: getuid()), before = try #require(other.grant), files = other.files
+            let asked = try store.proposals(uid: 501)
+            let grant = try #require(DNSPilotGrant(id: UUID(), uid: 501, issuedAt: now, expiresAt: now + 60, entries: asked.map(\.proposal.subject) + before.entries))
+            #expect(throws: PilotStoreFailure.competingNames) {
+                try store.commit(grant, reviewed: asked, replacing: store.grant(now: now).bytes, scope: scope, now: now)
+            }
+            #expect(try other.grant == before && other.files == files && store.proposals(uid: 501) == asked)
+        }
+        try store.commit(grant, reviewed: reviewed, replacing: standing, scope: scope, now: now)
+        #expect(box.grant == grant)
     }
 
     @Test("limited to one profile, another user's valid approval is never replaced, by the command or under the commit's lock")
@@ -206,7 +294,7 @@ struct PilotCommandTests {
         // Even with the standing bytes known, the store itself refuses.
         let mine = try #require(DNSPilotGrant(id: UUID(), uid: 501, issuedAt: now, expiresAt: now + 60, entries: entries))
         #expect(throws: PilotStoreFailure.otherUser) {
-            try store.commit(mine, reviewed: reviewed, replacing: standing, only: ProfileID(rawValue: profileA)!, now: now)
+            try store.commit(mine, reviewed: reviewed, replacing: standing, scope: .only(ProfileID(rawValue: profileA)!), now: now)
         }
         #expect(box.grant == theirs && box.files == before)
         // An expired one protects nobody.
@@ -234,7 +322,7 @@ struct PilotCommandTests {
         #expect(box.run("approve") == 0 && box.output.contains { $0.hasPrefix("Note: two VPNs want competing names") })
         #expect(box.run("status") == 0 && box.output.contains { $0.hasPrefix("Approved until") })
         #expect(box.run("revoke") == 0 && box.grant == nil && box.files.isEmpty && box.run("revoke") == 0)
-        for arguments in [["approve", "--days", "31"], ["approve", "--days", "0"], ["approve", "now"], ["approve", "--only"], ["approve", "--only", "x"], ["approve", "--days", "7", "--days", "7"], ["status", "x"], []] {
+        for arguments in [["approve", "--days", "31"], ["approve", "--days", "0"], ["approve", "now"], ["approve", "--only"], ["approve", "--only", "x"], ["approve", "--beside", profileA], ["approve", "--only", profileA, "--beside", profileA], ["approve", "--only", profileA, "--beside"], ["approve", "--days", "7", "--days", "7"], ["status", "x"], []] {
             let command = PilotCommand(rootPath: box.root, owner: getuid(), uid: 501, now: { now }, interactive: true, print: { _ in }, ask: { _ in "yes" })
             #expect(command.run(arguments) == 2)
         }
