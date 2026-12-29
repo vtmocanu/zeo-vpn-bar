@@ -1,5 +1,8 @@
+import AppKit
 import CredentialStore
 import Foundation
+import Observation
+import SwiftUI
 import Testing
 import VPNCore
 import VPNRuntime
@@ -200,5 +203,99 @@ struct CredentialTests {
         await h.model.forget(a.id, Self.login)
         #expect(h.model.slotDisplay(a.id, Self.login) == .state(.absent))
         #expect(h.backend.itemCount == 0)
+    }
+}
+
+/// Text typed for one profile's prompt must never be on offer for another's.
+@Suite("Credential entry identity", .timeLimit(.minutes(1)))
+@MainActor
+struct CredentialEntryIdentityTests {
+    @Observable
+    final class Shown {
+        var profile: VPNProfile
+        /// The profile the detail view was last built for.
+        @ObservationIgnored var built: ProfileID?
+        init(_ profile: VPNProfile) { self.profile = profile }
+    }
+
+    struct Detail: View {
+        let model: AppModel
+        let shown: Shown
+        var body: some View {
+            shown.built = shown.profile.id
+            return ProfileDetailView(model: model, profile: shown.profile) {}
+        }
+    }
+
+    private static func secureFields(_ view: NSView) -> [NSSecureTextField] {
+        (view as? NSSecureTextField).map { [$0] } ?? view.subviews.flatMap(secureFields)
+    }
+
+    @Test("selecting another profile that waits on the same slot shows an empty field")
+    func typedTextStaysWithItsProfile() async throws {
+        let a = try UIFixtures.profile(UIFixtures.nameA)
+        let b = try UIFixtures.profile(UIFixtures.nameB)
+        let h = try await UIHarness.make(profiles: [a, b])
+        for profile in [a, b] {
+            await h.model.connect(profile.id)
+            #expect(await h.awaitState(profile.id) { $0.isPrompting })
+        }
+        let shown = Shown(a)
+        let hosting = NSHostingView(rootView: Detail(model: h.model, shown: shown))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled],
+                              backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        defer { window.close() }
+        hosting.layoutSubtreeIfNeeded()
+        let field = try #require(Self.secureFields(hosting).first)
+        #expect(window.makeFirstResponder(field))
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.insertText("typed-for-a", replacementRange: NSRange(location: 0, length: 0))
+        #expect(await eventually { Self.secureFields(hosting).first?.stringValue == "typed-for-a" })
+
+        shown.profile = b
+        #expect(await eventually {
+            hosting.layoutSubtreeIfNeeded()
+            return shown.built == b.id
+        })
+        // Lets the text control take over the new view's (empty) text.
+        try await Task.sleep(for: .milliseconds(300))
+        hosting.layoutSubtreeIfNeeded()
+        let after = Self.secureFields(hosting)
+        #expect(after.count == FakeEngineAdapter.allSlots.count)
+        #expect(after.allSatisfy { $0.stringValue.isEmpty })
+    }
+    @Test("a submit from an earlier attempt's prompt is refused while a new attempt waits on the same slot")
+    func staleAttemptIsRefused() async throws {
+        let a = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [a])
+        let slot = FakeEngineAdapter.loginPassword
+        await h.model.connect(a.id)
+        #expect(await h.awaitState(a.id) { $0.promptedSlots.contains(slot) })
+        let first = try #require(h.state(a.id)?.attemptID)
+        await h.model.disconnect(a.id)
+        #expect(await h.awaitState(a.id) { $0.attemptID == nil })
+        await h.model.connect(a.id)
+        #expect(await h.awaitState(a.id) { $0.promptedSlots.contains(slot) })
+        let second = try #require(h.state(a.id)?.attemptID)
+        #expect(second != first)
+
+        var entry = UIFixtures.loginSentinel
+        guard let secret = SecretEntry.take(&entry) else { Issue.record("entry refused"); return }
+        #expect(h.model.submitCredential(profileID: a.id, attemptID: first, slotID: slot, secret: secret, remember: false) == nil)
+        #expect(h.model.profileMessages[a.id] == .promptNoLongerActive)
+        #expect(h.state(a.id)?.attemptID == second)
+        #expect(h.state(a.id)?.promptedSlots.contains(slot) == true)
+    }
+
+    @Test("the prompt's identity changes with the profile and with the attempt")
+    func identity() {
+        let a = ProfileID(), b = ProfileID(), first = AttemptID(), second = AttemptID()
+        #expect(Set([
+            CredentialPromptIdentity(profileID: a, attemptID: first),
+            CredentialPromptIdentity(profileID: b, attemptID: first),
+            CredentialPromptIdentity(profileID: a, attemptID: second),
+        ]).count == 3)
     }
 }
