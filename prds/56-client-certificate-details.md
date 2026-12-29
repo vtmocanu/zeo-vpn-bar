@@ -3,7 +3,7 @@
 - **Issue:** [#56](https://github.com/vtmocanu/zeo-vpn-bar/issues/56)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Medium
-- **Status:** Not started
+- **Status:** Implementation complete: M1 and M2 are in one pull request. Checks that need the real app are open on [#52](https://github.com/vtmocanu/zeo-vpn-bar/issues/52).
 - **Depends on:** PRD #41 M1 (the popover row) and PRD #43 M1 (the editor's certificate card, with its one-step import). Both PRs must be merged. PRD #42 is not a dependency; see Warnings under Modules and seams.
 - **Design mock:** `prds/mockups/40-ux-redesign/editor-signin.html`, the client certificate card (static HTML; open in a browser, or start at `index.html`). It shows only the state with 41 days left; the other states, the profile page and the popover are specified in this text.
 
