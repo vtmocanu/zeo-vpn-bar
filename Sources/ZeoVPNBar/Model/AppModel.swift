@@ -72,6 +72,8 @@ final class AppModel {
     /// Why the last cleanup resume was refused, if it was.
     var cleanupResumeMessage: UIMessage?
     var notice: UINotice?
+    /// What the popover asked the main window to show; the window takes it once.
+    var windowRequest: WindowRequest?
     /// Display names seen this session, so a pending deletion can still be
     /// named after its profile left the catalog.
     @ObservationIgnored var namesSeen: [ProfileID: String] = [:]
@@ -80,6 +82,9 @@ final class AppModel {
 
     /// The latest state per profile, in runtime order.
     var runtimeStates: [ProfileID: ProfileRuntimeState] = [:]
+    /// Advanced each time a profile's state changes, so a caller can tell that
+    /// a state ended even if an equal one follows later.
+    var runtimeStateRevisions: [ProfileID: UInt64] = [:]
     var connectionDetails: [ProfileID: RuntimeConnectionDetails] = [:]
     @ObservationIgnored var detailsGeneration: [ProfileID: UInt64] = [:]
     /// Open `logs --follow` connections, keyed by registration identity.
@@ -311,6 +316,7 @@ final class AppModel {
     }
 
     private func apply(_ profileID: ProfileID, _ state: ProfileRuntimeState) {
+        if runtimeStates[profileID] != state { runtimeStateRevisions[profileID, default: 0] &+= 1 }
         runtimeStates[profileID] = state
         let current = state.attemptID
         memoryOnly = memoryOnly.filter { $0.profileID != profileID || $0.attemptID == current }

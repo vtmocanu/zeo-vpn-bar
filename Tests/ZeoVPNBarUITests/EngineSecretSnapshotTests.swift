@@ -19,7 +19,7 @@ struct EngineSecretSnapshotTests {
         }
     }
 
-    private func snapshot(_ model: AppModel, _ editor: ProfileEditor) {
+    private func snapshot(_ model: AppModel, _ editor: ProfileEditor, _ actions: PopoverActions? = nil) {
         let owned = SecretPathAcceptanceTests.uiOwnedDump(model)
         #expect(!owned.labels.isEmpty)
         #expect(Self.leaks(owned.text).isEmpty)
@@ -36,6 +36,15 @@ struct EngineSecretSnapshotTests {
         #expect(labels.contains(where: { $0.contains("draft") }))
         #expect(Self.leaks(text).isEmpty)
         #expect(Self.leaks(accDeepDump(editor.draft)).isEmpty)
+        guard let actions else { return }
+        var actionLabels: [String] = []
+        for child in Mirror(reflecting: actions).children {
+            let label = child.label ?? "?"
+            if label == "model" || label.contains("observationRegistrar") { continue }
+            actionLabels.append(label)
+            #expect(Self.leaks(accDeepDump(child.value)).isEmpty)
+        }
+        #expect(actionLabels.contains(where: { $0.contains("refusals") }))
     }
 
     @Test("login, certificate passphrase and both challenge kinds reach their sinks without entering observable state")
@@ -53,17 +62,20 @@ struct EngineSecretSnapshotTests {
             expectedCredentials: [login: Array(UIFixtures.loginSentinel.utf8), certificate: Array(UIFixtures.certificateSentinel.utf8)])
         defer { try? FileManager.default.removeItem(at: h.rig.paths.storeDirectory.deletingLastPathComponent()) }
         let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
-        snapshot(h.model, editor)
-        await h.model.connect(profile.id)
+        let actions = PopoverActions(model: h.model)
+        snapshot(h.model, editor, actions)
+        await actions.perform(.connect, on: profile.id)
         #expect(await eventually { h.model.promptedSlots(profile.id).count == 2 })
-        snapshot(h.model, editor)
+        snapshot(h.model, editor, actions)
         for (slot, typed) in [(login, UIFixtures.loginSentinel), (certificate, UIFixtures.certificateSentinel)] {
             var entry = typed
             guard let secret = SecretEntry.take(&entry) else { Issue.record("credential missing"); return }
             #expect(entry.isEmpty)
             let task = h.model.submitCredential(profileID: profile.id, slotID: slot, secret: secret, remember: slot == login)
             await task?.value
-            snapshot(h.model, editor)
+            // Keep a refusal, so the snapshot covers a filled object.
+            await actions.track(profile.id) { .secretTooLong }
+            snapshot(h.model, editor, actions)
         }
         let attempt = try #require(await h.model.coordinator.state(of: profile.id).attemptID)
         #expect(await eventually { h.engine.session(attempt)?.startedSlots == [login, certificate] })
@@ -74,7 +86,7 @@ struct EngineSecretSnapshotTests {
         session.expect(GatewayChallengeUITests.passwordSentinel, for: GatewayChallengeUITests.password)
         session.emit(.authenticationChallenge(form))
         #expect(await h.wait(profile.id, for: .waitingForAuthentication(attempt, .engineChallenge(form))))
-        snapshot(h.model, editor)
+        snapshot(h.model, editor, actions)
         let operationsBefore = h.rig.backend.secretOperations
         guard let response = GatewayChallengeUITests.response(form) else { Issue.record("response missing"); return }
         let submitted = h.model.submitChallenge(profileID: profile.id, attemptID: attempt,
@@ -83,16 +95,16 @@ struct EngineSecretSnapshotTests {
         #expect(await task.value == nil)
         #expect(session.receipts.first?.textMatches == [GatewayChallengeUITests.text: true, GatewayChallengeUITests.password: true])
         #expect(h.rig.backend.secretOperations == operationsBefore)
-        snapshot(h.model, editor)
+        snapshot(h.model, editor, actions)
         session.emit(.authenticated)
         session.emit(.connected)
         #expect(await h.wait(profile.id, for: .connected(attempt)))
         #expect(await eventually { h.model.slotDisplay(profile.id, login) == .state(.saved) })
         #expect(h.model.slotDisplay(profile.id, certificate) == .memoryOnly)
-        snapshot(h.model, editor)
-        await h.model.disconnect(profile.id)
+        snapshot(h.model, editor, actions)
+        await actions.perform(.disconnect, on: profile.id)
         #expect(await h.wait(profile.id, for: .disconnected))
-        snapshot(h.model, editor)
+        snapshot(h.model, editor, actions)
     }
 
     @Test("snapshot controls find planted String and byte-array copies; every observable UI type is explicitly covered")
@@ -111,7 +123,7 @@ struct EngineSecretSnapshotTests {
             }
         }
         #expect(declarations == names.count)
-        #expect(Set(names) == ["AppModel", "ProfileEditor"])
+        #expect(Set(names) == ["AppModel", "ProfileEditor", "PopoverActions"])
     }
 
     @Test("the real import passphrase never enters the editor or observable model before, during, or after import and discard")

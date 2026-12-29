@@ -28,6 +28,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Changed
 
+- The menu bar icon opens a popover instead of a text menu: one row per profile with a status mark, its state in plain words, a switch to connect and disconnect, and a button when the profile needs you. The icon itself shows whether a profile is connected, needs you or has failed. See [Usage](docs/usage.md).
 - Once the app accepts a quit (the menu's Quit or `zeovpn quit`), it starts no new connection from the menu or the tool until it exits; the menu says the app is quitting.
 - The cleanup manifest schema moved to v2 to add a lease-intent ledger. An older build reads a v2 manifest as corrupt.
 - Display names and credential-slot labels reject U+2028 and U+2029. A schema-v1 store that already holds such a name now loads in recovery; if its backup holds the same name, diagnostic export is the only recovery path.

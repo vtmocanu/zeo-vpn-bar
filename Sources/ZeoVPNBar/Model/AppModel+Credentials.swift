@@ -180,15 +180,21 @@ extension AppModel {
     // MARK: Keychain access and persistence
 
     /// Re-reads saved credentials for a profile waiting on the Keychain.
-    func retryCredentialAccess(_ profileID: ProfileID) async {
-        guard case .waitingForCredentialAccess(let attemptID)? = runtimeStates[profileID] else { return }
+    /// Returns why this call was refused, if it was.
+    @discardableResult
+    func retryCredentialAccess(_ profileID: ProfileID) async -> UIMessage? {
+        guard case .waitingForCredentialAccess(let attemptID)? = runtimeStates[profileID] else { return nil }
+        let refusal: UIMessage
         do {
             try await coordinator.retryCredentialAccess(profileID: profileID, attemptID: attemptID)
+            return nil
         } catch let error as RuntimeError {
-            profileMessages[profileID] = .runtime(error)
+            refusal = .runtime(error)
         } catch {
-            profileMessages[profileID] = .unexpected
+            refusal = .unexpected
         }
+        profileMessages[profileID] = refusal
+        return refusal
     }
 
     /// The unlock notification is only a hint: it retries every profile that
