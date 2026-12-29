@@ -37,10 +37,9 @@ struct SystemCheckTransportTests {
 
     @Test("a closed port refuses")
     func refuses() async throws {
-        // Free again at once: macOS drops, not refuses, a connection to a port
-        // that is held without a listener.
-        let port = try LocalSocket(type: SOCK_STREAM).port
-        #expect(await SystemCheckTransport().connect(to: try address(loopback), port: port) == .refused)
+        let closed = try ClosedPort(type: SOCK_STREAM)
+        #expect(await SystemCheckTransport().connect(to: try address(loopback), port: closed.port) == .refused)
+        withExtendedLifetime(closed) {}
     }
 
     @Test("a cancelled connection and query return at once")
@@ -115,9 +114,10 @@ struct SystemCheckTransportTests {
 
     @Test("a closed port on this Mac refuses the query")
     func queryRefused() async throws {
-        let port = try LocalSocket(type: SOCK_DGRAM).port
-        let observation = await SystemCheckTransport(resolverPort: port).query(try DNSMessageTests.query(), resolver: try address(loopback))
+        let closed = try ClosedPort(type: SOCK_DGRAM)
+        let observation = await SystemCheckTransport(resolverPort: closed.port).query(try DNSMessageTests.query(), resolver: try address(loopback))
         #expect(observation == .queryRefused)
+        withExtendedLifetime(closed) {}
     }
 
     // MARK: The system's resolver

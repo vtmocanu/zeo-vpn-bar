@@ -31,6 +31,23 @@ final class LocalSocket: @unchecked Sendable {
     deinit { close(descriptor) }
 }
 
+/// A port that refuses everyone and stays taken. A port that was only freed
+/// could go to a listener of another test at once.
+final class ClosedPort {
+    private let holder: LocalSocket
+    private let other: LocalSocket
+    var port: UInt16 { holder.port }
+
+    /// The holder is connected to `other`, so nothing else reaches it.
+    init(type: Int32) throws {
+        holder = try LocalSocket(type: type)
+        other = try LocalSocket(type: type)
+        if type == SOCK_STREAM, listen(other.descriptor, 1) != 0 { throw POSIXError(.EADDRNOTAVAIL) }
+        let peer = SocketAddress(try address(loopback), port: other.port)
+        guard peer.connect(holder.descriptor) == 0 else { throw POSIXError(.EADDRNOTAVAIL) }
+    }
+}
+
 /// Answers DNS queries on the loopback address with the datagrams a test gives for the
 /// transaction ID it receives. It handles one query.
 final class LocalResponder: Sendable {
