@@ -21,7 +21,7 @@ A connection started from the menu bar that needs a password or a second factor 
 
 ## Outcome
 
-Enter and Answer in a popover row open the prompt inside the popover: local credential slots with Remember, or the gateway's own form. The fields, wording and choices are exactly what the app or the server asked for. What is typed is sent only to the prompt it was typed for, and the fields are emptied whenever that prompt is no longer on screen.
+Enter and Answer in a popover row open the prompt inside the popover: local credential slots with Remember, or the gateway's own form. The fields, wording and choices are exactly what the app or the server asked for. What is typed is sent only to the prompt it was typed for, and the popover's fields are emptied whenever that prompt is no longer on screen. The main window keeps a half-typed answer while the user is in another app.
 
 Acceptance examples:
 
@@ -46,15 +46,16 @@ Acceptance examples:
   - `submitCredential` and its cancel take the displayed `AttemptID` and refuse a mismatch with the existing "prompt no longer active" message; a late completion never writes its message into a newer prompt.
   - A fix for the window (the prompt keyed by profile and attempt, and `submitCredential` taking the displayed attempt) is in review on the PRD #4 branch and reaches `main` with it. If it has landed when this PRD starts, M1 reuses that identity for the popover and verifies it with the tests below. If it has not, M1 adds the same binding, coordinated with that branch to avoid a second, different implementation.
 - **`PromptSession` (new, testable seam).** One value per open prompt: its identity and a generation number. Secret text stays in view `@State` (the source rule for secure fields), and views are keyed by identity and generation, so a generation step discards the typed text. Each clearing trigger steps the generation, ends editing so the native field editor drops its contents, and invalidates pending submit callbacks for the old generation.
-- **Clearing triggers:** submit, cancel, prompt replacement, attempt end or prompt withdrawn (the other surface answered, command-line disconnect, timeout), popover dismissal, switching to another row, app deactivation, screen lock and sleep, profile deletion.
+- **Clearing triggers, popover:** submit, cancel, prompt replacement, attempt end or prompt withdrawn (the other surface answered, command-line disconnect, timeout), popover dismissal, switching to another row, app deactivation, screen lock and sleep, profile deletion.
+- **Clearing triggers, main window:** the same, except that app deactivation does not empty the fields: a half-typed password stays while the user switches to another app and back. Popover dismissal does not apply. Selecting another profile empties them, as it does today.
 - **Visibility signal.** A menu bar window can keep its view alive while hidden, so dismissal is detected by an explicit signal, not by `onDisappear` alone. M1 does not ship inline entry until that signal is shown to fire on every dismissal path (click outside, Escape, another status item, Mission Control, app switch); the evidence is recorded in the PR.
 - **Untrusted input and bounds.** Gateway text is untrusted. The popover uses the same `GatewayChallengeView` as the window, because "literal, no links" is enforced there (`Text(verbatim:)`), on top of `GatewayChallengeDisplay`'s sanitizing and bounds. Answers go through `ChallengeEntry.take` and `SecretEntry.take` with their existing byte limits. A form can carry up to 16 fields, 64 options per field and 128 per form, and a message, banner and error of up to 1,024 UTF-8 bytes each, so the prompt area scrolls within a fixed maximum height while the profile heading, the "Requested by the VPN server" line, and Cancel stay pinned and visible.
-- **Two surfaces.** The window follows the same identity and clearing rules while it shows the same prompt. Whichever surface submits first wins; the other shows the prompt as ended.
+- **Two surfaces.** The window follows the same identity rules while it shows the same prompt, and its own clearing triggers above. Whichever surface submits first wins; the other shows the prompt as ended.
 
 ## Testing decisions
 
 - Binding: a stale submit and a stale cancel are refused for a newer attempt asking for the same slot; two profiles waiting on the same slot never share text; two surfaces submitting the same slot. In `Tests/ZeoVPNBarUITests`, following `CredentialTests`.
-- `PromptSession`: each clearing trigger steps the generation; a callback queued before a dismissal or replacement is dropped.
+- `PromptSession`: each clearing trigger of a surface steps the generation; app deactivation leaves the main window's fields and generation alone; a callback queued before a dismissal or replacement is dropped.
 - Rendering: gateway text containing markup or a link is shown verbatim in the popover. A form at every maximum stays within the fixed height, scrolls, and keeps the heading, provenance line and Cancel visible.
 - Accessibility lane (run by hand, not gate coverage): fields carry the server's label text and the provenance line.
 - Manual, before merge: keyboard focus lands in the first field when the prompt opens; the click-away-to-fetch-a-code flow returns to an empty, working prompt. Recorded in the PR. The same checks against a live gateway go on #52.
@@ -85,3 +86,4 @@ Blocked by: M1 (shares `PromptSession` and the clearing triggers).
 - **The window keeps working as a second surface.** The command line already tells users to answer in the app; nothing there changes.
 - **Empty fields on reopen.** Keeping a half-typed secret across a dismissal trades a small convenience for a secret held in hidden view state.
 - **"Emptied", not "erased".** The promise matches what the app can show.
+- **The main window keeps a half-typed answer across an app switch (user, 2026-12-29).** The window stays on screen, and emptying it would break copying a password in two steps, for example from a password manager. It is still emptied on submit, cancel, a replaced or ended prompt, screen lock and sleep. The popover is always emptied. Rejected: the same triggers on both surfaces, as this PRD first said.
