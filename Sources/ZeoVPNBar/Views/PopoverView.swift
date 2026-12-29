@@ -26,9 +26,12 @@ struct PopoverView: View {
 
     private func open(_ request: WindowRequest?) {
         if let request { model.requestWindow(request) }
+        // Asked first: a window opened by an app that is not active may stay
+        // behind the windows of the one that is.
+        NSApp.activate()
         dismiss()
         openWindow(id: MainWindow.id)
-        NSApp.activate()
+        MainWindow.bringForward()
     }
 }
 

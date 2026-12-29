@@ -23,14 +23,10 @@ public struct ZeoVPNBarApplication: App {
         }
         .menuBarExtraStyle(.window)
 
-        Window("Zeo VPN Bar", id: MainWindow.id) {
+        Window(MainWindow.title, id: MainWindow.id) {
             MainWindowView(model: appDelegate.model)
         }
     }
-}
-
-enum MainWindow {
-    static let id = "main"
 }
 
 /// Owns the app model and starts it after launch.
