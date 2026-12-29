@@ -47,7 +47,7 @@ let package = Package(
                 path: "Tests/SessionBrokerRuntime"),
         // The DNS pilot's administrative command (PRD #4): run by the user
         // through sudo, never shipped in the app.
-        .target(name: "DNSPilotAdminCore", dependencies: ["FixtureDNSRecord"], path: "Tests/DNSPilotAdminCore"),
+        .target(name: "DNSPilotAdminCore", dependencies: ["FixtureDNSRecord", "VPNCore"], path: "Tests/DNSPilotAdminCore"),
         .executableTarget(name: "dns-pilot-admin", dependencies: ["DNSPilotAdminCore"], path: "Tests/DNSPilotAdmin"),
         // One table of activation-file layouts that the helper's reader and
         // the broker's reader must refuse alike (PRD #4 M3 D2c-3).

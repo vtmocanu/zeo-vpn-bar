@@ -1,6 +1,7 @@
 import Darwin
 import FixtureDNSRecord
 import Foundation
+import VPNCore
 
 public enum PilotStoreFailure: Error, Equatable, Sendable {
     /// The helper state directory, or the pilot directory in it, is missing
@@ -10,6 +11,10 @@ public enum PilotStoreFailure: Error, Equatable, Sendable {
     case directory(String)
     /// The helper or another run of this tool kept the directory locked.
     case busy
+    /// Limited to one profile, but another is waiting or in the approval.
+    case otherProfile
+    /// Limited to one profile, but the valid approval is another user's.
+    case otherUser
     /// A file is there but is not a private regular file of the owner.
     case refused(String)
     /// A reviewed file is gone or no longer the one shown.
@@ -161,9 +166,19 @@ public final class PilotStore {
     /// every reviewed proposal, and the approval it replaces, is still byte
     /// for byte the one shown; then reads it back and removes those
     /// proposals. One lock covers all of it, so the helper cannot replace a
-    /// proposal between its check and the rename or its removal.
-    public func commit(_ grant: DNSPilotGrant, reviewed: [Reviewed], replacing standing: Data?, now: Int64) throws(PilotStoreFailure) {
-        try locked { () throws(PilotStoreFailure) in try commitLocked(grant, reviewed: reviewed, replacing: standing, now: now) }
+    /// proposal between its check and the rename or its removal. With `only`,
+    /// the approval must hold that one profile, no other may be waiting,
+    /// and a valid approval of another user is never replaced.
+    public func commit(_ grant: DNSPilotGrant, reviewed: [Reviewed], replacing standing: Data?, only: ProfileID? = nil,
+                       now: Int64) throws(PilotStoreFailure) {
+        try locked { () throws(PilotStoreFailure) in
+            if let only {
+                guard grant.entries.map(\.profileID) == [only], try proposalsLocked(uid: grant.uid).allSatisfy({ $0.proposal.subject.profileID == only })
+                else { throw .otherProfile }
+                if case .valid(let old) = try grantLocked(now: now).grant, old.uid != grant.uid { throw .otherUser }
+            }
+            try commitLocked(grant, reviewed: reviewed, replacing: standing, now: now)
+        }
     }
 
     private func commitLocked(_ grant: DNSPilotGrant, reviewed: [Reviewed], replacing standing: Data?, now: Int64) throws(PilotStoreFailure) {

@@ -169,6 +169,51 @@ struct PilotCommandTests {
         #expect(box.run("approve") == 1 && box.grant == second)
     }
 
+    @Test("limited to one profile, any other one waiting, approved or arriving while the user reads refuses the whole")
+    func onlyOne() throws {
+        let box = try Sandbox()
+        try box.propose()
+        box.answers = ["yes"]
+        // Arrives after the list was shown: caught under the commit's own lock.
+        box.onAsk = { try? box.propose(profileB, domains: ["lab.example"]) }
+        #expect(box.run("approve", "--only", profileA) == 1 && box.grant == nil && box.files.count == 2)
+        #expect(box.output.contains { $0.contains("another VPN asked for approval") })
+        // Already waiting: refused before anything is asked.
+        box.onAsk = nil
+        box.answers = ["yes"]
+        #expect(box.run("approve", "--only", profileA) == 1 && box.grant == nil && box.answers.count == 1)
+        unlink(box.pilot + "/" + DNSPilotProposal.fileName(for: profileB))
+        #expect(box.run("approve", "--days", "7", "--only", profileA) == 0)
+        let grant = try #require(box.grant)
+        #expect(grant.entries.map(\.profileID.rawValue) == [profileA] && grant.expiresAt == now + 7 * 86_400)
+        // The approved one is another than the one asked for.
+        try box.propose(profileB, domains: ["lab.example"])
+        box.answers = ["yes"]
+        #expect(box.run("approve", "--only", profileB) == 1 && box.grant == grant)
+    }
+
+    @Test("limited to one profile, another user's valid approval is never replaced, by the command or under the commit's lock")
+    func otherUsersGrant() throws {
+        let box = try Sandbox()
+        try box.propose()
+        let store = try PilotStore.open(rootPath: box.root, owner: getuid())
+        let reviewed = try store.proposals(uid: 501), entries = reviewed.map(\.proposal.subject)
+        let theirs = try #require(DNSPilotGrant(id: UUID(), uid: 502, issuedAt: now, expiresAt: now + 60, entries: entries))
+        try store.commit(theirs, reviewed: [], replacing: nil, now: now)
+        let standing = try store.grant(now: now).bytes, before = box.files
+        box.answers = ["yes"]
+        #expect(box.run("approve", "--only", profileA) == 1 && box.answers.count == 1)
+        // Even with the standing bytes known, the store itself refuses.
+        let mine = try #require(DNSPilotGrant(id: UUID(), uid: 501, issuedAt: now, expiresAt: now + 60, entries: entries))
+        #expect(throws: PilotStoreFailure.otherUser) {
+            try store.commit(mine, reviewed: reviewed, replacing: standing, only: ProfileID(rawValue: profileA)!, now: now)
+        }
+        #expect(box.grant == theirs && box.files == before)
+        // An expired one protects nobody.
+        box.time = now + 61
+        #expect(box.run("approve", "--only", profileA) == 0 && box.grant?.uid == 501)
+    }
+
     @Test("another user's proposal is neither shown nor approved; an untrusted file stops the command")
     func otherFiles() throws {
         let box = try Sandbox()
@@ -189,7 +234,7 @@ struct PilotCommandTests {
         #expect(box.run("approve") == 0 && box.output.contains { $0.hasPrefix("Note: two VPNs want competing names") })
         #expect(box.run("status") == 0 && box.output.contains { $0.hasPrefix("Approved until") })
         #expect(box.run("revoke") == 0 && box.grant == nil && box.files.isEmpty && box.run("revoke") == 0)
-        for arguments in [["approve", "--days", "31"], ["approve", "--days", "0"], ["approve", "now"], ["status", "x"], []] {
+        for arguments in [["approve", "--days", "31"], ["approve", "--days", "0"], ["approve", "now"], ["approve", "--only"], ["approve", "--only", "x"], ["approve", "--days", "7", "--days", "7"], ["status", "x"], []] {
             let command = PilotCommand(rootPath: box.root, owner: getuid(), uid: 501, now: { now }, interactive: true, print: { _ in }, ask: { _ in "yes" })
             #expect(command.run(arguments) == 2)
         }
