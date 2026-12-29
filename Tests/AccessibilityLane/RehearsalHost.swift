@@ -1,0 +1,252 @@
+#if DEBUG
+import AppControl
+import AppKit
+import Darwin
+import CredentialStore
+import CredentialStoreTestSupport
+import Foundation
+import PrivilegedIPC
+import ProfileStore
+import SwiftUI
+import VPNCore
+import VPNRuntime
+@testable import ZeoVPNBarUI
+
+/// A stand-in app for practising the live check: the production popover and
+/// main window in a real menu bar item, over a scripted engine and helper.
+/// Everything it writes, its control socket included, is in one private
+/// temporary folder. It has no bundle, so it shares no identity, preferences
+/// or Keychain service with the installed app.
+struct RehearsalFolder {
+    let url: URL
+    var store: URL { url.appendingPathComponent("s", isDirectory: true) }
+    var control: ControlEndpointLocation { ControlEndpointLocation(directory: url.path + "/c") }
+    /// While this file exists the scripted gateways do not answer.
+    var gatewaysStopped: URL { url.appendingPathComponent("gateways-stopped") }
+}
+
+private struct RehearsalHelper: HelperStatusSource, HelperLeaseService {
+    func observe() async -> HelperObservation {
+        HelperObservation(registration: .enabled, probe: .healthy(mode: .active, activeLeaseCount: 0))
+    }
+    func register() async -> HelperRegistrationResult { .submitted }
+    @MainActor func openSystemSettings() {}
+    func leaseCreate(profileID: ProfileID, operationID: OperationID) async -> LeaseCreateOutcome {
+        guard let capability = try? LeaseCapability(copying: [UInt8](repeating: 0x5A, count: LeaseCapability.byteCount)) else {
+            preconditionFailure("a fixed capability is valid")
+        }
+        return .created(leaseID: LeaseID(), capability: capability)
+    }
+    func leaseRemove(profileID: ProfileID, leaseID: LeaseID, capability: borrowing LeaseCapability) async -> LeaseReleaseOutcome { .removed }
+    func leaseRecover(profileID: ProfileID, operationID: OperationID) async -> LeaseReleaseOutcome { .alreadyAbsent }
+}
+
+/// Slot A connects, slot B asks a question, and neither reaches a network.
+private struct RehearsalEngine: EngineAdapter {
+    let backend = VPNBackend.openConnect
+    let gatewaysStopped: URL
+    func credentialSlots(for profile: VPNProfile) -> [CredentialSlotDescriptor] { [] }
+    func readiness(for profile: VPNProfile) -> EngineProfileReadiness { .ready }
+    func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession {
+        RehearsalSession(attemptID: attemptID, asks: profile.displayName == RehearsalApp.nameB, gatewaysStopped: gatewaysStopped)
+    }
+}
+
+private final class RehearsalSession: EngineSession, Sendable {
+    let events: AsyncStream<EngineEvent>
+    private let continuation: AsyncStream<EngineEvent>.Continuation
+    private let attemptID: AttemptID
+    private let asks: Bool
+    private let gatewaysStopped: URL
+
+    init(attemptID: AttemptID, asks: Bool, gatewaysStopped: URL) {
+        self.attemptID = attemptID
+        self.asks = asks
+        self.gatewaysStopped = gatewaysStopped
+        (events, continuation) = AsyncStream.makeStream()
+    }
+
+    private func emit(_ kind: EngineEventKind) { continuation.yield(EngineEvent(attemptID: attemptID, kind: kind)) }
+
+    func start(credentials: borrowing AttemptCredentials) async {
+        if FileManager.default.fileExists(atPath: gatewaysStopped.path) { return emit(.failed(.gatewayUnreachable)) }
+        guard let form = try? AXFixtures.form(), let details = try? AXFixtures.runtimeDetails(),
+              let metadata = details.metadata, let interface = details.interfaceName else { return emit(.failed(.engineCrashed)) }
+        if asks { return emit(.authenticationChallenge(form)) }
+        emit(.authenticated)
+        emit(.metadataReceived(metadata))
+        emit(.tunnelUp(interfaceName: interface))
+    }
+    func submitChallengeResponse(_ response: consuming ChallengeResponse) async -> ChallengeDelivery {
+        _ = consume response
+        return .stalePrompt
+    }
+    func cancelChallenge(promptID: ChallengePromptID) async {}
+    func stop() async { continuation.finish() }
+}
+
+@MainActor
+struct RehearsalApp: App {
+    nonisolated static let nameA = "Fixture Gateway A"
+    nonisolated static let nameB = "Fixture Gateway B"
+    nonisolated static let pin = "pin-sha256:" + String(repeating: "A", count: 43) + "="
+    /// Set by `runRehearsalHost` before the app starts.
+    static var model: AppModel?
+
+    var body: some Scene {
+        MenuBarExtra {
+            if let model = Self.model { PopoverView(model: model) }
+        } label: {
+            if let model = Self.model { MenuBarLabel(model: model) }
+        }
+        .menuBarExtraStyle(.window)
+        Window("Zeo VPN Bar", id: MainWindow.id) {
+            if let model = Self.model { MainWindowView(model: model) }
+        }
+    }
+}
+
+/// Seeds the two profiles, writes the setup record the check reads, serves the
+/// control socket in the folder, and runs until it is terminated.
+@MainActor
+func runRehearsalHost(_ folder: RehearsalFolder) throws {
+    // Only a folder made for this run: nothing in it yet, so no link leads elsewhere.
+    guard LiveCheck.isPrivateFolder(folder.url),
+          try FileManager.default.contentsOfDirectory(atPath: folder.url.path).isEmpty else { throw AXObservationFailure.identity }
+    // However the run ends, killed included, its stand-in goes with it.
+    let parent = getppid()
+    let gone = DispatchSource.makeProcessSource(identifier: parent, eventMask: .exit, queue: .global())
+    gone.setEventHandler { try? FileManager.default.removeItem(at: folder.url); exit(0) }
+    gone.resume()
+    guard parent > 1, getppid() == parent else { throw AXObservationFailure.identity }
+    // The app must not start inside an async call: that would hold the main
+    // queue for good, and nothing on the main actor would ever answer.
+    final class Prepared { var result: Result<(AppModel, AppControlEndpoint), any Error>? }
+    let prepared = Prepared()
+    Task { @MainActor in
+        do { prepared.result = .success(try await prepareRehearsal(folder)) } catch { prepared.result = .failure(error) }
+    }
+    while prepared.result == nil { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05)) }
+    guard let (model, control) = try prepared.result?.get() else { throw AXObservationFailure.unavailable }
+    RehearsalApp.model = model
+    // A menu bar app without a Dock icon, like the real one.
+    NSApplication.shared.setActivationPolicy(.accessory)
+    withExtendedLifetime((control, gone)) { RehearsalApp.main() }
+}
+
+/// The stand-in's model with its two profiles, already serving its socket.
+@MainActor
+private func prepareRehearsal(_ folder: RehearsalFolder) async throws -> (AppModel, AppControlEndpoint) {
+    let paths = ProfileStorePaths(baseDirectory: folder.store)
+    let store = ProfileStore(paths: paths)
+    try await store.load()
+    // The settings the real fixture profiles have; the scripted engine never uses them.
+    func profile(_ name: String, port: UInt16) throws -> VPNProfile {
+        guard let pin = ServerPin(rawValue: RehearsalApp.pin) else { throw AXObservationFailure.unavailable }
+        let settings = try OpenConnectSettings(engineProtocol: .anyConnect, gpEntry: nil, authGroup: nil,
+                                               username: VPNUsername(rawValue: "fixture-user"), serverPins: [pin], clientIdentityID: nil)
+        return try VPNProfile(displayName: name, backend: .openConnect, endpoints: [VPNEndpoint(host: LiveFixtureProfiles.host, port: Int(port))],
+                              backendExtension: .openConnect(settings))
+    }
+    let a = try profile(RehearsalApp.nameA, port: LiveFixtureProfiles.ports[0])
+    let b = try profile(RehearsalApp.nameB, port: LiveFixtureProfiles.ports[1])
+    try await store.upsert(a)
+    try await store.upsert(b)
+    let helper = RehearsalHelper()
+    let model = AppModel(dependencies: AppDependencies(
+        profileStore: ProfileStore(paths: paths), credentialStore: CredentialStore(backend: InMemoryCredentialBackend()),
+        helperLeaseService: helper, helperStatusSource: helper,
+        adapters: EngineAdapterRegistry(adapters: [RehearsalEngine(gatewaysStopped: folder.gatewaysStopped)]),
+        clock: ContinuousClock(), timeouts: .default
+    ))
+    await model.start()
+    guard let control = AppControlEndpoint.start(model: model, location: folder.control) else { throw AXObservationFailure.unavailable }
+    let record = try JSONEncoder().encode(["profileA": a.id.rawValue, "profileB": b.id.rawValue])
+    try record.write(to: folder.url.appendingPathComponent("setup-state.json"), options: .atomic)
+    return (model, control)
+}
+
+/// Answers the three `zeovpn` commands the check uses, from the folder's socket.
+func runRehearsalTool(_ folder: RehearsalFolder, _ arguments: [String]) -> Int32 {
+    let client = ControlSocketClient(location: folder.control, answerTimeoutSeconds: 5)
+    do {
+        switch arguments {
+        case ["status", "--json"]:
+            FileHandle.standardOutput.write(try JSONEncoder().encode(client.status()))
+        case let list where list.count == 3 && list[0] == "disconnect" && list[1] == "--json":
+            // The exit statuses of the real tool.
+            switch try client.action(.disconnect, profile: list[2], progress: { _ in }).outcome {
+            case .reached: return 0
+            case .failed: return 2
+            default: return 5
+            }
+        case let list where list.count == 4 && list[0] == "profile" && list[1] == "show" && list[2] == "--json":
+            FileHandle.standardOutput.write(try JSONEncoder().encode(client.showProfile(list[3])))
+        default: return 64
+        }
+        return 0
+    } catch { return 1 }
+}
+
+extension LiveCheck {
+    /// Runs the whole live check against the stand-in app.
+    static func rehearse(evidence: URL?) -> LiveExit {
+        // Before anything appears on screen.
+        guard AXIsProcessTrusted() else {
+            axReport("permission-accessibility", "blocked", "not-granted")
+            return .accessibilityMissing
+        }
+        watchLiveSignals()
+        let clock = newClock()
+        let folder = RehearsalFolder(url: FileManager.default.temporaryDirectory.appendingPathComponent("zr-" + UUID().uuidString.prefix(8)))
+        guard let lane = Bundle.main.executableURL,
+              (try? FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])) != nil
+        else { return .notReady }
+        let host = Process()
+        host.executableURL = lane
+        host.arguments = ["--rehearsal-host", folder.url.path]
+        host.standardOutput = FileHandle.standardError
+        guard (try? host.run()) != nil else {
+            try? FileManager.default.removeItem(at: folder.url)
+            return .notReady
+        }
+        // The host is this run's own child; nothing else is ever stopped.
+        // The end of the run and the hard stop can both come here; one does it.
+        let ending = NSLock()
+        @Sendable func endHost() -> Bool {
+            ending.lock()
+            defer { ending.unlock() }
+            for signal in [SIGTERM, SIGKILL] where host.isRunning {
+                kill(host.processIdentifier, signal)
+                let end = Date().addingTimeInterval(2)
+                while host.isRunning, Date() < end { Thread.sleep(forTimeInterval: 0.05) }
+            }
+            let ended = !host.isRunning
+            if ended { try? FileManager.default.removeItem(at: folder.url) }
+            return ended && !FileManager.default.fileExists(atPath: folder.url.path)
+        }
+        atHardStop = { _ = endHost() }
+        let result = check(folder, host: host, lane: lane, evidence: evidence, clock: clock)
+        let gone = endHost()
+        axReport("rehearsal-host-ended", gone ? "pass" : "fail", gone ? "ok" : "left-over")
+        return gone ? result : .notClean
+    }
+
+    private static func check(_ folder: RehearsalFolder, host: Process, lane: URL, evidence: URL?, clock: LiveClock) -> LiveExit {
+        let end = Date().addingTimeInterval(20)
+        while host.isRunning, liveSignal == 0, Date() < end, !FileManager.default.fileExists(atPath: folder.url.path + "/setup-state.json") {
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        // The menu bar item appears after the record is written; the first step waits for it.
+        guard host.isRunning, liveSignal == 0, FileManager.default.fileExists(atPath: folder.url.path + "/setup-state.json") else { axReport("ready", "fail", "rehearsal-host-did-not-start"); return .notReady }
+        let gateways = LiveGateways(
+            answer: { Array(repeating: !FileManager.default.fileExists(atPath: folder.gatewaysStopped.path), count: 2) },
+            control: .init(stop: { _ in FileManager.default.createFile(atPath: folder.gatewaysStopped.path, contents: nil) },
+                           start: { _ in (try? FileManager.default.removeItem(at: folder.gatewaysStopped)) != nil })
+        )
+        return run(LiveTarget(pid: host.processIdentifier, tool: lane, toolPrefix: ["--rehearsal-tool", folder.url.path], control: folder.control,
+                              store: folder.store.appendingPathComponent("ProfileStore")),
+                   fixtureState: folder.url, pins: [RehearsalApp.pin, RehearsalApp.pin], evidence: evidence, gateways: gateways, clock: clock)
+    }
+}
+#endif

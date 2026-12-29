@@ -121,14 +121,15 @@ final class AppModel {
     @ObservationIgnored var certificateGeneration: UInt64 = 0
     @ObservationIgnored var certificateTimer: Task<Void, Never>?
     @ObservationIgnored var certificateObservers: [any NSObjectProtocol] = []
-    /// The date, the calendar, the clock and the wait of the expiry timer;
-    /// tests replace them before the model starts.
+    /// The date, the calendar, the clock and the wait of the expiry timer, and
+    /// where date changes are posted; tests replace them before the model starts.
     @ObservationIgnored var certificateDate: @MainActor () -> Date = { Date() }
     @ObservationIgnored var certificateCalendar: @MainActor () -> Calendar = { .current }
     @ObservationIgnored var certificateInstant: @MainActor () -> ContinuousClock.Instant = { .now }
     @ObservationIgnored var certificateSleep: @Sendable (ContinuousClock.Instant) async throws -> Void = {
         try await Task.sleep(until: $0, clock: .continuous)
     }
+    @ObservationIgnored var certificateNotices: NotificationCenter = .default
 
     // MARK: Automatic reconnect
 
