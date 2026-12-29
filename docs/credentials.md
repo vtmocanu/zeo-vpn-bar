@@ -30,6 +30,25 @@ than weakening Keychain protection or treating the lock as an authentication
 failure. An active tunnel's in-session reconnect uses its existing cookie and
 identity; it does not read a new password from Keychain.
 
+## Typed text
+
+Text typed into a sign-in belongs to one prompt: the profile, the attempt and, for a server's question, that question. It is never sent to another one. If the window and the popover show the same prompt, only one submission at a time is accepted.
+
+| What happens | Popover | Main window |
+|---|---|---|
+| A submission starts | All fields are emptied | What was submitted is emptied |
+| Cancel, or the prompt ends or is replaced | Emptied | Emptied |
+| Another profile is chosen | Emptied | Emptied |
+| The popover closes | Emptied | Not affected |
+| Switching to another app | Emptied | Kept |
+| Screen lock or system sleep | Emptied | Emptied |
+
+A display that turns off without a lock empties nothing. If macOS does not accept the app's request to be told about sleep, the popover takes no sign-in text, and the main window empties its fields on a screen lock, but not on sleep alone; everything else in the table still applies.
+
+A press that is refused before anything is sent, for example because a field is empty, leaves the fields as they are.
+
+Emptied means that the fields are empty, and that a button press which has not started sending is withdrawn. A submission that has started can continue. It does not mean that no copy remains in memory; see the limits below.
+
 ## Reading and transport
 
 The unprivileged app owns Keychain access. The helper does not query the user's Keychain.

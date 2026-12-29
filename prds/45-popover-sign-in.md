@@ -3,7 +3,7 @@
 - **Issue:** [#45](https://github.com/vtmocanu/zeo-vpn-bar/issues/45)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Medium
-- **Status:** Not started
+- **Status:** In progress
 - **Depends on:** PRD #41 (the popover). Not startable until #41 is merged.
 - **Design mock:** `prds/mockups/40-ux-redesign/popover-password.html`, `popover-signin.html` (static HTML; open in a browser, or start at `index.html`).
 

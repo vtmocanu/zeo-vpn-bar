@@ -13,7 +13,7 @@ Clicking the icon opens a popover:
 
 - The header counts the connected profiles and those that need you ("1 of 2 connected · 1 needs you"). The + button creates a profile.
 - Each profile has a row with a status mark, its name, its state in plain words, and what you can do now. A switch connects and disconnects; while an attempt runs, Cancel replaces it. A connected row also shows the tunnel's interface, and its address, when the engine has reported them. A profile that cannot connect has a disabled switch and the reason, for example "OpenVPN engine not installed".
-- Enter (credentials) and Answer (a question from the server) open the main window on that profile, where you type the answer. Try again re-reads the Keychain, Retry repeats an owed cleanup, and Details opens the main window on a profile that failed or whose credential was not saved.
+- Enter (a password or certificate passphrase) and Answer (a question from the server) open the sign-in right in the popover; see [Signing in from the popover](#signing-in-from-the-popover). Try again re-reads the Keychain, Retry repeats an owed cleanup, and Details opens the main window on a profile that failed or whose credential was not saved.
 - A profile whose tunnel dropped and is being restored shows "Reconnecting…" and is not counted as connected. An attempt you cancel shows "Cancelled", not a failure.
 - Without profiles the popover offers "Add a VPN". While profile storage cannot be read it shows "Profile storage needs attention" and an Open button instead of the rows.
 - Below the rows are the number of pending deletions, if any, the privileged-helper status ("Helper: not included in this build" in every unsigned build) with the application version, "Open Zeo VPN Bar…" (⌘O) and Quit (⌘Q).
@@ -39,6 +39,20 @@ and MTU separately from **Received, not applied** routes and DNS metadata.
 Diagnostics show the current attempt's bounded lines and clear when it ends.
 Those paths are verified in the separate [local lane](verification.md);
 the current Development app does not provide the helper needed to reach them.
+
+## Signing in from the popover
+
+Choose Enter or Answer in a profile's row. The popover then shows only that sign-in, under the profile's name:
+
+- **Enter** shows a field for each password or passphrase the app needs, with Remember where the app may save it, and says "Asked by Zeo VPN Bar on this Mac".
+- **Answer** shows the server's own question, with exactly the fields and choices the server sent, and says "Requested by the VPN server". The answer is never saved. A long question scrolls; the profile's name, that line and Cancel stay in view.
+- Cancel ends the connection attempt.
+
+The popover empties its fields as soon as it closes, also when you click another app to look up a code. The attempt keeps waiting: open the popover again and type the answer in one go. If the attempt has ended meanwhile, the row shows its new state. The main window can answer the same sign-in, and keeps a half-typed answer while you are in another app. Use it when you copy a password in several steps.
+
+Both empty their fields when the screen locks or the Mac goes to sleep. If the app cannot find out about sleep, Enter and Answer open the main window instead. That window then empties its fields when the screen locks, but not for sleep alone.
+
+"That sign-in prompt has already ended. Nothing was sent." means that the sign-in you saw was no longer current when the app handled your answer: the attempt had ended, or it was asking for something else.
 
 ## Automatic reconnect
 
