@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Window, failed connection</title>
+</head>
+<body>
+
+<style>
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased;background:#FFFFFF}
+a{color:#0B63CE}a:hover{color:#084A9C}
+button{font-family:inherit;cursor:pointer}
+</style>
+
+<div style="display: flex; flex-wrap: wrap; min-height: 900px; color: #1D1D1F">
+
+  <nav aria-label="Profiles" style="flex: 1 1 240px; background: #F1F2F5; border-right: 1px solid #DFE2E7; padding: 18px 12px; box-sizing: border-box; display: flex; flex-direction: column; gap: 4px">
+    <span style="font-size: 11.5px; font-weight: 600; color: #5F6368; letter-spacing: 0.04em; padding: 0 10px 6px">PROFILES</span>
+    <a href="window.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none">
+      <span aria-hidden="true" style="width: 9px; height: 9px; border-radius: 50%; background: #1A7F45; flex: none"></span>
+      <span style="display: flex; flex-direction: column; gap: 1px"><span style="font-size: 13.5px; font-weight: 600; color: #1D1D1F">Work VPN</span><span style="font-size: 11.5px; color: #1A7F45">Connected · 2 h 14 min</span></span>
+    </a>
+    <a href="window.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none">
+      <span aria-hidden="true" style="width: 9px; height: 9px; border-radius: 2px; background: #9A5200; transform: rotate(45deg); flex: none"></span>
+      <span style="display: flex; flex-direction: column; gap: 1px"><span style="font-size: 13.5px; font-weight: 600; color: #1D1D1F">Client Portal</span><span style="font-size: 11.5px; color: #8A4A00">Needs second factor</span></span>
+    </a>
+    <a href="window-failed.html" aria-current="page" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; background: #0B63CE; text-decoration: none">
+      <svg aria-hidden="true" width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" style="flex: none"><path d="M2 2l8 8M10 2l-8 8"/></svg>
+      <span style="display: flex; flex-direction: column; gap: 1px"><span style="font-size: 13.5px; font-weight: 600; color: #FFFFFF">Staging</span><span style="font-size: 11.5px; color: #FFFFFF">Couldn't connect</span></span>
+    </a>
+    <a href="window.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none">
+      <span aria-hidden="true" style="width: 9px; height: 9px; border-radius: 50%; border: 2px solid #7A7F88; box-sizing: border-box; flex: none"></span>
+      <span style="display: flex; flex-direction: column; gap: 1px"><span style="font-size: 13.5px; font-weight: 600; color: #1D1D1F">Lab</span><span style="font-size: 11.5px; color: #5F6368">Disconnected</span></span>
+    </a>
+    <span style="font-size: 11.5px; font-weight: 600; color: #5F6368; letter-spacing: 0.04em; padding: 22px 10px 6px">THIS MAC</span>
+    <a href="window-health.html" style="display: flex; align-items: center; justify-content: space-between; padding: 9px 10px; border-radius: 8px; text-decoration: none">
+      <span style="font-size: 13.5px; font-weight: 500; color: #1D1D1F">Checks</span>
+      <span style="font-size: 11.5px; font-weight: 600; color: #6B3A00; background: #F6DFBE; border-radius: 10px; padding: 2px 8px">1 failed</span>
+    </a>
+    <a href="window-helper.html" style="display: flex; align-items: center; justify-content: space-between; padding: 9px 10px; border-radius: 8px; text-decoration: none">
+      <span style="font-size: 13.5px; font-weight: 500; color: #1D1D1F">Helper</span>
+      <span style="font-size: 11.5px; color: #1A7F45; font-weight: 600">Ready</span>
+    </a>
+  </nav>
+
+  <main style="flex: 999 1 560px; min-width: 0; padding: 28px 32px 36px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+    <header style="display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 16px">
+      <div style="display: flex; flex-direction: column; gap: 4px">
+        <h1 style="margin: 0; font-size: 26px; font-weight: 700; letter-spacing: -0.01em">Staging</h1>
+        <span style="font-size: 13px; color: #5F6368">OpenConnect · AnyConnect compatible · 2 endpoints</span>
+      </div>
+      <div style="display: flex; gap: 8px">
+        <button style="height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 13px; font-weight: 500; color: #1D1D1F">Edit…</button>
+        <button style="height: 34px; padding: 0 16px; border-radius: 8px; border: none; background: #0B63CE; font-size: 13px; font-weight: 600; color: #FFFFFF">Try again</button>
+      </div>
+    </header>
+
+    <section aria-label="Status" style="background: #FDF1EF; border: 1px solid #EBBDB7; border-radius: 12px; padding: 18px 20px; display: flex; flex-direction: column; gap: 10px">
+      <div style="display: flex; align-items: center; gap: 12px">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 12 12" fill="none" stroke="#B3261E" stroke-width="2.2" stroke-linecap="round" style="flex: none"><path d="M2 2l8 8M10 2l-8 8"/></svg>
+        <span style="font-size: 18px; font-weight: 650; color: #8C1D17">Couldn't connect</span>
+        <span style="font-size: 13px; color: #3C4047">2 minutes ago</span>
+      </div>
+      <p style="margin: 0; font-size: 14px; line-height: 1.5; max-width: 680px">The server's public key does not match any pin saved in this profile, so this attempt was stopped. Verify the full public-key pin with your VPN administrator before changing it.</p>
+      <div style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #125C32; font-weight: 500">
+        <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#1A7F45" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+        Cleanup finished: the helper confirmed it released this attempt's lease.
+      </div>
+    </section>
+
+    <section style="border: 1px solid #E1E4E9; border-radius: 12px; display: flex; flex-direction: column">
+      <h2 style="margin: 0; font-size: 14px; font-weight: 650; padding: 14px 18px">What was tried</h2>
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 12px 18px; border-top: 1px solid #EEF0F3">
+        <span style="font-size: 12px; color: #5F6368; width: 16px">1</span>
+        <span style="flex: 1 1 240px; font-size: 13px; font-family: ui-monospace,'SF Mono',Menlo,monospace; overflow-wrap: anywhere">vpn-a.example.com:443</span>
+        <span style="flex: 1.4 1 300px; font-size: 13px; color: #8C1D17; font-weight: 500">Server key mismatch · stopped</span>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 12px 18px; border-top: 1px solid #EEF0F3">
+        <span style="font-size: 12px; color: #5F6368; width: 16px">2</span>
+        <span style="flex: 1 1 240px; font-size: 13px; font-family: ui-monospace,'SF Mono',Menlo,monospace; overflow-wrap: anywhere">vpn-b.example.com:8443</span>
+        <span style="flex: 1.4 1 300px; font-size: 13px; color: #5F6368">Not tried: a backup is used only when a server cannot be reached, before any certificate decision</span>
+      </div>
+    </section>
+
+    <section style="border: 1px solid #E1E4E9; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px">
+      <h2 style="margin: 0; font-size: 14px; font-weight: 650">What you can do</h2>
+      <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px">
+        <div style="display: flex; flex-direction: column; gap: 2px; flex: 1 1 360px"><span style="font-size: 13.5px; font-weight: 500">Confirm the new pin with your VPN administrator, then update it</span><span style="font-size: 12.5px; color: #5F6368">Zeo never accepts a changed certificate on its own.</span></div>
+        <button style="height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 13px; color: #1D1D1F">Edit server pins…</button>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; border-top: 1px solid #EEF0F3; padding-top: 12px">
+        <div style="display: flex; flex-direction: column; gap: 2px; flex: 1 1 360px"><span style="font-size: 13.5px; font-weight: 500">Send the details to someone who can help</span><span style="font-size: 12.5px; color: #5F6368">Shows a redacted preview first, so you see exactly what leaves this Mac.</span></div>
+        <button style="height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 13px; color: #1D1D1F">Preview and copy…</button>
+      </div>
+    </section>
+
+    <section style="border: 1px solid #E1E4E9; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; min-width: 0">
+      <h2 style="margin: 0; font-size: 14px; font-weight: 650">Diagnostics</h2>
+      <div style="background: #F6F7F9; border-radius: 8px; padding: 10px 12px; font-size: 12px; line-height: 1.6; font-family: ui-monospace,'SF Mono',Menlo,monospace; color: #2B2F36; overflow-wrap: anywhere">
+        <div><span style="color: #5F6368">14:29:41</span> Connecting to vpn-a.example.com:443</div>
+        <div><span style="color: #5F6368">14:29:42</span> TLS established</div>
+        <div><span style="color: #5F6368">14:29:42</span> Server key does not match any of 1 saved pins</div>
+        <div><span style="color: #5F6368">14:29:42</span> Attempt stopped</div>
+        <div><span style="color: #5F6368">14:29:42</span> Cleanup complete</div>
+      </div>
+      <span style="font-size: 12px; color: #5F6368">From this attempt. Cleared when you try again.</span>
+    </section>
+  </main>
+</div>
+
+</body>
+</html>

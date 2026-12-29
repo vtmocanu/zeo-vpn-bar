@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>New profile, General</title>
+</head>
+<body>
+
+<style>
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:#0B63CE}a:hover{color:#084A9C}
+button,input{font-family:inherit}
+button{cursor:pointer}
+</style>
+
+<div style="width: 720px; height: 1140px; box-sizing: border-box; background: #FFFFFF; color: #1D1D1F; display: flex; flex-direction: column">
+  <header style="padding: 22px 28px 0; display: flex; flex-direction: column; gap: 14px">
+    <div style="display: flex; flex-direction: column; gap: 4px">
+      <h1 style="margin: 0; font-size: 20px; font-weight: 700">New VPN</h1>
+      <span style="font-size: 13px; color: #5F6368">GlobalProtect · <a href="window-setup.html" style="text-decoration: none; font-weight: 500">change type</a></span>
+    </div>
+    <div role="tablist" style="display: flex; gap: 22px; border-bottom: 1px solid #E1E4E9">
+      <a role="tab" aria-selected="true" href="editor-general.html" style="padding: 8px 0; font-size: 13.5px; font-weight: 600; color: #0B63CE; border-bottom: 2px solid #0B63CE; text-decoration: none">General</a>
+      <a role="tab" aria-selected="false" href="editor-signin.html" style="padding: 8px 0; font-size: 13.5px; color: #3C4047; text-decoration: none">Sign-in and trust</a>
+      <a role="tab" aria-selected="false" href="editor-routing.html" style="padding: 8px 0; font-size: 13.5px; color: #3C4047; text-decoration: none">Routes and DNS</a>
+      <a role="tab" aria-selected="false" href="editor-checks.html" style="padding: 8px 0; font-size: 13.5px; color: #3C4047; text-decoration: none">Checks</a>
+    </div>
+  </header>
+
+  <div style="flex: 1; padding: 22px 28px; display: flex; flex-direction: column; gap: 22px">
+    <div style="display: flex; gap: 16px">
+      <div style="flex: 1; display: flex; flex-direction: column; gap: 6px">
+        <label for="name" style="font-size: 12.5px; font-weight: 600">Name</label>
+        <input id="name" type="text" value="Client Portal" style="height: 36px; border: 1px solid #C4C8CF; border-radius: 8px; padding: 0 10px; font-size: 14px; color: #1D1D1F; box-sizing: border-box; width: 100%">
+      </div>
+      <div style="width: 150px; display: flex; flex-direction: column; gap: 6px">
+        <label for="letter" style="font-size: 12.5px; font-weight: 600">Menu bar letter</label>
+        <div style="display: flex; align-items: center; gap: 10px">
+          <input id="letter" type="text" value="C" maxlength="2" style="height: 36px; width: 56px; border: 1px solid #C4C8CF; border-radius: 8px; text-align: center; font-size: 14px; font-weight: 700; color: #1D1D1F; box-sizing: border-box">
+          <span aria-hidden="true" style="font-size: 11px; font-weight: 700; color: #FFFFFF; background: #1D1D1F; border-radius: 4px; min-width: 16px; height: 16px; display: flex; align-items: center; justify-content: center">C</span>
+        </div>
+      </div>
+    </div>
+    <span style="font-size: 12px; color: #5F6368; margin-top: -14px">1 or 2 characters. Shown next to the shield while this VPN is connected.</span>
+
+    <fieldset style="border: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px">
+      <legend style="font-size: 12.5px; font-weight: 600; padding: 0; margin-bottom: 8px">Connect to</legend>
+      <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px">
+        <label style="border: 2px solid #0B63CE; border-radius: 10px; padding: 11px 12px; display: flex; gap: 10px; align-items: flex-start">
+          <input type="radio" name="entry" checked style="margin-top: 2px">
+          <span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 13.5px; font-weight: 600">Gateway</span><span style="font-size: 12px; color: #5F6368; line-height: 1.4">You know the gateway address.</span></span>
+        </label>
+        <label style="border: 1px solid #C4C8CF; border-radius: 10px; padding: 12px 13px; display: flex; gap: 10px; align-items: flex-start">
+          <input type="radio" name="entry" style="margin-top: 2px">
+          <span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 13.5px; font-weight: 600">Portal</span><span style="font-size: 12px; color: #5F6368; line-height: 1.4">The portal picks a gateway. List every gateway it may hand over as a server below.</span></span>
+        </label>
+      </div>
+    </fieldset>
+
+    <div style="display: flex; flex-direction: column; gap: 8px">
+      <div style="display: flex; align-items: baseline; justify-content: space-between">
+        <span style="font-size: 12.5px; font-weight: 600">Servers, tried in this order</span>
+        <span style="font-size: 12px; color: #5F6368">Up to 16 · drag to reorder</span>
+      </div>
+      <div style="border: 1px solid #E1E4E9; border-radius: 10px; display: flex; flex-direction: column">
+        <div style="display: flex; align-items: center; gap: 10px; padding: 10px 12px">
+          <svg aria-hidden="true" width="12" height="14" viewBox="0 0 12 14" fill="#8A8F98"><circle cx="3" cy="3" r="1.4"/><circle cx="9" cy="3" r="1.4"/><circle cx="3" cy="7" r="1.4"/><circle cx="9" cy="7" r="1.4"/><circle cx="3" cy="11" r="1.4"/><circle cx="9" cy="11" r="1.4"/></svg>
+          <span style="font-size: 11.5px; font-weight: 600; color: #125C32; background: #DDF0E4; border-radius: 10px; padding: 2px 8px; flex: none">First</span>
+          <input type="text" aria-label="Server 1 host" value="vpn.example.com" style="flex: 1; min-width: 0; height: 34px; border: 1px solid #C4C8CF; border-radius: 8px; padding: 0 10px; font-size: 13px; font-family: ui-monospace,'SF Mono',Menlo,monospace; color: #1D1D1F; box-sizing: border-box">
+          <input type="text" aria-label="Server 1 port" value="443" style="width: 72px; height: 34px; border: 1px solid #C4C8CF; border-radius: 8px; padding: 0 10px; font-size: 13px; font-family: ui-monospace,'SF Mono',Menlo,monospace; color: #1D1D1F; box-sizing: border-box">
+          <button aria-label="Remove server 1" style="width: 30px; height: 30px; border: none; background: transparent; border-radius: 6px"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="#5F6368" stroke-width="1.8" stroke-linecap="round"><path d="M2 2l8 8M10 2l-8 8"/></svg></button>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-top: 1px solid #EEF0F3; background: #FDF6F5">
+          <div style="display: flex; align-items: center; gap: 10px">
+            <svg aria-hidden="true" width="12" height="14" viewBox="0 0 12 14" fill="#8A8F98"><circle cx="3" cy="3" r="1.4"/><circle cx="9" cy="3" r="1.4"/><circle cx="3" cy="7" r="1.4"/><circle cx="9" cy="7" r="1.4"/><circle cx="3" cy="11" r="1.4"/><circle cx="9" cy="11" r="1.4"/></svg>
+            <span style="font-size: 11.5px; font-weight: 600; color: #3C4047; background: #ECEEF1; border-radius: 10px; padding: 2px 8px; flex: none">Backup</span>
+            <input type="text" aria-label="Server 2 host" value="vpn-b.example.com" style="flex: 1; min-width: 0; height: 34px; border: 1px solid #C4C8CF; border-radius: 8px; padding: 0 10px; font-size: 13px; font-family: ui-monospace,'SF Mono',Menlo,monospace; color: #1D1D1F; box-sizing: border-box">
+            <input type="text" aria-label="Server 2 port" aria-invalid="true" aria-describedby="perr" value="84430" style="width: 72px; height: 34px; border: 2px solid #B3261E; border-radius: 8px; padding: 0 9px; font-size: 13px; font-family: ui-monospace,'SF Mono',Menlo,monospace; color: #1D1D1F; box-sizing: border-box">
+            <button aria-label="Remove server 2" style="width: 30px; height: 30px; border: none; background: transparent; border-radius: 6px"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="#5F6368" stroke-width="1.8" stroke-linecap="round"><path d="M2 2l8 8M10 2l-8 8"/></svg></button>
+          </div>
+          <span id="perr" style="font-size: 12px; color: #B3261E; font-weight: 500; padding-left: 22px">Port must be between 1 and 65535.</span>
+        </div>
+        <div style="padding: 8px 12px; border-top: 1px solid #EEF0F3">
+          <button style="height: 30px; padding: 0 10px; border: none; background: transparent; font-size: 13px; font-weight: 500; color: #0B63CE">+ Add backup server</button>
+        </div>
+      </div>
+      <span style="font-size: 12px; color: #5F6368">Each server has its own port. A backup is used only when the one before it cannot be reached.</span>
+    </div>
+
+    <div style="display: flex; flex-direction: column; gap: 6px">
+      <label for="user" style="font-size: 12.5px; font-weight: 600">Username <span style="font-weight: 400; color: #5F6368">(optional)</span></label>
+      <input id="user" type="text" value="alex" autocomplete="off" style="height: 36px; max-width: 320px; border: 1px solid #C4C8CF; border-radius: 8px; padding: 0 10px; font-size: 14px; color: #1D1D1F; box-sizing: border-box">
+      <span style="font-size: 12px; color: #5F6368">The password is asked the first time you connect, where you can choose to keep it in the Keychain.</span>
+    </div>
+
+    <fieldset style="border: 1px solid #E1E4E9; border-radius: 10px; margin: 0; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px">
+      <legend style="font-size: 12.5px; font-weight: 600; padding: 0 6px">If the connection drops</legend>
+      <label style="display: flex; align-items: flex-start; gap: 10px; font-size: 13.5px"><input type="checkbox" checked style="margin-top: 3px"><span style="display: flex; flex-direction: column; gap: 2px"><span style="font-weight: 500">Start a new connection automatically if this one ends</span><span style="font-size: 12px; color: #5F6368; line-height: 1.4">When the network fails and the connection ends: up to 5 tries with a growing pause, and a Cancel in the menu bar. It stops and tells you when anything needs you (sign-in, locked Keychain, rejected password, server key mismatch) or cleanup is still owed. Brief drops are already recovered by the VPN engine, with or without this.</span></span></label>
+      <label style="display: flex; align-items: flex-start; gap: 10px; font-size: 13.5px"><input type="checkbox" style="margin-top: 3px"><span style="display: flex; flex-direction: column; gap: 2px"><span style="font-weight: 500">Connect when I log in to this Mac</span><span style="font-size: 12px; color: #5F6368; line-height: 1.4">Needs "Open Zeo VPN Bar when I log in" in Settings. Starts once the helper is ready; disconnecting by hand cancels it.</span></span></label>
+    </fieldset>
+  </div>
+
+  <footer style="border-top: 1px solid #E1E4E9; padding: 14px 28px; display: flex; align-items: center; justify-content: space-between; gap: 12px">
+    <span style="font-size: 12.5px; color: #B3261E; font-weight: 500">1 field needs fixing</span>
+    <div style="display: flex; gap: 8px">
+      <button style="height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 13px; color: #1D1D1F">Cancel</button>
+      <button style="height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 13px; font-weight: 500; color: #1D1D1F">Save</button>
+      <button style="height: 34px; padding: 0 16px; border-radius: 8px; border: none; background: #0B63CE; font-size: 13px; font-weight: 600; color: #FFFFFF">Save and connect</button>
+    </div>
+  </footer>
+</div>
+
+</body>
+</html>

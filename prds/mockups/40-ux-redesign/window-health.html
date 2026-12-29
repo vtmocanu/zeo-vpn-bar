@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Window, checks</title>
+</head>
+<body>
+
+<style>
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased;background:#FFFFFF}
+a{color:#0B63CE}a:hover{color:#084A9C}
+button{font-family:inherit;cursor:pointer}
+</style>
+
+<div style="display: flex; flex-wrap: wrap; min-height: 900px; color: #1D1D1F">
+
+  <nav aria-label="Profiles" style="flex: 1 1 240px; background: #F1F2F5; border-right: 1px solid #DFE2E7; padding: 18px 12px; box-sizing: border-box; display: flex; flex-direction: column; gap: 4px">
+    <span style="font-size: 11.5px; font-weight: 600; color: #5F6368; letter-spacing: 0.04em; padding: 0 10px 6px">PROFILES</span>
+    <a href="window.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none">
+      <span aria-hidden="true" style="width: 9px; height: 9px; border-radius: 50%; background: #1A7F45; flex: none"></span>
+      <span style="display: flex; flex-direction: column; gap: 1px"><span style="font-size: 13.5px; font-weight: 600; color: #1D1D1F">Work VPN</span><span style="font-size: 11.5px; color: #1A7F45">Connected · 2 h 14 min</span></span>
+    </a>
+    <a href="window.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none">
+      <span aria-hidden="true" style="width: 9px; height: 9px; border-radius: 2px; background: #9A5200; transform: rotate(45deg); flex: none"></span>
+      <span style="display: flex; flex-direction: column; gap: 1px"><span style="font-size: 13.5px; font-weight: 600; color: #1D1D1F">Client Portal</span><span style="font-size: 11.5px; color: #8A4A00">Needs second factor</span></span>
+    </a>
+    <a href="window-failed.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none">
+      <svg aria-hidden="true" width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="#B3261E" stroke-width="2.4" stroke-linecap="round" style="flex: none"><path d="M2 2l8 8M10 2l-8 8"/></svg>
+      <span style="display: flex; flex-direction: column; gap: 1px"><span style="font-size: 13.5px; font-weight: 600; color: #1D1D1F">Staging</span><span style="font-size: 11.5px; color: #B3261E">Couldn't connect</span></span>
+    </a>
+    <a href="window.html" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 8px; text-decoration: none">
+      <span aria-hidden="true" style="width: 9px; height: 9px; border-radius: 50%; border: 2px solid #7A7F88; box-sizing: border-box; flex: none"></span>
+      <span style="display: flex; flex-direction: column; gap: 1px"><span style="font-size: 13.5px; font-weight: 600; color: #1D1D1F">Lab</span><span style="font-size: 11.5px; color: #5F6368">Engine not installed</span></span>
+    </a>
+    <span style="font-size: 11.5px; font-weight: 600; color: #5F6368; letter-spacing: 0.04em; padding: 22px 10px 6px">THIS MAC</span>
+    <a href="window-health.html" aria-current="page" style="display: flex; align-items: center; justify-content: space-between; padding: 9px 10px; border-radius: 8px; background: #0B63CE; text-decoration: none">
+      <span style="font-size: 13.5px; font-weight: 600; color: #FFFFFF">Checks</span>
+      <span style="font-size: 11.5px; font-weight: 600; color: #FFFFFF">1 failed</span>
+    </a>
+    <a href="window-helper.html" style="display: flex; align-items: center; justify-content: space-between; padding: 9px 10px; border-radius: 8px; text-decoration: none">
+      <span style="font-size: 13.5px; font-weight: 500; color: #1D1D1F">Helper</span>
+      <span style="font-size: 11.5px; color: #1A7F45; font-weight: 600">Ready</span>
+    </a>
+    <a href="window-settings.html" style="display: flex; align-items: center; padding: 9px 10px; border-radius: 8px; text-decoration: none">
+      <span style="font-size: 13.5px; font-weight: 500; color: #1D1D1F">Settings</span>
+    </a>
+  </nav>
+
+  <main style="flex: 999 1 560px; min-width: 0; padding: 28px 32px 36px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+    <header style="display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 16px">
+      <div style="display: flex; flex-direction: column; gap: 4px; max-width: 600px">
+        <h1 style="margin: 0; font-size: 26px; font-weight: 700; letter-spacing: -0.01em">Checks</h1>
+        <span style="font-size: 13px; line-height: 1.5; color: #5F6368">Tests you define, with the result you expect. Each row says exactly what was tested; a pass claims nothing more than that. Checks only read and never change this Mac.</span>
+      </div>
+      <div style="display: flex; align-items: center; gap: 8px">
+        <button style="height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 13px; font-weight: 500; color: #1D1D1F">Run all now</button>
+        <a href="editor-checks.html" style="height: 34px; padding: 0 16px; border-radius: 8px; background: #0B63CE; font-size: 13px; font-weight: 600; color: #FFFFFF; display: flex; align-items: center; text-decoration: none">New check</a>
+      </div>
+    </header>
+
+    <div style="display: flex; flex-wrap: wrap; gap: 10px; font-size: 13px">
+      <span style="background: #DDF0E4; color: #125C32; font-weight: 600; border-radius: 8px; padding: 6px 12px">5 pass</span>
+      <span style="background: #FBE3E0; color: #8C1D17; font-weight: 600; border-radius: 8px; padding: 6px 12px">1 failed</span>
+      <span style="background: #ECEEF1; color: #3C4047; font-weight: 600; border-radius: 8px; padding: 6px 12px">1 skipped</span>
+      <span style="color: #5F6368; padding: 6px 4px">Last run 12 s ago · each check shows its own schedule when opened</span>
+    </div>
+
+    <section style="border: 1px solid #E1E4E9; border-radius: 12px; display: flex; flex-direction: column">
+      <div style="display: flex; align-items: center; justify-content: space-between; padding: 12px 18px">
+        <h2 style="margin: 0; font-size: 14px; font-weight: 650">Work VPN <span style="font-weight: 400; color: #5F6368">· runs while connected</span></h2>
+        <a href="editor-checks.html" style="font-size: 12.5px; font-weight: 600; text-decoration: none">Edit</a>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; padding: 11px 18px; border-top: 1px solid #EEF0F3">
+        <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#1A7F45" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+        <span style="flex: 1.3 1 280px; font-size: 13.5px; font-weight: 500">Look up git.work.example.com <span style="font-weight: 400; color: #5F6368">· system lookup</span></span>
+        <span style="flex: 1 1 200px; font-size: 12.5px; color: #5F6368">Expect an address in 198.51.100.0/24</span>
+        <span style="flex: 1 1 180px; font-size: 12.5px; font-family: ui-monospace,'SF Mono',Menlo,monospace">198.51.100.14 · 21 ms</span>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; padding: 11px 18px; border-top: 1px solid #EEF0F3">
+        <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#1A7F45" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+        <span style="flex: 1.3 1 280px; font-size: 13.5px; font-weight: 500">Ask 198.51.100.53 for intranet.work.example.com <span style="font-weight: 400; color: #5F6368">· direct query</span></span>
+        <span style="flex: 1 1 200px; font-size: 12.5px; color: #5F6368">Expect an address</span>
+        <span style="flex: 1 1 180px; font-size: 12.5px; font-family: ui-monospace,'SF Mono',Menlo,monospace">198.51.100.9 · 18 ms</span>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; padding: 11px 18px; border-top: 1px solid #EEF0F3">
+        <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#1A7F45" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+        <span style="flex: 1.3 1 280px; font-size: 13.5px; font-weight: 500">Route to 198.51.100.53</span>
+        <span style="flex: 1 1 200px; font-size: 12.5px; color: #5F6368">Expect interface utun20</span>
+        <span style="flex: 1 1 180px; font-size: 12.5px; font-family: ui-monospace,'SF Mono',Menlo,monospace">utun20</span>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; padding: 11px 18px; border-top: 1px solid #EEF0F3; background: #FDF6F5; border-radius: 0 0 12px 12px">
+        <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="#B3261E" stroke-width="2.4" stroke-linecap="round" style="flex: none"><path d="M2 2l8 8M10 2l-8 8"/></svg>
+        <span style="flex: 1.3 1 280px; font-size: 13.5px; font-weight: 600; color: #8C1D17">Connect to intranet.work.example.com:443</span>
+        <span style="flex: 1 1 200px; font-size: 12.5px; color: #5F6368">Expect a connection within 3 s</span>
+        <span style="flex: 1 1 180px; font-size: 12.5px; color: #8C1D17; font-weight: 500">Timed out · failed 2 of the last 5 runs</span>
+      </div>
+    </section>
+
+    <section style="border: 1px solid #E1E4E9; border-radius: 12px; display: flex; flex-direction: column">
+      <div style="display: flex; align-items: center; justify-content: space-between; padding: 12px 18px">
+        <h2 style="margin: 0; font-size: 14px; font-weight: 650">This Mac <span style="font-weight: 400; color: #5F6368">· runs always</span></h2>
+        <a href="editor-checks.html" style="font-size: 12.5px; font-weight: 600; text-decoration: none">Edit</a>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; padding: 11px 18px; border-top: 1px solid #EEF0F3">
+        <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#1A7F45" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+        <span style="flex: 1.3 1 280px; font-size: 13.5px; font-weight: 500">Look up example.org <span style="font-weight: 400; color: #5F6368">· system lookup</span></span>
+        <span style="flex: 1 1 200px; font-size: 12.5px; color: #5F6368">Expect an address</span>
+        <span style="flex: 1 1 180px; font-size: 12.5px; font-family: ui-monospace,'SF Mono',Menlo,monospace">answered · 9 ms</span>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; padding: 11px 18px; border-top: 1px solid #EEF0F3">
+        <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#1A7F45" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+        <span style="flex: 1.3 1 280px; font-size: 13.5px; font-weight: 500">Default route</span>
+        <span style="flex: 1 1 200px; font-size: 12.5px; color: #5F6368">Expect not a tunnel interface</span>
+        <span style="flex: 1 1 180px; font-size: 12.5px; font-family: ui-monospace,'SF Mono',Menlo,monospace">en0 via 192.0.2.1</span>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; padding: 11px 18px; border-top: 1px solid #EEF0F3">
+        <span aria-hidden="true" style="width: 13px; font-size: 13px; font-weight: 700; color: #3C4047; text-align: center; flex: none">–</span>
+        <span style="flex: 1.3 1 280px; font-size: 13.5px; font-weight: 500">Client Portal: route to 203.0.113.200</span>
+        <span style="flex: 1 1 200px; font-size: 12.5px; color: #5F6368">Expect its own interface</span>
+        <span style="flex: 1 1 180px; font-size: 12.5px; color: #3C4047">Skipped · Client Portal is not connected</span>
+      </div>
+    </section>
+
+    <section style="border: 1px solid #E1E4E9; border-radius: 12px; padding: 14px 18px; display: flex; flex-direction: column; gap: 10px">
+      <h2 style="margin: 0; font-size: 14px; font-weight: 650">Observed <span style="font-weight: 400; color: #5F6368">· facts only, no pass or fail</span></h2>
+      <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px">
+        <div style="display: flex; flex-direction: column; gap: 3px"><span style="font-size: 11.5px; color: #4A4F57">Tunnel interfaces on this Mac</span><span style="font-size: 14px">62 <span style="font-size: 12.5px; color: #5F6368">· 1 held by Zeo</span></span></div>
+        <div style="display: flex; flex-direction: column; gap: 3px"><span style="font-size: 11.5px; color: #4A4F57">Helper</span><span style="font-size: 14px">Ready <span style="font-size: 12.5px; color: #5F6368">· 1 lease</span></span></div>
+        <div style="display: flex; flex-direction: column; gap: 3px"><span style="font-size: 11.5px; color: #4A4F57">Resolvers in use</span><span style="font-size: 13px; font-family: ui-monospace,'SF Mono',Menlo,monospace; overflow-wrap: anywhere">192.0.2.1, 198.51.100.53</span></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+</body>
+</html>

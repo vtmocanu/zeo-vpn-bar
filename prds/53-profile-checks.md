@@ -1,0 +1,78 @@
+# PRD #53: Profile Checks Through the Tunnel
+
+- **Issue:** [#53](https://github.com/vtmocanu/zeo-vpn-bar/issues/53)
+- **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
+- **Priority:** Medium
+- **Status:** Blocked. Not startable until PRD #4 (split routing and scoped DNS), PRD #48 (checks) and PRD #43 (editor tabs) are merged. Reviewed against what #4 shipped before work starts.
+- **Depends on:** PRD #4 (unfinished), PRD #48, PRD #43.
+- **Design mock:** `prds/mockups/40-ux-redesign/editor-checks.html`, and the profile groups of `window-health.html` (static HTML; open in a browser, or start at `index.html`).
+
+Mock contract:
+
+- The mock is the presentation reference: layout, order, marks, wording. Implement it, not only this text.
+- Small deviations for consistency with the app are expected. A larger deviation only when necessary, listed in the PR body under `Mock deviations` with its reason. An absent list claims parity. PRD #48's listed deviations apply here too.
+- The PR carries side-by-side evidence; results against a live VPN go on the live acceptance issue #52.
+- This PRD's text wins where it specifies; the mock governs what the text leaves out.
+
+## Problem
+
+"Connected" does not mean the VPN is useful: a name behind it may not resolve, or a host may not answer. PRD #48 lets the user check this Mac; it cannot say whether a given VPN works, because its checks use whatever path the Mac picks.
+
+## Outcome
+
+Checks that belong to a profile. They travel only through that profile's tunnel, run after it connects and on their schedule, and show as skipped whenever that path is not available.
+
+Acceptance examples:
+
+1. A profile check "ask resolver `198.51.100.53` for `git.work.example.com`, expect an address in `198.51.100.0/24`" runs after the profile connects and shows pass with the returned address. The query left through the profile's tunnel interface.
+2. While the profile is down, connecting, or its interface is gone, the check shows skipped with the reason, and no packet is sent.
+3. The profile disconnects while a check is in flight: the check is cancelled, its socket closed, and no result is recorded.
+4. Deleting the profile removes its checks from the page. Restoring profiles from a backup clears all profile checks and schedules nothing.
+5. A failing check never disconnects a VPN and never changes DNS, routes or interfaces.
+
+## Out of scope
+
+- `systemLookup` for a profile, and a profile `tcpConnect` to a bare host name: both would use the Mac's normal resolver and could send a private name outside the VPN. A profile connection check takes an address, or a name together with the resolver to ask through the tunnel.
+- Everything PRD #48 lists as out of scope.
+
+## Modules and seams
+
+- **Profile scope on `CheckDefinition`.** A profile ID beside "this Mac". At most 16 checks per profile.
+- **Path binding in `CheckRunner`.** For a profile check, every socket (the DNS query and the connection) is bound to the profile's tunnel interface, which an unprivileged process may do. If the interface named by the current attempt's connection details is absent, the check is skipped; it never falls back to another interface.
+- **Eligibility, rechecked, fail closed.** A profile can stay `connected` while its details report that the engine is reconnecting. Before every socket operation (the lookup, and each connection) the runner requires a current, usable tunnel for the same attempt: connected, not reconnecting, not tearing down, the same interface as when the run began, and a bind that succeeded. Otherwise the check is skipped. Loss of eligibility cancels and closes in-flight work, and a result from a previous tunnel is discarded.
+- **Scheduling.** Profile checks run once after the profile reaches connected and then on their schedule while it stays connected.
+- **Cleanup.** No cleanup step kind is added. Checks whose profile no longer exists are dropped when the checks file is loaded and whenever a profile is deleted in this session.
+- **Restore.** Pruning by absent ID is not enough: a restore can bring a deleted profile's ID back before any pruning. So restoring profiles from a backup clears all profile-scoped checks, with the same ordering as PRD #47's flag clearing: the clearing write is confirmed before the restored catalog is written or shown, and a failed clearing write refuses the restore. This-Mac checks are kept.
+- **Egress text.** "Sent only through this VPN's tunnel. Skipped when the VPN is not connected."
+
+## Testing decisions
+
+- Binding: with a fixture interface, the runner binds every socket for a profile check and skips when the interface is absent. Uses PRD #4's test stack and the fixture gateways.
+- Eligibility: disconnect during lookup and during connect; attempt changes between the two; engine reconnecting; interface replaced; bind fails.
+- Cleanup: orphans dropped at load and on delete; restore clears profile checks, including a restore that follows an interrupted deletion. In `Tests/ProfileStoreTests`.
+- Live, on #52: with a packet capture on the physical interface, neither the DNS query nor the TCP connection of a profile check appears there, including during a reconnect and a teardown.
+- The no-privilege seam test from PRD #48 still passes.
+
+## Milestones
+
+### M1: A profile check runs through its tunnel
+
+Blocked by: none inside this PRD (the PRD is blocked by #4, #48 and #43).
+
+- Profile scope, path binding, eligibility rechecks, run after connect and on schedule, skipped state, cleanup of orphans, the editor's Checks tab, and results on the profile page.
+- `docs/usage.md` and `docs/troubleshooting.md` updated; the delete dialog mentions the profile's checks.
+- Acceptance: examples 1 to 5; mock parity with `editor-checks.html`, minus the listed deviations.
+
+### M2: Profile groups on the Checks page
+
+Blocked by: M1.
+
+- Groups per profile on the Checks page with the pass, failed and skipped summary.
+- Acceptance: a page with one connected profile, one disconnected profile and this-Mac checks shows three groups with the right states; mock parity with `window-health.html`, minus the listed deviations.
+
+## Decision Log
+
+- **Bound to the tunnel interface, skip instead of fall back.** A profile check that silently used another path would report on the wrong network and could leak a private name.
+- **Blocked by PRD #4.** Before it, the tunnel carries no traffic.
+- **Orphans pruned at load, no new cleanup step.** Cleanup step kinds are a closed, versioned set; a lost checks entry costs nothing to drop.
+- **No system lookup in profile scope.** It cannot be kept inside the tunnel.

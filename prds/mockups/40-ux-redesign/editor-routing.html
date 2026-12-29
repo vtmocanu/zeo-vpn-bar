@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Profile editor, Routes and DNS</title>
+</head>
+<body>
+
+<style>
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:#0B63CE}a:hover{color:#084A9C}
+button,input{font-family:inherit}
+button{cursor:pointer}
+</style>
+
+<div style="width: 720px; height: 980px; box-sizing: border-box; background: #FFFFFF; color: #1D1D1F; display: flex; flex-direction: column">
+  <header style="padding: 22px 28px 0; display: flex; flex-direction: column; gap: 14px">
+    <div style="display: flex; flex-direction: column; gap: 4px">
+      <h1 style="margin: 0; font-size: 20px; font-weight: 700">Edit Work VPN</h1>
+      <span style="font-size: 13px; color: #5F6368">GlobalProtect · gateway</span>
+    </div>
+    <div role="tablist" style="display: flex; gap: 22px; border-bottom: 1px solid #E1E4E9">
+      <a role="tab" aria-selected="false" href="editor-general.html" style="padding: 8px 0; font-size: 13.5px; color: #3C4047; text-decoration: none">General</a>
+      <a role="tab" aria-selected="false" href="editor-signin.html" style="padding: 8px 0; font-size: 13.5px; color: #3C4047; text-decoration: none">Sign-in and trust</a>
+      <a role="tab" aria-selected="true" href="editor-routing.html" style="padding: 8px 0; font-size: 13.5px; font-weight: 600; color: #0B63CE; border-bottom: 2px solid #0B63CE; text-decoration: none">Routes and DNS</a>
+      <a role="tab" aria-selected="false" href="editor-checks.html" style="padding: 8px 0; font-size: 13.5px; color: #3C4047; text-decoration: none">Checks</a>
+    </div>
+  </header>
+
+  <div style="flex: 1; padding: 20px 28px; display: flex; flex-direction: column; gap: 22px">
+    <fieldset style="border: none; margin: 0; padding: 0">
+      <legend style="font-size: 14px; font-weight: 650; padding: 0; margin-bottom: 10px">What goes through this VPN</legend>
+      <div style="display: flex; flex-direction: column; gap: 8px">
+        <label style="border: 1px solid #C4C8CF; border-radius: 10px; padding: 12px 13px; display: flex; gap: 10px; align-items: flex-start">
+          <input type="radio" name="mode" style="margin-top: 2px">
+          <span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 13.5px; font-weight: 600">What the gateway reports</span><span style="font-size: 12px; color: #5F6368; line-height: 1.4">Use the networks and domains the server sends each time you connect.</span></span>
+        </label>
+        <label style="border: 2px solid #0B63CE; border-radius: 10px; padding: 11px 12px; display: flex; gap: 10px; align-items: flex-start">
+          <input type="radio" name="mode" checked style="margin-top: 2px">
+          <span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 13.5px; font-weight: 600">Only what I list here</span><span style="font-size: 12px; color: #5F6368; line-height: 1.4">Ignore what the server sends. Names you do not list keep using your normal resolver.</span></span>
+        </label>
+        <label style="border: 1px solid #C4C8CF; border-radius: 10px; padding: 12px 13px; display: flex; gap: 10px; align-items: flex-start">
+          <input type="radio" name="mode" disabled style="margin-top: 2px">
+          <span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 13.5px; font-weight: 600">Everything</span><span style="font-size: 12px; color: #5F6368; line-height: 1.4">Planned, not available yet. One VPN at a time; the rules for IPv6, your local network and other VPNs are still to be defined.</span></span>
+        </label>
+      </div>
+    </fieldset>
+
+    <section style="display: flex; flex-direction: column; gap: 8px">
+      <div style="display: flex; align-items: baseline; justify-content: space-between"><h2 style="margin: 0; font-size: 14px; font-weight: 650">Networks</h2><span style="font-size: 12px; color: #5F6368">Address and prefix, one per row</span></div>
+      <div style="border: 1px solid #E1E4E9; border-radius: 10px; display: flex; flex-direction: column">
+        <div style="display: flex; align-items: center; gap: 10px; padding: 8px 12px"><input type="text" aria-label="Network 1" value="198.51.100.0/24" style="flex: 1; height: 32px; border: 1px solid #C4C8CF; border-radius: 8px; padding: 0 10px; font-size: 13px; font-family: ui-monospace,'SF Mono',Menlo,monospace; color: #1D1D1F; box-sizing: border-box"><span style="font-size: 12px; color: #5F6368; width: 150px">also reported by server</span><button aria-label="Remove network 1" style="width: 30px; height: 30px; border: none; background: transparent"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="#5F6368" stroke-width="1.8" stroke-linecap="round"><path d="M2 2l8 8M10 2l-8 8"/></svg></button></div>
+        <div style="display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-top: 1px solid #EEF0F3"><input type="text" aria-label="Network 2" value="203.0.113.0/26" style="flex: 1; height: 32px; border: 1px solid #C4C8CF; border-radius: 8px; padding: 0 10px; font-size: 13px; font-family: ui-monospace,'SF Mono',Menlo,monospace; color: #1D1D1F; box-sizing: border-box"><span style="font-size: 12px; color: #5F6368; width: 150px">also reported by server</span><button aria-label="Remove network 2" style="width: 30px; height: 30px; border: none; background: transparent"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="#5F6368" stroke-width="1.8" stroke-linecap="round"><path d="M2 2l8 8M10 2l-8 8"/></svg></button></div>
+        <div style="display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; border-top: 1px solid #EEF0F3; background: #FFFBF3">
+          <div style="display: flex; align-items: center; gap: 10px"><input type="text" aria-label="Network 3" aria-describedby="ov" value="192.0.2.0/24" style="flex: 1; height: 32px; border: 2px solid #9A5200; border-radius: 8px; padding: 0 9px; font-size: 13px; font-family: ui-monospace,'SF Mono',Menlo,monospace; color: #1D1D1F; box-sizing: border-box"><span style="font-size: 12px; color: #5F6368; width: 150px">added by you</span><button aria-label="Remove network 3" style="width: 30px; height: 30px; border: none; background: transparent"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="#5F6368" stroke-width="1.8" stroke-linecap="round"><path d="M2 2l8 8M10 2l-8 8"/></svg></button></div>
+          <span id="ov" style="font-size: 12px; color: #6B3A00; font-weight: 500">This overlaps the network your Mac is on now. Local devices may become unreachable while connected.</span>
+        </div>
+        <div style="padding: 6px 12px; border-top: 1px solid #EEF0F3"><button style="height: 30px; padding: 0 6px; border: none; background: transparent; font-size: 13px; font-weight: 500; color: #0B63CE">+ Add network</button></div>
+      </div>
+    </section>
+
+    <section style="display: flex; flex-direction: column; gap: 8px">
+      <div style="display: flex; align-items: baseline; justify-content: space-between"><h2 style="margin: 0; font-size: 14px; font-weight: 650">Names</h2><span style="font-size: 12px; color: #5F6368">Domain, then the resolver that answers for it</span></div>
+      <div style="border: 1px solid #E1E4E9; border-radius: 10px; display: flex; flex-direction: column">
+        <div style="display: flex; align-items: center; gap: 10px; padding: 8px 12px"><input type="text" aria-label="Domain 1" value="work.example.com" style="flex: 1.4; min-width: 0; height: 32px; border: 1px solid #C4C8CF; border-radius: 8px; padding: 0 10px; font-size: 13px; font-family: ui-monospace,'SF Mono',Menlo,monospace; color: #1D1D1F; box-sizing: border-box"><input type="text" aria-label="Resolver for domain 1" value="198.51.100.53" style="flex: 1; min-width: 0; height: 32px; border: 1px solid #C4C8CF; border-radius: 8px; padding: 0 10px; font-size: 13px; font-family: ui-monospace,'SF Mono',Menlo,monospace; color: #1D1D1F; box-sizing: border-box"><button aria-label="Remove domain 1" style="width: 30px; height: 30px; border: none; background: transparent"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="#5F6368" stroke-width="1.8" stroke-linecap="round"><path d="M2 2l8 8M10 2l-8 8"/></svg></button></div>
+        <div style="display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-top: 1px solid #EEF0F3"><input type="text" aria-label="Domain 2" value="apps.example.net" style="flex: 1.4; min-width: 0; height: 32px; border: 1px solid #C4C8CF; border-radius: 8px; padding: 0 10px; font-size: 13px; font-family: ui-monospace,'SF Mono',Menlo,monospace; color: #1D1D1F; box-sizing: border-box"><input type="text" aria-label="Resolver for domain 2" value="198.51.100.53" style="flex: 1; min-width: 0; height: 32px; border: 1px solid #C4C8CF; border-radius: 8px; padding: 0 10px; font-size: 13px; font-family: ui-monospace,'SF Mono',Menlo,monospace; color: #1D1D1F; box-sizing: border-box"><button aria-label="Remove domain 2" style="width: 30px; height: 30px; border: none; background: transparent"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="#5F6368" stroke-width="1.8" stroke-linecap="round"><path d="M2 2l8 8M10 2l-8 8"/></svg></button></div>
+        <div style="padding: 6px 12px; border-top: 1px solid #EEF0F3"><button style="height: 30px; padding: 0 6px; border: none; background: transparent; font-size: 13px; font-weight: 500; color: #0B63CE">+ Add domain</button></div>
+      </div>
+      <span style="font-size: 12px; line-height: 1.45; color: #5F6368">A domain already claimed by another profile is flagged here before you save.</span>
+    </section>
+  </div>
+
+  <footer style="border-top: 1px solid #E1E4E9; padding: 14px 28px; display: flex; align-items: center; justify-content: space-between; gap: 12px">
+    <span style="font-size: 12.5px; color: #5F6368">Applies the next time this VPN connects · needs split routing</span>
+    <div style="display: flex; gap: 8px">
+      <button style="height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 13px; color: #1D1D1F">Cancel</button>
+      <button style="height: 34px; padding: 0 18px; border-radius: 8px; border: none; background: #0B63CE; font-size: 13px; font-weight: 600; color: #FFFFFF">Save</button>
+    </div>
+  </footer>
+</div>
+
+</body>
+</html>

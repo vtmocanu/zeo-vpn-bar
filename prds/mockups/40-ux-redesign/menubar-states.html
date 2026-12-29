@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Menu bar icon states</title>
+</head>
+<body>
+
+<style>
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:#0B63CE}a:hover{color:#084A9C}
+</style>
+
+<div style="width: 520px; height: 720px; box-sizing: border-box; background: #FFFFFF; padding: 28px 28px; display: flex; flex-direction: column; gap: 18px; color: #1D1D1F">
+  <div style="display: flex; flex-direction: column; gap: 6px">
+    <h1 style="margin: 0; font-size: 20px; font-weight: 700">Menu bar icon</h1>
+    <p style="margin: 0; font-size: 13px; line-height: 1.5; color: #5F6368">One glance tells you which VPNs are up. Each connected profile adds its letter; you set the letter (1 or 2 characters) in the profile editor, and two profiles cannot share one.</p>
+  </div>
+
+  <div style="display: flex; align-items: center; gap: 16px; border-top: 1px solid #E6E8EC; padding-top: 16px">
+    <div style="width: 120px; height: 30px; background: #E9EBEF; border-radius: 6px; display: flex; align-items: center; justify-content: center; gap: 5px; flex: none">
+      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#6A6F78" stroke-width="2" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6l7-3z"/></svg>
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 13.5px; font-weight: 600">Nothing connected</span><span style="font-size: 12px; color: #5F6368">Dimmed outline, no letters.</span></div>
+  </div>
+
+  <div style="display: flex; align-items: center; gap: 16px">
+    <div style="width: 120px; height: 30px; background: #E9EBEF; border-radius: 6px; display: flex; align-items: center; justify-content: center; gap: 5px; flex: none">
+      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1D1D1F" stroke-width="2" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4" stroke-linecap="round"/></svg>
+      <span style="font-size: 11px; font-weight: 700; color: #FFFFFF; background: #1D1D1F; border-radius: 4px; min-width: 16px; height: 16px; display: flex; align-items: center; justify-content: center">W</span>
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 13.5px; font-weight: 600">Work VPN connected</span><span style="font-size: 12px; color: #5F6368">Solid letter means the tunnel is up.</span></div>
+  </div>
+
+  <div style="display: flex; align-items: center; gap: 16px">
+    <div style="width: 120px; height: 30px; background: #E9EBEF; border-radius: 6px; display: flex; align-items: center; justify-content: center; gap: 5px; flex: none">
+      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1D1D1F" stroke-width="2" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4" stroke-linecap="round"/></svg>
+      <span style="font-size: 11px; font-weight: 700; color: #FFFFFF; background: #1D1D1F; border-radius: 4px; min-width: 16px; height: 16px; display: flex; align-items: center; justify-content: center">W</span>
+      <span style="font-size: 11px; font-weight: 700; color: #FFFFFF; background: #1D1D1F; border-radius: 4px; min-width: 16px; height: 16px; display: flex; align-items: center; justify-content: center">L</span>
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 13.5px; font-weight: 600">Two connected</span><span style="font-size: 12px; color: #5F6368">Letters follow the profile list order. When they no longer fit: W L +2, names are in the popover.</span></div>
+  </div>
+
+  <div style="display: flex; align-items: center; gap: 16px">
+    <div style="width: 120px; height: 30px; background: #E9EBEF; border-radius: 6px; display: flex; align-items: center; justify-content: center; gap: 5px; flex: none">
+      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1D1D1F" stroke-width="2" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6l7-3z"/><path d="M12 8v5M12 16v.5" stroke-linecap="round"/></svg>
+      <span style="font-size: 11px; font-weight: 700; color: #FFFFFF; background: #1D1D1F; border-radius: 4px; min-width: 16px; height: 16px; display: flex; align-items: center; justify-content: center">W</span>
+      <span style="font-size: 11px; font-weight: 700; color: #1D1D1F; border: 1.5px dashed #1D1D1F; box-sizing: border-box; border-radius: 4px; min-width: 16px; height: 16px; display: flex; align-items: center; justify-content: center">C</span>
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 13.5px; font-weight: 600">Client Portal needs you</span><span style="font-size: 12px; color: #5F6368">Dashed letter is connecting. When a profile waits for you, the shield also shows an exclamation mark, even if the letter is hidden or notifications are off.</span></div>
+  </div>
+
+  <div style="display: flex; align-items: center; gap: 16px">
+    <div style="width: 120px; height: 30px; background: #E9EBEF; border-radius: 6px; display: flex; align-items: center; justify-content: center; gap: 5px; flex: none">
+      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1D1D1F" stroke-width="2" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6l7-3z"/><path d="M9.5 9.5l5 5M14.5 9.5l-5 5" stroke-linecap="round"/></svg>
+      <span style="font-size: 11px; font-weight: 700; color: #FFFFFF; background: #1D1D1F; border-radius: 4px; min-width: 16px; height: 16px; display: flex; align-items: center; justify-content: center">W</span>
+      <span style="font-size: 11px; font-weight: 700; color: #1D1D1F; text-decoration: line-through; min-width: 16px; height: 16px; display: flex; align-items: center; justify-content: center">S</span>
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 13.5px; font-weight: 600">Staging failed or dropped</span><span style="font-size: 12px; color: #5F6368">Struck letter until you open the popover; a notification says why.</span></div>
+  </div>
+
+  <div style="display: flex; align-items: center; gap: 16px">
+    <div style="width: 120px; height: 30px; background: #E9EBEF; border-radius: 6px; display: flex; align-items: center; justify-content: center; gap: 5px; flex: none">
+      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1D1D1F" stroke-width="2" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4" stroke-linecap="round"/></svg>
+      <span style="font-size: 11px; font-weight: 700; color: #FFFFFF; background: #1D1D1F; border-radius: 4px; min-width: 16px; height: 16px; display: flex; align-items: center; justify-content: center">W</span>
+      <span aria-hidden="true" style="width: 6px; height: 6px; border-radius: 50%; background: #1D1D1F"></span>
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 13.5px; font-weight: 600">A check failed</span><span style="font-size: 12px; color: #5F6368">A trailing dot means one of your checks failed. Open the popover to see which.</span></div>
+  </div>
+
+  <p style="margin: 0; font-size: 12px; line-height: 1.5; color: #5F6368; border-top: 1px solid #E6E8EC; padding-top: 14px">Monochrome on purpose: it follows the menu bar's light, dark and tinted modes, and state is carried by shape, never by colour alone.</p>
+</div>
+
+</body>
+</html>

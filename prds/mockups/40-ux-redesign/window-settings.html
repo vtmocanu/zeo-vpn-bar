@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Window, settings and notifications</title>
+</head>
+<body>
+
+<style>
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased;background:#FFFFFF}
+a{color:#0B63CE}a:hover{color:#084A9C}
+button,select{font-family:inherit}
+button{cursor:pointer}
+</style>
+
+<div style="min-height: 1000px; box-sizing: border-box; padding: 28px 32px 36px; display: flex; flex-wrap: wrap; gap: 32px; color: #1D1D1F">
+
+  <main style="flex: 1.4 1 480px; min-width: 0; display: flex; flex-direction: column; gap: 20px">
+    <h1 style="margin: 0; font-size: 26px; font-weight: 700; letter-spacing: -0.01em">Settings</h1>
+
+    <section style="border: 1px solid #E1E4E9; border-radius: 12px; display: flex; flex-direction: column">
+      <h2 style="margin: 0; font-size: 12px; font-weight: 600; color: #5F6368; letter-spacing: 0.04em; padding: 14px 18px 8px">GENERAL</h2>
+      <label style="display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 18px; border-top: 1px solid #EEF0F3; font-size: 13.5px"><span>Open Zeo VPN Bar when I log in</span><input type="checkbox" checked></label>
+      <label style="display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 18px; border-top: 1px solid #EEF0F3; font-size: 13.5px"><span style="display: flex; flex-direction: column; gap: 2px"><span>Show a letter for each connected VPN in the menu bar</span><span style="font-size: 12px; color: #5F6368">Off shows the shield alone.</span></span><input type="checkbox" checked></label>
+      <label style="display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 18px; border-top: 1px solid #EEF0F3; font-size: 13.5px"><span style="display: flex; flex-direction: column; gap: 2px"><span>Ask before quitting while a VPN is connected</span><span style="font-size: 12px; color: #5F6368">Quitting disconnects every VPN.</span></span><input type="checkbox" checked></label>
+    </section>
+
+    <section style="border: 1px solid #E1E4E9; border-radius: 12px; display: flex; flex-direction: column">
+      <h2 style="margin: 0; font-size: 12px; font-weight: 600; color: #5F6368; letter-spacing: 0.04em; padding: 14px 18px 8px">NOTIFY ME WHEN</h2>
+      <label style="display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 18px; border-top: 1px solid #EEF0F3; font-size: 13.5px"><span>A VPN needs me to sign in</span><input type="checkbox" checked></label>
+      <label style="display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 18px; border-top: 1px solid #EEF0F3; font-size: 13.5px"><span>A VPN drops or fails to connect</span><input type="checkbox" checked></label>
+      <label style="display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 18px; border-top: 1px solid #EEF0F3; font-size: 13.5px"><span>A check starts failing</span><input type="checkbox" checked></label>
+      <label style="display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 18px; border-top: 1px solid #EEF0F3; font-size: 13.5px"><span>A VPN connects or reconnects</span><input type="checkbox"></label>
+    </section>
+
+    <section style="border: 1px solid #E1E4E9; border-radius: 12px; display: flex; flex-direction: column">
+      <h2 style="margin: 0; font-size: 12px; font-weight: 600; color: #5F6368; letter-spacing: 0.04em; padding: 14px 18px 8px">CHECKS</h2>
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 18px; border-top: 1px solid #EEF0F3; font-size: 13.5px"><label for="iv">Default schedule for checks <span style="font-size: 12px; color: #5F6368">· a check can set its own</span></label><select id="iv" style="height: 30px; border: 1px solid #C4C8CF; border-radius: 7px; padding: 0 8px; font-size: 13px; background: #FFFFFF; color: #1D1D1F"><option>Every 60 seconds</option><option>Every 5 minutes</option><option>Only when I ask</option></select></div>
+      <div style="padding: 12px 18px; border-top: 1px solid #EEF0F3; font-size: 12.5px; line-height: 1.45; color: #5F6368">Checks only read: a check never changes DNS, routes or interfaces.</div>
+    </section>
+
+    <section style="border: 1px solid #E1E4E9; border-radius: 12px; display: flex; flex-direction: column">
+      <h2 style="margin: 0; font-size: 12px; font-weight: 600; color: #5F6368; letter-spacing: 0.04em; padding: 14px 18px 8px">COMMAND LINE</h2>
+      <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; padding: 12px 18px; border-top: 1px solid #EEF0F3">
+        <span style="display: flex; flex-direction: column; gap: 3px; flex: 1 1 300px"><span style="font-size: 13.5px">The zeovpn tool: status, logs, connect, disconnect, add a profile, install or remove the helper, quit</span><span style="font-size: 12px; font-family: ui-monospace,'SF Mono',Menlo,monospace; color: #5F6368; overflow-wrap: anywhere">ZeoVPNBar.app/Contents/Helpers/zeovpn</span></span>
+        <button style="height: 30px; padding: 0 12px; border-radius: 7px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 12.5px; color: #1D1D1F">Copy the link command</button>
+      </div>
+    </section>
+    <span style="font-size: 12px; color: #5F6368">Zeo VPN Bar [VERSION] · <a href="window-helper.html" style="text-decoration: none; font-weight: 500">Helper</a></span>
+  </main>
+
+  <aside style="flex: 1 1 340px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
+    <h2 style="margin: 6px 0 0; font-size: 16px; font-weight: 700">Notifications</h2>
+    <span style="font-size: 12.5px; line-height: 1.45; color: #5F6368">Short, named, and each with the action it needs. Never a password field in a notification.</span>
+
+    <div style="background: #F1F2F5; border: 1px solid #D5D8DE; border-radius: 14px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px">
+      <span style="font-size: 12px; font-weight: 600; color: #4A4F57">ZEO VPN BAR</span>
+      <span style="font-size: 13.5px; font-weight: 600">Client Portal needs you</span>
+      <span style="font-size: 13px; line-height: 1.4">The server asked for a second factor.</span>
+      <div style="padding-top: 4px"><button style="height: 28px; padding: 0 12px; border-radius: 7px; border: 1px solid #C4C8CF; background: #FFFFFF; font-size: 12.5px; color: #1D1D1F">Answer</button></div>
+    </div>
+    <div style="background: #F1F2F5; border: 1px solid #D5D8DE; border-radius: 14px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px">
+      <span style="font-size: 12px; font-weight: 600; color: #4A4F57">ZEO VPN BAR</span>
+      <span style="font-size: 13.5px; font-weight: 600">Work VPN dropped</span>
+      <span style="font-size: 13px; line-height: 1.4">Reconnecting automatically, try 1 of 5.</span>
+    </div>
+    <div style="background: #F1F2F5; border: 1px solid #D5D8DE; border-radius: 14px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px">
+      <span style="font-size: 12px; font-weight: 600; color: #4A4F57">ZEO VPN BAR</span>
+      <span style="font-size: 13.5px; font-weight: 600">Work VPN could not reconnect</span>
+      <span style="font-size: 13px; line-height: 1.4">Gave up after 5 tries. The VPN is off.</span>
+      <div style="display: flex; gap: 8px; padding-top: 4px"><button style="height: 28px; padding: 0 12px; border-radius: 7px; border: 1px solid #C4C8CF; background: #FFFFFF; font-size: 12.5px; color: #1D1D1F">Connect</button><button style="height: 28px; padding: 0 12px; border-radius: 7px; border: 1px solid #C4C8CF; background: #FFFFFF; font-size: 12.5px; color: #1D1D1F">Details</button></div>
+    </div>
+    <div style="background: #F1F2F5; border: 1px solid #D5D8DE; border-radius: 14px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px">
+      <span style="font-size: 12px; font-weight: 600; color: #4A4F57">ZEO VPN BAR</span>
+      <span style="font-size: 13.5px; font-weight: 600">A Work VPN check is failing</span>
+      <span style="font-size: 13px; line-height: 1.4">One check timed out. Names and addresses are hidden here by default.</span>
+      <div style="padding-top: 4px"><button style="height: 28px; padding: 0 12px; border-radius: 7px; border: 1px solid #C4C8CF; background: #FFFFFF; font-size: 12.5px; color: #1D1D1F">Show checks</button></div>
+    </div>
+  </aside>
+</div>
+
+</body>
+</html>

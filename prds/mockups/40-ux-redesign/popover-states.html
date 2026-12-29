@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Popover, every row state</title>
+</head>
+<body>
+
+<style>
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:#0B63CE}a:hover{color:#084A9C}
+button{font-family:inherit;cursor:pointer}
+</style>
+
+<div style="width: 520px; height: 1080px; box-sizing: border-box; background: #C9CED6; padding: 24px; display: flex; flex-direction: column; gap: 14px; color: #1D1D1F">
+  <div style="display: flex; flex-direction: column; gap: 4px">
+    <h1 style="margin: 0; font-size: 18px; font-weight: 700">Every row state</h1>
+    <span style="font-size: 12.5px; line-height: 1.45; color: #3C4047">One primary action per row, taken from what the app allows right now: Connect, Cancel, Disconnect, or a way to give it what it waits for.</span>
+  </div>
+
+  <div style="background: #FFFFFF; border: 1px solid #B9BEC7; border-radius: 14px; display: flex; flex-direction: column; overflow: hidden">
+
+    <div style="padding: 11px 16px; display: flex; align-items: center; gap: 12px">
+      <span aria-hidden="true" style="width: 10px; height: 10px; border-radius: 50%; border: 2px solid #8A8F98; box-sizing: border-box; flex: none"></span>
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 14px; font-weight: 600">Disconnected</span><span style="font-size: 12px; color: #5F6368">Switch off. Flip to connect.</span></div>
+      <button role="switch" aria-checked="false" aria-label="Connect" style="width: 42px; height: 26px; border-radius: 13px; border: none; background: #C4C8CF; padding: 3px; display: flex; justify-content: flex-start; flex: none"><span style="width: 20px; height: 20px; border-radius: 50%; background: #FFFFFF; box-shadow: 0 1px 2px rgba(0,0,0,0.3)"></span></button>
+    </div>
+
+    <div style="border-top: 1px solid #E6E8EC; padding: 11px 16px; display: flex; align-items: center; gap: 12px">
+      <span aria-hidden="true" style="width: 10px; height: 10px; border-radius: 50%; border: 2px dashed #0B63CE; box-sizing: border-box; flex: none"></span>
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 14px; font-weight: 600">Connecting</span><span style="font-size: 12px; color: #0B4FA3">Contacting vpn.example.com…</span></div>
+      <button style="height: 30px; padding: 0 12px; border-radius: 8px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 13px; color: #1D1D1F; flex: none">Cancel</button>
+    </div>
+
+    <div style="border-top: 1px solid #E6E8EC; padding: 11px 16px; display: flex; align-items: center; gap: 12px; background: #FFF8EC">
+      <span aria-hidden="true" style="width: 10px; height: 10px; border-radius: 2px; background: #9A5200; transform: rotate(45deg); flex: none"></span>
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 14px; font-weight: 600">Needs your password</span><span style="font-size: 12px; color: #8A4A00">Nothing saved for this profile yet</span></div>
+      <a href="popover-password.html" style="height: 30px; padding: 0 12px; border-radius: 8px; background: #0B63CE; color: #FFFFFF; font-size: 13px; font-weight: 600; flex: none; display: flex; align-items: center; text-decoration: none">Enter</a>
+    </div>
+
+    <div style="border-top: 1px solid #E6E8EC; padding: 11px 16px; display: flex; align-items: center; gap: 12px; background: #FFF8EC">
+      <span aria-hidden="true" style="width: 10px; height: 10px; border-radius: 2px; background: #9A5200; transform: rotate(45deg); flex: none"></span>
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 14px; font-weight: 600">Server asks a question</span><span style="font-size: 12px; color: #8A4A00">Second factor or another sign-in step</span></div>
+      <a href="popover-signin.html" style="height: 30px; padding: 0 12px; border-radius: 8px; background: #0B63CE; color: #FFFFFF; font-size: 13px; font-weight: 600; flex: none; display: flex; align-items: center; text-decoration: none">Answer</a>
+    </div>
+
+    <div style="border-top: 1px solid #E6E8EC; padding: 11px 16px; display: flex; align-items: center; gap: 12px; background: #FFF8EC">
+      <span aria-hidden="true" style="width: 10px; height: 10px; border-radius: 2px; background: #9A5200; transform: rotate(45deg); flex: none"></span>
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 14px; font-weight: 600">Waiting for the Keychain</span><span style="font-size: 12px; color: #8A4A00">Unlock this Mac, then try again</span></div>
+      <button style="height: 30px; padding: 0 12px; border-radius: 8px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 13px; color: #1D1D1F; flex: none">Try again</button>
+    </div>
+
+    <div style="border-top: 1px solid #E6E8EC; padding: 11px 16px; display: flex; align-items: center; gap: 12px">
+      <span aria-hidden="true" style="width: 10px; height: 10px; border-radius: 50%; background: #1A7F45; flex: none"></span>
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 14px; font-weight: 600">Connected</span><span style="font-size: 12px; color: #1A7F45; font-weight: 500">utun20 · 198.51.100.17</span></div>
+      <button role="switch" aria-checked="true" aria-label="Disconnect" style="width: 42px; height: 26px; border-radius: 13px; border: none; background: #1A7F45; padding: 3px; display: flex; justify-content: flex-end; flex: none"><span style="width: 20px; height: 20px; border-radius: 50%; background: #FFFFFF; box-shadow: 0 1px 2px rgba(0,0,0,0.3)"></span></button>
+    </div>
+
+    <div style="border-top: 1px solid #E6E8EC; padding: 11px 16px; display: flex; align-items: center; gap: 12px">
+      <span aria-hidden="true" style="width: 10px; height: 10px; border-radius: 50%; background: #1A7F45; flex: none"></span>
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 14px; font-weight: 600">Connected, password not saved</span><span style="font-size: 12px; color: #8A4A00">The Keychain refused it · <a href="window-states.html" style="font-weight: 600; text-decoration: none">Details</a></span></div>
+      <button role="switch" aria-checked="true" aria-label="Disconnect" style="width: 42px; height: 26px; border-radius: 13px; border: none; background: #1A7F45; padding: 3px; display: flex; justify-content: flex-end; flex: none"><span style="width: 20px; height: 20px; border-radius: 50%; background: #FFFFFF; box-shadow: 0 1px 2px rgba(0,0,0,0.3)"></span></button>
+    </div>
+
+    <div style="border-top: 1px solid #E6E8EC; padding: 11px 16px; display: flex; align-items: center; gap: 12px">
+      <span aria-hidden="true" style="width: 10px; height: 10px; border-radius: 50%; border: 2px dashed #1A7F45; box-sizing: border-box; flex: none"></span>
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 14px; font-weight: 600">Reconnecting</span><span style="font-size: 12px; color: #125C32">The tunnel dropped; trying again…</span></div>
+      <button role="switch" aria-checked="true" aria-label="Disconnect" style="width: 42px; height: 26px; border-radius: 13px; border: none; background: #1A7F45; padding: 3px; display: flex; justify-content: flex-end; flex: none"><span style="width: 20px; height: 20px; border-radius: 50%; background: #FFFFFF; box-shadow: 0 1px 2px rgba(0,0,0,0.3)"></span></button>
+    </div>
+
+    <div style="border-top: 1px solid #E6E8EC; padding: 11px 16px; display: flex; align-items: center; gap: 12px">
+      <span aria-hidden="true" style="width: 10px; height: 10px; border-radius: 50%; border: 2px dashed #8A8F98; box-sizing: border-box; flex: none"></span>
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 14px; font-weight: 600">Disconnecting</span><span style="font-size: 12px; color: #5F6368">Releasing what this connection held…</span></div>
+      <button role="switch" aria-checked="false" aria-label="Busy" disabled style="opacity: 0.45; width: 42px; height: 26px; border-radius: 13px; border: none; background: #C4C8CF; padding: 3px; display: flex; justify-content: flex-start; flex: none"><span style="width: 20px; height: 20px; border-radius: 50%; background: #FFFFFF"></span></button>
+    </div>
+
+    <div style="border-top: 1px solid #E6E8EC; padding: 11px 16px; display: flex; align-items: center; gap: 12px; background: #FFF8EC">
+      <span aria-hidden="true" style="width: 10px; height: 10px; border-radius: 2px; background: #9A5200; transform: rotate(45deg); flex: none"></span>
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 14px; font-weight: 600">Cleanup still owed</span><span style="font-size: 12px; color: #8A4A00">The helper has not released this profile yet</span></div>
+      <button style="height: 30px; padding: 0 12px; border-radius: 8px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 13px; color: #1D1D1F; flex: none">Retry</button>
+    </div>
+
+    <div style="border-top: 1px solid #E6E8EC; padding: 11px 16px; display: flex; align-items: center; gap: 12px">
+      <svg aria-hidden="true" width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="#B3261E" stroke-width="2.4" stroke-linecap="round" style="flex: none"><path d="M2 2l8 8M10 2l-8 8"/></svg>
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 14px; font-weight: 600">Couldn't connect</span><span style="font-size: 12px; color: #B3261E; font-weight: 500">Password rejected · <a href="window-failed.html" style="font-weight: 600; text-decoration: none">Details</a></span></div>
+      <button style="height: 30px; padding: 0 12px; border-radius: 8px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 13px; color: #1D1D1F; flex: none">Connect</button>
+    </div>
+
+    <div style="border-top: 1px solid #E6E8EC; padding: 11px 16px; display: flex; align-items: center; gap: 12px">
+      <span aria-hidden="true" style="width: 10px; height: 10px; border-radius: 50%; border: 2px solid #8A8F98; box-sizing: border-box; flex: none"></span>
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 14px; font-weight: 600; color: #4A4F57">Can't connect right now</span><span style="font-size: 12px; color: #5F6368">The reason is always shown: engine not installed, helper not ready, or settings incomplete</span></div>
+      <button role="switch" aria-checked="false" aria-label="Unavailable" disabled style="opacity: 0.45; width: 42px; height: 26px; border-radius: 13px; border: none; background: #C4C8CF; padding: 3px; display: flex; justify-content: flex-start; flex: none"><span style="width: 20px; height: 20px; border-radius: 50%; background: #FFFFFF"></span></button>
+    </div>
+  </div>
+
+  <div style="background: #FFFFFF; border: 1px solid #B9BEC7; border-radius: 14px; padding: 22px 20px; display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center">
+    <span style="font-size: 14px; font-weight: 650">No VPNs yet</span>
+    <span style="font-size: 12.5px; line-height: 1.45; color: #5F6368; max-width: 300px">Empty popover. Storage trouble shows here too, as "Profile storage needs attention" with an Open button.</span>
+    <a href="editor-general.html" style="height: 32px; padding: 0 16px; border-radius: 8px; background: #0B63CE; color: #FFFFFF; font-size: 13px; font-weight: 600; display: flex; align-items: center; text-decoration: none">Add a VPN</a>
+  </div>
+</div>
+
+</body>
+</html>

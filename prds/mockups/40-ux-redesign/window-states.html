@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Window, every profile status</title>
+</head>
+<body>
+
+<style>
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased;background:#FFFFFF}
+a{color:#0B63CE}a:hover{color:#084A9C}
+button,input{font-family:inherit}
+button{cursor:pointer}
+</style>
+
+<div style="min-height: 1320px; box-sizing: border-box; padding: 28px 32px 36px; display: flex; flex-direction: column; gap: 20px; color: #1D1D1F">
+  <header style="display: flex; flex-direction: column; gap: 4px; max-width: 720px">
+    <h1 style="margin: 0; font-size: 24px; font-weight: 700">Profile status card, every state</h1>
+    <span style="font-size: 13px; line-height: 1.5; color: #5F6368">The card at the top of a profile page. It always answers three things: what is happening, why, and the one thing you can do next.</span>
+  </header>
+
+  <div style="display: flex; flex-wrap: wrap; gap: 16px">
+
+    <section style="flex: 1 1 420px; min-width: 0; background: #EFF5FD; border: 1px solid #BBD3F2; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px">
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px"><span style="font-size: 16px; font-weight: 650; color: #0B4FA3">Connecting</span><button style="height: 30px; padding: 0 12px; border-radius: 8px; border: 1px solid #C4C8CF; background: #FFFFFF; font-size: 13px; color: #1D1D1F">Cancel</button></div>
+      <span style="font-size: 13px; line-height: 1.5">Contacting vpn.example.com:443. The first server did not answer, so this is the backup.</span>
+      <div role="img" aria-label="In progress" style="height: 4px; border-radius: 2px; background: #C9DBF3; overflow: hidden"><span style="display: block; width: 40%; height: 100%; background: #0B63CE"></span></div>
+    </section>
+
+    <section style="flex: 1 1 420px; min-width: 0; background: #FFF6E6; border: 1px solid #EBCB94; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px">
+      <span style="font-size: 16px; font-weight: 650; color: #5C3200">Enter your password</span>
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px">
+        <input type="password" aria-label="Login password" value="example" style="flex: 1 1 180px; min-width: 0; height: 34px; border: 1px solid #C4C8CF; border-radius: 8px; padding: 0 10px; font-size: 14px; box-sizing: border-box">
+        <label style="display: flex; align-items: center; gap: 6px; font-size: 13px"><input type="checkbox"> Remember</label>
+        <button style="height: 34px; padding: 0 14px; border-radius: 8px; border: none; background: #0B63CE; font-size: 13px; font-weight: 600; color: #FFFFFF">Connect</button>
+        <button style="height: 34px; padding: 0 12px; border-radius: 8px; border: 1px solid #C4C8CF; background: #FFFFFF; font-size: 13px; color: #1D1D1F">Cancel</button>
+      </div>
+      <span style="font-size: 12px; color: #5F6368">Asked by Zeo on this Mac. A server's own question is shown separately, labelled as coming from the server.</span>
+    </section>
+
+    <section style="flex: 1 1 420px; min-width: 0; background: #FFF6E6; border: 1px solid #EBCB94; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px">
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px"><span style="font-size: 16px; font-weight: 650; color: #5C3200">Waiting for the Keychain</span><div style="display: flex; gap: 8px"><button style="height: 30px; padding: 0 12px; border-radius: 8px; border: none; background: #0B63CE; font-size: 13px; font-weight: 600; color: #FFFFFF">Try again</button><button style="height: 30px; padding: 0 12px; border-radius: 8px; border: 1px solid #C4C8CF; background: #FFFFFF; font-size: 13px; color: #1D1D1F">Cancel</button></div></div>
+      <span style="font-size: 13px; line-height: 1.5">The saved password could not be read because the Keychain is locked. Unlock this Mac, then try again. Your saved password is not wrong, so nothing asks you to retype it.</span>
+    </section>
+
+    <section style="flex: 1 1 420px; min-width: 0; background: #EFF5FD; border: 1px solid #BBD3F2; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px">
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px"><span style="font-size: 16px; font-weight: 650; color: #0B4FA3">Finishing sign-in</span><button style="height: 30px; padding: 0 12px; border-radius: 8px; border: 1px solid #C4C8CF; background: #FFFFFF; font-size: 13px; color: #1D1D1F">Cancel</button></div>
+      <span style="font-size: 13px; line-height: 1.5">The server accepted you. Zeo is saving what you chose to remember, then bringing the tunnel up.</span>
+    </section>
+
+    <section style="flex: 1 1 420px; min-width: 0; background: #EEF7F1; border: 1px solid #BFDFCB; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px">
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px"><span style="font-size: 16px; font-weight: 650; color: #125C32">Connected</span><button style="height: 30px; padding: 0 12px; border-radius: 8px; border: 1px solid #1D1D1F; background: #1D1D1F; font-size: 13px; font-weight: 600; color: #FFFFFF">Disconnect</button></div>
+      <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; background: #FFF6E6; border: 1px solid #EBCB94; border-radius: 8px; padding: 8px 12px">
+        <span style="font-size: 12.5px; line-height: 1.45; flex: 1 1 220px">Your new password could not be saved. The one saved before is unchanged.</span>
+        <button style="height: 28px; padding: 0 12px; border-radius: 7px; border: 1px solid #C9A56A; background: #FFFFFF; font-size: 12.5px; color: #1D1D1F">Retry save</button>
+      </div>
+    </section>
+
+    <section style="flex: 1 1 420px; min-width: 0; background: #EEF7F1; border: 1px dashed #5FA57C; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px">
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px"><span style="font-size: 16px; font-weight: 650; color: #125C32">Reconnecting</span><button style="height: 30px; padding: 0 12px; border-radius: 8px; border: 1px solid #1D1D1F; background: #1D1D1F; font-size: 13px; font-weight: 600; color: #FFFFFF">Disconnect</button></div>
+      <span style="font-size: 13px; line-height: 1.5">The tunnel dropped and Zeo is bringing it back. Addresses on this VPN do not answer until it returns.</span>
+    </section>
+
+    <section style="flex: 1 1 420px; min-width: 0; background: #F3F4F6; border: 1px solid #D5D8DE; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px">
+      <span style="font-size: 16px; font-weight: 650; color: #3C4047">Disconnecting</span>
+      <span style="font-size: 13px; line-height: 1.5">Stopping the tunnel and releasing what this connection held. No action is offered until this finishes.</span>
+    </section>
+
+    <section style="flex: 1 1 420px; min-width: 0; background: #FFF6E6; border: 1px solid #EBCB94; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px">
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px"><span style="font-size: 16px; font-weight: 650; color: #5C3200">Cleanup still owed</span><button style="height: 30px; padding: 0 12px; border-radius: 8px; border: none; background: #0B63CE; font-size: 13px; font-weight: 600; color: #FFFFFF">Retry cleanup</button></div>
+      <span style="font-size: 13px; line-height: 1.5">The VPN is down, but the helper has not confirmed it released this profile's network resources. You can still connect by hand; automatic reconnect waits until this is cleared.</span>
+      <span style="font-size: 12px; font-family: ui-monospace,'SF Mono',Menlo,monospace; color: #3C4047">Helper did not answer · last tried 20 s ago</span>
+    </section>
+
+    <section style="flex: 1 1 420px; min-width: 0; background: #FDF1EF; border: 1px solid #EBBDB7; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px">
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px"><span style="font-size: 16px; font-weight: 650; color: #8C1D17">Password rejected</span><div style="display: flex; gap: 8px"><button style="height: 30px; padding: 0 12px; border-radius: 8px; border: none; background: #0B63CE; font-size: 13px; font-weight: 600; color: #FFFFFF">Replace saved password…</button></div></div>
+      <span style="font-size: 13px; line-height: 1.5">The server refused the saved password. Zeo will not send it again by itself, so your account is not locked out by retries.</span>
+    </section>
+
+    <section style="flex: 1 1 420px; min-width: 0; background: #F3F4F6; border: 1px solid #D5D8DE; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px">
+      <span style="font-size: 16px; font-weight: 650; color: #3C4047">Can't connect: OpenVPN engine not installed</span>
+      <span style="font-size: 13px; line-height: 1.5">This build does not include the OpenVPN engine. The profile is kept and will work once it does. Other reasons shown the same way: helper not ready, settings incomplete, storage being recovered.</span>
+    </section>
+
+    <section style="flex: 1 1 420px; min-width: 0; background: #FFFFFF; border: 1px solid #D5D8DE; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px">
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px"><span style="font-size: 16px; font-weight: 650">Disconnected</span><button style="height: 30px; padding: 0 16px; border-radius: 8px; border: none; background: #0B63CE; font-size: 13px; font-weight: 600; color: #FFFFFF">Connect</button></div>
+      <span style="font-size: 13px; line-height: 1.5; color: #5F6368">Ready to connect.</span>
+    </section>
+  </div>
+
+  <div style="display: flex; flex-wrap: wrap; gap: 16px">
+    <section style="flex: 1 1 420px; min-width: 0; border: 1px solid #D5D8DE; border-radius: 14px; padding: 20px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 10px 30px rgba(20,24,32,0.14)">
+      <span style="font-size: 12px; font-weight: 600; color: #5F6368; letter-spacing: 0.04em">DIALOG</span>
+      <span style="font-size: 16px; font-weight: 650">Delete Lab?</span>
+      <span style="font-size: 13px; line-height: 1.5">Any connection is stopped, then its saved credentials and its helper lease are cleaned up. If a cleanup step fails, the profile stays under Pending deletion until it finishes. This cannot be undone.</span>
+      <div style="display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px"><button style="height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 13px; color: #1D1D1F">Cancel</button><button style="height: 32px; padding: 0 14px; border-radius: 8px; border: none; background: #B3261E; font-size: 13px; font-weight: 600; color: #FFFFFF">Delete profile</button></div>
+    </section>
+
+    <section style="flex: 1 1 420px; min-width: 0; border: 1px solid #E1E4E9; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px">
+      <span style="font-size: 12px; font-weight: 600; color: #5F6368; letter-spacing: 0.04em">PENDING DELETION, SHOWN IN THE SIDEBAR UNTIL DONE</span>
+      <span style="font-size: 16px; font-weight: 650">Lab is being deleted</span>
+      <div style="display: flex; flex-direction: column; gap: 6px; font-size: 13px">
+        <div style="display: flex; gap: 8px; align-items: baseline"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#1A7F45" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Removed from your profiles</span></div>
+        <div style="display: flex; gap: 8px; align-items: baseline"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#1A7F45" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Saved password removed from the Keychain</span></div>
+        <div style="display: flex; gap: 8px; align-items: baseline"><span aria-hidden="true" style="width: 12px; text-align: center; font-weight: 700; color: #8A4A00; flex: none">!</span><span style="color: #5C3200; font-weight: 500">Helper lease not released yet: the helper did not answer</span></div>
+      </div>
+      <div><button style="height: 30px; padding: 0 12px; border-radius: 8px; border: 1px solid #D5D8DE; background: #FFFFFF; font-size: 13px; color: #1D1D1F">Retry</button></div>
+    </section>
+  </div>
+</div>
+
+</body>
+</html>
