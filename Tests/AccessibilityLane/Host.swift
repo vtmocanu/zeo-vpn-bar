@@ -36,6 +36,9 @@ struct FixtureView: View {
                         StatusCardView(display: card, perform: { _ in }, retryTitle: {}, content: {}).disabled(true)
                     }
                 }
+                GroupBox("Production Helper page") {
+                    ScrollView { HelperPageView(model: model) }.frame(height: 300).disabled(true)
+                }
                 GroupBox("Production setup page") {
                     SetupView(model: model) { _ in }.frame(height: 900).disabled(true)
                 }

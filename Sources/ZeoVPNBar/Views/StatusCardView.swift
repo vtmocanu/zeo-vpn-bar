@@ -49,13 +49,7 @@ struct StatusCardView<RetryTitle: View, Content: View>: View {
             }
             content
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(display.tone.color.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(display.tone.color.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: isRecovering ? [4, 3] : []))
-        }
+        .toneCard(display.tone, dashed: isRecovering)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Status")
     }
@@ -105,6 +99,17 @@ struct StatusCardView<RetryTitle: View, Content: View>: View {
 }
 
 extension View {
+    /// The tinted box of a card that shows a state.
+    func toneCard(_ tone: StatusCardDisplay.Tone, dashed: Bool = false) -> some View {
+        padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(tone.color.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(tone.color.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: dashed ? [4, 3] : []))
+            }
+    }
+
     /// The bordered box around one group of a page.
     func pageCard() -> some View {
         padding(16)

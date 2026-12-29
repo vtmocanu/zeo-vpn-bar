@@ -55,7 +55,7 @@ Remove both endpoints and Save: "Add between 1 and 16 endpoints." Add one endpoi
 
 Lane: unsigned Development shows the "not included" state only. The explicit signed local app supplies the live helper path; the remaining negative states and their actions need separate measurements.
 
-Expected: the popover shows "Helper: not included in this build"; the main window's helper banner, or step 1 of the setup page while there are no profiles, reads "The privileged helper is not part of this build. Profile editing is available; connecting is not."; no helper action button appears; New Profile and Edit still work, and without profiles step 2 of the setup page still opens the editor. Automated coverage for the four named states: `Tests/ZeoVPNBarUITests` helper-status and action-table tests.
+Expected: the popover shows "Helper: not included in this build"; step 1 of the setup page, while there are no profiles, reads "The privileged helper is not part of this build. Profile editing is available; connecting is not."; with a profile, Helper in the sidebar opens a page titled "Not included in this build"; no helper action button appears; New Profile and Edit still work, and without profiles step 2 of the setup page still opens the editor. Automated coverage for the four named states: `Tests/ZeoVPNBarUITests` helper-status and action-table tests.
 
 ### 3. Locked Keychain waits without prompting for replacement
 

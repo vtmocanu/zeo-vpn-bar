@@ -4,6 +4,7 @@ import VPNCore
 enum SidebarItem: Hashable {
     case profile(ProfileID)
     case pendingDeletion(ProfileID)
+    case helper
 
     /// The selection once both lists have been read. A deleted profile is
     /// followed to its pending deletion; without one, nothing is selected.

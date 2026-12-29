@@ -16,23 +16,21 @@ struct ProfileDetailView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                header
-                statusCard
-                CertificateWarningView(warning: model.certificateWarning(for: profile))
-                if let details {
-                    let display = ConnectionDetailsDisplay(details)
-                    ConnectionDetailsView(details: display)
-                    DiagnosticsView(lines: display.diagnostics).pageCard()
-                }
-                CredentialsSection(model: model, profileID: profile.id)
-                Button("Delete…", role: .destructive) { confirmingDelete = true }
-                    .disabled(model.profileEditingBlock != nil)
-                    .padding(.top, 8)
+        VStack(alignment: .leading, spacing: 16) {
+            header
+            statusCard
+            CertificateWarningView(warning: model.certificateWarning(for: profile))
+            if let details {
+                let display = ConnectionDetailsDisplay(details)
+                ConnectionDetailsView(details: display)
+                DiagnosticsView(lines: display.diagnostics).pageCard()
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            CredentialsSection(model: model, profileID: profile.id)
+            Button("Delete…", role: .destructive) { confirmingDelete = true }
+                .disabled(model.profileEditingBlock != nil)
+                .padding(.top, 8)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .confirmationDialog(
             Text(verbatim: "Delete " + DisplayText.sanitize(profile.displayName) + "?"), isPresented: $confirmingDelete
         ) {

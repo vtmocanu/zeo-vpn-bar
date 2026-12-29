@@ -103,7 +103,7 @@ gives the manual restart and its risk (issue #29).
    Helper. The local host reported `.notFound` before its first registration,
    with no background-task registration record. A thrown registration call is
    resolved using refreshed status: approval-required or ready suppresses the
-   registration-failure banner, including on a later activation or refresh;
+   registration-failure message on the Helper page, including on a later activation or refresh;
    absent or unavailable status keeps it visible. Other messages are retained.
    Connect stays
    gated until approval and healthy XPC.

@@ -10,6 +10,7 @@ enum AccessibilityRole: String {
     /// Only the main window, light and dark; the argument names the active one.
     case mainWindow = "--main-window"
     /// Shows a window for a few seconds and checks the editor's sheet by itself.
+    /// With the argument "data" it only prepares the data and shows no window.
     case setupSheet = "--setup-sheet"
     case client = "--ax-client"
     case livePermissions = "--live-permissions"
@@ -50,8 +51,9 @@ do {
         guard CommandLine.arguments.count == 3, let active = MainWindowAppearance(rawValue: CommandLine.arguments[2]) else { exit(64) }
         try runAXHost { MainWindowHost(directory: $0, active: active) }
     case .setupSheet:
-        guard CommandLine.arguments.count == 2 else { exit(64) }
-        try runAXHost(SetupSheetHost.init)
+        let dataOnly = CommandLine.arguments.dropFirst(2) == ["data"]
+        guard CommandLine.arguments.count == 2 || dataOnly else { exit(64) }
+        try runAXHost { SetupSheetHost(directory: $0, dataOnly: dataOnly) }
     case .client:
         guard (3...4).contains(CommandLine.arguments.count), let pid = Int32(CommandLine.arguments[2]), pid > 1 else { exit(64) }
         let appPID: Int32?

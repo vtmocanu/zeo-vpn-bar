@@ -76,13 +76,18 @@ enum AXFixtures {
         sanitizedValues + [diagnostic, "Connection details", "Diagnostics", "Received, not applied", "192.0.2.10/32", "1400", "domain.example.com", overdraw,
                            "Server asks a question", "utun256 · 192.0.2.10", "Answer, AX-profile B",
                            "Reported by the VPN gateway", "Waiting for the Keychain", "Try again",
-                           FailureCopy(.pinMismatch).explanation, "Cancel reconnecting"] + setupTexts + [certificateWarning]
+                           FailureCopy(.pinMismatch).explanation, "Cancel reconnecting"] + setupTexts + helperTexts + [certificateWarning]
     }
     /// The setup page of a model that was never started: no helper yet.
     static var setupTexts: [String] {
         let setup = SetupDisplay(helperStatus: .unavailable)
         return [setup.helper, setup.addVPN, setup.connect].map(\.accessibilityLabel)
             + [SetupChoice.openVPN.title, SetupChoice.openVPN.text(importsCertificates: true)]
+    }
+    /// The Helper page of the same model.
+    static var helperTexts: [String] {
+        let page = HelperPageDisplay(status: .unavailable)
+        return [page.title, page.body]
     }
     static let certificateWarning = "Client certificate expires today"
     static func form() throws -> GatewayAuthForm {
