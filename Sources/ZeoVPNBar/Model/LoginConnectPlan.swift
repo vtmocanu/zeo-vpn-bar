@@ -47,8 +47,8 @@ struct LoginConnectPlan: Equatable, Sendable {
     /// cleanup records are ready, so the control stands for all of them.
     mutating func step(at now: ContinuousClock.Instant, control: (ProfileID) -> ConnectControl?) -> Step {
         let controls = waiting.compactMap { id in control(id).map { (id: id, control: $0) } }
-            // It already has an attempt, so there is nothing left to do for it.
-            .filter { $0.control != .cancel && $0.control != .disconnect }
+            // It already has an attempt, also one that is ending: out for good.
+            .filter { ![.cancel, .disconnect, .unavailable(.busy)].contains($0.control) }
         waiting = controls.map(\.id)
         guard now < deadline else {
             waiting = []
