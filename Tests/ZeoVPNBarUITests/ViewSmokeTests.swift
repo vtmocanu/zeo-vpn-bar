@@ -26,7 +26,8 @@ struct ViewSmokeTests {
 
         await h.model.connect(a.id)
         #expect(await h.awaitState(a.id) { $0.isPrompting })
-        Self.host(CredentialPromptView(model: h.model, profileID: a.id))
+        let attemptID = try #require(h.state(a.id)?.attemptID)
+        Self.host(CredentialPromptView(model: h.model, profileID: a.id, attemptID: attemptID))
         Self.host(ProfileDetailView(model: h.model, profile: a) {})
     }
 
