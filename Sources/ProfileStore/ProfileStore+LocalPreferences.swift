@@ -1,0 +1,120 @@
+import Foundation
+import VPNCore
+
+/// What the preferences file held when it was last read or written.
+enum LocalPreferencesFile: Equatable, Sendable {
+    case missing
+    case tree(LocalPreferencesTree)
+    case unreadable
+    case newerVersion
+}
+
+/// The local preferences file. It lives in this actor so that restoring
+/// profiles cannot skip clearing the automatic flags. A problem here never
+/// changes ``LoadState`` or blocks profiles.
+extension ProfileStore {
+    public var localPreferences: LocalPreferences {
+        switch localPreferencesFile {
+        case .missing: return LocalPreferences(condition: .ready, tree: LocalPreferencesTree())
+        case .tree(let tree): return LocalPreferences(condition: .ready, tree: pruned(tree))
+        case .unreadable: return LocalPreferences(condition: .unreadable, tree: LocalPreferencesTree())
+        case .newerVersion: return LocalPreferences(condition: .newerVersion, tree: LocalPreferencesTree())
+        }
+    }
+
+    /// A failure can still leave the new value on disk; read
+    /// ``localPreferences`` again after one.
+    public func setReconnectAutomatically(_ value: Bool, for profileID: ProfileID) throws {
+        guard try profile(id: profileID) != nil else { throw ProfileStoreError.profileNotFound }
+        var tree = pruned(try editableLocalPreferences())
+        tree.setAutomaticFlag(.reconnectAutomatically, of: profileID, to: value)
+        try persistLocalPreferences(tree)
+    }
+
+    /// Reads the file without ever writing it.
+    func loadLocalPreferences() {
+        let outcome = try? POSIXFile.read(
+            at: paths.localPreferencesFile, cap: LocalPreferencesTree.maximumFileBytes
+        )
+        switch outcome {
+        case .missing?:
+            localPreferencesFile = .missing
+        case .data(let data)?:
+            switch LocalPreferencesTree.decode(data) {
+            case .tree(let tree): localPreferencesFile = .tree(tree)
+            case .newerVersion: localPreferencesFile = .newerVersion
+            case .invalid: localPreferencesFile = .unreadable
+            }
+        case .oversize?, .notRegularFile?, nil:
+            localPreferencesFile = .unreadable
+        }
+    }
+
+    /// Drops every automatic flag and confirms the write. A restore calls
+    /// this before it touches the profile files and stops if it throws, so a
+    /// restored profile never regains an old automatic action.
+    ///
+    /// An existing file is written even when it shows no flag: an earlier
+    /// clear may have been renamed into place without being confirmed.
+    func clearAutomaticActionsForRestore() throws {
+        loadLocalPreferences()
+        if localPreferencesFile == .missing { return }
+        var tree = try editableLocalPreferences()
+        tree.removeAutomaticActions()
+        try persistLocalPreferences(tree)
+    }
+
+    /// The tree to change, from the file as it is now: what was read at load
+    /// may be out of date, and must not replace a newer file. An unreadable
+    /// file is kept aside first.
+    private func editableLocalPreferences() throws -> LocalPreferencesTree {
+        loadLocalPreferences()
+        switch localPreferencesFile {
+        case .missing: return LocalPreferencesTree()
+        case .tree(let tree): return tree
+        case .newerVersion: throw LocalPreferencesError.newerVersion
+        case .unreadable:
+            try POSIXFile.copyFile(
+                from: paths.localPreferencesFile,
+                to: paths.localPreferencesQuarantineURL(timestamp: timestamp())
+            )
+            try POSIXFile.fsyncDirectory(paths.storeDirectory)
+            return LocalPreferencesTree()
+        }
+    }
+
+    private func persistLocalPreferences(_ tree: LocalPreferencesTree) throws {
+        let data = tree.encoded()
+        guard data.count <= LocalPreferencesTree.maximumFileBytes else { throw LocalPreferencesError.tooLarge }
+        do {
+            // No backup: an old flag must not come back from one.
+            try writer.writeAtomically(
+                data,
+                to: paths.localPreferencesFile,
+                backup: nil,
+                directory: paths.storeDirectory,
+                preserveExistingPrimaryAsBackup: false,
+                readCap: LocalPreferencesTree.maximumFileBytes,
+                verify: { written in
+                    guard LocalPreferencesTree.decode(written) == .tree(tree) else {
+                        throw ProfileStoreError.writeVerificationFailed
+                    }
+                }
+            )
+        } catch {
+            // The writer can fail after the rename.
+            loadLocalPreferences()
+            throw error
+        }
+        localPreferencesFile = .tree(tree)
+    }
+
+    /// Without entries of unknown profiles. While the profile file is in
+    /// recovery the catalog is empty, so nothing is dropped then.
+    private func pruned(_ tree: LocalPreferencesTree) -> LocalPreferencesTree {
+        guard state == .ready else { return tree }
+        var tree = tree
+        tree.removeProfiles(except: Set(catalog.profiles.map(\.id.rawValue)))
+        return tree
+    }
+}

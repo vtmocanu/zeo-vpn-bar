@@ -1,0 +1,351 @@
+import Foundation
+import Testing
+import VPNCore
+@testable import ProfileStore
+
+/// A store with profiles A and B whose profile file can be made unreadable,
+/// and whose writer fails on demand.
+private struct PreferencesHarness {
+    let base = Fixtures.makeBase()
+    let files: StoreFiles
+    let idA: ProfileID
+    let idB: ProfileID
+    private let faults = Faults()
+
+    /// The phases to fail at, consumed by the next writes in order.
+    private final class Faults: @unchecked Sendable {
+        private let lock = NSLock()
+        private var pending: [AtomicFileWriter.Phase] = []
+
+        func add(_ phase: AtomicFileWriter.Phase) { lock.withLock { pending.append(phase) } }
+        func check(_ phase: AtomicFileWriter.Phase) throws {
+            try lock.withLock {
+                guard pending.first == phase else { return }
+                pending.removeFirst()
+                throw ProfileStoreError.ioFailure(code: EIO)
+            }
+        }
+    }
+
+    init() async throws {
+        files = StoreFiles(base: base)
+        idA = try #require(ProfileID(rawValue: Fixtures.idA))
+        idB = try #require(ProfileID(rawValue: Fixtures.idB))
+        let store = try await open()
+        try await store.upsert(Fixtures.profile(id: Fixtures.idA, name: "Work VPN"))
+        try await store.upsert(Fixtures.profile(id: Fixtures.idB, name: "Profile B"))
+    }
+
+    var file: URL { files.paths.localPreferencesFile }
+
+    func open() async throws -> ProfileStore {
+        let faults = faults
+        let writer = AtomicFileWriter(failureHook: { try faults.check($0) })
+        let store = ProfileStore(paths: files.paths, migrators: [], writer: writer)
+        try await store.load()
+        return store
+    }
+
+    func failNextWrite(at phase: AtomicFileWriter.Phase) {
+        faults.add(phase)
+    }
+
+    func write(_ text: String) throws { try Data(text.utf8).write(to: file) }
+    func text() throws -> String { String(decoding: try Data(contentsOf: file), as: UTF8.self) }
+    func corruptProfiles() throws { try files.writeProfiles("not json") }
+
+    func keptCopies() throws -> [Data] {
+        try FileManager.default.contentsOfDirectory(at: files.paths.storeDirectory, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix("local-preferences.corrupt-") }
+            .map { try Data(contentsOf: $0) }
+    }
+
+    /// Both profiles with the option on, plus keys this build does not know.
+    func writeFlagsAndUnknownKeys() throws {
+        try write("""
+        {"app":{"later":[1,2.50,null]},"future":true,"profiles":{\
+        "\(Fixtures.idA)":{"automatic":{"laterFlag":true,"reconnectAutomatically":true},"label":"a \\"b\\" \\u0001\\n"},\
+        "\(Fixtures.idB)":{"automatic":{"reconnectAutomatically":true}}},"schemaVersion":1}
+        """)
+    }
+}
+
+@Test
+func aMissingPreferencesFileReadsAsDefaultsAndLoadingWritesNothing() async throws {
+    let h = try await PreferencesHarness()
+    let store = try await h.open()
+    let preferences = await store.localPreferences
+    #expect(preferences.condition == .ready)
+    #expect(!preferences.reconnectAutomatically(h.idA))
+    #expect(!FileManager.default.fileExists(atPath: h.file.path))
+}
+
+@Test
+func theOptionIsKeptPerProfileAcrossAReload() async throws {
+    let h = try await PreferencesHarness()
+    try await h.open().setReconnectAutomatically(true, for: h.idA)
+    #expect(try h.text() == """
+    {"app":{},"profiles":{"\(Fixtures.idA)":{"automatic":{"reconnectAutomatically":true}}},"schemaVersion":1}
+    """)
+    let mode = try FileManager.default.attributesOfItem(atPath: h.file.path)[.posixPermissions] as? Int
+    #expect(mode == 0o600)
+
+    let store = try await h.open()
+    #expect(await store.localPreferences.reconnectAutomatically(h.idA))
+    #expect(await !store.localPreferences.reconnectAutomatically(h.idB))
+    try await store.setReconnectAutomatically(false, for: h.idA)
+    #expect(await !store.localPreferences.reconnectAutomatically(h.idA))
+}
+
+@Test
+func anUnknownProfileCannotGetTheOption() async throws {
+    let h = try await PreferencesHarness()
+    let store = try await h.open()
+    let stranger = try #require(ProfileID(rawValue: Fixtures.idC))
+    await #expect(throws: ProfileStoreError.profileNotFound) {
+        try await store.setReconnectAutomatically(true, for: stranger)
+    }
+}
+
+@Test
+func anEditKeepsKeysThisBuildDoesNotKnow() async throws {
+    let h = try await PreferencesHarness()
+    try h.writeFlagsAndUnknownKeys()
+    let before = try h.text()
+    let store = try await h.open()
+    try await store.setReconnectAutomatically(true, for: h.idA)
+    #expect(try h.text() == before)
+    try await store.setReconnectAutomatically(false, for: h.idB)
+    #expect(try h.text() == before.replacingOccurrences(
+        of: #""\#(Fixtures.idB)":{"automatic":{"reconnectAutomatically":true}}"#,
+        with: #""\#(Fixtures.idB)":{"automatic":{"reconnectAutomatically":false}}"#
+    ))
+}
+
+@Test
+func aWrongTypeReadsAsTheDefault() async throws {
+    let h = try await PreferencesHarness()
+    try h.write("""
+    {"profiles":{"\(Fixtures.idA)":{"automatic":{"reconnectAutomatically":1}},"\(Fixtures.idB)":7},"schemaVersion":1}
+    """)
+    let store = try await h.open()
+    #expect(await store.localPreferences.condition == .ready)
+    #expect(await !store.localPreferences.reconnectAutomatically(h.idA))
+    #expect(await !store.localPreferences.reconnectAutomatically(h.idB))
+}
+
+@Test(arguments: ["", "not json", "[]", #"{"schemaVersion":0}"#, #"{"schemaVersion":1,"profiles":[]}"#])
+func anUnreadableFileIsKeptAsideAtTheFirstChange(contents: String) async throws {
+    let h = try await PreferencesHarness()
+    try h.write(contents)
+    let store = try await h.open()
+    #expect(await store.state == .ready)
+    #expect(await store.localPreferences.condition == .unreadable)
+    #expect(try h.text() == contents)
+    #expect(try h.keptCopies().isEmpty)
+
+    try await store.setReconnectAutomatically(true, for: h.idA)
+    #expect(try h.keptCopies() == [Data(contents.utf8)])
+    #expect(await store.localPreferences.condition == .ready)
+    #expect(await store.localPreferences.reconnectAutomatically(h.idA))
+}
+
+@Test
+func anOversizeFileIsUnreadableAndKeptWhole() async throws {
+    let h = try await PreferencesHarness()
+    let large = String(repeating: " ", count: LocalPreferencesTree.maximumFileBytes) + #"{"schemaVersion":1}"#
+    try h.write(large)
+    let store = try await h.open()
+    #expect(await store.localPreferences.condition == .unreadable)
+    try await store.setReconnectAutomatically(true, for: h.idA)
+    #expect(try h.keptCopies() == [Data(large.utf8)])
+}
+
+@Test
+func anUnreadableFileThatCannotBeKeptIsNotReplaced() async throws {
+    let h = try await PreferencesHarness()
+    let target = h.base.appendingPathComponent("elsewhere.json")
+    try Data("{}".utf8).write(to: target)
+    try FileManager.default.createSymbolicLink(at: h.file, withDestinationURL: target)
+    let store = try await h.open()
+    await #expect(throws: (any Error).self) { try await store.setReconnectAutomatically(true, for: h.idA) }
+    #expect(try FileManager.default.destinationOfSymbolicLink(atPath: h.file.path) == target.path)
+}
+
+@Test
+func aNewerFileReadsAsDefaultsAndIsNotChanged() async throws {
+    let h = try await PreferencesHarness()
+    let newer = #"{"schemaVersion":2,"profiles":{"\#(Fixtures.idA)":{"automatic":{"reconnectAutomatically":true}}}}"#
+    try h.write(newer)
+    let store = try await h.open()
+    #expect(await store.localPreferences.condition == .newerVersion)
+    #expect(await !store.localPreferences.reconnectAutomatically(h.idA))
+    await #expect(throws: LocalPreferencesError.newerVersion) {
+        try await store.setReconnectAutomatically(true, for: h.idA)
+    }
+    #expect(try h.text() == newer)
+}
+
+@Test
+func aChangeThatWouldExceedTheBoundIsRefused() async throws {
+    let h = try await PreferencesHarness()
+    let filler = String(repeating: "x", count: LocalPreferencesTree.maximumFileBytes - 60)
+    let full = #"{"app":{"f":"\#(filler)"},"profiles":{},"schemaVersion":1}"#
+    try h.write(full)
+    let store = try await h.open()
+    #expect(await store.localPreferences.condition == .ready)
+    await #expect(throws: LocalPreferencesError.tooLarge) {
+        try await store.setReconnectAutomatically(true, for: h.idA)
+    }
+    #expect(try h.text() == full)
+}
+
+@Test
+func entriesOfUnknownProfilesGoWithTheNextEditButNotDuringRecovery() async throws {
+    let h = try await PreferencesHarness()
+    try h.write("""
+    {"profiles":{"\(Fixtures.idA)":{"automatic":{"reconnectAutomatically":true}},"\(Fixtures.idC)":{}},"schemaVersion":1}
+    """)
+    let store = try await h.open()
+    try await store.setReconnectAutomatically(true, for: h.idB)
+    #expect(try !h.text().contains(Fixtures.idC))
+    #expect(await store.localPreferences.reconnectAutomatically(h.idA))
+
+    try h.corruptProfiles()
+    let recovering = try await h.open()
+    #expect(await recovering.localPreferences.reconnectAutomatically(h.idA))
+}
+
+@Test
+func aWriteThatFailsAfterTheRenameIsReadBack() async throws {
+    let h = try await PreferencesHarness()
+    let store = try await h.open()
+    h.failNextWrite(at: .afterRename)
+    await #expect(throws: (any Error).self) { try await store.setReconnectAutomatically(true, for: h.idA) }
+    #expect(await store.localPreferences.reconnectAutomatically(h.idA))
+    h.failNextWrite(at: .beforeRename)
+    await #expect(throws: (any Error).self) { try await store.setReconnectAutomatically(false, for: h.idA) }
+    #expect(await store.localPreferences.reconnectAutomatically(h.idA))
+}
+
+// MARK: Restoring profiles
+
+@Test
+func aRestoreClearsEveryAutomaticFlagAndKeepsTheRest() async throws {
+    let h = try await PreferencesHarness()
+    try h.writeFlagsAndUnknownKeys()
+    try h.corruptProfiles()
+    let store = try await h.open()
+    try await store.restoreFromValidatedBackup()
+
+    #expect(await store.state == .ready)
+    #expect(await !store.localPreferences.reconnectAutomatically(h.idA))
+    #expect(try h.text() == """
+    {"app":{"later":[1,2.50,null]},"future":true,"profiles":{\
+    "\(Fixtures.idA)":{"label":"a \\"b\\" \\u0001\\n"},"\(Fixtures.idB)":{}},"schemaVersion":1}
+    """)
+}
+
+@Test
+func aRestoreWithoutAPreferencesFileCreatesNone() async throws {
+    let h = try await PreferencesHarness()
+    try h.corruptProfiles()
+    let store = try await h.open()
+    try await store.restoreFromValidatedBackup()
+    #expect(!FileManager.default.fileExists(atPath: h.file.path))
+}
+
+@Test
+func aClearThatFailsRefusesTheRestoreEvenOnTheSecondCall() async throws {
+    let h = try await PreferencesHarness()
+    try h.writeFlagsAndUnknownKeys()
+    try h.corruptProfiles()
+    let corrupt = try h.files.readProfiles()
+    let store = try await h.open()
+
+    // The flags already look cleared after the first fault. The second call
+    // must still write and confirm, not skip to the profiles.
+    for _ in 0..<2 {
+        h.failNextWrite(at: .afterRename)
+        await #expect(throws: (any Error).self) { try await store.restoreFromValidatedBackup() }
+        #expect(await store.state != .ready)
+        #expect(await !store.localPreferences.reconnectAutomatically(h.idA))
+        #expect(try h.files.readProfiles() == corrupt)
+    }
+    try await store.restoreFromValidatedBackup()
+    #expect(await store.state == .ready)
+}
+
+@Test
+func aStopBetweenTheTwoWritesLeavesTheFlagsClearedAndTheOldProfiles() async throws {
+    let h = try await PreferencesHarness()
+    try h.writeFlagsAndUnknownKeys()
+    try h.corruptProfiles()
+    let corrupt = try h.files.readProfiles()
+    let first = try await h.open()
+    try await first.clearAutomaticActionsForRestore()
+
+    let store = try await h.open()
+    #expect(try h.files.readProfiles() == corrupt)
+    #expect(await store.state != .ready)
+    #expect(await !store.localPreferences.reconnectAutomatically(h.idA))
+}
+
+@Test
+func aRestoreKeepsAnUnreadableFileAsideAndReplacesIt() async throws {
+    let h = try await PreferencesHarness()
+    try h.write("not json")
+    try h.corruptProfiles()
+    let store = try await h.open()
+    try await store.restoreFromValidatedBackup()
+    #expect(try h.keptCopies() == [Data("not json".utf8)])
+    #expect(await store.localPreferences.condition == .ready)
+}
+
+@Test
+func aRestoreIsRefusedWhenAnUnreadableFileCannotBeKept() async throws {
+    let h = try await PreferencesHarness()
+    let target = h.base.appendingPathComponent("elsewhere.json")
+    try h.corruptProfiles()
+    let corrupt = try h.files.readProfiles()
+    try FileManager.default.createSymbolicLink(at: h.file, withDestinationURL: target)
+    let store = try await h.open()
+    await #expect(throws: (any Error).self) { try await store.restoreFromValidatedBackup() }
+    #expect(await store.state != .ready)
+    #expect(try h.files.readProfiles() == corrupt)
+}
+
+@Test
+func aRestoreAndAnEditUseTheFileAsItIsNow() async throws {
+    let h = try await PreferencesHarness()
+    try h.corruptProfiles()
+    let corrupt = try h.files.readProfiles()
+    let store = try await h.open()
+
+    // Neither file was there at load.
+    try h.write(#"{"schemaVersion":2}"#)
+    await #expect(throws: LocalPreferencesError.newerVersion) { try await store.restoreFromValidatedBackup() }
+    #expect(try h.files.readProfiles() == corrupt)
+    try h.writeFlagsAndUnknownKeys()
+    try await store.restoreFromValidatedBackup()
+    #expect(try !h.text().contains("automatic"))
+
+    try h.write(#"{"schemaVersion":2}"#)
+    await #expect(throws: LocalPreferencesError.newerVersion) {
+        try await store.setReconnectAutomatically(true, for: h.idA)
+    }
+    #expect(try h.text() == #"{"schemaVersion":2}"#)
+}
+
+@Test
+func aRestoreIsRefusedWhenANewerAppWroteThePreferences() async throws {
+    let h = try await PreferencesHarness()
+    try h.write(#"{"schemaVersion":2}"#)
+    try h.corruptProfiles()
+    let corrupt = try h.files.readProfiles()
+    let store = try await h.open()
+    await #expect(throws: LocalPreferencesError.newerVersion) { try await store.restoreFromValidatedBackup() }
+    #expect(await store.state != .ready)
+    #expect(try h.files.readProfiles() == corrupt)
+    #expect(try h.text() == #"{"schemaVersion":2}"#)
+}
