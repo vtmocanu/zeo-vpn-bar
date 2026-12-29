@@ -50,7 +50,14 @@ private final class Sandbox {
     var grant: DNSPilotGrant? {
         (try? Data(contentsOf: URL(fileURLWithPath: pilot + "/grant.json"))).flatMap { try? DNSPilotGrant.parse($0, now: time) }
     }
-    var files: [String] { ((try? FileManager.default.contentsOfDirectory(atPath: pilot)) ?? []).sorted() }
+    /// Without the typed approvals kept for reuse, which `earlier` lists.
+    var files: [String] { ((try? FileManager.default.contentsOfDirectory(atPath: pilot)) ?? []).filter { $0 != "earlier.jsonl" }.sorted() }
+    var earlierPath: String { pilot + "/earlier.jsonl" }
+    /// The profiles in the file of kept approvals, valid or not.
+    var earlier: Set<String> {
+        let text = (try? String(contentsOfFile: earlierPath, encoding: .utf8)) ?? ""
+        return Set([profileA, profileB, profileC].filter { text.contains($0) })
+    }
 }
 
 @Suite("DNS pilot approval command")
@@ -256,6 +263,194 @@ struct PilotCommandTests {
         #expect(box.run("approve", "--only", profileB, "--beside", profileA, "--also", "more.example") == 0)
         let both = try #require(box.grant)
         #expect(both.entries.contains(first.entries[0]) && both.entries.first { $0.profileID.rawValue == profileB }?.extraDomains.map(\.rawValue) == ["more.example"])
+    }
+
+    /// Both profiles approved by typing yes, one beside the other, at `now`.
+    private func typedForBoth() throws -> Sandbox {
+        let box = try Sandbox()
+        try box.propose()
+        box.answers = ["yes", "yes"]
+        #expect(box.run("approve", "--days", "7", "--only", profileA, "--also", "extra.example") == 0)
+        try box.propose(profileB, domains: ["lab.example"])
+        #expect(box.run("approve", "--days", "7", "--only", profileB, "--beside", profileA) == 0)
+        #expect(box.earlier == [profileA, profileB])
+        return box
+    }
+
+    @Test("renew issues exactly the typed approvals without asking or a terminal, for at most 7 days and never past their 30")
+    func renew() throws {
+        let box = try typedForBoth()
+        let typed = try #require(box.grant)
+        box.interactive = false
+        box.time = now + 20 * 86_400
+        #expect(box.run("renew", profileA, profileB) == 0 && box.answers.isEmpty)
+        let first = try #require(box.grant)
+        #expect(first.id != typed.id && Set(first.entries.map(\.profileID)) == Set(typed.entries.map(\.profileID)))
+        #expect(first.entries.allSatisfy(typed.entries.contains) && first.expiresAt == box.time + 7 * 86_400)
+        // Reusing it does not move the 30 days.
+        box.time = now + 28 * 86_400
+        #expect(box.run("renew", profileA, profileB) == 0 && box.grant?.expiresAt == now + 30 * 86_400)
+        box.time = now + 30 * 86_400
+        let last = box.files
+        #expect(box.run("renew", profileA, profileB) == 1 && box.files == last && box.grant == nil)
+        let store = try PilotStore.open(rootPath: box.root, owner: getuid())
+        for seconds in [0, -1, PilotStore.maximumRenewalSeconds + 1] {
+            #expect(throws: PilotStoreFailure.readBack("the approval is out of bounds")) {
+                _ = try store.renew([ProfileID(rawValue: profileA)!, ProfileID(rawValue: profileB)!], uid: 501, seconds: seconds, now: now)
+            }
+        }
+    }
+
+    @Test("renew removes a waiting request it covers, and refuses any other: changed names, a third profile")
+    func renewAgainstWaiting() throws {
+        let box = try typedForBoth()
+        try box.propose()
+        #expect(box.run("renew", profileA, profileB) == 0 && box.files == ["grant.json"])
+        let standing = box.grant
+        try box.propose(domains: ["corp.example", "new.example"])
+        #expect(box.run("renew", profileA, profileB) == 1 && box.grant == standing)
+        // An added name the gateway now asks for itself is a change too.
+        try box.propose(domains: ["corp.example", "extra.example"])
+        #expect(box.run("renew", profileA, profileB) == 1 && box.grant == standing)
+        try box.propose()
+        try box.propose(profileC, domains: ["other.example"])
+        #expect(box.run("renew", profileA, profileB) == 1 && box.grant == standing)
+    }
+
+    @Test("renew needs a record of the same user for every profile, and leaves no approved profile out")
+    func renewScope() throws {
+        let box = try typedForBoth()
+        let standing = box.grant
+        #expect(box.run("renew", profileA) == 1 && box.grant == standing)
+        #expect(box.run("renew", profileA, profileC) == 1 && box.grant == standing)
+        let store = try PilotStore.open(rootPath: box.root, owner: getuid())
+        #expect(throws: PilotStoreFailure.notRemembered(ProfileID(rawValue: profileA)!)) {
+            _ = try store.renew([ProfileID(rawValue: profileA)!], uid: 502, seconds: 60, now: now)
+        }
+        for bad in [[], ["--days", "8", profileA], ["--days", "0", profileA], ["--days"], [profileA, profileA], [profileA, profileB, profileC], ["x"]] {
+            #expect(box.run(["renew"] + bad) == 2)
+        }
+        // A record that anyone else could have written counts for nothing.
+        #expect(chmod(box.earlierPath, 0o644) == 0)
+        #expect(box.run("renew", profileA, profileB) == 1 && box.grant == standing)
+    }
+
+    @Test("records that compete are not renewed together")
+    func renewCompeting() throws {
+        let box = try Sandbox()
+        try box.propose()
+        try box.propose(profileB, domains: ["lab.corp-b.example"])
+        box.answers = ["yes", "yes"]
+        #expect(box.run("approve") == 0)
+        try box.propose(profileB, domains: ["corp.example"])
+        #expect(box.run("approve") == 0)
+        let standing = box.grant
+        #expect(box.run("renew", profileA, profileB) == 1 && box.grant == standing)
+    }
+
+    @Test("revoke ends reuse as well, unless told to keep the typed approvals")
+    func revokeEarlier() throws {
+        let box = try typedForBoth()
+        #expect(box.run("revoke", "--keep-earlier") == 0 && box.grant == nil && box.earlier == [profileA, profileB])
+        #expect(box.run("renew", profileA, profileB) == 0 && box.grant != nil)
+        #expect(box.run("revoke", "--other") == 2 && box.grant != nil)
+        #expect(box.run("revoke") == 0 && box.grant == nil && !FileManager.default.fileExists(atPath: box.earlierPath))
+        #expect(box.run("renew", profileA, profileB) == 1 && box.run("remember") == 1 && box.grant == nil)
+    }
+
+    @Test("a withdrawal that fails halfway has already ended reuse")
+    func revokeInterrupted() throws {
+        let box = try typedForBoth()
+        // A directory in the approval's place cannot be unlinked.
+        unlink(box.pilot + "/grant.json")
+        try #require(mkdir(box.pilot + "/grant.json", 0o700) == 0)
+        #expect(box.run("revoke") == 1 && !FileManager.default.fileExists(atPath: box.earlierPath))
+        #expect(rmdir(box.pilot + "/grant.json") == 0)
+        // Nothing is left for either profile, together or alone.
+        for profiles in [[profileA, profileB], [profileA], [profileB]] { #expect(box.run(["renew"] + profiles) == 1 && box.grant == nil) }
+    }
+
+    @Test("an approval overtaken while the user reads leaves the newer one and the kept approvals as they are", arguments: [false, true])
+    func overtaken(requestChanges: Bool) throws {
+        let box = try typedForBoth()
+        try box.propose(profileB, domains: ["more.example"])
+        let store = try PilotStore.open(rootPath: box.root, owner: getuid())
+        var grant: Data?, kept: Data?
+        box.answers = ["yes"]
+        box.onAsk = {
+            if requestChanges {
+                try? box.propose(profileB, domains: ["newest.example"])
+            } else if let mine = try? store.proposals(uid: 501), let standing = try? store.grant(now: now),
+                      case .valid(let current) = standing.grant, let entry = current.entries.first(where: { $0.profileID.rawValue == profileA }),
+                      let newer = DNSPilotGrant(id: UUID(), uid: 501, issuedAt: now, expiresAt: now + 60, entries: [entry, mine[0].proposal.subject]) {
+                try? store.commit(newer, reviewed: mine, replacing: standing.bytes, remembering: true, now: now)
+                // The same request again, so only the approval in place differs.
+                try? box.propose(profileB, domains: ["more.example"])
+            }
+            grant = FileManager.default.contents(atPath: box.pilot + "/grant.json")
+            kept = FileManager.default.contents(atPath: box.earlierPath)
+        }
+        let before = FileManager.default.contents(atPath: box.pilot + "/grant.json")
+        #expect(box.run("approve", "--days", "7", "--only", profileB, "--beside", profileA) == 1)
+        #expect(grant != nil && kept != nil && (grant == before) == requestChanges)
+        #expect(FileManager.default.contents(atPath: box.pilot + "/grant.json") == grant)
+        #expect(FileManager.default.contents(atPath: box.earlierPath) == kept && box.earlier == [profileA, profileB])
+    }
+
+    @Test("newly typed settings are never replaced by the ones kept before, also when their own record was not written")
+    func supersededRecord() throws {
+        let box = try typedForBoth()
+        let store = try PilotStore.open(rootPath: box.root, owner: getuid())
+        try box.propose(profileB, domains: ["more.example"])
+        let reviewed = try store.proposals(uid: 501), standing = try store.grant(now: now)
+        let kept = try #require(box.grant?.entries.first { $0.profileID.rawValue == profileA })
+        let next = try #require(DNSPilotGrant(id: UUID(), uid: 501, issuedAt: now, expiresAt: now + 60, entries: [kept, reviewed[0].proposal.subject]))
+        var during: Set<String> = []
+        store.beforeRename = { during = box.earlier }
+        // The old record is gone before the new approval is in place.
+        try store.commit(next, reviewed: reviewed, replacing: standing.bytes, remembering: true, now: now)
+        #expect(during == [profileA] && box.earlier == [profileA, profileB])
+        #expect(box.run("renew", profileA, profileB) == 0)
+        // An approval in place that differs from its record is not replaced.
+        try box.propose(profileB, domains: ["other.example"])
+        let again = try store.proposals(uid: 501), now2 = try store.grant(now: now)
+        let differing = try #require(DNSPilotGrant(id: UUID(), uid: 501, issuedAt: now, expiresAt: now + 60, entries: [kept, again[0].proposal.subject]))
+        store.beforeRename = nil
+        try store.commit(differing, reviewed: again, replacing: now2.bytes, now: now)
+        #expect(box.run("renew", profileA, profileB) == 1 && box.grant == differing)
+    }
+
+    @Test("remember needs a typed yes to the approval as shown, and starts its 30 days; a carried-over entry keeps its own record")
+    func remember() throws {
+        let box = try typedForBoth()
+        unlink(box.earlierPath)
+        let standing = box.grant
+        for answer in ["no", "", nil] as [String?] {
+            box.answers = [answer]
+            #expect(box.run("remember") == 1 && !FileManager.default.fileExists(atPath: box.earlierPath))
+        }
+        box.interactive = false
+        box.answers = ["yes"]
+        #expect(box.run("remember") == 1 && !FileManager.default.fileExists(atPath: box.earlierPath) && box.answers.count == 1)
+        box.interactive = true
+        // Replaced while the user reads.
+        box.onAsk = { _ = box.run("revoke") }
+        #expect(box.run("remember") == 1 && !FileManager.default.fileExists(atPath: box.earlierPath))
+        box.onAsk = nil
+        let restored = try #require(standing).encoded()
+        try #require(FileManager.default.createFile(atPath: box.pilot + "/grant.json", contents: restored) && chmod(box.pilot + "/grant.json", 0o600) == 0)
+        box.answers = ["yes"]
+        #expect(box.run("remember") == 0 && box.earlier == [profileA, profileB] && box.grant == standing)
+        box.time = now + 30 * 86_400 - 1
+        #expect(box.run("renew", profileA, profileB) == 0 && box.grant?.expiresAt == now + 30 * 86_400)
+        // Typing yes for one of them later restarts only that one's 30 days.
+        try box.propose(profileB, domains: ["more.example"])
+        box.answers = ["yes"]
+        #expect(box.run("approve", "--days", "1", "--only", profileB, "--beside", profileA) == 0)
+        box.time = now + 30 * 86_400
+        #expect(box.run("renew", profileB, profileA) == 1)
+        #expect(box.run("revoke", "--keep-earlier") == 0 && box.run("renew", profileB) == 0)
+        #expect(box.grant?.entries.map(\.domains) == [[DNSDomain(rawValue: "more.example")!]])
     }
 
     @Test("the commit's lock refuses added names that are not exactly the ones shown")

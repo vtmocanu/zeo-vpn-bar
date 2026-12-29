@@ -7,7 +7,8 @@ import VPNCore
 /// it prints, asks and writes. Runs as root through `sudo`; approvals are
 /// bound to the user who ran `sudo`.
 public struct PilotCommand {
-    public static let usage = "usage: dns-pilot-admin arm | status | approve [--days 1-30] [--only PROFILE_ID [--beside APPROVED_ID] [--also NAME]...] | revoke"
+    public static let usage = "usage: dns-pilot-admin arm | status | approve [--days 1-30] [--only PROFILE_ID [--beside APPROVED_ID] [--also NAME]...] | remember | "
+        + "renew [--days 1-7] PROFILE_ID [PROFILE_ID] | revoke [--keep-earlier]"
 
     public let rootPath: String
     public let owner: uid_t
@@ -35,8 +36,13 @@ public struct PilotCommand {
                 return 0
             case "status" where arguments.count == 1:
                 return try status()
-            case "revoke" where arguments.count == 1:
-                try PilotStore.open(rootPath: rootPath, owner: owner).revoke()
+            case "remember" where arguments.count == 1:
+                return try remember()
+            case "renew":
+                guard let options = Self.renewal(Array(arguments.dropFirst())) else { break }
+                return try renew(options.profiles, days: options.days)
+            case "revoke" where arguments.count == 1 || arguments.dropFirst() == ["--keep-earlier"]:
+                try PilotStore.open(rootPath: rootPath, owner: owner).revoke(keepingEarlier: arguments.count == 2)
                 print("Approval withdrawn. A connected VPN may still be removing its DNS: check in the app that it no longer shows DNS configured or cleanup pending.")
                 return 0
             case "approve":
@@ -50,6 +56,50 @@ public struct PilotCommand {
         }
         print(Self.usage)
         return 2
+    }
+
+    static func renewal(_ arguments: [String]) -> (days: Int64, profiles: [ProfileID])? {
+        var days: Int64 = 7, rest = arguments[...]
+        if rest.first == "--days" {
+            guard rest.count > 1, let count = Int64(rest[rest.startIndex + 1]), (1...7).contains(count) else { return nil }
+            days = count; rest = rest.dropFirst(2)
+        }
+        let profiles = rest.compactMap(ProfileID.init(rawValue:))
+        guard (1...DNSPilotGrant.maximumEntries).contains(rest.count), profiles.count == rest.count, Set(profiles).count == profiles.count else { return nil }
+        return (days, profiles)
+    }
+
+    /// Shows the approval in place and, after a typed yes, keeps it for
+    /// `renew`: no VPN has to connect and ask again for that.
+    private func remember() throws(PilotStoreFailure) -> Int32 {
+        guard interactive else {
+            print("This needs a terminal, so you can read what you allow. Nothing was changed.")
+            return 1
+        }
+        let store = try PilotStore.open(rootPath: rootPath, owner: owner)
+        let shown = try store.grant(now: now())
+        guard case .valid(let grant) = shown.grant, let bytes = shown.bytes, grant.uid == uid else {
+            print("No approval of yours is in place. Nothing was changed.")
+            return 1
+        }
+        print("Approved now. Unattended sessions may approve exactly this again, without asking, for 30 days:")
+        grant.entries.forEach(show)
+        guard ask("Type yes to allow that: ") == "yes" else {
+            print("Not allowed. Nothing was changed.")
+            return 1
+        }
+        try store.keepStanding(bytes, uid: uid, now: now())
+        print("Kept for unattended sessions.")
+        return 0
+    }
+
+    /// Issues what the user typed yes to before, exactly, without asking.
+    private func renew(_ profiles: [ProfileID], days: Int64) throws(PilotStoreFailure) -> Int32 {
+        let store = try PilotStore.open(rootPath: rootPath, owner: owner)
+        let grant = try store.renew(profiles, uid: uid, seconds: days * 24 * 60 * 60, now: now())
+        print("Approved as you did before, until \(Self.date(grant.expiresAt)):")
+        grant.entries.forEach(show)
+        return 0
     }
 
     static func options(_ arguments: [String]) -> (days: Int64, scope: PilotScope)? {
@@ -95,6 +145,9 @@ public struct PilotCommand {
         if !waiting.isEmpty {
             print("Waiting for approval:")
             waiting.forEach { show($0.proposal.subject) }
+        }
+        for record in try store.earlier(uid: uid, now: now()) {
+            print("Can be approved again without asking until \(Self.date(record.expiresAt)): \(record.entries[0].profileID.rawValue)")
         }
         return 0
     }
@@ -153,6 +206,7 @@ public struct PilotCommand {
         }
         print("The app may send lookups for these names to these servers, through each VPN, for \(days) day\(days == 1 ? "" : "s"):")
         entries.forEach(show)
+        print("Unattended sessions may approve exactly this again, without asking, for 30 days.")
         guard ask("Type yes to approve exactly this: ") == "yes" else {
             print("Not approved. Nothing was changed.")
             return 1
@@ -162,7 +216,7 @@ public struct PilotCommand {
             print("The approval is out of bounds. Nothing was changed.")
             return 1
         }
-        try store.commit(grant, reviewed: reviewed, replacing: shown.bytes, scope: scope, now: issued)
+        try store.commit(grant, reviewed: reviewed, replacing: shown.bytes, scope: scope, remembering: true, now: issued)
         print("Approved until \(Self.date(grant.expiresAt)). Disconnect and reconnect each VPN to use it.")
         return 0
     }
@@ -190,6 +244,8 @@ public struct PilotCommand {
         case .otherUser?: "another user's approval is in place. Nothing was approved."
         case .busy?: "the app's helper or another approval is using the approval folder. Try again."
         case .changed(let name)?: "\(name) changed while you were reading it. Nothing was approved; run approve again."
+        case .notRemembered(let profile)?: "there is no earlier approval of \(profile.rawValue) to reuse. Nothing was approved; approve it yourself."
+        case .differs(let profile)?: "\(profile.rawValue) has something else in place, or now asks for something else, than you approved for reuse. Nothing was approved; see status, then approve it yourself."
         case let other?: "\(other)"
         case nil: "\(failure)"
         }

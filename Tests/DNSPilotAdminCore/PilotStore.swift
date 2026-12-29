@@ -21,6 +21,11 @@ public enum PilotStoreFailure: Error, Equatable, Sendable {
     case refused(String)
     /// A reviewed file is gone or no longer the one shown.
     case changed(String)
+    /// No typed approval of this profile that can still be reused.
+    case notRemembered(ProfileID)
+    /// This profile's connection, or the approval in place, holds something
+    /// else than the typed approval kept for reuse.
+    case differs(ProfileID)
     case io(String, Int32)
     case readBack(String)
 }
@@ -62,6 +67,14 @@ public final class PilotStore {
     public static let grantName = "grant.json"
     static let temporaryName = "grant.json.new"
     static let fileMode: mode_t = 0o600
+    /// How long a typed approval may be reused without asking, from the
+    /// moment it was typed. Reusing it never moves this.
+    public static let earlierLifetimeSeconds: Int64 = 30 * 24 * 60 * 60
+    /// The longest approval `renew` issues.
+    public static let maximumRenewalSeconds: Int64 = 7 * 24 * 60 * 60
+    /// The typed approvals kept for reuse, all in one file, so they end
+    /// together with its removal.
+    public static let earlierName = "earlier.jsonl"
 
     public struct Reviewed: Equatable, Sendable {
         public let name: String
@@ -198,22 +211,153 @@ public final class PilotStore {
     /// proposals. One lock covers all of it, so the helper cannot replace a
     /// proposal between its check and the rename or its removal. `scope` is
     /// checked again here, against what is waiting and standing now.
+    /// `remembering` keeps what was just reviewed for `renew`; an entry that
+    /// was only carried over keeps the record it has.
     public func commit(_ grant: DNSPilotGrant, reviewed: [Reviewed], replacing standing: Data?, scope: PilotScope = .any,
-                       now: Int64) throws(PilotStoreFailure) {
+                       remembering: Bool = false, now: Int64) throws(PilotStoreFailure) {
         try locked { () throws(PilotStoreFailure) in
             if scope != .any {
                 let waiting = try proposalsLocked(uid: grant.uid), current = try grantLocked(now: now).grant
                 if let refusal = scope.refusal(entries: grant.entries, waiting: waiting.map(\.proposal.subject), standing: current, uid: grant.uid) { throw refusal }
                 guard waiting == reviewed else { throw .changed(waiting[0].name) }
             }
+            guard remembering else { return try commitLocked(grant, reviewed: reviewed, replacing: standing, now: now) }
+            // A refused approval must leave the records alone too.
+            _ = try Self.validated(grant, now: now)
+            try unchangedLocked(reviewed: reviewed, standing: standing)
+            let typed = Set(reviewed.map(\.proposal.subject.profileID)), profiles = Set(grant.entries.map(\.profileID))
+            // The records replaced go first, so a failure in between leaves
+            // nothing to reuse instead of the settings replaced.
+            let kept = try earlierLocked(uid: grant.uid, now: now).filter {
+                let profile = $0.entries[0].profileID
+                return profiles.contains(profile) && !typed.contains(profile)
+            }
+            try writeEarlierLocked(kept)
             try commitLocked(grant, reviewed: reviewed, replacing: standing, now: now)
+            try writeEarlierLocked(kept + grant.entries.filter { typed.contains($0.profileID) }.map { entry throws(PilotStoreFailure) in
+                try Self.record(entry, uid: grant.uid, typedAt: grant.issuedAt)
+            })
+        }
+    }
+
+    // MARK: Reusing a typed approval
+
+    /// The record of one typed approval: a grant of its one entry, one line of
+    /// a file the helper never reads, that ends 30 days after it was typed.
+    private static func record(_ entry: DNSPilotSubject, uid: UInt32, typedAt: Int64) throws(PilotStoreFailure) -> DNSPilotGrant {
+        guard let record = DNSPilotGrant(id: UUID(), uid: uid, issuedAt: typedAt, expiresAt: typedAt + earlierLifetimeSeconds, entries: [entry]) else {
+            throw .readBack("the record of the approval does not validate")
+        }
+        return record
+    }
+
+    /// The records of `uid` that can still be reused. A line that ended, is
+    /// another user's or does not validate counts for nothing.
+    private func earlierLocked(uid: UInt32, now: Int64) throws(PilotStoreFailure) -> [DNSPilotGrant] {
+        guard let bytes = try read(Self.earlierName, limit: DNSPilotGrant.maximumEntries * (DNSPilotGrant.maximumBytes + 1)) else { return [] }
+        return bytes.split(separator: UInt8(ascii: "\n")).compactMap { line in
+            guard let record = try? DNSPilotGrant.parse(Data(line), now: now), record.uid == uid, record.entries.count == 1 else { return nil }
+            return record
+        }
+    }
+
+    private func writeEarlierLocked(_ records: [DNSPilotGrant]) throws(PilotStoreFailure) {
+        guard !records.isEmpty else {
+            try remove(Self.earlierName)
+            guard fsync(directory) == 0 else { throw .io("sync the pilot directory", errno) }
+            return
+        }
+        var bytes = Data()
+        for record in records {
+            guard let line = try? record.encoded() else { throw .readBack("the record of the approval does not validate") }
+            bytes += line + [UInt8(ascii: "\n")]
+        }
+        try placeLocked(bytes, as: Self.earlierName) { () throws(PilotStoreFailure) in }
+    }
+
+    /// The typed approvals of `uid` that can still be reused.
+    public func earlier(uid: UInt32, now: Int64) throws(PilotStoreFailure) -> [DNSPilotGrant] {
+        try locked { () throws(PilotStoreFailure) in try earlierLocked(uid: uid, now: now) }
+    }
+
+    /// Keeps the approval in place for reuse, from now. Only after the user
+    /// typed yes to exactly `shown`, its bytes. The approval itself stays.
+    public func keepStanding(_ shown: Data, uid: UInt32, now: Int64) throws(PilotStoreFailure) {
+        try locked { () throws(PilotStoreFailure) in
+            let standing = try grantLocked(now: now)
+            guard standing.bytes == shown, case .valid(let grant) = standing.grant else { throw .changed(Self.grantName) }
+            guard grant.uid == uid else { throw .otherUser }
+            try writeEarlierLocked(grant.entries.map { entry throws(PilotStoreFailure) in try Self.record(entry, uid: uid, typedAt: now) })
+        }
+    }
+
+    /// Issues, without asking, exactly the typed approvals of `profiles`, for
+    /// at most `seconds` and never past the first of them to end. Everything
+    /// is read and written under one lock. Refused when one of them is gone,
+    /// ended or another user's, when a connection waits for something they do
+    /// not hold, or when the approval in place holds any other profile or
+    /// other settings for one of them.
+    public func renew(_ profiles: [ProfileID], uid: UInt32, seconds: Int64, now: Int64) throws(PilotStoreFailure) -> DNSPilotGrant {
+        try locked { () throws(PilotStoreFailure) in
+            guard (1...Self.maximumRenewalSeconds).contains(seconds) else { throw .readBack("the approval is out of bounds") }
+            let kept = try earlierLocked(uid: uid, now: now)
+            var records: [DNSPilotGrant] = []
+            for profile in profiles {
+                guard let record = kept.first(where: { $0.entries[0].profileID == profile }) else { throw .notRemembered(profile) }
+                records.append(record)
+            }
+            let entries = records.flatMap(\.entries), waiting = try proposalsLocked(uid: uid), standing = try grantLocked(now: now)
+            for item in waiting {
+                let wanted = item.proposal.subject
+                guard entries.contains(where: { $0.covers(wanted) }) else { throw .differs(wanted.profileID) }
+            }
+            if case .valid(let current) = standing.grant {
+                guard current.uid == uid else { throw .otherUser }
+                for entry in current.entries {
+                    guard profiles.contains(entry.profileID) else { throw .otherProfile }
+                    guard entries.contains(entry) else { throw .differs(entry.profileID) }
+                }
+            }
+            for (index, one) in entries.enumerated() {
+                for other in entries[(index + 1)...] where one.allDomains.contains(where: { name in
+                    other.allDomains.contains { DNSDomainOverlap.overlaps(name, $0) }
+                }) { throw .competingNames }
+            }
+            guard let last = records.map(\.expiresAt).min(),
+                  let grant = DNSPilotGrant(id: UUID(), uid: uid, issuedAt: now, expiresAt: min(now + seconds, last), entries: entries)
+            else { throw .readBack("the approval is out of bounds") }
+            try commitLocked(grant, reviewed: waiting, replacing: standing.bytes, now: now)
+            return grant
         }
     }
 
     private func commitLocked(_ grant: DNSPilotGrant, reviewed: [Reviewed], replacing standing: Data?, now: Int64) throws(PilotStoreFailure) {
+        let bytes = try Self.validated(grant, now: now)
+        try placeLocked(bytes, as: Self.grantName) { () throws(PilotStoreFailure) in
+            try self.unchangedLocked(reviewed: reviewed, standing: standing)
+            self.beforeRename?()
+        }
+        for item in reviewed { try remove(item.name) }
+    }
+
+    private static func validated(_ grant: DNSPilotGrant, now: Int64) throws(PilotStoreFailure) -> Data {
         guard let bytes = try? grant.encoded(), (try? DNSPilotGrant.parse(bytes, now: now)) == grant else {
             throw .readBack("the approval does not validate")
         }
+        return bytes
+    }
+
+    /// The requests and the approval in place are still the ones shown.
+    private func unchangedLocked(reviewed: [Reviewed], standing: Data?) throws(PilotStoreFailure) {
+        for item in reviewed {
+            guard try read(item.name, limit: DNSPilotProposal.maximumBytes) == item.bytes else { throw .changed(item.name) }
+        }
+        guard try read(Self.grantName, limit: DNSPilotGrant.maximumBytes) == standing else { throw .changed(Self.grantName) }
+    }
+
+    /// Writes `bytes` as `name`, atomically, `check` last before the rename,
+    /// and reads them back.
+    private func placeLocked(_ bytes: Data, as name: String, check: () throws(PilotStoreFailure) -> Void) throws(PilotStoreFailure) {
         try remove(Self.temporaryName)
         let fd = openat(directory, Self.temporaryName, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, Self.fileMode)
         guard fd >= 0 else { throw .io("create the temporary file", errno) }
@@ -228,24 +372,22 @@ public final class PilotStore {
                 offset += wrote
             }
             guard fsync(fd) == 0 else { throw .io("sync the temporary file", errno) }
-            for item in reviewed {
-                guard try read(item.name, limit: DNSPilotProposal.maximumBytes) == item.bytes else { throw .changed(item.name) }
-            }
-            guard try read(Self.grantName, limit: DNSPilotGrant.maximumBytes) == standing else { throw .changed(Self.grantName) }
-            beforeRename?()
-            guard renameat(directory, Self.temporaryName, directory, Self.grantName) == 0 else { throw .io("put the approval in place", errno) }
+            try check()
+            guard renameat(directory, Self.temporaryName, directory, name) == 0 else { throw .io("put the approval in place", errno) }
         } catch {
             _ = unlinkat(directory, Self.temporaryName, 0)
             throw error
         }
         guard fsync(directory) == 0 else { throw .readBack("sync the pilot directory errno \(errno)") }
-        guard try grantLocked(now: now).grant == .valid(grant) else { throw .readBack("the approval in place is not the one written") }
-        for item in reviewed { try remove(item.name) }
+        guard try read(name, limit: bytes.count) == bytes else { throw .readBack("the approval in place is not the one written") }
     }
 
-    /// Withdraws the approval; the helper notices at its next check.
-    public func revoke() throws(PilotStoreFailure) {
+    /// Withdraws the approval; the helper notices at its next check. The
+    /// typed approvals kept for reuse go first and all at once, unless told
+    /// otherwise, so `renew` cannot undo an interrupted withdrawal.
+    public func revoke(keepingEarlier: Bool = false) throws(PilotStoreFailure) {
         try locked { () throws(PilotStoreFailure) in
+            if !keepingEarlier { try writeEarlierLocked([]) }
             try remove(Self.grantName)
             guard fsync(directory) == 0 else { throw .io("sync the pilot directory", errno) }
         }
