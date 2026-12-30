@@ -72,7 +72,9 @@ struct EngineSecretSnapshotTests {
             var entry = typed
             guard let secret = SecretEntry.take(&entry) else { Issue.record("credential missing"); return }
             #expect(entry.isEmpty)
-            await h.model.answer(profile.id, slot: slot, secret: secret, remember: slot == login)
+            // An answer counts only for the prompt as it is by now.
+            #expect(await eventually { h.model.promptedSlots(profile.id).first?.id == slot })
+            #expect(await h.model.answer(profile.id, slot: slot, secret: secret, remember: slot == login) == CredentialAnswerResult())
             // Keep a refusal, so the snapshot covers a filled object.
             await actions.track(profile.id) { .secretTooLong }
             snapshot(h.model, editor, actions)
