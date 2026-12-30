@@ -81,3 +81,4 @@ Blocked by: M1.
 - **The run after connecting shows its result, but does not count towards the two failed runs of a notification.** Names and routes can need a moment. A check that runs only when asked does not run after connecting.
 - **IPv4 only for now.** That a bound IPv6 socket stays in the tunnel is not measured, so an IPv6 address in a profile check is skipped.
 - **Results say "reachable through" the profile.** Other programs can use another VPN's narrower route for the same address.
+- **Open: a local network left out of a connected VPN (PRD #4).** A check bound to the tunnel can still pass for an address there if the VPN also has a wider route, while the Mac's other programs reach the local network. Decide then whether such a check is skipped. The root case brings back the same VPN after its tunnel is gone, not another VPN that gets its interface number; the end of the period, not the number, refuses the old one.
