@@ -119,11 +119,12 @@ class Session final : public ClientAPI::OpenVPNClient {
   private:
     using Clock = std::chrono::steady_clock;
 
-    // The first reason counts: what follows it is only its consequence.
+    // The first reason counts: what follows it is only its consequence. So is
+    // everything after a stop, for example a tunnel that is not made any more.
     void end_with(copenvpn_end end) {
         if (!ended_) {
             ended_ = true;
-            end_ = end;
+            end_ = stop_requested_ ? COPENVPN_END_STOPPED : end;
         }
         stop();
     }

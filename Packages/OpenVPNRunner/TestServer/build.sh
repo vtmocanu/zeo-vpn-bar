@@ -5,8 +5,9 @@
 # no code with the library under test.
 #
 # The program cannot touch the Mac's network: the one function that opens a
-# tunnel interface is changed to open none. It still forwards packets between
-# its clients, which is how the tests send packets both ways.
+# tunnel interface is changed to open none. It gets one end of a socket pair
+# instead, because it drops every packet without a descriptor. It still forwards
+# packets between its clients, which is how the tests send packets both ways.
 #
 # Needs the stack of Scripts/build-openvpn.sh, for OpenSSL and LZ4. Prints the
 # path of the program.
@@ -58,7 +59,7 @@ esac
     --enable-static --disable-shared)
 step lzo-make make -C "$work/lzo" -j 4 install
 
-perl -0pi -e '$n = s{(#ifdef HAVE_NET_IF_UTUN_H\n)(    /\* If dev_node does not start start with utun)}{    open_null(tt);\n    return;\n$1$2}; exit($n == 1 ? 0 : 1)' \
+perl -0pi -e 's{(#ifdef HAVE_NET_IF_UTUN_H\n)(    /\* If dev_node does not start start with utun)}{    open_null(tt);\n    int ends[2];\n    if (socketpair(AF_UNIX, SOCK_DGRAM, 0, ends) == 0) { tt->fd = ends[0]; }\n    return;\n$1$2}' \
     "$work/openvpn/src/openvpn/tun.c"
 [[ "$(grep -c '^    open_null(tt);$' "$work/openvpn/src/openvpn/tun.c")" == 1 ]] || fail 'the tunnel code was not changed'
 (cd "$work/openvpn" && step openvpn-configure ./configure --build="$host" --host="$host" \

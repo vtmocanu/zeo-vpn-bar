@@ -278,9 +278,10 @@ final class ConnectionTests {
         #expect(client.waitForEnd() == .serverCertificate)
     }
 
+    /// A fingerprint stands for a server certificate that no authority signed.
     /// The library must check the mark also where a fingerprint replaces the
     /// authority: only the certificate differs between the two servers.
-    @Test(arguments: [("server", true), ("unmarked", false)])
+    @Test(arguments: [("alone-server", true), ("alone-unmarked", false)])
     func theMarkCountsBesideAFingerprint(certificate: String, connects: Bool) throws {
         let server = try TestServer(keys, certificate: certificate)
         defer { server.stop() }
@@ -345,7 +346,8 @@ final class ConnectionTests {
             $0.clientKey = SecretBytes(copying: key)
         }
         defer { client.finish() }
-        #expect(client.waitForEnd() == .clientCertificate)
+        // This server drops the client and does not say why.
+        #expect(client.waitForEnd() == .handshake)
     }
 
     // MARK: Ends
@@ -362,7 +364,8 @@ final class ConnectionTests {
     @Test func aStopRightAfterTheStartIsNotLost() throws {
         let server = try TestServer(keys)
         defer { server.stop() }
-        for delay in [UInt32(0), 1_000, 20_000, 100_000] {
+        // Also while the tunnel is made, which takes about 30 ms here.
+        for delay in [UInt32(0), 1_000, 100_000] + stride(from: 10_000, to: 60_000, by: 2_000) {
             let client = try Client(keys, server)
             usleep(delay)
             client.connection.stop()
