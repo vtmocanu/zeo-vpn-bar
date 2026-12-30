@@ -134,7 +134,7 @@ struct SettingsPageTests {
         let h = try await UIHarness.make()
         defer { try? FileManager.default.removeItem(at: h.base) }
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
-            try PopoverRenderTests.write(SettingsPageView(model: h.model).padding(), "settings", appearance, size: NSSize(width: 640, height: 820))
+            try PopoverRenderTests.write(SettingsPageView(model: h.model).padding().frame(width: 640), "settings", appearance)
         }
     }
 }

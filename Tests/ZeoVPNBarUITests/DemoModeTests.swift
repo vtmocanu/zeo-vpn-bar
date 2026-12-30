@@ -454,6 +454,8 @@ struct DemoModeTests {
         defer { window.close() }
         let host = NSHostingView(rootView: view.background(Color(nsColor: .windowBackgroundColor)))
         window.contentView = host
+        // The settings are taller than the window, and what is cut off is not compared.
+        window.setContentSize(NSSize(width: 900, height: max(700, host.fittingSize.height)))
         host.layoutSubtreeIfNeeded()
         let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)

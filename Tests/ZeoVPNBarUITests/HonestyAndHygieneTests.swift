@@ -114,6 +114,10 @@ struct HonestyAndHygieneTests {
     /// The one view line that binds a stored name without rendering it.
     private static let editorNameBinding = #"TextField("Name", text: $editor.draft.displayName)"#
 
+    /// A button style's own label. Alone on its line it is a view, so it cannot
+    /// be a stored text; the texts in it are checked where the button is made.
+    private static let buttonStyleLabel = "configuration.label"
+
     /// A view line that shows a stored name or label without the sanitizer.
     private static func rendersUnsanitizedText(_ path: String, _ text: String) -> Bool {
         guard path.hasPrefix("Views/") else { return false }
@@ -122,6 +126,7 @@ struct HonestyAndHygieneTests {
             return !captures(storedText, in: line).isEmpty
                 && !line.contains("DisplayText.sanitize(")
                 && line.trimmingCharacters(in: .whitespaces) != editorNameBinding
+                && line.trimmingCharacters(in: .whitespaces) != buttonStyleLabel
         }
     }
 
