@@ -1,5 +1,6 @@
 import AppControl
 import Foundation
+import PrivilegedIPC
 import ProfileStore
 import Testing
 import VPNCore
@@ -165,28 +166,111 @@ struct LoginConnectTests {
         #expect(w.attempts(w.a) == 0 && w.attempts(w.b) == 0)
     }
 
-    @Test("owed cleanup holds the start back, and one start follows once it is confirmed")
+    /// A connection of A by hand that ended and still owes cleanup.
+    private static func owing(_ w: World, _ failure: HelperFailure = .unavailable) async throws {
+        await w.model.connect(w.a)
+        let old = try await session(w, w.a)
+        w.h.rig.helper.setReleaseReply(.failed(failure))
+        old.emit(.failed(.gatewayUnreachable))
+        #expect(await eventually { w.model.leaseReleaseCleanup(w.a) != nil && w.model.profilesWithLeaseRecords.contains(w.a) })
+        await settle()
+    }
+
+    private static func recovers(_ w: World) -> Int { w.h.rig.helper.count(.recover(w.a)) }
+
+    @Test("owed cleanup is asked for again after 10 seconds, and one start without a message follows once it is confirmed")
     func owedCleanup() async throws {
         let w = try await Self.world()
         defer { w.cleanUp() }
         await w.model.setConnectAtLogin(false, for: w.b)
-        await w.model.connect(w.a)
-        let old = try await Self.session(w, w.a)
-        w.h.rig.helper.setReleaseReply(.failed(.unavailable))
-        old.emit(.failed(.gatewayUnreachable))
-        #expect(await eventually { w.model.leaseReleaseCleanup(w.a) != nil })
+        try await Self.owing(w)
+        let before = Self.recovers(w)
         w.login()
+        // The first answer is a failure, as from a helper that only began.
+        #expect(await eventually { Self.recovers(w) == before + 1 && !w.model.loginCleanup.isAsking })
+        w.h.rig.helper.setReleaseReply(.removed)
         await w.pass(2)
         await w.pass(2)
+        #expect(Self.recovers(w) == before + 1, "not before its 10 seconds")
         #expect(w.attempts(w.a) == 1)
-        w.h.rig.helper.setReleaseReply(.alreadyAbsent)
-        await w.model.retryCleanup(w.a)
-        #expect(await eventually { w.model.leaseReleaseCleanup(w.a) == nil })
+        await w.pass(6)
+        #expect(await eventually { w.model.leaseReleaseCleanup(w.a) == nil && !w.model.loginCleanup.isAsking })
         await w.pass(2)
         #expect(await eventually { w.attempts(w.a) == 2 })
         await w.pass(2)
         await Self.settle()
         #expect(w.attempts(w.a) == 2)
+        #expect(w.model.profileMessages[w.a] == nil)
+    }
+
+    @Test("a profile waits for the owed cleanup of another one, then starts once")
+    func otherCleanup() async throws {
+        let w = try await Self.world()
+        defer { w.cleanUp() }
+        await w.model.setConnectAtLogin(false, for: w.a)
+        try await Self.owing(w)
+        w.login()
+        await w.pass(2)
+        await w.pass(2)
+        #expect(w.attempts(w.b) == 0)
+        w.h.rig.helper.setReleaseReply(.removed)
+        await w.pass(10)
+        #expect(await eventually { w.model.leaseReleaseCleanup(w.a) == nil && !w.model.loginCleanup.isAsking })
+        await w.pass(2)
+        _ = try await Self.session(w, w.b)
+        await w.pass(2)
+        await Self.settle()
+        #expect(w.attempts(w.b) == 1)
+        #expect(w.attempts(w.a) == 1, "only the one by hand")
+    }
+
+    @Test("a connected VPN has a record too and holds back nothing")
+    func connectedOther() async throws {
+        let w = try await Self.world()
+        defer { w.cleanUp() }
+        await w.model.connect(w.a)
+        let session = try await Self.session(w, w.a)
+        session.emit(.authenticated)
+        session.emit(.connected)
+        #expect(await w.h.wait(w.a, for: .connected(session.attemptID)))
+        #expect(await eventually { w.model.profilesWithLeaseRecords.contains(w.a) })
+        w.login()
+        _ = try await Self.session(w, w.b)
+        #expect(w.attempts(w.a) == 1 && w.attempts(w.b) == 1)
+        #expect(Self.recovers(w) == 0)
+    }
+
+    @Test("cleanup that never succeeds is not asked for after the deadline, and both profiles say why")
+    func cleanupNeverDone() async throws {
+        let w = try await Self.world()
+        defer { w.cleanUp() }
+        try await Self.owing(w)
+        w.login()
+        for _ in 0..<11 { await w.pass(10) }
+        #expect(await eventually { !w.model.loginCleanup.isAsking })
+        let asked = Self.recovers(w)
+        await w.pass(10)
+        #expect(w.model.reconnect.loginPlan == nil)
+        #expect(w.model.profileMessages[w.a] == .notConnectedAtLogin(.cleanupOwed))
+        #expect(w.model.profileMessages[w.b] == .notConnectedAtLogin(.otherCleanupOwed))
+        await w.pass(100)
+        await Self.settle()
+        #expect(Self.recovers(w) == asked)
+        #expect(w.attempts(w.a) == 1 && w.attempts(w.b) == 0)
+    }
+
+    @Test("a cleanup failure that a retry cannot fix is asked for once")
+    func hopelessCleanup() async throws {
+        let w = try await Self.world()
+        defer { w.cleanUp() }
+        try await Self.owing(w, .protocolError(.conflict))
+        let before = Self.recovers(w)
+        w.login()
+        #expect(await eventually { w.model.loginCleanup.hopeless == [w.a] && !w.model.loginCleanup.isAsking })
+        await w.pass(10)
+        await w.pass(10)
+        await Self.settle()
+        #expect(Self.recovers(w) == before + 1)
     }
 
     enum Stop: CaseIterable {
@@ -391,12 +475,7 @@ struct LoginConnectTests {
     func owedCleanupUnseen() async throws {
         let w = try await Self.world()
         defer { w.cleanUp() }
-        await w.model.connect(w.a)
-        let old = try await Self.session(w, w.a)
-        w.h.rig.helper.setReleaseReply(.failed(.unavailable))
-        old.emit(.failed(.gatewayUnreachable))
-        #expect(await eventually { w.model.leaseReleaseCleanup(w.a) != nil && w.model.profilesWithLeaseRecords.contains(w.a) })
-        await Self.settle()
+        try await Self.owing(w)
         let owed = w.model.runtimeStates[w.a]
         // As when it became owed right after the app looked.
         w.model.runtimeStates[w.a] = .failed(.gatewayUnreachable)

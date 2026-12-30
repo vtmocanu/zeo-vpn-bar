@@ -23,6 +23,9 @@ struct LoginConnectPlan: Equatable, Sendable {
     enum Reason: Equatable, Sendable {
         case control(ConnectControl)
         case cleanupOwed
+        /// Of another profile, also a deleted one. The helper may take no new
+        /// connection until it is done.
+        case otherCleanupOwed
         case noNetwork
         case tooLate
     }
@@ -124,6 +127,7 @@ extension LoginConnectPlan.Reason {
         case .control(.notInstalled(let backend)): "The \(UIText.backend(backend)) engine is not installed in this build."
         case .control(.unavailable(let reason)): reason.text
         case .cleanupOwed: UIMessage.runtime(.cleanupOwed).text
+        case .otherCleanupOwed: "Cleanup of another connection has not finished."
         case .noNetwork: "There was no network connection."
         case .control, .tooLate: "The connection could not be started in time."
         }

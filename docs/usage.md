@@ -112,7 +112,7 @@ The option is kept on this Mac, outside the profile. A successful restore of the
 "Connect when I log in to this Mac" is on the General tab of the profile editor and off by default. It needs "Open Zeo VPN Bar when I log in" on the Settings page. The app shows it only on versions of macOS where it was tested that the app can tell a login from any other start; so far there is none.
 
 - Only a login connects. Opening the app by hand, also after it quit, connects nothing.
-- A VPN starts once the helper is ready, this Mac has a network connection, and no cleanup of an earlier connection is owed.
+- A VPN starts once the helper is ready, this Mac has a network connection, and no cleanup of an earlier connection is owed, also by another profile. While it waits, the app asks the helper for that cleanup again every 10 seconds.
 - The VPNs start one after the other, in the order of the profile list. The next one waits until the one before is connected, has ended, or waits for something you have to type.
 - A VPN that is not ready within 2 minutes is not started, and its page shows "Did not connect at login" with the reason. The 2 minutes start again after each VPN before it. Nothing starts later than 10 minutes after the login.
 - It can ask for your password or send a sign-in request to your phone. In builds with routes it also changes routes and DNS without anyone at the Mac.

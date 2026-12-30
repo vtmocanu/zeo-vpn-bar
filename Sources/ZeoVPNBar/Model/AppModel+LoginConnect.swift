@@ -2,6 +2,14 @@ import ProfileStore
 import VPNCore
 import VPNRuntime
 
+/// What was asked for owed cleanup while profiles wait to be connected.
+struct LoginCleanup {
+    var isAsking = false
+    var askedAt: ContinuousClock.Instant?
+    /// Asking again cannot help here; only the user can go on.
+    var hopeless: Set<ProfileID> = []
+}
+
 /// Connects the chosen profiles after a login. ``LoginConnectPlan`` decides
 /// what starts and when; ``ReconnectSupervisor`` holds the plan, because
 /// everything that ends an attempt also ends a start that waits here.
@@ -37,7 +45,8 @@ extension AppModel {
     private func runLoginPlan() async {
         while reconnect.loginPlan != nil {
             await refreshHelperStatus()
-            if !profilesWithLeaseRecords.isEmpty { await reloadCleanupLists() }
+            if !profilesWithLeaseRecords.isEmpty || !pendingDeletions.isEmpty { await reloadCleanupLists() }
+            askForOwedCleanup()
             let hasNetwork = await dependencies.networkPath.isUsable()
             // The last read: it ends the plan unless the login item is on.
             await refreshLoginItem()
@@ -60,6 +69,43 @@ extension AppModel {
         }
     }
 
+    /// Profiles that owe cleanup of an ended connection. One with an attempt
+    /// has a record as well, but owes nothing yet.
+    private var profilesOwingCleanup: [ProfileID] {
+        profiles.map(\.id).filter { id in
+            runtimeStates[id]?.attemptID == nil && (leaseReleaseCleanup(id) != nil || profilesWithLeaseRecords.contains(id))
+        }
+    }
+
+    /// Asks the helper again for cleanup that is owed, one request at a time and
+    /// only until the plan's deadline. The first answer can be a failure from a
+    /// healthy helper, because it only begins the work then. Deleted profiles
+    /// are waited for, not asked for.
+    private func askForOwedCleanup() {
+        let now = loginNow()
+        guard let plan = reconnect.loginPlan, now < plan.deadline, helperStatus.allowsPrivilegedActions,
+              !loginCleanup.isAsking, loginCleanup.askedAt.map({ now >= $0.advanced(by: loginCleanupInterval) }) != false
+        else { return }
+        let owing = profilesOwingCleanup.filter { !loginCleanup.hopeless.contains($0) }
+        guard !owing.isEmpty else { return }
+        loginCleanup.isAsking = true
+        loginCleanup.askedAt = now
+        Task {
+            defer { loginCleanup.isAsking = false }
+            for id in owing {
+                // Looked at again for each: the one before can have taken long.
+                guard let plan = reconnect.loginPlan, loginNow() < plan.deadline else { return }
+                guard profilesOwingCleanup.contains(id) else { continue }
+                // Not through retryCleanup(_:), which writes the profile's message.
+                // A refusal by the store changes nothing, so it is asked again.
+                try? await coordinator.retryCleanup(profileID: id)
+                if case .cleanupPending(let summary) = await coordinator.state(of: id), !summary.retryable {
+                    loginCleanup.hopeless.insert(id)
+                }
+            }
+        }
+    }
+
     private func loginReadiness(_ profileID: ProfileID, hasNetwork: Bool) -> LoginConnectPlan.Readiness {
         guard let profile = profiles.first(where: { $0.id == profileID }),
               localPreferences?.connectAtLogin(profileID) == true else { return .out }
@@ -70,7 +116,10 @@ extension AppModel {
         case .connect: break
         }
         // Connect is offered then too, but only the user may go ahead.
-        if leaseReleaseCleanup(profileID) != nil || profilesWithLeaseRecords.contains(profileID) { return .notYet(.cleanupOwed) }
+        let owing = profilesOwingCleanup
+        if owing.contains(profileID) { return .notYet(.cleanupOwed) }
+        let deletionOwes = pendingDeletions.contains { $0.steps.contains { $0.kind == .helperLease && $0.outcome != .done } }
+        if !owing.isEmpty || deletionOwes { return .notYet(.otherCleanupOwed) }
         return hasNetwork ? .ready : .notYet(.noNetwork)
     }
 
