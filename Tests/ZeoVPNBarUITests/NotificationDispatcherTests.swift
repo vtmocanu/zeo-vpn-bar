@@ -19,6 +19,8 @@ final class FakeDelivery: NotificationDelivery {
     /// Whether the system asks before `add` returns. It can also ask later:
     /// then the test does it, with ``presentation``.
     var asksWhileAdding = true
+    /// While true, it cannot be assumed yet that what the system took is shown.
+    var isLate = false
     var opened: (@MainActor (UUID?) -> Void)?
     var presentation: (@MainActor (UUID) -> NotificationPresentation)?
     /// Runs while the system "takes" a notification.

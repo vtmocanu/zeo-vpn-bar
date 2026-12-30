@@ -104,16 +104,6 @@ extension ProfileStore {
         try persistLocalPreferences(tree, replacing: current)
     }
 
-    /// Takes back ``recordCertificateNotice(_:for:)`` for a notice that the user
-    /// did not get after all. Does nothing when a later one is stored.
-    public func forgetCertificateNotice(_ notice: CertificateNotice, for profileID: ProfileID) throws {
-        loadLocalPreferences()
-        let current = localPreferencesFile
-        guard case .tree(var tree) = current, tree.certificateNotice(of: profileID) == notice else { return }
-        tree.removeCertificateNotice(of: profileID)
-        try persistLocalPreferences(tree, replacing: current)
-    }
-
     /// Reads the file without ever writing it.
     func loadLocalPreferences() { localPreferencesFile = readLocalPreferencesFile() }
 

@@ -120,14 +120,6 @@ struct ClientIdentityExpiryTests {
     }
 }
 
-extension ProfileStore {
-    /// Lets no other call run until `end`.
-    fileprivate func stayBusy(_ begun: DispatchSemaphore, until end: DispatchSemaphore) {
-        begun.signal()
-        _ = end.wait(timeout: .now() + 20)
-    }
-}
-
 /// PRD #56: the warnings and Show details through the real model and store.
 @Suite("Client certificate details in the app", .timeLimit(.minutes(1)))
 @MainActor
@@ -300,39 +292,49 @@ struct ClientCertificateDetailsTests {
         }
     }
 
-    @Test("a notice that a hold kept from being seen is due again after a quit during the hold, one that was seen is not", arguments: [true, false])
+    @Test("a notice counts as told when the system showed it, and is due again after a quit when a hold kept it from being seen", arguments: [true, false])
     func notificationSuppressedThenQuit(isSuppressed: Bool) async throws {
         let delivery = FakeDelivery()
-        delivery.asksWhileAdding = false
+        (delivery.asksWhileAdding, delivery.isLate) = (false, true)
         let w = try await Self.world(stored: details("2027-02-08T12:00:00Z"), now: "2026-12-29T12:00:00Z", delivery: delivery)
         defer { w.cleanUp() }
         #expect(await eventually { delivery.shown.count == 1 })
-        #expect(try await Self.isStored(w, .soon))
         let id = try #require(delivery.shown.keys.first)
-        w.model.notifications.activate { _ in }
+        if !isSuppressed {
+            #expect(delivery.presentation?(id) == .alert)
+            #expect(try await Self.isStored(w, .soon))
+        }
         #expect(await w.model.notifications.hold())
-        // The store is busy for longer than any short wait at the quit.
-        let isBusy = DispatchSemaphore(value: 0), mayGoOn = DispatchSemaphore(value: 0)
-        let busy = Task.detached { [store = w.model.profileStore] in await store.stayBusy(isBusy, until: mayGoOn) }
-        #expect(isBusy.wait(timeout: .now() + 10) == .success)
         if isSuppressed { #expect(delivery.presentation?(id) == .nothing) }
-        // Read again meanwhile, from what was loaded before.
         w.model.refreshCertificateExpiry()
-        DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) { mayGoOn.signal() }
-        // As at the end of the app: nothing is awaited, not even before the
-        // file is read, because the process would be gone.
+        delivery.isLate = false
+        for _ in 0..<20 { try await Task.sleep(for: .milliseconds(5)) }
+        // As at the end of the app.
         AppControlEndpoint.shutDown(model: w.model, endpoint: nil)
-        let file = try String(contentsOf: w.paths.localPreferencesFile, encoding: .utf8)
-        #expect(file.contains("certificateNotice") == !isSuppressed)
-        await busy.value
         #expect(try await Self.stored(w)?.stage == (isSuppressed ? nil : .soon))
+        #expect(delivery.presented == 1)
+    }
+
+    @Test("a notice from just before a hold that the system did not ask about is stored after the hold, and not told twice")
+    func notificationJustBeforeHold() async throws {
+        let delivery = FakeDelivery()
+        (delivery.asksWhileAdding, delivery.isLate) = (false, true)
+        let w = try await Self.world(stored: details("2027-02-08T12:00:00Z"), now: "2026-12-29T12:00:00Z", delivery: delivery)
+        defer { w.cleanUp() }
+        #expect(await eventually { delivery.shown.count == 1 })
+        #expect(await w.model.notifications.hold())
+        delivery.isLate = false
+        for _ in 0..<20 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(try await Self.stored(w) == nil)
+        w.model.notifications.release()
+        #expect(try await Self.isStored(w, .soon))
         #expect(delivery.presented == 1)
     }
 
     @Test("after the hold, that notice comes once and is stored")
     func notificationSuppressedThenReleased() async throws {
         let delivery = FakeDelivery()
-        delivery.asksWhileAdding = false
+        (delivery.asksWhileAdding, delivery.isLate) = (false, true)
         let w = try await Self.world(stored: details("2027-02-08T12:00:00Z"), now: "2026-12-29T12:00:00Z", delivery: delivery)
         defer { w.cleanUp() }
         #expect(await eventually { delivery.shown.count == 1 })
@@ -340,6 +342,7 @@ struct ClientCertificateDetailsTests {
         w.model.notifications.activate { _ in }
         #expect(await w.model.notifications.hold())
         #expect(delivery.presentation?(id) == .nothing)
+        delivery.isLate = false
         w.model.notifications.release()
         #expect(await eventually { delivery.shown.values.map(\.title) == [Self.soon] })
         #expect(try await Self.isStored(w, .soon))

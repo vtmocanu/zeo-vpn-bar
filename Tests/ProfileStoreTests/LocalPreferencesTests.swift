@@ -481,20 +481,6 @@ func aCertificateNoticeIsKeptAndNeverGoesBack() async throws {
 }
 
 @Test
-func aCertificateNoticeIsTakenBackOnlyIfItIsTheStoredOne() async throws {
-    let h = try await PreferencesHarness()
-    var store = try await h.open()
-    let identity = try await savedCertificate(store, h.idA)
-    let soon = CertificateNotice(certificate: identity, stage: .soon), week = CertificateNotice(certificate: identity, stage: .withinWeek)
-    try await store.recordCertificateNotice(week, for: h.idA)
-    try await store.forgetCertificateNotice(soon, for: h.idA)
-    #expect(await store.localPreferences.certificateNotice(of: h.idA) == week)
-    try await store.forgetCertificateNotice(week, for: h.idA)
-    store = try await h.open()
-    #expect(await store.localPreferences.certificateNotice(of: h.idA) == nil)
-}
-
-@Test
 func aCertificateNoticeNeverReplacesAFileThatCannotBeRead() async throws {
     let h = try await PreferencesHarness()
     let identity = try await savedCertificate(h.open(), h.idA)

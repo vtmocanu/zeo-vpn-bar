@@ -216,10 +216,11 @@ struct NotificationPlanner {
     private var dueCertificates: [ProfileID: DueCertificate] = [:]
     /// The notices the user got, in this run or an earlier one.
     private var toldCertificates: Set<ToldCertificate> = []
-    /// Notices the user did not get after all. What an earlier read of the
-    /// stored ones says about them does not count.
-    private var untoldCertificates: Set<ToldCertificate> = []
-    /// Those that are not stored yet.
+    /// Those that the system took, by notification, while a hold could still
+    /// keep them from being seen. They are not stored: after a quit now, the
+    /// next run tells them.
+    private var unconfirmedCertificates: [UUID: ToldCertificate] = [:]
+    /// Those that are not stored yet and can be.
     private var unstoredCertificates: [ToldCertificate] = []
     /// The checks that are failing now and have the option to notify.
     private var checkFailures: Set<CheckFailure> = []
@@ -336,7 +337,7 @@ struct NotificationPlanner {
     /// runs stored.
     mutating func certificatesChanged(_ due: [ProfileID: DueCertificate], told: Set<ToldCertificate>) -> [Change] {
         dueCertificates = due
-        toldCertificates.formUnion(told.subtracting(untoldCertificates))
+        toldCertificates.formUnion(told)
         var changes: [Change] = []
         for (key, notification) in live where key.kind == .certificate {
             let due = due[key.profileID]
@@ -399,18 +400,17 @@ struct NotificationPlanner {
         return isHolding ? [] : tellRemovedAgain()
     }
 
-    /// Call when the system asks how to show this one during a hold. Returns a
-    /// notice whose stored mark is wrong now: the app can quit before the hold
-    /// ends, and the next run must tell it.
-    mutating func wasSuppressed(_ id: UUID) -> ToldCertificate? {
-        guard isHolding, isWanted(id) else { return nil }
+    /// Call when the system asks how to show this one during a hold.
+    mutating func wasSuppressed(_ id: UUID) {
+        guard isHolding, isWanted(id) else { return }
         suppressed.insert(id)
-        guard let (key, notification) = live.first(where: { $0.value.id == id }), let notice = notification.certificate else { return nil }
-        let told = ToldCertificate(profileID: key.profileID, notice: notice)
-        guard toldCertificates.remove(told) != nil else { return nil }
-        unstoredCertificates.removeAll { $0 == told }
-        untoldCertificates.insert(told)
-        return told
+        if let untold = unconfirmedCertificates.removeValue(forKey: id) { toldCertificates.remove(untold) }
+    }
+
+    /// Call when no hold can keep this one from being seen any more: a notice
+    /// about a certificate can be stored now.
+    mutating func wasShown(_ id: UUID) {
+        if let told = unconfirmedCertificates.removeValue(forKey: id) { unstoredCertificates.append(told) }
     }
 
     /// Posts each reason that still holds and is not shown, once, with an
@@ -503,6 +503,7 @@ struct NotificationPlanner {
         }
         if isVisible {
             userWasTold(id)
+            wasShown(id)
             live[key] = nil
         }
         return !isVisible
@@ -614,8 +615,7 @@ struct NotificationPlanner {
     private mutating func userWasTold(_ id: UUID) {
         guard let (key, notification) = live.first(where: { $0.value.id == id }), let notice = notification.certificate else { return }
         let told = ToldCertificate(profileID: key.profileID, notice: notice)
-        untoldCertificates.remove(told)
-        if toldCertificates.insert(told).inserted { unstoredCertificates.append(told) }
+        if toldCertificates.insert(told).inserted { unconfirmedCertificates[id] = told }
     }
 
     private mutating func post(

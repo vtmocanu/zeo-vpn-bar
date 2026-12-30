@@ -1,4 +1,3 @@
-import Dispatch
 import ProfileStore
 import VPNCore
 import VPNRuntime
@@ -7,7 +6,8 @@ import VPNRuntime
 extension AppModel {
     func makeNotifications() -> NotificationDispatcher {
         let dispatcher = NotificationDispatcher(
-            delivery: dependencies.notifications(), settle: { [weak self] in await self?.notificationSettle() }
+            delivery: dependencies.notifications(), settle: { [weak self] in await self?.notificationSettle() },
+            untilShown: { [weak self] in await self?.notificationUntilShown() }
         )
         dispatcher.visible = { [weak self] in
             guard let self else { return .init() }
@@ -18,39 +18,14 @@ extension AppModel {
         }
         dispatcher.refreshCertificates = { [weak self] in self?.refreshCertificateExpiry() }
         dispatcher.certificateWasTold = { [weak self] told in
-            // Not stored: the notice can come once more after a restart.
-            self?.markCertificate { try? await $0.recordCertificateNotice(told.notice, for: told.profileID) }
-        }
-        dispatcher.certificateWasNotTold = { [weak self] untold in
             guard let self else { return }
-            markCertificate { try? await $0.forgetCertificateNotice(untold.notice, for: untold.profileID) }
-            takesBackCertificateMark = true
+            // Not stored: the notice can come once more after a restart.
+            certificateMark = Task { [profileStore, previous = certificateMark] in
+                await previous?.value
+                try? await profileStore.recordCertificateNotice(told.notice, for: told.profileID)
+            }
         }
         return dispatcher
-    }
-
-    /// One after the other, so that a mark is never taken back before it is made.
-    private func markCertificate(_ change: @escaping @Sendable (ProfileStore) async -> Void) {
-        // Not on the main actor, which a quit holds until this has ended.
-        certificateMark = Task.detached { [profileStore, previous = certificateMark] in
-            await previous?.value
-            await change(profileStore)
-        }
-    }
-
-    /// For a quit: waits until a mark that was wrong is taken back, or the next
-    /// start would never tell that notice. There is no time limit: the store
-    /// only works on small local files and never waits for the main actor. A
-    /// mark that is lost by quitting only repeats a notice, so it is not waited
-    /// for.
-    func finishTakingBackCertificateMarks() {
-        guard takesBackCertificateMark, let certificateMark else { return }
-        let done = DispatchSemaphore(value: 0)
-        Task.detached {
-            await certificateMark.value
-            done.signal()
-        }
-        done.wait()
     }
 
     /// What a page in sight says to the user. It counts only when it has

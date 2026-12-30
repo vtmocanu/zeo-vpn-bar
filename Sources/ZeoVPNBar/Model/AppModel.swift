@@ -61,8 +61,6 @@ final class AppModel {
     @ObservationIgnored private var actionsEnded: [CheckedContinuation<Void, Never>] = []
     /// The last write of a certificate's mark.
     @ObservationIgnored var certificateMark: Task<Void, Never>?
-    /// One of them took a mark back.
-    @ObservationIgnored var takesBackCertificateMark = false
     var isStopped: Bool { stopping != nil }
     /// The open surfaces that may hold typed text; see ``watch(_:)``.
     @ObservationIgnored var promptSessions: [WeakPromptSession] = []
@@ -198,6 +196,8 @@ final class AppModel {
     @ObservationIgnored lazy var notifications = makeNotifications()
     /// The time a window gets to draw what just happened; tests replace it.
     @ObservationIgnored var notificationSettle: @MainActor () async -> Void = { try? await Task.sleep(for: .milliseconds(500)) }
+    /// See ``NotificationDispatcher``; tests replace it.
+    @ObservationIgnored var notificationUntilShown: @MainActor () async -> Void = { try? await Task.sleep(for: .seconds(10)) }
     /// Nothing is posted about the checks before: they start on their own, and
     /// the user can have turned that off.
     @ObservationIgnored var knowsNotificationSettings = false

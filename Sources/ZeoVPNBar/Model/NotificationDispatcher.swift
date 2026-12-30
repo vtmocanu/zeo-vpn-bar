@@ -61,6 +61,11 @@ final class NotificationDispatcher {
     /// Gives a window the time to draw what just happened, so that `visible`
     /// can tell whether the user has it on screen.
     @ObservationIgnored private let settle: @MainActor () async -> Void
+    /// Long enough for the system to have shown what it took. It only asks how
+    /// to show one while the app is active, so its question cannot be awaited.
+    @ObservationIgnored private let untilShown: @MainActor () async -> Void
+    /// Those whose time passed during a hold.
+    @ObservationIgnored private var shownAfterHold: [UUID] = []
     /// What the frontmost window really shows. Nothing until a window says so.
     @ObservationIgnored var visible: @MainActor () -> NotificationPlanner.Visible = { .init() }
     /// Reads the date again and reports what changed. The user can answer the
@@ -68,8 +73,6 @@ final class NotificationDispatcher {
     @ObservationIgnored var refreshCertificates: @MainActor () -> Void = {}
     /// Stores that the user got a notice about a certificate.
     @ObservationIgnored var certificateWasTold: @MainActor (NotificationPlanner.ToldCertificate) -> Void = { _ in }
-    /// Takes that back: the notice was not shown after all.
-    @ObservationIgnored var certificateWasNotTold: @MainActor (NotificationPlanner.ToldCertificate) -> Void = { _ in }
     /// While true, nothing new is posted: the app shows examples instead of
     /// the user's VPNs, or is about to, and a notification can carry a real name.
     private(set) var isHolding = false
@@ -84,10 +87,12 @@ final class NotificationDispatcher {
 
     init(
         delivery: any NotificationDelivery,
-        settle: @escaping @MainActor () async -> Void
+        settle: @escaping @MainActor () async -> Void,
+        untilShown: @escaping @MainActor () async -> Void = {}
     ) {
         self.delivery = delivery
         self.settle = settle
+        self.untilShown = untilShown
     }
 
     /// `open` gets what to show, or nil for the window alone. It only
@@ -143,6 +148,9 @@ final class NotificationDispatcher {
         guard isHolding else { return }
         (isHolding, isCleared) = (false, false)
         let changes = planner.holdEnded(onTheirWay: adding)
+        // Without those that the hold kept from being seen.
+        shownAfterHold.forEach(wasShown)
+        shownAfterHold = []
         updateTrouble()
         carryOut(changes)
     }
@@ -216,15 +224,25 @@ final class NotificationDispatcher {
         // Withdrawn while the system took it: that removal came too early.
         guard planner.isWanted(notification.id) else { return delivery.remove(notification.id) }
         carryOut(planner.wasDelivered(notification.id, accepted))
+        guard accepted, notification.kind == .certificate else { return }
+        Task {
+            await untilShown()
+            if isHolding { shownAfterHold.append(notification.id) } else { wasShown(notification.id) }
+        }
+    }
+
+    private func wasShown(_ id: UUID) {
+        planner.wasShown(id)
         storeToldCertificates()
     }
 
     private func presentation(of id: UUID) -> NotificationPresentation {
         if isCleared {
-            if let untold = planner.wasSuppressed(id) { certificateWasNotTold(untold) }
+            planner.wasSuppressed(id)
             return .nothing
         }
         guard isStillNeeded(id) else { return .nothing }
+        wasShown(id)
         return planner.isOnlyListed(id, visible: visible()) ? .listOnly : .alert
     }
 
