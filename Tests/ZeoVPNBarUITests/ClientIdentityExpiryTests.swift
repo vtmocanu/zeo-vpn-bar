@@ -354,6 +354,26 @@ struct ClientCertificateDetailsTests {
         #expect(delivery.presented == 2)
     }
 
+    @Test("a notice that the system asks about while a hold waits for its removal is not stored, and comes again after the hold")
+    func notificationShownWhileRemoving() async throws {
+        let delivery = FakeDelivery()
+        (delivery.asksWhileAdding, delivery.keepsWaiting, delivery.removesAtOnce) = (false, true, false)
+        let w = try await Self.world(stored: details("2027-02-08T12:00:00Z"), now: "2026-12-29T12:00:00Z", delivery: delivery)
+        defer { w.cleanUp() }
+        #expect(await eventually { delivery.shown.count == 1 })
+        let id = try #require(delivery.shown.keys.first), clearings = delivery.clearings
+        let holding = Task { await w.model.notifications.hold() }
+        #expect(await eventually { delivery.clearings == clearings + 1 })
+        #expect(delivery.presentation?(id) == .alert)
+        (delivery.shown, delivery.keepsWaiting) = ([:], false)
+        #expect(await holding.value)
+        for _ in 0..<20 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(try await Self.stored(w) == nil)
+        w.model.notifications.release()
+        #expect(await eventually { delivery.shown.values.map(\.title) == [Self.soon] })
+        #expect(try await Self.isStored(w, .soon))
+    }
+
     @Test("after the hold, that notice comes once and is stored")
     func notificationSuppressedThenReleased() async throws {
         let delivery = FakeDelivery()

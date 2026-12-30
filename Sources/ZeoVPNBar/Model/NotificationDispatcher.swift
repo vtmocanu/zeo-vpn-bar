@@ -239,7 +239,10 @@ final class NotificationDispatcher {
         }
     }
 
+    /// One that is being removed can still be shown for a moment. It is told
+    /// again after the hold.
     private func wasShown(_ id: UUID) {
+        guard !removing.contains(id) else { return }
         planner.wasShown(id)
         storeToldCertificates()
     }
