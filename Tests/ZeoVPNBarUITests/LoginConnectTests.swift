@@ -263,27 +263,117 @@ struct LoginConnectTests {
         #expect(await eventually { !w.model.reconnect.hasLoginStart(w.a) })
     }
 
-    @Test("a start on its way ends for a Disconnect, a Connect, an editor or a login item turned off, and then says nothing",
-          arguments: 0..<4)
-    func withdrawnOnItsWay(how: Int) async throws {
+    /// Holds the start of A between the app's checks and the runtime.
+    private static func handedOver(_ w: World) async throws -> HeldDelays {
+        let hold = HeldDelays()
+        w.model.loginStartHandedOver = { await hold.sleep(.zero) }
+        #expect(await w.model.setConnectAtLogin(false, for: w.b) == nil)
+        w.login()
+        #expect(await eventually { hold.requested.count == 1 })
+        #expect(w.model.reconnect.hasLoginStart(w.a))
+        return hold
+    }
+
+    enum Withdrawal: CaseIterable {
+        case disconnect, toolDisconnect, connect, editor, optionOff, delete, helperRemoval, quit
+        case loginItemOff, loginItemOffInSystemSettings, deadline
+    }
+
+    @Test("a start on its way to the runtime ends for everything the user can do, and at the deadline",
+          arguments: Withdrawal.allCases)
+    func withdrawnOnItsWay(_ withdrawal: Withdrawal) async throws {
+        let w = try await Self.world()
+        let hold = try await Self.handedOver(w)
+        defer { hold.release(); w.cleanUp() }
+        var held: Task<Void, Never>?
+        switch withdrawal {
+        case .disconnect: await w.model.disconnect(w.a)
+        case .toolDisconnect:
+            _ = w.model.controlAnswer(ControlRequest(operation: .disconnect, profile: w.profiles[0].displayName))
+        case .connect: #expect(await w.model.connect(w.a) != nil)
+        case .editor: _ = w.model.editor(for: w.a)
+        case .optionOff: #expect(await w.model.setConnectAtLogin(false, for: w.a) == nil)
+        case .delete: await w.model.deleteProfile(w.a)
+        case .helperRemoval: _ = await w.model.removeHelper(ledgerPolicy: .requireEmpty)
+        case .quit: w.model.acceptQuit()
+        case .loginItemOff:
+            // It counts while macOS has not even answered the first read.
+            w.item.holdNextRead()
+            held = Task { await w.model.setOpensAtLogin(false) }
+            #expect(await eventually { w.item.heldReads == 1 })
+        case .loginItemOffInSystemSettings:
+            w.item.set(.off)
+            await w.model.refreshLoginItem()
+        case .deadline: w.clock.advance(120)
+        }
+        #expect(w.model.reconnect.hasLoginStart(w.a) == (withdrawal == .deadline))
+        hold.release()
+        #expect(await eventually { w.model.connectionStarts[w.a] == nil })
+        #expect(w.attempts(w.a) == (withdrawal == .connect ? 1 : 0))
+        if withdrawal == .deadline {
+            #expect(await eventually { w.model.profileMessages[w.a] == .notConnectedAtLogin(.tooLate) })
+        } else {
+            await Self.settle()
+            #expect(w.model.profileMessages[w.a] == nil)
+        }
+        w.item.releaseReads()
+        await held?.value
+    }
+
+    @Test("Connect ends a start at login that the runtime admitted before the app shows it")
+    func connectAfterAdmission() async throws {
         let w = try await Self.world()
         defer { w.cleanUp() }
-        let attempt = AttemptID()
-        let permit = try #require(w.model.reconnect.requestLoginStart(w.a, attempt))
-        #expect(w.model.reconnect.requestLoginStart(w.a, AttemptID()) == nil, "one at a time")
-        switch how {
-        case 0: w.model.reconnect.disarm(w.a)
-        case 1: #expect(w.model.reconnect.manualConnectWillStart(w.a)?.attemptID == attempt)
-        case 2: _ = w.model.editor(for: w.a)
-        default: w.model.reconnect.withdrawAllLoginStarts()
+        let (id, coordinator, attempt) = (w.a, w.model.coordinator, AttemptID())
+        let permit = try #require(w.model.reconnect.requestLoginStart(id, attempt))
+        let admitted = Task.detached {
+            try await coordinator.connect(
+                profileID: id, attemptID: attempt, refusingOwedCleanup: true, stillWanted: { permit.isValid }
+            )
         }
-        #expect(!permit.isValid)
-        #expect(await w.model.startAttempt(
-            w.a, promptingFor: [], attemptID: attempt, permit: permit, automatic: true, before: w.clock.now.advanced(by: .seconds(60))
-        ) == .withdrawn)
-        #expect(!w.model.reconnect.loginStartSettled(w.a, attempt))
-        #expect(w.attempts(w.a) == 0)
+        // Without giving up the main actor, so the model sees no new state.
+        for _ in 0..<2_000 where w.attempts(id) == 0 { Thread.sleep(forTimeInterval: 0.005) }
+        #expect(w.attempts(id) == 1 && w.model.runtimeStates[id]?.attemptID == nil)
+        let manual = AttemptID()
+        #expect(await w.model.connect(id, attemptID: manual) == .started(manual))
+        _ = try? await admitted.value
+        #expect(await eventually { w.model.runtimeStates[id]?.attemptID == manual })
+        #expect(w.attempts(id) == 2)
+        #expect(!w.model.reconnect.loginStartSettled(id, attempt))
+    }
+
+    @Test("cleanup that the runtime owes and the app does not show yet puts the start back, without a message or new time")
+    func owedCleanupUnseen() async throws {
+        let w = try await Self.world()
+        defer { w.cleanUp() }
+        await w.model.connect(w.a)
+        let old = try await Self.session(w, w.a)
+        w.h.rig.helper.setReleaseReply(.failed(.unavailable))
+        old.emit(.failed(.gatewayUnreachable))
+        #expect(await eventually { w.model.leaseReleaseCleanup(w.a) != nil && w.model.profilesWithLeaseRecords.contains(w.a) })
+        await Self.settle()
+        let owed = w.model.runtimeStates[w.a]
+        // As when it became owed right after the app looked.
+        w.model.runtimeStates[w.a] = .failed(.gatewayUnreachable)
+        w.model.profilesWithLeaseRecords = []
+
+        let hold = try await Self.handedOver(w)
+        defer { hold.release() }
+        let deadline = try #require(w.model.reconnect.loginPlan?.deadline)
+        w.model.runtimeStates[w.a] = owed
+        hold.release()
+        #expect(await eventually { w.model.reconnect.loginPlan?.waiting == [w.a] })
+        #expect(w.model.reconnect.loginPlan?.deadline == deadline)
+        #expect(!w.model.reconnect.hasLoginStart(w.a))
         #expect(w.model.profileMessages[w.a] == nil)
+        #expect(w.attempts(w.a) == 1)
+
+        w.model.loginStartHandedOver = nil
+        w.h.rig.helper.setReleaseReply(.alreadyAbsent)
+        await w.model.retryCleanup(w.a)
+        #expect(await eventually { w.model.leaseReleaseCleanup(w.a) == nil })
+        await w.pass(2)
+        #expect(await eventually { w.attempts(w.a) == 2 })
     }
 
     @Test("turning the login item off leaves a start of the user's alone")

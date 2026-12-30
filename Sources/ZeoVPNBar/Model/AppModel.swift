@@ -217,6 +217,9 @@ final class AppModel {
         try? await Task.sleep(for: $0, clock: .continuous)
     }
     @ObservationIgnored var loginInterval: Duration = .seconds(2)
+    /// Test seam: awaited by a start at login that is on its way, right before
+    /// it goes to the runtime.
+    @ObservationIgnored var loginStartHandedOver: (@MainActor () async -> Void)?
     /// What macOS reported last; nil before the first read.
     var loginItemStatus: LoginItemStatus?
     var loginItemIsChanging = false

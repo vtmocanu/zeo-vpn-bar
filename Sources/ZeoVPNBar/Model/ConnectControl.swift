@@ -152,6 +152,7 @@ extension AppModel {
         }
         let refusal: UIMessage
         let now = loginNow
+        if deadline != nil { await loginStartHandedOver?() }
         do {
             let attempt = try await coordinator.connect(
                 profileID: profileID, promptingFor: slots, attemptID: attemptID,

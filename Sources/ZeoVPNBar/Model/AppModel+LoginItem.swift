@@ -25,14 +25,14 @@ extension AppModel {
         loginItemIsChanging = true
         loginItemFailedChange = nil
         defer { loginItemIsChanging = false }
+        // Off counts from here, before the first wait and also if it then fails.
+        if !value { reconnect.withdrawAllLoginStarts() }
         // The checkbox can show a state from before a change in System Settings.
         await refreshLoginItem()
         let service = dependencies.loginItem
         switch (value, loginItemStatus) {
         case (true, .off): await service.turnOn()
-        case (false, .on):
-            reconnect.withdrawAllLoginStarts()
-            await service.turnOff()
+        case (false, .on): await service.turnOff()
         default: return
         }
         await refreshLoginItem()
