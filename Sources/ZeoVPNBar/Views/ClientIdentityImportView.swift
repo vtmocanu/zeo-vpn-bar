@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 import ProfileStore
 
 /// File selection and passphrase entry belong to the OpenConnect editor.
@@ -25,11 +24,9 @@ struct ClientIdentityImportView<PassphraseField: View>: View {
                 EditorNote("Disconnect this profile before saving a different client certificate.")
             }
         }
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.pkcs12]) { result in
+        .certificateFileDialog(isPresented: $picking) { result in
             switch result {
-            case .success(let file):
-                clearPassphrase()
-                editor.chooseCertificateFile(file)
+            case .success(let file): choose(file)
             case .failure(let error):
                 if (error as NSError).code != NSUserCancelledError { editor.pickerFailed() }
             }
@@ -38,6 +35,19 @@ struct ClientIdentityImportView<PassphraseField: View>: View {
             clearPassphrase()
             editor.cancelCertificateImport()
         }
+    }
+
+    private func pick() {
+        switch editor.systemActions.certificateFile() {
+        case .dialog: picking = true
+        case .file(let file): choose(file)
+        case .none: break
+        }
+    }
+
+    private func choose(_ file: URL) {
+        clearPassphrase()
+        editor.chooseCertificateFile(file)
     }
 
     private var passphraseEntry: some View {
@@ -65,7 +75,7 @@ struct ClientIdentityImportView<PassphraseField: View>: View {
             Spacer()
             VStack(alignment: .trailing, spacing: 6) {
                 if #available(macOS 15, *) {
-                    Button(hasCertificate ? "Replace…" : "Import…") { picking = true }
+                    Button(hasCertificate ? "Replace…" : "Import…") { pick() }
                         .accessibilityLabel(Text(verbatim: hasCertificate ? "Replace client certificate" : "Import client certificate"))
                 } else {
                     Text(verbatim: UIText.clientIdentity(.importRequiresMacOS15))

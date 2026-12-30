@@ -52,7 +52,11 @@ final class AppDelegate: ReopeningDelegate {
     let model = AppModel(dependencies: AppComposition.production())
     override var shownModel: AppModel? { model }
     private var control: AppControlEndpoint?
-    private lazy var pauses = SystemPauseObserver { [model] in model.emptyTypedText(for: $0) }
+    /// The one listener for the whole system; the model registers none.
+    private lazy var pauses = SystemPauseObserver(
+        report: { [model] in model.emptyTypedText(for: $0) },
+        unlocked: { [model] in Task { await model.keychainMayHaveUnlocked() } }
+    )
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.letEverySheetEnd()

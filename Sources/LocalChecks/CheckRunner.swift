@@ -139,6 +139,14 @@ public actor CheckRunner {
         cancelOutdated()
     }
 
+    /// Cancels every run and trial, and returns when the transport has ended
+    /// them. Nothing can be run until ``use(_:)`` is called, and no trial ever.
+    public func stop() async {
+        saved = []
+        endTrial(.max)
+        for task in active.compactMap(\.task) { await task.value }
+    }
+
     // MARK: Queue
 
     /// Runs that hold a place, and runs that wait for one.

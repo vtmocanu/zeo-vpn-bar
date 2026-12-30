@@ -138,6 +138,11 @@ struct HonestyAndHygieneTests {
         pattern: #"(class|struct|enum|actor|extension)\s+\w+[^{\n]*:[^{\n]*\bEngineAdapter\b"#
     )
 
+    /// Everything that leaves the app's own windows goes through `SystemActions`.
+    private static let leavesTheApp = regex(
+        #"(\bNS(?:Open|Save)Panel\b|\bfile(?:Importer|Exporter|Mover)\b|\bopenURL\b|\bNSWorkspace\b|\bLink\()"#
+    )
+
     private static let rules: [Rule] = [
         token("InMemoryCredentialBackend"),
         token("InProcessTransport"),
@@ -168,6 +173,10 @@ struct HonestyAndHygieneTests {
                 engineConformance.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
             },
             allowedIn: []
+        ),
+        Rule(
+            name: "dialog or link outside SystemActions", matches: { !captures(leavesTheApp, in: $1).isEmpty },
+            allowedIn: ["Composition/SystemActions.swift"]
         ),
     ]
 
@@ -231,6 +240,7 @@ struct HonestyAndHygieneTests {
             "Text(verbatim: profile.displayName)",
             "SecureField(text: $model.secret) { Text(\"x\") }",
             "struct Planted: Sendable, EngineAdapter {",
+            "@Environment(\\.openURL) private var openURL",
         ]
         #expect(planted.count == Self.rules.count)
         for (index, text) in planted.enumerated() {
@@ -238,6 +248,9 @@ struct HonestyAndHygieneTests {
             #expect(found.contains("Views/Planted.swift: \(Self.rules[index].name)"), "rule did not fire: \(Self.rules[index].name)")
         }
         #expect(Self.violations(["Credentials/SecretEntry.swift": "Array(entry.utf8)"]) == [])
+        for text in ["NSOpenPanel()", "NSSavePanel()", ".fileImporter(isPresented: $x)", "NSWorkspace.shared.open(url)", "Link(\"x\", destination: url)"] {
+            #expect(Self.violations(["Views/Planted.swift": text]).count == 1, "\(text)")
+        }
         for file in ["Helper/LiveHelperStatusSource.swift", "Composition/SystemLoginItem.swift"] {
             #expect(Self.violations([file: "import ServiceManagement\nSMAppService.mainApp"]) == [])
         }

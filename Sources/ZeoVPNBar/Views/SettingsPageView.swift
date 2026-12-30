@@ -6,7 +6,6 @@ import VPNCore
 struct SettingsPageView: View {
     let model: AppModel
     @State private var failure: UIMessage?
-    @Environment(\.openURL) private var openURL
 
     var body: some View {
         let display = SettingsDisplay(preferences: model.localPreferences, permission: model.notifications.permission)
@@ -69,7 +68,7 @@ struct SettingsPageView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if permission.offersSystemSettings {
-                Button("Open System Settings…") { openURL(SettingsDisplay.notificationSettings) }
+                Button("Open System Settings…") { model.dependencies.systemActions.openNotificationSettings() }
             }
         }
         .settingsRow()

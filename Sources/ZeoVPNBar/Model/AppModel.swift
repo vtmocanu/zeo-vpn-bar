@@ -53,7 +53,9 @@ final class AppModel {
     /// The Checks page and its schedule.
     @ObservationIgnored let checks: ChecksModel?
     @ObservationIgnored private var drain: Task<Void, Never>?
-    @ObservationIgnored private var unlockObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var endEvents: () -> Void = {}
+    /// See ``stop()``.
+    @ObservationIgnored private(set) var isStopped = false
     /// The open surfaces that may hold typed text; see ``watch(_:)``.
     @ObservationIgnored var promptSessions: [WeakPromptSession] = []
     @ObservationIgnored private var started = false
@@ -333,6 +335,7 @@ final class AppModel {
                 continuation.yield(.ended(profileID, report))
             }
         )
+        endEvents = { continuation.finish() }
         drain = Task { [weak self] in
             for await event in events {
                 guard let self else { return }
@@ -357,14 +360,36 @@ final class AppModel {
         await loadStores()
         await refreshHelperStatus()
         await refreshLoginItem()
-        unlockObserver = DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name("com.apple.screenIsUnlocked"),
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in await self?.keychainMayHaveUnlocked() }
-        }
         observeCertificateDates()
+    }
+
+    /// Ends everything this model does, for good: attempts, reconnects, checks,
+    /// timers and observers. Nothing of it runs any more once this returns.
+    /// Call it after ``start()`` has returned, when no view shows the model.
+    func stop() async {
+        guard !isStopped else { return }
+        isStopped = true
+        coordinator.markQuitting()
+        reconnect.disarmAll()
+        finishControlFollows()
+        notifications.shutDown()
+        for observer in certificateObservers { certificateNotices.removeObserver(observer) }
+        certificateObservers = []
+        await checks?.stop()
+        await withTaskGroup(of: Void.self) { [coordinator] group in
+            for profileID in Set(profiles.map(\.id)).union(runtimeStates.keys) {
+                group.addTask { await coordinator.disconnect(profileID: profileID) }
+            }
+        }
+        endEvents()
+        await drain?.value
+        _ = await helperRegistration?.value
+        await helperRefresh?.task.value
+        // Last: the final states can have set these.
+        certificateTimer?.cancel()
+        overlapReading?.wait.cancel()
+        helperWaitLoop?.cancel()
+        advanceHelperPhase()
     }
 
     /// Loads both stores. Cleanup resumes only when the profiles and the

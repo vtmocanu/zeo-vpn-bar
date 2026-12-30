@@ -18,25 +18,32 @@ final class SystemPauseObserver {
     }
 
     private let report: @MainActor (Event) -> Void
-    private var lockObserver: (any NSObjectProtocol)?
+    private let unlocked: @MainActor () -> Void
+    private var lockObservers: [any NSObjectProtocol] = []
     private var port: IONotificationPortRef?
     private var notifier: io_object_t = 0
     private var connection: io_connect_t = 0
 
-    init(report: @escaping @MainActor (Event) -> Void) {
+    /// `unlocked` hears of an unlocked screen: the Keychain may be open again.
+    init(report: @escaping @MainActor (Event) -> Void, unlocked: @escaping @MainActor () -> Void) {
         self.report = report
+        self.unlocked = unlocked
     }
 
     /// Starts listening, for the life of the app: there is no stop, so the
     /// observer must be kept. Returns whether sleep is reported too; a lock is
     /// reported either way. Call it once.
     func start(registerForSleep: (SystemPauseObserver) -> Bool = { $0.registerForSleep() }) -> Bool {
-        precondition(lockObserver == nil, "started twice")
-        lockObserver = DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.report(.screenLocked) }
-        }
+        precondition(lockObservers.isEmpty, "started twice")
+        let center = DistributedNotificationCenter.default()
+        lockObservers = [
+            center.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.report(.screenLocked) }
+            },
+            center.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.unlocked() }
+            },
+        ]
         return registerForSleep(self)
     }
 

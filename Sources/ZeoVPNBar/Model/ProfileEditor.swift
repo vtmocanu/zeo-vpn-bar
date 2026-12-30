@@ -486,6 +486,8 @@ final class ProfileEditor {
         await model.discardClientIdentity(identity)
     }
 
+    var systemActions: any SystemActions { model.dependencies.systemActions }
+
     func pickerFailed() { formMessage = .unexpected }
 
     func importEntryTooLong() { formMessage = .clientIdentity(.passphraseTooLong) }
