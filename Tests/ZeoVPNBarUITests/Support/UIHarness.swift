@@ -275,10 +275,15 @@ extension AppModel {
         remembersByDefault(runtimeStates[profileID]?.attemptID ?? AttemptID(), slot)
     }
 
-    /// Submits for whichever attempt is current, as an up-to-date prompt does.
+    /// Answers one slot as an up-to-date prompt in the main window does, for
+    /// `attempt` or else for whichever attempt is current.
     @discardableResult
-    func submitCredential(profileID: ProfileID, slotID: CredentialSlotID, secret: consuming SecretBytes, remember: Bool) -> Task<Void, Never>? {
-        submitCredential(profileID: profileID, attemptID: runtimeStates[profileID]?.attemptID ?? AttemptID(),
-                         slotID: slotID, secret: secret, remember: remember)
+    func answer(_ profileID: ProfileID, attempt: AttemptID? = nil, slot: CredentialSlotID,
+                secret: consuming SecretBytes, remember: Bool) async -> CredentialAnswerResult {
+        await answerCredentialPrompt(
+            profileID: profileID, attemptID: attempt ?? runtimeStates[profileID]?.attemptID ?? AttemptID(),
+            displayed: Set(promptedSlots(profileID).map(\.id)),
+            answers: [CredentialAnswer(slotID: slot, secret: SecretHandoff(secret), remember: remember)], maySend: { true }
+        )
     }
 }

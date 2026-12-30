@@ -76,6 +76,10 @@ final class ChecksModel {
         return []
     }
 
+    /// The checks whose last result is failed, runs by hand included. Unlike
+    /// ``failing``, one result is enough, and the next pass ends it.
+    var failedChecks: Set<CheckID> { Set(lastRuns.filter { $0.value.result.verdict == .failed }.keys) }
+
     var canAdd: Bool {
         if case .ready(let checks)? = state { return checks.count < CheckStore.maximumChecks }
         return false

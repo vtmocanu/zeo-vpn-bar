@@ -40,6 +40,8 @@ enum UIMessage: Equatable, Sendable {
     /// A secret was submitted for a prompt that is no longer showing.
     case promptNoLongerActive
     case secretTooLong
+    /// A submission was withdrawn on its way; the prompt may still be open.
+    case signInInterrupted(partlySent: Bool)
     case connectUnavailable(ConnectUnavailableReason)
     case profileEditingBlocked(ProfileEditingBlock)
     case unexpected
@@ -88,7 +90,9 @@ enum UIMessage: Equatable, Sendable {
                 + "Finish the removal there, resume the helper there, or quit that copy."
         case .helperUnreachable(let failure):
             return UIText.helperUnreachable(failure)
-        case .promptNoLongerActive: return "That credential request has ended. Nothing was sent."
+        case .promptNoLongerActive: return "That sign-in prompt has already ended. Nothing was sent."
+        case .signInInterrupted(let partlySent):
+            return "That sign-in was interrupted. " + (partlySent ? "Only part of it was sent." : "Nothing was sent.")
         case .secretTooLong: return "That entry is too long. Nothing was sent."
         case .connectUnavailable(let reason): return reason.text
         case .profileEditingBlocked(let block): return block.text
@@ -191,6 +195,8 @@ enum UIText {
             return "The profile is missing settings required by its engine."
         case .stalePrompt:
             return "That sign-in prompt has already been answered or replaced."
+        case .promptBeingAnswered:
+            return "That sign-in prompt is already being answered. Nothing was sent."
         case .unexpectedSlot:
             return "That credential was not requested."
         case .persistenceForbidden:
