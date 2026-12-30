@@ -278,7 +278,8 @@ private struct FormerApp {
 
     /// The same process, not a later one with its number.
     var isStillRunning: Bool { NSRunningApplication(processIdentifier: pid)?.launchDate == launched }
-    var isInFront: Bool { isFrontmost(element) == true }
+    /// Asked before and after: the answer must be about this very process.
+    var isInFront: Bool { isStillRunning && isFrontmost(element) == true && isStillRunning }
     func bringToFront() { AXUIElementSetAttributeValue(element, kAXFrontmostAttribute as CFString, kCFBooleanTrue) }
 }
 
@@ -294,7 +295,7 @@ private final class FrontWatch: @unchecked Sendable {
     private let lock = NSLock()
     private let app: AXUIElement
     private var wasInFront = false, ended = false
-    private var last = Date(), gap = 0.0
+    private var last: ContinuousClock.Instant?, gap = Duration.zero
 
     init(_ app: AXUIElement) {
         self.app = app
@@ -309,18 +310,22 @@ private final class FrontWatch: @unchecked Sendable {
             guard !ended else { return false }
             if let answer {
                 wasInFront = wasInFront || answer
-                gap = max(gap, Date().timeIntervalSince(last))
-                last = Date()
+                let now = ContinuousClock.now
+                if let last { gap = max(gap, last.duration(to: now)) }
+                last = now
             }
             return true
         }
     }
 
+    /// The first answer has come, and the app is not in front.
+    var hasBegun: Bool { lock.withLock { last != nil && !wasInFront } }
+
     /// Whether the app was seen in front, and the longest time without an answer.
     @discardableResult
-    func end() -> (inFront: Bool, gap: Double) {
+    func end() -> (inFront: Bool, gap: Duration) {
         lock.withLock {
-            if !ended { gap = max(gap, Date().timeIntervalSince(last)) }
+            if !ended, let last { gap = max(gap, last.duration(to: .now)) }
             ended = true
             return (wasInFront, gap)
         }
@@ -409,13 +414,15 @@ extension LiveCheck {
                 do { _ = try c.clock.wait(4, "other-app-not-in-front") { otherIsInFront() ? true : nil } } catch LiveStop.failed(let reason) { throw LiveStop.blocked(reason) }
                 let watch = FrontWatch(c.app)
                 defer { watch.end() }
+                do { _ = try c.clock.wait(2, "front-app-not-watched") { watch.hasBegun ? true : nil } } catch LiveStop.failed(let reason) { throw LiveStop.blocked(reason) }
                 try openAgain(inBackground: true, "no-window-in-background") { try c.mainWindow() != nil }
                 // Bringing the window forward waits up to a second for the app.
                 Thread.sleep(forTimeInterval: 1)
                 let seen = watch.end()
                 guard !seen.inFront else { throw LiveStop.failed("keyboard-taken-from-the-other-app") }
-                guard seen.gap < 0.1 else { throw LiveStop.blocked("front-app-not-watched-closely") }
+                guard seen.gap < .milliseconds(100) else { throw LiveStop.blocked("front-app-not-watched-closely") }
                 guard try c.mainWindow() != nil else { throw LiveStop.failed("window-did-not-stay") }
+                guard former.isStillRunning else { throw LiveStop.blocked("other-app-ended") }
                 // The user can have changed to a third app.
                 guard otherIsInFront() else { throw LiveStop.blocked("another-app-came-to-the-front") }
             }
