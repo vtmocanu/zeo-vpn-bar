@@ -295,7 +295,7 @@ func anUnconfirmedDeletionDoesNotHoldUpOtherLeases() async throws {
     }
     try await h.saveCredential(RuntimeFixtures.secretA, profileID: a.id, slot: login)
     let stray = OperationID()
-    try await h.profileStore.recordLeaseIntent(profileID: b.id, operation: #require(stray.reference))
+    try await h.profileStore.recordLeaseIntent(profileID: b.id, operation: #require(OperationReference(rawValue: stray.rawValue)))
     failing.withLock { $0 = true }
     await #expect(throws: RuntimeError.profileStore(.savedNotSynced)) { try await h.coordinator.deleteProfile(id: a.id) }
     #expect(!h.helper.calls.contains(.recover(b.id, stray)))
