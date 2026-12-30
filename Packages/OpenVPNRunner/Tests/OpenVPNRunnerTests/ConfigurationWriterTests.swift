@@ -76,8 +76,23 @@ private func text(_ value: borrowing SecretBytes) -> String {
 
     @Test(arguments: ["", "AA", String(repeating: "AA:", count: 32), "AA:\nup x"])
     func aFingerprintHasOneForm(value: String) throws {
-        let value = try start(trust: .fingerprints([value]))
+        let value = try start(trust: .fingerprints([value], mark: nil))
         #expect(throws: OpenVPNConfigurationError.fingerprint) { try ConfigurationWriter.publicLines(value) }
+    }
+
+    @Test func theServerMarkStaysBesideAFingerprint() throws {
+        let value = Array(repeating: "AB", count: 32).joined(separator: ":")
+        let lines = try ConfigurationWriter.publicLines(start(trust: .fingerprints([value], mark: .both)))
+        #expect(lines.contains("peer-fingerprint \(value)"))
+        #expect(lines.contains("remote-cert-tls server\nns-cert-type server"))
+    }
+
+    @Test(arguments: [(.packet, "mssfix 1400"), (.withOuterHeaders, "mssfix 1400 mtu"), (.segmentOnly, "mssfix 1400 fixed")]
+        as [(OpenVPN.SegmentLimit.Measure, String)])
+    func aSegmentLimitKeepsItsMeasure(measure: OpenVPN.SegmentLimit.Measure, line: String) throws {
+        var value = try start()
+        value.mssfix = try #require(OpenVPN.SegmentLimit(size: 1_400, measure: measure))
+        #expect(try ConfigurationWriter.publicLines(value).contains(line))
     }
 
     @Test func cbcNeedsTheUsersYes() throws {

@@ -25,7 +25,7 @@ public struct OpenVPNStart: ~Copyable {
     public var requiresTLS13 = false
     public var timing = OpenVPN.Timing()
     public var tunnelMTU: UInt16?
-    public var mssfix: UInt16?
+    public var mssfix: OpenVPN.SegmentLimit?
     public var routes: [IPPrefix] = []
     public var excludedRoutes: [IPPrefix] = []
     public var dnsServers: [IPAddressLiteral] = []

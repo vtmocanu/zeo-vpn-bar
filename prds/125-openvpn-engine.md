@@ -66,11 +66,11 @@ The user accepted all three recommendations on 2026-12-30.
 
 ## Allowed options
 
-An option is matched by its exact name and number of arguments. An unknown one refuses the whole file and is shown with its name and line, never with its value. The values are limited, too: `none` is refused for `cipher` and `auth`, and `auth` must be SHA1 or better. `peer-fingerprint` replaces the check of the authority in the library, so a file has either `peer-fingerprint` or `ca`, and one with both is refused. `auth-nocache` keeps its meaning: password and code are not kept for a renewal of the keys.
+An option is matched by its exact name and number of arguments. An unknown one refuses the whole file. A refusal shows the line, and the name only if it is a known option of the format: in a wrong file, any word could be a part of a key or a password. It never shows a value. A certificate or key outside its block ends the reading at once. The values are limited, too: `none` is refused for `cipher` and `auth`, and `auth` must be SHA1 or better. `peer-fingerprint` replaces the check of the authority in the library, so a file has either `peer-fingerprint` or `ca`, and one with both is refused. `auth-nocache` keeps its meaning: password and code are not kept for a renewal of the keys.
 
 | Group | Options | What Zeo does |
 |---|---|---|
-| Used | `client`, `tls-client`, `pull`, `dev tun`, `proto` (udp, tcp, also with 4), `remote`, `port`, `<connection>` (only with the options of this group), `remote-random`, `cipher`, `data-ciphers`, `data-ciphers-fallback`, `ncp-ciphers`, `auth`, `tun-mtu`, `mssfix`, `reneg-sec`, `ping`, `ping-restart`, `keepalive`, `tls-version-min`, `key-direction`, `remote-cert-tls server`, `remote-cert-eku`, `verify-x509-name`, `peer-fingerprint`, `static-challenge`, `route`, `route-ipv6`, `dhcp-option DNS`, `DOMAIN` and `DOMAIN-SEARCH`, `auth-nocache` | Becomes a typed setting with its own limits. The library ignores `keepalive` and the cipher lists in a file: Zeo turns `keepalive` into `ping` and `ping-restart`, and reads the lists only to see whether AES-CBC is needed |
+| Used | `client`, `tls-client`, `pull`, `dev tun`, `proto` (udp, tcp, also with 4), `remote`, `port`, `<connection>` (only with the options of this group), `remote-random`, `cipher`, `data-ciphers`, `data-ciphers-fallback`, `ncp-ciphers`, `auth`, `tun-mtu`, `mssfix`, `reneg-sec`, `ping`, `ping-restart`, `keepalive`, `tls-version-min`, `key-direction`, `remote-cert-tls server`, `remote-cert-eku`, `verify-x509-name`, `peer-fingerprint`, `static-challenge`, `route`, `route-ipv6`, `dhcp-option DNS`, `DOMAIN` and `DOMAIN-SEARCH`, `auth-nocache` | Becomes a typed setting with its own limits. The library ignores `keepalive` and the cipher lists in a file: Zeo turns `keepalive` into `ping` and `ping-restart`, and reads the lists only to see whether AES-CBC is needed. A list does not choose among the newer ciphers (AES-GCM, ChaCha20-Poly1305): the library offers all of them, each is strong, and the server picks one |
 | Certificates and keys | `ca`, `cert`, `key`, `pkcs12`, `tls-auth`, `tls-crypt`, `tls-crypt-v2`, embedded or as a file name | Embedded: read. A file name: Zeo asks the user to choose that file and never opens a path by itself |
 | Sign-in | `auth-user-pass` | Zeo asks. A file named there is not opened, and an embedded user name and password are not taken over |
 | Old | `ns-cert-type server`, `comp-lzo`, `compress` | See below |
@@ -82,14 +82,14 @@ An option is matched by its exact name and number of arguments. An unknown one r
 
 The library applies a pushed cipher, `auth` and compression before Zeo sees the routes and DNS. So the limits have to be inside the runner, not in Zeo's network report:
 
-- **Cipher and `auth`:** only what this profile allows. AES-CBC is possible only if the file needed it and the user accepted the warning. Anything else ends the attempt with "no common cipher".
+- **Cipher and `auth`:** the newer ciphers and SHA1 or better, for every profile. AES-CBC is possible only if the file needed it and the user accepted the warning. Anything else ends the attempt with "no common cipher".
 - **Compression:** if the file does not have it, the runner's own push filter refuses it, except for the empty frame type `stub-v2`. The older empty types (`comp-lzo no`, `compress stub`) also need the user's yes: the library accepts them only in the mode that can unpack as well. The attempt ends with "This server wants to use compression", and the user can allow it for this profile.
 - **Routes, DNS, addresses, MTU:** as data to the helper, by the rules of PRD #4.
 - **Everything else** is ignored or ends the attempt. A pushed option cannot start a program, because the library has no script or plugin support.
 
 After the connection the runner reports the cipher, `auth` and compression in use, and refuses to go on if they are outside these limits.
 
-`setenv opt NAME` means "use this if you know it": Zeo treats NAME like any other option, except that an unknown one is listed and left out instead of refused. It is never a way around the last row.
+`setenv opt NAME` means "use this if you know it": Zeo treats NAME like any other option, except that an unknown one is listed with its line and left out instead of refused. A stricter check that Zeo does not have, such as `crl-verify` or `tls-cipher`, is refused there as well: the author wanted it, and Zeo would connect without it. It is never a way around the last row.
 
 ### Old options
 
