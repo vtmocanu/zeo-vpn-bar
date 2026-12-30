@@ -280,7 +280,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ZeoVPNBarUITests",
-            dependencies: ["ZeoVPNBarUI", "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "HelperClient", "VPNRuntime", "AppControl", "LocalChecks"]
+            dependencies: ["ZeoVPNBarUI", "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "HelperClient", "VPNRuntime", "OpenConnectEngine", "AppControl", "LocalChecks"]
         ),
         .testTarget(
             name: "SessionBrokerTests",

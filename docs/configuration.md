@@ -23,9 +23,12 @@ or portal entry mode; client certificates and authentication groups are
 AnyConnect-only. A profile can hold an optional username, an optional
 AnyConnect authentication group, and one to four unique full `pin-sha256:`
 server public-key pins. Pins must contain the complete base64 SHA-256 digest;
-prefixes, truncated values and trust-on-first-use are refused. Obtain pins
-through a trusted channel. A public CA certificate does not override a wrong
-pin.
+prefixes and truncated values are refused. For a new profile with one server
+and no portal mode, the editor can get the pin itself: leave it empty, and the
+app looks at the server when you save, shows its certificate and pin, and asks
+once whether to trust it. A key is never trusted without that approval. In
+every other case obtain the pins through a trusted channel. A public CA
+certificate does not override a wrong pin.
 
 Endpoints are ordered candidates. The engine tries the next candidate only
 after a transport failure before a certificate decision; pin rejection,

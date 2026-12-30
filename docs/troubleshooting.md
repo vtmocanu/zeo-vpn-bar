@@ -94,6 +94,7 @@ The status card on a failed profile's page gives the cause and a next step:
 
 - **Connection failed.** The connection could not be made, or one that was up ended. The card names the cause, for example a gateway that could not be reached.
 - **The server's public key failed this profile's pin check.** Ask your VPN administrator for the full public-key pin and compare it before you change the profile. Zeo VPN Bar never accepts a different key on its own.
+- **The editor could not look at the server's key.** Nothing was saved and the editor keeps what you typed. The message names the cause, for example a server that could not be reached. Try again, or enter the full pin from your VPN administrator.
 - **Sign-in rejected.** The sign-in was not accepted. If a saved credential was used, Replace Saved Credential… asks for a new one and saves it only if the sign-in succeeds.
 - **Waiting for the Keychain.** Unlock this Mac and choose Try again. It does not mean that the saved credential is wrong.
 - **Can't connect yet**, or an engine that is not installed: the card gives the reason instead of a Connect button.
