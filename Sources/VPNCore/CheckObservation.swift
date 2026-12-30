@@ -47,8 +47,9 @@ public enum CheckVerdict: Hashable, Sendable {
 
 extension CheckDefinition {
     /// The one address family a resolver is asked for: IPv6 when the expected
-    /// prefix is IPv6, otherwise IPv4. Nil for the other kinds of check.
+    /// prefix is IPv6, otherwise IPv4. Nil when no given resolver is asked.
     public var askedFamily: IPAddressLiteral.Family? {
+        if case .resolvedConnect = kind { return .ipv4 }
         guard case .resolverQuery(_, _, let expect) = kind else { return nil }
         if case .addressWithin(let prefix)? = expect { return prefix.address.family }
         return .ipv4
@@ -57,7 +58,7 @@ extension CheckDefinition {
     /// Whether `observation` met the expectation; nil without one.
     public func verdict(for observation: CheckObservation) -> CheckVerdict? {
         switch kind {
-        case .tcpConnect(_, let expect):
+        case .tcpConnect(_, let expect), .resolvedConnect(_, _, let expect):
             guard let expect else { return nil }
             switch (expect, observation) {
             case (.connects, .connected), (.isRefused, .refused(candidates: 1...)): return .pass

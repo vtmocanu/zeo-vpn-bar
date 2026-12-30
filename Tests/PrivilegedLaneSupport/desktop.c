@@ -100,6 +100,10 @@ pid_t zeovpn_lane_spawn_desktop_network_lookup(const char *path, uid_t uid, gid_
     return spawn_desktop(path, uid, gid, channel, "ZeoVPNPrivilegedLane", "--network-spike-client", 0);
 }
 
+pid_t zeovpn_lane_spawn_desktop_bound_check(const char *path, uid_t uid, gid_t gid, int channel) {
+    return spawn_desktop(path, uid, gid, channel, "ZeoVPNPrivilegedLane", "--bound-check-client", 0);
+}
+
 pid_t zeovpn_lane_spawn_desktop_live_agent(const char *path, uid_t uid, gid_t gid, int channel) {
     return spawn_desktop(path, uid, gid, channel, "ZeoVPNPrivilegedLane", "--live-agent", 0);
 }

@@ -198,6 +198,15 @@ struct HelperResumeControlTests {
         #expect(result?.message == UIMessage.helperResumeRefused(.internalFailure).text)
     }
 
+    @Test("resume refused because another copy is removing the helper says so")
+    func resumeOwnedElsewhere() async throws {
+        let (rig, _) = try await AppControlHelperInstallTests.rig(Self.paused)
+        rig.helper.replyToCancel(.failure(.protocolError(PrivilegedIPCErrorPayload(code: .conflict, retryable: false))))
+        let result = AppControlHelperInstallTests.result(await Self.resume(rig.model))
+        #expect(result?.outcome == .failed, "\(String(describing: result))")
+        #expect(result?.message == UIMessage.helperRemovalOwnedElsewhere.text)
+    }
+
     // MARK: The whole cycle, over the socket
 
     @Test("over the real socket: remove, then install ends paused (refused), resume makes it ready, install is ready")

@@ -264,7 +264,9 @@ struct ClientIdentityDetailsStoreTests {
 
     enum Change: CaseIterable { case removed, replaced, linked, directoryLinked, recovery }
 
-    @Test(arguments: Change.allCases)
+    /// One at a time: each case holds a thread, and together with the other
+    /// tests that do, all at once can use up the threads that tests run on.
+    @Test(.serialized, arguments: Change.allCases)
     func aChangeDuringValidationWritesNothing(change: Change) async throws {
         let details = try #require(ClientIdentityDetails(name: "Test identity", expires: nil))
         let validator = BlockingValidator(details: details)

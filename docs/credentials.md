@@ -19,6 +19,22 @@ Remember must default to off, except that prompting to replace a saved credentia
 
 Remembered values must be separate generic-password items. Each item must be keyed by a constant service plus an opaque profile UUID and credential-slot ID rather than a profile name. Renaming a profile must not change its Keychain identity.
 
+### Saved for its servers
+
+Each item also stores a fingerprint of the servers (host and port) and pins it
+was saved for. The app uses a saved value only while the profile has the same
+servers and pins. If you add, remove or change one, Connect asks for the
+password again and says why. If you did not change them yourself, cancel. A new
+name, user name or order asks nothing.
+
+The old value is not sent and not shown. It stays in the Keychain until you
+sign in with a new one and Remember ticked, or choose Forget. Items saved
+before this rule have no fingerprint, so the app asks for each of them once.
+
+Every question names the servers of the profile. Such a server can pass the
+sign-in on to another one, as a GlobalProtect portal does, but every server
+must match one of the profile's pins.
+
 `SystemKeychainBackend` already applies this fixed Data Protection Keychain policy:
 
 - `kSecAttrSynchronizable: false`
@@ -125,9 +141,10 @@ Synthetic PBES2/AES-256 exports were refused by `SecPKCS12Import` in an earlier
 test, while six made with OpenSSL 4.1 were accepted on macOS 27.2.1; other
 macOS versions were not tested with those files. Synthetic
 SHA1/3DES legacy exports imported and worked in the real runner. A real-file
-result remains on the user session list. The accepted residual for an EC key
-with explicit curve parameters is an import-time framework exception; obtain
-a named-curve export from the issuer before importing such a key.
+result remains on the user session list. An EC key with explicit curve
+parameters makes the framework fail, so such a file cannot be imported; obtain
+a named-curve export from the issuer. The check runs in a separate short-lived
+process, so a file that makes it fail or hang ends only that import.
 
 If the system refuses an otherwise valid modern export, prefer requesting a
 compatible encrypted export from its issuer. If you control the certificate
