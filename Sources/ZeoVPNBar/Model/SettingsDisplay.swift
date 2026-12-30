@@ -1,0 +1,59 @@
+import Foundation
+import ProfileStore
+
+/// The Settings page's content.
+struct SettingsDisplay: Equatable {
+    struct Row: Equatable, Identifiable {
+        let preference: AppPreference
+        let title: String
+        var note: String?
+        let isOn: Bool
+        var id: AppPreference { preference }
+    }
+
+    /// What macOS allows, where the user should know.
+    struct PermissionNote: Equatable {
+        let text: String
+        /// Only the user can change it, in System Settings.
+        let offersSystemSettings: Bool
+    }
+
+    let general: [Row]
+    let notifications: [Row]
+    let permission: PermissionNote?
+    /// False until the settings were read: a checkbox must not show a guess.
+    let canChange: Bool
+
+    init(preferences: LocalPreferences?, permission: NotificationPermission) {
+        func row(_ preference: AppPreference, _ title: String, _ note: String? = nil) -> Row {
+            Row(preference: preference, title: title, note: note, isOn: preferences?.isOn(preference) ?? preference.defaultValue)
+        }
+        general = [
+            row(.confirmQuitWhileConnected, "Ask before quitting while a VPN is connected",
+                "Quitting disconnects every VPN."),
+        ]
+        notifications = [
+            row(.notifyWhenNeeded, "A VPN needs me to sign in"),
+            row(.notifyWhenEnded, "A VPN drops or fails to connect"),
+            row(.showProfileNamesInNotifications, "Show profile names in notifications",
+                "Notifications can show on the lock screen and while you share your screen."),
+        ]
+        self.permission = switch permission {
+        case .allowed: nil
+        case .notAsked: .init(text: "macOS asks for your permission when the first notification is due.", offersSystemSettings: false)
+        case .denied: .init(text: "Notifications for Zeo VPN Bar are turned off in System Settings, so none are shown.", offersSystemSettings: true)
+        }
+        canChange = preferences != nil
+    }
+
+    /// Only a refusal by the preferences came before anything was written.
+    /// After any other failure the new value can be on disk.
+    static func saveProblem(_ failure: UIMessage) -> String {
+        if case .localPreferences = failure { return "The setting was not saved. " + failure.text }
+        return "Saving the setting could not be confirmed. Look at the checkbox, and set it again. " + failure.text
+    }
+
+    static let toolSummary = "The zeovpn tool: status, logs, connect, disconnect, add or show a profile, install, remove or resume the helper, quit"
+    static let toolPath = "ZeoVPNBar.app/Contents/Helpers/zeovpn"
+    static let notificationSettings = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!
+}

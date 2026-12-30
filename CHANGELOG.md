@@ -6,6 +6,8 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Added
 
+- Open at login: an option on the Settings page starts the app in the menu bar after you log in. It shows the state that macOS reports, also after a change in System Settings. See [Settings and notifications](docs/usage.md#settings-and-notifications).
+- Notifications when a VPN needs you to sign in, or drops or fails to connect, and a question before Quit in the popover or ⌘Q disconnects a VPN. A Settings page turns each of them on or off; profile names in notifications are off by default. See [Settings and notifications](docs/usage.md#settings-and-notifications).
 - Menu bar app that builds profile storage, Keychain-backed credential storage, and profile-scoped runtime coordination at launch. See [Architecture](docs/architecture.md).
 - Profile create, edit, endpoint validation, and delete UI in a main window, plus connect/disconnect controls that report an engine-not-installed state until a VPN engine ships.
 - Keychain credential remember, forget, and attempt-scoped replacement UI, including a locked-Keychain wait state; no current build reaches it, since no shipped engine declares a credential slot.
@@ -28,6 +30,12 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 - `zeovpn status --refresh` has the app read the helper again before it answers, instead of reporting its last reading; it only reads and never registers, installs or removes the helper. A read the app cannot finish in time exits 75, never reports the earlier reading. See [Usage](docs/usage.md#command-line).
 
 - Automatic reconnect: a profile option, off by default, that starts a new connection when an established one ends because the network failed. It makes up to 5 tries with a growing pause, and at most 10 tries and 2 sign-in attempts in an hour. The popover and the profile page show the retry with Cancel, or why it stopped. `zeovpn status` reports it too, and `zeovpn disconnect` cancels a waiting one. See [Usage](docs/usage.md#automatic-reconnect).
+- The profile editor shows the name and expiry date of the client certificate. From 45 days before it expires, the editor, the profile page and the popover show a warning. For a certificate imported earlier, choose Show details and enter its passphrase once. See [Usage](docs/usage.md).
+- The menu bar icon shows a letter for each connected profile: solid when the tunnel is up, dashed while it connects or reconnects, at most three and then a count. The letter can be chosen in the profile editor. The icon is wider while something is connected; see [Troubleshooting](docs/troubleshooting.md#the-menu-bar-icon-disappears-when-a-vpn-connects) if the menu bar has no room for it. See [Usage](docs/usage.md).
+- Redesigned main window: the sidebar shows each profile's status mark and state, and a profile's page opens with a status card that says what is happening, why and what to do next. A failed connection shows its cause with a next step, and pending deletions show the outcome of each cleanup step. New Profile moved from the toolbar to the end of the sidebar. See [Usage](docs/usage.md).
+- First-run setup: without profiles, the main window shows three steps with their real state: install the helper, add your first VPN (GlobalProtect or AnyConnect compatible), and connect from the menu bar. See [Usage](docs/usage.md#first-run).
+- Helper page and storage recovery: Helper in the sidebar opens a page with the privileged helper's state, what it means and the next step; it replaces the lines above every profile. A profile's page mentions the helper only while it prevents connecting. Damaged or unreadable storage is shown as one block per problem, with the same actions as before. See [Usage](docs/usage.md).
+- Checks that you define for this Mac: look a name up, ask a resolver, or open a connection, with an optional expected result and an optional schedule. They run without privileges and change nothing. See [Usage](docs/usage.md#checks).
 
 ### Changed
 

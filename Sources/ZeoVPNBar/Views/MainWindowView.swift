@@ -5,27 +5,33 @@ import VPNCore
 /// The main window. A profile store in recovery replaces the whole content.
 struct MainWindowView: View {
     let model: AppModel
+    @State private var showsChecks = false
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
             switch model.storeStatus {
             case .loading:
                 ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .unreadable(let message):
-                UnreadableStoreView(model: model, message: message)
+                aboveChecks(UnreadableStoreView(model: model, message: message))
             case .recovery(let report):
-                RecoveryView(model: model, report: report)
+                aboveChecks(RecoveryView(model: model, report: report))
             case .ready:
                 ProfilesView(model: model)
             }
         }
+        .modifier(QuitQuestionBar(model: model))
         .frame(minWidth: 680, minHeight: 440)
+        .modifier(ChecksSheet(model: model.checks, isOpen: $showsChecks))
     }
-}
 
-enum SidebarItem: Hashable {
-    case profile(ProfileID)
-    case pendingDeletion(ProfileID)
+    /// The page scrolls, so its length must not set the window's height.
+    @ViewBuilder
+    private func aboveChecks(_ page: some View) -> some View {
+        page.frame(minHeight: 0, idealHeight: 380, maxHeight: .infinity)
+        ChecksBar(model: model.checks, isOpen: $showsChecks)
+    }
 }
 
 /// Profiles and pending deletions, with the selected item's detail.
@@ -33,13 +39,60 @@ struct ProfilesView: View {
     let model: AppModel
     @State private var selection: SidebarItem?
     @State private var editor: ProfileEditor?
+    @State private var checkForm: CheckFormRequest?
+    /// The checks as a sheet, while the setup page has no sidebar for them.
+    @State private var showsChecks = false
+
+    /// `editor` is an editor that is open from the start.
+    init(model: AppModel, editor: ProfileEditor? = nil, selection: SidebarItem? = nil) {
+        self.model = model
+        _editor = State(initialValue: editor)
+        _selection = State(initialValue: selection)
+    }
 
     var body: some View {
+        // A container of its own: the sheet below belongs to it, so an open
+        // editor survives when the first saved profile replaces the setup page.
+        VStack(spacing: 0) {
+            if model.showsSetup {
+                SetupView(model: model) { editor = ProfileEditor(model: model, mode: .create, preset: $0) }
+                ChecksBar(model: model.checks, isOpen: $showsChecks)
+            } else {
+                profileList
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: model.settledSidebar) { _, lists in
+            // The lists as published: the model's own may be newer by now.
+            if let lists {
+                selection = SidebarItem.settled(selection, profiles: lists.profiles, pending: lists.pending)
+            }
+        }
+        .sheet(item: $editor) { editor in
+            ProfileEditorView(editor: editor) { selection = .profile($0) }
+        }
+        // Here and not on the page, so that an open form outlives the page.
+        .sheet(item: $checkForm) { request in
+            if let checks = model.checks { CheckFormView(model: checks, check: request.check) }
+        }
+        .modifier(ChecksSheet(model: model.checks, isOpen: $showsChecks))
+        .modifier(WindowRequestConsumer(model: model, editorIsOpen: editor != nil || checkForm != nil || showsChecks) { request in
+            switch request {
+            case .profile(let id): selection = .profile(id)
+            case .newProfile: editor = ProfileEditor(model: model, mode: .create)
+            }
+        })
+    }
+
+    private var profileList: some View {
         NavigationSplitView {
-            List(selection: $selection) {
+            List(selection: Binding(
+                get: { selection },
+                set: { selection = SidebarItem.chosen($0, over: selection, profiles: model.profiles.map(\.id)) }
+            )) {
                 Section("Profiles") {
                     ForEach(model.profiles) { profile in
-                        Text(verbatim: sidebarName(profile))
+                        sidebarRow(profile)
                             .tag(SidebarItem.profile(profile.id))
                     }
                 }
@@ -51,30 +104,45 @@ struct ProfilesView: View {
                         }
                     }
                 }
-            }
-            .toolbar {
-                Button("New Profile") {
-                    editor = ProfileEditor(model: model, mode: .create)
+                Section("This Mac") {
+                    HelperSidebarRow(display: HelperPageDisplay(model: model))
+                        .tag(SidebarItem.helper)
+                    if let checks = model.checks {
+                        ChecksSidebarRow(display: ChecksSidebarDisplay(checks))
+                            .tag(SidebarItem.checks)
+                    }
+                    Text("Settings")
+                        .fontWeight(.medium)
+                        .padding(.vertical, 3)
+                        .tag(SidebarItem.settings)
                 }
-                .disabled(model.profileEditingBlock != nil)
             }
+            // Below the list, so it stays in view with any number of profiles.
+            .safeAreaInset(edge: .bottom, spacing: 0) { newProfile }
+            .navigationSplitViewColumnWidth(min: 190, ideal: 230, max: 340)
         } detail: {
+            page
+        }
+    }
+
+    /// One scroll area for the blocks and the page below them, so that every
+    /// warning and button can be reached in the smallest window. It also keeps
+    /// the full-height texts from setting the window's height.
+    private var page: some View {
+        ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 StatusBanners(model: model)
+                if case .profile? = selection, let notice = HelperPageDisplay(model: model).profileNotice {
+                    HelperNotice(text: notice) { selection = .helper }
+                }
                 detail
-                Spacer(minLength: 0)
             }
             .padding()
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .sheet(item: $editor) { editor in
-            ProfileEditorView(editor: editor) { selection = .profile($0) }
-        }
-        .modifier(WindowRequestConsumer(model: model, editorIsOpen: editor != nil) { request in
-            switch request {
-            case .profile(let id): selection = .profile(id)
-            case .newProfile: editor = ProfileEditor(model: model, mode: .create)
-            }
-        })
+        // Another page starts at its top, and an open question closes with
+        // the page it was asked on.
+        .id(selection)
     }
 
     @ViewBuilder
@@ -96,25 +164,50 @@ struct ProfilesView: View {
             } else {
                 Text("Select a profile.")
             }
+        case .helper:
+            HelperPageView(model: model)
+        case .checks:
+            if let checks = model.checks {
+                ChecksPageView(model: checks) { checkForm = CheckFormRequest(check: $0) }
+            }
+        case .settings:
+            SettingsPageView(model: model)
         case nil:
             Text(model.profiles.isEmpty ? "Create a profile to get started." : "Select a profile.")
         }
     }
 
-    /// Without readable cleanup records, a listed profile may already be
-    /// pending deletion.
-    private func sidebarName(_ profile: VPNProfile) -> String {
-        let name = DisplayText.sanitize(profile.displayName)
-        return model.manifestInRecovery ? name + " (may be pending deletion)" : name
+    private func sidebarRow(_ profile: VPNProfile) -> some View {
+        SidebarRowView(
+            name: DisplayText.sanitize(profile.displayName),
+            status: ProfileStatusDisplay(
+                model.runtimeStates[profile.id] ?? .disconnected, details: model.connectionDetails[profile.id],
+                reconnect: model.shownReconnect(profile.id)
+            ),
+            mayBePendingDeletion: model.manifestInRecovery
+        )
+    }
+
+    private var newProfile: some View {
+        Button {
+            editor = ProfileEditor(model: model, mode: .create)
+        } label: {
+            Label("New Profile", systemImage: "plus")
+                .frame(maxWidth: .infinity)
+        }
+        .accessibilityLabel("New Profile")
+        .disabled(model.profileEditingBlock != nil)
+        .controlSize(.large)
+        .padding(10)
+        .background(.bar)
     }
 }
 
-/// Helper status, cleanup-record recovery, retained copies, and notices.
+/// Cleanup-record recovery, retained copies, and notices.
 struct StatusBanners: View {
     let model: AppModel
 
     var body: some View {
-        HelperBanner(model: model)
         if model.manifestInRecovery {
             CleanupRecordsBanner(model: model)
         }
@@ -147,22 +240,28 @@ struct StatusBanners: View {
     }
 }
 
-struct HelperBanner: View {
+/// What the helper's status offers, with the questions that come first, the
+/// notice on leases that remain, and the last action's error.
+struct HelperControls: View {
     let model: AppModel
+    let actions: [HelperAction]
+    /// The next step, drawn as the main button.
+    var leading: HelperAction?
+    /// Draws the removal actions in red.
+    var marksRemoval = false
     @State private var explainingInstall = false
     @State private var confirmingRemoval = false
     @State private var confirmingRemoveAnyway = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: model.helperStatus.summary)
             if case .notInstalled = model.helperStatus, !model.profilesWithLeaseRecords.isEmpty {
                 Text("Helper lease records remain for some profiles. Their cleanup finishes when the helper is reinstalled.")
                     .foregroundStyle(.secondary)
             }
-            HStack {
-                ForEach(model.helperStatus.actions, id: \.title) { action in
-                    Button(action.title) { choose(action) }
+            if !actions.isEmpty {
+                HStack {
+                    ForEach(actions, id: \.title) { button($0) }
                 }
             }
             if let message = model.helperMessage {
@@ -190,6 +289,20 @@ struct HelperBanner: View {
         }
     }
 
+    @ViewBuilder
+    private func button(_ action: HelperAction) -> some View {
+        if action == leading {
+            Button(action.title) { choose(action) }
+                .buttonStyle(.borderedProminent)
+        } else if marksRemoval, action == .removeHelper || action == .removeAnyway {
+            Button(role: .destructive) { choose(action) } label: {
+                Text(verbatim: action.title).foregroundStyle(StatusColor.bad)
+            }
+        } else {
+            Button(action.title) { choose(action) }
+        }
+    }
+
     private func choose(_ action: HelperAction) {
         switch action {
         case .installHelper:
@@ -207,58 +320,5 @@ struct HelperBanner: View {
         case .openSystemSettings, .checkAgain, .resumeHelper, .retryRemoval:
             Task { await model.performHelperAction(action) }
         }
-    }
-}
-
-struct CleanupRecordsBanner: View {
-    let model: AppModel
-    @State private var confirmingDiscard = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Cleanup records are damaged. Profiles cannot be changed, deleted, or connected until they are restored or discarded. The damaged file has not been changed.")
-            HStack {
-                Button("Restore Cleanup Records") { Task { await model.restoreCleanupRecords() } }
-                Button("Discard…", role: .destructive) { confirmingDiscard = true }
-            }
-        }
-        .confirmationDialog("Discard the cleanup records?", isPresented: $confirmingDiscard) {
-            Button("Discard Cleanup Records", role: .destructive) { Task { await model.discardCleanupRecords() } }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Pending profile deletions and helper lease records in them are lost. Saved credentials of deleted profiles may stay in the Keychain, and helper leases may stay until the helper is removed.")
-        }
-    }
-}
-
-struct RetainedCopyBanner: View {
-    let model: AppModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("A copy of the damaged file was kept when it was restored.")
-            HStack {
-                if model.retainedProfilesCopy {
-                    Button("Remove Retained Profiles Copy") { Task { await model.removeRetainedProfilesCopy() } }
-                }
-                if model.retainedManifestCopy {
-                    Button("Remove Retained Cleanup Records Copy") { Task { await model.removeRetainedManifestCopy() } }
-                }
-            }
-        }
-    }
-}
-
-struct UnreadableStoreView: View {
-    let model: AppModel
-    let message: UIMessage
-
-    var body: some View {
-        VStack(spacing: 12) {
-            Text("Profiles could not be read. Nothing was changed.")
-            Text(verbatim: message.text)
-            Button("Try Again") { Task { await model.loadStores() } }
-        }
-        .padding()
     }
 }

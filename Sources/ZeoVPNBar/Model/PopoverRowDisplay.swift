@@ -45,6 +45,8 @@ struct PopoverRowDisplay: Equatable, Sendable, Identifiable {
     /// Sanitized for display.
     let name: String
     let mark: ProfileStatusDisplay.Mark
+    /// How far the connection is, for the menu bar icon.
+    let phase: ConnectionPhase
     let line: String
     let notes: [String]
     /// The interface and address of a tunnel that is up now.
@@ -69,6 +71,7 @@ struct PopoverRowDisplay: Equatable, Sendable, Identifiable {
         let retry = reconnect?.shown(beside: state)
         let status = ProfileStatusDisplay(state, details: details, reconnect: retry)
         mark = status.mark
+        phase = ConnectionPhase(state, details: details, reconnect: reconnect)
 
         var reason: String?
         let offered: Primary

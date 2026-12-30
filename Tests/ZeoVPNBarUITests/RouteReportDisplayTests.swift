@@ -180,6 +180,12 @@ struct RouteReportDisplayTests {
         #expect(RuntimeText.failure(.networkApplyFailed) == "the route plan failed")
         #expect(RuntimeText.failure(RuntimeFailureCause(EngineFailureReason.routeSliceBusy))
             == "Disconnect incompatible connections or let helper recovery finish, then try again.")
+        for cause in [RuntimeFailureCause.networkApplyFailed, .routeSliceBusy] {
+            let copy = FailureCopy(cause)
+            #expect(copy.title == "Connection failed" && copy.nextStep != nil)
+        }
+        #expect(FailureCopy(.networkApplyFailed).explanation.contains("network setup"))
+        #expect(FailureCopy(.routeSliceBusy).nextStep == RuntimeText.failure(.routeSliceBusy))
         // The persisted cleanup code stays conflict.
         #expect(CleanupFailureCode(HelperFailure.protocolError(.routeSliceBusy)) == .conflict)
     }

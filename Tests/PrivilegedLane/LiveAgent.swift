@@ -136,7 +136,7 @@ func runLiveAgent() async throws {
             var passphraseBytes = passphrase.withUnsafeBytes { Array($0) }
             defer { passphraseBytes.withUnsafeMutableBytes { if let base = $0.baseAddress { _ = memset_s(base, $0.count, 0, $0.count) } } }
             let copy = SecretBytes(copying: passphraseBytes)
-            identity = try await store.importClientIdentity(from: URL(fileURLWithPath: file), passphrase: copy)
+            identity = try await store.importClientIdentity(from: URL(fileURLWithPath: file), passphrase: copy).id
             let descriptor = try CredentialSlotDescriptor(id: OpenConnectAdapter.certificatePassphrase, kind: .passphrase, persistencePolicy: .allowed, label: "Certificate passphrase")
             try await credentials.save(profileID: id, descriptor: descriptor, secret: passphrase)
         }

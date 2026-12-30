@@ -1,0 +1,134 @@
+import ProfileStore
+import SwiftUI
+import VPNCore
+
+/// The app's own settings, kept on this Mac. The main window scrolls it.
+struct SettingsPageView: View {
+    let model: AppModel
+    @State private var failure: UIMessage?
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        let display = SettingsDisplay(preferences: model.localPreferences, permission: model.notifications.permission)
+        VStack(alignment: .leading, spacing: 20) {
+            Text("Settings")
+                .font(.title.bold())
+                .accessibilityAddTraits(.isHeader)
+            if let failure {
+                Text(verbatim: SettingsDisplay.saveProblem(failure))
+                    .foregroundStyle(StatusColor.bad)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            SettingsGroup("General") {
+                LoginItemRow(model: model)
+                rows(display.general, display)
+            }
+            SettingsGroup("Notify me when") {
+                rows(display.notifications, display)
+                if let permission = display.permission { permissionRow(permission) }
+            }
+            SettingsGroup("Command line") { commandLine }
+            Text(verbatim: "Zeo VPN Bar " + AppVersion.current)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task { await model.notifications.refreshPermission() }
+    }
+
+    private func rows(_ rows: [SettingsDisplay.Row], _ display: SettingsDisplay) -> some View {
+        ForEach(rows) { row in
+            Divider()
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: row.title)
+                    if let note = row.note { caption(note) }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityHidden(true)
+                Spacer(minLength: 0)
+                // Follows the stored value, also after a failed change.
+                Toggle(isOn: Binding(get: { row.isOn }, set: { change(row.preference, to: $0) })) {
+                    Text(verbatim: row.title)
+                }
+                .labelsHidden()
+                .accessibilityHint(Text(verbatim: row.note ?? ""))
+                .disabled(!display.canChange)
+            }
+            .settingsRow()
+        }
+    }
+
+    @ViewBuilder
+    private func permissionRow(_ permission: SettingsDisplay.PermissionNote) -> some View {
+        Divider()
+        HStack(spacing: 16) {
+            Text(verbatim: permission.text)
+                .font(.callout)
+                .foregroundStyle(permission.offersSystemSettings ? StatusColor.warning : .secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if permission.offersSystemSettings {
+                Button("Open System Settings…") { openURL(SettingsDisplay.notificationSettings) }
+            }
+        }
+        .settingsRow()
+    }
+
+    @ViewBuilder
+    private var commandLine: some View {
+        Divider()
+        VStack(alignment: .leading, spacing: 3) {
+            Text(verbatim: SettingsDisplay.toolSummary)
+            Text(verbatim: SettingsDisplay.toolPath)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .settingsRow()
+    }
+
+    private func caption(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+    }
+
+    private func change(_ preference: AppPreference, to value: Bool) {
+        Task { failure = await model.setAppPreference(preference, to: value) }
+    }
+}
+
+/// A titled group of settings with a border.
+private struct SettingsGroup<Content: View>: View {
+    let title: String
+    let content: Content
+
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(verbatim: title)
+                .textCase(.uppercase)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, 18)
+                .padding(.top, 14)
+                .padding(.bottom, 8)
+            content
+        }
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.separator))
+        .accessibilityElement(children: .contain)
+    }
+}
+
+extension View {
+    func settingsRow() -> some View {
+        padding(.horizontal, 18).padding(.vertical, 12)
+    }
+}

@@ -2,7 +2,7 @@ import AppControl
 import VPNCore
 
 /// `zeovpn helper install`, `zeovpn helper remove` and `zeovpn helper
-/// resume` (PRD #17, issue #31): the helper section's own actions with its
+/// resume` (PRD #17, issue #31): the Helper page's own actions with its
 /// own checks, so the tool reaches no helper state the window cannot. Each answer opens with the helper's status, sent
 /// before anything is awaited, then streams until its result.
 extension AppModel {

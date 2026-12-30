@@ -3,7 +3,7 @@
 - **Issue:** [#56](https://github.com/vtmocanu/zeo-vpn-bar/issues/56)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Medium
-- **Status:** Not started
+- **Status:** Implementation complete: M1 and M2 are in one pull request. Checks that need the real app are open on [#52](https://github.com/vtmocanu/zeo-vpn-bar/issues/52).
 - **Depends on:** PRD #41 M1 (the popover row) and PRD #43 M1 (the editor's certificate card, with its one-step import). Both PRs must be merged. PRD #42 is not a dependency; see Warnings under Modules and seams.
 - **Design mock:** `prds/mockups/40-ux-redesign/editor-signin.html`, the client certificate card (static HTML; open in a browser, or start at `index.html`). It shows only the state with 41 days left; the other states, the profile page and the popover are specified in this text.
 
@@ -50,7 +50,7 @@ Acceptance examples:
   - None of this makes an import fail that succeeds today.
 - **Storage: an extended attribute on the identity copy.** Written through the new file's own descriptor before that file is flushed, so the details and the copy share one lifetime: removing or sweeping the copy removes the details.
   - The profile file, the cleanup manifest and their schemas do not change. Older builds ignore the attribute.
-  - Versioned format, at most 4 KiB, name at most 256 characters. Reading opens the copy with the existing no-follow and regular-file checks and passes the cap to the read call itself, so a value that grows in between is still refused. An absent, oversize, malformed or newer-version value reads as "details not available" and never blocks loading, connecting or removal.
+  - Versioned format, at most 4 KiB, name at most 256 Unicode scalars. Reading opens the copy with the existing no-follow and regular-file checks and passes the cap to the read call itself, so a value that grows in between is still refused. An absent, oversize, malformed or newer-version value reads as "details not available" and never blocks loading, connecting or removal.
   - A failed attribute write is kept apart from file creation and flush errors, which fail the import as today. It does not fail the import; the card then shows "Details not available".
   - The attribute holds no secret, but the name is personal: it is not logged and not part of the diagnostic export.
 - **`ClientIdentityExpiry` (new, pure, in the app model).** Input: details, today's date, calendar. Output: unknown, valid until, expires in n days, expires today, expired. Warns from 45 days before expiry. Expired is decided by the exact time, "in n days" by calendar days. Used by all three places, so they cannot disagree.
@@ -58,7 +58,7 @@ Acceptance examples:
   - Popover: one optional warning line on the row, independent of the runtime state. PRD #41's implementation is expected to leave a place for it; if the merged row has none, this PRD adds it. When a route cleanup warning (PRD #4) also applies, it takes the line and the expiry warning is not shown there; the profile page still shows it.
   - Profile page: a small view of its own, placed in whichever page is on main (`ProfileDetailView`, or PRD #42's page). If this PRD lands first, PRD #42 must keep the warning.
   - The warning does not change the menu bar icon or `ConnectControl`.
-- **Refresh.** The state is recomputed when a profile is saved, at launch, when the app becomes active, after wake, when the calendar day changes, and when the system clock or time zone changes. One timer covers the next exact expiry time and is set again at each of these events, so "Expires today" does not outlive the expiry.
+- **Refresh.** The state is recomputed when a profile is saved, at launch, when the app becomes active, when the calendar day changes, and when the system clock or time zone changes. One timer covers the next local midnight or the next exact expiry, whichever is first, including the certificate of an open editor's draft. It counts sleep, so it is due right after a wake, and it is set again at each of these events, so "Expires today" does not outlive the expiry.
 - **`Show details` action (editor).** Reads the stored copy with the existing bounded, no-follow reader, validates it with the typed passphrase, and writes the attribute. The passphrase follows the import field's rules: secure field, bounded, cleared after use, never stored. It writes only the attribute, in place, and never replaces or rewrites the file, so it is allowed during an active attempt and takes effect without Save.
   - It holds one checked descriptor from the read, through validation, to the write, so the details always go to the file that was validated.
   - After validation it checks again that the store is ready and that the copy is still the one the draft refers to. If the copy was removed or replaced meanwhile, nothing is published.
@@ -102,3 +102,8 @@ Blocked by: M1.
 - **45 days.** Leaves time to get a new certificate from an administrator, and matches the mock, which warns at 41 days.
 - **Warn, never block.** A wrong clock must not stop a connection the gateway would accept.
 - **`Show details` instead of asking for a new import.** The user may no longer have the file, and a certificate imported just before this ships would otherwise show no expiry until it is next replaced.
+- **No wake notice (2026-12-29).** It needs an API that the repository's source scan forbids. The timer counts sleep, and the system posts the day change on wake, so the warning is still updated after a wake.
+- **Outside the card, the warning names the certificate (2026-12-29).** "Client certificate expires in 41 days, on 8 February 2027": on the profile page and in the popover nothing else says what expires.
+- **The name's limit counts Unicode scalars (2026-12-29).** One character can hold any number of them, so a limit in characters would not keep the value under 4 KiB. A longer name is cut before it is stored, and sanitized when it is shown.
+- **What `Show details` guarantees (2026-12-29).** The details go to the file that was validated, and a removal or replacement of the copy meanwhile is noticed. Bytes that another program changes in place are not. If only the flush fails, the details are read back: when they are visible they count as saved, because a reload would show them too.
+- **Two identities in one file (2026-12-29).** The system returns one entry for each, measured on macOS 27.2, so the rule above works as written.

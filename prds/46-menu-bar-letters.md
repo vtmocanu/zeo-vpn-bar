@@ -3,7 +3,7 @@
 - **Issue:** [#46](https://github.com/vtmocanu/zeo-vpn-bar/issues/46)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Medium
-- **Status:** Not started
+- **Status:** Implementation complete: M1 and M2 are in one pull request. Checks that need the real app are open on [#52](https://github.com/vtmocanu/zeo-vpn-bar/issues/52).
 - **Depends on:** PRD #41 (the icon display model). M2 also needs PRD #47 (the `LocalPreferences` store). Not startable until #41 is merged; if #47 is not merged when M1 is done, M2 moves to its own PRD instead of waiting inside this one.
 - **Design mock:** `prds/mockups/40-ux-redesign/menubar-states.html`, and the Menu bar letter field of `editor-general.html` (static HTML; open in a browser, or start at `index.html`).
 
@@ -40,6 +40,8 @@ Acceptance examples:
   - The check-failed dot (tracked in #55, needs PRD #48).
   - The struck letter for a failed profile that stays "until you open the popover": it needs a seen-or-unseen fact per failure. A failed profile shows PRD #41's failed mark on the shield.
   - Fitting labels to the free menu bar width, and the shield-only fallback on a narrow bar. No public interface reports that width, so the cap is fixed at three labels.
+  - The gaps are 4 points after the shield and 2 between letters, not 5, so that the icon stays narrow.
+  - The editor's letter field is empty with the default as placeholder, not filled in. See the Decision Log.
 
 ## Modules and seams
 
@@ -84,3 +86,9 @@ Blocked by: M1, and PRD #47 merged (see Depends on).
 - **Unique stored labels, enforced at the write boundary.** An editor-only check would miss concurrent saves. Derived defaults yield to stored labels, so a user's choice is never refused because of a default.
 - **Fixed cap of three.** The free width of the menu bar cannot be read. Rejected: fitting to width.
 - **Monochrome template image.** It follows the menu bar's appearance and tint; state is carried by solid versus dashed, not colour.
+- **Dashed also for reconnecting (2026-12-29).** It covers a recovery by the engine and an automatic retry that waits or runs, as well as connecting and waiting for a sign-in. Disconnecting and owed cleanup show no letter: nothing is on its way up.
+- **Letters are assigned over all profiles, connected or not (2026-12-29).** Otherwise a letter would change when another profile connects.
+- **The editor field shows the default as a placeholder (2026-12-29).** A filled default, as in the mock, would be stored by the next Save and then be kept from every other profile.
+- **Some characters are dropped although Unicode counts them as letters (2026-12-29).** Characters that start with an invisible scalar, and emoji such as the boxed A, would draw an empty box or a filled square.
+- **The spoken sentence goes on after the names (2026-12-29).** "; 1 needs you; 1 failed; 1 connecting; 1 reconnecting", each profile in one part only. With nothing connected it stays "Zeo VPN Bar: 0 of 2 connected".
+- **At most 130 points wide (2026-12-29).** A wider icon is more easily hidden by a full menu bar, and no public interface tells the app about it. A letter wider than its box is drawn smaller. With nothing connected or connecting, the icon is as wide as before.

@@ -190,9 +190,13 @@ struct OpenConnectRuntimeStack {
         await model.reloadReadiness()
     }
 
-    @MainActor
-    func auditSentinels(encryptedCopies: [URL: Data] = [:]) throws {
-        let values = Array(sentinels.profiles.values)
+    /// Not on the main actor: the search takes seconds under the sanitizer, and
+    /// every UI test would wait for it. Only the app's own state is read there.
+    func auditSentinels(encryptedCopies: [URL: Data] = [:]) async throws {
+        let (profiles, viewState) = await MainActor.run {
+            (sentinels.profiles, SentinelScanner.text((model.runtimeStates, model.connectionDetails)))
+        }
+        let values = Array(profiles.values)
         let logins = values.map(\.login)
         let passphrases = values.map(\.passphrase)
         let cookies = values.map(\.cookie)
@@ -209,7 +213,7 @@ struct OpenConnectRuntimeStack {
                 let document = try #require(try JSONSerialization.jsonObject(with: exchange.request) as? [String: Any])
                 let payload = try #require(document["payload"] as? [String: Any])
                 let id = try #require((payload["profileID"] as? String).flatMap(ProfileID.init(rawValue:)))
-                let expected = try #require(sentinels.profiles[id])
+                let expected = try #require(profiles[id])
                 #expect(SentinelScanner.carries(exchange.request, expected.cookie))
                 for other in cookies where other != expected.cookie {
                     #expect(!SentinelScanner.carries(exchange.request, other))
@@ -260,8 +264,7 @@ struct OpenConnectRuntimeStack {
         }
         try #require(!events.events.isEmpty)
         try SentinelScanner.check(SentinelScanner.text(events.events), absent: all, name: "runtime engine events")
-        try SentinelScanner.check(SentinelScanner.text((model.runtimeStates, model.connectionDetails)),
-                                  absent: all, name: "app view-state mirrors")
+        try SentinelScanner.check(viewState, absent: all, name: "app view-state mirrors")
         let diagnosticEvents = events.events.compactMap { event -> [EngineDiagnosticLine]? in
             if case .diagnosticsUpdated(let diagnostics) = event.kind { return diagnostics.localWindow + diagnostics.helperWindow }
             return nil
@@ -289,6 +292,9 @@ struct OpenConnectRuntimeStack {
                 try SentinelScanner.check(bytes, absent: all, name: "persistent file")
             }
         }
+        // The app goes on during the search, so its state may have changed.
+        let lastViewState = await MainActor.run { SentinelScanner.text((model.runtimeStates, model.connectionDetails)) }
+        try SentinelScanner.check(lastViewState, absent: all, name: "app view-state mirrors after the search")
         #expect(files > 0)
         #expect(checkedEncrypted == Set(encryptedCopies.keys))
         #expect(processes.unknownPIDPolls.isEmpty)

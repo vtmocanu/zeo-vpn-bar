@@ -9,37 +9,26 @@ struct RecoveryView: View {
     let report: RecoveryReport
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let version = model.newerStoreVersion {
-                Text(verbatim: "Your profiles were saved by a newer version of Zeo VPN Bar (format \(version)). Update the app to use them. The file has not been changed.")
-            } else {
-                Text("Profile storage could not be read. The file has not been changed, and profiles cannot be edited meanwhile.")
-                Text(verbatim: UIText.recoveryReason(report.reason))
-                    .foregroundStyle(.secondary)
-                if !report.backupAvailable {
-                    Text("No valid backup is available to restore. Export a diagnostic to get help.")
-                        .foregroundStyle(.secondary)
+        RecoveryPage(introduction: "Profiles cannot be edited or connected until this is resolved.") {
+            RecoveryBlockView(block: .profiles(
+                reason: UIText.recoveryReason(report.reason), newerVersion: model.newerStoreVersion,
+                backupAvailable: report.backupAvailable, canRestore: model.canRestoreProfiles,
+                cleanupInRecovery: model.manifestInRecovery
+            )) { action in
+                switch action {
+                case .restoreProfiles: Task { await model.restoreProfilesFromBackup() }
+                case .exportDiagnostic: export()
+                default: break
                 }
             }
             if model.manifestInRecovery {
                 CleanupRecordsBanner(model: model)
-            }
-            HStack {
-                if model.canRestoreProfiles {
-                    Button("Restore from Backup") { Task { await model.restoreProfilesFromBackup() } }
-                }
-                Button("Export Diagnostic…") { export() }
-            }
-            if report.backupAvailable, model.newerStoreVersion == nil, model.manifestInRecovery {
-                Text("Restoring from backup is available once the cleanup records are recovered.")
-                    .foregroundStyle(.secondary)
             }
             if let message = model.storeMessage {
                 Text(verbatim: message.text)
                     .foregroundStyle(.red)
             }
         }
-        .padding()
     }
 
     private func export() {
@@ -60,12 +49,16 @@ struct PendingDeletionView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(verbatim: row.title)
-                .font(.title2)
-            Text("This profile was deleted, but its cleanup is not finished.")
-            ForEach(Array(row.steps.enumerated()), id: \.offset) { _, step in
-                Text(verbatim: step.text)
-                    .foregroundStyle(.secondary)
+                .font(.title.bold())
+                .accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("This profile was deleted, but its cleanup is not finished.")
+                outcome(.done, "Removed from your profiles")
+                ForEach(Array(row.steps.enumerated()), id: \.offset) { _, step in
+                    outcome(step.outcome, step.text)
+                }
             }
+            .pageCard()
             if let message = model.profileMessages[row.id] {
                 Text(verbatim: message.text)
                     .foregroundStyle(.red)
@@ -82,6 +75,23 @@ struct PendingDeletionView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("These steps failed in a way that retrying is not expected to fix. Each is tried once more.")
+        }
+    }
+
+    /// The text says the outcome too, so the symbol is hidden from VoiceOver.
+    private func outcome(_ outcome: PendingCleanupStep.Outcome, _ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Group {
+                switch outcome {
+                case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(StatusColor.good)
+                case .pending: Image(systemName: "clock").foregroundStyle(.secondary)
+                case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(StatusColor.warning)
+                }
+            }
+            .frame(width: 18)
+            .accessibilityHidden(true)
+            Text(verbatim: text)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

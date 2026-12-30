@@ -26,6 +26,7 @@ public struct ZeoVPNBarApplication: App {
         Window(MainWindow.title, id: MainWindow.id) {
             MainWindowView(model: appDelegate.model)
         }
+        .commands { QuitCommand(model: appDelegate.model) }
     }
 }
 
@@ -36,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var control: AppControlEndpoint?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        model.notifications.activate { [model] in model.openFromNotification($0) }
         control = AppControlEndpoint.start(model: model, location: ControlEndpointLocation.standard())
         Task { await model.start() }
     }
@@ -46,5 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         Task { await model.refreshHelperStatus() }
+        Task { await model.notifications.refreshPermission() }
+        Task { await model.refreshLoginItem() }
     }
 }

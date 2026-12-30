@@ -50,6 +50,8 @@ struct MemoryOnlyCredential: Hashable, Sendable {
 final class AppModel {
     @ObservationIgnored let dependencies: AppDependencies
     @ObservationIgnored let coordinator: RuntimeCoordinator
+    /// The Checks page and its schedule.
+    @ObservationIgnored let checks: ChecksModel?
     @ObservationIgnored private var drain: Task<Void, Never>?
     @ObservationIgnored private var unlockObserver: (any NSObjectProtocol)?
     @ObservationIgnored private var started = false
@@ -63,6 +65,14 @@ final class AppModel {
     /// Nil until the store has been read; every option then counts as off.
     var localPreferences: LocalPreferences?
     var pendingDeletions: [PendingDeletion] = []
+    /// Both sidebar lists as last read together, or nil once a later read
+    /// failed; see `showPendingDeletions`.
+    var settledSidebar: SettledSidebar?
+    /// The last read of the profiles succeeded.
+    @ObservationIgnored var catalogIsCurrent = false
+    /// Reads of the pending deletions: begun, and the latest one shown.
+    @ObservationIgnored var cleanupReadsBegun: UInt64 = 0
+    @ObservationIgnored var cleanupReadShown: UInt64 = 0
     /// Live profiles with helper lease records still outstanding.
     var profilesWithLeaseRecords: Set<ProfileID> = []
     /// A corrupt profiles file kept by a restore in this session.
@@ -110,6 +120,27 @@ final class AppModel {
     var identitySaves: Set<ProfileID> = []
     var identityCleanupFailures: [ClientIdentityID: UIMessage] = [:]
 
+    // MARK: Client certificates
+
+    /// What the certificates of saved profiles show about themselves. One
+    /// without stored details has no entry.
+    var certificateDetails: [ClientIdentityID: ClientIdentityDetails] = [:]
+    /// The time every shown expiry is measured from.
+    var certificateNow = Date()
+    @ObservationIgnored var draftCertificateExpiry: Date?
+    @ObservationIgnored var certificateGeneration: UInt64 = 0
+    @ObservationIgnored var certificateTimer: Task<Void, Never>?
+    @ObservationIgnored var certificateObservers: [any NSObjectProtocol] = []
+    /// The date, the calendar, the clock and the wait of the expiry timer, and
+    /// where date changes are posted; tests replace them before the model starts.
+    @ObservationIgnored var certificateDate: @MainActor () -> Date = { Date() }
+    @ObservationIgnored var certificateCalendar: @MainActor () -> Calendar = { .current }
+    @ObservationIgnored var certificateInstant: @MainActor () -> ContinuousClock.Instant = { .now }
+    @ObservationIgnored var certificateSleep: @Sendable (ContinuousClock.Instant) async throws -> Void = {
+        try await Task.sleep(until: $0, clock: .continuous)
+    }
+    @ObservationIgnored var certificateNotices: NotificationCenter = .default
+
     // MARK: Automatic reconnect
 
     @ObservationIgnored private(set) lazy var reconnect = makeReconnectSupervisor()
@@ -124,6 +155,27 @@ final class AppModel {
     @ObservationIgnored var reconnectSleep: @Sendable (Duration) async throws -> Void = {
         try await Task.sleep(for: $0, clock: .continuous)
     }
+
+    // MARK: Notifications
+
+    /// Tests replace it before the model starts.
+    @ObservationIgnored lazy var notifications = makeNotifications()
+    /// The profile page in the main window, while there is one.
+    @ObservationIgnored weak var profilePage: ProfilePageProbe.CardView?
+    /// A click on a notification waits here until a view opens the window.
+    var opensMainWindow = false
+    /// ⌘Q in the main window waits for the user's answer.
+    var asksToQuit = false
+
+    // MARK: Open at login
+
+    /// What macOS reported last; nil before the first read.
+    var loginItemStatus: LoginItemStatus?
+    var loginItemIsChanging = false
+    /// The value of the last change, if macOS did not make it.
+    var loginItemFailedChange: Bool?
+    @ObservationIgnored var loginItemReads: UInt64 = 0
+    @ObservationIgnored var loginItemPublishedRead: UInt64 = 0
 
     // MARK: Credentials
 
@@ -222,6 +274,7 @@ final class AppModel {
     init(dependencies: AppDependencies) {
         self.dependencies = dependencies
         terminateApp = dependencies.terminate
+        checks = dependencies.checks?()
         let (events, continuation) = AsyncStream.makeStream(of: RuntimeEvent.self, bufferingPolicy: .unbounded)
         coordinator = RuntimeCoordinator(
             profileStore: dependencies.profileStore,
@@ -260,8 +313,11 @@ final class AppModel {
     func start() async {
         guard !started else { return }
         started = true
+        // A file of its own: checks work in whatever state the profiles are.
+        await checks?.start()
         await loadStores()
         await refreshHelperStatus()
+        await refreshLoginItem()
         unlockObserver = DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name("com.apple.screenIsUnlocked"),
             object: nil,
@@ -269,6 +325,7 @@ final class AppModel {
         ) { [weak self] _ in
             Task { @MainActor in await self?.keychainMayHaveUnlocked() }
         }
+        observeCertificateDates()
     }
 
     /// Loads both stores. Cleanup resumes only when the profiles and the
@@ -329,6 +386,7 @@ final class AppModel {
             return
         case .ended(let id, let report):
             reconnect.attemptEnded(id, report)
+            notifications.handle { $0.attemptEnded(id, report, visible: $1) }
             return
         case .state(let id, let value):
             profileID = id
@@ -355,6 +413,7 @@ final class AppModel {
         if runtimeStates[profileID] != state { runtimeStateRevisions[profileID, default: 0] &+= 1 }
         runtimeStates[profileID] = state
         reconnect.stateChanged(profileID, state)
+        notifications.handle { $0.stateChanged(profileID, state, visible: $1) }
         let current = state.attemptID
         memoryOnly = memoryOnly.filter { $0.profileID != profileID || $0.attemptID == current }
         if let previous, previous != current { rememberPresets[previous] = nil }

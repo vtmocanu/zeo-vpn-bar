@@ -14,7 +14,7 @@ public struct ControlRequest: Equatable, Sendable {
         /// The only operation that changes persistent data; it carries no
         /// secret.
         case createProfile
-        /// Registers the helper exactly as the helper section's Install
+        /// Registers the helper exactly as the Helper page's Install
         /// Helper does, then streams helper states until it is ready, needs
         /// approval, or fails (PRD #17).
         case helperInstall
@@ -374,7 +374,7 @@ public struct ControlHelperState: Codable, Equatable, Sendable {
     /// registered helper that has failed as `unreachableOrUntrusted` past the
     /// app's threshold (issue #29); its text names the manual restart.
     public let state: String
-    /// The helper section's summary for the state.
+    /// The Helper page's summary for the state.
     public let text: String
     /// For `removalIncomplete`: the profiles whose lease records remain, or
     /// nil when the records could not be read (the text says so).

@@ -30,6 +30,7 @@ enum CertificateStatus: Equatable, Sendable {
 /// What the Return key does in the editor.
 enum ProfileEditorReturnAction: Equatable, Sendable {
     case importCertificate
+    case showCertificateDetails
     case saveAndConnect
     case save
 }
@@ -48,6 +49,9 @@ final class ProfileEditor {
     /// A write of the option failed and may still be on disk, so what the
     /// model reads back does not prove it: the next save writes again.
     private var reconnectOptionUnconfirmed = false
+    /// As typed; empty means the default. Saved like the option above.
+    private var menuBarLabelText: String
+    private var menuBarLabelUnconfirmed = false
     private(set) var fieldErrors: [ProfileField: ProfileFieldError] = [:]
     private(set) var formMessage: UIMessage?
     private(set) var saving = false
@@ -56,6 +60,11 @@ final class ProfileEditor {
     /// A chosen certificate file that was not imported yet. It is kept when an
     /// import fails, so only the passphrase is typed again.
     private(set) var pendingCertificateFile: URL?
+    /// Details read in this editor, by certificate. A saved certificate's
+    /// stored details come from the model.
+    private var detailsRead: [ClientIdentityID: CertificateCardDisplay.Details] = [:]
+    /// The user asked for the details, which needs the passphrase.
+    private var detailsRequested = false
     private var savedIdentity: ClientIdentityID?
     @ObservationIgnored private var discarded = false
     /// A throwing write may already have installed a catalog referencing
@@ -69,15 +78,24 @@ final class ProfileEditor {
     /// Advanced whenever a server is added, removed or moved.
     private(set) var endpointRevision: UInt64 = 0
 
-    init(model: AppModel, mode: ProfileEditorMode) {
+    /// `preset` is the protocol a new profile starts with; an edit ignores it.
+    init(model: AppModel, mode: ProfileEditorMode, preset: OpenConnectProtocol? = nil) {
         self.model = model
         self.mode = mode
         if case .edit(let id) = mode, let profile = model.profiles.first(where: { $0.id == id }) {
             draft = ProfileDraft(profile)
             reconnectAutomatically = model.localPreferences?.reconnectAutomatically(id) ?? false
+            menuBarLabelText = model.storedMenuBarLabels[id] ?? ""
             title = "Edit " + DisplayText.sanitize(profile.displayName)
         } else {
-            draft = ProfileDraft()
+            var new = ProfileDraft()
+            if let preset, mode == .create {
+                var settings = OpenConnectDraft()
+                settings.engineProtocol = preset
+                new.openConnect = settings
+            }
+            draft = new
+            menuBarLabelText = ""
             reconnectAutomatically = false
             title = mode == .create ? "New VPN" : "Edit VPN"
         }
@@ -119,6 +137,45 @@ final class ProfileEditor {
         set { edit(.displayName) { $0.displayName = newValue } }
     }
 
+    var typedMenuBarLabel: String {
+        get { menuBarLabelText }
+        set {
+            menuBarLabelText = newValue
+            recheck(marking: .menuBarLabel)
+        }
+    }
+
+    /// The letter this profile gets while the field is empty; nil when its
+    /// name has none that is free.
+    var defaultMenuBarLabel: String? {
+        let stored = model.storedMenuBarLabels
+        var own = ProfileID()
+        if case .edit(let id) = mode { own = id }
+        let draft = MenuBarLabels.Profile(id: own, name: draft.displayName)
+        var profiles = model.profiles.map {
+            $0.id == own ? draft : MenuBarLabels.Profile(id: $0.id, name: $0.displayName, stored: stored[$0.id])
+        }
+        if !profiles.contains(where: { $0.id == own }) { profiles.append(draft) }
+        return MenuBarLabels.effective(profiles)[own]
+    }
+
+    /// The letter as the icon will show it.
+    var menuBarLabelPreview: String? { ProfileLabel.normalized(menuBarLabelText) ?? defaultMenuBarLabel }
+
+    private var menuBarLabelError: ProfileFieldError? {
+        guard !menuBarLabelText.allSatisfy(\.isWhitespace) else { return nil }
+        guard let label = ProfileLabel.normalized(menuBarLabelText) else { return .invalidMenuBarLabel }
+        let stored = model.storedMenuBarLabels
+        guard let holder = model.profiles.first(where: { mode != .edit($0.id) && stored[$0.id] == label }) else { return nil }
+        return .menuBarLabelInUse(name: DisplayText.sanitize(holder.displayName))
+    }
+
+    private func currentErrors() -> [ProfileField: ProfileFieldError] {
+        var errors = ProfileDraftValidator.validate(draft).errors
+        errors[.menuBarLabel] = menuBarLabelError
+        return errors
+    }
+
     /// Applies one typed change and marks its field if the value is invalid.
     /// Other fields stay unmarked until they are edited or saved.
     func edit(_ field: ProfileField?, _ change: (inout ProfileDraft) -> Void) {
@@ -131,7 +188,7 @@ final class ProfileEditor {
     private func recheck(marking field: ProfileField? = nil) {
         var marked = Set(fieldErrors.keys)
         if let field { marked.insert(field) }
-        fieldErrors = ProfileDraftValidator.validate(draft).errors.filter { key, error in
+        fieldErrors = currentErrors().filter { key, error in
             if marked.contains(key) { return true }
             switch error {
             case .duplicateEndpoint: return field?.endpointRow != nil
@@ -147,7 +204,7 @@ final class ProfileEditor {
         let marked = Set(fieldErrors.keys.compactMap(newField))
         let showsEndpointErrors = fieldErrors.keys.contains { $0.endpointRow != nil }
         let showsPinErrors = fieldErrors.keys.contains { $0.pinRow != nil }
-        fieldErrors = ProfileDraftValidator.validate(draft).errors.filter { key, error in
+        fieldErrors = currentErrors().filter { key, error in
             switch error {
             case .duplicateEndpoint: showsEndpointErrors
             case .duplicateServerPin: showsPinErrors
@@ -172,16 +229,99 @@ final class ProfileEditor {
         return selected == savedIdentity ? .saved : .imported
     }
 
+    var certificateCard: CertificateCardDisplay {
+        CertificateCardDisplay(
+            status: certificateStatus, details: draftDetails, canReadDetails: Self.canReadDetails,
+            now: model.certificateNow, calendar: model.certificateCalendar()
+        )
+    }
+
+    private var draftDetails: CertificateCardDisplay.Details? {
+        guard let identity = draft.openConnect?.clientIdentityID else { return nil }
+        return detailsRead[identity] ?? model.certificateDetails[identity].map { .known($0) } ?? .missing
+    }
+
+    private static var canReadDetails: Bool {
+        if #available(macOS 15, *) { return true }
+        return false
+    }
+
+    /// Whether the passphrase entry of Show details is open.
+    var asksForDetails: Bool { detailsRequested && certificateCard.offersDetails }
+
+    func requestCertificateDetails() {
+        guard !saving, !importing, !discarded, certificateCard.offersDetails else { return }
+        formMessage = nil
+        detailsRequested = true
+    }
+
+    func cancelCertificateDetails() { detailsRequested = false }
+
+    /// Reads the details of the selected certificate's copy. This needs no
+    /// Save and leaves a connection that uses the certificate alone. It counts
+    /// as an import while it runs, so nothing else changes the draft.
+    /// `passphrase` is used as in ``importPendingCertificate(passphrase:)``.
+    @discardableResult
+    func showCertificateDetails(passphrase: @MainActor () -> SecretBytes?) -> Task<Void, Never>? {
+        guard !saving, !importing, !discarded, asksForDetails,
+              let identity = draft.openConnect?.clientIdentityID else { return nil }
+        if let block = model.profileEditingBlock {
+            formMessage = .profileEditingBlocked(block)
+            return nil
+        }
+        guard let passphrase = passphrase() else {
+            importEntryTooLong()
+            return nil
+        }
+        importing = true
+        formMessage = nil
+        let handoff = SecretHandoff(passphrase)
+        return Task { await readDetails(of: identity, handoff) }
+    }
+
+    private func readDetails(of identity: ClientIdentityID, _ handoff: SecretHandoff) async {
+        defer { importing = false }
+        guard let secret = handoff.take() else { return }
+        do {
+            let result = try await model.profileStore.readDetails(of: identity, passphrase: secret)
+            if case .saved = result { await model.reloadCertificateDetails() }
+            guard !discarded, draft.openConnect?.clientIdentityID == identity else { return }
+            detailsRead[identity] = switch result {
+            case .saved(let details): .known(details)
+            case .notSaved(let details): .notSaved(details)
+            case .unreadable: .unreadable
+            }
+            detailsRequested = false
+            draftCertificateChanged()
+        } catch let error as ClientIdentityError {
+            if !discarded { formMessage = .clientIdentity(error) }
+        } catch let error as ProfileStoreError {
+            if !discarded { formMessage = .profileStore(error) }
+        } catch {
+            if !discarded { formMessage = .unexpected }
+        }
+    }
+
+    /// Lets the model's timer cover a certificate no saved profile has.
+    private func draftCertificateChanged() {
+        switch draftDetails {
+        case .known(let details)?, .notSaved(let details)?: model.setDraftCertificateExpiry(details.expires)
+        case .missing?, .unreadable?, nil: model.setDraftCertificateExpiry(nil)
+        }
+    }
+
     /// Return imports a chosen file while its passphrase field is showing.
     /// Elsewhere it saves, and a save imports the file first.
     func returnAction(on tab: ProfileEditorTab) -> ProfileEditorReturnAction {
         if hasPendingCertificate, tab == .signInAndTrust { return .importCertificate }
+        if asksForDetails, tab == .signInAndTrust { return .showCertificateDetails }
         return offersSaveAndConnect ? .saveAndConnect : .save
     }
 
     func chooseCertificateFile(_ file: URL) {
         guard !saving, !importing, !discarded else { return }
         pendingCertificateFile = file
+        detailsRequested = false
         formMessage = nil
     }
 
@@ -252,7 +392,8 @@ final class ProfileEditor {
         let access = source.startAccessingSecurityScopedResource()
         defer { if access { source.stopAccessingSecurityScopedResource() } }
         do {
-            let identity = try await model.profileStore.importClientIdentity(from: source, passphrase: secret)
+            let imported = try await model.profileStore.importClientIdentity(from: source, passphrase: secret)
+            let identity = imported.id
             guard !discarded, draft.backend == .openConnect, draft.openConnect?.engineProtocol == .anyConnect else {
                 await model.discardClientIdentity(identity)
                 return false
@@ -260,6 +401,14 @@ final class ProfileEditor {
             let previous = draft.openConnect?.clientIdentityID
             importedIdentities.insert(identity)
             draft.openConnect?.clientIdentityID = identity
+            switch imported.details {
+            case .saved(let details): detailsRead[identity] = .known(details)
+            case .unreadable: detailsRead[identity] = .unreadable
+            // Not stored with the copy, so Show details is offered to try again.
+            case .notSaved: break
+            }
+            detailsRequested = false
+            draftCertificateChanged()
             if let previous, importedIdentities.remove(previous) != nil {
                 await discardImport(previous)
             }
@@ -277,6 +426,8 @@ final class ProfileEditor {
     func removeDraftIdentity() async {
         let previous = draft.openConnect?.clientIdentityID
         draft.openConnect?.clientIdentityID = nil
+        detailsRequested = false
+        draftCertificateChanged()
         recheck()
         if let previous, importedIdentities.remove(previous) != nil {
             await discardImport(previous)
@@ -285,6 +436,7 @@ final class ProfileEditor {
 
     func discard() async {
         discarded = true
+        model.setDraftCertificateExpiry(nil)
         pendingCertificateFile = nil
         // A save may already be persisting this ID. Let its outcome settle
         // before discarding copies, so dismissal cannot delete a saved file.
@@ -392,7 +544,7 @@ final class ProfileEditor {
     /// Returns the exact profile this save wrote, or nil.
     private func saveProfile(_ takePassphrase: @MainActor () -> SecretBytes?) async -> VPNProfile? {
         guard !saving, !importing, !discarded else { return nil }
-        fieldErrors = ProfileDraftValidator.validate(draft).errors
+        fieldErrors = currentErrors()
         formMessage = nil
         guard fieldErrors.isEmpty else { return nil }
         if hasPendingCertificate, appliesOnNextConnect {
@@ -420,7 +572,7 @@ final class ProfileEditor {
             let unused = importedIdentities
             importedIdentities.removeAll()
             for identity in unused { await discardImport(identity) }
-            if let stored, let refusal = await saveReconnectOption(stored.id) {
+            if let stored, let refusal = await savePreferences(stored.id) {
                 // The profile exists now, so the next Save must edit it.
                 mode = .edit(stored.id)
                 title = "Edit " + DisplayText.sanitize(stored.displayName)
@@ -432,13 +584,42 @@ final class ProfileEditor {
             return stored
         case .invalid:
             if discarded { await discardOwnedImports() }
-            fieldErrors = ProfileDraftValidator.validate(draft).errors
+            fieldErrors = currentErrors()
             return nil
         case .failed(let message):
             if case .profileStore = message { uncertainImports.formUnion(importedIdentities) }
             if discarded { await discardOwnedImports() }
             formMessage = message
             return nil
+        }
+    }
+
+    /// Saves what is kept beside the profile. One that fails does not keep the
+    /// other from being saved.
+    private func savePreferences(_ id: ProfileID) async -> UIMessage? {
+        let refusals = [await saveReconnectOption(id), await saveMenuBarLabel(id)].compactMap { $0 }
+        return refusals.count > 1 ? .several(refusals) : refusals.first
+    }
+
+    /// Like ``saveReconnectOption(_:)``.
+    private func saveMenuBarLabel(_ id: ProfileID) async -> UIMessage? {
+        let label = ProfileLabel.normalized(menuBarLabelText)
+        guard menuBarLabelUnconfirmed || label != model.storedMenuBarLabels[id] else { return nil }
+        switch await model.setMenuBarLabel(label, for: id) {
+        case nil:
+            menuBarLabelUnconfirmed = false
+            return nil
+        case .localPreferences(let error)?:
+            if error == .newerVersion { menuBarLabelUnconfirmed = false }
+            if case .labelInUse(let holder) = error {
+                // Taken since the check at the start of this save.
+                let name = model.profiles.first { $0.id == holder }?.displayName ?? "Another VPN"
+                fieldErrors[.menuBarLabel] = .menuBarLabelInUse(name: DisplayText.sanitize(name))
+            }
+            return .menuBarLabelNotSaved(.localPreferences(error))
+        case let failure?:
+            menuBarLabelUnconfirmed = true
+            return .menuBarLabelUnconfirmed(failure)
         }
     }
 

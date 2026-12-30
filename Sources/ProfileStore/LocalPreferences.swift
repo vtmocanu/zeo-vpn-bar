@@ -8,6 +8,10 @@ public enum LocalPreferencesError: Error, Equatable, Sendable {
     case newerVersion
     /// The change would make the file larger than this version reads.
     case tooLarge
+    /// Another profile already has this menu bar label.
+    case labelInUse(by: ProfileID)
+    /// The text has no letter or digit to use as a menu bar label.
+    case invalidLabel
 }
 
 /// Settings of this Mac that are not part of a profile. A snapshot: it does
@@ -36,6 +40,24 @@ public struct LocalPreferences: Equatable, Sendable {
     public func reconnectAutomatically(_ profileID: ProfileID) -> Bool {
         tree.automaticFlag(.reconnectAutomatically, of: profileID)
     }
+
+    public func isOn(_ preference: AppPreference) -> Bool {
+        tree.appPreference(preference)
+    }
+
+    /// The menu bar labels the user chose, normalized. If two of these
+    /// profiles have the same one, the first in the given order keeps it and
+    /// the others count as having none.
+    public func menuBarLabels(for profileIDs: [ProfileID]) -> [ProfileID: String] {
+        var labels: [ProfileID: String] = [:]
+        var taken: Set<String> = []
+        for profileID in profileIDs {
+            guard let label = tree.menuBarLabel(of: profileID).flatMap(ProfileLabel.normalized),
+                  taken.insert(label).inserted else { continue }
+            labels[profileID] = label
+        }
+        return labels
+    }
 }
 
 /// The parsed file. Keys this build does not know are kept, so they survive
@@ -55,6 +77,7 @@ struct LocalPreferencesTree: Equatable, Sendable {
         static let profiles = "profiles"
         static let app = "app"
         static let automatic = "automatic"
+        static let menuBarLabel = "menuBarLabel"
     }
 
     enum Decoded: Equatable {
@@ -108,6 +131,33 @@ struct LocalPreferencesTree: Equatable, Sendable {
         var automatic = Self.object(entry[Key.automatic])
         automatic[flag.rawValue] = .bool(value)
         entry[Key.automatic] = .object(automatic)
+        profiles[profileID.rawValue] = .object(entry)
+    }
+
+    /// A value of the wrong type reads as the default.
+    func appPreference(_ preference: AppPreference) -> Bool {
+        guard case .bool(let value)? = Self.object(root[Key.app])[preference.rawValue] else {
+            return preference.defaultValue
+        }
+        return value
+    }
+
+    mutating func setAppPreference(_ preference: AppPreference, to value: Bool) {
+        var app = Self.object(root[Key.app])
+        app[preference.rawValue] = .bool(value)
+        root[Key.app] = .object(app)
+    }
+
+    /// As it is in the file. A value of the wrong type reads as absent.
+    func menuBarLabel(of profileID: ProfileID) -> String? {
+        guard case .object(let entry)? = profiles[profileID.rawValue],
+              case .string(let label)? = entry[Key.menuBarLabel] else { return nil }
+        return label
+    }
+
+    mutating func setMenuBarLabel(_ label: String?, of profileID: ProfileID) {
+        var entry = Self.object(profiles[profileID.rawValue])
+        entry[Key.menuBarLabel] = label.map { .string($0) }
         profiles[profileID.rawValue] = .object(entry)
     }
 

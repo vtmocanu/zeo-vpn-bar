@@ -15,7 +15,7 @@ public enum LiveGatewayMain {
     /// its readiness line. `answerDNS` (only with `pushDNS`) runs each slot's
     /// in-tunnel DNS responder, whose receipts are `dns-query` lines.
     public static func serve(directoryPath: String, stopOnEndOfInput: Bool, pushDNS: Bool = false,
-                             answerDNS: Bool = false) -> Int32 {
+                             answerDNS: Bool = false, slots: [LiveSlotConfiguration] = slots) -> Int32 {
         let output = LiveOutput()
         let directory: LiveStateDirectory
         var servers: [LiveSlotServer] = []

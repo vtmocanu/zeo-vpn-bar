@@ -23,6 +23,7 @@ struct ViewSmokeTests {
         Self.host(ProfileDetailView(model: h.model, profile: a) {})
         Self.host(ProfileEditorView(editor: ProfileEditor(model: h.model, mode: .create)))
         Self.host(StatusBanners(model: h.model))
+        Self.host(HelperPageView(model: h.model))
 
         await h.model.connect(a.id)
         #expect(await h.awaitState(a.id) { $0.isPrompting })

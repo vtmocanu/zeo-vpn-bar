@@ -21,21 +21,49 @@ enum ClientIdentityFileReader {
                 errno = EINVAL
                 return -1
             }
-            return open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            return Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         }
-        return try read(openResult: fd, openError: errno)
+        let file = try checked(openResult: fd, openError: errno)
+        defer { close(file) }
+        return try read(file)
     }
 
-    /// Reads `name` inside `directory` without following a symbolic link at
-    /// either: the directory is opened `O_DIRECTORY | O_NOFOLLOW` and the file
-    /// is opened relative to it.
+    /// Reads `name` inside `directory`, opened as in ``open(inDirectory:name:)``.
     static func read(inDirectory directory: URL, name: String) throws -> SecretBytes {
+        let file = try open(inDirectory: directory, name: name)
+        defer { close(file) }
+        return try read(file)
+    }
+
+    /// Opens the regular file `name` inside `directory` without following a
+    /// symbolic link at either: the directory is opened
+    /// `O_DIRECTORY | O_NOFOLLOW` and the file is opened relative to it. The
+    /// caller closes the descriptor.
+    static func open(inDirectory directory: URL, name: String) throws -> Int32 {
         let directoryFD = try openDirectory(directory, missing: ClientIdentityError.fileNotFound) {
             ClientIdentityError.readFailed(code: $0)
         }
         defer { close(directoryFD) }
         let fd = openat(directoryFD, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        return try read(openResult: fd, openError: errno)
+        return try checked(openResult: fd, openError: errno)
+    }
+
+    /// Whether `name` inside `directory` still is the file open as `file`.
+    /// Notices a removal or a replacement, not bytes changed in place.
+    static func isCurrent(_ file: Int32, inDirectory directory: URL, name: String) throws -> Bool {
+        let directoryFD = try openDirectory(directory, missing: ClientIdentityError.fileNotFound) {
+            ClientIdentityError.readFailed(code: $0)
+        }
+        defer { close(directoryFD) }
+        var held = stat()
+        guard fstat(file, &held) == 0 else { throw ClientIdentityError.readFailed(code: errno) }
+        var named = stat()
+        guard fstatat(directoryFD, name, &named, AT_SYMLINK_NOFOLLOW) == 0 else {
+            let code = errno
+            if code == ENOENT { return false }
+            throw ClientIdentityError.readFailed(code: code)
+        }
+        return held.st_dev == named.st_dev && held.st_ino == named.st_ino
     }
 
     /// Opens a directory without following a symbolic link at its path;
@@ -51,7 +79,7 @@ enum ClientIdentityFileReader {
                 errno = EINVAL
                 return -1
             }
-            return open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            return Darwin.open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         }
         if fd < 0 {
             let code = errno
@@ -60,8 +88,9 @@ enum ClientIdentityFileReader {
         return fd
     }
 
-    private static func read(openResult fd: Int32, openError: Int32) throws -> SecretBytes {
-        let cap = ClientIdentityContract.maximumFileBytes
+    /// The descriptor of an open that succeeded on a regular file; anything
+    /// else is closed and refused.
+    private static func checked(openResult fd: Int32, openError: Int32) throws -> Int32 {
         if fd < 0 {
             switch openError {
             case ENOENT: throw ClientIdentityError.fileNotFound
@@ -69,12 +98,23 @@ enum ClientIdentityFileReader {
             default: throw ClientIdentityError.readFailed(code: openError)
             }
         }
-        defer { close(fd) }
-
         var status = stat()
-        guard fstat(fd, &status) == 0 else { throw ClientIdentityError.readFailed(code: errno) }
-        guard (status.st_mode & S_IFMT) == S_IFREG else { throw ClientIdentityError.notRegularFile }
+        guard fstat(fd, &status) == 0 else {
+            let code = errno
+            close(fd)
+            throw ClientIdentityError.readFailed(code: code)
+        }
+        guard (status.st_mode & S_IFMT) == S_IFREG else {
+            close(fd)
+            throw ClientIdentityError.notRegularFile
+        }
+        return fd
+    }
 
+    /// Reads an open file from its current position to its end. The caller
+    /// keeps the descriptor.
+    static func read(_ fd: Int32) throws -> SecretBytes {
+        let cap = ClientIdentityContract.maximumFileBytes
         var builder: SecretBytesBuilder
         do {
             builder = try SecretBytesBuilder(capacity: cap)

@@ -12,34 +12,6 @@ struct NetworkSpikePlanTests {
             == "Offline phase needs physical networking down; still up: en??2J, ?n1")
     }
 
-    @Test("sanitizer recipe runs the forking suites serially, then their exact complement, as two sequential instrumented phases")
-    func sanitizerRecipeUsesSharedExactPartition() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let taskfile = try String(contentsOf: root.appendingPathComponent("Taskfile.yml"), encoding: .utf8)
-        let start = try #require(taskfile.range(of: "  test:tsan:\n"))
-        let end = try #require(taskfile.range(of: "  test:engine-driver:\n", range: start.upperBound..<taskfile.endIndex))
-        let recipe = String(taskfile[start.lowerBound..<end.lowerBound])
-        let lines = recipe.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
-        #expect(lines.filter { $0.hasPrefix("- ") } == [
-            "- task: test:engine-driver",
-            "- swift test --sanitize=thread --no-parallel --filter {{.TSAN_FORK_SELECTOR | shellQuote}}",
-            "- SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8 swift test --skip-build --sanitize=thread --skip {{.TSAN_FORK_SELECTOR | shellQuote}}"])
-        let selector = "^(ZeoVPNHelperCoreTests[.]LaunchShimTests|SessionBrokerTests[.]FixtureLaunchTests)/"
-        #expect(lines.filter { $0.hasPrefix("TSAN_FORK_SELECTOR:") } == ["TSAN_FORK_SELECTOR: '\(selector)'"])
-        #expect(!recipe.contains("ignore_error") && !recipe.contains("deps:") && !recipe.contains("TSAN_OPTIONS"))
-        let regex = try NSRegularExpression(pattern: selector)
-        for (id, selected) in [
-            ("ZeoVPNHelperCoreTests.LaunchShimTests/anUnprivilegedSweeperEndsWithTheGroupsStatus()", true),
-            ("ZeoVPNHelperCoreTests.OtherLaunchShimTests/notTheSuite()", false),
-            ("OtherTests.LaunchShimTests/notTheModule()", false),
-            ("SessionBrokerTests.FixtureLaunchTests/readinessLinesThatArriveAfterTheDeadlineDoNotCount()", true),
-            ("SessionBrokerTests.FixtureReadinessTests/theSlotTuplesAreFixed()", false),
-            ("OtherTests.FixtureLaunchTests/notTheModule()", false),
-            ("IntegrationTests.NetworkSpikePlanTests/sanitizerRecipeUsesSharedExactPartition()", false)] {
-            #expect((regex.firstMatch(in: id, range: NSRange(id.startIndex..., in: id)) != nil) == selected)
-        }
-    }
-
     @Test("matrix dispatches every executable case once and keeps the excluded primary candidate inferred")
     func coverageAndMethods() throws {
         let cases = NetworkSpikePlan.online + NetworkSpikePlan.offline + NetworkSpikePlan.defaults

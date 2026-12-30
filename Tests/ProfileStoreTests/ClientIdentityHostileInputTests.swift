@@ -11,7 +11,7 @@ private func passphrase() -> SecretBytes {
 /// Accepts every file, so store rules are tested apart from PKCS#12 parsing.
 private struct AcceptingValidator: ClientIdentityValidating {
     var isAvailable: Bool { true }
-    func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws {}
+    func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails? { nil }
 }
 
 private func loadedStore(_ files: StoreFiles) async throws -> ProfileStore {
@@ -134,7 +134,7 @@ struct ClientIdentityHostileInputTests {
         #expect(mode(files.paths.identitiesDirectory) == 0o755)
         let source = base.appendingPathComponent("source.p12")
         try Data([1, 2, 3]).write(to: source)
-        let identity = try await store.importClientIdentity(from: source, passphrase: passphrase())
+        let identity = try await store.importClientIdentity(from: source, passphrase: passphrase()).id
         #expect(mode(files.paths.identitiesDirectory) == 0o700)
         #expect(mode(files.paths.identityFile(identity)) == 0o600)
     }

@@ -18,7 +18,7 @@ enum AXFixtures {
         let shared = ["General", "Sign-in and trust", "Cancel", "Save", "Save and connect"]
         switch tab {
         case .general:
-            return shared + ["Server 1 host", "Server 1 port", "Remove server 1", "Move server 1 down",
+            return shared + ["Menu bar letter", "Server 1 host", "Server 1 port", "Remove server 1", "Move server 1 down",
                              "Server 2 host", "Server 2 port", "Remove server 2", "Move server 2 up", "Add backup server",
                              "Start a new connection automatically if this one ends"]
         case .signInAndTrust:
@@ -42,6 +42,21 @@ enum AXFixtures {
         draft.openConnect = OpenConnectDraft()
         return draft
     }
+    static let certificateEditorTitle = "PRD 56 editor with a certificate"
+    /// A draft with a certificate that has no stored details.
+    static func certificateDraft() -> ProfileDraft {
+        var draft = editorDraft()
+        draft.openConnect?.clientIdentityID = ClientIdentityID()
+        return draft
+    }
+    static var certificateNames: [String] {
+        var names = ["Client certificate", CertificateCardDisplay.notAvailable, "Remove client certificate"]
+        if #available(macOS 15, *) { names += ["Replace client certificate", "Show details"] }
+        return names
+    }
+    static func requireCertificate(_ values: [String]) throws {
+        guard certificateNames.allSatisfy(values.contains) else { throw AXObservationFailure.missingExpectedText }
+    }
     static func requireEditor(_ values: [String], tab: ProfileEditorTab) throws {
         guard editorNames(tab).allSatisfy(values.contains) else { throw AXObservationFailure.missingExpectedText }
         guard !values.contains(editorHiddenName(tab)) else { throw AXObservationFailure.unsafeText }
@@ -59,8 +74,22 @@ enum AXFixtures {
     static var sanitizedValues: [String] { rawValues.map { GatewayDisplayText($0, maximumCharacters: 1024).value } }
     static var requiredValues: [String] {
         sanitizedValues + [diagnostic, "Connection details", "Diagnostics", "Received, not applied", "192.0.2.10/32", "1400", "domain.example.com", overdraw,
-                           "Server asks a question", "utun256 · 192.0.2.10", "Answer, AX-profile B"]
+                           "Server asks a question", "utun256 · 192.0.2.10", "Answer, AX-profile B",
+                           "Reported by the VPN gateway", "Waiting for the Keychain", "Try again",
+                           FailureCopy(.pinMismatch).explanation, "Cancel reconnecting"] + setupTexts + helperTexts + [certificateWarning]
     }
+    /// The setup page of a model that was never started: no helper yet.
+    static var setupTexts: [String] {
+        let setup = SetupDisplay(helperStatus: .unavailable)
+        return [setup.helper, setup.addVPN, setup.connect].map(\.accessibilityLabel)
+            + [SetupChoice.openVPN.title, SetupChoice.openVPN.text(importsCertificates: true)]
+    }
+    /// The Helper page of the same model.
+    static var helperTexts: [String] {
+        let page = HelperPageDisplay(status: .unavailable)
+        return [page.title, page.body]
+    }
+    static let certificateWarning = "Client certificate expires today"
     static func form() throws -> GatewayAuthForm {
         try GatewayAuthForm(promptID: ChallengePromptID(rawValue: 1)!, formID: GatewayFormID(rawValue: "_challenge")!,
             message: rawMessage, banner: rawBanner, errorText: rawError, fields: [
@@ -72,20 +101,30 @@ enum AXFixtures {
     }
     static func popover() throws -> PopoverDisplay {
         let attempt = AttemptID(rawValue: "dddddddd-dddd-4ddd-8ddd-dddddddddddd")!
-        func row(_ id: String, _ name: String, _ state: ProfileRuntimeState, _ control: ConnectControl) throws -> PopoverRowDisplay {
+        func row(_ id: String, _ name: String, _ state: ProfileRuntimeState, _ control: ConnectControl,
+                 warning: String? = nil) throws -> PopoverRowDisplay {
             var details = try runtimeDetails()
             details.attemptID = attempt
             return PopoverRowDisplay(id: ProfileID(rawValue: id)!, name: name, state: state, details: details,
-                                     control: control, canRetryCleanup: true)
+                                     control: control, canRetryCleanup: true, warning: warning)
         }
         let rows = [
-            try row("00000000-0000-4000-8000-000000000021", "AX-profile A", .connected(attempt), .disconnect),
+            try row("00000000-0000-4000-8000-000000000021", "AX-profile A", .connected(attempt), .disconnect,
+                    warning: certificateWarning),
             try row("00000000-0000-4000-8000-000000000022", "AX-profile B",
                     .waitingForAuthentication(attempt, .engineChallenge(try form())), .cancel),
             try row("00000000-0000-4000-8000-000000000023", "AX-profile C", .failed(.gatewayUnreachable), .connect),
         ]
         return PopoverDisplay(header: MenuBarIconDisplay(storeStatus: .ready, rows: rows).header, content: .rows(rows),
                               pendingDeletions: nil, helper: HelperStatus.notIncludedInThisBuild.title, version: "0", canAddProfile: true)
+    }
+    static var statusCards: [StatusCardDisplay] {
+        let attempt = AttemptID(rawValue: "dddddddd-dddd-4ddd-8ddd-dddddddddddd")!
+        return [
+            StatusCardDisplay(state: .waitingForCredentialAccess(attempt), control: .cancel),
+            StatusCardDisplay(state: .failed(.pinMismatch), control: .connect),
+            StatusCardDisplay(state: .failed(.gatewayUnreachable), control: .connect, reconnect: .waiting(number: 1, next: .now)),
+        ]
     }
     static func details() throws -> ConnectionDetailsDisplay { ConnectionDetailsDisplay(try runtimeDetails()) }
     static func runtimeDetails() throws -> RuntimeConnectionDetails {
@@ -127,6 +166,9 @@ struct AXTextPolicy {
               GatewayDisplayText(AXFixtures.overdraw, maximumCharacters: 1024).value == AXFixtures.overdraw,
               AXFixtures.overdraw.unicodeScalars.count > AXFixtures.overdraw.count else { throw AXObservationFailure.unavailable }
         _ = try AXFixtures.form(); _ = try AXFixtures.details(); _ = try AXFixtures.popover()
+        try AXFixtures.requireCertificate(AXFixtures.certificateNames)
+        do { try AXFixtures.requireCertificate(Array(AXFixtures.certificateNames.dropLast())); throw AXObservationFailure.unavailable }
+        catch AXObservationFailure.missingExpectedText {}
         for tab in ProfileEditorTab.allCases {
             let names = AXFixtures.editorNames(tab)
             try AXFixtures.requireEditor(names, tab: tab)

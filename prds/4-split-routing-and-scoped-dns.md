@@ -995,7 +995,17 @@ M4, M5 and M6 may run in parallel after M3 when their files are disjoint (editor
 
 ## Where to pick up
 
-**Current (2026-12-22).** The M3 DNS slice of the 2026-12-19 plan is built
+**Current (2026-12-30).** Routes and scoped DNS work with two real profiles
+in route-slice builds (see "DNS pilot: first use with two real profiles"),
+and the code goes to `main` switched off: the normal production helper
+environment supplies no route-table or resolver-store access
+(`ProductionNetworkAccessTests`). This PRD stays
+open. Still to do: tests with real gateways through sleep and wake, a restart
+of the Mac and a helper crash; M4 (editable policy), without which extra names
+need the administrator command; then M5 to M7. Remaining M3 acceptance
+evidence and measurement 1's offline half are open too.
+
+**History (2026-12-22).** The M3 DNS slice of the 2026-12-19 plan is built
 on `feature/prd-4-split-routing-and-scoped-dns` (D1 to D4, last `b3f3096`):
 fixture-only scoped DNS in route-slice builds, the broker-owned fixture DNS
 case, the D3c lane fault cases (`dns-readback-drift`,
@@ -1009,8 +1019,8 @@ details (protocol 0x7F04).
 Pending user tests, for one combined session (none run one at a time):
 
 1. The route-slice lane with every case, the D3c DNS cases included
-   (`docs/live-helper-verification.md`, "Scoped-DNS lane cases"). Cisco's
-   agents must be off first (their socket filter proxies port 53).
+   (`docs/live-helper-verification.md`, "Scoped-DNS lane cases"). Any
+   agent whose socket filter proxies port 53 must be off first.
 2. A live session with a fresh route-slice app:
    `Scripts/run-live-session --phases all --dns-fixture --dns-supervised`
    (`docs/verification.md`, "Supervised two-profile run"). The app's
@@ -2691,6 +2701,12 @@ Limits: this host, these gateways and these two builds only. Not run with real
 gateways: sleep and wake, a restart of the Mac, sustained use over days, and a
 crash of the helper. The pilot does not complete the M3
 acceptance evidence.
+
+**Second session (2026-12-30), built from `bcea653`.** On the same host and
+gateways, a script ran these in one pass: each profile alone, both together, a
+network change with both connected, separate disconnects, quitting the app with
+a VPN connected, and both connected again. All passed. Still not run with real
+gateways: the list above, and going back to an earlier build of the app.
 
 ### Separate production exhaustion risk
 

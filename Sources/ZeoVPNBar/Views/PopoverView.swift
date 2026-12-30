@@ -6,6 +6,8 @@ import VPNCore
 struct PopoverView: View {
     let model: AppModel
     @State private var actions: PopoverActions
+    /// Quit was chosen and may still need the user's answer.
+    @State private var asksToQuit = false
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
 
@@ -20,8 +22,15 @@ struct PopoverView: View {
             refusal: actions.refusal(for:),
             perform: { action, id in Task { await actions.perform(action, on: id) } },
             open: open,
-            quit: model.quitFromMenu
+            quit: { if model.quitQuestion == nil { model.quitFromMenu() } else { asksToQuit = true } },
+            confirmQuit: model.quitFromMenu,
+            quitQuestion: asksToQuit ? model.quitQuestion : nil,
+            keepRunning: { asksToQuit = false }
         )
+        // An old question must come back neither in a popover that is opened
+        // again nor with the next connection.
+        .onDisappear { asksToQuit = false }
+        .onChange(of: model.quitQuestion == nil) { asksToQuit = false }
     }
 
     private func open(_ request: WindowRequest?) {
@@ -38,7 +47,7 @@ struct PopoverView: View {
 /// As high as its content wants to be, up to a maximum, whatever height is
 /// offered. Without it the list had no height in the menu bar window: the scroll
 /// view was taken, and that can shrink to nothing.
-private struct CappedHeight: Layout {
+struct CappedHeight: Layout {
     let maximum: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -63,6 +72,10 @@ struct PopoverContentView: View {
     /// Opens the main window, on what is asked for when given.
     let open: (WindowRequest?) -> Void
     let quit: () -> Void
+    var confirmQuit: () -> Void = {}
+    /// Replaces the footer while Quit waits for an answer.
+    var quitQuestion: String?
+    var keepRunning: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -88,7 +101,11 @@ struct PopoverContentView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
             Divider()
-            footer
+            if let quitQuestion {
+                QuitQuestionView(question: quitQuestion, returnQuits: true, confirm: confirmQuit, cancel: keepRunning)
+            } else {
+                footer
+            }
         }
         .frame(width: 372)
     }

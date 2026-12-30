@@ -49,10 +49,12 @@ final class EngineSupervisor: @unchecked Sendable {
     /// lifecycle is confirmed clear.
     private var dnsDrivers: [LeaseID: (attempt: AttemptID, driver: DNSDriver)] = [:]
     #endif
+    #if ZEOVPN_ROUTE_SLICE
     /// Journaled attempts proven quiesced in this helper (reaped, UID swept,
     /// interface absent): the evidence recovery phase 1 requires, recorded by
     /// whichever path established it. Checked by the recovery barrier.
     private var quiesced: Set<NetworkOwnership.Attempt> = []
+    #endif
     private let environment: EngineEnvironment
     private weak var ledgerReference: (any EngineLeaseLedger)?
     /// The helper-wide serial network section and its ownership table.
@@ -1379,10 +1381,13 @@ final class EngineSupervisor: @unchecked Sendable {
         #endif
     }
 
-    /// Records or withdraws phase-1 evidence for one attempt.
+    /// Records or withdraws phase-1 evidence for one attempt. Only route-slice
+    /// builds use it, so other builds keep nothing.
     private func recordQuiesced(leaseID: LeaseID, attemptID: AttemptID, proven: Bool) {
+        #if ZEOVPN_ROUTE_SLICE
         let attempt = NetworkOwnership.Attempt(leaseID: leaseID, attemptID: attemptID)
         _ = lock.withLock { proven ? quiesced.insert(attempt).inserted : quiesced.remove(attempt) != nil }
+        #endif
     }
 
     #if ZEOVPN_ROUTE_SLICE

@@ -3,8 +3,8 @@
 - **Issue:** [#54](https://github.com/vtmocanu/zeo-vpn-bar/issues/54)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Low
-- **Status:** Not started
-- **Depends on:** PRD #49 (the Settings page), which itself needs PRD #47 (the `LocalPreferences` store). Not startable until #49 is merged.
+- **Status:** M1 is merged (#78). M2 waits for the launch signal measurement; see [Progress](#progress).
+- **Depends on:** PRD #49 (the Settings page), which itself needs PRD #47 (the `LocalPreferences` store). Both are merged.
 - **Design mock:** the "Open Zeo VPN Bar when I log in" row of `prds/mockups/40-ux-redesign/window-settings.html`, and "Connect when I log in to this Mac" in `editor-general.html` (static HTML; open in a browser, or start at `index.html`).
 
 Mock contract:
@@ -81,3 +81,15 @@ Blocked by: M1.
 - **Readiness means the profile offers Connect,** not only that the helper status is known.
 - **Flags live in the side preferences file and are cleared on restore.** The flag is about this Mac's login, not the connection, and must not come back with an old backup.
 - **The system is the source of truth for the login item.** A stored flag can drift when the user changes Login Items in System Settings.
+- **The login item has no stored error.** After every request the app reads the state again, and that decides what it shows. "Approval needed" covers both an item that was never approved and one turned off in System Settings, because macOS reports them alike.
+- **`LoginConnectPlan` stays off `main` until the signal is measured.** If no signal is reliable, it would be dead code.
+- **A start at login needs its own path to the runtime.** The withdrawal and the 2 minutes must be checked in the step that creates the attempt; a check right before `connect` is too early. No code for it before the measurement.
+
+## Progress
+
+- [x] M1: login item adapter, Settings row, tests, user docs
+- [x] M1: gate and merge, after PRD #49 (#78)
+- [ ] M1: example 1 live on #52, with and without a window open at the last logout
+- [x] M2: `LoginConnectPlan` with tests, on the branch `feature/prd-54-login-connect-plan`
+- [ ] M2: launch signal measured. A separate measuring app comes first; if it finds a reliable signal, the signed app repeats the measurement without starting anything. Fast user switching is not measured.
+- [ ] M2: the start itself, the flag, the editor option and its docs; or M2 closed as not feasible

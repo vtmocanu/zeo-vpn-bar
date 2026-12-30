@@ -2,6 +2,7 @@ import AppKit
 import CredentialStore
 import Foundation
 import HelperClient
+import LocalChecks
 import OpenConnectEngine
 import PrivilegedIPC
 import ProfileStore
@@ -26,13 +27,25 @@ struct AppDependencies: Sendable {
     /// Quits the app, as the menu's Quit does. Injected graphs default to
     /// doing nothing, so no test can end its own process.
     var terminate: @MainActor @Sendable () -> Void = {}
+    /// The user's checks. Without them the window has no Checks page.
+    var checks: (@MainActor @Sendable () -> ChecksModel)?
+    /// Injected graphs default to one that shows nothing, so no test asks for
+    /// the permission or posts a real notification.
+    var notifications: @MainActor @Sendable () -> any NotificationDelivery = { NoNotificationDelivery() }
+    /// Injected graphs default to none, so no test registers a login item.
+    var loginItem: any LoginItemService = LoginItemNotIncluded()
 }
 
 /// Builds the production dependency graph. Construction performs no I/O; the
 /// model loads the stores when it starts.
 enum AppComposition {
     static func production() -> AppDependencies {
-        make(profileStorePaths: .production)
+        var dependencies = make(profileStorePaths: .production)
+        dependencies.notifications = { SystemNotificationDelivery() }
+        #if ZEOVPN_LIVE_XPC
+        dependencies.loginItem = SystemLoginItem()
+        #endif
+        return dependencies
     }
 
     /// The production graph over the given profile-store location.
@@ -50,7 +63,8 @@ enum AppComposition {
             timeouts: .default,
             helperRemoval: removalSource(client: client),
             engineService: client ?? UnavailableHelperEngineService(),
-            terminate: { NSApplication.shared.terminate(nil) }
+            terminate: { NSApplication.shared.terminate(nil) },
+            checks: { ChecksModel(store: CheckStore(paths: profileStorePaths), runner: CheckRunner()) }
         )
     }
 

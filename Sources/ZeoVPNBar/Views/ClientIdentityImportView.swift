@@ -17,6 +17,7 @@ struct ClientIdentityImportView<PassphraseField: View>: View {
     var body: some View {
         EditorGroup(title: "Client certificate") {
             card
+            CertificateDetailsPrompt(editor: editor)
             if editor.importing { ProgressView("Validating client certificate…") }
             if editor.pendingCertificateFile != nil { passphraseEntry }
             EditorNote("Import a .p12 or .pfx file. The passphrase checks the file during import and is asked again when you connect.")
@@ -60,8 +61,7 @@ struct ClientIdentityImportView<PassphraseField: View>: View {
                 .font(.title2)
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            Text(verbatim: editor.certificateStatus.text)
-                .fixedSize(horizontal: false, vertical: true)
+            CertificateCardText(display: editor.certificateCard)
             Spacer()
             VStack(alignment: .trailing, spacing: 6) {
                 if #available(macOS 15, *) {
@@ -80,5 +80,32 @@ struct ClientIdentityImportView<PassphraseField: View>: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
         .editorCard()
+    }
+}
+
+/// The certificate's name, status and expiry, each read as its own element.
+struct CertificateCardText: View {
+    let display: CertificateCardDisplay
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if let title = display.title {
+                Text(verbatim: title)
+                    .fontWeight(.semibold)
+                    .lineLimit(2)
+                Text(verbatim: display.status)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text(verbatim: display.status)
+            }
+            if let expiry = display.expiry {
+                Text(verbatim: expiry)
+                    .font(.callout.weight(display.warns ? .medium : .regular))
+                    .foregroundStyle(display.warns ? AnyShapeStyle(StatusColor.warning) : AnyShapeStyle(.secondary))
+            }
+            if let note = display.note { EditorNote(note) }
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

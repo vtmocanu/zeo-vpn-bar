@@ -43,10 +43,12 @@ extension EngineEnvironment {
             channels: SocketTunnelChannels(),
             scheduler: ThreadEngineScheduler()
         )
-        environment.routes = POSIXRouteTable()
         environment.interfacePresence = POSIXInterfacePresenceObserver()
-        environment.networkSnapshot = SystemNetworkSnapshotReader()
         #if ZEOVPN_ROUTE_SLICE
+        // Any other build keeps the unavailable defaults: it cannot read or
+        // change a route or a resolver, whatever calls them.
+        environment.routes = POSIXRouteTable()
+        environment.networkSnapshot = SystemNetworkSnapshotReader()
         // M3 D2a: real cleanup seams. Nothing publishes or installs a guard
         // yet, so they act only on recorded state: a resolver key is pruned
         // on proven absence, an applied guard removed on an exact match.

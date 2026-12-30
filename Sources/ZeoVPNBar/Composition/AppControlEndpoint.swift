@@ -54,6 +54,7 @@ final class AppControlEndpoint: Sendable {
         model.coordinator.markQuitting()
         model.reconnect.disarmAll()
         model.finishControlFollows()
+        model.notifications.shutDown()
         endpoint?.stop()
     }
 

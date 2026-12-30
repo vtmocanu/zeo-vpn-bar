@@ -31,6 +31,17 @@ struct FixtureView: View {
                 GroupBox("Production popover") {
                     PopoverContentView(display: popover, refusal: { _ in nil }, perform: { _, _ in }, open: { _ in }, quit: {})
                 }
+                ForEach(Array(AXFixtures.statusCards.enumerated()), id: \.offset) { _, card in
+                    GroupBox("Production status card") {
+                        StatusCardView(display: card, perform: { _ in }, retryTitle: {}, content: {}).disabled(true)
+                    }
+                }
+                GroupBox("Production Helper page") {
+                    ScrollView { HelperPageView(model: model) }.frame(height: 300).disabled(true)
+                }
+                GroupBox("Production setup page") {
+                    SetupView(model: model) { _ in }.frame(height: 900).disabled(true)
+                }
                 GroupBox("Production details") { ConnectionDetailsView(details: details) }
                 GroupBox("Production diagnostics") { DiagnosticsView(lines: details.diagnostics) }
             }
@@ -41,7 +52,12 @@ struct FixtureView: View {
 }
 
 @MainActor
-final class AXHost: NSObject, NSApplicationDelegate {
+protocol FixtureHost: NSApplicationDelegate {
+    var failed: Bool { get }
+}
+
+@MainActor
+final class AXHost: NSObject, FixtureHost {
     private var windows: [NSWindow] = []
     private var model: AppModel?
     private(set) var failed = false
@@ -72,6 +88,12 @@ final class AXHost: NSObject, NSApplicationDelegate {
                 editorWindow.contentView = NSHostingView(rootView: ProfileEditorView(editor: editor, tab: tab).disabled(true))
                 editorWindow.orderFront(nil)
             }
+            let certificateEditor = ProfileEditor(model: model, mode: .create)
+            certificateEditor.draft = AXFixtures.certificateDraft()
+            let certificateWindow = window(AXFixtures.certificateEditorTitle, size: NSSize(width: 720, height: 680))
+            certificateWindow.contentView = NSHostingView(
+                rootView: ProfileEditorView(editor: certificateEditor, tab: .signInAndTrust).disabled(true))
+            certificateWindow.orderFront(nil)
             NSApplication.shared.activate(ignoringOtherApps: true)
             axReport("fixture-host", "ready", "production-views-and-unfiltered-ax-control")
         } catch { failed = true; axReport("fixture-host", "fail", "fixture-construction-failed"); NSApplication.shared.terminate(nil) }
@@ -85,13 +107,13 @@ final class AXHost: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
-@MainActor func runAXHost() throws {
+@MainActor func runAXHost(_ makeHost: (URL) -> any FixtureHost) throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-m9-ax-\(UUID())")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: directory) }
     let application = NSApplication.shared
     application.setActivationPolicy(.regular)
-    let host = AXHost(directory: directory)
+    let host = makeHost(directory)
     application.delegate = host
     withExtendedLifetime(host) { application.run() }
     if host.failed { throw AXObservationFailure.unavailable }

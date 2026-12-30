@@ -54,6 +54,30 @@ struct ConnectionDetailsTests {
         #expect(log.snapshots.allSatisfy { $0.diagnostics.count <= 16 })
     }
 
+    /// The engine's order at the first up: a connected state never shows
+    /// without the settings it came with.
+    @Test func settingsThatArriveBeforeTheTunnelIsUpAreKeptForTheSameAttempt() async throws {
+        let profile = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
+        let h = try await RuntimeHarness.make(profiles: [profile], slots: [])
+        let log = DetailsLog()
+        let coordinator = RuntimeCoordinator(profileStore: h.profileStore, credentialStore: h.credentialStore,
+            helper: h.helper, adapters: EngineAdapterRegistry(adapters: [h.adapter]), clock: h.clock,
+            detailsObserver: { _, details in log.record(details) })
+        let attempt = try await coordinator.connect(profileID: profile.id)
+        let session = try #require(h.adapter.session(for: attempt))
+        let metadata = try metadata()
+        let interface = TunnelInterfaceName(rawValue: "utun256")!
+        session.emit(.authenticated)
+        session.emit(.metadataReceived(metadata))
+        session.emit(.tunnelUp(interfaceName: interface))
+        #expect(await eventually { await coordinator.state(of: profile.id) == .connected(attempt) })
+        let details = await coordinator.connectionDetails(profileID: profile.id)
+        #expect(details.attemptID == attempt && details.metadata == metadata && details.interfaceName == interface)
+        // Never the interface without the settings.
+        #expect(log.snapshots.allSatisfy { $0.interfaceName == nil || $0.metadata == metadata })
+        await coordinator.disconnect(profileID: profile.id)
+    }
+
     @Test func aStaleAttemptCannotOverwriteTheNewAttemptsDetails() async throws {
         let profile = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
         let h = try await RuntimeHarness.make(profiles: [profile], slots: [])

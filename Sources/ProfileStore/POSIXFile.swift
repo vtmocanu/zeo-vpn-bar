@@ -65,8 +65,13 @@ enum POSIXFile {
     }
 
     /// ``writeNewFile(_:to:)`` for bytes held outside `Data`, such as a
-    /// ``SecretBytes`` buffer.
-    static func writeNewFile(bytes: UnsafeRawBufferPointer, to url: URL) throws {
+    /// ``SecretBytes`` buffer. `beforeFlush` runs on the new file's descriptor
+    /// once the bytes are written, so what it adds is flushed with them.
+    static func writeNewFile(
+        bytes: UnsafeRawBufferPointer,
+        to url: URL,
+        beforeFlush: (Int32) -> Void = { _ in }
+    ) throws {
         let fd = url.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else { return -1 }
             return open(path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o600)
@@ -75,6 +80,7 @@ enum POSIXFile {
         do {
             guard fchmod(fd, 0o600) == 0 else { throw ProfileStoreError.ioFailure(code: errno) }
             try writeAll(fd: fd, bytes: bytes)
+            beforeFlush(fd)
             guard fsync(fd) == 0 else { throw ProfileStoreError.ioFailure(code: errno) }
             close(fd)
         } catch {

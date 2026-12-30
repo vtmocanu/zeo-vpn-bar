@@ -517,7 +517,7 @@ struct ClientIdentityUITests {
 
 private struct UnavailableIdentityValidator: ClientIdentityValidating {
     let isAvailable = false
-    func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws {
+    func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails? {
         throw ClientIdentityError.validationFailed(status: -1)
     }
 }
@@ -548,7 +548,10 @@ final class M8IdentityGate: @unchecked Sendable {
 struct GatedIdentityValidator: ClientIdentityValidating {
     let isAvailable = true
     let gate: M8IdentityGate
-    func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws { gate.wait() }
+    func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails? {
+        gate.wait()
+        return nil
+    }
 }
 
 private final class GatedReadinessAdapter: EngineAdapter, @unchecked Sendable {

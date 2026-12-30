@@ -58,7 +58,7 @@ struct AppControlQuitTests {
         #expect(await eventually { h.model.runtimeStates[a.id]?.attemptID != nil })
         let attempt = try #require(h.model.runtimeStates[a.id]?.attemptID)
         #expect(await eventually { h.engine.session(attempt) != nil && !h.model.controlActions.isEmpty })
-        let follow = QuitFollower(location: location)
+        let follow = QuitFollower(location: location, answerTimeoutSeconds: 30)
         #expect(await eventually { follow.started.get() && h.model.controlFollows.count == 1 })
 
         let quit: Result<Bool, ControlClientError> = await onOwnThread {

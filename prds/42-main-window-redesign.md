@@ -3,8 +3,8 @@
 - **Issue:** [#42](https://github.com/vtmocanu/zeo-vpn-bar/issues/42)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** High
-- **Status:** Not started
-- **Depends on:** PRD #41 (it owns `ProfileStatusDisplay`, the shared mark and state line). Not startable until #41 is merged.
+- **Status:** Implementation complete: all three milestones are in one pull request. Checks that need a displayed window or a usable helper are open on [#52](https://github.com/vtmocanu/zeo-vpn-bar/issues/52).
+- **Depends on:** PRD #41 (it owns `ProfileStatusDisplay`, the shared mark and state line), merged. PRD #47 is merged too; its automatic retry states are part of this page.
 - **Design mock:** `prds/mockups/40-ux-redesign/window.html`, `window-states.html`, `window-failed.html` (static HTML; open in a browser, or start at `index.html`).
 
 Mock contract:
@@ -25,8 +25,8 @@ The sidebar shows each profile with its status mark and state. A profile's page 
 
 Acceptance examples:
 
-1. A profile waiting for the Keychain shows a card titled "Waiting for the Keychain" with Try again and Cancel, and text saying the saved password is not wrong. No secret field is shown.
-2. A profile that failed with a server key mismatch shows "Couldn't connect", says the server's public key matches no saved pin and that this attempt was stopped, and offers Try again and Edit. The copy contains none of the banned phrases listed in the honesty test (no guessed reason for the key change, no claim about when in the attempt it happened).
+1. A profile waiting for the Keychain shows a card titled "Waiting for the Keychain" with Try again and Cancel, and text saying this does not mean the saved credential is wrong. No secret field is shown.
+2. A profile that failed with a server key mismatch shows "Connection failed", says the server's public key failed this profile's pin check and that this attempt was stopped, and offers Try again; Edit is in the page header. The copy contains none of the banned phrases listed in the honesty test (no guessed reason for the key change, no claim about when in the attempt it happened).
 3. A connected profile shows interface, address and MTU when the engine reported them, and routes and DNS under "Reported by the VPN gateway" with today's statement that they do not configure this Mac.
 4. A connected profile whose password could not be saved shows the save warning with Retry Save, as today.
 5. Deleting a profile asks for confirmation, then the profile moves to "Pending deletion" in the sidebar with each cleanup step's outcome and Retry.
@@ -46,7 +46,7 @@ Acceptance examples:
 
 ## Modules and seams
 
-- **`StatusCardDisplay` (new, pure).** Input: `ProfileRuntimeState`, `ConnectControl`, the profile message if any, the details' reconnecting flag. Output: tone (neutral, working, needs user, good, bad), title, body, and actions. One value for each of the ten runtime states, each `RuntimeFailureCause`, `ConnectControl.notInstalled`, and each `ConnectUnavailableReason`. The ordinary action comes from `ConnectControl`; recovery actions (Try again, Retry, Retry Save, Replace Saved Credential, Edit) map to existing model calls and are modelled beside it. Tested directly.
+- **`StatusCardDisplay` (new, pure).** Input: `ProfileRuntimeState`, `ConnectControl`, the profile message if any, the details' reconnecting flag. Output: tone (neutral, working, needs user, good, bad), title, body, and actions. One value for each of the ten runtime states, each `RuntimeFailureCause`, `ConnectControl.notInstalled`, and each `ConnectUnavailableReason`. The ordinary action comes from `ConnectControl`; Try again, Retry Save and Replace Saved Credential map to existing model calls and are modelled beside it. The prompts and `LeaseCleanupSection` (Retry Cleanup) own their buttons inside the card; Edit is in the page header. Tested directly.
 - **`FailureCopy` (new, pure).** Maps `RuntimeFailureCause` to a title, an explanation scoped to the attempt, and next steps.
 - **Sidebar rows** use `ProfileStatusDisplay` from PRD #41.
 - **Existing views kept behind the new layout:** `CredentialPromptView`, `GatewayChallengeView` (with "Requested by the VPN server" and literal, sanitized gateway text), `CredentialsSection`, `LeaseCleanupSection`, `PendingDeletionView`, and the Retry Save and Replace Saved Credential actions of the attempt section. Their behaviour and bounds do not change.
@@ -92,4 +92,10 @@ Blocked by: M1.
 - **Routes and DNS stay labelled as gateway-reported.** Showing them as applied would be false until PRD #4 lands and the helper reports what it installed.
 - **No per-server attempt list, elapsed time, or failed-page diagnostics.** They need new runtime facts; adding them belongs with the runtime, not a presentation PRD.
 - **Depends on #41 for the status display.** One owner for the shared model. Rejected: "either order works", which would have two runs create the same type.
+- **"Connection failed" instead of the mock's "Couldn't connect".** The failure state does not say whether a tunnel had been up, and several causes can end one that was: the engine checks the server key again when it reconnects by itself. The popover already says "Connection failed". Exceptions: "Sign-in rejected" and "Cancelled". The popover keeps "Connection failed" with the cause behind it for a rejected sign-in, and `zeovpn status` keeps its "Failed: …" text, because scripts read it.
+- **The key mismatch text says "failed this profile's pin check".** Sign-in checks every saved pin, the tunnel only the one that matched at sign-in, so "matches no saved pin" would not always be true.
+- **One place for the actions: the status card.** The mock shows the main button in the page header on one page and in the card on another. Edit is in the header, Delete at the end of the page.
+- **A question from the server keeps two Cancel buttons.** The prompt's own Cancel is refused once its answer is on the way; the attempt's Cancel still works then. A credential prompt has one, because both did the same.
+- **No "Cleanup finished" line.** A confirmed cleanup reaches only the reconnect supervisor (`AttemptEndReport`), after the state changed. Showing it needs a runtime fact on the failed state.
+- **After a delete the selection follows the profile** to its pending deletion, if it has one. Otherwise nothing is selected; never another profile.
 - **Helper and recovery split out to PRD #51** to keep this PR reviewable.
