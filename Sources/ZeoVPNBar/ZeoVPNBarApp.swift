@@ -41,5 +41,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         Task { await model.refreshHelperStatus() }
         Task { await model.notifications.refreshPermission() }
+        Task { await model.refreshLoginItem() }
     }
 }
