@@ -59,12 +59,12 @@ struct ServerKeyFacts: View {
             row("Issuer", question.issuer)
             row("Valid", question.validity())
             if let savedPin { row("Saved pin", savedPin, monospaced: true) }
-            HStack(alignment: .bottom) {
-                row(savedPin == nil ? "Public-key pin" : "New pin", question.report.pin.rawValue, monospaced: true)
-                Button("Copy Pin") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(question.report.pin.rawValue, forType: .string)
-                }
+            // The button is below, so that both pins have the same width and
+            // can be compared character by character.
+            row(savedPin == nil ? "Public-key pin" : "New pin", question.report.pin.rawValue, monospaced: true)
+            Button("Copy Pin") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(question.report.pin.rawValue, forType: .string)
             }
         }
         .padding(14)

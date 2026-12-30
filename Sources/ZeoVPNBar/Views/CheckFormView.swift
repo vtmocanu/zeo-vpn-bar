@@ -19,6 +19,7 @@ struct CheckFormView: View {
     @Environment(QuitSheet.self) private var quitSheet: QuitSheet?
     /// Kept with `form`: a new value of this view must not move what it is compared with.
     @State private var opened: CheckForm
+    @FocusState private var focusedField: CheckForm.Field?
 
     private enum Trial: Equatable {
         case none
@@ -51,6 +52,8 @@ struct CheckFormView: View {
             footer
         }
         .frame(minWidth: 520, idealWidth: 560, minHeight: 420, idealHeight: 520)
+        // Without it, the choice of what to test has the keyboard at first.
+        .defaultFocus($focusedField, Self.firstField(of: opened.subject))
         .onChange(of: form) {
             problem = nil
             failure = nil
@@ -58,6 +61,14 @@ struct CheckFormView: View {
         }
         .onChange(of: saving || form != opened, initial: true) { _, unsaved in quitSheet?.hasUnsavedChanges = unsaved }
         .onDisappear { endTrial() }
+    }
+
+    static func firstField(of subject: CheckForm.Subject) -> CheckForm.Field {
+        switch subject {
+        case .connection: .host
+        case .resolver: .resolver
+        case .systemLookup: .name
+        }
     }
 
     private var fields: some View {
@@ -133,12 +144,13 @@ struct CheckFormView: View {
             TextField(title, text: text)
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
+                .focused($focusedField, equals: field)
                 .accessibilityLabel(Text(verbatim: title))
                 .accessibilityHint(Text(verbatim: shown ?? ""))
             if let shown {
                 Text(verbatim: shown)
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(StatusColor.bad)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -169,7 +181,7 @@ struct CheckFormView: View {
                 .disabled(trial == .running)
             if let failure {
                 Text(verbatim: failure.text)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(StatusColor.bad)
             }
             Spacer()
             Button("Cancel", role: .cancel) { dismiss() }

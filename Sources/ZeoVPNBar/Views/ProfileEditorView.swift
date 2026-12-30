@@ -285,11 +285,11 @@ struct ProfileEditorView: View {
                 if let summary = editor.fieldErrorSummary {
                     Text(verbatim: summary)
                         .fontWeight(.medium)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(StatusColor.bad)
                 }
                 if let message = editor.formMessage {
                     Text(verbatim: message.text)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(StatusColor.bad)
                 }
                 if editor.isLookingAtServer {
                     HStack(spacing: 8) {

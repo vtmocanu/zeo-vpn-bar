@@ -230,17 +230,17 @@ struct StatusBanners: View {
         }
         if let message = model.cleanupResumeMessage {
             Text(verbatim: message.text)
-                .foregroundStyle(.red)
+                .foregroundStyle(StatusColor.bad)
         }
         if let message = model.storeMessage {
             Text(verbatim: message.text)
-                .foregroundStyle(.red)
+                .foregroundStyle(StatusColor.bad)
         }
         ForEach(model.identityCleanupFailures.keys.sorted { $0.rawValue < $1.rawValue }, id: \.self) { identity in
             if let message = model.identityCleanupFailures[identity] {
                 HStack {
                     Text(verbatim: "Client certificate copy cleanup failed (" + String(identity.rawValue.prefix(8)) + "). " + message.text)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(StatusColor.bad)
                     Button("Retry Certificate Cleanup") { Task { await model.discardClientIdentity(identity) } }
                 }
             }
@@ -280,7 +280,7 @@ struct HelperControls: View {
             }
             if let message = model.helperMessage {
                 Text(verbatim: message.text)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(StatusColor.bad)
             }
         }
         .alert("Install the privileged helper?", isPresented: $explainingInstall) {

@@ -26,7 +26,7 @@ struct RecoveryView: View {
             }
             if let message = model.storeMessage {
                 Text(verbatim: message.text)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(StatusColor.bad)
             }
         }
     }
@@ -58,7 +58,7 @@ struct PendingDeletionView: View {
             .pageCard()
             if let message = model.profileMessages[row.id] {
                 Text(verbatim: message.text)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(StatusColor.bad)
             }
             HStack {
                 Button("Retry Cleanup") { Task { await model.retryCleanup(row.id) } }
