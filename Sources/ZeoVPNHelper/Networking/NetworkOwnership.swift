@@ -29,8 +29,8 @@ final class NetworkOwnership: @unchecked Sendable {
         let leftOutRoutes: [IPPrefix]
         /// Connection order, assigned at commit; earlier leases rank first.
         let order: UInt64
-        /// Routes taken out of this attempt because a local network holds
-        /// their range: only `restore` adds them again. Exact routes only: a
+        /// Routes left out of this attempt, at its connect or later, because
+        /// a local network holds their range: only `restore` adds them. Exact routes only: a
         /// wider one may still come, except while the local network inside
         /// it lacks its own route (`apply`).
         var withheld: Set<IPPrefix> = []
@@ -106,7 +106,7 @@ final class NetworkOwnership: @unchecked Sendable {
             connecting.removeAll { $0.leaseID == leaseID }
             view.tunnelRoutes.removeAll { $0.owner == leaseID }
             leases.append(.init(leaseID: leaseID, attemptID: attemptID, tunnelIndex: tunnelIndex, metadata: metadata,
-                                leftOutRoutes: leftOutRoutes, order: nextOrder))
+                                leftOutRoutes: leftOutRoutes, order: nextOrder, withheld: report.plan.localRanges))
             nextOrder += 1
             view.tunnelRoutes += report.installed.map { .init(owner: leaseID, route: $0) }
             view.tunnelRoutes += report.dnsServerRoutes.map { .init(owner: leaseID, route: $0, dnsServer: true) }
@@ -870,6 +870,8 @@ extension NetworkOwnership.Table {
         guard Set(owned.filter { !$0.dnsServer }.map(\.route)).isSubset(of: Set(plan.tunnelRoutes)), cross?.repoints.isEmpty ?? true else {
             return (.refused(lease.leaseID), nil, .notRun(lease.leaseID))
         }
+        // A plan leaves out the ranges local networks hold by itself.
+        setWithheld(plan.localRanges, true, of: lease.leaseID)
         let additions = plan.tunnelRoutes.filter { !installed.contains($0) }
         if !additions.isEmpty {
             // Read again: a local network can have come since the plan. Its

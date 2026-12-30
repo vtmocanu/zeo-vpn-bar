@@ -1112,7 +1112,8 @@ second look that finds the same network on the same interface:
   IPv6 unique local from /64. A network chooses its own addresses, so a
   hostile one could otherwise claim every range of the VPN. For any other
   network the VPN keeps its route, and the report says so
-  (`localNetworkKept`). A hostile network can still claim a fitting private
+  (`localNetworkKept`). The limit is for taking a range: one that is already
+  outside stays there while any local network holds it. A hostile network can still claim a fitting private
   range: that rest is for the user to decide, as is the same limit for the
   rule at the connect, which has none.
 - The helper does not withdraw a route that a DNS server of the VPN needs
@@ -1120,8 +1121,8 @@ second look that finds the same network on the same interface:
 - Only the exact owned route goes, matched right before the delete. The
   VPN stays up. If the system itself replaced a route that the VPN keeps,
   that is a loss, and the VPN ends.
-- The route comes back at the second look that finds no local network with
-  the range, planned and written as a takeover is. Until then the reason is
+- The route, also one left out at the connect, comes back at the second look
+  that finds no local network with the range, planned and written as a takeover is. Until then the reason is
   `localNetworkGone`; the system's own row can outlive its network, so it is
   tried again. A wider route waits while a local network inside it, also a new
   and smaller one, has no route of its own.
@@ -1137,8 +1138,10 @@ second look that finds the same network on the same interface:
   takes the key between the match and the delete would go with it. In 7b the
   system did not replace the tunnel route. A root case with this code has to
   confirm that before the equal key is used daily.
-- Not done: a notification and a mark in the popover while a part of the VPN
-  is outside the tunnel, re-pointing protection routes, new system resolvers,
+- While a part of the VPN may be outside the tunnel, a notification and a
+  line in the profile's popover row say so. The report lists those ranges
+  before all others, so a full list cannot hide them all.
+- Not done: re-pointing protection routes, new system resolvers,
   IPv6 on a real interface.
 
 **Run C rerun (2026-12-02, `daa2ece`): passed** with lane exit 0, every case

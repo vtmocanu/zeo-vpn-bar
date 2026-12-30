@@ -47,6 +47,8 @@ struct RouteReportDisplay: Equatable, Sendable {
 
     static let maximumProfileNameCharacters = 64
 
+    static let partlyLocal = "Part of this VPN may go outside it, because of a local network with the same addresses"
+
     /// Only a live `configured` calls its plan configured; once the attempt
     /// ended it is what was last seen. The failure and cleanup states show
     /// their plan as the last attempt.
@@ -181,10 +183,21 @@ struct EndedRouteDisplay: Equatable, Sendable {
 }
 
 extension AppModel {
-    /// Cleanup the ended attempt may still owe, for the profile's popover row.
+    /// For the profile's popover row: cleanup the ended attempt may still owe,
+    /// or that a part of the connected VPN may go outside it.
     func popoverWarning(for profileID: ProfileID) -> String? {
-        guard let details = connectionDetails[profileID], details.attemptID == nil, let ended = details.endedNetwork else { return nil }
+        guard let details = connectionDetails[profileID], details.attemptID == nil, let ended = details.endedNetwork else {
+            return localRanges(of: profileID).isEmpty ? nil : RouteReportDisplay.partlyLocal
+        }
         return EndedRouteDisplay.cleanupWarning(ended)
+    }
+
+    /// The ranges of the profile's current connection that a local network has,
+    /// since the connect or later, and those that are not back in the VPN yet.
+    func localRanges(of profileID: ProfileID) -> Set<IPPrefix> {
+        guard let state = runtimeStates[profileID], state.isConnected,
+              let report = ProfileStatusDisplay.current(connectionDetails[profileID], for: state)?.network else { return [] }
+        return Set(report.skipped.filter { [.localNetwork, .localNetworkUnreachable, .localNetworkGone].contains($0.reason) }.map(\.prefix))
     }
 }
 #else
@@ -192,5 +205,6 @@ import VPNCore
 
 extension AppModel {
     func popoverWarning(for profileID: ProfileID) -> String? { nil }
+    func localRanges(of profileID: ProfileID) -> Set<IPPrefix> { [] }
 }
 #endif

@@ -15,6 +15,7 @@ struct NotificationText: Equatable, Sendable {
         case reconnected
         case certificateSoon
         case certificateWithinWeek
+        case partlyLocal
     }
 
     let title: String
@@ -49,6 +50,10 @@ struct NotificationText: Equatable, Sendable {
         case .certificateWithinWeek:
             title = "\(subject)'s client certificate expires within 7 days"
             body = "Open Zeo VPN Bar for details."
+        // "May": Zeo sees whose route a range has, not where traffic goes.
+        case .partlyLocal:
+            title = "Part of \(name == nil ? "a VPN" : subject) may go outside it"
+            body = "The reason is a local network with the same addresses. Open Zeo VPN Bar for details."
         }
     }
 
@@ -78,6 +83,8 @@ struct NotificationPlanner {
         /// The profile's client certificate expires soon. Stays until the
         /// notice does not fit any more.
         case certificate
+        /// A local network has some of the VPN's addresses. Stays until none does.
+        case partlyLocal
         /// Checks are failing. Stays until none is.
         case checks
     }
@@ -93,7 +100,7 @@ struct NotificationPlanner {
         func allows(_ kind: Kind) -> Bool {
             switch kind {
             case .needsUser: return needsUser
-            case .ended: return ended
+            case .ended, .partlyLocal: return ended
             case .reconnected: return reconnected
             case .certificate: return certificate
             case .checks: return checks
@@ -201,6 +208,8 @@ struct NotificationPlanner {
         var prompt: Prompt?
         /// Dropped during the hold and is still down. Counted whatever the settings say.
         var isDownSinceHold = false
+        /// The ranges of the current connection that a local network has.
+        var localRanges: Set<IPPrefix> = []
     }
 
     /// How many of the user's VPNs are in trouble during a hold. Numbers only.
@@ -319,6 +328,19 @@ struct NotificationPlanner {
         let withdrawn = withdraw(profileID, .ended)
         if visible.stoppedProfile == profileID { return withdrawn }
         return withdrawn + post(profileID, .ended, .staysDisconnected)
+    }
+
+    /// Call whenever the ranges can have changed that a local network took from
+    /// the profile's current connection; none without a connection. Each new
+    /// one is told, whatever is on screen: no page says it clearly enough.
+    mutating func localRangesChanged(_ profileID: ProfileID, _ ranges: Set<IPPrefix>) -> [Change] {
+        guard isKnown(profileID) else { return [] }
+        let earlier = records[profileID]?.localRanges ?? []
+        guard ranges != earlier else { return [] }
+        records[profileID, default: Record()].localRanges = ranges
+        if ranges.isEmpty { return withdraw(profileID, .partlyLocal) }
+        if ranges.isSubset(of: earlier) { return [] }
+        return withdraw(profileID, .partlyLocal) + post(profileID, .partlyLocal, .partlyLocal)
     }
 
     /// The connection to call ``connectionHeld(_:_:visible:)`` for once it has
@@ -502,7 +524,7 @@ struct NotificationPlanner {
         case .ended: (notification.isGivingUp ? visible.stoppedProfile : visible.endedProfile) == key.profileID
         case .reconnected: visible.connectedProfile == key.profileID
         case .certificate: visible.certificateProfile == key.profileID
-        case .checks: false
+        case .partlyLocal, .checks: false
         }
         if isVisible {
             userWasTold(id)

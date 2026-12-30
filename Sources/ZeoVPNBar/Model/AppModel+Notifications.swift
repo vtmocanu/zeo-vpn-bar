@@ -63,6 +63,12 @@ extension AppModel {
         }
     }
 
+    /// Call whenever a profile's state or its connection's details changed.
+    func notifyOfLocalRanges(_ profileID: ProfileID) {
+        let ranges = localRanges(of: profileID)
+        notifications.handle { planner, _ in planner.localRangesChanged(profileID, ranges) }
+    }
+
     /// Asks the runtime too: a drop can be on its way here. Nothing is said
     /// while the engine repairs the tunnel, nor once it has.
     func connectionHeld(_ profileID: ProfileID, _ attemptID: AttemptID) async {

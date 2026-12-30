@@ -1186,12 +1186,18 @@ final class EngineSupervisor: @unchecked Sendable {
             all += report.foreignRoutes.map { .init(prefix: $0.prefix, reason: .foreignRoute) }
             let installed = Set(report.installed.map(\.prefix))
             all.removeAll { installed.contains($0.prefix) || localRanges[$0.prefix] != nil }
-            // First, so a full list never hides them. One that is still
-            // installed is listed too: the local network cannot be reached.
+            // One that is still installed is listed too: the local network
+            // cannot be reached.
             all = localRanges.sorted { $0.key.rawValue < $1.key.rawValue }
                 .map { .init(prefix: $0.key, reason: $0.value.skipReason) } + all
         }
-        let shown = Array(all.prefix(EngineNetworkReport.maximumSkipped))
+        // Those that may be outside the VPN because of a local network come
+        // first: the app warns while it sees one, so a full list must not
+        // hide them all.
+        let isLocal = { (skip: EngineNetworkReport.Skipped) in
+            [.localNetwork, .localNetworkUnreachable, .localNetworkGone].contains(skip.reason)
+        }
+        let shown = Array((all.filter(isLocal) + all.filter { !isLocal($0) }).prefix(EngineNetworkReport.maximumSkipped))
         return try? EngineNetworkReport(
             installedRouteCount: report.map { $0.installed.count + $0.dnsServerRoutes.count } ?? 0,
             // Cumulative over the attempt's takeovers, so clamped at the wire

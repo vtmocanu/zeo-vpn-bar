@@ -646,6 +646,24 @@ struct RouteSliceMultiLeaseTests {
             #expect(Int(wire.protectionRouteCount) == shown)
         }
     }
+
+    @Test("a range of a local network is in the report, however many other ranges are skipped before it")
+    func localNetworkIsNeverHidden() throws {
+        let many = (0..<EngineNetworkReport.maximumSkipped + 8).map { RouteSlicePlan.Skipped(prefix: prefix("203.0.113.\($0)/32"), reason: .excluded) }
+        func wire(_ local: [RouteSlicePlan.Skipped], ranges: [IPPrefix: LocalRange] = [:]) throws -> EngineNetworkReport {
+            let plan = RouteSlicePlan.Plan(outcome: .planned, tunnelRoutes: [], protections: [], reusedHostRoutes: [], skipped: many + local,
+                                           dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, crossLease: nil)
+            return try #require(EngineSupervisor.networkReport(.init(plan: plan, installed: [], foreignRoutes: [], installedProtectionCount: 0),
+                                                               failure: nil, metadata: try metadata(), retained: 0, localRanges: ranges))
+        }
+        let last = prefix("198.51.100.0/24")
+        let atConnect = try wire([.init(prefix: last, reason: .localNetwork)])
+        #expect(atConnect.skipped.first == .init(prefix: last, reason: .localNetwork) && atConnect.skippedOverflow == 9)
+        // Not hidden either by ranges that the VPN keeps.
+        var ranges = Dictionary(uniqueKeysWithValues: (0..<40).map { (prefix("192.0.2.\($0)/32"), LocalRange.kept) })
+        ranges[last] = .notRestored
+        #expect(try wire([], ranges: ranges).skipped.first == .init(prefix: last, reason: .localNetworkGone))
+    }
 }
 
 @Suite("Route slice M5: a local network that appears while VPNs are up", .timeLimit(.minutes(1)))
@@ -824,6 +842,26 @@ struct LocalNetworkArrivalTests {
         #expect(rig.status(a)?.engineState == .up && rig.deletes.count == 1)
         await rig.disconnect(a)
         #expect(rig.health == .active && rig.routes.rows == [RouteTableDouble.row(for: defaultRoute)])
+    }
+
+    @Test("a range left out at the connect comes in once that local network is gone, also when another VPN's release planned in between", arguments: [false, true])
+    func comesInAfterConnect(takeover: Bool) async throws {
+        let rig = try rig(), a = try rig.member(1, profileA), b = try rig.member(2, profileB)
+        rig.routes.place(connected(lan))
+        set(rig, lans: [lan])
+        if takeover { try await rig.connect(b, v4: ["198.18.0.0/16"]) }
+        try await rig.connect(a, v4: ["198.51.100.0/25", "203.0.113.128/25", "198.18.0.0/16"])
+        #expect(await checks(rig))
+        #expect(reasons(rig, a)["198.51.100.0/25"] == .localNetwork && rig.deletes.isEmpty)
+        if takeover {
+            await rig.disconnect(b)
+            #expect(await eventually { rig.status(a)?.network?.installedRouteCount == 2 })
+            #expect(reasons(rig, a)["198.51.100.0/25"] == .localNetwork)
+        }
+        rig.routes.drop(connected(lan))
+        set(rig, lans: [])
+        #expect(await eventually { reasons(rig, a).isEmpty && rig.status(a)?.network?.installedRouteCount == 3 })
+        #expect(rig.routes.rows.contains(RouteTableDouble.row(for: try rig.link("198.51.100.0/25", a))) && rig.status(a)?.engineState == .up)
     }
 
     @Test("while the system's own row outlives its network, the range is reported as not back, and it is tried again")

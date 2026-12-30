@@ -505,6 +505,7 @@ final class AppModel {
             detailsGeneration[id, default: 0] &+= 1
             connectionDetails[id] = details
             readRouteOverlaps()
+            notifyOfLocalRanges(id)
             notifyControlFollowers(id, details)
             return
         case .ended(let id, let report):
@@ -539,6 +540,7 @@ final class AppModel {
         readRouteOverlaps()
         reconnect.stateChanged(profileID, state)
         notifyOfState(profileID, state)
+        notifyOfLocalRanges(profileID)
         let current = state.attemptID
         memoryOnly = memoryOnly.filter { $0.profileID != profileID || $0.attemptID == current }
         if let previous, previous != current { rememberPresets[previous] = nil }

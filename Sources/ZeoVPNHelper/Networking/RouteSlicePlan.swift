@@ -95,6 +95,9 @@ enum RouteSlicePlan {
         /// Present when the input carried a cross-lease context and split
         /// includes (a `noSplitRoutes` plan has none).
         var crossLease: CrossLeasePlan? = nil
+
+        /// The exact routes left out because a local network holds them.
+        var localRanges: Set<IPPrefix> { Set(skipped.filter { $0.reason == .localNetwork }.map(\.prefix)) }
     }
 
     /// `helperRouteLimit` applies only with a cross-lease context: a connect
