@@ -65,6 +65,10 @@ private final class SignedRunners: Sendable {
     }
 }
 
+private final class ModeBox: @unchecked Sendable {
+    var value: mode_t?
+}
+
 /// A staging sandbox whose bundle copy the test swaps by rename, and whose
 /// verifier can be made to block on a gate and then refuse, standing for a
 /// verification that opened one copy and finishes after a later staging.
@@ -75,6 +79,7 @@ private final class GenerationSandbox: @unchecked Sendable {
     let runners: SignedRunners
     private let lock = NSLock()
     private var stalledRefusal: Gate?
+    private var beforeVerification: (@Sendable () -> Void)?
 
     init() throws {
         runners = try SignedRunners.shared.get()
@@ -106,6 +111,17 @@ private final class GenerationSandbox: @unchecked Sendable {
         return gate
     }
 
+    /// Runs `body` inside the next verification, just before the real check.
+    func beforeNextVerification(_ body: @escaping @Sendable () -> Void) {
+        lock.withLock { beforeVerification = body }
+    }
+
+    func mode(_ path: String) -> mode_t? {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return nil }
+        return info.st_mode & 0o7777
+    }
+
     func stager() -> RunnerStager {
         let identity = runners.identity
         return RunnerStager(source: source, directory: directory, owner: getuid(), group: getgid(), anchor: base) { [self] in
@@ -117,6 +133,11 @@ private final class GenerationSandbox: @unchecked Sendable {
                 stalled.wait()
                 throw RunnerVerificationFailure.identityNotInstalled
             }
+            let body = lock.withLock {
+                defer { beforeVerification = nil }
+                return beforeVerification
+            }
+            body?()
             return RunnerVerifier(identity: identity)
         }
     }
@@ -194,6 +215,112 @@ struct RunnerGenerationTests {
         #expect(throws: (any Error).self) { try stager.verifyStagedRunner(at: next) }
         #expect(sandbox.bytes(held) == genuine)
         try stager.verifyStagedRunner(at: held)
+    }
+
+    /// The copy is readable for its owner only until the real check has
+    /// passed on it, and a refused copy stays that way.
+    @Test
+    func theCopyIsOpenedUpOnlyByAPassedVerification() throws {
+        let sandbox = try GenerationSandbox()
+        let stager = sandbox.stager()
+        try sandbox.setSource(sandbox.runners.genuine)
+        let genuine = try stager.stagedRunnerPath()
+        #expect(sandbox.mode(genuine) == 0o400)
+        let during = ModeBox()
+        sandbox.beforeNextVerification { during.value = sandbox.mode(genuine) }
+        try stager.verifyStagedRunner(at: genuine)
+        #expect(during.value == 0o400)
+        #expect(sandbox.mode(genuine) == 0o555)
+        // The next launch shares it and verifies it again.
+        #expect(try stager.stagedRunnerPath() == genuine)
+        try stager.verifyStagedRunner(at: genuine)
+        #expect(sandbox.mode(genuine) == 0o555)
+
+        try sandbox.setSource(sandbox.runners.impostor)
+        let other = sandbox.stager()
+        let refused = try other.stagedRunnerPath()
+        #expect(throws: (any Error).self) { try other.verifyStagedRunner(at: refused) }
+        #expect(sandbox.mode(refused) == 0o400)
+        other.releaseStagedRunner(at: refused)
+        #expect(sandbox.mode(refused) == nil)
+    }
+
+    /// Two holders of one copy. A refusal that lands first keeps the copy
+    /// closed for good; one that lands after the copy was opened up takes
+    /// nothing from the holder that verified it.
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func aRefusalNeverOpensNorClosesACopyForAnotherHolder(refusalFirst: Bool) throws {
+        let sandbox = try GenerationSandbox()
+        let stager = sandbox.stager()
+        try sandbox.setSource(sandbox.runners.genuine)
+        let path = try stager.stagedRunnerPath()
+        #expect(try stager.stagedRunnerPath() == path)
+
+        if refusalFirst {
+            // The refusal lands while the other holder's check is running.
+            sandbox.beforeNextVerification {
+                sandbox.stallNextVerification().release()
+                #expect(throws: (any Error).self) { try stager.verifyStagedRunner(at: path) }
+            }
+            #expect(throws: RunnerStagingError.stagedFileUnsafe) { try stager.verifyStagedRunner(at: path) }
+            #expect(sandbox.mode(path) == 0o400)
+        } else {
+            let gate = sandbox.stallNextVerification()
+            let refusal = Thread { _ = try? stager.verifyStagedRunner(at: path) }
+            refusal.start()
+            while !gate.hasWaiter { usleep(1_000) }
+            try stager.verifyStagedRunner(at: path)
+            gate.release()
+            while !refusal.isFinished { usleep(1_000) }
+            #expect(sandbox.mode(path) == 0o555)
+            try stager.verifyStagedRunner(at: path)
+        }
+        #expect(try stager.stagedRunnerPath() != path)
+        // One holder leaves; the other still has the file.
+        stager.releaseStagedRunner(at: path)
+        #expect(sandbox.mode(path) != nil)
+        stager.releaseStagedRunner(at: path)
+        #expect(sandbox.mode(path) == nil)
+    }
+
+    /// Two holders whose checks overlap and both pass.
+    @Test
+    func overlappingPassedVerificationsBothSucceed() throws {
+        let sandbox = try GenerationSandbox()
+        let stager = sandbox.stager()
+        try sandbox.setSource(sandbox.runners.genuine)
+        let path = try stager.stagedRunnerPath()
+        _ = try stager.stagedRunnerPath()
+        sandbox.beforeNextVerification {
+            #expect(throws: Never.self) { try stager.verifyStagedRunner(at: path) }
+        }
+        try stager.verifyStagedRunner(at: path)
+        #expect(sandbox.mode(path) == 0o555)
+    }
+
+    /// The bytes that are opened up are the bytes that were checked: a
+    /// replaced file, or one whose mode somebody else changed, is refused
+    /// even though the check passes on what it finds.
+    @Test(arguments: [true, false])
+    func aFileThatMovesDuringItsVerificationIsNotOpenedUp(replaced: Bool) throws {
+        let sandbox = try GenerationSandbox()
+        let stager = sandbox.stager()
+        try sandbox.setSource(sandbox.runners.genuine)
+        let path = try stager.stagedRunnerPath()
+        let genuine = sandbox.runners.genuine
+        sandbox.beforeNextVerification {
+            if replaced {
+                let copy = sandbox.base + "/replacement"
+                #expect(throws: Never.self) { try FileManager.default.copyItem(atPath: genuine, toPath: copy) }
+                #expect(chmod(copy, 0o400) == 0)
+                #expect(rename(copy, path) == 0)
+            } else {
+                #expect(chmod(path, 0o555) == 0)
+            }
+        }
+        #expect(throws: RunnerStagingError.stagedFileUnsafe) { try stager.verifyStagedRunner(at: path) }
+        #expect(sandbox.mode(path) == (replaced ? 0o400 : 0o555))
+        #expect(try stager.stagedRunnerPath() != path)
     }
 
     /// At helper start every generation without a holder goes, with

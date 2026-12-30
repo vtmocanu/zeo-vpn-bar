@@ -54,6 +54,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Fixed
 
+- The privileged helper keeps its copy of the VPN runner private until the copy has passed its signature check, and refuses a runner file with a second hard link.
 - Quit in the popover and `zeovpn quit` end the app also while a form, a sheet or a dialog is open. Before, the app could keep running and refuse every new connection until it was restarted. A quit request from macOS is no longer ignored because of a sheet or a confirmation dialog that is already open; the panel for exporting a diagnostic file is not covered. Quit and ⌘Q now ask first if a form has unsaved changes. See [Settings and notifications](docs/usage.md#settings-and-notifications).
 
 ### Known limitations
