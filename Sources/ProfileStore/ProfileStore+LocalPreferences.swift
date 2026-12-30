@@ -39,6 +39,15 @@ extension ProfileStore {
         try persistLocalPreferences(tree)
     }
 
+    /// A failure can still leave the new value on disk, as with
+    /// ``setReconnectAutomatically(_:for:)``.
+    public func setHiddenInPopup(_ value: Bool, for profileID: ProfileID) throws {
+        guard try profile(id: profileID) != nil else { throw ProfileStoreError.profileNotFound }
+        var tree = pruned(try editableLocalPreferences())
+        tree.setHiddenInPopup(value, of: profileID)
+        try persistLocalPreferences(tree)
+    }
+
     /// Stores the profile's menu bar label, normalized; nil removes it. No two
     /// profiles can have the same one. A failure can still leave the new value
     /// on disk, as with ``setReconnectAutomatically(_:for:)``.

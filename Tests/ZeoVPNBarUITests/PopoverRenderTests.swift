@@ -35,11 +35,11 @@ struct PopoverRenderTests {
 
     private static func popover(
         _ content: PopoverDisplay.Content, rows: [PopoverRowDisplay] = [], question: String? = nil, keepsEditing: Bool = false,
-        pending: String? = nil, helper: HelperStatus = .ready(activeLeaseCount: 0), refusal: String? = nil
+        hidden: String? = nil, pending: String? = nil, helper: HelperStatus = .ready(activeLeaseCount: 0), refusal: String? = nil
     ) -> some View {
         PopoverContentView(
             display: PopoverDisplay(
-                header: MenuBarIconDisplay(storeStatus: .ready, rows: rows).header, content: content, pendingDeletions: pending,
+                header: MenuBarIconDisplay(storeStatus: .ready, rows: rows).header, content: content, hidden: hidden, pendingDeletions: pending,
                 helper: helper.title, version: AppVersion.current, canAddProfile: true
             ),
             refusal: { _ in refusal }, perform: { _, _ in }, open: { _ in }, quit: {}, quitQuestion: question, keepsEditing: keepsEditing
@@ -111,11 +111,13 @@ struct PopoverRenderTests {
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             try Self.write(Self.popover(.rows(connected), rows: connected, question: question), "width-connected", appearance)
             try Self.write(Self.popover(.rows(waiting), rows: waiting, question: question + unsaved, keepsEditing: true), "width-waiting", appearance)
-            try Self.write(Self.popover(.rows(failed), rows: failed, pending: "2 deletions pending", helper: .paused), "width-failed", appearance)
+            try Self.write(Self.popover(.rows(failed), rows: failed, hidden: "3 hidden", pending: "2 deletions pending", helper: .paused), "width-failed", appearance)
             try Self.write(Self.popover(.rows(Array(failed.prefix(1))), rows: failed, helper: .notIncludedInThisBuild,
                                         refusal: "Cleanup records need recovery before cleanup can run."), "width-refused", appearance)
             try Self.write(Self.popover(.empty, helper: .unreachableOrUntrusted), "width-empty", appearance)
             try Self.write(Self.popover(.storageNeedsAttention, helper: .paused), "width-storage", appearance)
+            try Self.write(Self.popover(.allHidden), "width-all-hidden", appearance)
+            try Self.write(Self.popover(.rows(Array(connected.prefix(1))), rows: Array(connected.prefix(1)), hidden: "3 hidden"), "width-hidden", appearance)
             try Self.write(Self.popover(.loading), "width-loading", appearance)
         }
     }

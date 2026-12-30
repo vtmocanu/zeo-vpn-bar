@@ -56,6 +56,61 @@ struct PopoverModelTests {
         #expect(damaged.model.menuBarIcon.kind == .needsAttention)
     }
 
+    /// PRD #92.
+    @Test("a hidden profile is left out only while it is idle, and the counts are about the rows that show")
+    func hiddenProfiles() async throws {
+        let profiles = try ["Work VPN", "Web", "Lab"].map { try UIFixtures.profile($0) }
+        let h = try await UIHarness.make(profiles: profiles)
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let (web, lab) = (profiles[1].id, profiles[2].id)
+        #expect(h.model.popoverDisplay.hidden == nil)
+        for id in [web, lab] { #expect(await h.model.setHiddenInPopup(true, for: id) == nil) }
+        #expect(Self.rows(h.model).map(\.name) == ["Work VPN"])
+        #expect(h.model.popoverDisplay.hidden == "2 hidden")
+        #expect(h.model.popoverDisplay.header == "0 of 1 connected")
+        #expect(h.model.menuBarIcon.summary == "Zeo VPN Bar: 0 of 1 connected")
+
+        let attempt = AttemptID()
+        let shown: [ProfileRuntimeState] = [
+            .connecting(attempt), .connected(attempt), .connectedWithPersistenceWarning(attempt, slots: [:]), .disconnecting(attempt),
+            .waitingForCredentialAccess(attempt), .finalizingCredentials(attempt), .failed(.pinMismatch), .cleanupPending(PopoverDisplayTests.lease),
+        ]
+        for state in shown {
+            h.model.runtimeStates[web] = state
+            #expect(Self.rows(h.model).map(\.name) == ["Work VPN", "Web"], "\(state)")
+            #expect(h.model.popoverDisplay.hidden == "1 hidden")
+        }
+        for state in [ProfileRuntimeState.disconnected, .failed(.userCancelled)] {
+            h.model.runtimeStates[web] = state
+            #expect(Self.rows(h.model).map(\.name) == ["Work VPN"], "\(state)")
+        }
+
+        // The hidden "Work VPN" keeps the letter W.
+        h.model.runtimeStates[web] = .connected(attempt)
+        #expect(await h.model.setHiddenInPopup(true, for: profiles[0].id) == nil)
+        #expect(h.model.popoverDisplay.header == "1 of 1 connected")
+        #expect(h.model.menuBarIcon.summary == "Zeo VPN Bar, 1 connected: Web")
+        #expect(h.model.menuBarIcon.labels.labels.map(\.text) == ["WE"])
+
+        h.model.runtimeStates[web] = .disconnected
+        #expect(h.model.popoverDisplay.content == .allHidden)
+        #expect(h.model.popoverDisplay.header == nil && h.model.popoverDisplay.hidden == nil)
+        #expect(h.model.menuBarIcon.kind == .idle && h.model.menuBarIcon.summary == "Zeo VPN Bar: nothing connected")
+        #expect(await h.model.setHiddenInPopup(false, for: lab) == nil)
+        #expect(Self.rows(h.model).map(\.name) == ["Lab"])
+    }
+
+    @Test("a hidden switch that cannot be saved says why, and every profile shows")
+    func hiddenRefused() async throws {
+        let profile = try UIFixtures.profile("Work VPN")
+        let h = try await UIHarness.make(profiles: [profile], beforeLoad: { directory in
+            try Data(#"{"schemaVersion":2}"#.utf8).write(to: directory.appendingPathComponent("local-preferences.json"))
+        })
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        #expect(await h.model.setHiddenInPopup(true, for: profile.id) == .localPreferences(.newerVersion))
+        #expect(Self.rows(h.model).count == 1)
+    }
+
     @Test("pending deletions are counted")
     func pendingDeletions() async throws {
         let a = try UIFixtures.profile(UIFixtures.nameA)

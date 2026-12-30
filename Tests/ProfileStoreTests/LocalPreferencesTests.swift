@@ -98,6 +98,43 @@ func theOptionIsKeptPerProfileAcrossAReload() async throws {
 }
 
 @Test
+func aHiddenProfileStaysHiddenUntilItIsShownAgainOrDeleted() async throws {
+    let h = try await PreferencesHarness()
+    try h.write("""
+    {"profiles":{"\(Fixtures.idA)":{"later":1},"\(Fixtures.idB)":{"hiddenInPopup":"yes"}},"schemaVersion":1}
+    """)
+    var store = try await h.open()
+    #expect(await !store.localPreferences.isHiddenInPopup(h.idA))
+    #expect(await !store.localPreferences.isHiddenInPopup(h.idB))
+    try await store.setHiddenInPopup(true, for: h.idA)
+    #expect(try h.text() == """
+    {"profiles":{"\(Fixtures.idA)":{"hiddenInPopup":true,"later":1},"\(Fixtures.idB)":{"hiddenInPopup":"yes"}},"schemaVersion":1}
+    """)
+    // A restore turns off what the app does by itself, and only that.
+    try h.corruptProfiles()
+    store = try await h.open()
+    try await store.restoreFromValidatedBackup()
+    #expect(await store.localPreferences.isHiddenInPopup(h.idA))
+    try await store.setHiddenInPopup(false, for: h.idA)
+    #expect(await !store.localPreferences.isHiddenInPopup(h.idA))
+
+    let stranger = try #require(ProfileID(rawValue: Fixtures.idC))
+    await #expect(throws: ProfileStoreError.profileNotFound) { try await store.setHiddenInPopup(true, for: stranger) }
+
+    // A deleted profile's setting is not read any more, and the next change drops it from the file.
+    try await store.setHiddenInPopup(true, for: h.idA)
+    try await store.deleteProfile(id: h.idA, cleanupSteps: [])
+    #expect(await !store.localPreferences.isHiddenInPopup(h.idA))
+    try await store.setHiddenInPopup(true, for: h.idB)
+    #expect(try h.text() == """
+    {"profiles":{"\(Fixtures.idB)":{"hiddenInPopup":true}},"schemaVersion":1}
+    """)
+
+    try h.write(#"{"schemaVersion":2}"#)
+    await #expect(throws: LocalPreferencesError.newerVersion) { try await store.setHiddenInPopup(true, for: h.idB) }
+}
+
+@Test
 func anUnknownProfileCannotGetTheOption() async throws {
     let h = try await PreferencesHarness()
     let store = try await h.open()
