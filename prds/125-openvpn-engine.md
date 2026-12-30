@@ -40,7 +40,7 @@ Acceptance examples:
 | Process | One runner per connection, started by the helper under its own unprivileged user ID, with the helper's `utun` | OpenVPN signs in and carries traffic in one session, so the two-runner split of OpenConnect does not fit |
 | Who reads the file | The app, as the user. It turns the file into typed settings. The runner writes a fresh configuration from those settings | No text of the file reaches the helper or the library. The helper parses no configuration |
 | Options | A list of allowed options. Everything else is refused | See "Allowed options" |
-| Secrets | Keychain at rest; helper protocol and the runner's private socket in transit | Never in arguments, environment, files or logs. The library's management interface is not used |
+| Secrets | Keychain at rest. In transit only a private channel from the app to the runner. The helper passes the channel's end on and never reads from it | Password, one-time code, private key and TLS key never enter the helper, so the promise of PRD #3 holds here, too. Rejected: secrets inside the helper's messages. Never in arguments, environment, files or logs. The library's management interface is not used |
 | Routes and DNS | Only the helper sets them, from the runner's report | The library is built without its macOS tunnel code, which would run `route` and change DNS itself |
 | Until it works | All code behind a build switch, `ZEOVPN_OPENVPN`, off by default | Every milestone can be merged alone. Without the switch "OpenVPN file" stays "Not available yet" |
 
@@ -59,10 +59,9 @@ A lawyer has not read this. PRD #3 has the same open point for its LGPL parts.
 
 Each has a recommendation. The PRD is written as if it were accepted.
 
-1. **Password through the helper.** For OpenConnect, passwords and one-time codes never reach a program that runs as root (PRD #3). With OpenVPN they pass through the helper on their way to the runner, as bytes that it does not read, log or store. Recommended: accept. The alternative, a runner in the user's session that holds the tunnel, needs a new way to pass descriptors and loses the separate user ID of each engine.
-2. **Old profiles.** Recommended: accept weak but working options with a warning that names them, and refuse broken ones. See the table "Old options".
-3. **Server check.** A file that does not say how to tell a server's certificate from a client's allows any holder of a client certificate to play the server. Recommended: Zeo then demands a server certificate. A server whose certificate is not marked as one cannot be used until its administrator fixes it.
-4. **All traffic.** Many OpenVPN servers send `redirect-gateway`. Recommended: connect with the server's own routes and show "This server wants to carry all your traffic. Zeo does not do that yet." If the server sends no other route, the VPN is connected and carries nothing but its own network, and the message says that, too.
+1. **Old profiles.** Recommended: accept weak but working options with a warning that names them, and refuse broken ones. See the table "Old options".
+2. **Server check.** A file that does not say how to tell a server's certificate from a client's allows any holder of a client certificate to play the server. Recommended: Zeo then demands a server certificate. A server whose certificate is not marked as one cannot be used until its administrator fixes it.
+3. **All traffic.** Many OpenVPN servers send `redirect-gateway`. Recommended: connect with the server's own routes and show "This server wants to carry all your traffic. Zeo does not do that yet." If the server sends no other route, the VPN is connected and carries nothing but its own network, and the message says that, too.
 
 ## Allowed options
 
@@ -86,7 +85,7 @@ Checked in the sources of OpenVPN 2.7 and of the library's release 3.11.9:
 
 | Option | OpenVPN 2.7 | Library 3.11.9 | Zeo |
 |---|---|---|---|
-| `ns-cert-type server` | Deprecated, still works with OpenSSL | Works with OpenSSL: it asks whether the certificate may be used as a TLS server | Kept as it is, no warning. It does the job of point 3. It is not turned into `remote-cert-tls server`, because an old certificate may carry only the old mark |
+| `ns-cert-type server` | Deprecated, still works with OpenSSL | Works with OpenSSL: it asks whether the certificate may be used as a TLS server | Kept as it is, no warning. It does the job of point 2. It is not turned into `remote-cert-tls server`, because an old certificate may carry only the old mark |
 | `cipher AES-128-CBC` (also 192 and 256) without negotiation | The defaults no longer connect to servers of version 2.3 or older. `--data-ciphers` or `--compat-mode` allows it | Refused unless the host sets `enableNonPreferredDCAlgorithms` | Allowed for this profile only, with a warning. AES-CBC with HMAC is old, not broken. A server that can negotiate still picks a modern cipher, if its own list prefers one |
 | `comp-lzo`, `compress lzo`, `compress lz4` | Never compresses what it sends, still unpacks what it receives | The same with the mode `asym`. Its own LZO unpacking is part of the library, so no GPL library is needed | Allowed with a warning, `asym` only. What the server compresses can still leak something about the content. The library also unpacks when only the server asks for compression; then the same line is shown while connected |
 | `BF-CBC`, `DES`, or no `cipher` line with a server that needs `BF-CBC` | Off by default | Refused unless `enableLegacyAlgorithms` is set | Refused, with "Ask the administrator for a modern cipher". `enableLegacyAlgorithms` is never set |
@@ -106,7 +105,12 @@ The warning is one sentence at import and one line on the profile's page: "This 
   - Its `TunBuilderBase` collects addresses, routes, exclusions, DNS and MTU into today's `EngineNetworkMetadata`, with the same limits. It returns a copy of the helper's descriptor and changes nothing on the Mac.
   - A pushed default route is reported and not applied. Proxy settings, WINS, DNS over TLS or HTTPS and DNS servers on another port are left out and counted.
   - The library copies the password into ordinary C++ strings. Zeo wipes its own buffers; it cannot promise that for the library's. The runner disables core dumps and ends with the connection.
-- **Helper protocol, a new version.** `engine.start` gets a second, separate form for OpenVPN: one server address with port and transport, the typed settings, the secrets, the excluded routes. It fits the existing 64 KiB frame, because all certificates and keys together are at most 32 KiB. The helper checks sizes, counts and formats and hands them on by socket. Nothing is written to a file. An older helper refuses the request, and the app then says that the helper must be updated.
+- **The private channel.** The app makes a pair of connected sockets, keeps one end, and sends the other with `engine.start`. The connection to the helper (`NSXPCConnection`) can carry an open descriptor as a `FileHandle`, so this is one new method beside today's `exchange`. The launch of a runner already has a third place for a descriptor, used today for a client certificate.
+  - The helper checks that it got exactly one Unix stream socket, gives it to the runner that it has staged and verified, and closes its own copy. It never reads from it, writes to it or waits for it. A source check forbids any other use of that value.
+  - The app sends the settings, the certificates and the secrets over this channel after the runner's first message, with the frame format, limits and wiping of today's runner protocol. The runner accepts one start message only.
+  - What this does and does not protect: the secrets never lie in the memory, messages or logs of a program that runs as root. A helper that was itself taken over could still read them, because root can read any process. The app therefore keeps checking the helper's signature, as today.
+  - Whether a socket sent this way works between the real app and the real helper is proven in M3 before anything is built on it. If it does not, the work stops and the question of secrets through the helper goes to the user.
+- **Helper protocol, a new version.** `engine.start` gets a second form for OpenVPN: server address, port, transport and the left-out routes, with no secret and no certificate. The runner may only connect to the address that the helper gave it, and refuses if the app's settings name another. An older helper refuses the request, and the app then says that the helper must be updated.
 - **Two runner programs.** Staging, code check, launch and clean-up take the kind of runner as a parameter from a fixed list of two. The app cannot name a program.
 - **Name lookup.** The app looks up the server's name before the start, as for a protected gateway today, and tries one address per start. A server that does not answer leads to the next address or `remote`. After a rejected sign-in no other server is tried.
 - **One-time codes.** `static-challenge`: the prompt has a field for the code before the connection starts. A challenge that the server sends after the password (`CRV1`) ends the attempt with a typed answer that holds the question. Zeo shows it and starts again with the user's response, so no message has to reach a running engine. The question is untrusted text and is cleaned and shortened like gateway text.
@@ -160,6 +164,7 @@ Every milestone is safe to merge alone, with the switch off.
 
 **Blocked by:** M1, M2
 
+- [ ] First, by a small trial: a socket from the signed app reaches a runner through the real helper, and a wrong descriptor (a file, a pipe, a network socket, none, two) is refused.
 - [ ] Connect and disconnect work through the helper with the runner under its own user ID, routes and DNS by the existing code, also with an OpenConnect profile connected.
 - [ ] Left-out routes, the overlap card, checks, status and the command line's `status`, `connect` and `disconnect` work as for OpenConnect.
 - [ ] Quit, a crash of the app, the runner or the helper, and a stop during the start leave no route, resolver, interface or process.
@@ -172,7 +177,7 @@ Every milestone is safe to merge alone, with the switch off.
 - [ ] User name and password, with the Remember choices of today; an encrypted private key asks for its passphrase.
 - [ ] A code that the file announces and a code that the server asks for after the password.
 - [ ] A rejected sign-in forgets nothing by itself, tries no other server and does not repeat.
-- [ ] No secret is in arguments, environment, files, logs or crash reports, shown by a test that searches for marker values.
+- [ ] No secret is in arguments, environment, files, logs, crash reports or anything that the helper receives, shown by a test that searches for marker values.
 
 ### M5: Staying connected
 
@@ -212,10 +217,11 @@ M1 and M2 share no files except `Package.swift` and can run side by side. M4 and
 | Date | Decision | Reason | Owner |
 |---|---|---|---|
 | 2026-12-30 | OpenVPN 3 Core under MPL-2.0 instead of the classic program | Root is not needed for the engine, routes and DNS stay with the helper, and no GPL code is shipped | Lead; waits for the user's page |
-| 2026-12-30 | One runner, started by the helper | Sign-in and traffic are one session | Lead; decision 1 is the user's |
+| 2026-12-30 | One runner, started by the helper | Sign-in and traffic are one session | Lead; the helper reads no secret |
+| 2026-12-30 | Secrets go from the app to the runner over their own channel | Keeps passwords, codes and private keys out of the helper, needs no larger helper message, and the user has one decision less | Lead, asked for by the coordinator |
 | 2026-12-30 | A list of allowed options, unknown ones refuse the file | A file is instructions from someone else; scripts and paths must have no way in | Lead, from the user's order |
 | 2026-12-30 | `ns-cert-type server` stays as it is | Same check in the library; translating it could refuse a working old server | Lead |
-| 2026-12-30 | AES-CBC and received compression with a warning; `BF-CBC` and old TLS refused | Old against broken | Lead; decision 2 is the user's |
+| 2026-12-30 | AES-CBC and received compression with a warning; `BF-CBC` and old TLS refused | Old against broken | Lead; decision 1 is the user's |
 
 ## Sources
 
