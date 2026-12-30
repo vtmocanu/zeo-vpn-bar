@@ -100,7 +100,10 @@ struct copenvpn_options {
     bool allow_cbc;
     /* Unpacks what the server compressed. Nothing is ever compressed here. */
     bool allow_compression;
+    /* From the start to the first connection. */
     int connect_timeout_seconds;
+    /* From the loss of a connection to the next one, over all attempts. */
+    int reconnect_timeout_seconds;
 };
 
 typedef struct copenvpn_session copenvpn_session;

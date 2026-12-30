@@ -42,7 +42,10 @@ public struct OpenVPNProtection: Equatable, Sendable {
 
 public enum OpenVPNConnectionEvent: Equatable, Sendable {
     case waiting, answered, reconnecting
+    /// Once for each run.
     case network(OpenVPNNetworkReport, OpenVPNProtection)
+    /// A reconnect agreed on another cipher, digest or compression.
+    case protection(OpenVPNProtection)
     case connected
 }
 
@@ -58,6 +61,7 @@ public final class OpenVPNConnection: @unchecked Sendable {
     private var collector: NetworkCollector
     private var protection: OpenVPNProtection?
     private var accepted: OpenVPNNetworkReport?
+    private var announced: OpenVPNProtection?
 
     private struct Limits {
         let gateway: IPAddressLiteral
@@ -90,7 +94,7 @@ public final class OpenVPNConnection: @unchecked Sendable {
               let configuration = try? ConfigurationWriter.write(request)
         else { return .invalidConfiguration }
         var username = request.username ?? ""
-        let timeout = request.connectTimeoutSeconds
+        let timeouts = (request.connectTimeoutSeconds, request.reconnectTimeoutSeconds)
         let end = configuration.withUnsafeBytes { configuration in
             username.withUTF8 { username in
                 request.password.withOptionalBytes { password in
@@ -102,7 +106,8 @@ public final class OpenVPNConnection: @unchecked Sendable {
                         options.key_passphrase = Self.view(passphrase)
                         options.allow_cbc = start.allowsCBC
                         options.allow_compression = start.allowsCompression
-                        options.connect_timeout_seconds = timeout
+                        options.connect_timeout_seconds = timeouts.0
+                        options.reconnect_timeout_seconds = timeouts.1
                         // The library holds only a plain pointer to this object.
                         return withExtendedLifetime(self) { copenvpn_run(session, &options) }
                     }
@@ -214,7 +219,10 @@ public final class OpenVPNConnection: @unchecked Sendable {
         if accepted == nil {
             accepted = report
             onEvent(.network(report, protection))
+        } else if announced != protection {
+            onEvent(.protection(protection))
         }
+        announced = protection
         return descriptor
     }
 }

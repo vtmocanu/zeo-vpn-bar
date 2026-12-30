@@ -29,6 +29,59 @@ import VPNCore
         #expect(report.metadata.ipv4SplitInclude.map(\.rawValue) == ["198.51.100.0/24"])
     }
 
+    /// The narrower route wins in OpenVPN; the helper lets an exclusion win.
+    @Test(arguments: [
+        // Inside no included range: no effect.
+        ([], ["203.0.113.0/24"], []), (["203.0.113.128/25"], ["203.0.113.0/24"], []),
+        // Inside a wider one, or the same: kept.
+        (["203.0.0.0/16"], ["203.0.113.0/24"], ["203.0.113.0/24"]), (["203.0.113.0/24"], ["203.0.113.0/24"], ["203.0.113.0/24"]),
+        // With a narrower one inside: split around it.
+        (["203.0.0.0/16", "203.0.113.64/26"], ["203.0.113.0/24"], ["203.0.113.0/26", "203.0.113.128/25"]),
+        // The tunnel's own network, too.
+        (["198.51.0.0/16"], ["198.51.100.0/23"], ["198.51.101.0/24"]),
+        // An exclusion inside the hole stays.
+        (["203.0.0.0/16", "203.0.113.128/25"], ["203.0.113.0/24", "203.0.113.192/26"], ["203.0.113.0/25", "203.0.113.192/26"]),
+    ] as [([String], [String], [String])])
+    func anExclusionKeepsItsMeaning(included: [String], excluded: [String], expected: [String]) throws {
+        var value = collector()
+        for (list, isExcluded) in [(included, false), (excluded, true)] {
+            for text in list {
+                let range = try #require(IPPrefix(rawValue: text))
+                #expect(value.route(range.address.rawValue, prefix: Int(range.length), isIPv6: false, isExcluded: isExcluded))
+            }
+        }
+        let report = try value.report()
+        #expect(report.metadata.ipv4SplitExclude.map(\.rawValue) == expected)
+        #expect(report.metadata.overflow.isEmpty)
+    }
+
+    @Test func anIPv6ExclusionIsSplitToo() throws {
+        var value = collector()
+        #expect(value.address("2001:db8:ffff::2", prefix: 64, isIPv6: true))
+        #expect(value.route("2001:db8::", prefix: 32, isIPv6: true, isExcluded: false))
+        #expect(value.route("2001:db8:0:4000::", prefix: 50, isIPv6: true, isExcluded: false))
+        #expect(value.route("2001:db8::", prefix: 48, isIPv6: true, isExcluded: true))
+        #expect(try value.report().metadata.ipv6SplitExclude.map(\.rawValue) == ["2001:db8::/50", "2001:db8:0:8000::/49"])
+    }
+
+    @Test func tooManyPartsAreMarked() throws {
+        var value = collector()
+        #expect(value.route("203.0.0.0", prefix: 16, isIPv6: false, isExcluded: false))
+        #expect(value.route("203.0.0.0", prefix: 17, isIPv6: false, isExcluded: true))
+        for index in 0..<20 { #expect(value.route("203.0.\(index * 4).1", prefix: 32, isIPv6: false, isExcluded: false)) }
+        let report = try value.report()
+        #expect(report.metadata.ipv4SplitExclude.count == EngineNetworkMetadata.maximumPrefixesPerList)
+        #expect(report.metadata.overflow == .routePrefixes)
+    }
+
+    @Test func anUnreadableRouteDoesNotDropTheOthers() throws {
+        var value = collector()
+        value.omittedRoute()
+        let report = try value.report()
+        #expect(report.unreadableRoutes == 1)
+        #expect(report.metadata.overflow.isEmpty)
+    }
+
     @Test func routesOverTheLimitAreMarked() throws {
         var value = collector()
         for index in 0...EngineNetworkMetadata.maximumPrefixesPerList {
