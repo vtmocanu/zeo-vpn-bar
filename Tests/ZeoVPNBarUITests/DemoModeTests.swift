@@ -362,7 +362,8 @@ struct DemoModeTests {
         #expect(await eventually { model.runtimeStates[work] == .disconnected })
         await model.connect(work)
         #expect(await eventually { model.runtimeStates[work]?.isConnected == true && model.connectionDetails[work]?.network != nil })
-        #expect(model.connectionDetails[work]?.network?.dns == nil)
+        let without = RouteReportDisplay(try #require(model.connectionDetails[work]?.network), ended: false)
+        #expect(without.dnsState == nil && without.dnsNotApplied == "DNS not applied: 1 server, 1 domain")
         await w.cleanUp()
     }
     #endif

@@ -144,7 +144,8 @@ extension DemoScript {
         let plan = usesDNS && reachesDNS ? try? EngineNetworkReport.DNSPlan(servers: servers, matchDomainCount: 1, skippedServers: []) : nil
         return try? EngineNetworkReport(
             installedRouteCount: installed.count, protectionRouteCount: 1, reusedHostRouteCount: 0, retainedProtectionCount: 0,
-            skipped: [], skippedOverflow: 0, dnsServersNotApplied: plan == nil ? servers.count : 0, dnsDomainsNotApplied: 0, failure: nil,
+            skipped: [], skippedOverflow: 0, dnsServersNotApplied: plan == nil ? servers.count : 0,
+            dnsDomainsNotApplied: usesDNS && plan == nil ? 1 : 0, failure: nil,
             dns: plan == nil ? nil : .configured, dnsPlan: plan, leftOutRoutes: leftOut
         )
     }
