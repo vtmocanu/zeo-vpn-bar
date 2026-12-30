@@ -57,11 +57,13 @@ final class SocketOperation<Value: Sendable>: @unchecked Sendable {
     }
 
     /// A non-blocking socket that no child process inherits.
-    func open(_ address: SocketAddress, type: Int32) -> Bool {
+    /// With a tunnel, it is bound to it, or not opened at all.
+    func open(_ address: SocketAddress, type: Int32, tunnel: TunnelBinding?) -> Bool {
         descriptor = socket(address.family, type, 0)
         return descriptor >= 0
             && fcntl(descriptor, F_SETFD, FD_CLOEXEC) == 0
             && fcntl(descriptor, F_SETFL, O_NONBLOCK) == 0
+            && tunnel?.bind(descriptor, family: address.family) != false
     }
 
     func watch(_ source: any DispatchSourceProtocol, _ handler: @escaping () -> Void) {
@@ -165,20 +167,24 @@ struct SocketAddress {
 }
 
 /// Opens one TCP connection and sends nothing over it.
-private final class ConnectAttempt: SocketWork {
+final class ConnectAttempt: SocketWork {
     private unowned let operation: SocketOperation<ConnectOutcome>
     private let address: SocketAddress
+    private let tunnel: TunnelBinding?
     let interrupted: ConnectOutcome? = nil
 
-    init(operation: SocketOperation<ConnectOutcome>, address: IPAddressLiteral, port: UInt16) {
+    init(operation: SocketOperation<ConnectOutcome>, address: IPAddressLiteral, port: UInt16, tunnel: TunnelBinding? = nil) {
         self.operation = operation
+        self.tunnel = tunnel
         self.address = SocketAddress(address, port: port)
     }
 
     func start() {
-        guard operation.open(address, type: SOCK_STREAM) else { return operation.end(.failed) }
+        guard operation.open(address, type: SOCK_STREAM, tunnel: tunnel) else { return operation.end(.notSent) }
         let code = address.connect(operation.descriptor)
-        guard code == EINPROGRESS || code == EINTR else { return decide(code) }
+        guard code == EINPROGRESS || code == EINTR else {
+            return code == 0 || code == ECONNREFUSED ? decide(code) : operation.end(.notSent)
+        }
         operation.watch(DispatchSource.makeWriteSource(fileDescriptor: operation.descriptor, queue: operation.queue)) { [unowned self] in
             var code: Int32 = 0
             var length = socklen_t(MemoryLayout<Int32>.size)
@@ -203,28 +209,33 @@ private final class ConnectAttempt: SocketWork {
 
 /// Sends one DNS query and waits for its answer. The socket is connected, so
 /// the system hands over only what comes from the resolver's address and port.
-private final class ResolverQuery: SocketWork {
+final class ResolverQuery: SocketWork {
     /// Datagrams read in one run. A flood ends it instead of keeping it busy.
     static let maximumDatagrams = 64
 
     private unowned let operation: SocketOperation<CheckObservation>
     private let question: DNSQuestion
     private let address: SocketAddress
+    private let tunnel: TunnelBinding?
     /// From the system's secure generator.
     private let id = UInt16.random(in: .min ... .max)
     private var ignored = 0
 
     var interrupted: CheckObservation? { ignored > 0 ? .noMatchingReply : .timedOut }
 
-    init(operation: SocketOperation<CheckObservation>, question: DNSQuestion, resolver: IPAddressLiteral, port: UInt16) {
+    init(
+        operation: SocketOperation<CheckObservation>, question: DNSQuestion, resolver: IPAddressLiteral, port: UInt16,
+        tunnel: TunnelBinding? = nil
+    ) {
         self.operation = operation
+        self.tunnel = tunnel
         self.question = question
         address = SocketAddress(resolver, port: port)
     }
 
     func start() {
         let query = question.encoded(id: id)
-        guard operation.open(address, type: SOCK_DGRAM), address.connect(operation.descriptor) == 0,
+        guard operation.open(address, type: SOCK_DGRAM, tunnel: tunnel), address.connect(operation.descriptor) == 0,
               send(operation.descriptor, query, query.count, 0) == query.count
         else { return operation.end(.notSent) }
         operation.watch(DispatchSource.makeReadSource(fileDescriptor: operation.descriptor, queue: operation.queue)) { [unowned self] in receive() }

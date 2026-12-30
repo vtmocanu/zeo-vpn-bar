@@ -71,13 +71,15 @@ final class ChecksModel {
         self.runner = runner
     }
 
+    /// This Mac's checks. A VPN's checks are not shown and not run yet
+    /// (PRD #53).
     var checks: [CheckDefinition] {
-        if case .ready(let checks)? = state { return checks }
+        if case .ready(let checks)? = state { return checks.filter { $0.scope == .thisMac } }
         return []
     }
 
     var canAdd: Bool {
-        if case .ready(let checks)? = state { return checks.count < CheckStore.maximumChecks }
+        if case .ready? = state { return checks.count < CheckStore.maximumChecks }
         return false
     }
 
@@ -117,6 +119,18 @@ final class ChecksModel {
             }
             await self.take(self.store.state)
         }
+    }
+
+    /// Restores the profiles of `profiles` from their backup, which clears the
+    /// checks of every VPN first. No other change of the list runs meanwhile.
+    func restoreProfiles(of profiles: ProfileStore) async throws {
+        let result: Result<Void, any Error> = await serially {
+            var result = Result<Void, any Error>.success(())
+            do { try await profiles.restoreFromValidatedBackup(clearing: self.store) } catch { result = .failure(error) }
+            await self.take(self.store.state)
+            return result
+        }
+        try result.get()
     }
 
     private func change(_ edit: @escaping @Sendable (inout [CheckDefinition]) throws -> Void) async -> Problem? {

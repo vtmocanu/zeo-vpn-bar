@@ -63,6 +63,77 @@ struct CheckStoreTests {
         #expect(contents == saved)
     }
 
+    static func profileCheck(
+        _ profile: ProfileID, host: String = "git.work.example.com", schedule: CheckDefinition.Schedule? = nil
+    ) throws -> CheckDefinition {
+        try CheckDefinition(
+            kind: .resolvedConnect(
+                try CheckDefinition.endpoint(host: host, port: "443"), resolver: try CheckDefinition.resolver("198.51.100.53"), expect: .connects
+            ),
+            schedule: schedule, scope: .profile(profile)
+        )
+    }
+
+    @Test("the file is version 3 only while a VPN has a check, and every kind of one comes back")
+    func profileVersion() async throws {
+        let store = CheckStore(paths: paths)
+        let scope = CheckDefinition.Scope.profile(ProfileID())
+        let resolver = try CheckDefinition.resolver("198.51.100.53")
+        let kinds: [CheckDefinition.Kind] = [
+            .tcpConnect(try CheckDefinition.endpoint(host: "198.51.100.7", port: "443"), expect: .isRefused),
+            .resolverQuery(resolver: resolver, name: try CheckDefinition.name("git.work.example.com"), expect: .anyAddress),
+            .resolvedConnect(try CheckDefinition.endpoint(host: "git.work.example.com", port: "22"), resolver: resolver, expect: nil),
+        ]
+        let own = try Self.checks()
+        let all = try own + kinds.map { try CheckDefinition(kind: $0, scope: scope) }
+        try await store.save(all)
+        #expect(String(decoding: try #require(contents), as: UTF8.self).contains(#""schemaVersion" : 3"#))
+        #expect(await CheckStore(paths: paths).load() == .ready(all))
+        try await store.save(own)
+        #expect(String(decoding: try #require(contents), as: UTF8.self).contains(#""schemaVersion" : 1"#))
+    }
+
+    @Test("a VPN's check that could leave the tunnel, or is in an older version, makes the file unreadable", arguments: [
+        (#""type":"systemLookup","name":"example.org""#, "3"), (#""type":"tcpConnect","host":"example.org","port":443"#, "3"),
+        (#""type":"tcpConnect","host":"192.0.2.1","port":443"#, "2"), (#""type":"tcpConnect","host":"::1","port":443"#, "3"),
+    ])
+    func profileUnreadable(fields: String, version: String) async throws {
+        try write(Self.file(Self.entry(fields + #","profile":"\#(ProfileID().rawValue)""#), version: version))
+        #expect(await CheckStore(paths: paths).load() == .unreadable)
+    }
+
+    @Test("the largest full file fits: sixteen checks for a VPN, 48 for all VPNs, and this Mac's sixteen beside them")
+    func profileLimits() async throws {
+        let store = CheckStore(paths: paths)
+        let host = Array(repeating: String(repeating: "a", count: 62), count: 4).joined(separator: ".")
+        let profiles = (1...4).map { _ in ProfileID() }
+        let own = try (1...16).map { _ in
+            try CheckDefinition(kind: .systemLookup(name: try CheckDefinition.name(host), expect: .anyAddress), schedule: .sixty, notifiesWhenFailing: true)
+        }
+        let first = try (1...17).map { _ in try Self.profileCheck(profiles[0], host: host, schedule: .sixty) }
+        await #expect(throws: CheckStoreError.invalidList) { try await store.save(first) }
+        let full = try profiles.prefix(3).flatMap { profile in try (1...16).map { _ in try Self.profileCheck(profile, host: host, schedule: .sixty) } }
+        try await store.save(full + own)
+        #expect(await CheckStore(paths: paths).load() == .ready(full + own))
+        await #expect(throws: CheckStoreError.invalidList) { try await store.save(full + [try Self.profileCheck(profiles[3])]) }
+    }
+
+    @Test("a restore clears the VPNs' checks, keeps this Mac's, and lets none in until it has ended")
+    func clearing() async throws {
+        let store = CheckStore(paths: paths)
+        let own = try Self.checks()
+        let other = try Self.profileCheck(ProfileID())
+        try await store.save([other] + own)
+        try await store.beginRestore()
+        #expect(await CheckStore(paths: paths).load() == .ready(own))
+        await #expect(throws: CheckStoreError.restoring) { try await store.save(own + [other]) }
+        await #expect(throws: CheckClearingError.alreadyRestoring) { try await store.beginRestore() }
+        try await store.save([own[0]])
+        await store.endRestore()
+        try await store.save([own[0], other])
+        #expect(await store.state == .ready([own[0], other]))
+    }
+
     private static let id = "6F9619FF-8B86-4011-B42D-00C04FC964FF"
 
     static func entry(_ fields: String, id: String = id) -> String {
@@ -179,7 +250,7 @@ struct CheckStoreTests {
     func newerVersion() async throws {
         let store = CheckStore(paths: paths)
         await store.load()
-        let text = #"{"schemaVersion":3,"checks":{}}"#
+        let text = #"{"schemaVersion":4,"checks":{}}"#
         try write(text)
         await #expect(throws: CheckStoreError.unavailable) { try await store.save([]) }
         #expect(await store.state == .newerVersion)
@@ -225,7 +296,7 @@ struct CheckStoreTests {
     @Test("a file that changed meanwhile is not replaced, by a save or a reset", arguments: [true, false])
     func changedMeanwhile(isReset: Bool) async throws {
         try write(isReset ? "broken" : Self.file(Self.good))
-        let newer = Data(#"{"schemaVersion":3}"#.utf8)
+        let newer = Data(#"{"schemaVersion":4}"#.utf8)
         let file = paths.checksFile
         let store = CheckStore(paths: paths, writer: AtomicFileWriter(failureHook: { if $0 == .afterTempWrite { try newer.write(to: file) } }))
         await #expect(throws: ProfileStoreError.writeVerificationFailed) {

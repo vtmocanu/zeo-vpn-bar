@@ -13,6 +13,8 @@ enum UIMessage: Equatable, Sendable {
     case credentialStore(CredentialStoreError)
     case clientIdentity(ClientIdentityError)
     case localPreferences(LocalPreferencesError)
+    /// The profiles were not restored.
+    case checksNotCleared(CheckClearingError)
     /// The profile itself was saved.
     indirect case reconnectOptionNotSaved(UIMessage)
     /// The profile itself was saved; the option can be on disk or not.
@@ -49,6 +51,7 @@ enum UIMessage: Equatable, Sendable {
         case .credentialStore(let error): return UIText.credentialStore(error)
         case .clientIdentity(let error): return UIText.clientIdentity(error)
         case .localPreferences(let error): return UIText.localPreferences(error)
+        case .checksNotCleared(let error): return UIText.checksNotCleared(error)
         case .reconnectOptionNotSaved(let reason):
             return "The profile was saved, but the automatic reconnect option was not. " + reason.text
         case .reconnectOptionUnconfirmed(let reason):
@@ -125,6 +128,17 @@ enum UIText {
         case .iterationCountTooHigh: return "The file's protection requires more work than the import limit allows."
         case .unsupportedProtection: return "The file uses protection that cannot be safely validated."
         case .validationFailed(let status): return "Client certificate validation failed (status \(status))."
+        }
+    }
+
+    static func checksNotCleared(_ error: CheckClearingError) -> String {
+        let refused = "The profiles were not restored, because the saved checks "
+        switch error {
+        case .unreadable: return refused + "cannot be read. Choose Start Over on the Checks page, then restore again."
+        case .blocked: return refused + "cannot be opened. Make sure that the checks file is a normal file this app may read, then restore again."
+        case .newerVersion: return refused + "were written by a newer version of the app. Restore with that version."
+        case .notConfirmed: return refused + "could not be changed. Restore again."
+        case .alreadyRestoring: return "The profiles are being restored already."
         }
     }
 

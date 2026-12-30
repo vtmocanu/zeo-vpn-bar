@@ -438,23 +438,42 @@ public actor ProfileStore {
 
     // MARK: Recovery actions
 
+    /// Restores the profiles, after every VPN's checks were cleared from the
+    /// file of `checks` and that was confirmed: a restore can bring back the ID
+    /// of a deleted profile. This Mac's checks are kept. If the restore fails
+    /// after that, the VPNs' checks stay cleared.
+    public func restoreFromValidatedBackup(clearing checks: CheckStore) async throws {
+        try requireLoaded()
+        _ = try validatedBackup()
+        try await checks.beginRestore()
+        do {
+            // It looks at everything again: the store was free meanwhile.
+            try installValidatedBackup()
+        } catch {
+            await checks.endRestore()
+            throw error
+        }
+        await checks.endRestore()
+    }
+
+    private func validatedBackup() throws -> ProfileCatalog {
+        guard recovery != nil else { throw ProfileStoreError.notInRecovery }
+        guard case .data(let backupData) = try POSIXFile.read(
+            at: paths.profilesBackupFile,
+            cap: ProfileStoreLimits.maximumProfilesFileBytes
+        ), case .success(let restored) = ProfilesCodec.decodeStrict(backupData) else {
+            throw ProfileStoreError.backupUnavailable
+        }
+        return restored
+    }
+
     /// Validates the backup, clears every automatic flag in the local
     /// preferences, quarantines the corrupt original by copy (never move), then
     /// atomically installs the backup as the new primary. If the flags cannot be
     /// cleared and confirmed, the profile files are not touched.
-    public func restoreFromValidatedBackup() throws {
+    private func installValidatedBackup() throws {
         try requireLoaded()
-        guard recovery != nil else { throw ProfileStoreError.notInRecovery }
-
-        guard case .data(let backupData) = try POSIXFile.read(
-            at: paths.profilesBackupFile,
-            cap: ProfileStoreLimits.maximumProfilesFileBytes
-        ) else {
-            throw ProfileStoreError.backupUnavailable
-        }
-        guard case .success(let restored) = ProfilesCodec.decodeStrict(backupData) else {
-            throw ProfileStoreError.backupUnavailable
-        }
+        let restored = try validatedBackup()
         try clearAutomaticActionsForRestore()
 
         // Retain the corrupt original (never move) before it is overwritten,

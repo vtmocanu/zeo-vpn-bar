@@ -11,6 +11,19 @@ public enum CheckStoreError: Error, Equatable, Sendable {
     /// Starting over is for a file whose content is not understood, and only
     /// for that.
     case nothingToReset
+    /// Profiles are being restored, so no VPN's check can be saved.
+    case restoring
+}
+
+/// Why profiles cannot be restored: the VPNs' checks could not be cleared, so
+/// old ones could come back for a restored profile.
+public enum CheckClearingError: Error, Equatable, Sendable {
+    case unreadable
+    case blocked
+    case newerVersion
+    /// The file may hold the old list or the new one.
+    case notConfirmed
+    case alreadyRestoring
 }
 
 /// The user's checks, in a file of their own beside the profiles. It never
@@ -27,12 +40,16 @@ public actor CheckStore {
         case newerVersion
     }
 
+    /// For this Mac, and for each VPN.
     public static let maximumChecks = 16
+    /// For all VPNs together, so this Mac's own always have room.
+    public static let maximumProfileChecks = 48
     static let maximumFileBytes = 64 * 1024
 
     private let paths: ProfileStorePaths
     private let writer: AtomicFileWriter
     public private(set) var state = State.blocked
+    private var isRestoring = false
 
     public init(paths: ProfileStorePaths) {
         self.init(paths: paths, writer: AtomicFileWriter())
@@ -102,6 +119,32 @@ public actor CheckStore {
         try write(checks, over: snapshot)
     }
 
+    // MARK: Restoring profiles
+
+    /// Clears the checks of every VPN and keeps this Mac's. Until
+    /// ``endRestore()``, no VPN's check can be saved. If it throws, no restore
+    /// has begun, and the profiles must stay as they are.
+    func beginRestore() throws(CheckClearingError) {
+        guard !isRestoring else { throw .alreadyRestoring }
+        let snapshot = snapshot()
+        state = Self.state(of: snapshot)
+        let checks: [CheckDefinition]
+        switch state {
+        case .ready(let all): checks = all
+        case .unreadable: throw .unreadable
+        case .blocked: throw .blocked
+        case .newerVersion: throw .newerVersion
+        }
+        let kept = checks.filter { $0.scope == .thisMac }
+        if kept != checks {
+            do { try write(kept, over: snapshot) } catch { throw .notConfirmed }
+            guard state == .ready(kept) else { throw .notConfirmed }
+        }
+        isRestoring = true
+    }
+
+    func endRestore() { isRestoring = false }
+
     /// Puts an unreadable file aside and begins with no checks. Nothing is
     /// replaced until the copy has been read back and is the same.
     public func startOver() throws {
@@ -117,10 +160,18 @@ public actor CheckStore {
         try write([], over: snapshot)
     }
 
+    static func isAllowed(_ checks: [CheckDefinition]) -> Bool {
+        let scopes = Dictionary(grouping: checks, by: \.scope).mapValues(\.count)
+        return scopes.values.allSatisfy { $0 <= maximumChecks }
+            && checks.count - scopes[.thisMac, default: 0] <= maximumProfileChecks
+            && Set(checks.map(\.id)).count == checks.count
+    }
+
     /// Fails if the file is no longer the one in `snapshot`, looked at just
     /// before it is replaced: another copy of the app may have written it.
     private func write(_ checks: [CheckDefinition], over snapshot: Snapshot) throws {
-        guard checks.count <= Self.maximumChecks, Set(checks.map(\.id)).count == checks.count else { throw CheckStoreError.invalidList }
+        guard Self.isAllowed(checks) else { throw CheckStoreError.invalidList }
+        guard !isRestoring || checks.allSatisfy({ $0.scope == .thisMac }) else { throw CheckStoreError.restoring }
         let data = try CheckFile.encode(checks)
         defer { load() }
         try writer.writeAtomically(
@@ -149,10 +200,11 @@ extension ProfileStorePaths {
 /// The checks file: strict in both directions, so what cannot be understood
 /// completely is not run at all.
 ///
-/// Version 2 added the option to notify. A file without it is still written as
-/// version 1, which older versions of the app can use.
+/// Version 2 added the option to notify, and version 3 the checks of a VPN. A
+/// file is written in the lowest version that can hold it, which older versions
+/// of the app can use.
 enum CheckFile {
-    private static let versions = 1...2
+    private static let versions = 1...3
 
     private struct Entry: Encodable {
         var id: String
@@ -168,6 +220,8 @@ enum CheckFile {
         var everyMinutes: Int?
         /// Only ever true.
         var notifyWhenFailing: Bool?
+        /// The VPN the check belongs to; missing for this Mac.
+        var profile: String?
     }
 
     private struct Root: Encodable {
@@ -179,6 +233,7 @@ enum CheckFile {
         static let connect = "tcpConnect"
         static let query = "resolverQuery"
         static let lookup = "systemLookup"
+        static let resolvedConnect = "resolvedConnect"
         static let anyAddress = "address"
         static let addressWithin = "addressWithin"
     }
@@ -186,7 +241,8 @@ enum CheckFile {
     static func encode(_ checks: [CheckDefinition]) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes]
-        return try encoder.encode(Root(schemaVersion: checks.contains(where: \.notifiesWhenFailing) ? 2 : 1, checks: checks.map(entry)))
+        let version = checks.contains { $0.scope != .thisMac } ? 3 : checks.contains(where: \.notifiesWhenFailing) ? 2 : 1
+        return try encoder.encode(Root(schemaVersion: version, checks: checks.map(entry)))
     }
 
     private static func entry(_ check: CheckDefinition) -> Entry {
@@ -195,6 +251,7 @@ enum CheckFile {
             timeoutSeconds: check.timeout.rawValue, everyMinutes: check.schedule?.rawValue,
             notifyWhenFailing: check.notifiesWhenFailing ? true : nil
         )
+        if case .profile(let profile) = check.scope { entry.profile = profile.rawValue }
         switch check.kind {
         case .tcpConnect(let endpoint, let expect):
             entry.type = Name.connect
@@ -208,6 +265,10 @@ enum CheckFile {
             entry.type = Name.lookup
             entry.name = name.rawValue
             (entry.expect, entry.within) = text(expect)
+        case .resolvedConnect(let endpoint, let resolver, let expect):
+            entry.type = Name.resolvedConnect
+            (entry.host, entry.port, entry.resolver) = (endpoint.host, Int(endpoint.port), resolver.rawValue)
+            entry.expect = expect?.rawValue
         }
         return entry
     }
@@ -226,10 +287,10 @@ enum CheckFile {
         else { return .unreadable }
         guard versions.contains(version) else { return .newerVersion }
         guard Set(root.keys) == ["schemaVersion", "checks"], case .array(let entries)? = root["checks"],
-              entries.count <= CheckStore.maximumChecks
+              entries.count <= CheckStore.maximumChecks + CheckStore.maximumProfileChecks
         else { return .unreadable }
         let checks = entries.compactMap { check($0, version: version) }
-        guard checks.count == entries.count, Set(checks.map(\.id)).count == checks.count else { return .unreadable }
+        guard checks.count == entries.count, CheckStore.isAllowed(checks) else { return .unreadable }
         return .ready(checks)
     }
 
@@ -248,23 +309,29 @@ enum CheckFile {
             guard value == .bool(true) else { return nil }
             notifies = true
         }
+        var scope = CheckDefinition.Scope.thisMac
+        if version >= 3, fields["profile"] != nil {
+            guard let text = take("profile", &fields), let profile = ProfileID(rawValue: text), profile.rawValue == text else { return nil }
+            scope = .profile(profile)
+        }
         // Whatever is left over is something this version does not understand.
         guard let kind = kind(&fields), fields.isEmpty else { return nil }
         return try? CheckDefinition(
             id: CheckID(rawValue: id), revision: CheckRevision(rawValue: revision), kind: kind, timeout: timeout, schedule: schedule,
-            notifiesWhenFailing: notifies
+            notifiesWhenFailing: notifies, scope: scope
         )
     }
 
     private static func kind(_ fields: inout [String: JSONValue]) -> CheckDefinition.Kind? {
         switch take("type", &fields) {
         case Name.connect?:
-            guard let host = take("host", &fields), let port = integer(fields.removeValue(forKey: "port")),
-                  let endpoint = try? VPNEndpoint(host: host, port: port), endpoint.host == host
+            guard let endpoint = endpoint(&fields), let expect = connectExpectation(&fields) else { return nil }
+            return .tcpConnect(endpoint, expect: expect.value)
+        case Name.resolvedConnect?:
+            guard let endpoint = endpoint(&fields), let resolver = take("resolver", &fields).flatMap(IPAddressLiteral.init),
+                  let expect = connectExpectation(&fields)
             else { return nil }
-            guard fields["expect"] != nil else { return .tcpConnect(endpoint, expect: nil) }
-            guard let expect = take("expect", &fields).flatMap(CheckDefinition.ConnectExpectation.init) else { return nil }
-            return .tcpConnect(endpoint, expect: expect)
+            return .resolvedConnect(endpoint, resolver: resolver, expect: expect.value)
         case Name.query?:
             guard let resolver = take("resolver", &fields).flatMap(IPAddressLiteral.init), let name = name(&fields),
                   let expect = lookupExpectation(&fields)
@@ -276,6 +343,19 @@ enum CheckFile {
         default:
             return nil
         }
+    }
+
+    private static func endpoint(_ fields: inout [String: JSONValue]) -> VPNEndpoint? {
+        guard let host = take("host", &fields), let port = integer(fields.removeValue(forKey: "port")),
+              let endpoint = try? VPNEndpoint(host: host, port: port), endpoint.host == host
+        else { return nil }
+        return endpoint
+    }
+
+    /// Nil for a broken expectation; a missing one is a value of nil.
+    private static func connectExpectation(_ fields: inout [String: JSONValue]) -> (value: CheckDefinition.ConnectExpectation?, Void)? {
+        guard fields["expect"] != nil else { return (nil, ()) }
+        return take("expect", &fields).flatMap(CheckDefinition.ConnectExpectation.init).map { ($0, ()) }
     }
 
     private static func name(_ fields: inout [String: JSONValue]) -> DNSDomain? {
