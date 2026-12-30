@@ -27,6 +27,28 @@ private func recover(_ coordinator: LeaseCoordinator, _ profile: ProfileID, _ n:
     send(coordinator, .leaseRecover, recoverPayload(profile, operationID(n)), connection: connection)
 }
 
+/// Runs what a test sets once, from inside a seam.
+private final class OneShotHook: @unchecked Sendable {
+    private let lock = NSLock()
+    private var body: (() -> Void)?
+    private var ran = false
+
+    var hasRun: Bool { lock.withLock { ran } }
+
+    func set(_ body: @escaping () -> Void) {
+        lock.withLock { self.body = body }
+    }
+
+    func run() {
+        let next = lock.withLock {
+            defer { body = nil }
+            if body != nil { ran = true }
+            return body
+        }
+        next?()
+    }
+}
+
 private func outcome(_ body: ResponseBody) throws -> BeginUnregisterOutcome {
     try ResultPayloadDecoders.decodeBeginUnregister(try successResult(body)).outcome
 }
@@ -54,9 +76,28 @@ struct LeaseOwnershipTests {
         #expect(try recoverOutcome(recover(coordinator, profileA, 1, second)) == .removed)
     }
 
+    /// The create failed and so did taking its record back: the record stays,
+    /// and its creator is still connected.
+    @Test
+    func aLeaseLeftByAFailedCreateKeepsItsOwner() throws {
+        let sandbox = try LeaseStoreSandbox()
+        let coordinator = sandbox.coordinator()
+        sandbox.fileSystem.inject(.makeDirectory)
+        sandbox.fileSystem.inject(.rename, skip: 1)
+        #expect(errorCode(create(coordinator, profileA, 1, first)) == .internalFailure)
+        #expect(coordinator.currentHealth().activeLeaseCount == 1, "control: the record stayed")
+
+        #expect(errorCode(recover(coordinator, profileA, 1, second)) == .internalFailure)
+        #expect(errorCode(begin(coordinator, second)) == .conflict)
+        coordinator.connectionEnded(first)
+        #expect(try outcome(begin(coordinator, second)) == .complete)
+    }
+
     @Test
     func theOwnerRecoversItsOwnLease() throws {
-        let coordinator = try LeaseStoreSandbox().coordinator()
+        let sandbox = try LeaseStoreSandbox()
+        defer { withExtendedLifetime(sandbox) {} }
+        let coordinator = sandbox.coordinator()
         _ = try successResult(create(coordinator, profileA, 1, first))
         #expect(try recoverOutcome(recover(coordinator, profileA, 1, first)) == .removed)
     }
@@ -87,7 +128,9 @@ struct LeaseOwnershipTests {
 
     @Test
     func theEndOfOneConnectionKeepsTheOthersLeases() throws {
-        let coordinator = try LeaseStoreSandbox().coordinator()
+        let sandbox = try LeaseStoreSandbox()
+        defer { withExtendedLifetime(sandbox) {} }
+        let coordinator = sandbox.coordinator()
         _ = try successResult(create(coordinator, profileA, 1, first))
         _ = try successResult(create(coordinator, profileB, 2, second))
         coordinator.connectionEnded(second)
@@ -100,7 +143,9 @@ struct LeaseOwnershipTests {
 struct UnregisterOwnershipTests {
     @Test
     func onlyTheOwnerReopensTheHelperAfterACompleteUnregister() throws {
-        let coordinator = try LeaseStoreSandbox().coordinator()
+        let sandbox = try LeaseStoreSandbox()
+        defer { withExtendedLifetime(sandbox) {} }
+        let coordinator = sandbox.coordinator()
         #expect(try outcome(begin(coordinator, first)) == .complete)
 
         #expect(errorCode(cancel(coordinator, second)) == .conflict)
@@ -116,7 +161,9 @@ struct UnregisterOwnershipTests {
 
     @Test
     func theEndOfTheOwnerLetsOthersReopenTheHelper() throws {
-        let coordinator = try LeaseStoreSandbox().coordinator()
+        let sandbox = try LeaseStoreSandbox()
+        defer { withExtendedLifetime(sandbox) {} }
+        let coordinator = sandbox.coordinator()
         #expect(try outcome(begin(coordinator, first)) == .complete)
         coordinator.connectionEnded(first)
         _ = try successResult(cancel(coordinator, second))
@@ -207,19 +254,74 @@ struct EngineLeaseOwnershipTests {
     /// another connection's cleanup must be able to proceed.
     @Test
     func aStoppingEngineOfAGoneConnectionCanBeCleanedUp() async throws {
-        let fixture = try EngineFixture(stopTimeout: .seconds(2))
+        // The test ends the runner; the kill must not come first.
+        let fixture = try EngineFixture(stopTimeout: .seconds(600))
         let lease = try fixture.lease(profileA, 1)
         let runner = try await fixture.startUp(lease, profileA, attempt(1))
         runner.obeysStop = false
         fixture.supervisor.stopEngines(startedBy: fixtureConnection)
         fixture.coordinator.connectionEnded(fixtureConnection)
         #expect(try outcome(begin(fixture.coordinator, second)) == .partial)
+        runner.end(.exited(0))
         #expect(await eventually { !fixture.supervisor.hasActiveEngines })
         #expect(try outcome(begin(fixture.coordinator, second)) == .complete)
     }
 
-    /// An unregister that wins against a start whose capability was already
-    /// checked: the claim is refused and moves nothing.
+    /// An unregister that begins after the engine is registered and before the
+    /// lease is claimed: the start is refused, launches nothing and leaves
+    /// nothing behind. With `saves` false the unregister pauses the helper but
+    /// stops no engine, so only the start itself can stop this one.
+    @Test("an unregister that wins against a start", arguments: [true, false])
+    func aStartWhoseClaimIsRefusedLeavesNothingBehind(saves: Bool) async throws {
+        let hook = OneShotHook()
+        let fixture = try EngineFixture { $0.leaseClaimProbe = { hook.run() } }
+        let lease = try fixture.lease(profileA, 1)
+        hook.set {
+            if !saves { fixture.sandbox.fileSystem.inject(.rename) }
+            let answer = begin(fixture.coordinator, fixtureConnection)
+            if saves {
+                #expect((try? outcome(answer)) == .partial, "the lease is still active")
+            } else {
+                #expect(errorCode(answer) == .internalFailure)
+            }
+        }
+        #if ZEOVPN_ROUTE_SLICE
+        let slice = true
+        #else
+        let slice = false
+        #endif
+        #expect(failureCode(fixture.supervisor.start(
+            try startRequest(lease, profile: profileA, attempt: attempt(1)), connection: second, routeSlice: slice
+        )) == .quiescing)
+        #expect(hook.hasRun, "control")
+        #expect(await eventually { !fixture.supervisor.hasActiveEngines })
+        #expect(fixture.harness.processes.launches.isEmpty)
+        #expect(try fixture.journalEngine(lease) == nil)
+        let status = lease.capabilityBytes.withUnsafeBytes {
+            fixture.supervisor.status(profileID: profileA, leaseID: lease.leaseID, attemptID: attempt(1),
+                                      capability: $0, routeSliceSession: true)
+        }
+        guard case .success(let ended) = status else {
+            Issue.record("no status")
+            return
+        }
+        #expect(ended.exitReason == .helperStopped)
+        // The lease still belongs to its creator.
+        #expect(errorCode(recover(fixture.coordinator, profileA, 1, second)) == .internalFailure)
+
+        // No registration is left that would refuse an ordinary start.
+        _ = try successResult(cancel(fixture.coordinator, fixtureConnection))
+        guard case .success = try fixture.start(lease, profileA, attempt(2), connection: fixtureConnection) else {
+            Issue.record("the next start was refused")
+            return
+        }
+        #expect(await fixture.launchedRunner() != nil)
+        fixture.supervisor.stopEngines(startedBy: fixtureConnection)
+        #expect(await eventually { !fixture.supervisor.hasActiveEngines })
+        #expect(try outcome(begin(fixture.coordinator, fixtureConnection)) == .complete)
+    }
+
+    /// A claim moves nothing when it is refused.
     @Test
     func aClaimIsRefusedOnceAnUnregisterBegan() throws {
         let sandbox = try LeaseStoreSandbox()

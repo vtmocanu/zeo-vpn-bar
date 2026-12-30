@@ -140,6 +140,7 @@ final class EngineSupervisor: @unchecked Sendable {
         }
         // Only an admitted start moves the lease to this connection; a start
         // refused above leaves the owner of a running engine as it was.
+        environment.leaseClaimProbe?()
         guard ledger.claimLease(profileID: profileID, leaseID: leaseID, for: connection) else {
             // Stopped before it runs: the pipeline launches nothing and tears
             // the registration down.

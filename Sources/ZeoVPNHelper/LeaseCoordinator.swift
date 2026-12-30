@@ -348,7 +348,8 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
                     profileID: request.profileID,
                     createOperationID: request.operationID,
                     phase: .active,
-                    verifier: nil
+                    verifier: nil,
+                    owner: connection
                 ), at: index)
             }
             return failure(.internalFailure)
