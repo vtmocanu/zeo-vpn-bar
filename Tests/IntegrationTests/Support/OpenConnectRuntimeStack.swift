@@ -125,6 +125,7 @@ struct OpenConnectRuntimeStack {
                 interfaces: interfaces, addresses: LaneAddressTable(), directory: LaneIdentityDirectory(),
                 processes: processes, channels: CapturingTunnelChannels(capture: tunnelFrames), scheduler: ThreadEngineScheduler()
             )
+            environment.networkServices = IntegrationNetworkServices()
             #if ZEOVPN_ROUTE_SLICE
             // A route-slice helper proves its gateway's route and applies
             // pushed routes before it reports up.
@@ -314,4 +315,9 @@ struct LaneHelperStatusSource: HelperStatusSource {
     }
     func register() async -> HelperRegistrationResult { .failed }
     @MainActor func openSystemSettings() {}
+}
+
+/// No DNS servers and no routers: no tunnel address is refused.
+struct IntegrationNetworkServices: NetworkServiceReader {
+    func addresses() throws(NetworkServiceAddresses.Unreadable) -> Set<IPAddressLiteral> { [] }
 }

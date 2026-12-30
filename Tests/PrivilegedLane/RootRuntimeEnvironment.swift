@@ -146,6 +146,7 @@ struct RootRuntimeEnvironment {
             interfaces: RootRuntimeInterfaces(resources: resources), addresses: POSIXInterfaceAddressTable(),
             directory: POSIXEngineIdentityDirectory(), processes: processes,
             channels: channels, scheduler: ThreadEngineScheduler())
+        environment.networkServices = SystemNetworkServiceReader()
 #if ZEOVPN_ROUTE_SLICE
         if routeSlice {
             environment.routes = POSIXRouteTable()

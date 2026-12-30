@@ -198,6 +198,9 @@ struct EngineEnvironment: Sendable {
     var staging: any RunnerStaging
     var interfaces: any TunnelInterfaceProvider
     var addresses: any InterfaceAddressTable
+    /// DNS servers and routers no tunnel may get as its address. Unknown
+    /// unless set, which refuses every address.
+    var networkServices: any NetworkServiceReader = UnknownNetworkServiceReader()
     var directory: any EngineIdentityDirectory
     var processes: any EngineProcessControl
     var channels: any TunnelChannelFactory

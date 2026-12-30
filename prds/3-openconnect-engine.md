@@ -29,7 +29,7 @@ The engine must reproduce what that workflow achieves while keeping login passwo
 | Session cookie | Memory only; never persisted; re-authentication (including second factor) after app restart or cookie expiry |
 | Client certificate | PKCS#12 imported as an app-owned copy (import requires macOS 15); passphrase in Keychain; the tunnel runner reads a helper-written file, owned by the engine's UID with mode 0400 inside the root-only lease directory, through an inherited descriptor |
 | Server trust | Only the profile's full-length public-key pins; system trust disabled in both runners |
-| Network metadata | Captured and reported; only the host address (`/32`, `/128`) and MTU are applied |
+| Network metadata | Captured and reported; only the host address (`/32`, `/128`) and MTU are applied. A host address that is a DNS server or a router of this Mac is refused, in every build |
 | App exit | The helper stops every engine started over an XPC connection when that connection is invalidated (quit, crash, logout) |
 | Host integrity (HIP/CSD) | Not supported; no wrapper is shipped |
 | SAML / browser sign-in | Not supported; detected and reported with a specific code |
