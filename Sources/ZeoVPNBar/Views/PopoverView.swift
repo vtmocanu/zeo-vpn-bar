@@ -37,8 +37,9 @@ struct PopoverView: View {
     }
 
     var body: some View {
-        // One container, so that the list and the prompt surely share one reader:
-        // a reader that goes away counts as losing the window.
+        // One container, not a Group: in the menu bar the prompt did not appear
+        // with a Group (seen on a real screen, not in a hosted view). A reader
+        // that goes away counts as losing the window.
         VStack(spacing: 0) {
             if let prompt { signIn(prompt) } else { list }
         }

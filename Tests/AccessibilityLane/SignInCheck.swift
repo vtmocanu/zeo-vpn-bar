@@ -363,7 +363,9 @@ final class SignInCheck {
             },
             closing("closed-by-other-app-in-front") { [self] in
                 // The step before left the keyboard with our app.
-                guard appWithKeyboard() == c.pid, other.value("active") != 1 else { throw LiveStop.blocked("other-app-already-in-front") }
+                // Both are told a moment later, by the system and by the other app.
+                try seen("keyboard-not-with-our-app") { appWithKeyboard() == c.pid }
+                try seen("other-app-still-active") { other.value("active") != 1 }
                 setFront(o)
                 try seen("other-app-not-in-front") { appWithKeyboard() == o.pid && other.said("active").contains(1) }
             },
