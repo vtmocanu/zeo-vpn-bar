@@ -35,13 +35,13 @@ enum ProfileEditorReturnAction: Equatable, Sendable {
     case save
 }
 
-/// The editor for one create or edit. The draft is kept exactly as typed
-/// until a save succeeds.
 /// An editor the model knows about without keeping it.
 struct OpenEditor {
     weak var editor: ProfileEditor?
 }
 
+/// The editor for one create or edit. The draft is kept exactly as typed
+/// until a save succeeds.
 @MainActor @Observable
 final class ProfileEditor {
     /// Becomes an edit once a new profile was saved while the editor stays open.
