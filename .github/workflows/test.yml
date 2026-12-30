@@ -88,6 +88,26 @@ jobs:
           path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ steps.key.outputs.key }}
           key: ${{ steps.key.outputs.entry }}
 
+  # It needs only the OpenVPN stack and builds that itself, so it starts
+  # with openconnect-stack. If it is still running after that one, the last of
+  # the 5 jobs waits for it.
+  openvpn-runner:
+    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
+    runs-on: xcode-27
+    timeout-minutes: 60
+    # As in unit-tests.
+    env:
+      SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 8
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up
+        uses: ./.github/actions/set-up-mac
+      - name: Run the OpenVPN runner's tests
+        run: Scripts/run-checked-tests.py test:openvpn-runner
+
   unit-tests:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
     needs: openconnect-stack
@@ -264,7 +284,7 @@ jobs:
   # The one check to require. A failed, cancelled or skipped job fails it.
   gate:
     if: always() && (github.event_name == 'workflow_dispatch' || !github.event.repository.private)
-    needs: [openconnect-stack, unit-tests, route-slice-tests, thread-sanitizer, compile-checks, app-and-lanes, scans]
+    needs: [openconnect-stack, openvpn-runner, unit-tests, route-slice-tests, thread-sanitizer, compile-checks, app-and-lanes, scans]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:

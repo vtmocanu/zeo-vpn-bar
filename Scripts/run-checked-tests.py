@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs a test target and fails when it did not run what it should.
 
-Usage: Scripts/run-checked-tests.py test|test:route-slice|test:tsan
+Usage: Scripts/run-checked-tests.py test|test:route-slice|test:tsan|test:openvpn-runner
 
 Swift Testing reports success when a condition skips a test, when a test
 cancels itself, and when a filter matches nothing. So this fails when a test is
@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-RUNS = {"test": 1, "test:route-slice": 1, "test:tsan": 2}
+RUNS = {"test": 1, "test:route-slice": 1, "test:tsan": 2, "test:openvpn-runner": 1}
 
 
 def allowed(text, target):
