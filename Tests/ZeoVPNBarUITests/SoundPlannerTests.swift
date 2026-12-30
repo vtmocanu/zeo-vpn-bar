@@ -222,54 +222,19 @@ struct SoundPlannerTests {
         }
     }
 
-    @Test("a connection never asks for the permission; a drop does, and is not played")
+    @Test("no sound asks for the permission, and none is played before it is given")
     func permission() async {
         let delivery = FakeDelivery()
         let (dispatcher, id) = Self.dispatcher(delivery)
         Self.connect(dispatcher, id)
         await dispatcher.sounds.lastWait?.value
-        #expect(delivery.questions == 0)
         Self.drop(dispatcher, id)
-        #expect(await eventually { dispatcher.permission == .allowed })
-        for _ in 0..<50 { await Task.yield() }
-        #expect(delivery.played.isEmpty && delivery.questions == 1)
+        await dispatcher.sounds.finish()
+        #expect(delivery.taken.isEmpty && delivery.questions == 0)
+        delivery.current = .allowed
         Self.connect(dispatcher, id)
-        #expect(await eventually { delivery.played == [.connected] })
-        #expect(delivery.questions == 1 && delivery.shown.isEmpty)
-    }
-
-    @Test("only a drop that is still due when macOS has answered asks for the permission", arguments: [true, false])
-    func changedWhileReading(recovers: Bool) async throws {
-        let delivery = FakeDelivery()
-        let dispatcher = NotificationDispatcher(delivery: delivery, settle: {})
-        var planner = SoundPlanner()
-        let (a, b, lost, retry) = (ProfileID(), ProfileID(), AttemptID(), AttemptID())
-        planner.settings = .init()
-        planner.profilesChanged([a, b])
-        #expect(planner.stateChanged(a, .connecting(lost)) == nil)
-        let report = AttemptEndReport(attemptID: lost, cause: .gatewayUnreachable, connectedFor: .seconds(9), cleanup: .confirmed)
-        #expect(planner.attemptEnded(a, report) != nil)
-        // A drop that is repaired while the permission is read, or a drop that
-        // joins a connection meanwhile.
-        #expect((recovers ? planner.dropHeld(a, lost) : planner.stateChanged(b, .connected(AttemptID()))) == .gathering)
-        dispatcher.sounds.untilGathered = {}
-        dispatcher.sounds.handle {
-            $0 = planner
-            return .gathering
-        }
-        var read = false
-        delivery.whileReading = {
-            guard !read else { return }
-            read = true
-            if recovers {
-                dispatcher.automaticTryWillStart(a, retry)
-                dispatcher.sounds.handle { $0.stateChanged(a, .connected(retry)) }
-            } else {
-                dispatcher.sounds.handle { $0.dropHeld(a, lost) }
-            }
-        }
         await dispatcher.sounds.lastWait?.value
-        #expect(read && delivery.questions == (recovers ? 0 : 1) && delivery.taken.isEmpty)
+        #expect(delivery.played == [.connected] && delivery.shown.isEmpty)
     }
 
     @Test("a sound on its way to macOS is not played once demo mode or a quit has begun", arguments: [true, false], [true, false])
@@ -329,9 +294,8 @@ struct SoundPlannerTests {
             }
         }
         Self.drop(dispatcher, id)
-        #expect(await eventually { ran })
-        await dispatcher.sounds.lastWait?.value
-        #expect(delivery.taken.isEmpty)
+        await dispatcher.sounds.finish()
+        #expect(ran && delivery.taken.isEmpty)
     }
 
     @Test("no sound when macOS plays none for the app")
@@ -371,5 +335,15 @@ struct SoundPlannerTests {
         #expect(!dispatcher.isSoundOff)
         await dispatcher.refreshPermission()
         #expect(dispatcher.isSoundOff)
+    }
+}
+
+extension SoundDispatcher {
+    /// Returns when no wait has started another.
+    fileprivate func finish() async {
+        while let wait = lastWait {
+            await wait.value
+            if wait == lastWait { return }
+        }
     }
 }

@@ -76,7 +76,7 @@ final class NotificationDispatcher {
     /// The user turned the app's sounds off in System Settings.
     private(set) var isSoundOff = false
     @ObservationIgnored private(set) lazy var sounds = SoundDispatcher(
-        isReady: { [weak self] in await self?.canPlay($0) ?? false }, play: { [weak self] in await self?.play($0) ?? false }
+        isReady: { [weak self] in await self?.canPlay() ?? false }, play: { [weak self] in await self?.play($0) ?? false }
     )
     /// The sounds the system may play: those it got since the last hold.
     @ObservationIgnored private var playable: Set<UUID> = []
@@ -141,16 +141,10 @@ final class NotificationDispatcher {
         isSoundOff = await delivery.isSoundOff()
     }
 
-    /// A connection never asks for the permission: that would interrupt what
-    /// the user connects for. A drop that asks is not played, because the
-    /// answer can come much later.
-    private func canPlay(_ next: @MainActor () -> VPNSound?) async -> Bool {
-        guard next() != nil else { return false }
-        let current = await delivery.permission()
-        // What is due now, not what was before the wait. A hold and a quit
-        // leave nothing.
-        if current == .notAsked, next() == .dropped { _ = await isAllowed() }
-        guard current == .allowed, next() != nil else { return false }
+    /// A sound never asks for the permission. The first notification does, as
+    /// without sounds, so a connection is never interrupted by the question.
+    private func canPlay() async -> Bool {
+        guard await delivery.permission() == .allowed else { return false }
         return await delivery.canPlay()
     }
 

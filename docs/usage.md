@@ -151,7 +151,7 @@ Settings, under This Mac in the main window's sidebar, has the app's own options
 
 macOS plays the sounds, so they follow your notification and Focus settings: without the permission there are none. Several VPNs at almost the same moment make one sound. There is none when you disconnect or quit, for a VPN that could not connect, or in demo mode. If sounds are turned off for the app in System Settings, the page says so and opens System Settings.
 
-No notification is posted while the profile's own page is in front of you in the main window, with its status card, or for a certificate its warning, in full view. A failing check counts as seen when its row on the Checks page is in full view. A click on a notification opens the window on that profile or on the checks, and does nothing else. macOS asks for permission when the first notification or the first sound for a drop is due. Until then no sound is played. If you refused it, the page says so and opens System Settings.
+No notification is posted while the profile's own page is in front of you in the main window, with its status card, or for a certificate its warning, in full view. A failing check counts as seen when its row on the Checks page is in full view. A click on a notification opens the window on that profile or on the checks, and does nothing else. macOS asks for permission when the first notification is due. Until then no sound is played. If you refused it, the page says so and opens System Settings.
 
 ## Demo mode
 

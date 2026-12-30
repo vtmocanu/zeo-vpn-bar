@@ -38,12 +38,7 @@ final class FakeDelivery: NotificationDelivery {
     func activate(opened: @escaping @MainActor (UUID?) -> Void, presentation: @escaping @MainActor (UUID) -> NotificationPresentation) {
         (self.opened, self.presentation) = (opened, presentation)
     }
-    /// Runs while the system "reads" the permission.
-    var whileReading: (@MainActor () async -> Void)?
-    func permission() async -> NotificationPermission {
-        await whileReading?()
-        return current
-    }
+    func permission() async -> NotificationPermission { current }
     func requestPermission() async -> NotificationPermission {
         questions += 1
         await whileAsking?()
