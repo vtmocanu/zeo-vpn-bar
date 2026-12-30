@@ -113,7 +113,7 @@ private final class ActionLedger: @unchecked Sendable {
             case .quit:
                 return ControlAnswer(frames: [.quitAccepted], unsubscribe: { [self] in terminate.get()() })
             case .createProfile, .helperInstall, .helperRemove, .helperResume, .showProfile,
-                 .connectTracked, .disconnectAttempt, .quitGuarded:
+                 .connectTracked, .disconnectAttempt, .quitGuarded, .renameProfile:
                 return .refusal(ControlError(.malformedRequest))
             }
         }

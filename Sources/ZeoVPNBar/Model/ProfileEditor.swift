@@ -35,6 +35,11 @@ enum ProfileEditorReturnAction: Equatable, Sendable {
     case save
 }
 
+/// An editor the model knows about without keeping it.
+struct OpenEditor {
+    weak var editor: ProfileEditor?
+}
+
 /// The editor for one create or edit. The draft is kept exactly as typed
 /// until a save succeeds.
 @MainActor @Observable
@@ -67,6 +72,8 @@ final class ProfileEditor {
     private var detailsRequested = false
     private var savedIdentity: ClientIdentityID?
     @ObservationIgnored private var discarded = false
+    /// Ends the store call that checks a certificate file, while one runs.
+    @ObservationIgnored private var cancelCertificateCheck: (() -> Void)?
     /// A throwing write may already have installed a catalog referencing
     /// these IDs. The store's unsavedImports protects them until restart,
     /// when the on-disk catalog and startup sweep decide their ownership.
@@ -103,6 +110,15 @@ final class ProfileEditor {
         }
         savedIdentity = draft.openConnect?.clientIdentityID
         baseline = Fields(draft: draft, reconnectAutomatically: reconnectAutomatically, menuBarLabel: menuBarLabelText)
+        model.openEditors.removeAll { $0.editor == nil }
+        model.openEditors.append(OpenEditor(editor: self))
+    }
+
+    /// Whether a save from here could still write this profile. A new profile
+    /// that is being saved has no ID here yet, so it counts as any.
+    func mayWrite(_ id: ProfileID) -> Bool {
+        guard !discarded || saving else { return false }
+        return mode == .edit(id) || mode == .create && saving
     }
 
     private struct Fields: Equatable {
@@ -298,9 +314,9 @@ final class ProfileEditor {
 
     private func readDetails(of identity: ClientIdentityID, _ handoff: SecretHandoff) async {
         defer { importing = false }
-        guard let secret = handoff.take() else { return }
         do {
-            let result = try await model.profileStore.readDetails(of: identity, passphrase: secret)
+            let store = model.profileStore
+            let result = try await checking(handoff) { try await store.readDetails(of: identity, passphrase: $0) }
             if case .saved = result { await model.reloadCertificateDetails() }
             guard !discarded, draft.openConnect?.clientIdentityID == identity else { return }
             detailsRead[identity] = switch result {
@@ -310,6 +326,8 @@ final class ProfileEditor {
             }
             detailsRequested = false
             draftCertificateChanged()
+        } catch is CancellationError {
+            // Asked for; there is nothing to report.
         } catch let error as ClientIdentityError {
             if !discarded { formMessage = .clientIdentity(error) }
         } catch let error as ProfileStoreError {
@@ -402,14 +420,29 @@ final class ProfileEditor {
         return Task { _ = await runImport(from: source, handoff) }
     }
 
+    /// Runs one store call that checks a certificate file, so that ``discard()``
+    /// can end the check without ending the save it may be part of.
+    private func checking<Result: Sendable>(
+        _ handoff: SecretHandoff, _ call: @escaping @Sendable (borrowing SecretBytes) async throws -> Result
+    ) async throws -> Result {
+        guard !discarded else { throw CancellationError() }
+        let work = Task {
+            guard let secret = handoff.take() else { throw CancellationError() }
+            return try await call(secret)
+        }
+        cancelCertificateCheck = { work.cancel() }
+        defer { cancelCertificateCheck = nil }
+        return try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+    }
+
     /// Reads and validates one file. `importing` is already set by the caller.
     private func runImport(from source: URL, _ handoff: SecretHandoff) async -> Bool {
         defer { importing = false }
-        guard let secret = handoff.take() else { return false }
         let access = source.startAccessingSecurityScopedResource()
         defer { if access { source.stopAccessingSecurityScopedResource() } }
         do {
-            let imported = try await model.profileStore.importClientIdentity(from: source, passphrase: secret)
+            let store = model.profileStore
+            let imported = try await checking(handoff) { try await store.importClientIdentity(from: source, passphrase: $0) }
             let identity = imported.id
             guard !discarded, draft.backend == .openConnect, draft.openConnect?.engineProtocol == .anyConnect else {
                 await model.discardClientIdentity(identity)
@@ -430,6 +463,8 @@ final class ProfileEditor {
                 await discardImport(previous)
             }
             return true
+        } catch is CancellationError {
+            // Asked for; there is nothing to report.
         } catch let error as ClientIdentityError {
             if !discarded { formMessage = .clientIdentity(error) }
         } catch let error as ProfileStoreError {
@@ -453,6 +488,7 @@ final class ProfileEditor {
 
     func discard() async {
         discarded = true
+        cancelCertificateCheck?()
         model.setDraftCertificateExpiry(nil)
         pendingCertificateFile = nil
         // A save may already be persisting this ID. Let its outcome settle

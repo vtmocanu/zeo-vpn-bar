@@ -224,8 +224,10 @@ struct UIHarness {
 
     /// Saves a remembered secret straight into the Keychain double.
     func saveCredential(_ text: String, profileID: ProfileID, slot: CredentialSlotID) async throws {
+        let profile = try #require(try await model.profileStore.profile(id: profileID))
         let descriptor = try CredentialSlotDescriptor(id: slot, kind: .password, persistencePolicy: .allowed, label: "Secret")
-        try await credentialStore.save(profileID: profileID, descriptor: descriptor, secret: SecretBytes(copying: Array(text.utf8)))
+        try await credentialStore.save(profileID: profileID, descriptor: descriptor, binding: CredentialBinding(profile: profile),
+                                       secret: SecretBytes(copying: Array(text.utf8)))
     }
 
     /// The model's mirrored state for a profile.
@@ -275,10 +277,15 @@ extension AppModel {
         remembersByDefault(runtimeStates[profileID]?.attemptID ?? AttemptID(), slot)
     }
 
-    /// Submits for whichever attempt is current, as an up-to-date prompt does.
+    /// Answers one slot as an up-to-date prompt in the main window does, for
+    /// `attempt` or else for whichever attempt is current.
     @discardableResult
-    func submitCredential(profileID: ProfileID, slotID: CredentialSlotID, secret: consuming SecretBytes, remember: Bool) -> Task<Void, Never>? {
-        submitCredential(profileID: profileID, attemptID: runtimeStates[profileID]?.attemptID ?? AttemptID(),
-                         slotID: slotID, secret: secret, remember: remember)
+    func answer(_ profileID: ProfileID, attempt: AttemptID? = nil, slot: CredentialSlotID,
+                secret: consuming SecretBytes, remember: Bool) async -> CredentialAnswerResult {
+        await answerCredentialPrompt(
+            profileID: profileID, attemptID: attempt ?? runtimeStates[profileID]?.attemptID ?? AttemptID(),
+            displayed: Set(promptedSlots(profileID).map(\.id)),
+            answers: [CredentialAnswer(slotID: slot, secret: SecretHandoff(secret), remember: remember)], maySend: { true }
+        )
     }
 }

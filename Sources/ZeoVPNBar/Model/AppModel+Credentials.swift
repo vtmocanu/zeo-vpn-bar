@@ -24,6 +24,8 @@ enum CredentialSlotDisplay: Equatable, Sendable {
             switch state {
             case .absent: return "Not saved"
             case .saved: return "Saved in Keychain"
+            case .savedForOtherServer: return "Saved for other server settings. You will be asked again."
+            case .savedWithoutServer: return "Saved without its server. You will be asked once more."
             case .memoryOnly: return "Held for this attempt only"
             case .pendingReplacement: return "Will be saved after sign-in succeeds"
             case .waitingForCredentialAccess: return "Waiting for Keychain"
@@ -36,8 +38,18 @@ enum CredentialSlotDisplay: Equatable, Sendable {
     /// Whether Forget (or retrying it) is offered.
     var offersForget: Bool {
         switch self {
-        case .forgetFailed, .state(.saved), .state(.deletionPending): return true
+        case .forgetFailed, .state(.saved), .state(.savedForOtherServer), .state(.savedWithoutServer),
+             .state(.deletionPending):
+            return true
         default: return false
+        }
+    }
+
+    /// The button's title: a Forget that failed is retried.
+    var forgetTitle: String {
+        switch self {
+        case .state(.saved), .state(.savedForOtherServer), .state(.savedWithoutServer): return "Forget"
+        default: return "Retry Forget"
         }
     }
 }
@@ -59,10 +71,14 @@ extension AppModel {
     }
 
     func refreshCredentialStates(_ profileID: ProfileID) async {
+        guard let profile = profiles.first(where: { $0.id == profileID }) else { return }
+        let binding = CredentialBinding(profile: profile)
         for slot in credentialSlots[profileID] ?? [] {
             let key = CredentialKey(profileID: profileID, slotID: slot.id)
             do {
-                credentialStates[key] = try await credentialStore.currentState(profileID: profileID, slotID: slot.id)
+                credentialStates[key] = try await credentialStore.currentState(
+                    profileID: profileID, slotID: slot.id, binding: binding
+                )
                 credentialReadFailures[key] = nil
             } catch let error as CredentialStoreError {
                 credentialReadFailures[key] = .credentialStore(error)
@@ -126,64 +142,18 @@ extension AppModel {
         return ids.compactMap { id in declared.first { $0.id == id } }
     }
 
+    /// The text above a prompted slot: why it is asked for, if a saved value
+    /// was not used, and which servers the attempt signs in at.
+    func promptExplanation(
+        _ profileID: ProfileID, of attemptID: AttemptID, _ slot: CredentialSlotDescriptor
+    ) -> String? {
+        guard let details = connectionDetails[profileID], details.attemptID == attemptID,
+              let context = details.credentialPrompt else { return nil }
+        return CredentialPromptText.explanation(context, slot)
+    }
+
     func remembersByDefault(_ attemptID: AttemptID, _ slot: CredentialSlotDescriptor) -> Bool {
         slot.persistencePolicy == .allowed && rememberPresets[attemptID]?.contains(slot.id) == true
-    }
-
-    /// Submits a secret typed for the prompt of `attemptID`. The secret is
-    /// moved into the returned task; if that attempt no longer waits on the
-    /// slot it is dropped unread, a message says so, and nil is returned.
-    @discardableResult
-    func submitCredential(
-        profileID: ProfileID,
-        attemptID: AttemptID,
-        slotID: CredentialSlotID,
-        secret: consuming SecretBytes,
-        remember: Bool
-    ) -> Task<Void, Never>? {
-        guard case .waitingForAuthentication(attemptID, .credentials(let slots))? = runtimeStates[profileID],
-              slots.contains(slotID)
-        else {
-            _ = consume secret
-            profileMessages[profileID] = .promptNoLongerActive
-            return nil
-        }
-        let handoff = SecretHandoff(secret)
-        return Task {
-            await self.submit(handoff, profileID: profileID, attemptID: attemptID, slotID: slotID, remember: remember)
-        }
-    }
-
-    private func submit(
-        _ handoff: SecretHandoff,
-        profileID: ProfileID,
-        attemptID: AttemptID,
-        slotID: CredentialSlotID,
-        remember: Bool
-    ) async {
-        guard let secret = handoff.take() else { return }
-        do {
-            try await coordinator.submitCredential(
-                profileID: profileID,
-                attemptID: attemptID,
-                slotID: slotID,
-                secret: secret,
-                remember: remember
-            )
-            profileMessages[profileID] = nil
-            if !remember, runtimeStates[profileID]?.attemptID == attemptID {
-                memoryOnly.insert(MemoryOnlyCredential(profileID: profileID, attemptID: attemptID, slotID: slotID))
-            }
-        } catch let error as RuntimeError {
-            profileMessages[profileID] = .runtime(error)
-        } catch {
-            profileMessages[profileID] = .unexpected
-        }
-    }
-
-    /// Reports an entry refused by ``SecretEntry/take(_:maximumBytes:)``.
-    func secretTooLong(_ profileID: ProfileID) {
-        profileMessages[profileID] = .secretTooLong
     }
 
     // MARK: Keychain access and persistence

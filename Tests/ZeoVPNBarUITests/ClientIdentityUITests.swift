@@ -168,7 +168,7 @@ struct ClientIdentityUITests {
         #expect(!FileManager.default.fileExists(atPath: h.paths.identityFile(identity).path))
     }
 
-    @Test("cancelling while validation is off-actor removes the eventual unsaved copy")
+    @Test("cancelling while validation is off-actor leaves no copy")
     func cancellationDuringImport() async throws {
         let base = UIFixtures.makeBase()
         defer { try? FileManager.default.removeItem(at: base) }
@@ -195,8 +195,59 @@ struct ClientIdentityUITests {
         #expect(editor.importedIdentities.isEmpty)
         #expect(editor.importing == false)
         #expect(model.identityCleanupFailures.isEmpty)
-        let files = try FileManager.default.contentsOfDirectory(atPath: paths.identitiesDirectory.path)
-        #expect(files.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: paths.identitiesDirectory.path), "nothing was written")
+    }
+
+    @Test("cancelling the returned import task ends the check and writes nothing")
+    func cancellingTheTaskEndsTheCheck() async throws {
+        let base = UIFixtures.makeBase()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let paths = ProfileStorePaths(baseDirectory: base)
+        let validator = CancellableIdentityValidator()
+        let store = ProfileStore(paths: paths, migrators: [], writer: AtomicFileWriter(), identityValidator: validator)
+        let (_, model) = Self.observedModel(paths: paths, store: store)
+        await model.start()
+        let editor = ProfileEditor(model: model, mode: .create)
+        editor.configureOpenConnect()
+        let source = base.appendingPathComponent("source.p12")
+        try M8IdentityFixture.data.write(to: source)
+        let task = try #require(editor.importClientIdentity(from: source, passphrase: SecretBytes(copying: [1])))
+        #expect(await eventually { validator.entered })
+        task.cancel()
+        await task.value
+        #expect(validator.sawCancel)
+        #expect(!editor.importing && editor.formMessage == nil && editor.importedIdentities.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: paths.identitiesDirectory.path))
+    }
+
+    /// Without the cancel this would wait for the check's own limit.
+    @Test("Cancel ends a running certificate check, also one that a save started", arguments: [false, true])
+    func cancelEndsTheCheck(saves: Bool) async throws {
+        let base = UIFixtures.makeBase()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let paths = ProfileStorePaths(baseDirectory: base)
+        let validator = CancellableIdentityValidator()
+        let store = ProfileStore(paths: paths, migrators: [], writer: AtomicFileWriter(), identityValidator: validator)
+        let (_, model) = Self.observedModel(paths: paths, store: store)
+        await model.start()
+        let editor = ProfileEditor(model: model, mode: .create)
+        editor.draft = ProfileDraft(displayName: "Profile A", endpoints: [.init(host: "vpn.example.com", port: "443")])
+        editor.draft.openConnect = OpenConnectDraft(try OpenConnectEditorTests.settings())
+        let source = base.appendingPathComponent("source.p12")
+        try M8IdentityFixture.data.write(to: source)
+        editor.chooseCertificateFile(source)
+        let passphrase = { @MainActor in Optional(SecretBytes(copying: [1])) }
+        let running = Task {
+            if saves { return await editor.save(passphrase: passphrase) }
+            return await editor.importPendingCertificate(passphrase: passphrase)?.value ?? true
+        }
+        #expect(await eventually { validator.entered })
+        await editor.discard()
+        #expect(await running.value == false)
+        #expect(validator.sawCancel)
+        #expect(!editor.importing && !editor.saving && editor.formMessage == nil)
+        #expect(model.profiles.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: paths.identitiesDirectory.path))
     }
 
     @Test("identity edits are refused during credentials, gateway auth and connected phases; rename remains allowed",
@@ -336,7 +387,8 @@ struct ClientIdentityUITests {
         defer { try? FileManager.default.removeItem(at: h.rig.paths.baseDirectory) }
         try FileManager.default.createDirectory(at: h.rig.paths.identitiesDirectory, withIntermediateDirectories: true)
         for identity in [old, new] { try M8IdentityFixture.data.write(to: h.rig.paths.identityFile(identity)) }
-        try await h.model.credentialStore.save(profileID: profile.id, descriptor: slot, secret: accSecret(oldPassphrase))
+        try await h.model.credentialStore.save(profileID: profile.id, descriptor: slot,
+                                                    binding: CredentialBinding(profile: profile), secret: accSecret(oldPassphrase))
         h.rig.backend.setDeleteFailure(-25_293)
         let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
         editor.draft.openConnect?.clientIdentityID = new
@@ -359,19 +411,19 @@ struct ClientIdentityUITests {
         await h.model.replaceSavedCredential(profile.id)
         #expect(await eventually { h.model.promptedSlots(profile.id).map(\.id) == [slot.id] })
         let second = try #require(await h.model.coordinator.state(of: profile.id).attemptID)
-        let submitted = h.model.submitCredential(profileID: profile.id, slotID: slot.id,
-                                                 secret: accSecret(newPassphrase), remember: false)
-        await submitted?.value
+        await h.model.answer(profile.id, slot: slot.id, secret: accSecret(newPassphrase), remember: false)
         #expect(await eventually { h.engine.session(second)?.startedCredentialMatches == [slot.id: true] })
         let accepted = try #require(h.engine.session(second))
         accepted.emit(.authenticated)
         accepted.emit(.connected)
         #expect(await h.wait(profile.id, for: .connected(second)))
         #expect(h.model.memoryOnly.contains(MemoryOnlyCredential(profileID: profile.id, attemptID: second, slotID: slot.id)))
-        let stored = try await h.model.credentialStore.loadSecret(profileID: profile.id, slotID: slot.id)
+        let stored = try await h.model.credentialStore.loadSecret(
+            profileID: profile.id, slotID: slot.id, binding: CredentialBinding(profile: profile))
         switch consume stored {
         case .found(let secret): #expect(secret.withUnsafeBytes { $0.elementsEqual(oldPassphrase.utf8) })
         case .absent: Issue.record("failed Forget unexpectedly removed the saved value")
+        case .savedForOtherServer, .savedWithoutServer: Issue.record("the servers did not change")
         case .waitingForCredentialAccess: Issue.record("the fake credential store unexpectedly locked")
         }
         await h.model.disconnect(profile.id)
@@ -551,6 +603,26 @@ final class M8IdentityGate: @unchecked Sendable {
         released = true
         condition.broadcast()
         condition.unlock()
+    }
+}
+
+/// Runs until its task is cancelled, like a check process that hangs.
+final class CancellableIdentityValidator: ClientIdentityValidating, @unchecked Sendable {
+    private let lock = NSLock()
+    private var hasEntered = false
+    private var wasCancelled = false
+    let isAvailable = true
+
+    var entered: Bool { lock.withLock { hasEntered } }
+    var sawCancel: Bool { lock.withLock { wasCancelled } }
+
+    func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails? {
+        lock.withLock { hasEntered = true }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while !Task.isCancelled, ContinuousClock.now < deadline { usleep(5_000) }
+        lock.withLock { wasCancelled = Task.isCancelled }
+        try Task.checkCancellation()
+        return nil
     }
 }
 
