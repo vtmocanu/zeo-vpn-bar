@@ -64,8 +64,9 @@ final class RunnerStager: RunnerStaging, @unchecked Sendable {
     /// Generations with a refused verification. One that was not opened up
     /// before the refusal never is.
     private var refused: Set<String> = []
-    /// Generations this stager made 0555 after a passed verification.
-    private var opened: Set<String> = []
+    /// The generations this stager made 0555 after a passed verification,
+    /// each with the file as it was right after that.
+    private var opened: [String: StagedFile] = [:]
 
     /// `verifier` is resolved on every verification, so an identity
     /// installed after startup is used. The component walk starts at
@@ -128,16 +129,27 @@ final class RunnerStager: RunnerStaging, @unchecked Sendable {
     /// did. Called with the lock held.
     private func openUp(_ name: String, at path: String, descriptor: Int32, verified: StagedFile) throws {
         let now = try StagedFile(descriptor: descriptor)
-        guard try StagedFile(path: path) == now, now.hasSameContents(as: verified) else {
-            throw RunnerStagingError.stagedFileUnsafe
-        }
-        if !opened.contains(name) {
+        guard try StagedFile(path: path) == now else { throw RunnerStagingError.stagedFileUnsafe }
+        if let published = opened[name] {
+            // Exactly the file this stager opened up, now and when this
+            // verification began. If it began before that step, the mode and
+            // the change time differ by the step itself.
+            guard now == published,
+                  verified == published || (verified.mode == Self.unverifiedMode && verified.hasSameContents(as: published))
+            else {
+                throw RunnerStagingError.stagedFileUnsafe
+            }
+        } else {
             // Nothing at all may have changed since before the verification.
             guard now == verified, now.mode == Self.unverifiedMode, !refused.contains(name) else {
                 throw RunnerStagingError.stagedFileUnsafe
             }
             guard fchmod(descriptor, Self.fileMode) == 0 else { throw RunnerStagingError.writeFailed(errno: errno) }
-            opened.insert(name)
+            let published = try StagedFile(descriptor: descriptor)
+            guard published.mode == Self.fileMode, published.hasSameContents(as: verified) else {
+                throw RunnerStagingError.stagedFileUnsafe
+            }
+            opened[name] = published
         }
         try checkComponents(of: path, leafIsFile: true)
     }
@@ -184,7 +196,7 @@ final class RunnerStager: RunnerStaging, @unchecked Sendable {
     /// lock held.
     private func forget(_ name: String) {
         refused.remove(name)
-        opened.remove(name)
+        opened[name] = nil
     }
 
     // MARK: Names
@@ -442,10 +454,14 @@ private enum AccessControlList {
         let code = errno
         guard let list else { return !meansNoList(code) }
         defer { acl_free(UnsafeMutableRawPointer(list)) }
-        var position = Int32(ACL_FIRST_ENTRY.rawValue)
-        var entry: acl_entry_t?
-        while acl_get_entry(list, position, &entry) == 0, let found = entry {
-            position = Int32(ACL_NEXT_ENTRY.rawValue)
+        guard acl_valid(list) == 0 else { return true }
+        // Entries by index. At most `ACL_MAX_ENTRIES` exist, so the index
+        // after the last one ends the loop.
+        for index in 0...Int32(ACL_MAX_ENTRIES) {
+            var entry: acl_entry_t?
+            errno = 0
+            guard acl_get_entry(list, index, &entry) == 0 else { return errno != EINVAL }
+            guard let found = entry else { return true }
             var tag = ACL_UNDEFINED_TAG
             guard acl_get_tag_type(found, &tag) == 0 else { return true }
             guard tag != ACL_EXTENDED_DENY else { continue }
@@ -453,14 +469,17 @@ private enum AccessControlList {
             guard acl_get_permset(found, &permissions) == 0, let permissions else { return true }
             if changes.contains(where: { acl_get_perm_np(permissions, $0) != 0 }) { return true }
         }
-        return false
+        return true
     }
 
     private static func isEmpty(_ list: acl_t?, code: Int32) -> Bool {
         guard let list else { return meansNoList(code) }
         defer { acl_free(UnsafeMutableRawPointer(list)) }
+        // On a valid list, EINVAL means only that there is no such entry.
+        guard acl_valid(list) == 0 else { return false }
         var entry: acl_entry_t?
-        return acl_get_entry(list, Int32(ACL_FIRST_ENTRY.rawValue), &entry) != 0
+        errno = 0
+        return acl_get_entry(list, 0, &entry) != 0 && errno == EINVAL
     }
 
     /// No list on the file, or a file system without such lists.

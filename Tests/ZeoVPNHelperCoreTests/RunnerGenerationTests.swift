@@ -298,6 +298,27 @@ struct RunnerGenerationTests {
         #expect(sandbox.mode(path) == 0o555)
     }
 
+    /// An opened up copy is accepted only as this stager left it. Somebody
+    /// else's change is refused even if the mode and the bytes are the same.
+    @Test(arguments: [true, false])
+    func anOpenedUpCopyThatSomebodyTouchedIsRefused(during: Bool) throws {
+        let sandbox = try GenerationSandbox()
+        let stager = sandbox.stager()
+        try sandbox.setSource(sandbox.runners.genuine)
+        let path = try stager.stagedRunnerPath()
+        try stager.verifyStagedRunner(at: path)
+        #expect(try stager.stagedRunnerPath() == path)
+        // Only the change time moves.
+        if during {
+            sandbox.beforeNextVerification { #expect(chmod(path, 0o555) == 0) }
+        } else {
+            #expect(chmod(path, 0o555) == 0)
+        }
+        #expect(throws: RunnerStagingError.stagedFileUnsafe) { try stager.verifyStagedRunner(at: path) }
+        #expect(sandbox.mode(path) == 0o555, "the first holder keeps its file")
+        #expect(try stager.stagedRunnerPath() != path)
+    }
+
     /// The bytes that are opened up are the bytes that were checked: a
     /// replaced file, or one whose mode somebody else changed, is refused
     /// even though the check passes on what it finds.
