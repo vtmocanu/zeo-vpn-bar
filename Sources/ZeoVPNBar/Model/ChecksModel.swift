@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import LocalChecks
 import Observation
@@ -37,6 +38,15 @@ final class ChecksModel {
     /// Checks with a run that was asked for here or by the schedule.
     private(set) var running: [CheckID: Int] = [:]
     private(set) var problem: Problem?
+    private var failures = CheckFailures()
+    /// The checks that are failing by their scheduled runs, with or without
+    /// the option to notify. Other than the last result, a run that the user
+    /// asked for does not change it. Editing the check clears it.
+    var failing: [CheckID: CheckFailure] { failures.failing }
+    /// Called after every round of scheduled runs, and when the list was read.
+    @ObservationIgnored var failuresWereCounted: @MainActor () -> Void = {}
+    /// The rows of the pages that are open.
+    @ObservationIgnored let rows = NSHashTable<CheckRowProbe.RowView>.weakObjects()
 
     @ObservationIgnored private let store: CheckStore
     @ObservationIgnored private let runner: CheckRunner
@@ -46,6 +56,10 @@ final class ChecksModel {
     @ObservationIgnored private var lastOperation: Task<Void, Never>?
     @ObservationIgnored private var lastTrial: UInt64 = 0
     @ObservationIgnored private var timer: Task<Void, Never>?
+    /// The scheduled rounds are handed to the runner, and counted, one after
+    /// the other.
+    @ObservationIgnored private var lastRequest: Task<AsyncStream<(check: CheckDefinition, outcome: CheckRunOutcome)>, Never>?
+    @ObservationIgnored private var lastRound: Task<Void, Never>?
     /// The clock and the wait; tests replace them before ``start()``.
     @ObservationIgnored var now: @MainActor () -> ContinuousClock.Instant = { .now }
     @ObservationIgnored var sleep: @Sendable (ContinuousClock.Instant) async throws -> Void = {
@@ -61,6 +75,10 @@ final class ChecksModel {
         if case .ready(let checks)? = state { return checks }
         return []
     }
+
+    /// The checks whose last result is failed, runs by hand included. Unlike
+    /// ``failing``, one result is enough, and the next pass ends it.
+    var failedChecks: Set<CheckID> { Set(lastRuns.filter { $0.value.result.verdict == .failed }.keys) }
 
     var canAdd: Bool {
         if case .ready(let checks)? = state { return checks.count < CheckStore.maximumChecks }
@@ -136,10 +154,13 @@ final class ChecksModel {
         state = new
         let checks = checks
         lastRuns = lastRuns.filter { checks.contains($0.value.check) }
+        failures.keep(checks)
+        failuresWereCounted()
+        let start = now()
         var next: [CheckDefinition: ContinuousClock.Instant] = [:]
         for check in checks {
             guard let schedule = check.schedule else { continue }
-            next[check] = due[check] ?? now().advanced(by: .seconds(schedule.rawValue * 60))
+            next[check] = due[check] ?? start.advanced(by: .seconds(schedule.rawValue * 60))
         }
         due = next
         await runner.use(checks)
@@ -202,11 +223,53 @@ final class ChecksModel {
 
     private func runDue() {
         let now = now()
+        var round: [CheckDefinition] = []
         for check in checks {
             guard let schedule = check.schedule, let time = due[check], time <= now else { continue }
             due[check] = now.advanced(by: .seconds(schedule.rawValue * 60))
-            Task { await run(check) }
+            round.append(check)
         }
+        if !round.isEmpty { run(round: round) }
         setTimer()
+    }
+
+    /// Shows each result at once, and counts them together when all are there:
+    /// several checks that fail at the same time are one piece of news.
+    private func run(round checks: [CheckDefinition]) {
+        for check in checks { running[check.id, default: 0] += 1 }
+        let (earlierRequest, earlierRound) = (lastRequest, lastRound)
+        let request = Task { [runner] in
+            _ = await earlierRequest?.value
+            return await runner.runAll(checks)
+        }
+        lastRequest = request
+        lastRound = Task {
+            var results: [(check: CheckDefinition, result: CheckResult)] = []
+            for await (check, outcome) in await request.value {
+                ended(check, outcome)
+                if case .finished(let result) = outcome { results.append((check, result)) }
+            }
+            await earlierRound?.value
+            // A check that was changed or deleted meanwhile does not count.
+            for (check, result) in results where self.checks.contains(check) { failures.count(result, of: check) }
+            failuresWereCounted()
+        }
+    }
+
+    // MARK: Notifications
+
+    /// The failures to notify about.
+    var failuresToNotify: Set<CheckFailure> {
+        Set(checks.compactMap { $0.notifiesWhenFailing ? failing[$0.id] : nil })
+    }
+
+    /// The failures whose row the user has in full view.
+    var failuresInSight: Set<CheckFailure> { Set(rows.allObjects.compactMap { $0.shown.flatMap(failure(drawnAs:)) }) }
+
+    /// The failure a row in sight tells about: it has to have drawn the newest
+    /// result, and that one failed.
+    func failure(drawnAs run: LastRun) -> CheckFailure? {
+        guard run.result.verdict == .failed, lastRuns[run.check.id] == run else { return nil }
+        return failing[run.check.id]
     }
 }

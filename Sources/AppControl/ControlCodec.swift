@@ -25,6 +25,7 @@ public enum ControlCodec {
         let follow: Bool?
         let refresh: Bool?
         var attempt: String? = nil
+        var newName: String? = nil
     }
 
     /// The create request has its own shape; the other operations keep theirs.
@@ -47,7 +48,8 @@ public enum ControlCodec {
             profile: request.profile,
             follow: request.follow ? true : nil,
             refresh: request.refresh ? true : nil,
-            attempt: request.attempt
+            attempt: request.attempt,
+            newName: request.newName
         ))
     }
 
@@ -79,6 +81,20 @@ public enum ControlCodec {
             }
             return ControlRequest(operation: .showProfile, profile: profile)
         }
+        if operation == .renameProfile {
+            // Strict: the envelope, one profile selector and the new name.
+            guard case .object(let envelope)? = try? JSONScanner.parse(data, maxDepth: 2),
+                  Set(envelope.keys) == ["version", "operation", "profile", "newName"],
+                  let profile = string(envelope["profile"]), let newName = string(envelope["newName"]),
+                  !profile.isEmpty, profile.utf8.count <= ControlContract.maximumSelectorBytes,
+                  !newName.isEmpty, newName.utf8.count <= ControlContract.maximumSpecFieldBytes
+            else {
+                throw ControlDecodeError.malformed
+            }
+            return ControlRequest(operation: .renameProfile, profile: profile, newName: newName)
+        }
+        // Only a rename has a new name.
+        guard body.newName == nil else { throw ControlDecodeError.malformed }
         if operation == .connectTracked || operation == .disconnectAttempt || operation == .quitGuarded {
             return try decodeTracked(operation, data)
         }
@@ -212,7 +228,7 @@ public enum ControlCodec {
     private enum Kind: String, Codable {
         case statusBegin, profileStatus, logsBegin, profileLog, end, logEvent, actionBegin, stateEvent, actionResult
         case followEnd, profileCreated, helperBegin, helperEvent, helperResult, quitAccepted, profileSettings, error
-        case trackedBegin, quitRefused
+        case trackedBegin, quitRefused, profileRenamed
     }
 
     private struct ResponseBody: Codable {
@@ -226,6 +242,7 @@ public enum ControlCodec {
         var state: ControlStateEvent?
         var result: ControlActionResult?
         var created: ControlProfileCreated?
+        var renamed: ControlProfileRenamed?
         var settings: ControlProfileSettings?
         var helper: ControlHelperState?
         var helperResult: ControlHelperResult?
@@ -277,6 +294,9 @@ public enum ControlCodec {
         case .profileCreated(let created):
             body = ResponseBody(.profileCreated)
             body.created = created
+        case .profileRenamed(let renamed):
+            body = ResponseBody(.profileRenamed)
+            body.renamed = renamed
         case .helperBegin(let helper):
             body = ResponseBody(.helperBegin)
             body.helper = helper
@@ -350,6 +370,9 @@ public enum ControlCodec {
         case .profileCreated:
             guard let created = body.created else { throw ControlDecodeError.malformed }
             return .profileCreated(created)
+        case .profileRenamed:
+            guard let renamed = body.renamed else { throw ControlDecodeError.malformed }
+            return .profileRenamed(renamed)
         case .helperBegin:
             guard let helper = body.helper else { throw ControlDecodeError.malformed }
             return .helperBegin(helper)

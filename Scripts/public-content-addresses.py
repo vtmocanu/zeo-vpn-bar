@@ -21,6 +21,10 @@ ALLOWED = {
     "Sources/ZeoVPNHelper/Networking/RoutePreprocessing.swift": frozenset({
         "127.0.0.0/8", "169.254.0.0/16", "fe80::/10",
     }),
+    # The app's copy of the helper's ranges above; a test holds them equal.
+    "Sources/VPNRuntime/RouteOverlap.swift": frozenset({
+        "127.0.0.0/8", "169.254.0.0/16", "fe80::/10",
+    }),
     "Tests/ZeoVPNHelperCoreTests/DNSCandidateSelectionTests.swift": frozenset({
         "169.254.1.53", "169.254.255.53", "fe80::53", "febf::53",
         "127.0.0.53", "169.254.0.0/16",

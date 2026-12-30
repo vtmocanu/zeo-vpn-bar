@@ -194,9 +194,13 @@ struct RouteReportDisplayTests {
         details.endedNetwork = EndedNetworkSummary(attemptID: AttemptID(), report: try report(retained: 1), cleanupConfirmed: false)
         h.model.connectionDetails[profile.id] = details
         #expect(h.model.popoverRows.first?.warning == "Route cleanup not confirmed (last seen: 1 protection route)")
+        // A hidden profile shows as long as it warns of that.
+        #expect(await h.model.setHiddenInPopup(true, for: profile.id) == nil)
+        #expect(h.model.popoverDisplay.content != .allHidden)
         details.endedNetwork?.cleanupConfirmed = true
         h.model.connectionDetails[profile.id] = details
         #expect(h.model.popoverRows.first?.warning == nil)
+        #expect(h.model.popoverDisplay.content == .allHidden)
         var running = RuntimeConnectionDetails(attemptID: AttemptID())
         running.endedNetwork = EndedNetworkSummary(attemptID: AttemptID(), report: nil, cleanupConfirmed: false)
         h.model.connectionDetails[profile.id] = running

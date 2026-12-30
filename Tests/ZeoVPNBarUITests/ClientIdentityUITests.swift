@@ -28,13 +28,22 @@ struct ClientIdentityUITests {
     enum ProbeFailure: Error { case missingSecret }
 
     static func observedModel(paths: ProfileStorePaths, store: ProfileStore,
-                              adapter: any EngineAdapter = M8EngineAdapter()) -> (AccRig, AppModel) {
+                              adapter: any EngineAdapter = M8EngineAdapter(),
+                              notifications: FakeDelivery? = nil,
+                              helper: (any HelperLeaseService)? = nil) -> (AccRig, AppModel) {
         let rig = AccRig.make(paths: paths)
         let dependencies = rig.dependencies
-        let model = AppModel(dependencies: AppDependencies(profileStore: store,
-            credentialStore: dependencies.credentialStore, helperLeaseService: dependencies.helperLeaseService,
+        var observed = AppDependencies(profileStore: store,
+            credentialStore: dependencies.credentialStore, helperLeaseService: helper ?? dependencies.helperLeaseService,
             helperStatusSource: dependencies.helperStatusSource, adapters: EngineAdapterRegistry(adapters: [adapter]),
-            clock: dependencies.clock, timeouts: dependencies.timeouts))
+            clock: dependencies.clock, timeouts: dependencies.timeouts)
+        if let notifications { observed.notifications = { notifications } }
+        let model = AppModel(dependencies: observed)
+        if notifications != nil {
+            // As the app does at launch.
+            model.notificationSettle = {}
+            model.notifications.activate { [weak model] in model?.openFromNotification($0) }
+        }
         return (rig, model)
     }
 
@@ -350,9 +359,7 @@ struct ClientIdentityUITests {
         await h.model.replaceSavedCredential(profile.id)
         #expect(await eventually { h.model.promptedSlots(profile.id).map(\.id) == [slot.id] })
         let second = try #require(await h.model.coordinator.state(of: profile.id).attemptID)
-        let submitted = h.model.submitCredential(profileID: profile.id, slotID: slot.id,
-                                                 secret: accSecret(newPassphrase), remember: false)
-        await submitted?.value
+        await h.model.answer(profile.id, slot: slot.id, secret: accSecret(newPassphrase), remember: false)
         #expect(await eventually { h.engine.session(second)?.startedCredentialMatches == [slot.id: true] })
         let accepted = try #require(h.engine.session(second))
         accepted.emit(.authenticated)

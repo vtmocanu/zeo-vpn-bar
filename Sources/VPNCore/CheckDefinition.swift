@@ -22,6 +22,8 @@ public enum CheckValidationError: Error, Equatable, Sendable {
     case invalidPrefix
     /// An address no check may be sent to; see ``CheckDestination``.
     case destinationNotAllowed
+    /// Only a check with a schedule and an expected result can start failing.
+    case cannotNotify
 }
 
 /// A test the user defined for this Mac: what to try, and optionally the
@@ -33,6 +35,14 @@ public struct CheckDefinition: Hashable, Sendable {
         case resolverQuery(resolver: IPAddressLiteral, name: DNSDomain, expect: LookupExpectation?)
         /// The name, asked of whichever resolver this Mac uses at that moment.
         case systemLookup(name: DNSDomain, expect: LookupExpectation?)
+
+        /// Without an expectation no run passes or fails.
+        public var hasExpectation: Bool {
+            switch self {
+            case .tcpConnect(_, let expect): expect != nil
+            case .resolverQuery(_, _, let expect), .systemLookup(_, let expect): expect != nil
+            }
+        }
     }
 
     public enum ConnectExpectation: String, Hashable, Sendable, CaseIterable {
@@ -69,6 +79,8 @@ public struct CheckDefinition: Hashable, Sendable {
     public let timeout: Timeout
     /// Nil runs the check only when asked.
     public let schedule: Schedule?
+    /// The user wants a notification when this check starts failing.
+    public let notifiesWhenFailing: Bool
     public let scope: Scope
 
     /// Refuses a typed address no check may be sent to, and a name that is an
@@ -76,8 +88,9 @@ public struct CheckDefinition: Hashable, Sendable {
     /// known.
     public init(
         id: CheckID = CheckID(), revision: CheckRevision = CheckRevision(), kind: Kind,
-        timeout: Timeout = .three, schedule: Schedule? = nil
+        timeout: Timeout = .three, schedule: Schedule? = nil, notifiesWhenFailing: Bool = false
     ) throws {
+        guard !notifiesWhenFailing || schedule != nil && kind.hasExpectation else { throw CheckValidationError.cannotNotify }
         switch kind {
         case .tcpConnect(let endpoint, _):
             if let address = IPAddressLiteral(rawValue: endpoint.host), !CheckDestination.isAllowed(address) {
@@ -94,6 +107,7 @@ public struct CheckDefinition: Hashable, Sendable {
         self.kind = kind
         self.timeout = timeout
         self.schedule = schedule
+        self.notifiesWhenFailing = notifiesWhenFailing
         scope = .thisMac
     }
 

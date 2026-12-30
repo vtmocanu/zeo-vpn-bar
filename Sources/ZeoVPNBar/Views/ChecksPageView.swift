@@ -74,6 +74,7 @@ struct ChecksPageView: View {
                             Button("Edit…") { openForm(check) }
                             Button("Delete…", role: .destructive) { deleting = check }
                         }
+                        .background(CheckRowProbe(model: model, run: model.running[check.id] == nil ? model.lastRuns[check.id] : nil))
                     }
                 }
                 .pageCard()
