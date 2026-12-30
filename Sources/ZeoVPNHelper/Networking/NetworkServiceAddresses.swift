@@ -46,7 +46,8 @@ enum NetworkServiceAddresses {
 
     static let patterns = [
         "State:/Network/Global/(DNS|IPv4|IPv6)",
-        "(State|Setup):/Network/Service/[^/]+/(DNS|IPv4|IPv6)",
+        "State:/Network/Service/[^/]+/(DNS|IPv4|IPv6)",
+        "Setup:/Network/Service/[^/]+/(DNS|IPv4|IPv6)",
     ]
 
     /// Collects from one snapshot, by key:

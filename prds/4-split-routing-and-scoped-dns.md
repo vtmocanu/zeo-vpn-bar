@@ -180,7 +180,7 @@ Acceptance examples (documentation prefixes and `.test` domains):
 - Ownership evidence: matching fields plus `RTF_PROTO1` never prove exclusive creation. A protection route is deleted only when its journal record is in phase `applied` and every field verifies. A record still in phase `intent` (crash after intent, before the outcome was journaled) is ambiguous: the route, if present, is left, and reported in diagnostics and the troubleshooting guide.
 - Resolver ownership: the journal stores a digest of the value the helper wrote. Removal, including startup and prefix sweeps, deletes a key only when its current value matches that digest; a key with the helper's prefix that is unjournaled or changed by another session is preserved and reported.
 - A configd restart (store session invalidated) re-adds every live resolver entry.
-- Source-scan rule (`RepositorySourceScanTests`): only the applier files may reference `RTM_ADD`, `RTM_DELETE`, `RTM_CHANGE`, `SCDynamicStoreSetValue`, `SCDynamicStoreAddTemporaryValue`, `SCDynamicStoreRemoveValue`; `State:/Network/Global/` writes and `Setup:` keys are banned everywhere.
+- Source-scan rule (`RepositorySourceScanTests`): only the applier files may reference `RTM_ADD`, `RTM_DELETE`, `RTM_CHANGE`, `SCDynamicStoreSetValue`, `SCDynamicStoreAddTemporaryValue`, `SCDynamicStoreRemoveValue`; `State:/Network/Global/` writes are banned everywhere, and `Setup:` keys too, except in the one file that reads them for the check of the tunnel's own address.
 
 ### Lease journal v3 and recovery (helper)
 
