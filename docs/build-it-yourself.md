@@ -105,7 +105,7 @@ Do this before you replace the app, change its identifier or team, or delete it.
 4. Turn off "Open Zeo VPN Bar when I log in" if it is on, and quit the app.
 5. Only now replace or delete the app.
 
-If the old app is deleted first, its helper can stay registered with macOS and keep running. An app with another team or another identifier cannot work with that helper. That is so even if only the identifier is different and the team is the same: the helper then refuses the app. This is safe, but you only see a helper that does not answer. Put the old app back and remove its helper there. If the old app no longer starts because its 7 days are over, build it again with the same identifier first.
+If the old app is deleted first, its helper can stay registered with macOS and keep running. An app with another team or another identifier cannot work with that helper. That is so even if only the identifier is different and the team is the same: the helper then refuses the app. This is safe, but you only see a helper that does not answer. Put the old app back and remove its helper there. If the old app no longer starts because its 7 days are over, build it again with the same team and the same identifier first.
 
 Removing the helper keeps its records in `/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar.helper`.
 
