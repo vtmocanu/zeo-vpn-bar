@@ -4,6 +4,11 @@
 A stub broker (this file, run with --stub-broker) speaks the broker's pipe
 protocol; a fake host answers every external tool. Run with
 `task test:live-session-runner`.
+
+Without arguments the tests are spread over WORKERS processes, because most of
+their time is waiting. Every test runs exactly once: the parent compares what
+each process ran with the full list. With arguments (a test name, -v) they run
+in this process, as unittest does.
 """
 
 import faulthandler
@@ -23,7 +28,7 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
@@ -4492,7 +4497,247 @@ class GuardedResult(unittest.TextTestResult):
         faulthandler.cancel_dump_traceback_later()
 
 
+WORKERS = 4
+
+
+def test_names():
+    """Every test of this file, as unittest finds them."""
+    def names(suite):
+        for item in suite:
+            if isinstance(item, unittest.TestSuite):
+                yield from names(item)
+            else:
+                yield ".".join(item.id().split(".")[-2:])
+    return list(names(unittest.defaultTestLoader.loadTestsFromModule(sys.modules["__main__"])))
+
+
+def run_worker(record, names):
+    """Runs `names` here and writes which ones finished, and whether all passed."""
+    finished = []
+
+    class Recorded(GuardedResult):
+        def stopTest(self, test):
+            super().stopTest(test)
+            finished.append(".".join(test.id().split(".")[-2:]))
+
+    suite = unittest.defaultTestLoader.loadTestsFromNames(names, sys.modules["__main__"])
+    result = unittest.TextTestRunner(resultclass=Recorded).run(suite)
+    passed = result.wasSuccessful() and not result.skipped and not result.expectedFailures
+    Path(record).write_text(json.dumps({"finished": finished, "passed": passed}))
+    return 0 if passed else 1
+
+
+def problems(expected, records):
+    """What is wrong with the workers' records; empty only when every expected test ran once and all passed."""
+    found, finished = [], []
+    for number, (code, record) in enumerate(records):
+        if code != 0:
+            found.append(f"process {number} exited {code}")
+        if record is None:
+            found.append(f"process {number} left no record")
+            continue
+        if record["passed"] is not True:
+            found.append(f"process {number} reports a failure")
+        finished += record["finished"]
+    if sorted(finished) != sorted(expected):
+        missing, extra = sorted(set(expected) - set(finished)), len(finished) - len(set(finished))
+        found.append(f"{len(finished)} tests ran, {len(expected)} expected; not run: {missing[:5]}; repeated: {extra}")
+    if not expected or len(set(expected)) != len(expected):
+        found.append("the list of tests is empty or names one twice")
+    return found
+
+
+def wait_unreaped(processes):
+    """Returns once every process has ended, without reaping any: its number, and its group's, stays reserved."""
+    with closing(select.kqueue()) as queue:
+        waiting = 0
+        for process in processes:
+            try:
+                queue.control([select.kevent(process.pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                                             select.KQ_NOTE_EXIT)], 0)
+                waiting += 1
+            except ProcessLookupError:
+                pass  # it has ended already
+        while waiting:
+            waiting -= len(queue.control(None, waiting))
+
+
+def group_members(leader):
+    """The processes of the group `leader` leads that have not ended."""
+    listing = subprocess.run(["/bin/ps", "-axo", "pid=,pgid=,stat="], capture_output=True, text=True, check=True).stdout
+    rows = [line.split() for line in listing.splitlines()]
+    return [int(pid) for pid, group, state in rows if int(group) == leader and not state.startswith("Z")]
+
+
+def end_group(process):
+    """Ends the process group `process` leads, proves that nobody in it is left, and only then reaps the leader.
+
+    `process` must not have been reaped: until then no other group can have its number. An error from the signal proves
+    nothing (a group of ended processes answers EPERM too), so the process list decides.
+    """
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    deadline = time.monotonic() + 10
+    while left := group_members(process.pid):
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"processes {left} of a test group could not be ended")
+        time.sleep(0.05)
+    process.wait()
+
+
+def run_together(commands, logs):
+    """Runs `commands` at once, each writing to its log, and returns their exit codes.
+
+    Whatever goes wrong, a command that cannot start or one that dies before its children included, nothing of the
+    groups they lead is left when this returns. It raises when that cannot be shown.
+    """
+    started, failures = [], []
+    try:
+        for command, log in zip(commands, logs):
+            with open(log, "wb") as out:
+                started.append(subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                                start_new_session=True))
+        wait_unreaped(started)
+    finally:
+        for process in started:
+            try:
+                end_group(process)
+            except (RuntimeError, subprocess.CalledProcessError) as error:
+                failures.append(str(error))
+        if failures:
+            raise RuntimeError("; ".join(failures))
+    return [process.returncode for process in started]
+
+
+def run_all():
+    names, started = test_names(), time.monotonic()
+    with tempfile.TemporaryDirectory() as folder:
+        files = [(Path(folder) / f"{number}.json", Path(folder) / f"{number}.log") for number in range(WORKERS)]
+        codes = run_together([[sys.executable, "-I", str(Path(__file__).resolve()), "--worker", str(record), *names[number::WORKERS]]
+                              for number, (record, _) in enumerate(files)], [log for _, log in files])
+        records = []
+        for (record, log), code in zip(files, codes):
+            sys.stdout.write(log.read_text(errors="replace"))
+            try:
+                records.append((code, json.loads(record.read_text())))
+            except (OSError, ValueError):
+                records.append((code, None))
+    found = problems(names, records)
+    for line in found:
+        print(f"FAILED: {line}")
+    print(f"Ran all {len(names)} tests once in {WORKERS} processes, {time.monotonic() - started:.1f} s: "
+          + ("FAILED" if found else "OK"))
+    return 1 if found else 0
+
+
+class SplitRunTests(unittest.TestCase):
+    """The check that lets the tests run in several processes."""
+
+    ONE, TWO = {"finished": ["A.a", "A.c"], "passed": True}, {"finished": ["A.b"], "passed": True}
+    ALL = ["A.a", "A.b", "A.c"]
+
+    def test_every_test_once_and_passed_is_accepted(self):
+        self.assertEqual(problems(self.ALL, [(0, self.ONE), (0, self.TWO)]), [])
+
+    def test_anything_else_is_refused(self):
+        one, two = (0, self.ONE), (0, self.TWO)
+        for name, expected, records in (
+            ("a test did not run", self.ALL, [one, (0, {"finished": [], "passed": True})]),
+            ("a test ran twice", self.ALL, [one, two, two]),
+            ("a test nobody expected", self.ALL[:2], [one, two]),
+            ("a process failed", self.ALL, [one, (1, self.TWO)]),
+            ("a process died without a record", self.ALL, [one, two, (0, None)]),
+            ("a failure with exit 0", self.ALL, [one, (0, dict(self.TWO, passed=False))]),
+            ("no tests at all", [], [(0, {"finished": [], "passed": True})]),
+            ("one name twice", ["A.a", "A.a"], [(0, {"finished": ["A.a", "A.a"], "passed": True})]),
+        ):
+            with self.subTest(name):
+                self.assertNotEqual(problems(expected, records), [])
+
+    def together(self, *commands):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.pids = Path(folder.name) / "pids"
+        return run_together([[part.replace("PIDS", str(self.pids)) for part in command] for command in commands],
+                            [Path(folder.name) / str(number) for number in range(len(commands))])
+
+    def assert_ended(self, count=1):
+        pids = self.pids.read_text().split()
+        self.assertEqual(len(pids), count)
+        for pid in map(int, pids):
+            deadline = time.monotonic() + 5  # launchd reaps an orphan a moment after it was killed
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.02)
+            else:
+                self.fail(f"process {pid} is still there")
+
+    def test_a_group_is_signalled_only_while_its_leader_is_unreaped(self):
+        real, seen = os.killpg, []
+
+        def watched(group, number):
+            state = subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(group)], capture_output=True, text=True).stdout.strip()
+            seen.append(state[:1])
+            real(group, number)
+
+        os.killpg = watched
+        self.addCleanup(setattr, os, "killpg", real)
+        self.assertEqual(self.together(["/bin/sh", "-c", "exit 0"], ["/bin/sh", "-c", "sleep 0.3"]), [0, 0])
+        self.assertEqual(seen, ["Z", "Z"])  # ended, but still holding their numbers
+
+    def test_a_group_that_cannot_be_ended_is_an_error(self):
+        real = globals()["group_members"]
+        clock = iter(range(0, 1000, 6))
+        globals()["group_members"] = lambda leader: [leader]
+        self.addCleanup(globals().__setitem__, "group_members", real)
+        monotonic = time.monotonic
+        time.monotonic = lambda: next(clock)
+        try:
+            with self.assertRaisesRegex(RuntimeError, "could not be ended"):
+                self.together(["/bin/sh", "-c", "exit 0"])
+        finally:
+            time.monotonic = monotonic
+
+    def test_a_process_that_dies_before_its_child_takes_the_child_along(self):
+        started = time.monotonic()
+        codes = self.together(["/bin/sh", "-c", "sleep 30 & echo $! >PIDS; kill -9 $$"], ["/bin/sh", "-c", "exit 0"])
+        self.assertEqual(codes, [-signal.SIGKILL, 0])  # which fails the check
+        self.assert_ended()
+        self.assertLess(time.monotonic() - started, 20)  # ended, not waited for
+
+    def test_a_process_that_ends_early_does_not_cut_off_the_others(self):
+        codes = self.together(["/bin/sh", "-c", "exit 3"], ["/bin/sh", "-c", "echo $$ >PIDS; sleep 0.5; exit 4"])
+        self.assertEqual(codes, [3, 4])
+        self.assert_ended()
+
+    def test_a_process_that_cannot_start_leaves_none_behind(self):
+        real, waiting = subprocess.Popen, self
+
+        class SecondWaits(real):
+            def __init__(self, command, **options):
+                if command[0] == "/nonexistent":
+                    deadline = time.monotonic() + 10
+                    while not (waiting.pids.exists() and waiting.pids.read_text().endswith("\n")) and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                super().__init__(command, **options)
+
+        subprocess.Popen = SecondWaits
+        self.addCleanup(setattr, subprocess, "Popen", real)
+        with self.assertRaises(FileNotFoundError):
+            self.together(["/bin/sh", "-c", "echo $$ >PIDS; sleep 30"], ["/nonexistent"])
+        self.assert_ended()
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--worker"]:
+        sys.exit(run_worker(sys.argv[2], sys.argv[3:]))
+    if len(sys.argv) == 1:
+        sys.exit(run_all())
     if sys.argv[1:2] == ["--stub-broker"]:
         stub_broker(sys.argv[2])
         sys.exit(0)
