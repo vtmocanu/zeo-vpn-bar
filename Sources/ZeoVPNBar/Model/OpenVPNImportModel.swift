@@ -20,12 +20,15 @@ final class OpenVPNImportModel: Identifiable {
         case failed(String)
     }
 
-    static let keyNote = "Zeo has stored the key in your Keychain. The file still contains it; delete the file if you do not need it."
+    static let keyNote = "Zeo has stored the key in your Keychain. The file that it came from still contains it; delete that file if you do not need it."
+    static let savedNote = "The VPN is saved."
 
     private(set) var stage = Stage.reading
     /// The reason why a chosen part was not taken.
     private(set) var partMessage: String?
     private(set) var isSaving = false
+    /// What the window says after the import was saved.
+    private(set) var endNote = savedNote
     var name = ""
     /// The profile that gets a new import, or nil for a new profile.
     let replacing: ProfileID?
@@ -97,6 +100,7 @@ final class OpenVPNImportModel: Identifiable {
                 result.settings,
                 certificate: ClientIdentityDetails(name: result.certificateName, expires: result.certificateExpires),
                 needsPassphrase: result.clientKeyNeedsPassphrase, now: app.certificateDate(), calendar: app.certificateCalendar()))
+            if result.settings.clientCertificate != nil || result.settings.controlKeyKind != nil { endNote = Self.keyNote }
             imported = consume result
         } catch { refuse(error) }
     }
@@ -113,7 +117,7 @@ final class OpenVPNImportModel: Identifiable {
         do {
             let id: ProfileID
             if let replacing {
-                _ = try await openVPN.replace(replacing, with: result)
+                try await openVPN.replace(replacing, with: result)
                 id = replacing
             } else {
                 id = try await openVPN.add(result, name: name).id

@@ -12,6 +12,9 @@ struct OpenVPNImportDisplay: Equatable, Sendable {
     let certificateWarns: Bool
     /// Before the user saves: this is what they accept with it.
     let warnings: [String]
+    /// Networks and names that the file sends through the VPN. The server can
+    /// name more when it is connected.
+    let throughVPN: [String]
     let notApplied: [String]
     let notNeeded: [String]
 
@@ -33,6 +36,11 @@ struct OpenVPNImportDisplay: Equatable, Sendable {
             certificate = name + ". " + (expiry.text(in: calendar.timeZone) ?? CertificateCardDisplay.noExpiry) + "."
             certificateWarns = expiry.warns
         }
+
+        throughVPN = settings.routes.map { "Network " + $0.rawValue }
+            + settings.excludedRoutes.map { "Not network " + $0.rawValue }
+            + settings.dnsDomains.map { "Names under " + $0.rawValue }
+            + settings.dnsServers.map { "DNS server " + $0.rawValue }
 
         var warnings = Self.oldSettings(settings).map { [$0] } ?? []
         if settings.notes.contains(.serverMarkDemanded) {

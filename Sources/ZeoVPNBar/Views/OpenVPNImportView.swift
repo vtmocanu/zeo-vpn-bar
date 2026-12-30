@@ -47,7 +47,7 @@ struct OpenVPNImportView: View {
             OpenVPNList(title: "What is wrong", lines: lines)
             if hasMore { EditorNote("There is more. These are the first ones.") }
         case .review(let display): review(display)
-        case .saved: Text(verbatim: OpenVPNImportModel.keyNote).fixedSize(horizontal: false, vertical: true)
+        case .saved: Text(verbatim: model.endNote).fixedSize(horizontal: false, vertical: true)
         case .failed(let text): Text(verbatim: text).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -92,6 +92,7 @@ struct OpenVPNImportView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            if !display.throughVPN.isEmpty { OpenVPNList(title: "Through this VPN", lines: display.throughVPN) }
             if !display.notApplied.isEmpty { OpenVPNList(title: "Not applied", lines: display.notApplied) }
             if !display.notNeeded.isEmpty {
                 EditorGroup(title: "Not needed") { EditorNote(display.notNeeded.joined(separator: ", ")) }

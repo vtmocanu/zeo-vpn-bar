@@ -44,6 +44,7 @@ struct OpenVPNImportModelTests {
         #expect(harness.model.profiles.isEmpty)
         await model.save()
         guard case .saved(let id) = model.stage else { Issue.record("not saved: \(model.stage)"); return }
+        #expect(model.endNote == OpenVPNImportModel.keyNote)
         #expect(harness.model.profiles.map(\.id) == [id])
         #expect(harness.model.profiles.first?.backend == .openVPN)
         guard case .complete = harness.model.openVPNStates[id] else { Issue.record("not complete"); return }
@@ -117,6 +118,8 @@ struct OpenVPNImportModelTests {
         await again.open(try write(Self.text("remote b.example.com 443 tcp"), "Other.ovpn", in: harness))
         await again.save()
         #expect(again.stage == .saved(id))
+        // There was no key, so nothing is said about one.
+        #expect(again.endNote == OpenVPNImportModel.savedNote)
         #expect(harness.model.profiles.map(\.displayName) == ["Work VPN"])
         #expect(harness.model.profiles.first?.endpoints.map(\.host) == ["vpn.example.com", "b.example.com"])
     }
@@ -144,6 +147,18 @@ struct OpenVPNImportModelTests {
         let display = try #require(review(model))
         #expect(display.warnings.filter { $0.contains("old settings") && $0.contains("AES-CBC") && $0.contains("compression") }.count == 1)
         #expect(display.notApplied.contains { $0.hasPrefix("All traffic through the VPN") })
+    }
+
+    @Test("the networks and names of the file are shown before Save")
+    func throughVPN() async throws {
+        let harness = try await UIHarness.make(openVPN: true)
+        let model = OpenVPNImportModel(app: harness.model)
+        await model.open(try write(Self.text(
+            "route 192.0.2.0 255.255.255.0", "route 203.0.113.0 255.255.255.0 net_gateway",
+            "dhcp-option DOMAIN example.com", "dhcp-option DNS 192.0.2.53"), in: harness))
+        #expect(review(model)?.throughVPN == [
+            "Network 192.0.2.0/24", "Not network 203.0.113.0/24", "Names under example.com", "DNS server 192.0.2.53",
+        ])
     }
 
     @Test("without the engine nothing offers an import")

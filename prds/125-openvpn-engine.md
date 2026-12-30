@@ -210,7 +210,7 @@ Every milestone is safe to merge alone, with the switch off.
 
 **Blocked by:** none
 
-- [ ] "OpenVPN file" in the first-run window and "New VPN" opens a file dialog, then a window with the servers, the certificate, the warnings, what is not needed and what is not applied.
+- [ ] "OpenVPN file" in the first-run window and "New VPN" opens a file dialog, then a window with the servers, the certificate, the networks and names of the file, the warnings, what is not needed and what is not applied.
 - [ ] Save stores the settings, and the keys only in the Keychain. Deleting the profile deletes them. A failed save leaves neither.
 - [ ] A refused file saves nothing and names each option with its line.
 - [ ] The profile's page and the editor show the server, the user name, the certificate's expiry and the old-settings line. Connect says that the engine is not included yet.
@@ -251,7 +251,7 @@ Every milestone is safe to merge alone, with the switch off.
 - [ ] The fixture server records what it receives: after a challenge, a retry and a reconnect it never sees an earlier password or code again.
 - [ ] A rejected sign-in forgets nothing by itself, tries no other server and does not repeat.
 - [ ] No secret is in arguments, environment, files, logs, crash reports or anything that the helper receives, shown by a test that searches for marker values.
-- [ ] A remembered password and key passphrase are bound to the servers and the way the server is recognised, with a label of their own and without the import ID. The same server with another authority gives no saved password; a new import of the same file keeps it.
+- [ ] A remembered password and key passphrase are bound to the servers, the way the server is recognised, and the same encryption settings as the keys, with a label of their own and without the import ID. A changed file that weakens the encryption gives no saved password, also for a profile without a key. The same server with another authority gives no saved password; a new import of the same file keeps it.
 
 ### M5: Staying connected
 

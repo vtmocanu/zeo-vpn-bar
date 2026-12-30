@@ -134,7 +134,8 @@ import VPNCore
         let rig = try Rig()
         let (store, openVPN) = try await rig.start()
         let id = try await openVPN.add(imported("a.example.com"), name: "Work VPN").id
-        guard case .complete(let record) = try await openVPN.replace(id, with: imported("b.example.com", key: "second")) else {
+        try await openVPN.replace(id, with: imported("b.example.com", key: "second"))
+        guard case .complete(let record) = try await openVPN.status(of: id) else {
             Issue.record("not complete"); return
         }
         #expect(try await store.profile(id: id)?.displayName == "Work VPN")
