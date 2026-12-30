@@ -63,6 +63,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Fixed
 
+- The small buttons in the popover, such as "3 hidden" and "Details", were blue on a translucent background and hard to read. They now have the colour of the other text, on a shape of their own.
 - A VPN server can no longer give the tunnel the address of one of this Mac's DNS servers or routers. The connection ends with the message about invalid network settings.
 - The privileged helper keeps its copy of the VPN runner private until the copy has passed its signature check, and refuses a runner file with a second hard link.
 - A second copy of the app, or the app in another user's session, can no longer stop a VPN of the first copy by cleaning up its helper lease or by removing the helper. Remove Helper and Resume Helper say when another copy is in the way.
