@@ -15,6 +15,7 @@ extension AppModel {
         loginItemPublishedRead = read
         if loginItemStatus != status { loginItemFailedChange = nil }
         loginItemStatus = status
+        if status != .on { reconnect.withdrawAllLoginStarts() }
     }
 
     /// Turns the login item on or off, one change at a time. The state read
@@ -29,7 +30,9 @@ extension AppModel {
         let service = dependencies.loginItem
         switch (value, loginItemStatus) {
         case (true, .off): await service.turnOn()
-        case (false, .on): await service.turnOff()
+        case (false, .on):
+            reconnect.withdrawAllLoginStarts()
+            await service.turnOff()
         default: return
         }
         await refreshLoginItem()

@@ -6,6 +6,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Added
 
+- Connect at login: an option for each profile connects it after you log in, one VPN after the other. It shows only on versions of macOS where the app was tested to recognise a login. See [Connect at login](docs/usage.md#connect-at-login).
 - `zeovpn status --json` says in `app.openedAtLogin` whether macOS opened the app at login. See [Usage](docs/usage.md).
 - A password or passphrase that is half typed in the main window is emptied when the screen locks or the Mac goes to sleep, and a refused entry shows its reason next to its field. See [Typed text](docs/credentials.md#typed-text).
 - A badge on the menu bar shield, and a line in the popover, while the last result of a check is failed. See [Usage](docs/usage.md).

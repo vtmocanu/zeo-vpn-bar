@@ -209,6 +209,14 @@ final class AppModel {
 
     /// See ``LaunchMark``.
     @ObservationIgnored var openedAtLogin: Bool?
+    @ObservationIgnored var loginMarkIsMeasured = LaunchMark.isMeasured(ProcessInfo.processInfo.operatingSystemVersion)
+    /// The clock and the wait of the starts at login; tests replace them
+    /// before the model starts.
+    @ObservationIgnored var loginNow: @Sendable () -> ContinuousClock.Instant = { .now }
+    @ObservationIgnored var loginSleep: @Sendable (Duration) async -> Void = {
+        try? await Task.sleep(for: $0, clock: .continuous)
+    }
+    @ObservationIgnored var loginInterval: Duration = .seconds(2)
     /// What macOS reported last; nil before the first read.
     var loginItemStatus: LoginItemStatus?
     var loginItemIsChanging = false
@@ -353,6 +361,7 @@ final class AppModel {
     func start() async {
         guard !started else { return }
         started = true
+        let launchedAt = loginNow()
         // A file of its own: checks work in whatever state the profiles are.
         checks?.failuresWereCounted = { [weak self] in self?.applyNotificationChecks() }
         await checks?.start()
@@ -367,6 +376,7 @@ final class AppModel {
             Task { @MainActor in await self?.keychainMayHaveUnlocked() }
         }
         observeCertificateDates()
+        planLoginConnects(launchedAt: launchedAt)
     }
 
     /// Loads both stores. Cleanup resumes only when the profiles and the

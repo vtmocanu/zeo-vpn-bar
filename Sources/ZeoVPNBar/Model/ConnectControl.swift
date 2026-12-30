@@ -125,11 +125,13 @@ extension AppModel {
 
     /// The runtime admits the attempt only while `permit` is valid. An
     /// automatic one was already recorded by the supervisor and writes the
-    /// profile's message only while the supervisor says it owns it.
+    /// profile's message only while the supervisor says it owns it. With a
+    /// `deadline`, for a start at login, the runtime admits none from then on;
+    /// that is `withdrawn` too, with a permit that is still valid.
     @discardableResult
     func startAttempt(
         _ profileID: ProfileID, promptingFor slots: Set<CredentialSlotID>, attemptID: AttemptID,
-        permit: ReconnectPermit, automatic: Bool = false
+        permit: ReconnectPermit, automatic: Bool = false, before deadline: ContinuousClock.Instant? = nil
     ) async -> AttemptStart {
         func show(_ message: UIMessage?) {
             guard !automatic || reconnect.ownsMessage(profileID, attemptID) else { return }
@@ -149,10 +151,11 @@ extension AppModel {
             connectionStarts[profileID] = remaining > 0 ? remaining : nil
         }
         let refusal: UIMessage
+        let now = loginNow
         do {
             let attempt = try await coordinator.connect(
                 profileID: profileID, promptingFor: slots, attemptID: attemptID,
-                refusingOwedCleanup: automatic, stillWanted: { permit.isValid }
+                refusingOwedCleanup: automatic, stillWanted: { permit.isValid && deadline.map { now() < $0 } != false }
             )
             show(nil)
             return .started(attempt)
@@ -169,7 +172,9 @@ extension AppModel {
             // A quit also withdraws every start; that reason says more.
             return refusal == .runtime(.appQuitting) ? .refused(refusal) : .withdrawn
         }
-        show(refusal)
+        if refusal == .runtime(.startWithdrawn) { return .withdrawn }
+        // A start at login waits on for that, and says so itself if in vain.
+        if deadline == nil || refusal != .runtime(.cleanupOwed) { show(refusal) }
         return .refused(refusal)
     }
 }

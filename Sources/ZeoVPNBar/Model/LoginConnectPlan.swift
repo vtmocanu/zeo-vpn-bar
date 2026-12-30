@@ -1,9 +1,10 @@
 import VPNCore
 
 /// Which profiles still wait to be connected after a login, and until when.
+/// They are started one after the other.
 ///
 /// It only decides. It starts nothing, reads no clock and sets no timer: the
-/// caller asks again when something changed and at the deadline.
+/// caller asks again every few seconds and at the given time.
 struct LoginConnectPlan: Equatable, Sendable {
     enum Launch: Equatable, Sendable {
         case confirmedLogin
@@ -11,11 +12,37 @@ struct LoginConnectPlan: Equatable, Sendable {
         case notConfirmed
     }
 
+    /// Whether a waiting profile can start now.
+    enum Readiness: Equatable, Sendable {
+        case ready
+        case notYet(Reason)
+        /// It is gone, or already has an attempt.
+        case out
+    }
+
+    enum Reason: Equatable, Sendable {
+        case control(ConnectControl)
+        case cleanupOwed
+        case noNetwork
+        case tooLate
+    }
+
+    /// How far the profile is that was started last.
+    enum Progress: Equatable, Sendable {
+        /// The runtime has not answered; it can still refuse.
+        case starting
+        /// Signing in. The next one waits, so that a phone never gets two
+        /// sign-in requests from here at once.
+        case connecting
+        /// Connected, ended, or waiting for something the user has to type.
+        case settled
+    }
+
     enum Step: Equatable, Sendable {
-        /// Start this profile now, then ask again. It is out of the plan: no
-        /// profile is started twice.
-        case start(ProfileID)
-        /// Nothing can start now. Ask again after a change or at this time.
+        /// Start this profile now, and not after `before`. It is out of the
+        /// plan: no profile is started twice.
+        case start(ProfileID, before: ContinuousClock.Instant)
+        /// Nothing can start now. Ask again soon, at the latest at this time.
         case wait(until: ContinuousClock.Instant)
         /// Nothing waits any more. These were not started in time.
         case finished([NotConnected])
@@ -23,60 +50,82 @@ struct LoginConnectPlan: Equatable, Sendable {
 
     struct NotConnected: Equatable, Sendable {
         let profileID: ProfileID
-        /// What the profile's control showed when the time was over.
-        let control: ConnectControl
+        let reason: Reason
     }
 
+    /// How long a profile waits to become ready once nothing else is starting.
     static let limit: Duration = .seconds(120)
+    /// Nothing starts later than this after the launch, however long the
+    /// profiles before it took. A Mac that slept meanwhile starts nothing.
+    static let overallLimit: Duration = .seconds(600)
 
-    let deadline: ContinuousClock.Instant
+    private let end: ContinuousClock.Instant
+    private(set) var deadline: ContinuousClock.Instant
     /// In the order of the profile list.
     private(set) var waiting: [ProfileID]
+    private var running: ProfileID?
 
     /// Nil when nothing may start: the launch is not a confirmed login, or no
     /// profile has the option.
     init?(launch: Launch, launchedAt: ContinuousClock.Instant, profiles: [ProfileID]) {
         guard launch == .confirmedLogin, !profiles.isEmpty else { return nil }
+        end = launchedAt.advanced(by: Self.overallLimit)
         deadline = launchedAt.advanced(by: Self.limit)
         waiting = profiles
     }
 
-    /// `control` is nil for a profile that no longer exists.
-    ///
-    /// Connect is offered only while the helper, the profile storage and the
-    /// cleanup records are ready, so the control stands for all of them.
-    mutating func step(at now: ContinuousClock.Instant, control: (ProfileID) -> ConnectControl?) -> Step {
-        let controls = waiting.compactMap { id in control(id).map { (id: id, control: $0) } }
-            // It already has an attempt, also one that is ending: out for good.
-            .filter { ![.cancel, .disconnect, .unavailable(.busy)].contains($0.control) }
-        waiting = controls.map(\.id)
-        guard now < deadline else {
-            waiting = []
-            return .finished(controls.map { NotConnected(profileID: $0.id, control: $0.control) })
+    mutating func step(
+        at now: ContinuousClock.Instant, readiness: (ProfileID) -> Readiness, progress: (ProfileID) -> Progress
+    ) -> Step {
+        let current = waiting.map { (id: $0, readiness: readiness($0)) }.filter { $0.readiness != .out }
+        waiting = current.map(\.id)
+        if let running {
+            switch progress(running) {
+            case .starting where now < end, .connecting where now < end && !waiting.isEmpty:
+                return .wait(until: end)
+            case .starting, .connecting: break
+            case .settled: deadline = min(end, max(deadline, now.advanced(by: Self.limit)))
+            }
+            self.running = nil
         }
-        if let ready = controls.first(where: { $0.control == .connect }) {
+        guard now < min(deadline, end) else {
+            waiting = []
+            return .finished(current.map { item in
+                if case .notYet(let reason) = item.readiness { return NotConnected(profileID: item.id, reason: reason) }
+                return NotConnected(profileID: item.id, reason: .tooLate)
+            })
+        }
+        if let ready = current.first(where: { $0.readiness == .ready }) {
             waiting.removeAll { $0 == ready.id }
-            return .start(ready.id)
+            running = ready.id
+            return .start(ready.id, before: deadline)
         }
         return waiting.isEmpty ? .finished([]) : .wait(until: deadline)
     }
 
-    /// The user took over this profile or changed what it should do.
+    /// The runtime refused the start because cleanup is still owed: it waits
+    /// again, first in line, for the rest of its time.
+    mutating func putBack(_ profileID: ProfileID) {
+        guard running == profileID else { return }
+        running = nil
+        waiting.insert(profileID, at: 0)
+    }
+
+    /// The user took over this profile or changed what it should do. One that
+    /// was started already still holds back the next until it settles.
     mutating func withdraw(_ profileID: ProfileID) {
         waiting.removeAll { $0 == profileID }
     }
-
-    mutating func withdrawAll() {
-        waiting = []
-    }
 }
 
-extension LoginConnectPlan.NotConnected {
+extension LoginConnectPlan.Reason {
     var text: String {
-        let reason = switch control {
-        case .notInstalled(let backend): "The \(UIText.backend(backend)) engine is not installed in this build."
-        case .unavailable(let reason): reason.text
-        case .connect, .cancel, .disconnect: "The connection could not be started in time."
+        let reason = switch self {
+        case .control(.notInstalled(let backend)): "The \(UIText.backend(backend)) engine is not installed in this build."
+        case .control(.unavailable(let reason)): reason.text
+        case .cleanupOwed: UIMessage.runtime(.cleanupOwed).text
+        case .noNetwork: "There was no network connection."
+        case .control, .tooLate: "The connection could not be started in time."
         }
         return "Did not connect at login. " + reason
     }

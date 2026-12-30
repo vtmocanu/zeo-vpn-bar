@@ -73,6 +73,7 @@ extension AppModel {
         }
         // As a Save does: a retry that waits is stopped, a connection is not.
         reconnect.endSequence(id)
+        reconnect.withdrawLoginStart(id)
         await reloadCatalog()
         let shared = profiles.contains { $0.id != id && $0.displayName == renamed.displayName }
         return ControlAnswer(frames: [.profileRenamed(ControlProfileRenamed(

@@ -40,11 +40,12 @@ Acceptance examples:
 - **Open at login.** Registers the app as a login item through the system service-management interface. The option reflects the system's real state, not a stored wish. A source-scan test currently allows that interface only in the helper status source; the new adapter's file is added to that allowlist in the same change, and the test names both.
 - **Login launch signal (the unknown this PRD must settle first).** The app must tell a launch by the login item from a launch by the user. No signal is assumed here. M2 starts with a recorded measurement on the supported macOS versions of a candidate signal for every launch path (login item, Finder, Dock, `open`, the command line tool, relaunch after a crash or update). M2 ships only if one signal identifies the login launch with no false positive across those paths, and then only for the macOS versions it was measured on (see the Decision Log). If none does, M2 is closed as not feasible and this PRD ends with M1; the per-profile option is not shown.
 - **`LoginConnectPlan` (new, pure).** Input: whether the launch is a confirmed login launch, the flagged profiles in list order, and per profile whether it offers Connect. Output: one batch per login launch.
-  - A profile starts only when the helper is ready, storage and cleanup records are ready, and its `ConnectControl` is `connect`. The batch waits up to 2 minutes for that, then expires for whatever has not started.
-  - Profiles start in list order. One that waits for the user does not hold back the next.
+  - A profile starts only when the helper is ready, storage and cleanup records are ready, and its `ConnectControl` is `connect`. The batch waits up to 2 minutes for that, then expires for whatever has not started. The 2 minutes start again once the profile started before has settled, and nothing starts later than 10 minutes after the launch.
+  - It also needs a usable network path, and no owed cleanup of that profile. If the runtime refuses a start for owed cleanup, the profile waits again for the rest of its time.
+  - Profiles start in list order, one after the other: the next when the one before is connected, has ended, or waits for something to type. A phone then never gets two sign-in requests from here at once.
   - A queued start is dropped on: manual connect or disconnect of that profile, edit, delete, quit accepted, helper removal started, the flag turned off. The whole batch is dropped when the login item is turned off (in the app or in System Settings), storage enters recovery, or profiles are restored from a backup.
   - Immediately before each `connect`, the batch token, the system's current login-item state and the profile's flag are rechecked.
-  - Starts go through the existing `connect`. Fails closed: any doubt about the launch kind means no batch.
+  - Starts go through the existing `startAttempt`, with their own permit and the deadline, both checked in the step that creates the attempt. Fails closed: any doubt about the launch kind means no batch.
 - **Flag storage.** `connectAtLogin` per profile in `LocalPreferences` (default off). It is cleared for every profile when profiles are restored from a backup, as PRD #47 defines, so a restored profile never regains a login action silently.
 - **Editor option.** In the General tab (PRD #43 has landed by the time this PRD is startable, or the option goes in today's form), disabled with a note while open at login is off. Hidden on a macOS version that was not measured.
 - **What the user is told.** The option's note says that connecting at login can prompt for sign-in, can send a second-factor request, and, once PRD #4 has landed, changes this Mac's routes and DNS for that VPN without anyone at the keyboard.
@@ -85,7 +86,9 @@ Blocked by: M1.
 - **Only on measured macOS versions** (maintainer, 2026-12-30). The app has a list of the versions where the signal was measured with a signed build. On any other version the option is hidden for every profile, a saved choice does nothing, and nothing connects at login. "Open at login" is not affected.
 - **`LoginConnectPlan` stays off `main` until the signal is measured,** and so does everything else that connects at login. If no signal is reliable, it would be dead code. It merges together with the first entry of the list.
 - **The app reports the signal before it uses it.** `zeovpn status --json` has `app.openedAtLogin`, so the measurement covers the signed app itself in the same logout and restart. Rejected: a log line. The app writes no log by design, and an exception for a measurement would weaken that rule.
-- **A start at login needs its own path to the runtime.** The withdrawal and the 2 minutes must be checked in the step that creates the attempt; a check right before `connect` is too early. No code for it before the measurement.
+- **A start at login needs its own path to the runtime.** The withdrawal and the 2 minutes must be checked in the step that creates the attempt; a check right before `connect` is too early. It is written on a branch before the measurement, with the list of measured versions empty.
+- **The app looks every 2 seconds while a profile waits,** for at most 10 minutes. Neither the helper nor owed cleanup tells the app when it is ready. Rejected: a wakeup from every place that can change something, which is easy to miss one of.
+- **A connection that the helper refuses as `routeSliceBusy` is not tried again.** That is a real attempt that failed, and its page says so.
 
 ## Progress
 
@@ -95,4 +98,4 @@ Blocked by: M1.
 - [x] M2: `LoginConnectPlan` with tests, on the branch `feature/prd-54-login-connect-plan`
 - [x] M2: the app reports the candidate signal, the login item mark of the event that opens it, and does nothing with it
 - [ ] M2: launch signal measured, by separate measuring apps for every launch path and by the signed app at the same logout and restart. Fast user switching is not measured.
-- [ ] M2: the start itself, the flag, the editor option and its docs; or M2 closed as not feasible
+- [ ] M2: the start itself, the flag, the editor option and its docs, on the branch `feature/prd-54-connect-at-login`: written, not built or tested. Or M2 closed as not feasible

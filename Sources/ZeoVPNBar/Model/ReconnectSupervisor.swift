@@ -121,10 +121,14 @@ final class ReconnectSupervisor {
 
     @ObservationIgnored private let dependencies: Dependencies
     @ObservationIgnored private var records: [ProfileID: Record] = [:]
+    /// The profiles that wait to be connected after a login.
+    @ObservationIgnored var loginPlan: LoginConnectPlan?
 
     private struct Record {
         /// Started, but no state of it seen yet: the runtime may still refuse.
         var requested: [AttemptID: ReconnectPermit] = [:]
+        /// The one of these that a login started, not the user.
+        var loginStart: AttemptID?
         var armed: Armed?
         var sequence: Sequence?
         var ledger = ReconnectTryLedger()
@@ -192,13 +196,14 @@ final class ReconnectSupervisor {
     /// wait for it before connecting, or the runtime can refuse the Connect.
     @discardableResult
     func manualConnectWillStart(_ profileID: ProfileID) -> EndingTry? {
-        guard var record = records[profileID], !record.showsAttempt else { return nil }
+        let login = withdrawLoginStart(profileID)
+        guard var record = records[profileID], !record.showsAttempt else { return login }
         if record.armed?.ended == true { record.armed = nil }
         let unseen = record.unseenTry
         if let unseen { record.requested[unseen] = nil }
         records[profileID] = record
         endSequence(profileID)
-        return unseen.map { EndingTry(attemptID: $0, task: endUnseen(profileID, $0)) }
+        return unseen.map { EndingTry(attemptID: $0, task: endUnseen(profileID, $0)) } ?? login
     }
 
     /// A manual attempt is about to be sent to the runtime under this ID. A
@@ -222,6 +227,56 @@ final class ReconnectSupervisor {
         records[profileID]?.requested[attemptID] = nil
     }
 
+    // MARK: Starts at login
+
+    /// A start at login is about to be sent to the runtime under this ID. Nil
+    /// when the profile already has an attempt, a retry or a start on its way.
+    func requestLoginStart(_ profileID: ProfileID, _ attemptID: AttemptID) -> ReconnectPermit? {
+        var record = records[profileID, default: Record()]
+        guard !record.showsAttempt, record.sequence == nil, record.requested.isEmpty else { return nil }
+        let permit = ReconnectPermit()
+        record.requested[attemptID] = permit
+        record.loginStart = attemptID
+        record.messageOwner = attemptID
+        records[profileID] = record
+        return permit
+    }
+
+    /// Whether a start at login has shown no state yet.
+    func hasLoginStart(_ profileID: ProfileID) -> Bool { records[profileID]?.loginStart != nil }
+
+    /// That start ended before it became an attempt. Returns whether it was
+    /// still wanted: not once it was withdrawn or replaced.
+    func loginStartSettled(_ profileID: ProfileID, _ attemptID: AttemptID) -> Bool {
+        guard records[profileID]?.loginStart == attemptID else { return false }
+        forgetLoginStart(profileID, attemptID)
+        return true
+    }
+
+    /// The profile is not started at login any more. A start that shows no
+    /// state yet is ended; an attempt, a retry and a start of the user's go on.
+    @discardableResult
+    func withdrawLoginStart(_ profileID: ProfileID) -> EndingTry? {
+        loginPlan?.withdraw(profileID)
+        guard let attemptID = records[profileID]?.loginStart else { return nil }
+        records[profileID]?.requested[attemptID]?.revoke()
+        forgetLoginStart(profileID, attemptID)
+        return EndingTry(attemptID: attemptID, task: endUnseen(profileID, attemptID))
+    }
+
+    func withdrawAllLoginStarts() {
+        loginPlan = nil
+        for profileID in records.keys { withdrawLoginStart(profileID) }
+    }
+
+    private func forgetLoginStart(_ profileID: ProfileID, _ attemptID: AttemptID) {
+        records[profileID]?.requested[attemptID] = nil
+        records[profileID]?.loginStart = nil
+        if records[profileID]?.messageOwner == attemptID { records[profileID]?.messageOwner = nil }
+    }
+
+    // MARK: Ending
+
     /// Ends the sequence. A live attempt goes on as an ordinary one, and its
     /// own later drop may start a new sequence.
     func endSequence(_ profileID: ProfileID) {
@@ -240,6 +295,7 @@ final class ReconnectSupervisor {
     @discardableResult
     func disarm(_ profileID: ProfileID, onlyIfArmed attempt: AttemptID? = nil) -> Bool {
         if let attempt, records[profileID]?.armed?.id != attempt { return false }
+        if attempt == nil { withdrawLoginStart(profileID) }
         let unseen = records[profileID]?.unseenTry
         var waited = false
         if case .waiting? = records[profileID]?.sequence?.phase { waited = true }
@@ -259,10 +315,13 @@ final class ReconnectSupervisor {
     }
 
     func disarmAll() {
+        withdrawAllLoginStarts()
         for profileID in records.keys { disarm(profileID) }
     }
 
+    /// For a helper removal. Starts at login that show no state yet end too.
     func endAllSequences() {
+        withdrawAllLoginStarts()
         for profileID in records.keys { endSequence(profileID) }
     }
 
@@ -290,6 +349,7 @@ final class ReconnectSupervisor {
         if record.requested.removeValue(forKey: attemptID) != nil {
             // Its first state proves that the runtime admitted it.
             record.armed = Armed(id: attemptID)
+            if record.loginStart == attemptID { record.loginStart = nil }
             if record.sequence?.isTrying(attemptID) == true { record.sequence?.hadTry = true }
         }
         switch state {

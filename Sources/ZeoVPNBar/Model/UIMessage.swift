@@ -18,6 +18,11 @@ enum UIMessage: Equatable, Sendable {
     /// The profile itself was saved; the option can be on disk or not.
     indirect case reconnectOptionUnconfirmed(UIMessage)
     /// The profile itself was saved.
+    indirect case connectAtLoginNotSaved(UIMessage)
+    /// The profile itself was saved; the option can be on disk or not.
+    indirect case connectAtLoginUnconfirmed(UIMessage)
+    case notConnectedAtLogin(LoginConnectPlan.Reason)
+    /// The profile itself was saved.
     indirect case menuBarLabelNotSaved(UIMessage)
     /// The profile itself was saved; the letter can be on disk or not.
     indirect case menuBarLabelUnconfirmed(UIMessage)
@@ -55,6 +60,11 @@ enum UIMessage: Equatable, Sendable {
             return "The profile was saved, but the automatic reconnect option was not. " + reason.text
         case .reconnectOptionUnconfirmed(let reason):
             return "The profile was saved, but saving the automatic reconnect option could not be confirmed. Save again. " + reason.text
+        case .connectAtLoginNotSaved(let reason):
+            return "The profile was saved, but the option to connect at login was not. " + reason.text
+        case .connectAtLoginUnconfirmed(let reason):
+            return "The profile was saved, but saving the option to connect at login could not be confirmed. Save again. " + reason.text
+        case .notConnectedAtLogin(let reason): return reason.text
         case .menuBarLabelNotSaved(let reason):
             return "The profile was saved, but its menu bar letter was not. " + reason.text
         case .menuBarLabelUnconfirmed(let reason):

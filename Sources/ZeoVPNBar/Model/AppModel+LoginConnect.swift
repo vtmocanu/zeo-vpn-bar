@@ -1,0 +1,101 @@
+import ProfileStore
+import VPNCore
+import VPNRuntime
+
+/// Connects the chosen profiles after a login. ``LoginConnectPlan`` decides
+/// what starts and when; ``ReconnectSupervisor`` holds the plan, because
+/// everything that ends an attempt also ends a start that waits here.
+extension AppModel {
+    /// Off for every profile unless this version of macOS was measured.
+    var connectAtLoginIsOffered: Bool { loginMarkIsMeasured }
+
+    /// Turns the option on or off for one profile. Returns why it was refused,
+    /// if it was.
+    @discardableResult
+    func setConnectAtLogin(_ value: Bool, for profileID: ProfileID) async -> UIMessage? {
+        // Off counts from here, also if the write then fails.
+        if !value { reconnect.withdrawLoginStart(profileID) }
+        return await changeLocalPreferences { try await $0.setConnectAtLogin(value, for: profileID) }
+    }
+
+    /// Called once, after everything was read for the first time.
+    func planLoginConnects(launchedAt: ContinuousClock.Instant) {
+        guard connectAtLoginIsOffered, storeStatus == .ready, loginItemStatus == .on, !controlQuitRequested else { return }
+        reconnect.loginPlan = LoginConnectPlan(
+            launch: openedAtLogin == true ? .confirmedLogin : .notConfirmed, launchedAt: launchedAt,
+            profiles: profiles.map(\.id).filter { localPreferences?.connectAtLogin($0) == true }
+        )
+        guard reconnect.loginPlan != nil else { return }
+        Task { await runLoginPlan() }
+    }
+
+    /// Looks every few seconds, because neither the helper, the network nor
+    /// owed cleanup tells the app when it is ready. Ends with the plan.
+    private func runLoginPlan() async {
+        while reconnect.loginPlan != nil {
+            await refreshHelperStatus()
+            if !profilesWithLeaseRecords.isEmpty { await reloadCleanupLists() }
+            let hasNetwork = await dependencies.networkPath.isUsable()
+            // The last read: it ends the plan unless the login item is on.
+            await refreshLoginItem()
+            let now = loginNow()
+            // Nothing suspends between this look and the request of the start.
+            let step = reconnect.loginPlan?.step(
+                at: now, readiness: { loginReadiness($0, hasNetwork: hasNetwork) }, progress: loginProgress
+            )
+            var pause = loginInterval
+            switch step {
+            case nil: return
+            case .finished(let missed)?:
+                reconnect.loginPlan = nil
+                for item in missed { profileMessages[item.profileID] = .notConnectedAtLogin(item.reason) }
+                return
+            case .wait(let until)?: pause = min(pause, now.duration(to: until))
+            case .start(let profileID, let deadline)?: startAtLogin(profileID, before: deadline)
+            }
+            await loginSleep(pause)
+        }
+    }
+
+    private func loginReadiness(_ profileID: ProfileID, hasNetwork: Bool) -> LoginConnectPlan.Readiness {
+        guard let profile = profiles.first(where: { $0.id == profileID }),
+              localPreferences?.connectAtLogin(profileID) == true else { return .out }
+        let control = connectControl(for: profile)
+        switch control {
+        case .cancel, .disconnect, .unavailable(.busy), .unavailable(.deletionPending): return .out
+        case .notInstalled, .unavailable: return .notYet(.control(control))
+        case .connect: break
+        }
+        // Connect is offered then too, but only the user may go ahead.
+        if leaseReleaseCleanup(profileID) != nil || profilesWithLeaseRecords.contains(profileID) { return .notYet(.cleanupOwed) }
+        return hasNetwork ? .ready : .notYet(.noNetwork)
+    }
+
+    private func loginProgress(_ profileID: ProfileID) -> LoginConnectPlan.Progress {
+        if reconnect.hasLoginStart(profileID) { return .starting }
+        switch runtimeStates[profileID] ?? .disconnected {
+        case .connecting, .finalizingCredentials, .disconnecting: return .connecting
+        case .waitingForAuthentication, .waitingForCredentialAccess, .connected, .connectedWithPersistenceWarning,
+             .disconnected, .cleanupPending, .failed: return .settled
+        }
+    }
+
+    /// In a task of its own: the call lasts as long as a password question.
+    private func startAtLogin(_ profileID: ProfileID, before deadline: ContinuousClock.Instant) {
+        let attemptID = AttemptID()
+        guard let permit = reconnect.requestLoginStart(profileID, attemptID) else { return }
+        Task {
+            let start = await startAttempt(
+                profileID, promptingFor: [], attemptID: attemptID, permit: permit, automatic: true, before: deadline
+            )
+            if case .started = start { return }
+            // False once the user took over: then this start says nothing.
+            guard reconnect.loginStartSettled(profileID, attemptID) else { return }
+            switch start {
+            case .refused(.runtime(.cleanupOwed)): reconnect.loginPlan?.putBack(profileID)
+            case .withdrawn: profileMessages[profileID] = .notConnectedAtLogin(.tooLate)
+            case .started, .refused: break
+            }
+        }
+    }
+}

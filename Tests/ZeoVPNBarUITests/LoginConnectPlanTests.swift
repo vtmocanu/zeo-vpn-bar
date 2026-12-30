@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import VPNCore
 @testable import ZeoVPNBarUI
@@ -5,100 +6,128 @@ import VPNCore
 /// PRD #54: what is started after a login, and when. Pure, with given times.
 @Suite("Login connect plan")
 struct LoginConnectPlanTests {
-    private typealias Step = LoginConnectPlan.Step
+    private typealias Plan = LoginConnectPlan
 
     private let launched = ContinuousClock.now
     private let a = ProfileID(), b = ProfileID(), c = ProfileID()
-    private let notReady = ConnectControl.unavailable(.helperNotReady)
+    private let notReady = LoginConnectPlan.Reason.control(.unavailable(.helperNotReady))
 
-    private func plan(_ profiles: [ProfileID]) throws -> LoginConnectPlan {
-        try #require(LoginConnectPlan(launch: .confirmedLogin, launchedAt: launched, profiles: profiles))
+    private func plan(_ profiles: [ProfileID]) throws -> Plan {
+        try #require(Plan(launch: .confirmedLogin, launchedAt: launched, profiles: profiles))
     }
 
     private func after(_ seconds: Double) -> ContinuousClock.Instant { launched.advanced(by: .seconds(seconds)) }
 
-    @Test("only a confirmed login with a chosen profile gives a plan")
-    func launchKind() {
-        #expect(LoginConnectPlan(launch: .notConfirmed, launchedAt: launched, profiles: [a]) == nil)
-        #expect(LoginConnectPlan(launch: .confirmedLogin, launchedAt: launched, profiles: []) == nil)
-        #expect(LoginConnectPlan(launch: .confirmedLogin, launchedAt: launched, profiles: [a]) != nil)
+    private func step(
+        _ plan: inout Plan, _ seconds: Double, _ progress: Plan.Progress = .settled,
+        _ readiness: (ProfileID) -> Plan.Readiness = { _ in .ready }
+    ) -> Plan.Step {
+        plan.step(at: after(seconds), readiness: readiness, progress: { _ in progress })
     }
 
-    @Test("ready profiles start in list order, each once")
+    @Test("only a confirmed login with a chosen profile gives a plan")
+    func launchKind() {
+        #expect(Plan(launch: .notConfirmed, launchedAt: launched, profiles: [a]) == nil)
+        #expect(Plan(launch: .confirmedLogin, launchedAt: launched, profiles: []) == nil)
+        #expect(Plan(launch: .confirmedLogin, launchedAt: launched, profiles: [a]) != nil)
+    }
+
+    @Test("the versions of macOS are compared by major and minor, and none is measured yet")
+    func measured() {
+        let version = OperatingSystemVersion(majorVersion: 27, minorVersion: 2, patchVersion: 1)
+        #expect(LaunchMark.isMeasured(version, in: [.init(major: 27, minor: 2)]))
+        #expect(!LaunchMark.isMeasured(version, in: [.init(major: 27, minor: 1), .init(major: 26, minor: 2)]))
+        #expect(LaunchMark.measuredVersions.isEmpty)
+    }
+
+    @Test("profiles start in list order, each once, and the next only when the one before has settled")
     func order() throws {
         var plan = try plan([b, a, c])
-        let steps = (0..<4).map { _ in plan.step(at: after(1)) { _ in .connect } }
-        #expect(steps == [.start(b), .start(a), .start(c), .finished([])])
+        #expect(step(&plan, 1) == .start(b, before: after(120)))
+        #expect(step(&plan, 2, .starting) == .wait(until: after(600)))
+        #expect(step(&plan, 50, .connecting) == .wait(until: after(600)))
+        // The two minutes of the others count from here.
+        #expect(step(&plan, 60) == .start(a, before: after(180)))
+        #expect(step(&plan, 61) == .start(c, before: after(181)))
+        #expect(step(&plan, 62, .starting) == .wait(until: after(600)), "it can still come back")
+        #expect(step(&plan, 63, .connecting) == .finished([]))
     }
 
     @Test("a profile that is not ready holds back no other, and starts when it becomes ready")
     func readyLater() throws {
         var plan = try plan([a, b])
-        var controls: [ProfileID: ConnectControl] = [a: notReady, b: .connect]
-        #expect(plan.step(at: after(1)) { controls[$0] } == .start(b))
-        // b now has an attempt, and waits for the user for as long as it likes.
-        controls[b] = .cancel
-        #expect(plan.step(at: after(2)) { controls[$0] } == .wait(until: after(120)))
-        controls[a] = .connect
-        #expect(plan.step(at: after(60)) { controls[$0] } == .start(a))
-        #expect(plan.step(at: after(61)) { controls[$0] } == .finished([]))
+        let notReady = Plan.Readiness.notYet(notReady)
+        #expect(step(&plan, 1) { $0 == a ? notReady : .ready } == .start(b, before: after(120)))
+        #expect(step(&plan, 10) { _ in notReady } == .wait(until: after(130)))
+        #expect(step(&plan, 129) == .start(a, before: after(130)))
+        #expect(step(&plan, 130) == .finished([]))
     }
 
-    @Test("a start needs a time before the deadline")
+    @Test("a start needs a time before the deadline, and what comes too late is reported once")
     func deadline() throws {
         var before = try plan([a])
-        #expect(before.step(at: after(119.999)) { _ in .connect } == .start(a))
+        #expect(step(&before, 119.999) == .start(a, before: after(120)))
         var at = try plan([a])
-        #expect(at.step(at: after(120)) { _ in .connect } == .finished([.init(profileID: a, control: .connect)]))
-        #expect(at.step(at: after(121)) { _ in .connect } == .finished([]), "reported once, never started later")
+        #expect(step(&at, 120) == .finished([.init(profileID: a, reason: .tooLate)]))
+        #expect(step(&at, 121) == .finished([]))
+    }
+
+    @Test("nothing starts later than the overall limit, however long the one before it took",
+          arguments: [Plan.Progress.starting, .connecting, .settled])
+    func overallLimit(progress: Plan.Progress) throws {
+        var plan = try plan([a, b])
+        #expect(step(&plan, 1) == .start(a, before: after(120)))
+        #expect(step(&plan, 600, progress) == .finished([.init(profileID: b, reason: .tooLate)]))
+        var late = try self.plan([a, b])
+        _ = step(&late, 1)
+        #expect(step(&late, 590) == .start(b, before: after(600)))
     }
 
     @Test("what was not started in time is reported with its own reason, in list order")
     func expired() throws {
         var plan = try plan([a, b, c])
-        let controls: [ProfileID: ConnectControl] = [a: notReady, b: .unavailable(.profileIncomplete), c: .notInstalled(.openVPN)]
-        #expect(plan.step(at: after(0)) { controls[$0] } == .wait(until: after(120)))
-        guard case .finished(let missed) = plan.step(at: after(120), control: { controls[$0] }) else {
+        let reasons: [ProfileID: Plan.Reason] = [a: notReady, b: .noNetwork, c: .control(.notInstalled(.openVPN))]
+        guard case .finished(let missed) = step(&plan, 120, .settled, { reasons[$0].map(Plan.Readiness.notYet) ?? .out }) else {
             Issue.record("still waiting at the deadline")
             return
         }
         #expect(missed.map(\.profileID) == [a, b, c])
-        #expect(missed.map(\.text) == [
+        #expect(missed.map(\.reason.text) == [
             "Did not connect at login. Connecting needs the privileged helper.",
-            "Did not connect at login. Connection settings are incomplete. Choose Edit to configure this profile.",
+            "Did not connect at login. There was no network connection.",
             "Did not connect at login. The OpenVPN engine is not installed in this build.",
         ])
     }
 
-    @Test("a profile that is gone or already has an attempt is neither started nor reported",
-          arguments: [nil, ConnectControl.cancel, .disconnect, .unavailable(.busy)])
-    func nothingToDo(control: ConnectControl?) throws {
-        for seconds in [1.0, 120] {
-            var plan = try plan([a])
-            #expect(plan.step(at: after(seconds)) { _ in control } == .finished([]))
-        }
-        // Nor started once that attempt has ended: the user may have ended it.
+    @Test("a profile that is out is neither started nor reported, also not later")
+    func out() throws {
         var plan = try plan([a, b])
-        #expect(plan.step(at: after(1)) { [a: control, b: notReady][$0] ?? nil } == .wait(until: after(120)))
-        #expect(plan.step(at: after(2)) { [a: .connect, b: notReady][$0] } == .wait(until: after(120)))
+        #expect(step(&plan, 1) { $0 == a ? .out : .notYet(notReady) } == .wait(until: after(120)))
+        #expect(step(&plan, 2) == .start(b, before: after(120)))
+        #expect(step(&plan, 3) == .finished([]))
+    }
+
+    @Test("a refused start waits again, first in line and without new time")
+    func putBack() throws {
+        var plan = try plan([a, b])
+        #expect(step(&plan, 1) == .start(a, before: after(120)))
+        plan.putBack(b)
+        #expect(plan.waiting == [b], "only the one that was started")
+        plan.putBack(a)
+        #expect(step(&plan, 100) == .start(a, before: after(120)))
+        plan.putBack(a)
+        #expect(step(&plan, 120) { _ in .notYet(.cleanupOwed) } == .finished([
+            .init(profileID: a, reason: .cleanupOwed), .init(profileID: b, reason: .cleanupOwed),
+        ]))
     }
 
     @Test("a withdrawn profile is neither started nor reported, and the others go on")
     func withdraw() throws {
         var plan = try plan([a, b])
         plan.withdraw(a)
-        #expect(plan.step(at: after(1)) { _ in .connect } == .start(b))
+        #expect(step(&plan, 1) == .start(b, before: after(120)))
         var late = try self.plan([a, b])
         late.withdraw(a)
-        #expect(late.step(at: after(120)) { _ in notReady } == .finished([.init(profileID: b, control: notReady)]))
-    }
-
-    @Test("withdrawing everything ends the plan without a report")
-    func withdrawAll() throws {
-        for seconds in [1.0, 120] {
-            var plan = try plan([a, b])
-            plan.withdrawAll()
-            #expect(plan.step(at: after(seconds)) { _ in .connect } == .finished([]))
-        }
+        #expect(step(&late, 120) == .finished([.init(profileID: b, reason: .tooLate)]))
     }
 }
