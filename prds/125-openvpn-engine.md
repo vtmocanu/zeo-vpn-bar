@@ -2,7 +2,7 @@
 
 - **Issue:** [#125](https://github.com/vtmocanu/zeo-vpn-bar/issues/125)
 - **Priority:** High
-- **Status:** Draft. Implementation starts after the user has decided the points in "Decisions for the user".
+- **Status:** Ready. The user accepted the three recommendations in "Decisions for the user" on 2026-12-30.
 - **Depends on:** PRD #1 (profiles, credentials, helper), PRD #3 (runner and engine pattern) and PRD #4 (routes and DNS from an engine's report). What this PRD needs from them is on `main`.
 - **Related:** PRD #5 (all traffic through one VPN) stays separate.
 
@@ -58,7 +58,7 @@ A lawyer has not read this. PRD #3 has the same open point for its LGPL parts.
 
 ## Decisions for the user
 
-Each has a recommendation. The PRD is written as if it were accepted.
+The user accepted all three recommendations on 2026-12-30.
 
 1. **Old profiles.** Recommended: accept weak but working options with a warning that names them, and refuse broken ones. See the table "Old options".
 2. **Server check.** A file that does not say how to tell a server's certificate from a client's allows any holder of a client certificate to play the server. Recommended: Zeo then demands a server certificate. A server whose certificate is not marked as one cannot be used until its administrator fixes it.
@@ -190,9 +190,9 @@ Every milestone is safe to merge alone, with the switch off.
 
 **Blocked by:** none
 
-- [ ] First of all, a small trial, because it decides the design. It runs without root, without the installed app and without its helper: a test service of its own in the user's session, a second program that connects to it with `NSXPCConnection`, and a child program that gets only the socket.
+- [ ] First of all, a small trial, because it decides the design. It runs without root, without the installed app and without its helper: a test program with an XPC service inside its own bundle, connected with `NSXPCConnection`, and a child program that gets only the socket.
   - It answers: does a connected socket arrive as a `FileHandle`; are a file, a pipe, a network socket, a listening socket, an unconnected socket and no descriptor refused; when does each side see the end of the channel; does a copy stay open in the service; what does an unknown method do to the connection.
-  - The service has names of its own, is removed at the end also after a failure, and leaves nothing in the user's `LaunchAgents`. The trial code is not merged.
+  - Nothing is registered: no login item, no background item, no launch agent. macOS starts such a service for its program only and ends it with it. The trial code is not merged.
   - It does not show the signed app with the root helper. M3 does.
 - [ ] The library, OpenSSL, Asio and LZ4 are pinned, their signatures checked once, and built by script for both processor types with macOS 14 as the oldest version. It is recorded which of the library's Asio patches are needed.
 - [ ] The descriptor from outside works in the form that a real `utun` needs, with its four-byte header before each packet. The finished program contains neither the library's macOS tunnel class nor its `route` and DNS commands; a check on the program proves it.
@@ -200,6 +200,7 @@ Every milestone is safe to merge alone, with the switch off.
 - [ ] The old server works with exactly the settings of "Old options", and `BF-CBC` is refused.
 - [ ] A server that pushes a cipher, `auth` or compression outside the profile's limits is refused.
 - [ ] A wrong server certificate, a client certificate used as a server, and a wrong TLS key each end with their own code.
+- [ ] The pull request that brings in the library also brings every notice that must ship with it, and lists them.
 - [ ] License files, bill of materials and dependency scan include the new parts. The app bundle does not contain the runner while the switch is off.
 
 ### M2: Import an `.ovpn` file
@@ -284,7 +285,7 @@ M1 and M2 share no files except `Package.swift` and can run side by side. M4 and
 
 | Date | Decision | Reason | Owner |
 |---|---|---|---|
-| 2026-12-30 | OpenVPN 3 Core under MPL-2.0 instead of the classic program | Root is not needed for the engine, routes and DNS stay with the helper, and no GPL code is shipped | Lead; waits for the user's page |
+| 2026-12-30 | OpenVPN 3 Core under MPL-2.0 instead of the classic program | Root is not needed for the engine, routes and DNS stay with the helper, and no GPL code is shipped | Lead; on the page that the user accepted |
 | 2026-12-30 | One runner, started by the helper | Sign-in and traffic are one session | Lead; the helper reads no secret |
 | 2026-12-30 | Secrets go from the app to the runner over their own channel | Keeps passwords, codes and private keys out of the helper, needs no larger helper message, and the user has one decision less | Lead, asked for by the coordinator |
 | 2026-12-30 | An operation of its own for the start, never tried on a helper without it | One fixed set of keys for each operation; an unknown method could end the connection and with it other VPNs | vpn1's review |
@@ -294,7 +295,8 @@ M1 and M2 share no files except `Package.swift` and can run side by side. M4 and
 | 2026-12-30 | OpenVPN settings in files of their own, not in the shared profile file | An older version keeps working with all its profiles. The settings file owns the servers; the shared file has a copy | Lead, from the buddy's review |
 | 2026-12-30 | A list of allowed options, unknown ones refuse the file | A file is instructions from someone else; scripts and paths must have no way in | Lead, from the user's order |
 | 2026-12-30 | `ns-cert-type server` stays as it is | Same check in the library; translating it could refuse a working old server | Lead |
-| 2026-12-30 | AES-CBC and received compression with a warning; `BF-CBC` and old TLS refused | Old against broken | Lead; decision 1 is the user's |
+| 2026-12-30 | AES-CBC and received compression with a warning; `BF-CBC` and old TLS refused | Old against broken | The user, decision 1 |
+| 2026-12-30 | A server certificate is always demanded; no all-traffic mode yet | Decisions 2 and 3 as recommended | The user |
 
 ## Sources
 
