@@ -46,6 +46,9 @@ public enum RuntimeError: Error, Equatable, Sendable {
     /// The profile lacks settings its engine needs. Returned by connect after
     /// the backend check and before any credential or helper call.
     case profileIncomplete
+    /// The stored profile is no longer the version the caller asked to
+    /// connect. No attempt exists.
+    case settingsChanged
     /// The challenge response names a prompt that was already answered or
     /// replaced; the response was wiped.
     case stalePrompt

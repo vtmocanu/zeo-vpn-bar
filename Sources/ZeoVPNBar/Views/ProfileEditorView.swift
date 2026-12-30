@@ -76,6 +76,10 @@ struct ProfileEditorView: View {
         }
         .frame(minWidth: 620, idealWidth: 720, minHeight: 480, idealHeight: 680)
         .interactiveDismissDisabled(editor.saving)
+        .sheet(item: Binding(get: { editor.serverKeyQuestion }, set: { if $0 == nil { editor.answerServerKeyQuestion(false) } })) { question in
+            ServerKeyQuestionView(question: question) { editor.answerServerKeyQuestion($0) }
+                .interactiveDismissDisabled()
+        }
         .onChange(of: editor.hasUnsavedChanges || !certificatePassphrase.isEmpty, initial: true) { _, unsaved in
             quitSheet?.hasUnsavedChanges = unsaved
         }
@@ -250,6 +254,12 @@ struct ProfileEditorView: View {
                     Text(verbatim: message.text)
                         .foregroundStyle(.red)
                 }
+                if editor.isLookingAtServer {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Looking at the server's key…")
+                    }
+                }
                 if editor.needsConfiguration {
                     OpenConnectIncompleteNotice(editor: editor) { tab = .signInAndTrust }
                 }
@@ -260,9 +270,10 @@ struct ProfileEditorView: View {
             .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             Button("Cancel", role: .cancel) {
-                Task { await editor.discard(); dismiss() }
+                // During a look it ends only the look, and the editor stays.
+                if editor.isLookingAtServer { editor.cancelServerKeyLook() } else { Task { await editor.discard(); dismiss() } }
             }
-            .disabled(editor.saving)
+            .disabled(editor.saving && !editor.isLookingAtServer)
             Button("Save") {
                 Task {
                     if await editor.save(passphrase: takeCertificatePassphrase) { dismiss() } else { showMarkedTab() }

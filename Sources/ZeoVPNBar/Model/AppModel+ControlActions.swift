@@ -306,7 +306,7 @@ extension AppModel {
             }
         }
         return ControlStateEvent(
-            id: id.rawValue, name: name, state: controlToken(state), stateText: RuntimeText.state(state),
+            id: id.rawValue, name: name, state: controlToken(state), stateText: controlStateText(state),
             failureCause: cause, inputRequest: request, attempt: attempt?.rawValue
         )
     }

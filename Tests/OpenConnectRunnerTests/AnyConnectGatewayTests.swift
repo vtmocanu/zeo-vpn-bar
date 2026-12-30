@@ -30,6 +30,8 @@ private struct GatewayStep: Sendable {
     var expected: [String] = []
     var status = 200
     var forbidden: [String] = []
+    /// Answers with a redirect to this address, without a body.
+    var location: String?
 }
 
 private final class FixtureIOResult: @unchecked Sendable {
@@ -134,7 +136,11 @@ private final class GatewayFixture: @unchecked Sendable {
                     if forbidden.withCString({ fake_gateway_request_contains(self.pointer, $0) }) == 1 { result = -EINVAL }
                 }
                 if result != 0 { break }
-                result = step.xml.withCString { fake_gateway_respond_status(self.pointer, Int32(step.status), $0) }
+                if let location = step.location {
+                    result = fake_gateway_cstp_response(self.pointer, 302, "Location: \(location)\r\nContent-Length: 0\r\nConnection: close\r\n")
+                } else {
+                    result = step.xml.withCString { fake_gateway_respond_status(self.pointer, Int32(step.status), $0) }
+                }
                 if result != 0 { break }
             }
             self.complete(result)
@@ -331,6 +337,7 @@ private func readEvent(from runner: RunnerFixture, includeDiagnostics: Bool = fa
         case .form(let form): return .form(form)
         case .succeeded(let success): return .succeeded(success)
         case .failed(let code): return .failed(code)
+        case .serverKey(let sighting): return .serverKey(sighting)
         }
     }
 }
@@ -353,6 +360,7 @@ private func readEvent(from runner: RunnerFixture, includeDiagnostics: Bool = fa
     case .failed(let code): Issue.record("auth failed with \(code)")
     case .form: Issue.record("fully autofilled form crossed the socket")
     case .diagnostic: Issue.record("initial slice must not expose library text")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -386,6 +394,7 @@ private func readEvent(from runner: RunnerFixture, includeDiagnostics: Bool = fa
         case .failed(let code): Issue.record("concurrent authentication failed with \(code)")
         case .form: Issue.record("concurrent autofill produced a prompt")
         case .diagnostic: Issue.record("unexpected diagnostic")
+        case .serverKey: Issue.record("unexpected server key")
         }
         try runner.finish()
         try gateway.finish()
@@ -406,6 +415,7 @@ private func readEvent(from runner: RunnerFixture, includeDiagnostics: Bool = fa
     case .succeeded: Issue.record("rejected password was accepted")
     case .form: Issue.record("stored password must not be resubmitted")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -429,9 +439,91 @@ private func readEvent(from runner: RunnerFixture, includeDiagnostics: Bool = fa
     case .succeeded: Issue.record("wrong pin produced success")
     case .form: Issue.record("wrong pin reached authentication")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
+}
+
+/// Makes the gateway ask for a client certificate, and returns the file with
+/// the one it accepts. Its folder goes with `directory`.
+private func clientIdentity(for gateway: GatewayFixture, in directory: URL) throws -> RunnerFilePath {
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    let path = directory.appendingPathComponent("client.p12").path
+    try #require(path.withCString { path in
+        "fixture-passphrase".withCString { fake_gateway_require_identity(gateway.pointer, path, $0) }
+    } == 0)
+    return try #require(RunnerFilePath(rawValue: path))
+}
+
+private func expectPinMismatch(from runner: RunnerFixture) throws {
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .failed(let code): #expect(code == .pinMismatch)
+    case .succeeded: Issue.record("another key produced success")
+    case .form: Issue.record("another key reached authentication")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
+    }
+}
+
+/// PRD #118: the key that the look saw is approved, then the server gets
+/// another one. Neither the password nor the client certificate is sent.
+@Test func aKeySwappedAfterTheLookGetsNoPasswordAndNoClientCertificate() throws {
+    let gateway = try GatewayFixture(rsa: true)
+    defer { withExtendedLifetime(gateway) {} }
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("runner-identity-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let certificate = try clientIdentity(for: gateway, in: directory)
+    gateway.start(expectRejectedTLS: true)
+    let look = ServerKeyLook.run(try VPNEndpoint(host: gateway.host, port: Int(gateway.port)))
+    var approved: ServerPin?
+    if case .serverKey(let sighting) = consume look { approved = sighting.pin }
+    try gateway.finish()
+    #expect(approved == gateway.pin)
+
+    try #require(fake_gateway_rotate_server_key(gateway.pointer) >= 0)
+    let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.start(expectRejectedTLS: true)
+    runner.start()
+    try sendStart(to: runner, gateway: gateway, pin: try #require(approved), certificatePath: certificate,
+                  certificatePassphrase: "fixture-passphrase")
+    try expectPinMismatch(from: runner)
+    try runner.finish()
+    try gateway.finish()
+    #expect(fake_gateway_client_certificate_seen(gateway.pointer) == 0)
+}
+
+/// The library sends the filled form again to the host that an answer to the
+/// password names, so the pin has to stop that connection too.
+@Test(arguments: [false, true])
+func aRedirectToAnotherKeyGetsNoPasswordAndNoClientCertificate(afterThePassword: Bool) throws {
+    let gateway = try GatewayFixture(rsa: true)
+    defer { withExtendedLifetime(gateway) {} }
+    let other = try GatewayFixture(rsa: true)
+    defer { withExtendedLifetime(other) {} }
+    #expect(gateway.pin != other.pin)
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("runner-identity-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let certificate = try clientIdentity(for: gateway, in: directory)
+    fake_gateway_request_client_certificate(other.pointer)
+    let redirect = "https://\(other.host):\(other.port)/"
+    gateway.start(script: afterThePassword
+        ? [GatewayStep(xml: loginXML), GatewayStep(xml: "", expected: ["fixture-password"], location: redirect)]
+        : [GatewayStep(xml: "", location: redirect)])
+    other.start(expectRejectedTLS: true)
+    let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    runner.start()
+    try sendStart(to: runner, gateway: gateway, certificatePath: certificate, certificatePassphrase: "fixture-passphrase")
+    try expectPinMismatch(from: runner)
+    try runner.finish()
+    try gateway.finish()
+    try other.finish()
+    // The approved server did get the certificate, the other one did not.
+    #expect(fake_gateway_client_certificate_seen(gateway.pointer) == 1)
+    #expect(fake_gateway_client_certificate_seen(other.pointer) == 0)
 }
 
 @Test func cancelAsFirstFrameReturnsCancelled() throws {
@@ -447,6 +539,7 @@ private func readEvent(from runner: RunnerFixture, includeDiagnostics: Bool = fa
     case .succeeded: Issue.record("cancel produced success")
     case .form: Issue.record("cancel produced a form")
     case .diagnostic: Issue.record("cancel produced a diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
 }
@@ -490,6 +583,7 @@ private func send(_ request: borrowing AuthRunnerRequest, to runner: RunnerFixtu
     case .failed(let code): Issue.record("challenge failed with \(code)")
     case .succeeded: Issue.record("challenge was skipped")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     let form = try #require(prompt)
     #expect(form.isSecondFactor)
@@ -508,6 +602,7 @@ private func send(_ request: borrowing AuthRunnerRequest, to runner: RunnerFixtu
     case .failed(let code): Issue.record("challenge response failed with \(code)")
     case .form: Issue.record("unexpected extra prompt")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -529,6 +624,7 @@ private func send(_ request: borrowing AuthRunnerRequest, to runner: RunnerFixtu
     case .failed(let code): Issue.record("localhost authentication failed with \(code)")
     case .form: Issue.record("unexpected prompt")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -548,6 +644,7 @@ private func send(_ request: borrowing AuthRunnerRequest, to runner: RunnerFixtu
     case .succeeded: Issue.record("interior NUL was accepted")
     case .form: Issue.record("unexpected prompt")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -571,6 +668,7 @@ private func send(_ request: borrowing AuthRunnerRequest, to runner: RunnerFixtu
     case .succeeded: Issue.record("cancelled HTTP wait succeeded")
     case .form: Issue.record("unexpected prompt")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     gateway.releaseHeldRequest()
@@ -594,6 +692,7 @@ private func send(_ request: borrowing AuthRunnerRequest, to runner: RunnerFixtu
     case .succeeded: Issue.record("closed input produced success")
     case .form: Issue.record("unexpected prompt")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     gateway.releaseHeldRequest()
@@ -616,6 +715,7 @@ private func send(_ request: borrowing AuthRunnerRequest, to runner: RunnerFixtu
     case .succeeded: Issue.record("oversized form succeeded")
     case .form: Issue.record("oversized form crossed the socket")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -628,6 +728,7 @@ private func receivePrompt(from runner: RunnerFixture) throws -> GatewayAuthForm
     case .failed(let code): throw NSError(domain: "fixture-auth", code: 1, userInfo: [NSLocalizedDescriptionKey: code.rawValue])
     case .succeeded: throw NSError(domain: "fixture-auth", code: 2)
     case .diagnostic: throw NSError(domain: "fixture-auth", code: 3)
+    case .serverKey: throw NSError(domain: "fixture-auth", code: 4)
     }
 }
 
@@ -649,6 +750,7 @@ private func receivePrompt(from runner: RunnerFixture) throws -> GatewayAuthForm
     case .succeeded: Issue.record("cancelled prompt succeeded")
     case .form: Issue.record("unexpected prompt after cancel")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -704,6 +806,7 @@ private func receivePrompt(from runner: RunnerFixture) throws -> GatewayAuthForm
     case .failed(let code): Issue.record("client certificate authentication failed with \(code)")
     case .form: Issue.record("certificate passphrase was exposed as a gateway prompt")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -723,6 +826,7 @@ private func expectCancelled(_ event: consuming AuthRunnerEvent) {
     case .succeeded: Issue.record("cancel unexpectedly succeeded")
     case .form: Issue.record("unexpected extra form")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
 }
 
@@ -747,6 +851,7 @@ private func expectCancelled(_ event: consuming AuthRunnerEvent) {
     case .succeeded: Issue.record("seventeenth callback succeeded")
     case .form: Issue.record("autofilled and hidden rounds must stay local")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -776,6 +881,7 @@ func selectOptionBoundaryIsCheckedBeforePrompting(_ count: Int) throws {
     case .failed(let code): #expect(count == 65); #expect(code == .unsupportedForm)
     case .succeeded: Issue.record("select was skipped")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -810,6 +916,7 @@ func totalOptionBoundaryIsChecked(_ count: Int) throws {
     case .failed(let code): #expect(count == 129); #expect(code == .unsupportedForm)
     case .succeeded: Issue.record("selects were skipped")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -838,6 +945,7 @@ func labelBoundaryIsChecked(_ bytes: Int) throws {
     case .failed(let code): #expect(bytes == 257); #expect(code == .unsupportedForm)
     case .succeeded: Issue.record("text field was skipped")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -861,6 +969,7 @@ func messageBoundaryAppliesEvenToAutofilledForms(_ bytes: Int) throws {
     case .failed(let code): #expect(bytes == 1025); #expect(code == .unsupportedForm)
     case .form: Issue.record("autofilled form crossed the socket")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -880,6 +989,7 @@ func messageBoundaryAppliesEvenToAutofilledForms(_ bytes: Int) throws {
     case .failed(let code): Issue.record("schema-token credential failed with \(code)")
     case .form: Issue.record("unexpected prompt")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -1074,6 +1184,7 @@ private func checkWrongCertificatePassphrase(iteration: Int) throws -> Bool {
     case .succeeded: Issue.record("wrong certificate passphrase succeeded")
     case .form: Issue.record("library-local key unlock escaped as a gateway form")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -1129,6 +1240,7 @@ func stressWrongCertificatePassphraseWithPhaseEvidence() async {
     case .form: Issue.record("encoded form over the frame cap crossed the socket")
     case .succeeded: Issue.record("oversized form succeeded")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -1171,6 +1283,7 @@ private let gpChallenge = "<challenge><user>fixture-user</user><inputstr>opaque-
     case .failed(let code): Issue.record("GP authentication failed with \(code)")
     case .form: Issue.record("unexpected extra GP form")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -1192,6 +1305,7 @@ private let gpChallenge = "<challenge><user>fixture-user</user><inputstr>opaque-
     case .succeeded: Issue.record("SAML succeeded")
     case .form: Issue.record("SAML was exposed as a password form")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -1212,6 +1326,7 @@ private let gpChallenge = "<challenge><user>fixture-user</user><inputstr>opaque-
     case .succeeded: Issue.record("SSO succeeded")
     case .form: Issue.record("SSO field crossed the socket")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -1250,6 +1365,7 @@ private let gpChallenge = "<challenge><user>fixture-user</user><inputstr>opaque-
     case .failed(let code): Issue.record("portal/gateway authentication failed with \(code)")
     case .form: Issue.record("gateway credential should autofill in its own stage")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -1270,6 +1386,7 @@ private let gpChallenge = "<challenge><user>fixture-user</user><inputstr>opaque-
     case .succeeded: Issue.record("same-stage rejection succeeded")
     case .form: Issue.record("same-stage stored password was offered again")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -1363,6 +1480,7 @@ private func checkEligibleFailover(iteration: Int, trace: FixtureTrace, earlierP
         Issue.record("failover iteration \(iteration) failed with \(code); fixed transitions: \(trace.snapshot())")
     case .form: Issue.record("unexpected prompt")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -1436,6 +1554,7 @@ func stressEligibleFailoverWithFixedTraces() async {
     case .succeeded: Issue.record("refused connection succeeded")
     case .form: Issue.record("unexpected prompt")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
 }
@@ -1470,6 +1589,7 @@ func aNetworkLostAfterThePasswordIsNotReportedAsUnreachable(engineProtocol: Open
     case .succeeded: Issue.record("a lost network succeeded")
     case .form: Issue.record("unexpected prompt")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -1493,6 +1613,7 @@ func aNetworkLostAfterThePasswordIsNotReportedAsUnreachable(engineProtocol: Open
     case .succeeded: Issue.record("unusable route succeeded")
     case .form: Issue.record("unexpected prompt")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
 }
@@ -1515,6 +1636,7 @@ func aNetworkLostAfterThePasswordIsNotReportedAsUnreachable(engineProtocol: Open
     case .succeeded: Issue.record("pin failure crossed to another candidate")
     case .form: Issue.record("unexpected prompt")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try first.finish()
@@ -1547,6 +1669,7 @@ func aNetworkLostAfterThePasswordIsNotReportedAsUnreachable(engineProtocol: Open
     case .succeeded: Issue.record("authentication rejection crossed candidates")
     case .form: Issue.record("unexpected prompt")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try first.finish()
@@ -1582,6 +1705,7 @@ func aNetworkLostAfterThePasswordIsNotReportedAsUnreachable(engineProtocol: Open
     case .failed(let code): Issue.record("configured group failed with \(code)")
     case .form: Issue.record("configured group was not selected")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -1606,6 +1730,7 @@ func aNetworkLostAfterThePasswordIsNotReportedAsUnreachable(engineProtocol: Open
     case .succeeded: Issue.record("SAML failure crossed candidates")
     case .form: Issue.record("SAML became an interactive form")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try first.finish()
@@ -1630,6 +1755,7 @@ func aNetworkLostAfterThePasswordIsNotReportedAsUnreachable(engineProtocol: Open
     case .succeeded: Issue.record("unknown failure crossed candidates")
     case .form: Issue.record("unexpected form")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try first.finish()
@@ -1654,6 +1780,7 @@ func aNetworkLostAfterThePasswordIsNotReportedAsUnreachable(engineProtocol: Open
     case .failed(let code): Issue.record("pre-certificate TLS failover failed with \(code)")
     case .form: Issue.record("unexpected prompt")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try #require(fake_gateway_monitor_stop(first.pointer) == 0)
@@ -1676,6 +1803,7 @@ func aNetworkLostAfterThePasswordIsNotReportedAsUnreachable(engineProtocol: Open
     case .failed(let code): Issue.record("resolution failover failed with \(code)")
     case .form: Issue.record("unexpected prompt")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -1750,6 +1878,7 @@ func aNetworkLostAfterThePasswordIsNotReportedAsUnreachable(engineProtocol: Open
     case .failed(let code): Issue.record("connect-timeout failover failed with \(code)")
     case .form: Issue.record("unexpected form")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -1835,6 +1964,7 @@ func aNetworkLostAfterThePasswordIsNotReportedAsUnreachable(engineProtocol: Open
             expectPublicFieldsExclude([code.rawValue], markers: markers)
             Issue.record("sentinel authentication failed with \(code)")
             finished = true
+        case .serverKey: Issue.record("unexpected server key")
         }
     }
     #expect(forms == 2)
@@ -1860,6 +1990,7 @@ func globalProtectHTTPAuthErrorsStayTerminal(_ status: Int) throws {
     case .succeeded: Issue.record("HTTP authentication failure succeeded")
     case .form: Issue.record("unexpected form")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try first.finish()
@@ -1894,6 +2025,7 @@ func globalProtectHTTPAuthErrorsStayTerminal(_ status: Int) throws {
     case .succeeded: Issue.record("pin failure succeeded")
     case .form: Issue.record("unexpected form")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try gateway.finish()
@@ -1925,6 +2057,7 @@ func cancelledAndUnsupportedFormsNeverVisitTheNextCandidate(_ cancel: Bool) thro
     case .succeeded: Issue.record("terminal form failure crossed candidates")
     case .form: Issue.record("unexpected extra form")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try first.finish()
@@ -1951,6 +2084,7 @@ func cancelledAndUnsupportedFormsNeverVisitTheNextCandidate(_ cancel: Bool) thro
     case .succeeded: Issue.record("post-form TLS failure crossed candidates")
     case .form: Issue.record("unexpected form")
     case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
     }
     try runner.finish()
     try #require(fake_gateway_monitor_stop(first.pointer) == 0)

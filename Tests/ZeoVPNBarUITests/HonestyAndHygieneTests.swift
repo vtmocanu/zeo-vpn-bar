@@ -215,7 +215,7 @@ struct HonestyAndHygieneTests {
 
     /// The parts that reach the user's own data, the system or a network.
     private static let liveParts = regex(
-        #"(\bSystemKeychainBackend\b|\bCredentialStore\(\)|\bPrivilegedHelperClient\b|\bOpenConnectAdapter\b|\bCheckRunner\(\)|\bAppComposition\b|\bSystemLoginItem\b|\bSystemNotificationDelivery\b|\bLiveSystemActions\b|\bLiveHelperStatusSource\b|\.production\b|\bprofileStorePaths\b)"#
+        #"(\bSystemKeychainBackend\b|\bCredentialStore\(\)|\bPrivilegedHelperClient\b|\bOpenConnectAdapter\b|\bCheckRunner\(\)|\bServerKeyLooker\b|\bAppComposition\b|\bSystemLoginItem\b|\bSystemNotificationDelivery\b|\bLiveSystemActions\b|\bLiveHelperStatusSource\b|\.production\b|\bprofileStorePaths\b)"#
     )
 
     @Test("the demo names no live part, and only it may conform to an engine")
@@ -225,7 +225,7 @@ struct HonestyAndHygieneTests {
         for (path, text) in demo { #expect(Self.captures(Self.liveParts, in: text) == [], "\(path)") }
         // Control: the live composition is made of them.
         let live = Self.captures(Self.liveParts, in: try #require(Self.uiSources()["Composition/AppComposition.swift"]))
-        #expect(Set(live).isSuperset(of: ["PrivilegedHelperClient", "CheckRunner()", ".production", "CredentialStore()", "SystemNotificationDelivery"]))
+        #expect(Set(live).isSuperset(of: ["PrivilegedHelperClient", "CheckRunner()", "ServerKeyLooker", ".production", "CredentialStore()", "SystemNotificationDelivery"]))
         #expect(Self.violations(["Demo/Planted.swift": "extension Planted: EngineAdapter {}"]) == ["Demo/Planted.swift: EngineAdapter conformance"])
     }
 
