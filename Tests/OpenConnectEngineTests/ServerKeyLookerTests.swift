@@ -36,17 +36,30 @@ struct ServerKeyLookerTests {
 
         deinit { fake_gateway_free(pointer) }
 
+        /// The fixture waits 10 seconds for a connection. On a busy Mac the
+        /// runner can need longer to start, so it waits up to 12 times.
         func start() {
             Thread {
-                _ = fake_gateway_read_request(self.pointer)
+                for _ in 0..<12 where fake_gateway_read_request(self.pointer) != -ETIMEDOUT { break }
                 self.done.signal()
             }.start()
         }
 
         func applicationBytes() throws -> UInt32 {
-            try #require(done.wait(timeout: .now() + 15) == .success)
+            try #require(done.wait(timeout: .now() + 60) == .success)
             return fake_gateway_request_bytes(pointer)
         }
+    }
+
+    /// For looks that must succeed or be cancelled, also on a busy Mac. The
+    /// tests of the time limit set short ones.
+    private static let ample: Duration = .seconds(120)
+
+    private static func launcher(told: @escaping @Sendable () -> Void) throws -> AuthRunnerLauncher {
+        let fixture = try DriverFixture.shared.get()
+        return AuthRunnerLauncher(executable: fixture.directory.appendingPathComponent("RealAuthRunner"),
+                                  verifier: RunnerVerifier(identity: fixture.identity),
+                                  afterInitialWrite: { told() })
     }
 
     private func sighting(of gateway: Gateway) async throws -> ServerKeySighting {
@@ -61,11 +74,11 @@ struct ServerKeyLookerTests {
         return sighting
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(3)))
     func reportsAServerThatThisMacDoesNotTrust() async throws {
         let gateway = try Gateway()
         gateway.start()
-        let looker = ServerKeyLooker(launcher: try DriverFixture.shared.get().real, timeLimit: .seconds(20))
+        let looker = ServerKeyLooker(launcher: try DriverFixture.shared.get().real, timeLimit: Self.ample)
         let report = try await looker.look(at: gateway.endpoint).get()
         #expect(report.endpoint == gateway.endpoint)
         #expect(report.pin == gateway.pin)
@@ -76,7 +89,7 @@ struct ServerKeyLookerTests {
         #expect(try gateway.applicationBytes() == 0)
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(3)))
     func theOpinionIsAboutTheHostAndTheIssuer() async throws {
         let gateway = try Gateway(sendsIntermediate: true)
         let seen = try await sighting(of: gateway)
@@ -95,7 +108,7 @@ struct ServerKeyLookerTests {
     }
 
     /// What is shown must be what gets trusted, also for a trusted certificate.
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(3)))
     func anotherPinOrAnUnreadableCertificateIsNoReport() async throws {
         let gateway = try Gateway(sendsIntermediate: true)
         let seen = try await sighting(of: gateway)
@@ -115,7 +128,7 @@ struct ServerKeyLookerTests {
     }
 
     /// Without the signature the names, dates and key are all still there.
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    @Test(.timeLimit(.minutes(3)), arguments: [false, true])
     func aCertificateThatMacOSCannotReadIsNoReport(chainOmitted: Bool) async throws {
         let gateway = try Gateway()
         let seen = try await sighting(of: gateway)
@@ -133,7 +146,7 @@ struct ServerKeyLookerTests {
 
     /// The evaluation hangs here: nobody waits for it, and no other look
     /// starts before it has ended.
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(3)))
     func theTimeLimitCoversTheOpinionOfMacOS() async throws {
         let release = DispatchSemaphore(value: 0)
         defer { release.signal() }
@@ -153,22 +166,19 @@ struct ServerKeyLookerTests {
         while await looker.look(at: endpoint) == .failure(.busy) { try await Task.sleep(for: .milliseconds(5)) }
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(3)))
     func aRunnerThatStartsAfterTheTimeLimitIsToldNothing() async throws {
         let gateway = try Gateway()
         gateway.start()
-        let fixture = try DriverFixture.shared.get()
         let told = OSAllocatedUnfairLock(initialState: false)
-        let launcher = AuthRunnerLauncher(executable: fixture.directory.appendingPathComponent("RealAuthRunner"),
-                                          verifier: RunnerVerifier(identity: fixture.identity),
-                                          afterInitialWrite: { told.withLock { $0 = true } })
+        let launcher = try Self.launcher { told.withLock { $0 = true } }
         #expect(await ServerKeyLooker(launcher: launcher, timeLimit: .zero).look(at: gateway.endpoint) == .failure(.timedOut))
         #expect(!told.withLock { $0 })
-        #expect(try await ServerKeyLooker(launcher: launcher, timeLimit: .seconds(20)).look(at: gateway.endpoint).get().pin == gateway.pin)
+        #expect(try await ServerKeyLooker(launcher: launcher, timeLimit: Self.ample).look(at: gateway.endpoint).get().pin == gateway.pin)
         #expect(told.withLock { $0 })
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(3)))
     func aSilentServerEndsAtTheTimeLimit() async throws {
         // The gateway listens, but nothing answers the handshake.
         let gateway = try Gateway()
@@ -176,12 +186,18 @@ struct ServerKeyLookerTests {
         #expect(await looker.look(at: gateway.endpoint) == .failure(.timedOut))
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(3)))
     func aCancelledLookEndsAndTheNextOneRuns() async throws {
         let silent = try Gateway()
-        let looker = ServerKeyLooker(launcher: try DriverFixture.shared.get().real, timeLimit: .seconds(20))
-        let first = Task { await looker.look(at: silent.endpoint) }
-        try await Task.sleep(for: .milliseconds(300))
+        let (told, tell) = AsyncStream.makeStream(of: Void.self)
+        let looker = ServerKeyLooker(launcher: try Self.launcher { tell.yield() }, timeLimit: Self.ample)
+        let first = Task {
+            defer { tell.finish() }
+            return await looker.look(at: silent.endpoint)
+        }
+        var wasTold = false
+        for await _ in told { wasTold = true; break }
+        try #require(wasTold, "the first look ended before it told the runner anything")
         #expect(await looker.look(at: silent.endpoint) == .failure(.busy))
         first.cancel()
         #expect(await first.value == .failure(.cancelled))
