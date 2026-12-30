@@ -161,6 +161,8 @@ permitted_types=(
     # until it is saved.
     CredentialBinding
     ServerPin EngineConnectURL IPAddressLiteral OpenConnectProtocol GlobalProtectEntry
+    # A left-out route: only a checked address and its length, no free text.
+    IPPrefix
     OpenConnectAuthGroup VPNUsername VPNEndpoint RunnerFilePath GatewayAuthForm GatewayAuthFieldName
     EngineDiagnosticLine AuthFailureCode PrivilegedIPCTransportErrorCode PrivilegedIPCErrorCode
     FrameOperation HelperFailure
