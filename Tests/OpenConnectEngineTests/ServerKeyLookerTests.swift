@@ -191,8 +191,13 @@ struct ServerKeyLookerTests {
         let silent = try Gateway()
         let (told, tell) = AsyncStream.makeStream(of: Void.self)
         let looker = ServerKeyLooker(launcher: try Self.launcher { tell.yield() }, timeLimit: Self.ample)
-        let first = Task { await looker.look(at: silent.endpoint) }
-        for await _ in told { break }
+        let first = Task {
+            defer { tell.finish() }
+            return await looker.look(at: silent.endpoint)
+        }
+        var wasTold = false
+        for await _ in told { wasTold = true; break }
+        try #require(wasTold, "the first look ended before it told the runner anything")
         #expect(await looker.look(at: silent.endpoint) == .failure(.busy))
         first.cancel()
         #expect(await first.value == .failure(.cancelled))
