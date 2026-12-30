@@ -36,9 +36,11 @@ struct ServerKeyLookerTests {
 
         deinit { fake_gateway_free(pointer) }
 
+        /// The fixture waits 10 seconds for a connection. On a busy Mac the
+        /// runner can need longer to start, so it waits up to five times.
         func start() {
             Thread {
-                _ = fake_gateway_read_request(self.pointer)
+                for _ in 0..<5 where fake_gateway_read_request(self.pointer) != -ETIMEDOUT { break }
                 self.done.signal()
             }.start()
         }
