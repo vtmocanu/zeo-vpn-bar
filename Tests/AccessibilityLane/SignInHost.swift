@@ -307,7 +307,12 @@ func runSignInOther() throws {
             }
         }
     }
-    DispatchQueue.main.async { plain.orderFrontRegardless(); signInEvent("ready") }
+    DispatchQueue.main.async {
+        plain.orderFrontRegardless()
+        // Said at the start too, so that "not active" is never a guess.
+        signInEvent("active", app.isActive ? 1 : 0)
+        signInEvent("ready")
+    }
     withExtendedLifetime((gone, delegate, plain, cover, item)) { app.run() }
 }
 #endif

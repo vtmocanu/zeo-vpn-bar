@@ -376,10 +376,12 @@ final class SignInCheck {
                 try seen("popover-still-open") { try window() == nil }
                 // What the host says about this closing must not count for the next.
                 if hasText { try seen("earlier-closing-not-over") { !host.said("still-asked").isEmpty } }
-                try seen("other-app-still-active-before") { other.value("active") != 1 }
+                try seen("other-app-still-active-before") { other.value("active") == 0 }
             }) { [self] in
                 try seen("keyboard-not-with-our-app") { appWithKeyboard() == c.pid }
-                try seen("other-app-still-active") { other.value("active") != 1 }
+                try seen("other-app-still-active") { other.value("active") == 0 }
+                // Both at once, right before the act.
+                guard appWithKeyboard() == c.pid, other.value("active") == 0 else { throw LiveStop.blocked("front-changed-meanwhile") }
                 setFront(o)
                 try seen("other-app-not-in-front") { appWithKeyboard() == o.pid && other.said("active").contains(1) }
             },
