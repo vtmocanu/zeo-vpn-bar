@@ -199,8 +199,7 @@ struct NotificationPlanner {
         var restored: AttemptID?
         /// The prompt that was handled last, posted or not.
         var prompt: Prompt?
-        /// Dropped, or was given up by automatic reconnect, during the hold,
-        /// and is still down. Counted whatever the settings say.
+        /// Dropped during the hold and is still down. Counted whatever the settings say.
         var isDownSinceHold = false
     }
 
@@ -308,7 +307,6 @@ struct NotificationPlanner {
     mutating func reconnectGaveUp(_ profileID: ProfileID, visible: Visible) -> [Change] {
         guard isKnown(profileID), let record = records[profileID] else { return [] }
         records[profileID]?.gaveUpAfter = record.newestAttempt
-        if isHolding { records[profileID]?.isDownSinceHold = true }
         let withdrawn = withdraw(profileID, .ended)
         if visible.stoppedProfile == profileID { return withdrawn }
         return withdrawn + post(profileID, .ended, .staysDisconnected)
@@ -390,13 +388,15 @@ struct NotificationPlanner {
     }
 
     /// Posts each reason that still holds and is not shown, once, with an
-    /// identifier of its own: a post from before the hold can still arrive late.
-    mutating func holdEnded() -> [Change] {
+    /// identifier of its own: a post that was dropped for the hold may still
+    /// go on. Those the system has not answered yet stay as they are, so that
+    /// none is shown twice.
+    mutating func holdEnded(onTheirWay: Set<UUID> = []) -> [Change] {
         guard isHolding else { return [] }
         isHolding = false
         guard !isShutDown else { return [] }
         var changes: [Change] = []
-        for (key, notification) in live where !delivered.contains(notification.id) {
+        for (key, notification) in live where !delivered.contains(notification.id) && !onTheirWay.contains(notification.id) {
             live[key] = nil
             // A connection that came back is no news any more; prompts follow.
             guard key.kind != .reconnected, key.kind != .needsUser else { continue }
@@ -408,8 +408,9 @@ struct NotificationPlanner {
             guard let prompt = record.prompt else { continue }
             changes += post(profileID, .needsUser, prompt == .lockedKeychain ? .lockedKeychain : .signIn)
         }
-        if let checks = pendingChecks?.with(id: makeID()) {
-            pendingChecks = checks
+        if let pendingChecks, !onTheirWay.contains(pendingChecks.id) {
+            let checks = pendingChecks.with(id: makeID())
+            self.pendingChecks = checks
             changes.append(.post(checks))
         }
         return changes

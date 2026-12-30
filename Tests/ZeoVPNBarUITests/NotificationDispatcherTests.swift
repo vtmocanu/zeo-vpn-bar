@@ -50,10 +50,13 @@ final class FakeDelivery: NotificationDelivery {
         removals.append(id)
         shown[id] = nil
     }
+    /// While false, what was removed is still on screen.
+    var removesAtOnce = true
     func removeAll() {
         clearings += 1
-        shown = [:]
+        if removesAtOnce { shown = [:] }
     }
+    func isEmpty() async -> Bool { shown.isEmpty }
 }
 
 /// PRD #49: the planner's decisions reach the system, also when it is slow.

@@ -55,6 +55,11 @@ final class SystemNotificationDelivery: NSObject, NotificationDelivery, UNUserNo
         center.removeAllDeliveredNotifications()
     }
 
+    func isEmpty() async -> Bool {
+        let (waiting, shown) = (await center.pendingNotificationRequests(), await center.deliveredNotifications())
+        return waiting.isEmpty && shown.isEmpty
+    }
+
     /// Shown while the app is active too, unless its reason ended or came on
     /// screen while the system took it.
     nonisolated func userNotificationCenter(

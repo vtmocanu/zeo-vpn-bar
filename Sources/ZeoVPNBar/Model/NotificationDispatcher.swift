@@ -34,6 +34,8 @@ protocol NotificationDelivery: AnyObject {
     /// Removes it whether it is waiting or already shown.
     func remove(_ id: UUID)
     func removeAll()
+    /// Whether the system has none left. It removes in its own time.
+    func isEmpty() async -> Bool
 }
 
 /// For injected graphs: shows nothing and never asks.
@@ -46,6 +48,7 @@ final class NoNotificationDelivery: NotificationDelivery {
     func add(_ id: UUID, _ text: NotificationText) async -> Bool { false }
     func remove(_ id: UUID) {}
     func removeAll() {}
+    func isEmpty() async -> Bool { true }
 }
 
 /// Carries out what ``NotificationPlanner`` decides.
@@ -65,14 +68,15 @@ final class NotificationDispatcher {
     @ObservationIgnored var refreshCertificates: @MainActor () -> Void = {}
     /// Stores that the user got a notice about a certificate.
     @ObservationIgnored var certificateWasTold: @MainActor (NotificationPlanner.ToldCertificate) -> Void = { _ in }
-    /// While true, nothing is shown: the app shows examples instead of the
-    /// user's VPNs, and a notification can carry a real name.
+    /// While true, nothing new is posted: the app shows examples instead of
+    /// the user's VPNs, or is about to, and a notification can carry a real name.
     private(set) var isHolding = false
+    /// The system has none left since the hold began.
+    @ObservationIgnored private var isCleared = false
     /// The user's VPNs in trouble during a hold.
     private(set) var trouble = NotificationPlanner.Trouble()
     /// Notifications handed to the system that it has not answered yet.
-    @ObservationIgnored private var adding = 0
-    @ObservationIgnored private var addingEnded: [UUID: CheckedContinuation<Void, Never>] = [:]
+    @ObservationIgnored private var adding: Set<UUID> = []
     /// The one question to the user in flight; every post waits for it.
     @ObservationIgnored private var asking: Task<NotificationPermission, Never>?
 
@@ -113,64 +117,64 @@ final class NotificationDispatcher {
 
     // MARK: Holding back
 
-    /// Shows nothing from now on, and returns once nothing is left on screen or
-    /// on its way there. False, with everything as before, if the system did not
-    /// answer within `limit`, or another hold is on.
+    /// Posts nothing from now on, and returns once the system has none left:
+    /// first those on their way arrive, then all are removed. False if that did
+    /// not happen within `limit`, or another hold is on; then there is no hold,
+    /// and what is still true is posted again if it was removed.
     func hold(limit: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(5)) }) async -> Bool {
         guard !isHolding else { return false }
         isHolding = true
         planner.holdBegan()
         updateTrouble()
-        guard await everythingIsTaken(limit) else {
-            release()
-            return false
-        }
-        delivery.removeAll()
-        planner.shownWereRemoved()
-        return true
+        // The system may never answer, so nothing here waits for it alone.
+        let answer = FirstAnswer()
+        let clearing = Task { answer.give(await clear()) }
+        let timer = Task { if (try? await limit()) != nil { answer.give(false) } }
+        isCleared = await answer.value()
+        clearing.cancel()
+        timer.cancel()
+        if !isCleared { release() }
+        return isCleared
     }
 
     /// Ends a hold and posts what is still true.
     func release() {
         guard isHolding else { return }
-        isHolding = false
-        let changes = planner.holdEnded()
+        (isHolding, isCleared) = (false, false)
+        let changes = planner.holdEnded(onTheirWay: adding)
         updateTrouble()
         carryOut(changes)
     }
 
-    private func everythingIsTaken(_ limit: @escaping @Sendable () async throws -> Void) async -> Bool {
-        guard adding > 0 else { return true }
-        let waiting = UUID()
-        let timer = Task {
-            // Cancelled: the answer came first.
-            guard (try? await limit()) != nil else { return }
-            addingEnded.removeValue(forKey: waiting)?.resume()
+    private func clear() async -> Bool {
+        func pause() async { try? await Task.sleep(for: .milliseconds(20)) }
+        while !adding.isEmpty, !Task.isCancelled { await pause() }
+        guard !Task.isCancelled else { return false }
+        delivery.removeAll()
+        planner.shownWereRemoved()
+        while await !delivery.isEmpty() {
+            if Task.isCancelled { return false }
+            await pause()
         }
-        await withCheckedContinuation { addingEnded[waiting] = $0 }
-        timer.cancel()
-        return adding == 0
+        return !Task.isCancelled
     }
 
-    private func add(_ notification: NotificationPlanner.Notification) async -> Bool {
-        adding += 1
-        let accepted = await delivery.add(notification.id, notification.text)
-        adding -= 1
-        if adding == 0 {
-            for waiting in addingEnded.values { waiting.resume() }
-            addingEnded = [:]
-        }
-        return accepted
-    }
+    /// The first of several answers; the others are dropped.
+    @MainActor
+    private final class FirstAnswer {
+        private var first: Bool?
+        private var waiting: CheckedContinuation<Bool, Never>?
 
-    private func carryOut(_ changes: [NotificationPlanner.Change]) {
-        for change in changes {
-            switch change {
-            case .withdraw(let id): delivery.remove(id)
-            // The planner keeps it for the end of the hold.
-            case .post where isHolding: break
-            case .post(let notification): Task { await post(notification) }
-            }
+        func give(_ answer: Bool) {
+            guard first == nil else { return }
+            first = answer
+            waiting?.resume(returning: answer)
+            waiting = nil
+        }
+
+        func value() async -> Bool {
+            if let first { return first }
+            return await withCheckedContinuation { waiting = $0 }
         }
     }
 
@@ -187,29 +191,29 @@ final class NotificationDispatcher {
     private func post(_ notification: NotificationPlanner.Notification) async {
         await settle()
         // Before asking too: no question for a reason that has ended.
-        guard isStillNeeded(notification.id) else { return }
+        guard !isHolding, isStillNeeded(notification.id) else { return }
         guard await isAllowed() else {
             if !isHolding { carryOut(planner.wasDelivered(notification.id, false)) }
             return
         }
         if notification.kind == .certificate { refreshCertificates() }
-        guard isStillNeeded(notification.id) else { return }
-        let accepted = await add(notification)
-        // Withdrawn while the system took it: that removal came too early. A
-        // hold began meanwhile, or came and went: the end of it posts again.
-        guard !isHolding, planner.isWanted(notification.id) else { return delivery.remove(notification.id) }
+        // The end of a hold posts it again, with an identifier of its own.
+        guard !isHolding, isStillNeeded(notification.id) else { return }
+        adding.insert(notification.id)
+        let accepted = await delivery.add(notification.id, notification.text)
+        adding.remove(notification.id)
+        // Withdrawn while the system took it: that removal came too early.
+        guard planner.isWanted(notification.id) else { return delivery.remove(notification.id) }
         carryOut(planner.wasDelivered(notification.id, accepted))
         storeToldCertificates()
     }
 
     private func presentation(of id: UUID) -> NotificationPresentation {
-        guard isStillNeeded(id) else { return .nothing }
+        guard !isCleared, isStillNeeded(id) else { return .nothing }
         return planner.isOnlyListed(id, visible: visible()) ? .listOnly : .alert
     }
 
     private func isStillNeeded(_ id: UUID) -> Bool {
-        // The planner is not asked: it would give up one that is on screen.
-        guard !isHolding else { return false }
         defer { storeToldCertificates() }
         return planner.isStillNeeded(id, visible: visible())
     }

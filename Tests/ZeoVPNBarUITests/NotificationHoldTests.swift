@@ -163,12 +163,62 @@ struct NotificationHoldTests {
         #expect(await eventually { gate.arrived })
         rig.delivery.whileAdding = nil
         #expect(await rig.dispatcher.hold(limit: {}) == false)
-        #expect(!rig.dispatcher.isHolding && rig.delivery.clearings == 1)
-        #expect(await eventually { rig.titles.count == 2 })
-        // The late one goes again.
-        gate.open()
         await rig.settle()
-        #expect(rig.titles == ["A VPN needs you", "A VPN needs you"])
+        #expect(!rig.dispatcher.isHolding && rig.delivery.clearings == 1)
+        #expect(rig.titles.count == 1, "the late one is not posted a second time")
+        gate.open()
+        #expect(await eventually { rig.titles.count == 2 })
+        await rig.settle()
+        #expect(rig.delivery.presented == 2 && rig.delivery.removals.isEmpty)
+    }
+
+    @Test("the hold is there only when the system has removed what it showed")
+    func slowRemoval() async {
+        let rig = Rig()
+        rig.prompt(rig.a)
+        #expect(await eventually { rig.titles.count == 1 })
+        rig.delivery.removesAtOnce = false
+        var held: Bool?
+        let holding = Task { held = await rig.dispatcher.hold(limit: { try await Task.sleep(for: .seconds(3600)) }) }
+        #expect(await eventually { rig.delivery.clearings == 2 })
+        await rig.settle()
+        #expect(held == nil)
+        rig.delivery.shown = [:]
+        await holding.value
+        #expect(held == true)
+        rig.dispatcher.release()
+        #expect(await eventually { rig.titles == ["A VPN needs you"] })
+    }
+
+    @Test("a removal that never ends: no hold, and an open prompt is told again")
+    func noRemoval() async {
+        let rig = Rig(), limit = Gate()
+        rig.prompt(rig.a)
+        #expect(await eventually { rig.titles.count == 1 })
+        rig.delivery.removesAtOnce = false
+        let holding = Task { await rig.dispatcher.hold(limit: { await limit.wait() }) }
+        #expect(await eventually { rig.delivery.clearings == 2 && limit.arrived })
+        limit.open()
+        #expect(await holding.value == false)
+        #expect(!rig.dispatcher.isHolding)
+        #expect(await eventually { rig.delivery.presented == 2 })
+    }
+
+    @Test("a VPN that was down before the hold is not counted when its reconnect gives up")
+    func gaveUp() async {
+        let rig = Rig()
+        rig.drop(rig.a)
+        #expect(await eventually { rig.titles.count == 1 })
+        #expect(await rig.dispatcher.hold())
+        let retry = AttemptID()
+        rig.dispatcher.automaticTryWillStart(rig.a, retry)
+        rig.state(rig.a, .connecting(retry))
+        rig.state(rig.a, .failed(.engineExited))
+        rig.dispatcher.handle { $0.reconnectGaveUp(rig.a, visible: $1) }
+        rig.end(rig.a, retry, connected: false)
+        #expect(rig.dispatcher.trouble == .init())
+        rig.dispatcher.release()
+        #expect(await eventually { rig.titles == ["A VPN stays disconnected"] })
     }
 
     @Test("an open question for the permission does not hold up the hold, and its notification waits")
