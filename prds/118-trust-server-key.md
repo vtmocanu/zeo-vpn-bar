@@ -123,6 +123,7 @@ Blocked by: M1 (the look and the window).
 - **Cancel is the default button in every case,** also when macOS trusts the certificate.
 - **A saved profile with its pins removed gets no guided way.** Otherwise a changed key that macOS does not trust could be approved by first emptying the list.
 - **The failed attempt does not report the key it saw.** The review looks again. This needs no change in the tunnel runner's or the helper's messages, and an old answer is never shown as the current one.
+- **Demo mode shows an invented certificate.** Otherwise a new example without a pin would end with an error. The demo model gets its own answer in place of the look, so it opens no connection.
 
 ## Progress
 

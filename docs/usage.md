@@ -159,6 +159,7 @@ Nothing is posted while the profile's own page is in front of you in the main wi
 - Notifications that are already there are removed, and new ones wait. After you turn demo mode off, those that still matter come once.
 - Quit asks if your own VPNs are connected, and says how many, also if you turned that question off for normal use.
 - Every start of demo mode begins with the same examples, and a restart of the app shows your own VPNs.
+- A server's key is invented too: a new example without a pin, and Review Server Key… on Office, show a made-up certificate and connect to nothing.
 - It does not start while a form is open in the main window.
 
 Demo mode does not hide other apps, their menu bar icons, or what `zeovpn` prints: the tool always speaks about your own VPNs.

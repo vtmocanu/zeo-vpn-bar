@@ -39,8 +39,18 @@ struct DemoEngine: EngineAdapter {
 
     func readiness(for profile: VPNProfile) -> EngineProfileReadiness { profile.backendExtension == nil ? .incomplete : .ready }
 
+    /// An example whose key changed connects once the shown key is trusted.
+    private func script(for profile: VPNProfile) -> DemoScript {
+        var script = scripts[profile.id] ?? other
+        if case .fails(.pinMismatch) = script.course, case .openConnect(let settings)? = profile.backendExtension,
+           let pin = DemoServerKey.pin, settings.serverPins.contains(pin) {
+            script.course = .connects
+        }
+        return script
+    }
+
     func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession {
-        DemoSession(attemptID: attemptID, script: scripts[profile.id] ?? other, leftOut: profile.networkPolicyExtension?.excludedRoutes ?? [], pause: pause)
+        DemoSession(attemptID: attemptID, script: script(for: profile), leftOut: profile.networkPolicyExtension?.excludedRoutes ?? [], pause: pause)
     }
 }
 

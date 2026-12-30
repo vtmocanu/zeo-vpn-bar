@@ -244,7 +244,7 @@ struct ServerKeyQuestionTests {
     }
 }
 
-private extension VPNProfile {
+extension VPNProfile {
     var openConnectPins: [String]? {
         guard case .openConnect(let settings)? = backendExtension else { return nil }
         return settings.serverPins.map(\.rawValue)

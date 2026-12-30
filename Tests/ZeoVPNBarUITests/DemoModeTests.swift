@@ -1,6 +1,7 @@
 import CredentialStore
 import Darwin
 import Foundation
+import OpenConnectEngine
 import ProfileStore
 import SwiftUI
 import Testing
@@ -279,6 +280,48 @@ struct DemoModeTests {
         let after = try (files(), own.backend.operations, own.helper.calls.count, own.status.registerCount, own.status.observeCount)
         #expect(after.0 == before.0 && after.1 == before.1 && after.2 == before.2 && after.3 == before.3 && after.4 == before.4)
         #expect(loginItem.log == loginCalls && own.status.openSettingsCount == settingsOpened && actions.calls == 0)
+        await w.cleanUp()
+    }
+
+    @Test("a server's key: the examples show an invented one, look at no server, and trust it only among themselves")
+    func serverKey() async throws {
+        let looks = Counter()
+        let w = try await World {
+            $0.lookAtServerKey = { _ in
+                await MainActor.run { looks.count += 1 }
+                return .failure(.unreachable)
+            }
+        }
+        let own = try await w.own.model.profileStore.profiles()
+        await w.shown.turnOn()
+        try #require(w.shown.model !== w.own.model)
+        let model = w.shown.model, pin = try #require(DemoServerKey.pin)
+
+        // A new VPN without a pin.
+        let editor = ProfileEditor(model: model, mode: .create)
+        editor.draft = ProfileDraft(displayName: "New VPN", endpoints: [.init(host: "new.example.com", port: "443")])
+        editor.draft.openConnect = OpenConnectDraft()
+        let save = Task { await editor.save(passphrase: { nil }) }
+        try #require(await eventually { editor.serverKeyQuestion != nil })
+        let report = try #require(editor.serverKeyQuestion).report
+        #expect(report.pin == pin && report.subject == "*.example.com" && report.issuer?.contains("invented") == true)
+        editor.answerServerKeyQuestion(true)
+        #expect(await save.value)
+        #expect(model.profiles.first { $0.displayName == "New VPN" }?.openConnectPins == [pin.rawValue])
+
+        // The example whose key changed.
+        let office = try Self.id("Office", in: model)
+        #expect(await eventually { model.runtimeStates[office] == .failed(.pinMismatch) })
+        let review = try #require(ServerKeyReview(model: model, profile: try #require(model.profiles.first { $0.id == office })))
+        review.start()
+        #expect(await eventually { review.canApprove })
+        #expect(await review.approve())
+        #expect(await eventually { model.promptedSlots(office).map(\.id) == [DemoEngine.loginPassword] })
+        await model.answer(office, slot: DemoEngine.loginPassword, secret: SecretBytes(copying: [0x78]), remember: false)
+        #expect(await eventually { model.runtimeStates[office]?.isConnected == true })
+
+        #expect(looks.count == 0)
+        #expect(try await w.own.model.profileStore.profiles() == own)
         await w.cleanUp()
     }
 
