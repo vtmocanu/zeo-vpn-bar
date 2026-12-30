@@ -1,3 +1,4 @@
+import Dispatch
 import ProfileStore
 import VPNCore
 import VPNRuntime
@@ -28,10 +29,23 @@ extension AppModel {
 
     /// One after the other, so that a mark is never taken back before it is made.
     private func markCertificate(_ change: @escaping @Sendable (ProfileStore) async -> Void) {
-        certificateMark = Task { [profileStore, previous = certificateMark] in
+        // Not on the main actor, which a quit holds until this has ended.
+        certificateMark = Task.detached { [profileStore, previous = certificateMark] in
             await previous?.value
             await change(profileStore)
         }
+    }
+
+    /// For a quit: waits briefly for the last mark, so that the next start does
+    /// not take a notice for told that was not.
+    func finishCertificateMarks() {
+        guard let certificateMark else { return }
+        let done = DispatchSemaphore(value: 0)
+        Task.detached {
+            await certificateMark.value
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + 1)
     }
 
     /// What a page in sight says to the user. It counts only when it has

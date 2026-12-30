@@ -1,3 +1,5 @@
+import CredentialStore
+import CredentialStoreTestSupport
 import Foundation
 @testable import LocalChecks
 @testable import ProfileStore
@@ -124,6 +126,55 @@ struct ModelStopTests {
         await stop.value
         #expect(await removal.value == .removed)
         #expect(rig.model.helperRefresh == nil && rig.model.helperUnresponsiveCheck == nil)
+    }
+
+    /// Deletes only when it is told to.
+    private final class SlowBackend: CredentialBackend, @unchecked Sendable {
+        private let backend = InMemoryCredentialBackend(), lock = NSLock(), gate = DispatchSemaphore(value: 0)
+        private var begun = false
+        var hasBegun: Bool { lock.withLock { begun } }
+        func open() { gate.signal() }
+        func exists(_ key: CredentialItemKey) throws -> Bool { try backend.exists(key) }
+        func copy(_ key: CredentialItemKey) throws -> SecretBytes? { try backend.copy(key) }
+        func add(_ key: CredentialItemKey, secret: borrowing SecretBytes) throws { try backend.add(key, secret: secret) }
+        func update(_ key: CredentialItemKey, secret: borrowing SecretBytes) throws { try backend.update(key, secret: secret) }
+        func delete(_ key: CredentialItemKey) throws -> Bool {
+            lock.withLock { begun = true }
+            // Also ends if the test failed before it opened this.
+            _ = gate.wait(timeout: .now() + 20)
+            return try backend.delete(key)
+        }
+        func deleteAll(forProfile profileID: ProfileID) throws -> Int { try backend.deleteAll(forProfile: profileID) }
+    }
+
+    @Test("a password that is being forgotten is waited for, and a later request does nothing")
+    func forgetting() async throws {
+        let a = try UIFixtures.profile(UIFixtures.nameA), backend = SlowBackend()
+        let base = try await UIHarness.make(profiles: [a], start: false).model.dependencies
+        let model = AppModel(dependencies: AppDependencies(
+            profileStore: base.profileStore, credentialStore: CredentialStore(backend: backend), helperLeaseService: base.helperLeaseService,
+            helperStatusSource: base.helperStatusSource, adapters: base.adapters, clock: base.clock, timeouts: base.timeouts
+        ))
+        await model.start()
+        let slot = FakeEngineAdapter.loginPassword
+        let forget = Task { await model.forget(a.id, slot) }
+        #expect(await eventually { backend.hasBegun })
+        var hasEnded = false
+        let stop = Task {
+            await model.stop()
+            hasEnded = true
+        }
+        #expect(await eventually { model.isStopped })
+        for _ in 0..<200 { await Task.yield() }
+        #expect(!hasEnded)
+        backend.open()
+        await stop.value
+        await forget.value
+        #expect(model.forgetting.isEmpty)
+        // Would wait for the gate if it reached the backend.
+        let before = ContinuousClock.now
+        await model.forget(a.id, slot)
+        #expect(before.duration(to: .now) < .seconds(10))
     }
 
     @Test("a check that runs is cancelled and has ended, and the schedule is over")

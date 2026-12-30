@@ -306,8 +306,8 @@ struct ClientCertificateDetailsTests {
         if isSuppressed { #expect(delivery.presentation?(id) == .nothing) }
         // Read again meanwhile, from what was loaded before.
         w.model.refreshCertificateExpiry()
-        w.model.notifications.shutDown()
-        await w.model.certificateMark?.value
+        // As at the end of the app: nothing is awaited.
+        AppControlEndpoint.shutDown(model: w.model, endpoint: nil)
         #expect(try await Self.stored(w)?.stage == (isSuppressed ? nil : .soon))
         #expect(delivery.presented == 1)
     }
