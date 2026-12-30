@@ -7,6 +7,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 ### Added
 
 - A password or passphrase that is half typed in the main window is emptied when the screen locks or the Mac goes to sleep, and a refused entry shows its reason next to its field. See [Typed text](docs/credentials.md#typed-text).
+- In builds with routes, cards on the profile page for the routes and the names of a connection. See [Usage](docs/usage.md).
 - A setting for the schedule that new checks start with. See [Usage](docs/usage.md).
 - A badge on the menu bar shield, and a line in the popover, while the last result of a check is failed. See [Usage](docs/usage.md).
 - In builds with routes: the popover says when two connected VPNs have routes for the same addresses, and which of them is used. See [Usage](docs/usage.md).

@@ -109,7 +109,7 @@ struct RouteReportDisplayTests {
         let endedConfigured = RouteReportDisplay(try dnsReport(.configured, plan: plan), ended: true)
         #expect(endedConfigured.dnsState == "DNS last seen configured: 198.51.100.53, 2001:db8::53 · 1 domain")
         let summary = EndedNetworkSummary(attemptID: AttemptID(), report: try dnsReport(.configured, plan: plan), cleanupConfirmed: true)
-        #expect(EndedRouteDisplay(summary).report?.dnsState?.hasPrefix("DNS last seen configured: ") == true)
+        #expect(EndedRouteDisplay(summary).cards?.names.state?.hasPrefix("DNS last seen configured: ") == true)
         // A failure before any plan has only its label.
         #expect(RouteReportDisplay(try dnsReport(.failed), ended: false).dnsState == "DNS failed")
         let none = RouteReportDisplay(try dnsReport(.notApplied, skippedDomains: skips), ended: false)
@@ -137,7 +137,7 @@ struct RouteReportDisplayTests {
         // The ended attempt's report names the owner the same way.
         let ended = EndedRouteDisplay(EndedNetworkSummary(attemptID: AttemptID(), report: try report(skipped: [skipped[0]]), cleanupConfirmed: true),
                                       profileNames: [owner: "Work VPN"])
-        #expect(ended.report?.skipped == ["198.51.100.0/24: used by Work VPN"])
+        #expect(ended.cards?.routes.parts.map(\.lines) == [["198.51.100.0/24: used by Work VPN"]])
         #expect(RouteOwnerNames.of([]).isEmpty)
     }
 

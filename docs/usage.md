@@ -22,7 +22,7 @@ Clicking the icon opens a popover:
 - Enter (credentials) and Answer (a question from the server) open the main window on that profile, where you type the answer. Try again re-reads the Keychain, Retry repeats an owed cleanup, and Details opens the main window on a profile that failed or whose credential was not saved.
 - A profile whose tunnel dropped and is being restored shows "Reconnecting…" and is not counted as connected. An attempt you cancel shows "Cancelled", not a failure.
 - "Show in menu bar popup" on a profile's page in the main window is on by default. Off hides the profile here while it is idle; it shows while it is connected or connecting, when it needs you or has failed, and while cleanup is owed. "2 hidden" below the rows says how many are left out, and opens the main window, which always lists every profile. The header counts the rows that show. The setting is kept on this Mac, outside the profile.
-- In a build with routes, a line below the rows says when two connected VPNs both have routes for some of the same addresses, and which of them is used. Details opens the first one's page, where "Same addresses as …" lists the addresses. "Don't show again" removes the line for these two until the shared addresses change; the page keeps the list. The app does not see routes of other programs, so single addresses can differ.
+- In a build with routes, a line below the rows says when two connected VPNs both have routes for some of the same addresses, and which of them is used. Details opens the first one's page, where "Same addresses as …" in the routes card lists the addresses. "Don't show again" removes the line for these two until the shared addresses change; the page keeps the list. The app does not see routes of other programs, so single addresses can differ.
 - "2 checks failed" below the rows opens the Checks page. It counts the last result of each check, also of one you ran yourself, like the badge on the icon and the sidebar. The notification for a failing check waits for two failed scheduled runs in a row, so the badge can show without a notification.
 - Without profiles the popover offers "Add a VPN". While profile storage cannot be read it shows "Profile storage needs attention" and an Open button instead of the rows.
 - Below the rows are the number of pending deletions, if any, the privileged-helper status ("Helper: not included in this build" in every unsigned build) with the application version, "Open Zeo VPN Bar…" (⌘O) and Quit (⌘Q).
@@ -64,6 +64,16 @@ when replacing an existing saved credential. Gateway challenges show
 second-factor answers are not saved. Connected profiles show host addresses
 and MTU separately from the routes and DNS settings **Reported by the VPN gateway**,
 which are received, not applied.
+
+In a build with routes, two cards show them instead. **Routes through this VPN**
+has the number of routes the helper installed, the ranges the gateway asked for,
+what the helper left out and why, and the addresses that another connected VPN
+has routes for too. **Names resolved by this VPN** has the state of DNS, the
+names the gateway asked for and what was left out. The helper reports how many
+routes and names are in use, not which ones, so the lists say what was asked for.
+Until it has reported, the page says that it waits for the report. After the
+connection ended, the cards show what the helper last reported about it.
+
 Diagnostics show the current attempt's bounded lines and clear when it ends.
 Those paths are verified in the separate [local lane](verification.md);
 the current Development app does not provide the helper needed to reach them.
