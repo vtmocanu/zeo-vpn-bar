@@ -288,7 +288,21 @@ final class ExamplesCheck {
                     guard let button = try question().flatMap({ try x.find(kAXButtonRole, "Delete Check", in: $0) }), x.isEnabled(button) else { return nil }
                     return button
                 }
-                try x.press(confirm, "delete-check-press-refused")
+                // The button goes with its question, so the answer to a press
+                // proves nothing: it is noted, and the result decides. When the
+                // press did nothing, a click as a person makes it follows, once.
+                try x.clock.check()
+                let answer = AXUIElementPerformAction(confirm, kAXPressAction as CFString)
+                var worked = true
+                do { _ = try x.clock.wait(2, "still-asked") { try x.mainWindow().flatMap { try sheets(x, in: $0).isEmpty ? true : nil } } } catch LiveStop.failed { worked = false }
+                axReport("delete-check-press", worked ? "pass" : "fail", "\(worked ? "question-closed" : "no-effect") code \(answer.rawValue)")
+                if !worked {
+                    guard try listed().hosts.contains(Self.failedHost) else { throw LiveStop.failed("deleted-but-the-question-stayed") }
+                    let button = try x.clock.wait(3, "delete-check-gone-before-the-click") { try question().flatMap { try x.find(kAXButtonRole, "Delete Check", in: $0) } }
+                    guard let frame = x.frame(button) else { throw LiveStop.blocked("frame-unavailable") }
+                    let centre = CGPoint(x: frame.midX, y: frame.midY)
+                    try x.click(at: centre) { x.isInside(at: centre, button) }
+                }
                 _ = try x.clock.wait(3, "delete-question-stayed") { try x.mainWindow().flatMap { try sheets(x, in: $0).isEmpty ? true : nil } }
                 // That check is gone, and only that one.
                 _ = try x.clock.wait(3, "failed-check-stayed") { try listed().hosts.contains(Self.failedHost) ? nil : true }
