@@ -55,7 +55,7 @@ final class AppControlEndpoint: Sendable {
         model.reconnect.disarmAll()
         model.finishControlFollows()
         model.notifications.shutDown()
-        model.finishCertificateMarks()
+        model.finishTakingBackCertificateMarks()
         endpoint?.stop()
     }
 

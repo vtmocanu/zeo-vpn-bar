@@ -120,6 +120,14 @@ struct ClientIdentityExpiryTests {
     }
 }
 
+extension ProfileStore {
+    /// Lets no other call run until `end`.
+    fileprivate func stayBusy(_ begun: DispatchSemaphore, until end: DispatchSemaphore) {
+        begun.signal()
+        _ = end.wait(timeout: .now() + 20)
+    }
+}
+
 /// PRD #56: the warnings and Show details through the real model and store.
 @Suite("Client certificate details in the app", .timeLimit(.minutes(1)))
 @MainActor
@@ -303,11 +311,20 @@ struct ClientCertificateDetailsTests {
         let id = try #require(delivery.shown.keys.first)
         w.model.notifications.activate { _ in }
         #expect(await w.model.notifications.hold())
+        // The store is busy for longer than any short wait at the quit.
+        let isBusy = DispatchSemaphore(value: 0), mayGoOn = DispatchSemaphore(value: 0)
+        let busy = Task.detached { [store = w.model.profileStore] in await store.stayBusy(isBusy, until: mayGoOn) }
+        #expect(isBusy.wait(timeout: .now() + 10) == .success)
         if isSuppressed { #expect(delivery.presentation?(id) == .nothing) }
         // Read again meanwhile, from what was loaded before.
         w.model.refreshCertificateExpiry()
-        // As at the end of the app: nothing is awaited.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) { mayGoOn.signal() }
+        // As at the end of the app: nothing is awaited, not even before the
+        // file is read, because the process would be gone.
         AppControlEndpoint.shutDown(model: w.model, endpoint: nil)
+        let file = try String(contentsOf: w.paths.localPreferencesFile, encoding: .utf8)
+        #expect(file.contains("certificateNotice") == !isSuppressed)
+        await busy.value
         #expect(try await Self.stored(w)?.stage == (isSuppressed ? nil : .soon))
         #expect(delivery.presented == 1)
     }

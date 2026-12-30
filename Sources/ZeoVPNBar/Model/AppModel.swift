@@ -61,6 +61,8 @@ final class AppModel {
     @ObservationIgnored private var actionsEnded: [CheckedContinuation<Void, Never>] = []
     /// The last write of a certificate's mark.
     @ObservationIgnored var certificateMark: Task<Void, Never>?
+    /// One of them took a mark back.
+    @ObservationIgnored var takesBackCertificateMark = false
     var isStopped: Bool { stopping != nil }
     /// The open surfaces that may hold typed text; see ``watch(_:)``.
     @ObservationIgnored var promptSessions: [WeakPromptSession] = []

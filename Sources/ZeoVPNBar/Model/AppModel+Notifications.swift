@@ -22,7 +22,9 @@ extension AppModel {
             self?.markCertificate { try? await $0.recordCertificateNotice(told.notice, for: told.profileID) }
         }
         dispatcher.certificateWasNotTold = { [weak self] untold in
-            self?.markCertificate { try? await $0.forgetCertificateNotice(untold.notice, for: untold.profileID) }
+            guard let self else { return }
+            markCertificate { try? await $0.forgetCertificateNotice(untold.notice, for: untold.profileID) }
+            takesBackCertificateMark = true
         }
         return dispatcher
     }
@@ -36,16 +38,19 @@ extension AppModel {
         }
     }
 
-    /// For a quit: waits briefly for the last mark, so that the next start does
-    /// not take a notice for told that was not.
-    func finishCertificateMarks() {
-        guard let certificateMark else { return }
+    /// For a quit: waits until a mark that was wrong is taken back, or the next
+    /// start would never tell that notice. There is no time limit: the store
+    /// only works on small local files and never waits for the main actor. A
+    /// mark that is lost by quitting only repeats a notice, so it is not waited
+    /// for.
+    func finishTakingBackCertificateMarks() {
+        guard takesBackCertificateMark, let certificateMark else { return }
         let done = DispatchSemaphore(value: 0)
         Task.detached {
             await certificateMark.value
             done.signal()
         }
-        _ = done.wait(timeout: .now() + 1)
+        done.wait()
     }
 
     /// What a page in sight says to the user. It counts only when it has
