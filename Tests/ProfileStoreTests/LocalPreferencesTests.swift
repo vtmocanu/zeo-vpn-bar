@@ -349,3 +349,43 @@ func aRestoreIsRefusedWhenANewerAppWroteThePreferences() async throws {
     #expect(try h.files.readProfiles() == corrupt)
     #expect(try h.text() == #"{"schemaVersion":2}"#)
 }
+
+@Test
+func appSettingsHaveDefaultsAndAreKeptAcrossAReload() async throws {
+    let h = try await PreferencesHarness()
+    var store = try await h.open()
+    for preference in AppPreference.allCases {
+        #expect(await store.localPreferences.isOn(preference) == (preference != .showProfileNamesInNotifications))
+    }
+    for preference in AppPreference.allCases {
+        try await store.setAppPreference(preference, to: !preference.defaultValue)
+    }
+    #expect(try h.text() == """
+    {"app":{"confirmQuitWhileConnected":false,"notifyWhenEnded":false,"notifyWhenNeeded":false,\
+    "showProfileNamesInNotifications":true},"profiles":{},"schemaVersion":1}
+    """)
+    store = try await h.open()
+    for preference in AppPreference.allCases {
+        #expect(await store.localPreferences.isOn(preference) != preference.defaultValue)
+    }
+}
+
+@Test
+func anAppSettingKeepsUnknownKeysAndAWrongTypeReadsAsTheDefault() async throws {
+    let h = try await PreferencesHarness()
+    try h.write(#"{"app":{"later":[1],"notifyWhenEnded":0,"showProfileNamesInNotifications":"yes"},"profiles":{},"schemaVersion":1}"#)
+    let store = try await h.open()
+    #expect(await store.localPreferences.isOn(.notifyWhenEnded))
+    #expect(await !store.localPreferences.isOn(.showProfileNamesInNotifications))
+    try await store.setAppPreference(.notifyWhenEnded, to: false)
+    #expect(try h.text() == #"{"app":{"later":[1],"notifyWhenEnded":false,"showProfileNamesInNotifications":"yes"},"profiles":{},"schemaVersion":1}"#)
+}
+
+@Test
+func anUnreadableOrNewerFileHidesProfileNames() async throws {
+    for text in ["not json", #"{"app":{"showProfileNamesInNotifications":true},"schemaVersion":2}"#] {
+        let h = try await PreferencesHarness()
+        try h.write(text)
+        #expect(await !(try h.open()).localPreferences.isOn(.showProfileNamesInNotifications))
+    }
+}

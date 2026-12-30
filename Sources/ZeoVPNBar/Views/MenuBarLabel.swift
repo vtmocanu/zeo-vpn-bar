@@ -5,11 +5,20 @@ import SwiftUI
 /// then the letters of the profiles that are up or on their way.
 struct MenuBarLabel: View {
     let model: AppModel
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         let display = model.menuBarIcon
         Image(nsImage: MenuBarIcon.image(display))
             .accessibilityLabel(Text(verbatim: display.summary))
+            // The one view that exists before any window was ever opened.
+            .onChange(of: model.opensMainWindow, initial: true) {
+                guard model.opensMainWindow else { return }
+                model.opensMainWindow = false
+                NSApp.activate()
+                openWindow(id: MainWindow.id)
+                MainWindow.bringForward()
+            }
     }
 }
 

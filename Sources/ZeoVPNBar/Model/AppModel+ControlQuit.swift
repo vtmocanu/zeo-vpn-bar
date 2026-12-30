@@ -1,4 +1,5 @@
 import AppControl
+import ProfileStore
 import VPNCore
 import VPNRuntime
 
@@ -19,6 +20,14 @@ extension AppModel {
         return acceptedQuit()
     }
 
+    /// What the menu's Quit asks first, or nil when it quits at once. Never
+    /// asked for `zeovpn quit`.
+    var quitQuestion: String? {
+        guard localPreferences?.isOn(.confirmQuitWhileConnected) ?? AppPreference.confirmQuitWhileConnected.defaultValue else { return nil }
+        let names = profiles.filter { runtimeStates[$0.id]?.isConnected == true }.map { DisplayText.sanitize($0.displayName) }
+        return names.isEmpty ? nil : "Quit Zeo VPN Bar? This disconnects " + names.joined(separator: ", ") + "."
+    }
+
     /// The menu's Quit: the same acceptance as `zeovpn quit`, so a guarded
     /// quit's check in progress loses to it and nothing is admitted after
     /// it, then the terminate at once.
@@ -34,6 +43,7 @@ extension AppModel {
     func acceptQuit() -> Bool {
         coordinator.markQuitting()
         reconnect.disarmAll()
+        notifications.shutDown()
         guard !controlQuitRequested else { return false }
         controlQuitRequested = true
         return true
@@ -85,6 +95,7 @@ extension AppModel {
             switch await coordinator.commitGuardedQuit(hold, stillWanted: stillWanted) {
             case .accepted:
                 reconnect.disarmAll()
+                notifications.shutDown()
                 // A plain quit answered while the commit ran found the app
                 // already quitting and requested its own terminate; this one
                 // joins it.

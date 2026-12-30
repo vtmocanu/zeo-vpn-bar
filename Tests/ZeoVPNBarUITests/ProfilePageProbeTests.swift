@@ -1,0 +1,90 @@
+import AppKit
+import SwiftUI
+import Testing
+import VPNCore
+@testable import VPNRuntime
+@testable import ZeoVPNBarUI
+
+/// PRD #49: a notification is left out only for what is really in sight.
+@Suite("Profile page in sight", .timeLimit(.minutes(1)))
+@MainActor
+struct ProfilePageProbeTests {
+    private static let card = NSRect(x: 0, y: 0, width: 300, height: 120)
+
+    @Test("every condition is needed")
+    func conditions() {
+        typealias C = ProfilePageProbe.Conditions
+        let met = C(card: Self.card, visiblePart: Self.card)
+        #expect(met.areMet)
+        let changes: [(inout C) -> Void] = [
+            { $0.appIsActive = false }, { $0.windowIsKey = false }, { $0.windowIsVisible = false }, { $0.hasSheet = true },
+            { $0.visiblePart = .zero }, { $0.visiblePart.size.height = 100 }, { $0.card = .zero },
+        ]
+        for (index, change) in changes.enumerated() {
+            var changed = met
+            change(&changed)
+            #expect(!changed.areMet, "condition \(index)")
+        }
+    }
+
+    @Test("the page reports its own profile while it is in a window, and nothing in a window that is not in front")
+    func page() async throws {
+        let h = try await UIHarness.make(profiles: [try UIFixtures.profile("Work VPN")])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let profile = h.model.profiles[0]
+        #expect(h.model.profilePage == nil)
+        let host = NSHostingView(rootView: ProfileDetailView(model: h.model, profile: profile) {})
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        let page = try #require(h.model.profilePage)
+        #expect(page.content?.profileID == profile.id && page.content?.state == .disconnected && page.window === window)
+        #expect(page.bounds.height > 20 && page.bounds.width > 300)
+        #expect(page.shown == nil && h.model.notifications.visible() == .init())
+    }
+
+    @Test("the page counts only once it has drawn the current state")
+    func prompt() async throws {
+        let h = try await UIHarness.make(profiles: [try UIFixtures.profile("Work VPN")])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let (id, attempt) = (h.model.profiles[0].id, AttemptID())
+        let (up, asks, ended) = (ProfileRuntimeState.connected(attempt), ProfileRuntimeState.waitingForCredentialAccess(attempt),
+                                 ProfileRuntimeState.failed(.engineExited))
+        h.model.runtimeStates[id] = up
+        #expect(h.model.visible(onPageOf: id, drawn: up) == .init())
+        h.model.runtimeStates[id] = asks
+        #expect(h.model.visible(onPageOf: id, drawn: up) == .init())
+        #expect(h.model.visible(onPageOf: id, drawn: asks)
+            == .init(prompt: .init(profileID: id, attemptID: attempt, prompt: .lockedKeychain)))
+        h.model.runtimeStates[id] = ended
+        #expect(h.model.visible(onPageOf: id, drawn: asks) == .init())
+        #expect(h.model.visible(onPageOf: id, drawn: ended) == .init(endedProfile: id))
+    }
+
+    @Test("a drop is still posted when its cleanup finishes before the page is judged", arguments: [true, false])
+    func cleanupClears(clears: Bool) async throws {
+        let h = try await UIHarness.make(profiles: [try UIFixtures.profile("Work VPN")])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let (id, attempt) = (h.model.profiles[0].id, AttemptID())
+        let report = AttemptEndReport(attemptID: attempt, cause: .engineExited, connectedFor: .seconds(60), cleanup: .confirmed)
+        let delivery = FakeDelivery()
+        delivery.current = .allowed
+        var judged = false
+        let dispatcher = NotificationDispatcher(delivery: delivery, settle: {
+            if clears { h.model.runtimeStates[id] = .disconnected }
+            judged = true
+        })
+        // The page has drawn whatever the model says.
+        dispatcher.visible = { h.model.visible(onPageOf: id, drawn: h.model.runtimeStates[id] ?? .disconnected) }
+        dispatcher.handle { planner, _ in planner.profilesChanged([id: "Work VPN"]) }
+        h.model.runtimeStates[id] = .connected(attempt)
+        dispatcher.handle { $0.stateChanged(id, .connected(attempt), visible: $1) }
+        dispatcher.handle { $0.attemptEnded(id, report, visible: $1) }
+        h.model.runtimeStates[id] = .cleanupPending(PopoverDisplayTests.lease)
+        #expect(await eventually { judged })
+        for _ in 0..<20 { await Task.yield() }
+        #expect(delivery.shown.count == (clears ? 1 : 0))
+    }
+}
