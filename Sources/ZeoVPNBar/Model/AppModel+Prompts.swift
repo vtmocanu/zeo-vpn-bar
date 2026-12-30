@@ -11,9 +11,10 @@ extension AppModel {
         }
     }
 
-    /// The popover takes sign-in text only if it can be emptied before sleep.
-    /// Otherwise Enter and Answer open the main window, as they do without it.
-    var offersPopoverSignIn: Bool { sleepIsReported }
+    /// The popover takes sign-in text only if it can be emptied before sleep and
+    /// whenever its window closes. Otherwise Enter opens the main window, as
+    /// Answer always does.
+    var offersPopoverSignIn: Bool { popoverSignInIsProven && sleepIsReported && popoverWindowIsWatched }
 
     /// Lets a surface's session hear about a lock or sleep, as long as it exists.
     func watch(_ session: PromptSession) {

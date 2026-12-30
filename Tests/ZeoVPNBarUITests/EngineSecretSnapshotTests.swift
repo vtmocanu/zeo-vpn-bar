@@ -72,8 +72,7 @@ struct EngineSecretSnapshotTests {
             var entry = typed
             guard let secret = SecretEntry.take(&entry) else { Issue.record("credential missing"); return }
             #expect(entry.isEmpty)
-            let task = h.model.submitCredential(profileID: profile.id, slotID: slot, secret: secret, remember: slot == login)
-            await task?.value
+            await h.model.answer(profile.id, slot: slot, secret: secret, remember: slot == login)
             // Keep a refusal, so the snapshot covers a filled object.
             await actions.track(profile.id) { .secretTooLong }
             snapshot(h.model, editor, actions)

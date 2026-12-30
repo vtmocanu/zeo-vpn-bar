@@ -65,6 +65,17 @@ final class PromptSession {
 
     var key: Key? { identity.map { Key(identity: $0, generation: generation) } }
 
+    /// Says that a press sent nothing, because the prompt has changed since its
+    /// button was shown. The fields stay.
+    func refusePress() {
+        notice = .signInInterrupted(partlySent: false)
+    }
+
+    /// Refuses one slot before anything is sent, and keeps its field.
+    func refuse(_ slot: CredentialSlotID, _ message: UIMessage) {
+        result.slots[slot] = message
+    }
+
     /// Whether a submission has not reported back yet.
     var isSubmitting: Bool { pending != nil }
 

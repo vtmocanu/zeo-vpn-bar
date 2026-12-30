@@ -50,6 +50,8 @@ struct SystemPauseTests {
     @Test("the popover takes sign-in text only when sleep is reported")
     func withoutSleepReports() async throws {
         let h = try await UIHarness.make(profiles: [])
+        h.model.popoverSignInIsProven = true
+        h.model.popoverWindowIsWatched = true
         #expect(!h.model.offersPopoverSignIn)
         for reported in [true, false] {
             let observer = SystemPauseObserver { _ in }

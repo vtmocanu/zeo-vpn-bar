@@ -6,6 +6,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Added
 
+- A password or passphrase that is half typed in the main window is emptied when the screen locks or the Mac goes to sleep, and a refused entry shows its reason next to its field. See [Typed text](docs/credentials.md#typed-text).
 - Open at login: an option on the Settings page starts the app in the menu bar after you log in. It shows the state that macOS reports, also after a change in System Settings. See [Settings and notifications](docs/usage.md#settings-and-notifications).
 - Notifications when a VPN needs you to sign in, or drops or fails to connect, and a question before Quit in the popover or ⌘Q disconnects a VPN. A Settings page turns each of them on or off; profile names in notifications are off by default. See [Settings and notifications](docs/usage.md#settings-and-notifications).
 - Menu bar app that builds profile storage, Keychain-backed credential storage, and profile-scoped runtime coordination at launch. See [Architecture](docs/architecture.md).

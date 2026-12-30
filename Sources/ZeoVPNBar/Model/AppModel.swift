@@ -58,6 +58,11 @@ final class AppModel {
     @ObservationIgnored var promptSessions: [WeakPromptSession] = []
     /// Whether the system tells the app about sleep; see ``offersPopoverSignIn``.
     var sleepIsReported = false
+    /// Whether the popover's own window reports its closing.
+    var popoverWindowIsWatched = false
+    /// Off until every way of closing the popover is proven to empty its fields
+    /// (PRD #45). Nothing in the app sets it.
+    var popoverSignInIsProven = false
     @ObservationIgnored private var started = false
 
     // MARK: Store
@@ -120,6 +125,8 @@ final class AppModel {
     @ObservationIgnored var readinessWaiters: [CheckedContinuation<Void, Never>] = []
     /// Covers a connect call before its runtime state reaches the mirror.
     var connectionStarts: [ProfileID: Int] = [:]
+    /// How many attempts have been started so far; it never goes down.
+    @ObservationIgnored var attemptsStarted: [ProfileID: UInt64] = [:]
     /// Held through identity persistence and cleanup, independently of queries.
     var identitySaves: Set<ProfileID> = []
     var identityCleanupFailures: [ClientIdentityID: UIMessage] = [:]
