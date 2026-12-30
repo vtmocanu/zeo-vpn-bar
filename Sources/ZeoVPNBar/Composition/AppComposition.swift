@@ -2,6 +2,7 @@ import AppKit
 import CredentialStore
 import Foundation
 import HelperClient
+import LocalChecks
 import OpenConnectEngine
 import PrivilegedIPC
 import ProfileStore
@@ -26,6 +27,8 @@ struct AppDependencies: Sendable {
     /// Quits the app, as the menu's Quit does. Injected graphs default to
     /// doing nothing, so no test can end its own process.
     var terminate: @MainActor @Sendable () -> Void = {}
+    /// The user's checks. Without them the window has no Checks page.
+    var checks: (@MainActor @Sendable () -> ChecksModel)?
 }
 
 /// Builds the production dependency graph. Construction performs no I/O; the
@@ -50,7 +53,8 @@ enum AppComposition {
             timeouts: .default,
             helperRemoval: removalSource(client: client),
             engineService: client ?? UnavailableHelperEngineService(),
-            terminate: { NSApplication.shared.terminate(nil) }
+            terminate: { NSApplication.shared.terminate(nil) },
+            checks: { ChecksModel(store: CheckStore(paths: profileStorePaths), runner: CheckRunner()) }
         )
     }
 

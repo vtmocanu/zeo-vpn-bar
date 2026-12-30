@@ -37,10 +37,9 @@ struct SystemCheckTransportTests {
 
     @Test("a closed port refuses")
     func refuses() async throws {
-        // Free again at once: macOS drops, not refuses, a connection to a port
-        // that is held without a listener.
-        let port = try LocalSocket(type: SOCK_STREAM).port
-        #expect(await SystemCheckTransport().connect(to: try address(loopback), port: port) == .refused)
+        let closed = try ClosedPort(type: SOCK_STREAM)
+        #expect(await SystemCheckTransport().connect(to: try address(loopback), port: closed.port) == .refused)
+        withExtendedLifetime(closed) {}
     }
 
     @Test("a cancelled connection and query return at once")
@@ -115,9 +114,10 @@ struct SystemCheckTransportTests {
 
     @Test("a closed port on this Mac refuses the query")
     func queryRefused() async throws {
-        let port = try LocalSocket(type: SOCK_DGRAM).port
-        let observation = await SystemCheckTransport(resolverPort: port).query(try DNSMessageTests.query(), resolver: try address(loopback))
+        let closed = try ClosedPort(type: SOCK_DGRAM)
+        let observation = await SystemCheckTransport(resolverPort: closed.port).query(try DNSMessageTests.query(), resolver: try address(loopback))
         #expect(observation == .queryRefused)
+        withExtendedLifetime(closed) {}
     }
 
     // MARK: The system's resolver
@@ -184,7 +184,7 @@ struct SystemCheckTransportTests {
         let folder = root.appendingPathComponent("Sources/LocalChecks", isDirectory: true)
         let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).filter { $0.pathExtension == "swift" }
         #expect(files.count >= 6)
-        let allowed: Set<String> = ["import VPNCore", "import Darwin", "import Dispatch", "import dnssd"]
+        let allowed: Set<String> = ["import VPNCore", "import Darwin", "import Dispatch", "import dnssd", "import struct Foundation.Date"]
         for file in files {
             let text = try String(contentsOf: file, encoding: .utf8)
             for line in text.split(separator: "\n") where line.contains("import ") && !line.hasPrefix("//") {

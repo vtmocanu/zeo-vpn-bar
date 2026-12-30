@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import VPNCore
 @testable import LocalChecks
@@ -20,8 +21,15 @@ struct CheckRunnerTests {
         return result
     }
 
+    /// The outcomes of one Run all, in the order of `checks`.
+    static func all(_ runner: CheckRunner, _ checks: [CheckDefinition]) async -> [CheckRunOutcome] {
+        var outcomes: [CheckID: CheckRunOutcome] = [:]
+        for await (check, outcome) in await runner.runAll(checks) { outcomes[check.id] = outcome }
+        return checks.compactMap { outcomes[$0.id] }
+    }
+
     static func start(_ runner: CheckRunner, _ check: CheckDefinition) -> Task<CheckRunOutcome, Never> {
-        Task { await runner.run(check.id, revision: check.revision) }
+        Task { await runner.run(check) }
     }
 
     @Test("run all runs the whole list in order, four at a time, and a second one joins it")
@@ -30,7 +38,7 @@ struct CheckRunnerTests {
         let runner = CheckRunner(transport: transport, clock: ManualClock())
         let checks = try (1...16).map { try connectCheck(Self.host($0)) }
         await runner.use(checks)
-        let requests = [Task { await runner.runAll() }, Task { await runner.runAll() }]
+        let requests = [Task { await Self.all(runner, checks) }, Task { await Self.all(runner, checks) }]
         while await runner.waiting(for: checks[15].id) < 2 { await Task.yield() }
         #expect(await runner.load == (4, 12))
         var started = transport.started.makeAsyncIterator()
@@ -51,6 +59,25 @@ struct CheckRunnerTests {
             #expect(try await request.value.map(Self.finished).map(\.id) == checks.map(\.id))
         }
         #expect(await runner.load == (0, 0))
+    }
+
+    @Test("run all with an older list starts nothing that is not saved, and answers for it")
+    func runAllOlderList() async throws {
+        // Everything is answered at once, so a wrong start fails and does not hang.
+        let transport = FakeTransport(answers: [Self.host(1): .connected, Self.host(2): .connected, Self.host(3): .connected])
+        let runner = CheckRunner(transport: transport, clock: ManualClock(), date: { Date(timeIntervalSince1970: 1000) })
+        let (kept, old) = (try connectCheck(Self.host(1)), try connectCheck(Self.host(2)))
+        let edited = try connectCheck(Self.host(3), id: old.id)
+        await runner.use([kept, edited])
+        let outcomes = await Self.all(runner, [old, kept])
+        // One attempt, and its result is the kept one's.
+        #expect(transport.attemptCount == 1)
+        try #require(outcomes.count == 2)
+        #expect(outcomes[0] == .cancelled)
+        let first = try Self.finished(outcomes[1])
+        #expect(first.id == kept.id && first.number == 1 && first.ended == Date(timeIntervalSince1970: 1000))
+        // Runs are numbered as they end.
+        #expect(try Self.finished(await runner.run(kept)).number == 2)
     }
 
     @Test("requests for one check share its run, sixteen at most")
@@ -74,9 +101,11 @@ struct CheckRunnerTests {
         let runner = CheckRunner(transport: FakeTransport(), clock: ManualClock())
         let check = try connectCheck()
         await runner.use([check, try connectCheck(Self.host(2), id: check.id)])
-        #expect(await runner.runAll().isEmpty)
-        await runner.use(try (1...17).map { try connectCheck(Self.host($0)) })
-        #expect(await runner.runAll().isEmpty)
+        #expect(await Self.all(runner, [check]) == [.cancelled])
+        let tooMany = try (1...17).map { try connectCheck(Self.host($0)) }
+        await runner.use(tooMany)
+        #expect(await Self.all(runner, tooMany).allSatisfy { $0 == .cancelled })
+        #expect(await runner.load == (0, 0))
     }
 
     @Test("an edit back to the old content never shows the old run's result")
@@ -158,13 +187,81 @@ struct CheckRunnerTests {
         #expect(try Self.finished(await again.value).verdict == .pass)
     }
 
+    @Test("a draft goes before what waits, one at a time, and touches no saved check")
+    func draft() async throws {
+        let transport = FakeTransport()
+        let runner = CheckRunner(transport: transport, clock: ManualClock())
+        let checks = try (1...6).map { try connectCheck(Self.host($0)) }
+        await runner.use(checks)
+        let all = Task { await Self.all(runner, checks) }
+        await Self.reach(4, 2, runner)
+        var started = transport.started.makeAsyncIterator()
+        for _ in 1...4 { _ = await started.next() }
+
+        // The form gives the ID of the check it edits; the run gets its own.
+        let edited = try connectCheck(Self.host(50), id: checks[4].id)
+        let first = Task { await runner.tryOut(edited, trial: 1) }
+        await Self.reach(4, 3, runner)
+        let second = Task { await runner.tryOut(edited, trial: 2) }
+        #expect(await first.value == .cancelled)
+        await Self.reach(4, 3, runner)
+        transport.answer(try #require(transport.running.first).rawValue, .connected)
+        #expect(await started.next()?.rawValue == Self.host(50))
+        transport.answer(Self.host(50), .refused)
+        let result = try Self.finished(await second.value)
+        #expect(result.observation == .refused(candidates: 1))
+        #expect(!checks.map(\.id).contains(result.id))
+
+        // Taking the saved list again leaves a draft alone; ending it does not.
+        let third = Task { await runner.tryOut(edited, trial: 3) }
+        while !transport.running.map(\.rawValue).contains(Self.host(50)) {
+            if let other = transport.running.first(where: { $0.rawValue != Self.host(50) }) { transport.answer(other.rawValue, .connected) }
+            await Task.yield()
+        }
+        await runner.use(checks)
+        #expect(transport.running.map(\.rawValue).contains(Self.host(50)))
+        await runner.endTrial(3)
+        #expect(await third.value == .cancelled)
+        while await runner.load != (0, 0) {
+            for address in transport.running { transport.answer(address.rawValue, .connected) }
+            await Task.yield()
+        }
+        #expect(try await all.value.map(Self.finished).count == 6)
+    }
+
+    @Test("a late end or start of an older trial touches nothing, and two drafts never run at once")
+    func trialNumbers() async throws {
+        let transport = FakeTransport(isSlowToStop: true)
+        let runner = CheckRunner(transport: transport, clock: ManualClock())
+        let draft = try connectCheck()
+        let one = Task { await runner.tryOut(draft, trial: 1) }
+        await Self.reach(1, 0, runner)
+        while transport.running.isEmpty { await Task.yield() }
+        let two = Task { await runner.tryOut(draft, trial: 2) }
+        #expect(await one.value == .cancelled)
+        // The first one's connection has not stopped, so the second waits.
+        await Self.reach(1, 1, runner)
+        await runner.endTrial(1)
+        #expect(await runner.tryOut(draft, trial: 1) == .cancelled)
+        #expect(await runner.load == (1, 1))
+        transport.answer(Self.host(1), .interrupted)
+        await Self.reach(1, 0, runner)
+        while transport.running.isEmpty { await Task.yield() }
+        transport.answer(Self.host(1), .connected)
+        #expect(try Self.finished(await two.value).verdict == .pass)
+        // Its form closed before the start arrived.
+        await runner.endTrial(3)
+        #expect(await runner.tryOut(draft, trial: 3) == .cancelled)
+        #expect(await runner.load == (0, 0))
+    }
+
     @Test("a place is free only once the transport has stopped")
     func slowToStop() async throws {
         let transport = FakeTransport(isSlowToStop: true)
         let runner = CheckRunner(transport: transport, clock: ManualClock())
         let checks = try (1...5).map { try connectCheck(Self.host($0)) }
         await runner.use(checks)
-        let all = Task { await runner.runAll() }
+        let all = Task { await Self.all(runner, checks) }
         await Self.reach(4, 1, runner)
         while transport.running.count < 4 { await Task.yield() }
         await runner.use(Array(checks.dropFirst()))

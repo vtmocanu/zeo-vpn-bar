@@ -1,5 +1,8 @@
+import Foundation
+import ProfileStore
 import Testing
 import VPNCore
+@testable import LocalChecks
 @testable import ZeoVPNBarUI
 
 /// PRD #48: a check and its result in words, which claim only what was seen.
@@ -96,5 +99,34 @@ struct CheckDisplayTests {
     ])
     func durations(elapsed: Duration, text: String) throws {
         #expect(Self.result(try Self.lookUp(), .noAddress, elapsed).text.hasSuffix(" · " + text))
+    }
+
+    @Test("a row says the verdict in words, and nothing of an old result while it runs")
+    @MainActor
+    func rows() throws {
+        let check = try Self.connect("example.org")
+        let ended = Date(timeIntervalSince1970: 1000)
+        var result = CheckResult(id: check.id, revision: check.revision, observation: .notConnected, verdict: .failed, elapsed: .milliseconds(21))
+        result.ended = ended
+        let last = ChecksModel.LastRun(check: check, result: result)
+        let row = CheckRowDisplay(check, last: last, isRunning: false, now: ended.addingTimeInterval(190))
+        #expect(row.mark == .failed && row.result == "Failed: Could not connect · 21 ms" && row.detail != nil)
+        #expect(row.timing == "Only when I ask · Last run 3 min ago")
+        let running = CheckRowDisplay(check, last: last, isRunning: true, now: ended)
+        #expect(running.mark == nil && running.result == "Running…" && running.detail == nil)
+        #expect(CheckRowDisplay(check, last: nil, isRunning: false, now: ended).result == "Not run yet")
+        #expect(CheckRowDisplay.age(-5) == "less than a minute ago" && CheckRowDisplay.age(7300) == "2 h ago")
+    }
+
+    @Test("the sidebar counts the last results and marks a failure or an unusable file")
+    func sidebar() throws {
+        let one = CheckStore.State.ready([try Self.connect("example.org")])
+        func shown(_ state: CheckStore.State?, _ verdicts: [CheckVerdict] = []) -> String {
+            let display = ChecksSidebarDisplay(state: state, verdicts: verdicts)
+            return display.text + (display.showsMark ? " !" : "")
+        }
+        #expect(shown(nil) == "" && shown(.ready([])) == "None yet" && shown(one) == "1 saved")
+        #expect(shown(one, [.pass]) == "1 passed" && shown(one, [.pass, .failed, .pass]) == "2 passed, 1 failed !")
+        #expect(shown(.unreadable) == "Not available !")
     }
 }

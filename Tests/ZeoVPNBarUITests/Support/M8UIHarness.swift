@@ -1,4 +1,6 @@
 import Foundation
+@testable import LocalChecks
+import ProfileStore
 import VPNCore
 import VPNRuntime
 @testable import ZeoVPNBarUI
@@ -22,7 +24,8 @@ struct M8UIHarness {
         let model = AppModel(dependencies: AppDependencies(
             profileStore: dependencies.profileStore, credentialStore: dependencies.credentialStore,
             helperLeaseService: dependencies.helperLeaseService, helperStatusSource: dependencies.helperStatusSource,
-            adapters: EngineAdapterRegistry(adapters: [engine]), clock: clock, timeouts: .default
+            adapters: EngineAdapterRegistry(adapters: [engine]), clock: clock, timeouts: .default,
+            checks: { ChecksModel(store: CheckStore(paths: paths), runner: CheckRunner(transport: SampleTransport(), clock: ContinuousClock())) }
         ))
         beforeStart(model)
         await model.start()

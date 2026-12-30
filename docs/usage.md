@@ -61,6 +61,28 @@ Diagnostics show the current attempt's bounded lines and clear when it ends.
 Those paths are verified in the separate [local lane](verification.md);
 the current Development app does not provide the helper needed to reach them.
 
+## Checks
+
+**Checks** in the main window's sidebar holds tests that you define for this Mac, at most 16. A check does one thing, once:
+
+- **System lookup:** looks a name up with whichever resolver this Mac uses at that moment.
+- **Ask a resolver:** sends one unencrypted question to the resolver's address, port 53. It asks for IPv4 addresses, or for IPv6 when the network you expect is IPv6.
+- **Open a connection:** connects to a host and port, sends nothing, and closes.
+
+The expected result is optional. Without one, the check shows what it saw, without pass or fail. The form says where the check sends traffic, and **Try It Now** runs what you typed without saving it.
+
+A new check runs only when you ask. It can also run every 5, 15 or 60 minutes while the app is open; the first run comes after one interval, and after sleep a check that missed several times runs once.
+
+What a result does not say:
+
+- Traffic goes out over this Mac's network at that moment. A pass does not prove which way it went, or that a VPN carried it.
+- **Refused by all addresses** counts the addresses returned during this check. The name can have others.
+- **Could not connect** leaves the cause open. See [Troubleshooting](troubleshooting.md#a-check-of-a-local-address-fails).
+
+While there is no sidebar, on the setup page and while the profiles need attention, **Checks…** at the bottom of the window opens the same page.
+
+A check only reads. It never connects or disconnects a VPN, and never changes DNS or routes.
+
 ## Automatic reconnect
 
 The VPN engine recovers a brief drop by itself, with or without this option. When it cannot, the connection ends. With "Start a new connection automatically if this one ends" turned on, the app then starts a new one. The option is on the General tab of the profile editor, is off by default, and takes effect when you save, also for a connection that is already up.
