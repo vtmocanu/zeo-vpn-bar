@@ -75,10 +75,11 @@ final class NotificationDispatcher {
     private(set) var permission: NotificationPermission = .notAsked
     /// The user turned the app's sounds off in System Settings.
     private(set) var isSoundOff = false
-    @ObservationIgnored private(set) lazy var sounds = SoundDispatcher { [weak self] in await self?.play($0) ?? false }
-    @ObservationIgnored private var lastSound: UUID?
-    /// Counts the holds and the quit: a sound chosen before one is not played.
-    @ObservationIgnored private var silences = 0
+    @ObservationIgnored private(set) lazy var sounds = SoundDispatcher(
+        isReady: { [weak self] in await self?.canPlay($0) ?? false }, play: { [weak self] in await self?.play($0) ?? false }
+    )
+    /// The sounds the system may play: those it got since the last hold.
+    @ObservationIgnored private var playable: Set<UUID> = []
     @ObservationIgnored private var planner = NotificationPlanner()
     @ObservationIgnored private let delivery: any NotificationDelivery
     /// Gives a window the time to draw what just happened, so that `visible`
@@ -140,30 +141,37 @@ final class NotificationDispatcher {
         isSoundOff = await delivery.isSoundOff()
     }
 
-    /// Returns whether the system took it. A connection never asks for the
-    /// permission: that would interrupt what the user connects for. A drop
-    /// that asks is not played, because the answer can come much later.
-    private func play(_ sound: VPNSound) async -> Bool {
-        let silences = silences
+    /// A connection never asks for the permission: that would interrupt what
+    /// the user connects for. A drop that asks is not played, because the
+    /// answer can come much later.
+    private func canPlay(_ sound: VPNSound) async -> Bool {
         let current = await delivery.permission()
-        guard silences == self.silences else { return false }
-        if current == .notAsked, sound == .dropped { _ = await isAllowed() }
-        guard current == .allowed, await delivery.canPlay(), silences == self.silences else { return false }
+        if current == .notAsked, sound == .dropped, !isHolding, !isShutDown { _ = await isAllowed() }
+        guard current == .allowed else { return false }
+        return await delivery.canPlay()
+    }
+
+    /// Returns whether the system took it.
+    private func play(_ sound: VPNSound) async -> Bool {
+        guard !isHolding, !isShutDown else { return false }
         let id = UUID()
-        lastSound = id
+        playable.insert(id)
         // A hold waits until the system has answered, and then clears it.
         adding.insert(id)
         let accepted = await delivery.play(id, sound)
         adding.remove(id)
-        guard silences == self.silences else {
+        // A hold or a quit began while the system took it.
+        guard playable.contains(id) else {
             delivery.remove(id)
             return false
         }
+        if !accepted { playable.remove(id) }
         return accepted
     }
 
     private func silence() {
-        silences += 1
+        for id in playable { delivery.remove(id) }
+        playable = []
         sounds.note { $0.setSilent(true) }
     }
 
@@ -315,7 +323,7 @@ final class NotificationDispatcher {
     }
 
     private func presentation(of id: UUID) -> NotificationPresentation {
-        if id == lastSound { return isHolding || isShutDown ? .nothing : .soundOnly }
+        if playable.contains(id) { return .soundOnly }
         if isCleared {
             planner.wasSuppressed(id)
             return .nothing

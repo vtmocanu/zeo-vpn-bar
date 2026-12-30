@@ -28,7 +28,7 @@ struct SoundPlanner {
     enum Wait: Equatable, Sendable {
         /// Then call ``dropHeld(_:_:)`` with the connection that was lost.
         case drop(ProfileID, AttemptID)
-        /// Then call ``gathered()``.
+        /// Then see ``next``, and call ``gathered()``.
         case gathering
     }
 
@@ -143,15 +143,21 @@ struct SoundPlanner {
         due[profileID] = nil
     }
 
-    /// Sounds of almost the same moment have come together: one is played, and
-    /// a loss matters more than a connection.
+    /// Sounds of almost the same moment make one, and a loss matters more than
+    /// a connection.
+    var next: VPNSound? {
+        let wanted = due.values.filter { settings?.allows($0) == true }
+        return wanted.contains(.dropped) ? .dropped : wanted.first
+    }
+
+    /// Call right before macOS gets the sound, with nothing to wait for in
+    /// between: until then, events still take it back. Those that come later
+    /// make a new one.
     mutating func gathered() -> Cue? {
         defer { (isGathering, due) = (false, [:]) }
-        let wanted = due.filter { settings?.allows($0.value) == true }
-        guard !wanted.isEmpty else { return nil }
-        guard wanted.values.contains(.dropped) else { return Cue(sound: .connected, losses: [:]) }
-        let losses = records.filter { wanted[$0.key] == .dropped }.compactMapValues(\.lost)
-        return Cue(sound: .dropped, losses: losses)
+        guard let sound = next else { return nil }
+        let losses = sound == .dropped ? records.filter { due[$0.key] == .dropped }.compactMapValues(\.lost) : [:]
+        return Cue(sound: sound, losses: losses)
     }
 
     /// Call when macOS took it. Only then does a connection that automatic
@@ -194,6 +200,8 @@ struct SoundPlanner {
 @MainActor
 final class SoundDispatcher {
     private var planner = SoundPlanner()
+    /// Returns whether macOS plays one now.
+    private let isReady: @MainActor (VPNSound) async -> Bool
     /// Returns whether macOS took it.
     private let play: @MainActor (VPNSound) async -> Bool
     /// How long a lost connection can take to come back in silence. Time
@@ -201,19 +209,27 @@ final class SoundDispatcher {
     var untilDropHeld: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(5), clock: .suspending) }
     var untilGathered: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(1), clock: .suspending) }
 
-    init(play: @escaping @MainActor (VPNSound) async -> Bool) { self.play = play }
+    /// The newest wait, with what follows it.
+    private(set) var lastWait: Task<Void, Never>?
+
+    init(isReady: @escaping @MainActor (VPNSound) async -> Bool, play: @escaping @MainActor (VPNSound) async -> Bool) {
+        (self.isReady, self.play) = (isReady, play)
+    }
 
     /// Applies one event to the planner, and waits if it asks for that.
     func handle(_ event: (inout SoundPlanner) -> SoundPlanner.Wait?) {
         guard let wait = event(&planner) else { return }
-        Task {
+        lastWait = Task {
             switch wait {
             case .drop(let profileID, let attemptID):
                 guard (try? await untilDropHeld()) != nil else { return }
                 handle { $0.dropHeld(profileID, attemptID) }
             case .gathering:
                 try? await untilGathered()
-                if let cue = planner.gathered(), await play(cue.sound) { planner.wasPlayed(cue) }
+                var ready = false
+                if let next = planner.next { ready = await isReady(next) }
+                guard let cue = planner.gathered(), ready else { return }
+                if await play(cue.sound) { planner.wasPlayed(cue) }
             }
         }
     }

@@ -227,7 +227,7 @@ struct SoundPlannerTests {
         let delivery = FakeDelivery()
         let (dispatcher, id) = Self.dispatcher(delivery)
         Self.connect(dispatcher, id)
-        for _ in 0..<50 { await Task.yield() }
+        await dispatcher.sounds.lastWait?.value
         #expect(delivery.questions == 0)
         Self.drop(dispatcher, id)
         #expect(await eventually { dispatcher.permission == .allowed })
@@ -244,18 +244,60 @@ struct SoundPlannerTests {
         delivery.current = .allowed
         let (dispatcher, id) = Self.dispatcher(delivery)
         dispatcher.activate { _ in }
-        var hold: Task<Bool, Never>?
+        var (ran, hold) = (false, Task<Bool, Never>?.none)
         let overtake: @MainActor () async -> Void = {
             if byQuit { dispatcher.shutDown() } else { hold = Task { await dispatcher.hold() } }
-            for _ in 0..<20 { await Task.yield() }
+            #expect(await eventually { byQuit || dispatcher.isHolding })
+            ran = true
         }
         if whileTaking { delivery.whilePlaying = overtake } else { delivery.beforePlaying = overtake }
         Self.connect(dispatcher, id)
-        #expect(await eventually { byQuit || hold != nil })
-        if !byQuit { #expect(await hold?.value == true) }
-        for _ in 0..<50 { await Task.yield() }
-        #expect(delivery.played.isEmpty)
-        #expect(delivery.removals.count == (whileTaking ? 1 : 0))
+        await dispatcher.sounds.lastWait?.value
+        #expect(ran && delivery.played.isEmpty)
+        if let hold { #expect(await hold.value) }
+        #expect(delivery.taken.count == (whileTaking ? 1 : 0) && delivery.taken.allSatisfy(delivery.removals.contains))
+    }
+
+    @Test("macOS can ask late about each of several sounds, but gets no yes after a hold")
+    func lateQuestions() async {
+        let delivery = FakeDelivery()
+        delivery.current = .allowed
+        delivery.asksWhileAdding = false
+        let (dispatcher, id) = Self.dispatcher(delivery)
+        dispatcher.activate { _ in }
+        for _ in 0..<2 {
+            Self.connect(dispatcher, id)
+            await dispatcher.sounds.lastWait?.value
+        }
+        #expect(delivery.taken.map { delivery.presentation?($0) } == [.soundOnly, .soundOnly])
+        #expect(await dispatcher.hold())
+        #expect(delivery.taken.map { delivery.presentation?($0) } == [.nothing, .nothing])
+        dispatcher.release()
+        #expect(delivery.taken.map { delivery.presentation?($0) } == [.nothing, .nothing])
+        #expect(Set(delivery.taken).isSubset(of: delivery.removals))
+    }
+
+    @Test("what happens while macOS is asked takes the sound back", arguments: 0..<3)
+    func changedWhileAsking(_ change: Int) async {
+        let delivery = FakeDelivery()
+        delivery.current = .allowed
+        let (dispatcher, id) = Self.dispatcher(delivery)
+        var ran = false
+        delivery.beforePlaying = {
+            ran = true
+            switch change {
+            case 0:
+                let retry = AttemptID()
+                dispatcher.automaticTryWillStart(id, retry)
+                dispatcher.sounds.handle { $0.stateChanged(id, .connected(retry)) }
+            case 1: dispatcher.sounds.note { $0.userDisconnected(id) }
+            default: dispatcher.sounds.note { $0.settings = .init(dropped: false) }
+            }
+        }
+        Self.drop(dispatcher, id)
+        #expect(await eventually { ran })
+        await dispatcher.sounds.lastWait?.value
+        #expect(delivery.taken.isEmpty)
     }
 
     @Test("no sound when macOS plays none for the app")
@@ -267,9 +309,8 @@ struct SoundPlannerTests {
         var asked = false
         delivery.beforePlaying = { asked = true }
         Self.connect(dispatcher, id)
-        #expect(await eventually { asked })
-        for _ in 0..<50 { await Task.yield() }
-        #expect(delivery.played.isEmpty)
+        await dispatcher.sounds.lastWait?.value
+        #expect(asked && delivery.taken.isEmpty)
     }
 
     @Test("no sound and no question when notifications are refused, in demo mode or after a quit", arguments: 0..<3)
@@ -280,8 +321,8 @@ struct SoundPlannerTests {
         if reason == 1 { #expect(await dispatcher.hold()) }
         if reason == 2 { dispatcher.shutDown() }
         Self.connect(dispatcher, id)
-        for _ in 0..<50 { await Task.yield() }
-        #expect(delivery.played.isEmpty && delivery.questions == 0)
+        await dispatcher.sounds.lastWait?.value
+        #expect(delivery.taken.isEmpty && delivery.questions == 0)
         guard reason == 1 else { return }
         dispatcher.release()
         Self.connect(dispatcher, id)
