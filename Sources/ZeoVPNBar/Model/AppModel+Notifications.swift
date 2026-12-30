@@ -7,8 +7,15 @@ extension AppModel {
     func makeNotifications() -> NotificationDispatcher {
         let dispatcher = NotificationDispatcher(delivery: dependencies.notifications())
         dispatcher.visible = { [weak self] in
-            guard let self, let shown = profilePage?.shown else { return .init() }
-            return visible(onPageOf: shown.profileID, drawn: shown.state)
+            guard let self else { return .init() }
+            var visible = profilePage?.shown.map { self.visible(onPageOf: $0.profileID, drawn: $0.state) } ?? .init()
+            visible.certificateProfile = certificateLine?.shown.flatMap { self.certificateProfile(onPageOf: $0.profileID, drawn: $0.warning) }
+            return visible
+        }
+        dispatcher.certificateWasTold = { [weak self] told in
+            guard let self else { return }
+            // Not stored: the notice can come once more after a restart.
+            Task { [profileStore] in try? await profileStore.recordCertificateNotice(told.notice, for: told.profileID) }
         }
         return dispatcher
     }
@@ -27,6 +34,30 @@ extension AppModel {
         return .init(prompt: .init(profileID: profileID, attemptID: attemptID, prompt: prompt))
     }
 
+    /// The profile, if its page has drawn the current warning about its
+    /// certificate.
+    func certificateProfile(onPageOf profileID: ProfileID, drawn warning: String) -> ProfileID? {
+        guard let profile = profiles.first(where: { $0.id == profileID }), certificateWarning(for: profile) == warning else { return nil }
+        return profileID
+    }
+
+    /// Call whenever the date or the certificates' details were read.
+    func applyNotificationCertificates() {
+        // Without the preferences it is not known what was told already.
+        guard let localPreferences else { return }
+        let calendar = certificateCalendar()
+        var due: [ProfileID: NotificationPlanner.DueCertificate] = [:]
+        var told: Set<NotificationPlanner.ToldCertificate> = []
+        for profile in profiles {
+            if let notice = localPreferences.certificateNotice(of: profile.id) { told.insert(.init(profileID: profile.id, notice: notice)) }
+            guard let identity = Self.clientIdentity(profile.backendExtension) else { continue }
+            let expiry = ClientIdentityExpiry(certificateDetails[identity], now: certificateNow, calendar: calendar)
+            guard let stage = expiry.notice else { continue }
+            due[profile.id] = .init(notice: .init(certificate: identity, stage: stage), isLastDay: expiry == .expiresToday)
+        }
+        notifications.handle { planner, _ in planner.certificatesChanged(due, told: told) }
+    }
+
     /// Call whenever the preferences were read.
     func applyNotificationSettings() {
         guard let localPreferences else { return }
@@ -34,6 +65,7 @@ extension AppModel {
             planner.settingsChanged(.init(
                 needsUser: localPreferences.isOn(.notifyWhenNeeded),
                 ended: localPreferences.isOn(.notifyWhenEnded),
+                certificate: localPreferences.isOn(.notifyBeforeCertificateExpires),
                 showsNames: localPreferences.isOn(.showProfileNamesInNotifications)
             ))
         }

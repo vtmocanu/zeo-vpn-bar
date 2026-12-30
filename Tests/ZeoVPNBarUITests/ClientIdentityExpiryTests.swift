@@ -59,6 +59,17 @@ struct ClientIdentityExpiryTests {
         #expect(Self.expiry(end, now, zone: "America/New_York") == .expiresToday)
     }
 
+    @Test("a notice fits from 45 days, the second from 7, and none from the expiry on")
+    func notice() {
+        let end = "2027-02-08T12:00:00Z"
+        #expect(Self.expiry(end, "2026-12-24T23:59:59Z").notice == nil)
+        #expect(Self.expiry(end, "2026-12-25T00:00:00Z").notice == .soon)
+        #expect(Self.expiry(end, "2027-01-31T23:59:59Z").notice == .soon)
+        #expect(Self.expiry(end, "2027-02-01T00:00:00Z").notice == .withinWeek)
+        #expect(Self.expiry(end, "2027-02-08T11:59:59Z").notice == .withinWeek)
+        #expect(Self.expiry(end, end).notice == nil && ClientIdentityExpiry.unknown.notice == nil)
+    }
+
     @Test("the card names only the expiry; a warning elsewhere names the certificate")
     func texts() throws {
         let zone = try #require(TimeZone(identifier: "UTC"))
@@ -113,10 +124,10 @@ struct ClientIdentityExpiryTests {
 @MainActor
 struct ClientCertificateDetailsTests {
     @MainActor
-    private struct World {
+    struct World {
         let paths: ProfileStorePaths
         let model: AppModel
-        let clock: TestClock
+        fileprivate let clock: TestClock
         let delays = HeldDelays()
         /// Its own, so a notice another test posts cannot restart this timer.
         let notices = NotificationCenter()
@@ -142,7 +153,7 @@ struct ClientCertificateDetailsTests {
     }
 
     /// A saved profile whose certificate copy holds `stored`.
-    private static func world(
+    static func world(
         stored: ClientIdentityDetails?, now: String = "2026-12-29T12:00:00Z",
         validator: any ClientIdentityValidating = SystemClientIdentityValidator(),
         storage: ClientIdentityDetailsStorage = ClientIdentityDetailsStorage()
@@ -211,6 +222,111 @@ struct ClientCertificateDetailsTests {
         let failed = try #require(w.model.popoverRows.first)
         #expect(failed.warning == "Client certificate expired on 8 February 2027" && failed.mark == .failed)
         #expect(w.model.connectControl(for: w.profile) == control)
+    }
+
+    /// Puts notifications that a test can see in the place of the model's.
+    private static func delivery(_ w: World) -> FakeDelivery {
+        let delivery = FakeDelivery()
+        let dispatcher = NotificationDispatcher(delivery: delivery, settle: {})
+        dispatcher.certificateWasTold = w.model.notifications.certificateWasTold
+        w.model.notifications = dispatcher
+        w.model.applyNotificationProfiles()
+        w.model.applyNotificationSettings()
+        return delivery
+    }
+
+    private static func stored(_ w: World) async throws -> CertificateNotice? {
+        let store = ProfileStore(paths: w.paths, migrators: [])
+        try await store.load()
+        return await store.localPreferences.certificateNotice(of: w.profile.id)
+    }
+
+    @Test("the notices follow the date, are stored once the system took them, and none is new on the last day")
+    func notificationStages() async throws {
+        let w = try await Self.world(stored: details("2027-02-08T12:00:00Z"), now: "2026-12-24T12:00:00Z")
+        defer { w.cleanUp() }
+        let delivery = Self.delivery(w)
+        w.model.refreshCertificateExpiry()
+        #expect(delivery.shown.isEmpty)
+        for (now, title, stage) in [
+            ("2026-12-25T00:00:00Z", "A VPN's client certificate expires soon", CertificateNotice.Stage.soon),
+            ("2027-02-01T00:00:00Z", "A VPN's client certificate expires within 7 days", .withinWeek),
+        ] {
+            w.clock.now = date(now)
+            w.model.refreshCertificateExpiry()
+            #expect(await eventually { delivery.shown.values.map(\.title) == [title] })
+            var written: CertificateNotice?
+            for _ in 0..<200 where written?.stage != stage {
+                written = try await Self.stored(w)
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            #expect(written == CertificateNotice(certificate: w.identity, stage: stage))
+        }
+        w.clock.now = date("2027-02-08T00:00:00Z")
+        w.model.refreshCertificateExpiry()
+        #expect(delivery.shown.count == 1 && delivery.presented == 2)
+        w.clock.now = date("2027-02-08T12:00:00Z")
+        w.model.refreshCertificateExpiry()
+        #expect(delivery.shown.isEmpty && delivery.presented == 2)
+
+        let late = try await Self.world(stored: details("2027-02-08T12:00:00Z"), now: "2027-02-08T08:00:00Z")
+        defer { late.cleanUp() }
+        let quiet = Self.delivery(late)
+        late.model.refreshCertificateExpiry()
+        for _ in 0..<20 { await Task.yield() }
+        #expect(late.warning != nil && quiet.questions == 0 && quiet.shown.isEmpty)
+    }
+
+    @Test("a notice that was stored is not repeated after a restart")
+    func notificationAfterRestart() async throws {
+        let w = try await Self.world(stored: details("2027-02-08T12:00:00Z"))
+        defer { w.cleanUp() }
+        let notice = CertificateNotice(certificate: w.identity, stage: .soon)
+        let store = ProfileStore(paths: w.paths, migrators: [])
+        try await store.load()
+        try await store.recordCertificateNotice(notice, for: w.profile.id)
+        let (_, model) = ClientIdentityUITests.observedModel(paths: w.paths, store: ProfileStore(paths: w.paths, migrators: []))
+        let delivery = FakeDelivery()
+        model.notifications = NotificationDispatcher(delivery: delivery, settle: {})
+        model.certificateNotices = NotificationCenter()
+        model.certificateDate = { date("2026-12-29T12:00:00Z") }
+        await model.start()
+        #expect(model.certificateWarning(for: w.profile) != nil)
+        #expect(model.localPreferences?.certificateNotice(of: w.profile.id) == notice)
+        for _ in 0..<20 { await Task.yield() }
+        #expect(delivery.questions == 0 && delivery.shown.isEmpty)
+        model.certificateTimer?.cancel()
+    }
+
+    @Test("a notice that was refused is not stored and comes with the next look at the date")
+    func notificationRefused() async throws {
+        let w = try await Self.world(stored: details("2027-02-08T12:00:00Z"))
+        defer { w.cleanUp() }
+        let delivery = Self.delivery(w)
+        var given = 0
+        delivery.current = .allowed
+        delivery.accepts = false
+        delivery.whileAdding = { given += 1 }
+        w.model.refreshCertificateExpiry()
+        #expect(await eventually { given == 1 })
+        for _ in 0..<20 { await Task.yield() }
+        #expect(try await Self.stored(w) == nil)
+        delivery.accepts = true
+        w.model.refreshCertificateExpiry()
+        #expect(await eventually { delivery.shown.count == 1 })
+    }
+
+    @Test("the option posts what is due when it is turned on")
+    func notificationOption() async throws {
+        let w = try await Self.world(stored: details("2027-02-08T12:00:00Z"))
+        defer { w.cleanUp() }
+        #expect(await w.model.setAppPreference(.notifyBeforeCertificateExpires, to: false) == nil)
+        let delivery = Self.delivery(w)
+        w.model.refreshCertificateExpiry()
+        for _ in 0..<20 { await Task.yield() }
+        #expect(delivery.questions == 0 && delivery.shown.isEmpty)
+        #expect(await w.model.setAppPreference(.notifyBeforeCertificateExpires, to: true) == nil)
+        #expect(await eventually { delivery.shown.count == 1 })
     }
 
     @Test("one timer waits for midnight or the expiry, and reads the date again when it ends")

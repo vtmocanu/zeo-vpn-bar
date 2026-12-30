@@ -23,7 +23,10 @@ struct ProfileDetailView: View {
             header
             statusCard
                 .background(ProfilePageProbe(model: model, profileID: profile.id, state: state))
-            CertificateWarningView(warning: model.certificateWarning(for: profile))
+            if let warning = model.certificateWarning(for: profile) {
+                CertificateWarningView(warning: warning)
+                    .background(CertificateWarningProbe(model: model, profileID: profile.id, warning: warning))
+            }
             if let details {
                 let display = ConnectionDetailsDisplay(details, profileNames: profileNames)
                 ConnectionDetailsView(details: display)

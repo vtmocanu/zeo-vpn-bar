@@ -1,4 +1,5 @@
 import AppKit
+@testable import ProfileStore
 import SwiftUI
 import Testing
 import VPNCore
@@ -43,6 +44,28 @@ struct ProfilePageProbeTests {
         #expect(page.content?.profileID == profile.id && page.content?.state == .disconnected && page.window === window)
         #expect(page.bounds.height > 20 && page.bounds.width > 300)
         #expect(page.shown == nil && h.model.notifications.visible() == .init())
+    }
+
+    @Test("the warning about the certificate counts for its own profile, and only in the current wording")
+    func certificateLine() async throws {
+        let w = try await ClientCertificateDetailsTests.world(stored: ClientIdentityDetails(name: nil, expires: Date(timeIntervalSince1970: 1_802_088_000)))
+        defer { w.cleanUp() }
+        let warning = try #require(w.warning)
+        #expect(w.model.certificateLine == nil)
+        #expect(w.model.certificateProfile(onPageOf: w.profile.id, drawn: warning) == w.profile.id)
+        #expect(w.model.certificateProfile(onPageOf: w.profile.id, drawn: "Client certificate expires today") == nil)
+        #expect(w.model.certificateProfile(onPageOf: ProfileID(), drawn: warning) == nil)
+
+        let host = NSHostingView(rootView: ProfileDetailView(model: w.model, profile: w.profile) {})
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        let line = try #require(w.model.certificateLine)
+        #expect(line.content?.profileID == w.profile.id && line.content?.warning == warning && line.window === window)
+        #expect(line.bounds.height > 10 && line.bounds.width > 100)
+        #expect(line.shown == nil && w.model.notifications.visible() == .init())
     }
 
     @Test("the page counts only once it has drawn the current state")

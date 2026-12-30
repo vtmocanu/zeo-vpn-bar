@@ -14,6 +14,8 @@ final class FakeDelivery: NotificationDelivery {
     var removals: [UUID] = []
     var clearings = 0
     var presented = 0
+    /// Whether the system takes what it is given.
+    var accepts = true
     var opened: (@MainActor (UUID?) -> Void)?
     var isStillNeeded: (@MainActor (UUID) -> Bool)?
     /// Runs while the system "takes" a notification.
@@ -32,12 +34,14 @@ final class FakeDelivery: NotificationDelivery {
         current = answer
         return answer
     }
-    func add(_ id: UUID, _ text: NotificationText) async {
+    func add(_ id: UUID, _ text: NotificationText) async -> Bool {
         await whileAdding?()
+        guard accepts else { return false }
         // As the system does while the app is active.
-        if isStillNeeded?(id) == false { return }
+        if isStillNeeded?(id) == false { return true }
         shown[id] = text
         presented += 1
+        return true
     }
     func remove(_ id: UUID) {
         removals.append(id)

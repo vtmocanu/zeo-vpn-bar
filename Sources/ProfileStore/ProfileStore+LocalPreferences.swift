@@ -61,6 +61,22 @@ extension ProfileStore {
         try persistLocalPreferences(tree)
     }
 
+    /// Keeps that the user got this notice, so it is not repeated after a
+    /// restart. Does nothing when the profile has another certificate by now,
+    /// or got a later notice.
+    ///
+    /// The app does this by itself, so unlike a change by the user it never
+    /// replaces a preferences file that could not be read.
+    public func recordCertificateNotice(_ notice: CertificateNotice, for profileID: ProfileID) throws {
+        guard try profile(id: profileID)?.clientIdentityID == notice.certificate else { return }
+        loadLocalPreferences()
+        guard localPreferencesFile != .unreadable else { return }
+        var tree = pruned(try editableLocalPreferences())
+        if tree.certificateNotice(of: profileID)?.covers(notice) == true { return }
+        tree.setCertificateNotice(notice, of: profileID)
+        try persistLocalPreferences(tree)
+    }
+
     /// Reads the file without ever writing it.
     func loadLocalPreferences() {
         let outcome = try? POSIXFile.read(

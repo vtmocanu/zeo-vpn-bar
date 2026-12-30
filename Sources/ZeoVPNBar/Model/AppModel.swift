@@ -162,6 +162,8 @@ final class AppModel {
     @ObservationIgnored lazy var notifications = makeNotifications()
     /// The profile page in the main window, while there is one.
     @ObservationIgnored weak var profilePage: ProfilePageProbe.CardView?
+    /// The page's warning about the client certificate, while it shows one.
+    @ObservationIgnored weak var certificateLine: CertificateWarningProbe.LineView?
     /// A click on a notification waits here until a view opens the window.
     var opensMainWindow = false
     /// ⌘Q in the main window waits for the user's answer.

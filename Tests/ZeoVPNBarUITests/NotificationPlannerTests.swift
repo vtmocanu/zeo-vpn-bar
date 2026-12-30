@@ -1,4 +1,5 @@
 import Foundation
+import ProfileStore
 import Testing
 import VPNCore
 @testable import VPNRuntime
@@ -47,6 +48,9 @@ struct NotificationPlannerTests {
         }
 
         var titles: [String] { shown.map(\.text.title) }
+
+        /// The certificate notices to store since the last call.
+        mutating func unstored() -> [CertificateNotice] { planner.takeUnstoredCertificates().map(\.notice) }
     }
 
     private static let slot = CredentialSlotID(rawValue: "password")!
@@ -243,6 +247,107 @@ struct NotificationPlannerTests {
         #expect(!needed)
     }
 
+    // MARK: Client certificates
+
+    private static func due(_ stage: CertificateNotice.Stage, _ certificate: ClientIdentityID, isLastDay: Bool = false) -> Planner.DueCertificate {
+        .init(notice: .init(certificate: certificate, stage: stage), isLastDay: isLastDay)
+    }
+
+    @Test("each stage posts once, a later one replaces it, and the expiry withdraws it")
+    func certificateStages() {
+        var rig = Rig()
+        let certificate = ClientIdentityID()
+        rig.apply(rig.planner.certificatesChanged([:], told: []))
+        #expect(rig.shown.isEmpty)
+        for _ in 0..<2 { rig.apply(rig.planner.certificatesChanged([rig.id: Self.due(.soon, certificate)], told: [])) }
+        #expect(rig.titles == ["A VPN's client certificate expires soon"] && rig.posts == 1)
+        rig.planner.wasDelivered(rig.shown[0].id, true)
+        for _ in 0..<2 { rig.apply(rig.planner.certificatesChanged([rig.id: Self.due(.withinWeek, certificate)], told: [])) }
+        #expect(rig.titles == ["A VPN's client certificate expires within 7 days"] && rig.posts == 2)
+        rig.planner.wasDelivered(rig.shown[0].id, true)
+        rig.apply(rig.planner.certificatesChanged([rig.id: Self.due(.withinWeek, certificate, isLastDay: true)], told: []))
+        #expect(rig.shown.count == 1)
+        rig.apply(rig.planner.certificatesChanged([:], told: []))
+        #expect(rig.shown.isEmpty && rig.posts == 2)
+        var unstored = rig.unstored()
+        #expect(unstored.map(\.stage) == [.soon, .withinWeek])
+        unstored = rig.unstored()
+        #expect(unstored.isEmpty)
+    }
+
+    @Test("a notice from an earlier run is not repeated; the next stage and another certificate are told")
+    func certificateToldBefore() {
+        let certificate = ClientIdentityID(), other = ClientIdentityID()
+        let cases: [(CertificateNotice.Stage, Planner.DueCertificate, Int)] = [
+            (.soon, Self.due(.soon, certificate), 0), (.withinWeek, Self.due(.withinWeek, certificate), 0),
+            // The clock went back.
+            (.withinWeek, Self.due(.soon, certificate), 0),
+            (.soon, Self.due(.withinWeek, certificate), 1), (.withinWeek, Self.due(.soon, other), 1),
+            (.soon, Self.due(.withinWeek, certificate, isLastDay: true), 0),
+        ]
+        for (index, (stage, due, posts)) in cases.enumerated() {
+            var rig = Rig()
+            let told = Planner.ToldCertificate(profileID: rig.id, notice: .init(certificate: certificate, stage: stage))
+            rig.apply(rig.planner.certificatesChanged([rig.id: due], told: [told]))
+            #expect(rig.posts == posts, "case \(index)")
+            let unstored = rig.unstored()
+            #expect(unstored.isEmpty)
+        }
+    }
+
+    @Test("only a notice that was delivered or seen counts as told")
+    func certificateTold() {
+        var rig = Rig()
+        let due = [rig.id: Self.due(.soon, ClientIdentityID())]
+        rig.apply(rig.planner.certificatesChanged(due, told: []))
+        // Permission denied, or refused by the system.
+        rig.planner.wasDelivered(rig.shown[0].id, false)
+        var unstored = rig.unstored()
+        #expect(unstored.isEmpty)
+        rig.apply(rig.planner.certificatesChanged(due, told: []))
+        #expect(rig.posts == 2)
+        let id = rig.shown.last!.id
+        var needed = rig.planner.isStillNeeded(id, visible: .init(endedProfile: rig.id, certificateProfile: ProfileID()))
+        #expect(needed)
+        unstored = rig.unstored()
+        #expect(unstored.isEmpty)
+        needed = rig.planner.isStillNeeded(id, visible: .init(certificateProfile: rig.id))
+        #expect(!needed)
+        unstored = rig.unstored()
+        #expect(unstored == [due[rig.id]!.notice])
+        rig.apply(rig.planner.certificatesChanged(due, told: []))
+        #expect(rig.posts == 2)
+    }
+
+    @Test("turning the option on posts what is due; a replaced certificate withdraws the old notice")
+    func certificateSettings() {
+        var rig = Rig(settings: .init(certificate: false))
+        rig.apply(rig.planner.certificatesChanged([rig.id: Self.due(.soon, ClientIdentityID())], told: []))
+        #expect(rig.posts == 0)
+        rig.apply(rig.planner.settingsChanged(.init()))
+        #expect(rig.shown.count == 1)
+        let old = rig.shown[0].id
+        rig.apply(rig.planner.certificatesChanged([rig.id: Self.due(.soon, ClientIdentityID())], told: []))
+        #expect(rig.shown.count == 1 && rig.shown[0].id != old && !rig.planner.isWanted(old))
+        rig.apply(rig.planner.settingsChanged(.init(certificate: false)))
+        #expect(rig.shown.isEmpty)
+    }
+
+    @Test("a connection neither removes nor repeats a certificate's notice, and a deleted profile or a quit does remove it")
+    func certificateBeside() {
+        for quits in [true, false] {
+            var rig = Rig()
+            let attempt = AttemptID(), due = [rig.id: Self.due(.soon, ClientIdentityID())]
+            rig.apply(rig.planner.certificatesChanged(due, told: []))
+            rig.state(.connected(attempt))
+            rig.end(attempt)
+            #expect(rig.shown.count == 2)
+            rig.apply(quits ? rig.planner.shutDown() : rig.planner.profilesChanged([:]))
+            rig.apply(rig.planner.certificatesChanged(due, told: []))
+            #expect(rig.shown.isEmpty && rig.posts == 2)
+        }
+    }
+
     // MARK: Settings and profiles
 
     @Test("a kind that is off posts nothing, and turning it off withdraws")
@@ -306,6 +411,8 @@ struct NotificationPlannerTests {
             "A VPN needs you | Unlock your Keychain to continue connecting.",
             "A VPN disconnected | Open Zeo VPN Bar for details.",
             "A VPN could not connect | Open Zeo VPN Bar for details.",
+            "A VPN's client certificate expires soon | Open Zeo VPN Bar for details.",
+            "A VPN's client certificate expires within 7 days | Open Zeo VPN Bar for details.",
         ])
     }
 }
