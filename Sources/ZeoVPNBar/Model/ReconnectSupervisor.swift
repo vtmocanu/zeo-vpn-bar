@@ -123,6 +123,10 @@ final class ReconnectSupervisor {
     @ObservationIgnored private var records: [ProfileID: Record] = [:]
     /// The profiles that wait to be connected after a login.
     @ObservationIgnored var loginPlan: LoginConnectPlan?
+    /// What was withdrawn since the app started, also before there was a plan:
+    /// the user can act while the app still reads its state.
+    @ObservationIgnored var loginWithdrawn: Set<ProfileID> = []
+    @ObservationIgnored var allLoginWithdrawn = false
 
     private struct Record {
         /// Started, but no state of it seen yet: the runtime may still refuse.
@@ -257,6 +261,7 @@ final class ReconnectSupervisor {
     /// state yet is ended; an attempt, a retry and a start of the user's go on.
     @discardableResult
     func withdrawLoginStart(_ profileID: ProfileID) -> EndingTry? {
+        loginWithdrawn.insert(profileID)
         loginPlan?.withdraw(profileID)
         guard let attemptID = records[profileID]?.loginStart else { return nil }
         records[profileID]?.requested[attemptID]?.revoke()
@@ -265,6 +270,7 @@ final class ReconnectSupervisor {
     }
 
     func withdrawAllLoginStarts() {
+        allLoginWithdrawn = true
         loginPlan = nil
         for profileID in records.keys { withdrawLoginStart(profileID) }
     }

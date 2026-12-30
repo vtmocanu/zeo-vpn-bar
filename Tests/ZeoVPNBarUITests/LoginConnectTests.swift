@@ -59,7 +59,13 @@ struct LoginConnectTests {
         /// Attempts that reached the helper.
         func attempts(_ id: ProfileID) -> Int { h.rig.helper.count(.create(id)) }
 
-        func login() { model.planLoginConnects(launchedAt: clock.now) }
+        /// As right after a start of the app: what the test did before it does
+        /// not count as the user taking over.
+        func login() {
+            model.reconnect.loginWithdrawn = []
+            model.reconnect.allLoginWithdrawn = false
+            model.planLoginConnects(launchedAt: clock.now)
+        }
 
         /// Lets the plan look again after this time, and waits until it has.
         func pass(_ seconds: Double) async {
@@ -320,6 +326,46 @@ struct LoginConnectTests {
         await held?.value
     }
 
+    /// Waits without giving up the main actor, so the model sees no new state.
+    private static func holdMainActor(until condition: () -> Bool) -> Bool {
+        for _ in 0..<2_000 {
+            if condition() { return true }
+            Thread.sleep(forTimeInterval: 0.005)
+        }
+        return condition()
+    }
+
+    enum DuringStart: CaseIterable { case nothing, loginItemOff, disconnect }
+
+    @Test("what the user does while the app still starts counts, although there is no plan yet", arguments: DuringStart.allCases)
+    func duringTheStart(_ action: DuringStart) async throws {
+        let w = try await Self.world(network: false)
+        defer { w.cleanUp() }
+        let next = AppModel(dependencies: w.model.dependencies).ignoringUnresponsiveHelper()
+        defer { next.reconnect.disarmAll() }
+        next.openedAtLogin = true
+        next.loginMarkIsMeasured = true
+        next.loginNow = w.model.loginNow
+        next.loginSleep = w.model.loginSleep
+        // The first read of the login item is the last thing before the plan.
+        w.item.holdNextRead()
+        let start = Task { await next.start() }
+        #expect(await eventually { w.item.heldReads == 1 })
+        #expect(next.reconnect.loginPlan == nil)
+        switch action {
+        case .nothing: break
+        case .loginItemOff:
+            // macOS still reports it as on, as while the change is under way.
+            w.item.refuseChanges()
+            await next.setOpensAtLogin(false)
+            #expect(next.loginItemStatus == .on)
+        case .disconnect: await next.disconnect(w.a)
+        }
+        w.item.releaseReads()
+        await start.value
+        #expect(next.reconnect.loginPlan?.waiting == [.nothing: [w.a, w.b], .disconnect: [w.b]][action])
+    }
+
     @Test("Connect ends a start at login that the runtime admitted before the app shows it")
     func connectAfterAdmission() async throws {
         let w = try await Self.world()
@@ -331,9 +377,8 @@ struct LoginConnectTests {
                 profileID: id, attemptID: attempt, refusingOwedCleanup: true, stillWanted: { permit.isValid }
             )
         }
-        // Without giving up the main actor, so the model sees no new state.
-        for _ in 0..<2_000 where w.attempts(id) == 0 { Thread.sleep(forTimeInterval: 0.005) }
-        #expect(w.attempts(id) == 1 && w.model.runtimeStates[id]?.attemptID == nil)
+        #expect(Self.holdMainActor { w.attempts(id) == 1 })
+        #expect(w.model.runtimeStates[id]?.attemptID == nil)
         let manual = AttemptID()
         #expect(await w.model.connect(id, attemptID: manual) == .started(manual))
         _ = try? await admitted.value

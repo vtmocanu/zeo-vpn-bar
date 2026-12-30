@@ -20,10 +20,13 @@ extension AppModel {
 
     /// Called once, after everything was read for the first time.
     func planLoginConnects(launchedAt: ContinuousClock.Instant) {
-        guard connectAtLoginIsOffered, storeStatus == .ready, loginItemStatus == .on, !controlQuitRequested else { return }
+        guard connectAtLoginIsOffered, storeStatus == .ready, loginItemStatus == .on, !reconnect.allLoginWithdrawn
+        else { return }
         reconnect.loginPlan = LoginConnectPlan(
             launch: openedAtLogin == true ? .confirmedLogin : .notConfirmed, launchedAt: launchedAt,
-            profiles: profiles.map(\.id).filter { localPreferences?.connectAtLogin($0) == true }
+            profiles: profiles.map(\.id).filter {
+                localPreferences?.connectAtLogin($0) == true && !reconnect.loginWithdrawn.contains($0)
+            }
         )
         guard reconnect.loginPlan != nil else { return }
         Task { await runLoginPlan() }
