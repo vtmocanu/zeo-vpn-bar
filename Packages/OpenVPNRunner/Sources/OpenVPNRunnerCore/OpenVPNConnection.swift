@@ -123,14 +123,14 @@ public final class OpenVPNConnection: @unchecked Sendable {
 
     // MARK: Calls from the library
 
-    private static func connection(_ context: UnsafeMutableRawPointer?) -> OpenVPNConnection {
+    private static func at(_ context: UnsafeMutableRawPointer?) -> OpenVPNConnection {
         Unmanaged<OpenVPNConnection>.fromOpaque(context!).takeUnretainedValue()
     }
 
-    private static let callbacks = copenvpn_callbacks(
+    private static var callbacks: copenvpn_callbacks { copenvpn_callbacks(
         context: nil,
         state: { context, state in
-            let connection = connection(context)
+            let connection = OpenVPNConnection.at(context)
             switch state {
             case COPENVPN_STATE_WAITING: connection.onEvent(.waiting)
             case COPENVPN_STATE_ANSWERED: connection.onEvent(.answered)
@@ -140,30 +140,30 @@ public final class OpenVPNConnection: @unchecked Sendable {
             }
         },
         begin: { context in
-            let connection = connection(context)
+            let connection = OpenVPNConnection.at(context)
             connection.collector = NetworkCollector(gateway: connection.start.gateway)
             connection.protection = nil
             return true
         },
         server: { context, address, isIPv6 in
-            !isIPv6 && connection(context).collector.isServer(String(cString: address!))
+            !isIPv6 && OpenVPNConnection.at(context).collector.isServer(String(cString: address!))
         },
         address: { context, address, prefix, isIPv6 in
-            connection(context).collector.address(String(cString: address!), prefix: Int(prefix), isIPv6: isIPv6)
+            OpenVPNConnection.at(context).collector.address(String(cString: address!), prefix: Int(prefix), isIPv6: isIPv6)
         },
         route: { context, address, prefix, isIPv6, isExcluded in
-            connection(context).collector.route(
+            OpenVPNConnection.at(context).collector.route(
                 String(cString: address!), prefix: Int(prefix), isIPv6: isIPv6, isExcluded: isExcluded)
         },
-        default_route: { context, _, _ in connection(context).collector.defaultRoute() },
-        dns_server: { context, address in connection(context).collector.dnsServer(String(cString: address!)) },
+        default_route: { context, _, _ in OpenVPNConnection.at(context).collector.defaultRoute() },
+        dns_server: { context, address in OpenVPNConnection.at(context).collector.dnsServer(String(cString: address!)) },
         dns_domain: { context, domain in
-            connection(context).collector.dnsDomain(String(cString: domain!))
+            OpenVPNConnection.at(context).collector.dnsDomain(String(cString: domain!))
             return true
         },
-        mtu: { context, mtu in connection(context).collector.setMTU(Int(mtu)) },
+        mtu: { context, mtu in OpenVPNConnection.at(context).collector.setMTU(Int(mtu)) },
         omitted: { context, what in
-            let connection = connection(context)
+            let connection = OpenVPNConnection.at(context)
             switch what {
             case COPENVPN_OMITTED_ROUTE: connection.collector.omittedRoute()
             case COPENVPN_OMITTED_DNS: connection.collector.omittedDNS()
@@ -172,11 +172,11 @@ public final class OpenVPNConnection: @unchecked Sendable {
             }
         },
         protection: { context, cipher, digest, compression in
-            connection(context).accept(
+            OpenVPNConnection.at(context).accept(
                 cipher: String(cString: cipher!), digest: String(cString: digest!), compression: String(cString: compression!))
         },
-        establish: { context in connection(context).establish() }
-    )
+        establish: { context in OpenVPNConnection.at(context).establish() }
+    ) }
 
     /// The push limits should have refused all of this before. Looked at once
     /// more, because a server without negotiation pushes no cipher at all.

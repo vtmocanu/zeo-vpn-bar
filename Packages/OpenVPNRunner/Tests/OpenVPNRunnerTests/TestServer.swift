@@ -14,8 +14,10 @@ struct TestKeys {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data("""
         [server]
+        keyUsage = digitalSignature, keyEncipherment
         extendedKeyUsage = serverAuth
         [client]
+        keyUsage = digitalSignature, keyEncipherment
         extendedKeyUsage = clientAuth
         [oldServer]
         nsCertType = server
@@ -30,6 +32,12 @@ struct TestKeys {
         for authority in ["ca", "other-ca"] {
             try openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-days", "2", "-subj", "/CN=\(authority)",
                         "-config", "openssl.cnf", "-extensions", "authority", "-keyout", "\(authority).key", "-out", "\(authority).crt")
+        }
+        // For fingerprints: certificates that stand alone, signed by nobody else.
+        for (name, mark) in [("alone-server", Mark.server), ("alone-unmarked", .none)] {
+            try openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-days", "2", "-subj", "/CN=\(name).example",
+                        "-config", "openssl.cnf", "-extensions", mark.rawValue, "-keyout", "\(name).raw", "-out", "\(name).crt")
+            try openssl("pkcs8", "-topk8", "-nocrypt", "-in", "\(name).raw", "-out", "\(name).key")
         }
         for (name, mark, authority, bits, hash) in [
             ("server", Mark.server, "ca", 2_048, "sha256"), ("old-server", .oldServer, "ca", 2_048, "sha256"),

@@ -91,7 +91,7 @@ private func text(_ value: borrowing SecretBytes) -> String {
         as [(OpenVPN.SegmentLimit.Measure, String)])
     func aSegmentLimitKeepsItsMeasure(measure: OpenVPN.SegmentLimit.Measure, line: String) throws {
         var value = try start()
-        value.mssfix = try #require(OpenVPN.SegmentLimit(size: 1_400, measure: measure))
+        value.mssfix = OpenVPN.SegmentLimit(size: 1_400, measure: measure)
         #expect(try ConfigurationWriter.publicLines(value).contains(line))
     }
 

@@ -7,7 +7,10 @@ import VPNCore
 
     private func collector() -> NetworkCollector {
         var value = NetworkCollector(gateway: gateway)
-        #expect(value.address("198.51.100.6", prefix: 24, isIPv6: false))
+        do {
+            let taken = value.address("198.51.100.6", prefix: 24, isIPv6: false)
+            #expect(taken)
+        }
         return value
     }
 
@@ -23,7 +26,10 @@ import VPNCore
     @Test(arguments: [("0.0.0.0", 0, false), ("0.0.0.0", 1, false), ("128.0.0.0", 1, false), ("2000::", 3, true)])
     func aRouteToMostOfTheInternetIsReportedAndNotApplied(network: String, prefix: Int, isIPv6: Bool) throws {
         var value = collector()
-        #expect(value.route(network, prefix: prefix, isIPv6: isIPv6, isExcluded: false))
+        do {
+            let taken = value.route(network, prefix: prefix, isIPv6: isIPv6, isExcluded: false)
+            #expect(taken)
+        }
         let report = try value.report()
         #expect(report.wantsAllTraffic)
         #expect(report.metadata.ipv4SplitInclude.map(\.rawValue) == ["198.51.100.0/24"])
@@ -47,7 +53,10 @@ import VPNCore
         for (list, isExcluded) in [(included, false), (excluded, true)] {
             for text in list {
                 let range = try #require(IPPrefix(rawValue: text))
-                #expect(value.route(range.address.rawValue, prefix: Int(range.length), isIPv6: false, isExcluded: isExcluded))
+                do {
+                    let taken = value.route(range.address.rawValue, prefix: Int(range.length), isIPv6: false, isExcluded: isExcluded)
+                    #expect(taken)
+                }
             }
         }
         let report = try value.report()
@@ -57,18 +66,40 @@ import VPNCore
 
     @Test func anIPv6ExclusionIsSplitToo() throws {
         var value = collector()
-        #expect(value.address("2001:db8:ffff::2", prefix: 64, isIPv6: true))
-        #expect(value.route("2001:db8::", prefix: 32, isIPv6: true, isExcluded: false))
-        #expect(value.route("2001:db8:0:4000::", prefix: 50, isIPv6: true, isExcluded: false))
-        #expect(value.route("2001:db8::", prefix: 48, isIPv6: true, isExcluded: true))
-        #expect(try value.report().metadata.ipv6SplitExclude.map(\.rawValue) == ["2001:db8::/50", "2001:db8:0:8000::/49"])
+        do {
+            let taken = value.address("2001:db8:ffff::2", prefix: 64, isIPv6: true)
+            #expect(taken)
+        }
+        do {
+            let taken = value.route("2001:db8::", prefix: 32, isIPv6: true, isExcluded: false)
+            #expect(taken)
+        }
+        do {
+            let taken = value.route("2001:db8:0:4000::", prefix: 50, isIPv6: true, isExcluded: false)
+            #expect(taken)
+        }
+        do {
+            let taken = value.route("2001:db8::", prefix: 48, isIPv6: true, isExcluded: true)
+            #expect(taken)
+        }
+        let report = try value.report()
+        #expect(report.metadata.ipv6SplitExclude.map(\.rawValue) == ["2001:db8::/50", "2001:db8:0:8000::/49"])
     }
 
     @Test func tooManyPartsAreMarked() throws {
         var value = collector()
-        #expect(value.route("203.0.0.0", prefix: 16, isIPv6: false, isExcluded: false))
-        #expect(value.route("203.0.0.0", prefix: 17, isIPv6: false, isExcluded: true))
-        for index in 0..<20 { #expect(value.route("203.0.\(index * 4).1", prefix: 32, isIPv6: false, isExcluded: false)) }
+        do {
+            let taken = value.route("203.0.0.0", prefix: 16, isIPv6: false, isExcluded: false)
+            #expect(taken)
+        }
+        do {
+            let taken = value.route("203.0.0.0", prefix: 17, isIPv6: false, isExcluded: true)
+            #expect(taken)
+        }
+        for index in 0..<20 {
+            let taken = value.route("203.0.\(index * 4).1", prefix: 32, isIPv6: false, isExcluded: false)
+            #expect(taken)
+        }
         let report = try value.report()
         #expect(report.metadata.ipv4SplitExclude.count == EngineNetworkMetadata.maximumPrefixesPerList)
         #expect(report.metadata.overflow == .routePrefixes)
@@ -85,7 +116,10 @@ import VPNCore
     @Test func routesOverTheLimitAreMarked() throws {
         var value = collector()
         for index in 0...EngineNetworkMetadata.maximumPrefixesPerList {
-            #expect(value.route("203.0.113.\(index)", prefix: 32, isIPv6: false, isExcluded: false))
+            do {
+                let taken = value.route("203.0.113.\(index)", prefix: 32, isIPv6: false, isExcluded: false)
+                #expect(taken)
+            }
         }
         let report = try value.report()
         #expect(report.metadata.ipv4SplitInclude.count == EngineNetworkMetadata.maximumPrefixesPerList)
@@ -94,12 +128,14 @@ import VPNCore
 
     @Test func invalidValuesRefuseTheSet() {
         var value = collector()
-        #expect(!value.address("198.51.100.7", prefix: 24, isIPv6: false))
-        #expect(!value.route("203.0.113.1", prefix: 24, isIPv6: false, isExcluded: false))
-        #expect(!value.route("203.0.113.0", prefix: 24, isIPv6: true, isExcluded: false))
-        #expect(!value.dnsServer("name.example"))
-        #expect(!value.setMTU(100))
-        #expect(!value.setMTU(-1))
+        var accepted: [Bool] = []
+        accepted.append(value.address("198.51.100.7", prefix: 24, isIPv6: false))
+        accepted.append(value.route("203.0.113.1", prefix: 24, isIPv6: false, isExcluded: false))
+        accepted.append(value.route("203.0.113.0", prefix: 24, isIPv6: true, isExcluded: false))
+        accepted.append(value.dnsServer("name.example"))
+        accepted.append(value.setMTU(100))
+        accepted.append(value.setMTU(-1))
+        #expect(accepted == Array(repeating: false, count: 6))
         #expect(!value.isServer("192.0.2.2"))
     }
 

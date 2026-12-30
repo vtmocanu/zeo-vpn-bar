@@ -248,6 +248,7 @@ self_test() {
     cat >"$work/self-test.cpp" <<'PROGRAM'
 #include <zeo-openvpn3-defines.h>
 #include <client/ovpncli.hpp>
+#include <openssl/crypto.h>
 #include <openssl/provider.h>
 #include <cstdio>
 #include <cstring>
