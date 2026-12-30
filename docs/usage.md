@@ -137,7 +137,7 @@ What a result does not say:
 
 - **Answered** says nothing about what the page shows. A sign-in page or an error page can also answer with 200.
 - **The server's certificate is not trusted** can differ from your browser: the check uses this Mac's trust settings, but fetches no missing certificate and does not ask whether a certificate was revoked. The page is then not asked for.
-- On a network that needs a proxy, the check can fail while your browser works.
+- On a network that needs a proxy, the check can fail while your browser works. If the direct way fails, macOS itself may still contact a proxy that is set on this Mac, which then learns the server's address, port and, with `https`, its name; the check sends no request through it.
 
 While such a check exists, a version of the app from before it runs no checks, and leaves the file alone.
 

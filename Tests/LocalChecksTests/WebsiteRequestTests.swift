@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Network
 import Testing
 import VPNCore
 @testable import LocalChecks
@@ -67,6 +68,36 @@ struct WebsiteRequestTests {
             return await WebsiteRequest.run(site, at: host)
         }
         #expect(await early.value == .interrupted)
+    }
+
+    @Test("a connection that failed is over, also if nothing more is heard of it")
+    func failedAlone() async throws {
+        // Never started, so the system calls nothing.
+        let request = try #require(WebsiteRequest(try WebsiteAddress("http://page.example.com:9"), at: try address(loopback)))
+        let outcome = await withCheckedContinuation { continuation in
+            request.queue.async {
+                #expect(request.wait(continuation))
+                request.changed(to: .failed(.posix(.ENETDOWN)))
+                request.changed(to: .cancelled)
+            }
+        }
+        #expect(outcome == .failed)
+    }
+
+    @Test("a proxy that the system falls back to is not asked for the page")
+    func proxy() async throws {
+        let direct = try LocalServer(["HTTP/1.1 200 OK\r\n\r\n"]), closed = try ClosedPort(type: SOCK_STREAM)
+        let proxy = try LocalProxy()
+        let port = try #require(NWEndpoint.Port(rawValue: proxy.port))
+        var configuration = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: .ipv4(.loopback), port: port))
+        configuration.allowFailover = false
+        let host = try address(loopback)
+        #expect(await WebsiteRequest.run(try WebsiteAddress("http://page.example.com:\(direct.port)"), at: host, proxies: [configuration]) == Self.answered(200))
+        #expect(proxy.received.isEmpty)
+        let outcome = await WebsiteRequest.run(try WebsiteAddress("http://page.example.com:\(closed.port)/secret"), at: host, proxies: [configuration])
+        #expect(outcome == .failed || outcome == .refused)
+        #expect(!proxy.received.joined().contains("GET"))
+        withExtendedLifetime(closed) {}
     }
 
     // MARK: Encrypted

@@ -24,7 +24,8 @@ struct ResponseHeadTests {
 
     @Test("what is not an answer is said at once", arguments: [
         "\r\n", "SSH-2.0-x\r\n", "HTTP/2 200\r\n", "HTTP/1.1  200 OK\r\n", "HTTP/1.1 20\r\n", "HTTP/1.1 2000\r\n", "HTTP/1.1 099 x\r\n", "HTTP/1.1 600 x\r\n", "http/1.1 200 OK\r\n",
-        "HTTP/1.1 101 Switching\r\n", "HTTP/1.1 200 OK\r\nno colon\r\n", "HTTP/1.1 200 OK\r\n: x\r\n", "HTTP/1.1 200 OK\r\nA : b\r\n", "HTTP/1.1 200 O\rK\r\n", "HTTP/1.1 200 OK\r\nA: \0\r\n",
+        "HTTP/1.1 101 Switching\r\n", "HTTP/1.1 200 OK\r\nno colon\r\n", "HTTP/1.1 200 OK\r\n: x\r\n", "HTTP/1.1 200 OK\r\nA : b\r\n", "HTTP/1.1 200 OK\r\nA(b): c\r\n", "HTTP/1.1 200 OK\r\n a: b\r\n",
+        "HTTP/1.1 100 x\r\nA: b\r\n\r\nHTTP/1.1 200 OK\r\n a: b\r\n", "HTTP/1.1 200 O\rK\r\n", "HTTP/1.1 200 OK\r\nA: \0\r\n",
     ])
     func invalid(text: String) { #expect(Self.read(text) == .invalid) }
 

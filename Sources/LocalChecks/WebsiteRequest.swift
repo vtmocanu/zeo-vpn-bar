@@ -10,8 +10,12 @@ import VPNCore
 ///
 /// Everything happens on `queue`, and the answer is given only after the
 /// connection is closed.
+///
+/// The system can be told to prefer a direct connection, not to insist on one: if
+/// that fails it may try a proxy of this Mac. So each connection is asked how it
+/// was made, and through a proxy nothing is sent.
 final class WebsiteRequest: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "zeo.check.website")
+    let queue = DispatchQueue(label: "zeo.check.website")
     private let site: WebsiteAddress
     private let connection: NWConnection
     private let trust: ServerTrust?
@@ -20,19 +24,24 @@ final class WebsiteRequest: @unchecked Sendable {
     private var outcome: AttemptOutcome?
     private var hasSent = false
 
-    /// `anchors` are a test's own issuers, trusted beside those of this Mac.
-    static func run(_ site: WebsiteAddress, at address: IPAddressLiteral, anchors: [SecCertificate] = []) async -> AttemptOutcome {
-        guard let request = WebsiteRequest(site, at: address, anchors: anchors) else { return .failed }
+    /// `anchors` are a test's own issuers, trusted beside those of this Mac, and
+    /// `proxies` its own proxies.
+    static func run(
+        _ site: WebsiteAddress, at address: IPAddressLiteral, anchors: [SecCertificate] = [], proxies: [ProxyConfiguration] = []
+    ) async -> AttemptOutcome {
+        guard let request = WebsiteRequest(site, at: address, anchors: anchors, proxies: proxies) else { return .failed }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                request.queue.async { request.start(continuation) }
+                request.queue.async {
+                    if request.wait(continuation) { request.connection.start(queue: request.queue) }
+                }
             }
         } onCancel: {
             request.queue.async { request.end(.interrupted) }
         }
     }
 
-    private init?(_ site: WebsiteAddress, at address: IPAddressLiteral, anchors: [SecCertificate]) {
+    init?(_ site: WebsiteAddress, at address: IPAddressLiteral, anchors: [SecCertificate] = [], proxies: [ProxyConfiguration] = []) {
         let host: NWEndpoint.Host
         switch address.family {
         case .ipv4:
@@ -47,6 +56,11 @@ final class WebsiteRequest: @unchecked Sendable {
         trust = site.isEncrypted ? ServerTrust(host: site.endpoint.host, anchors: anchors, queue: queue) : nil
         let parameters = NWParameters(tls: trust?.options, tcp: NWProtocolTCP.Options())
         parameters.preferNoProxies = true
+        if !proxies.isEmpty {
+            let context = NWParameters.PrivacyContext(description: "zeo.check.test")
+            context.proxyConfigurations = proxies
+            parameters.setPrivacyContext(context)
+        }
         connection = NWConnection(host: host, port: port, using: parameters)
     }
 
@@ -56,31 +70,46 @@ final class WebsiteRequest: @unchecked Sendable {
         Data("GET \(site.path) HTTP/1.1\r\nHost: \(site.authority)\r\nUser-Agent: website-check\r\nAccept: */*\r\nConnection: close\r\n\r\n".utf8)
     }
 
-    private func start(_ continuation: CheckedContinuation<AttemptOutcome, Never>) {
-        // Cancelled before it began: nothing was opened.
-        if let outcome { return continuation.resume(returning: outcome) }
+    /// Whoever waits is answered once. False if the request was cancelled before it
+    /// began: then nothing is opened.
+    func wait(_ continuation: CheckedContinuation<AttemptOutcome, Never>) -> Bool {
+        if let outcome {
+            continuation.resume(returning: outcome)
+            return false
+        }
         self.continuation = continuation
         connection.stateUpdateHandler = { [weak self] in self?.changed(to: $0) }
-        connection.start(queue: queue)
+        return true
     }
 
-    private func changed(to state: NWConnection.State) {
+    func changed(to state: NWConnection.State) {
         switch state {
-        case .ready: send()
+        case .ready: askHowConnected()
         // The system would try again later, a check does not.
-        case .waiting(let error), .failed(let error): end(outcome(of: error))
+        case .waiting(let error): end(outcome(of: error))
+        // The connection is over: no other state has to follow.
+        case .failed(let error):
+            end(outcome(of: error))
+            close()
         case .cancelled: close()
         default: break
         }
     }
 
+    private func askHowConnected() {
+        connection.requestEstablishmentReport(queue: queue) { [weak self] report in
+            guard let self, self.outcome == nil else { return }
+            // Not reached directly, or not known.
+            guard let report, !report.usedProxy else { return self.end(.failed) }
+            self.send()
+        }
+    }
+
     private func send() {
-        guard outcome == nil, !hasSent else { return }
+        guard !hasSent else { return }
         hasSent = true
-        connection.send(content: Self.bytes(for: site), completion: .contentProcessed { [weak self] error in
-            // An answer can be there although the request was cut short.
-            if error != nil { self?.receive() }
-        })
+        // If this fails, the read says so, or still brings an early answer.
+        connection.send(content: Self.bytes(for: site), completion: .contentProcessed { _ in })
         receive()
     }
 

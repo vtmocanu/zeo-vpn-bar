@@ -140,7 +140,7 @@ struct CheckStoreTests {
         let host = Array(repeating: String(repeating: "a", count: 62), count: 4).joined(separator: ".")
         let start = "https://" + host + "/"
         let address = start + String(repeating: "b", count: WebsiteAddress.maximumBytes - start.utf8.count)
-        let own = try (1...16).map { _ in try CheckDefinition(kind: .website(WebsiteAddress(address), expect: .successOrRedirect), schedule: .one, notifiesWhenFailing: true) }
+        let own = try (1...16).map { _ in try CheckDefinition(kind: .website(WebsiteAddress(String(address.dropFirst("https://".count))), expect: .successOrRedirect), schedule: .one, notifiesWhenFailing: true) }
         let vpns = try (1...3).flatMap { _ in
             let profile = ProfileID()
             return try (1...16).map { _ in try Self.profileCheck(profile, host: host, schedule: .one) }

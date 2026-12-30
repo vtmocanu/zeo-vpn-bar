@@ -6,7 +6,11 @@ import Security
 /// A server on the loopback address that takes any number of connections and
 /// answers each with the same bytes, whatever is asked.
 final class LocalServer: @unchecked Sendable {
-    enum After { case close, wait }
+    enum After {
+        case close, wait
+        /// Reads one more request and answers it as a page.
+        case follow
+    }
 
     private let socket: LocalSocket
     private let lock = NSLock()
@@ -42,6 +46,20 @@ final class LocalServer: @unchecked Sendable {
         setsockopt(peer, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
         var limit = timeval(tv_sec: 10, tv_usec: 0)
         setsockopt(peer, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
+        readRequest(peer)
+        for part in parts {
+            _ = send(peer, part, part.utf8.count, 0)
+            usleep(20_000)
+        }
+        if after == .follow {
+            readRequest(peer)
+            let page = "HTTP/1.1 200 OK\r\n\r\n"
+            _ = send(peer, page, page.utf8.count, 0)
+        }
+        if after != .wait { shutdown(peer, SHUT_RDWR) }
+    }
+
+    private func readRequest(_ peer: Int32) {
         var text = "", buffer = [UInt8](repeating: 0, count: 4096)
         while !text.hasSuffix("\r\n\r\n") {
             let count = recv(peer, &buffer, buffer.count, 0)
@@ -49,11 +67,6 @@ final class LocalServer: @unchecked Sendable {
             text += String(decoding: buffer.prefix(count), as: UTF8.self)
         }
         lock.withLock { requests.append(text) }
-        for part in parts {
-            _ = send(peer, part, part.utf8.count, 0)
-            usleep(20_000)
-        }
-        if after == .close { shutdown(peer, SHUT_RDWR) }
     }
 
     deinit {
@@ -62,6 +75,15 @@ final class LocalServer: @unchecked Sendable {
             for peer in peers { close(peer) }
         }
     }
+}
+
+/// A proxy on the loopback address that agrees to everything and then answers as a
+/// page would, so that a request that comes through it is seen.
+final class LocalProxy: @unchecked Sendable {
+    private let server: LocalServer
+    var port: UInt16 { server.port }
+    var received: [String] { server.received }
+    init() throws { server = try LocalServer(["HTTP/1.1 200 Connection established\r\n\r\n"], then: .follow) }
 }
 
 /// Certificates made for one test, in a folder of their own. Nothing is added to

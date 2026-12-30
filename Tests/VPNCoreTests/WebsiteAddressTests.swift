@@ -33,6 +33,9 @@ struct WebsiteAddressTests {
         let longest = start + String(repeating: "a", count: WebsiteAddress.maximumBytes - start.utf8.count)
         #expect(try WebsiteAddress(longest).text == longest)
         #expect(throws: CheckValidationError.invalidWebsite) { try WebsiteAddress(longest + "a") }
+        // The scheme that is added counts too.
+        #expect(try WebsiteAddress(String(longest.dropFirst("https://".count))).text == longest)
+        #expect(throws: CheckValidationError.invalidWebsite) { try WebsiteAddress(String(longest.dropFirst("https://".count)) + "a") }
     }
 
     @Test("a request names a port only if it is not the usual one")
@@ -48,6 +51,7 @@ struct WebsiteAddressTests {
         ("", "example.org"), ("https://[2001:db8::1]/", "2001:db8::1"), ("https://192.0.2.7/", "192.0.2.7"),
         ("mailto:a@example.com", nil), ("javascript:alert(1)", nil), ("https:/in", nil), ("https:in", nil), ("https://me@login.example.com/", nil),
         ("https:///in", nil), ("https://log in.example.com/", nil), ("https://b\u{FC}cher.example/", nil), ("\\\\other.example.com", nil), ("https://127.1/", nil),
+        ("https://login.example.com/%zz", nil), ("https://login.example.com/a?b=%2", nil), ("/in#a#b", nil), ("/a|b", nil), ("/in?a=/b?c&d=%20#e/f?g", "example.org"),
     ] as [(String, String?)])
     func redirect(location: String, host: String?) throws {
         #expect(try WebsiteAddress("https://example.org/a/b").redirectHost(location) == host)

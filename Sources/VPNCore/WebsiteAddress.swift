@@ -26,10 +26,13 @@ public struct WebsiteAddress: Hashable, Sendable {
         let path = rest[authority.endIndex...]
         guard !authority.contains("@") else { throw .websiteHasSignIn }
         guard !path.contains(where: { "?#".contains($0) }) else { throw .websiteHasQuery }
-        guard let endpoint = Self.endpoint(authority, isEncrypted: isEncrypted), Self.isPath(path) else { throw .invalidWebsite }
+        guard let endpoint = Self.endpoint(authority, isEncrypted: isEncrypted), Self.isValid(path) else { throw .invalidWebsite }
         self.isEncrypted = isEncrypted
         self.endpoint = endpoint
         self.path = path.isEmpty ? "/" : String(path)
+        // The one form can be longer than what was typed, and it is what is read
+        // back from the file.
+        guard self.text.utf8.count <= Self.maximumBytes else { throw .invalidWebsite }
     }
 
     /// The same address in one form only.
@@ -63,9 +66,10 @@ public struct WebsiteAddress: Hashable, Sendable {
         return try? CheckDefinition.endpoint(host: String(host), port: port.map(String.init) ?? String(usualPort(isEncrypted)))
     }
 
-    /// The characters of a path in RFC 3986, with whole percent escapes.
-    private static func isPath(_ path: Substring) -> Bool {
-        let bytes = Array(path.utf8)
+    /// Only the characters of a path in RFC 3986 and those in `more`, with whole
+    /// percent escapes.
+    private static func isValid(_ text: Substring, and more: String = "") -> Bool {
+        let bytes = Array(text.utf8)
         var index = 0
         while index < bytes.count {
             let byte = bytes[index]
@@ -74,7 +78,7 @@ public struct WebsiteAddress: Hashable, Sendable {
                 index += 3
                 continue
             }
-            guard isAlphanumeric(byte) || "/-._~!$&'()*+,;=:@".utf8.contains(byte) else { return false }
+            guard isAlphanumeric(byte) || "/-._~!$&'()*+,;=:@".utf8.contains(byte) || more.utf8.contains(byte) else { return false }
             index += 1
         }
         return true
@@ -89,7 +93,7 @@ public struct WebsiteAddress: Hashable, Sendable {
     /// without any traffic. Nil for anything but a web address with a host that
     /// could have been typed.
     public func redirectHost(_ location: String) -> String? {
-        guard location.utf8.count <= 2 * Self.maximumBytes, location.utf8.allSatisfy({ $0 > 0x20 && $0 < 0x7F }), !location.contains("\\") else { return nil }
+        guard location.utf8.count <= 2 * Self.maximumBytes else { return nil }
         var rest = Substring(location)
         var isEncrypted = isEncrypted
         let first = rest.prefix { !"/?#".contains($0) }
@@ -103,10 +107,19 @@ public struct WebsiteAddress: Hashable, Sendable {
             guard rest.hasPrefix("//") else { return nil }
         }
         // Without a server of its own it leads to a page of this one.
-        guard rest.hasPrefix("//") else { return endpoint.host }
-        let authority = rest.dropFirst(2).prefix { !"/?#".contains($0) }
+        guard rest.hasPrefix("//") else { return Self.isPage(rest) ? endpoint.host : nil }
+        rest = rest.dropFirst(2)
+        let authority = rest.prefix { !"/?#".contains($0) }
+        guard Self.isPage(rest[authority.endIndex...]) else { return nil }
         guard !authority.contains("@") else { return nil }
         // An empty port means the usual one.
         return Self.endpoint(authority.hasSuffix(":") ? authority.dropLast() : authority, isEncrypted: isEncrypted)?.host
+    }
+
+    /// A path, then a query and a fragment, each of them optional.
+    private static func isPage(_ text: Substring) -> Bool {
+        let parts = text.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+        let beforeFragment = parts[0].split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+        return isValid(beforeFragment[0]) && (beforeFragment.count == 1 || isValid(beforeFragment[1], and: "?")) && (parts.count == 1 || isValid(parts[1], and: "?"))
     }
 }
