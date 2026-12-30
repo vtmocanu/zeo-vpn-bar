@@ -19,6 +19,7 @@ public struct ZeoVPNBarApplication: App {
         Window(MainWindow.title, id: MainWindow.id) {
             MainWindowView(model: appDelegate.model)
         }
+        .commands { QuitCommand(model: appDelegate.model) }
     }
 }
 

@@ -47,7 +47,7 @@ struct PopoverView: View {
 /// As high as its content wants to be, up to a maximum, whatever height is
 /// offered. Without it the list had no height in the menu bar window: the scroll
 /// view was taken, and that can shrink to nothing.
-private struct CappedHeight: Layout {
+struct CappedHeight: Layout {
     let maximum: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -101,7 +101,11 @@ struct PopoverContentView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
             Divider()
-            if let quitQuestion { confirmation(quitQuestion) } else { footer }
+            if let quitQuestion {
+                QuitQuestionView(question: quitQuestion, returnQuits: true, confirm: confirmQuit, cancel: keepRunning)
+            } else {
+                footer
+            }
         }
         .frame(width: 372)
     }
@@ -184,42 +188,6 @@ struct PopoverContentView: View {
         .foregroundStyle(.primary)
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
-    }
-
-    private func confirmation(_ question: String) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            // Many long names scroll, so the buttons always stay on screen.
-            CappedHeight(maximum: 96) {
-                ViewThatFits(in: .vertical) {
-                    questionText(question)
-                    ScrollView { questionText(question) }
-                }
-            }
-            HStack {
-                Spacer()
-                Button("Cancel", action: keepRunning)
-                    .keyboardShortcut(.cancelAction)
-                Button("Quit", action: confirmQuit)
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-            }
-        }
-        // A second ⌘Q is not the answer. It is taken here, because the app's
-        // own menu command would quit at once.
-        .background {
-            Button("") {}
-                .keyboardShortcut("q")
-                .opacity(0)
-                .accessibilityHidden(true)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-    }
-
-    private func questionText(_ question: String) -> some View {
-        Text(verbatim: question)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func footerLabel(_ title: String, _ shortcut: String) -> some View {

@@ -30,7 +30,7 @@ struct SettingsDisplay: Equatable {
         }
         general = [
             row(.confirmQuitWhileConnected, "Ask before quitting while a VPN is connected",
-                "Applies to Quit in the menu bar popover. Quitting disconnects every VPN."),
+                "Quitting disconnects every VPN."),
         ]
         notifications = [
             row(.notifyWhenNeeded, "A VPN needs me to sign in"),

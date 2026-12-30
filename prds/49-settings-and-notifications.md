@@ -94,5 +94,6 @@ Blocked by: M1 (the Settings page holds the toggle).
 - **A failure the user is looking at is not posted, like a prompt.** Only the profile's own page counts: its window is in front, no sheet covers it, the whole status card is in view and has drawn that state. In every other case the notification is posted. The check waits half a second, so that the window can draw first.
 - **The planner keeps the identity of a prompt, never the gateway's form.**
 - **An end that can follow the user's own Cancel or Disconnect is not posted.**
-- **The question before quitting takes the place of the popover's footer,** not an alert. A second Command-Q leaves it open. Command-Q in the main window does not ask.
+- **The question before quitting takes the place of the popover's footer,** not an alert. A second Command-Q leaves it open.
+- **Command-Q in the main window asks too,** in a bar at the bottom of the window. A dialog would not do: macOS does not end an app that shows one, so it could hold up a logout. Return does not quit there, because it can belong to a password field. A logout, a restart, a shutdown and `zeovpn quit` never ask.
 - **M1 and M2 in one pull request.** The page holds the options of both, and no notification may reach `main` without its option.
