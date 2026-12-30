@@ -22,6 +22,7 @@ struct ClientIdentityCheckLauncher: ClientIdentityValidating {
         guard contents.count <= ClientIdentityContract.maximumFileBytes else { throw ClientIdentityError.fileTooLarge }
         guard passphrase.count <= ClientIdentityContract.maximumPassphraseBytes else { throw ClientIdentityError.passphraseTooLong }
         guard let executable else { throw ClientIdentityError.checkDidNotFinish }
+        try Task.checkCancellation()
         let deadline = ContinuousClock.now.advanced(by: timeout)
         var child = try Self.spawn(executable)
         didSpawn?(child.processID)

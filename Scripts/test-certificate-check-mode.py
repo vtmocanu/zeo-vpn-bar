@@ -3,13 +3,16 @@
 
 Usage: Scripts/test-certificate-check-mode.py /path/to/ZeoVPNBar.app
 
-The mode must answer and exit without starting any part of the app. Nothing is
-run unless the source shows the check as the first statement of the app, so a
-broken build is refused here rather than started as an app.
+The mode must answer and exit without starting any part of the app. The checks
+before the first run catch a source or a build without the mode, but they
+cannot prove what the given binary does: a broken one would start as the app.
+So this is not part of the gate, whose tests use a stand-in executable; run it
+only where starting the app is acceptable.
 """
 import base64
 import json
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -67,6 +70,13 @@ def main():
     if MODE.encode() not in executable.read_bytes():
         fail("the built app does not know the mode")
 
+    if int(platform.mac_ver()[0].split(".")[0]) < 15:
+        # Certificates cannot be checked there; the app refuses before this.
+        status, reply = run(executable, [MODE], request(fixture("withIdentity")))
+        if status != os.EX_SOFTWARE or reply:
+            fail(f"a check without system support ended with status {status}")
+        print("certificate check mode: ok (not available on this macOS)")
+        return
     status, reply = run(executable, [MODE], request(fixture("withIdentity")))
     if status != 0 or json.loads(reply).get("outcome") != "valid":
         fail(f"a good file was refused (status {status})")

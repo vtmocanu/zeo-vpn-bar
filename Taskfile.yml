@@ -363,6 +363,10 @@ tasks:
     desc: Verify the built app bundle (run app:build first)
     cmds:
       - Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
+
+  app:certificate-check-mode:
+    desc: Run the built app's executable in its certificate check mode; not part of the gate, because a broken build would start the app
+    cmds:
       - /usr/bin/python3 -I Scripts/test-certificate-check-mode.py DerivedData/Build/Products/Development/ZeoVPNBar.app
 
   scan:secrets:
