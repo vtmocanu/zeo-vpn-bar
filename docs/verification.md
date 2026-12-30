@@ -772,6 +772,17 @@ and ends with `2`. Both need Accessibility, an untouched Mac and a visible menu
 bar icon, and use the exit statuses above. Neither touches the installed app, the
 Keychain, the helper or a network.
 
+`--examples-check [FOLDER]` needs a build with routes. It starts two stand-ins with the
+demo mode's invented VPNs and checks. In one without a VPN it opens a check form above
+the sheet with the checks, types a host, and presses ⌘Q: the question must appear once,
+in the form; Escape and Return must keep the form with its text and the cursor, a second
+⌘Q must not count as an answer, and Quit must quit once (the stand-in only says so). In
+the other it shows and hides a VPN in the popover, follows the line about shared
+addresses to the page and turns the line off, and follows the line about a failed check,
+deletes that check, and expects the icon's text to change with it. Whether the badge
+itself can be seen on the icon is for a person to judge from the two pictures in FOLDER,
+which must be private and need Screen Recording. It ends with the exit statuses above.
+
 Not covered on the installed app: importing a certificate, dragging a server, ⌘Q, ⌘O, tab order, many
 profiles, Enter, reconnecting, a credential that could not be saved, the letters on the icon,
 and cleanup owed.
