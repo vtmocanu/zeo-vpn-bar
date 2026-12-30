@@ -455,8 +455,11 @@ public actor RuntimeCoordinator {
         } catch {
             throw Self.mapStore(error)
         }
+        // A deletion that cannot go on yet must not leave another profile's
+        // tunnel, routes and DNS behind.
+        var refusal: (any Error)?
         for entry in entries {
-            try await finish(entry, runtime: runtime(for: entry.profileID))
+            do { try await finish(entry, runtime: runtime(for: entry.profileID)) } catch { refusal = refusal ?? error }
         }
 
         let orphans = try await unreferencedIntents()
@@ -468,6 +471,7 @@ public actor RuntimeCoordinator {
             _ = await runtime(for: profileID).recoverOrphanedIntents(orphans)
             await dropIfIdle(profileID)
         }
+        if let refusal { throw refusal }
         do { _ = try await profileStore.removeUnreferencedClientIdentities() }
         catch { throw Self.mapStore(error) }
     }

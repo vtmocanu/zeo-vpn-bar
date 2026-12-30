@@ -277,6 +277,27 @@ func anUnconfirmedDeletionRemovesNothing() async throws {
     #expect(try await h.profileStore.cleanupEntries().isEmpty)
 }
 
+@Test("a deletion that cannot be confirmed does not keep another profile's left-over lease from being released", .timeLimit(.minutes(1)))
+func anUnconfirmedDeletionDoesNotHoldUpOtherLeases() async throws {
+    let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
+    let b = try RuntimeFixtures.profile(RuntimeFixtures.idB, name: RuntimeFixtures.nameB)
+    let failing = OSAllocatedUnfairLock(initialState: false)
+    let h = try await RuntimeHarness.make(profiles: [a, b], slots: [login]) { paths in
+        ProfileStore(paths: paths, migrators: [], writer: AtomicFileWriter(failureHook: { phase in
+            if phase == .directorySync, failing.withLock({ $0 }) { throw ProfileStoreError.ioFailure(code: EIO) }
+        }))
+    }
+    try await h.saveCredential(RuntimeFixtures.secretA, profileID: a.id, slot: login)
+    let stray = OperationID()
+    try await h.profileStore.recordLeaseIntent(profileID: b.id, operation: #require(stray.reference))
+    failing.withLock { $0 = true }
+    await #expect(throws: RuntimeError.profileStore(.savedNotSynced)) { try await h.coordinator.deleteProfile(id: a.id) }
+    #expect(!h.helper.calls.contains(.recover(b.id, stray)))
+    await #expect(throws: RuntimeError.profileStore(.savedNotSynced)) { try await h.coordinator.resumeCleanup() }
+    #expect(h.helper.calls.contains(.recover(b.id, stray)))
+    #expect(h.backend.itemCount == 1)
+}
+
 @Test("while it cannot be read whether a deletion was recorded, nothing is removed and nothing connects", .timeLimit(.minutes(1)))
 func anUnknownDeletionRemovesNothing() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)

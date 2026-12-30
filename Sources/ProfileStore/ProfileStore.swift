@@ -353,7 +353,7 @@ public actor ProfileStore {
     /// Throws while it cannot tell; until then nothing may be written, because
     /// it would be based on a catalog that may not be the stored one.
     private func confirmLastWrite() throws {
-        guard profilesWrite.open != nil, let written = try profilesWrite.resolve(primaryBytes) else { return }
+        guard profilesWrite.open != nil, let written = try profilesWrite.resolve({ try primaryBytes() }) else { return }
         catalog = written
         // The file from before the migration is already in the backup.
         pendingMigrationBackup = false
@@ -361,7 +361,7 @@ public actor ProfileStore {
 
     /// The same for the cleanup manifest.
     private func resolveManifestWrite() throws {
-        guard manifestWrite.open != nil, let written = try manifestWrite.resolve(manifestBytes) else { return }
+        guard manifestWrite.open != nil, let written = try manifestWrite.resolve({ try manifestBytes() }) else { return }
         manifest = written
     }
 
@@ -712,7 +712,7 @@ public actor ProfileStore {
             return .failure(Self.failure(error, isInPlace: {
                 try confirmLastWrite()
                 return try primaryBytes() == attempt.after
-            }, sync: syncProfiles))
+            }, sync: { try syncProfiles() }))
         }
     }
 
@@ -728,7 +728,7 @@ public actor ProfileStore {
             return .failure(Self.failure(error, isInPlace: {
                 try resolveManifestWrite()
                 return try manifestBytes() == attempt.after
-            }, sync: syncCleanupRecords))
+            }, sync: { try syncCleanupRecords() }))
         }
     }
 
