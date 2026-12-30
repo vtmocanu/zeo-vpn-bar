@@ -87,6 +87,8 @@ public actor ServerKeyLooker {
     private let timeLimit: Duration
     private let evaluate: Evaluation
     private var isLooking = false
+    /// Also after a look that did not wait for its end.
+    private var isEvaluating = false
 
     typealias Evaluation = @Sendable (VPNEndpoint, ServerKeySighting) -> ServerKeyReport?
 
@@ -103,7 +105,7 @@ public actor ServerKeyLooker {
 
     /// The time limit covers everything, and an answer after it does not count.
     public func look(at endpoint: VPNEndpoint) async -> Result<ServerKeyReport, ServerKeyLookFailure> {
-        guard !isLooking else { return .failure(.busy) }
+        guard !isLooking, !isEvaluating else { return .failure(.busy) }
         isLooking = true
         defer { isLooking = false }
         let sighting: ServerKeySighting
@@ -116,13 +118,17 @@ public actor ServerKeyLooker {
     }
 
     /// Evaluating a chain can block and cannot be stopped, so it runs outside
-    /// this actor, and at the deadline or a cancel nobody waits for it.
+    /// this actor, and at the deadline or a cancel nobody waits for it. Until it
+    /// has ended there is no other look, so at most one can hang.
     func report(
         _ endpoint: VPNEndpoint, _ sighting: ServerKeySighting, until deadline: ContinuousClock.Instant
     ) async -> Result<ServerKeyReport, ServerKeyLookFailure> {
         let (answers, answer) = AsyncStream.makeStream(of: Result<ServerKeyReport, ServerKeyLookFailure>.self)
+        isEvaluating = true
         Task.detached { [evaluate] in
-            answer.yield(evaluate(endpoint, sighting).map { .success($0) } ?? .failure(.unusableCertificate))
+            let report = evaluate(endpoint, sighting)
+            await self.evaluationEnded()
+            answer.yield(report.map { .success($0) } ?? .failure(.unusableCertificate))
         }
         let timer = Task {
             try await Task.sleep(until: deadline, clock: .continuous)
@@ -136,6 +142,8 @@ public actor ServerKeyLooker {
         return first
     }
 
+    private func evaluationEnded() { isEvaluating = false }
+
     private func sight(
         _ endpoint: VPNEndpoint, until deadline: ContinuousClock.Instant
     ) async -> Result<ServerKeySighting, ServerKeyLookFailure> {
@@ -144,6 +152,11 @@ public actor ServerKeyLooker {
         do { runner = try await launcher.launch() }
         catch AuthRunnerLaunchError.runnerUntrusted { return .failure(.runnerUntrusted) }
         catch { return .failure(.runnerFailed) }
+        // The launch may have used up the time; then the runner is told nothing.
+        guard !Task.isCancelled, ContinuousClock.now < deadline else {
+            await runner.finish(killImmediately: true)
+            return .failure(Task.isCancelled ? .cancelled : .timedOut)
+        }
         // Ending the runner also ends a pending read or write.
         let timer = Task {
             try await Task.sleep(until: deadline, clock: .continuous)

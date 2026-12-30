@@ -1,5 +1,6 @@
 import EngineRunnerProtocol
 import Foundation
+import os
 import OpenConnectRunnerTestSupport
 import Security
 import Testing
@@ -129,7 +130,8 @@ struct ServerKeyLookerTests {
         #expect(ServerKeyReport(endpoint: host, sighting: damaged) == nil)
     }
 
-    /// The evaluation never answers here, and nobody waits for it.
+    /// The evaluation hangs here: nobody waits for it, and no other look
+    /// starts before it has ended.
     @Test(.timeLimit(.minutes(1)))
     func theTimeLimitCoversTheOpinionOfMacOS() async throws {
         let release = DispatchSemaphore(value: 0)
@@ -141,16 +143,28 @@ struct ServerKeyLookerTests {
         let pin = try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "B", count: 42) + "A="))
         let sighting = try ServerKeySighting(pin: pin, certificates: [[0x30]], chainOmitted: false)
         let deadline = ContinuousClock.now + .milliseconds(200)
-        #expect(await looker.report(try VPNEndpoint(host: "localhost", port: 443), sighting, until: deadline) == .failure(.timedOut))
+        let endpoint = try VPNEndpoint(host: "localhost", port: 443)
+        #expect(await looker.report(endpoint, sighting, until: deadline) == .failure(.timedOut))
         #expect(ContinuousClock.now >= deadline)
+        #expect(await looker.look(at: endpoint) == .failure(.busy))
+        release.signal()
+        // This launcher has no runner, so a look that starts ends at once.
+        while await looker.look(at: endpoint) == .failure(.busy) { try await Task.sleep(for: .milliseconds(5)) }
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func anAnswerAfterTheTimeLimitDoesNotCount() async throws {
+    func aRunnerThatStartsAfterTheTimeLimitIsToldNothing() async throws {
         let gateway = try Gateway()
         gateway.start()
-        let looker = ServerKeyLooker(launcher: try DriverFixture.shared.get().real, timeLimit: .zero)
-        #expect(await looker.look(at: gateway.endpoint) == .failure(.timedOut))
+        let fixture = try DriverFixture.shared.get()
+        let told = OSAllocatedUnfairLock(initialState: false)
+        let launcher = AuthRunnerLauncher(executable: fixture.directory.appendingPathComponent("RealAuthRunner"),
+                                          verifier: RunnerVerifier(identity: fixture.identity),
+                                          afterInitialWrite: { told.withLock { $0 = true } })
+        #expect(await ServerKeyLooker(launcher: launcher, timeLimit: .zero).look(at: gateway.endpoint) == .failure(.timedOut))
+        #expect(!told.withLock { $0 })
+        #expect(try await ServerKeyLooker(launcher: launcher, timeLimit: .seconds(20)).look(at: gateway.endpoint).get().pin == gateway.pin)
+        #expect(told.withLock { $0 })
     }
 
     @Test(.timeLimit(.minutes(1)))
