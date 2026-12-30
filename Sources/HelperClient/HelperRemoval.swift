@@ -100,6 +100,9 @@ public enum HelperRemovalOutcome: Equatable, Sendable {
     /// renegotiation before its retry was refused (not counted, carrying the
     /// negotiate code). The helper may be paused.
     case helperRefused(PrivilegedIPCErrorCode, attemptsRemaining: Int)
+    /// Another live connection uses a VPN or already prepared the removal, so
+    /// the helper refused and changed nothing. Not counted.
+    case inUseElsewhere
     /// The helper finished, but the app still holds lease intents. The helper
     /// stays paused; the service was not touched.
     case ledgerOutstanding
@@ -121,6 +124,8 @@ public enum HelperResumeOutcome: Equatable, Sendable {
     /// quiescing mode without manual recovery.
     case needsManualRecovery
     case helperRefused(PrivilegedIPCErrorCode)
+    /// Another live connection prepared the removal; only it can resume.
+    case removalOwnedElsewhere
     case helperUnreachable(HelperRemovalTransportFailure)
 }
 
@@ -135,7 +140,8 @@ public enum HelperResumeOutcome: Equatable, Sendable {
 /// the service seam.
 ///
 /// The cap counts begin-unregister calls in a row that got a semantic reply
-/// other than `complete`. It lives in memory only and resets on `complete`, on
+/// other than `complete`; `conflict` is not counted, because the helper changed
+/// nothing. It lives in memory only and resets on `complete`, on
 /// a successful resume, and with the process.
 public actor HelperRemoval {
     public static let retryCap = 3
@@ -168,6 +174,8 @@ public actor HelperRemoval {
             switch failure {
             case .transport(let transport):
                 return .helperUnreachable(transport)
+            case .envelope(.conflict):
+                return .inUseElsewhere
             case .envelope(let code):
                 return countFailure() ?? .helperRefused(code, attemptsRemaining: attemptsRemaining)
             case .negotiationRefused(let code):
@@ -240,6 +248,8 @@ public actor HelperRemoval {
             return .helperUnreachable(transport)
         } catch CallFailure.envelope(.quiescing) {
             return .needsManualRecovery
+        } catch CallFailure.envelope(.conflict) {
+            return .removalOwnedElsewhere
         } catch CallFailure.envelope(let code), CallFailure.negotiationRefused(let code) {
             return .helperRefused(code)
         } catch {

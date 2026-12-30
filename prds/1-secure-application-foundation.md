@@ -335,7 +335,7 @@ The API accepts parsed UUIDs, not caller-supplied paths. It does not start proce
 
 Create is state-idempotent, not response-replayable: reuse of one create-operation ID with an identical create request returns `alreadyCreated` without a capability; reuse of that create-operation ID with a different profile or canonical create payload returns a typed conflict. Query and remove legally reuse the returned lease ID and do not participate in create-operation replay checks. If the original create reply is lost, the app uses `lease.recover` for the exact profile and originating create-operation IDs, then retries with a new create-operation ID. Request ID is correlation only and changes on transport retry.
 
-The capability protects against accidental or stale cross-profile operations. `lease.recover` and unregister are intentional cross-profile authorities granted to the correctly signed app. They do not contain a fully compromised signed app, which remains inside the trusted computing base.
+The capability protects against accidental or stale cross-profile operations. `lease.recover` and unregister are intentional cross-profile authorities granted to the correctly signed app, limited by the connection: while a lease belongs to another live connection, both are refused. A complete unregister also belongs to its connection until that connection resumes the helper or ends. They do not contain a fully compromised signed app, which remains inside the trusted computing base.
 
 Acceptance rules:
 

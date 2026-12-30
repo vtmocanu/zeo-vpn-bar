@@ -34,6 +34,8 @@ enum UIMessage: Equatable, Sendable {
     case helperRemovalNotConfirmed
     case helperRemovalServiceFailed
     case helperResumeRefused(PrivilegedIPCErrorCode)
+    case helperInUseElsewhere
+    case helperRemovalOwnedElsewhere
     case helperUnreachable(HelperRemovalTransportFailure)
     /// A secret was submitted for a prompt that is no longer showing.
     case promptNoLongerActive
@@ -78,6 +80,12 @@ enum UIMessage: Equatable, Sendable {
             return "macOS did not remove the helper. It stays paused. Check its status in System Settings."
         case .helperResumeRefused(let code):
             return "The helper could not resume (" + UIText.helperError(code) + ")."
+        case .helperInUseElsewhere:
+            return "Another copy of Zeo VPN Bar is using a VPN or removing the helper, possibly in another user's session. "
+                + "Nothing was changed. Disconnect there or quit that copy, then try again."
+        case .helperRemovalOwnedElsewhere:
+            return "Another copy of Zeo VPN Bar is removing the helper, possibly in another user's session. "
+                + "Finish the removal there, resume the helper there, or quit that copy."
         case .helperUnreachable(let failure):
             return UIText.helperUnreachable(failure)
         case .promptNoLongerActive: return "That credential request has ended. Nothing was sent."

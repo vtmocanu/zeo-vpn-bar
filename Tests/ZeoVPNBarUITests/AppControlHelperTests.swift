@@ -148,6 +148,7 @@ struct AppControlHelperTests {
         (.cleanupIncomplete(failedLeaseCount: 2, attemptsRemaining: 1), .failed,
          UIMessage.helperRemovalCleanupFailed(failedLeases: 2, attemptsRemaining: 1).text),
         (.helperRefused(.quiescing, attemptsRemaining: 2), .failed, UIMessage.helperRemovalRefused(.quiescing, attemptsRemaining: 2).text),
+        (.inUseElsewhere, .failed, UIMessage.helperInUseElsewhere.text),
         (.helperUnreachable(.malformedResponse), .failed, UIMessage.helperUnreachable(.malformedResponse).text),
         (.gateRefused, .failed, UIMessage.helperRemovalNotConfirmed.text),
         (.serviceUnregisterFailed, .failed, UIMessage.helperRemovalServiceFailed.text),

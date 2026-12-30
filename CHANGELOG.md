@@ -54,12 +54,13 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Fixed
 
+- A second copy of the app, or the app in another user's session, can no longer stop a VPN of the first copy by cleaning up its helper lease or by removing the helper. Remove Helper and Resume Helper say when another copy is in the way.
 - Quit in the popover and `zeovpn quit` end the app also while a form, a sheet or a dialog is open. Before, the app could keep running and refuse every new connection until it was restarted. A quit request from macOS is no longer ignored because of a sheet or a confirmation dialog that is already open; the panel for exporting a diagnostic file is not covered. Quit and ⌘Q now ask first if a form has unsaved changes. See [Settings and notifications](docs/usage.md#settings-and-notifications).
 
 ### Known limitations
 
 - No VPN engine is installed. Every profile reports an engine-not-installed state and cannot connect.
 - The Apple Development signed fixture and the live daemon lane remain blocked; see the PRD's ["M8 lane ledger"](prds/1-secure-application-foundation.md#m8-lane-ledger-2026-09-24).
-- Launching a second instance of the app is not prevented. Only the first instance serves the command-line endpoint.
+- Launching a second instance of the app is not prevented. Only the first instance serves the command-line endpoint. While one copy is removing the helper, another cannot resume it.
 - `zeovpn logs --follow` follows helper lines best-effort: a repeated identical helper line that leaves the helper's retained window unchanged is not shown.
 - Removing a retained copy of a restored, previously damaged profile-storage or cleanup-records file works only in the same session; it does not resurface after a relaunch.
