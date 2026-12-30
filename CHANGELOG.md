@@ -48,6 +48,10 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 - The cleanup manifest schema moved to v2 to add a lease-intent ledger. An older build reads a v2 manifest as corrupt.
 - Display names and credential-slot labels reject U+2028 and U+2029. A schema-v1 store that already holds such a name now loads in recovery; if its backup holds the same name, diagnostic export is the only recovery path.
 
+### Fixed
+
+- Quit in the popover and `zeovpn quit` end the app also while a form, a sheet or a dialog is open. Before, the app could keep running and refuse every new connection until it was restarted. A quit request from macOS is no longer ignored because of a sheet or a confirmation dialog that is already open; the panel for exporting a diagnostic file is not covered. Quit and ⌘Q now ask first if a form has unsaved changes. See [Settings and notifications](docs/usage.md#settings-and-notifications).
+
 ### Known limitations
 
 - No VPN engine is installed. Every profile reports an engine-not-installed state and cannot connect.

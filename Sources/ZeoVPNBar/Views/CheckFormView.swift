@@ -16,6 +16,8 @@ struct CheckFormView: View {
     @State private var saving = false
     @State private var failure: ChecksModel.Problem?
     @Environment(\.dismiss) private var dismiss
+    @Environment(QuitSheet.self) private var quitSheet: QuitSheet?
+    private let opened: CheckForm
 
     private enum Trial: Equatable {
         case none
@@ -26,7 +28,8 @@ struct CheckFormView: View {
     init(model: ChecksModel, check: CheckDefinition?) {
         self.model = model
         self.check = check
-        _form = State(initialValue: check.map(CheckForm.init) ?? CheckForm())
+        opened = check.map(CheckForm.init) ?? CheckForm()
+        _form = State(initialValue: opened)
     }
 
     var body: some View {
@@ -51,6 +54,7 @@ struct CheckFormView: View {
             failure = nil
             endTrial()
         }
+        .onChange(of: saving || form != opened, initial: true) { _, unsaved in quitSheet?.hasUnsavedChanges = unsaved }
         .onDisappear { endTrial() }
     }
 

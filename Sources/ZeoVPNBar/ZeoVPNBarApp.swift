@@ -37,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var control: AppControlEndpoint?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApplication.shared.letEverySheetEnd()
         model.notifications.activate { [model] in model.openFromNotification($0) }
         control = AppControlEndpoint.start(model: model, location: ControlEndpointLocation.standard())
         Task { await model.start() }

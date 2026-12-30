@@ -80,7 +80,9 @@ struct ChecksRenderTests {
         await model.runAll()
         try await Self.write(ScrollView { ChecksPageView(model: model) { _ in }.padding() }, "checks-results", size: size)
 
-        try await Self.write(ChecksSheetContent(model: model), "checks-sheet", size: NSSize(width: 620, height: 520))
+        let h = try await UIHarness.make(profiles: [])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        try await Self.write(ChecksSheetContent(app: h.model, model: model), "checks-sheet", size: NSSize(width: 620, height: 520))
 
         let paths = ProfileStorePaths(baseDirectory: UIFixtures.makeBase())
         try FileManager.default.createDirectory(at: paths.storeDirectory, withIntermediateDirectories: true)

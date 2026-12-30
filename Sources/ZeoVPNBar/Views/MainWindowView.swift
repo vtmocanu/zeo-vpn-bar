@@ -23,7 +23,7 @@ struct MainWindowView: View {
         }
         .modifier(QuitQuestionBar(model: model))
         .frame(minWidth: 680, minHeight: 440)
-        .modifier(ChecksSheet(model: model.checks, isOpen: $showsChecks))
+        .modifier(ChecksSheet(app: model, isOpen: $showsChecks))
     }
 
     /// The page scrolls, so its length must not set the window's height.
@@ -70,12 +70,16 @@ struct ProfilesView: View {
         }
         .sheet(item: $editor) { editor in
             ProfileEditorView(editor: editor) { selection = .profile($0) }
+                .modifier(QuitQuestionSheet(model: model))
         }
         // Here and not on the page, so that an open form outlives the page.
         .sheet(item: $checkForm) { request in
-            if let checks = model.checks { CheckFormView(model: checks, check: request.check) }
+            if let checks = model.checks {
+                CheckFormView(model: checks, check: request.check)
+                    .modifier(QuitQuestionSheet(model: model))
+            }
         }
-        .modifier(ChecksSheet(model: model.checks, isOpen: $showsChecks))
+        .modifier(ChecksSheet(app: model, isOpen: $showsChecks))
         .modifier(WindowRequestConsumer(model: model, editorIsOpen: editor != nil || checkForm != nil || showsChecks) { request in
             switch request {
             case .profile(let id): selection = .profile(id)
