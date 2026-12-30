@@ -76,6 +76,9 @@ final class SignInCheck {
     private let popover: PopoverDriver
     /// The open popover's number in the window server's own list.
     private var number: Int?
+    /// A person was asked to close Mission Control: from then on this run sends
+    /// no key and no click, and only ends its own two programs.
+    private var handedOver = false
 
     init(c: LiveContext, o: LiveContext, host: SignInChild, other: SignInChild) {
         (self.c, self.o, self.host, self.other) = (c, o, host, other)
@@ -300,6 +303,7 @@ final class SignInCheck {
     }
 
     func closePopover() throws {
+        guard !handedOver else { throw LiveStop.failed("left-to-the-person") }
         guard try window() != nil else { return }
         try c.key(53)
         _ = try c.clock.wait(5, "popover-did-not-close") { try window() == nil ? true : nil }
@@ -367,7 +371,7 @@ final class SignInCheck {
     /// Command-Tab, which only a person can press, and Mission Control: that the
     /// check recognises it is not proven, so somebody must be there to close it.
     var withPerson: [LiveStep] {
-        var started = false, handedOver = false
+        var started = false
         return [
             ready,
             closing("closed-by-command-tab", seconds: 50) { [self] in
