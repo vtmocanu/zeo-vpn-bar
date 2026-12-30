@@ -212,6 +212,8 @@ final class AppModel {
 
     // MARK: Open at login
 
+    /// See ``LaunchMark``.
+    @ObservationIgnored var openedAtLogin: Bool?
     /// What macOS reported last; nil before the first read.
     var loginItemStatus: LoginItemStatus?
     var loginItemIsChanging = false
@@ -389,10 +391,12 @@ final class AppModel {
         await reloadLists()
     }
 
-    /// The checks still run and can notify, so their setting has to hold.
+    /// The checks still run and can notify, so their settings have to hold.
     private func profilesAreUnreadable(_ message: UIMessage) async {
         storeStatus = .unreadable(message)
-        applyNotificationSettings(await profileStore.localPreferences)
+        let read = await profileStore.localPreferences
+        checks?.newCheckSchedule = read.newCheckSchedule
+        applyNotificationSettings(read)
     }
 
     /// Reads both states and the preferences before publishing either state,

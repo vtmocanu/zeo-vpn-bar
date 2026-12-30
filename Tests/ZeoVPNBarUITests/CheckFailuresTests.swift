@@ -304,10 +304,10 @@ struct CheckFailuresTests {
         #expect(await eventually { delivery.shown.values.map(\.title) == ["A check is failing"] })
     }
 
-    @Test("the option in Settings holds although the profiles cannot be read", arguments: [true, false])
+    @Test("the settings about checks hold although the profiles cannot be read", arguments: [true, false])
     func unreadableProfiles(isOn: Bool) async throws {
         let h = try await UIHarness.make(beforeLoad: { directory in
-            try Data(#"{"app":{"notifyWhenCheckFails":\#(isOn)},"schemaVersion":1}"#.utf8)
+            try Data(#"{"app":{"newCheckSchedule":15,"notifyWhenCheckFails":\#(isOn)},"schemaVersion":1}"#.utf8)
                 .write(to: directory.appendingPathComponent("local-preferences.json"))
             let profiles = directory.appendingPathComponent("profiles.json")
             try Data("{}".utf8).write(to: profiles)
@@ -319,7 +319,7 @@ struct CheckFailuresTests {
         h.model.notifications = NotificationDispatcher(delivery: delivery, settle: {})
         await h.model.start()
         guard case .unreadable = h.model.storeStatus else { Issue.record("the profiles were read"); return }
-        #expect(h.model.checks?.state == .ready([]))
+        #expect(h.model.checks?.state == .ready([]) && h.model.checks?.newCheckSchedule == .fifteen)
         h.model.notifications.handle { planner, _ in planner.checksChanged([CheckFailure(check: CheckID(), result: 1)]) }
         #expect(await eventually { !isOn || delivery.shown.count == 1 })
         for _ in 0..<20 { await Task.yield() }

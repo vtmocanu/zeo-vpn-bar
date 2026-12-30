@@ -38,7 +38,7 @@ Acceptance examples:
 ## Modules and seams
 
 - **Open at login.** Registers the app as a login item through the system service-management interface. The option reflects the system's real state, not a stored wish. A source-scan test currently allows that interface only in the helper status source; the new adapter's file is added to that allowlist in the same change, and the test names both.
-- **Login launch signal (the unknown this PRD must settle first).** The app must tell a launch by the login item from a launch by the user. No signal is assumed here. M2 starts with a recorded measurement on the supported macOS versions of a candidate signal for every launch path (login item, Finder, Dock, `open`, the command line tool, relaunch after a crash or update). M2 ships only if one signal identifies the login launch with no false positive across those paths. If none does, M2 is closed as not feasible and this PRD ends with M1; the per-profile option is not shown.
+- **Login launch signal (the unknown this PRD must settle first).** The app must tell a launch by the login item from a launch by the user. No signal is assumed here. M2 needs a recorded measurement of a candidate signal for every launch path (login item, Finder, Dock, `open`, the command line tool, relaunch after a crash or update). M2 ships only if one signal identifies the login launch with no false positive across those paths, and then only for the macOS versions it was measured on (see the Decision Log). If none does, M2 is closed as not feasible and this PRD ends with M1; the per-profile option is not shown.
 - **`LoginConnectPlan` (new, pure).** Input: whether the launch is a confirmed login launch, the flagged profiles in list order, and per profile whether it offers Connect. Output: one batch per login launch.
   - A profile starts only when the helper is ready, storage and cleanup records are ready, and its `ConnectControl` is `connect`. The batch waits up to 2 minutes for that, then expires for whatever has not started.
   - Profiles start in list order. One that waits for the user does not hold back the next.
@@ -46,7 +46,7 @@ Acceptance examples:
   - Immediately before each `connect`, the batch token, the system's current login-item state and the profile's flag are rechecked.
   - Starts go through the existing `connect`. Fails closed: any doubt about the launch kind means no batch.
 - **Flag storage.** `connectAtLogin` per profile in `LocalPreferences` (default off). It is cleared for every profile when profiles are restored from a backup, as PRD #47 defines, so a restored profile never regains a login action silently.
-- **Editor option.** In the General tab (PRD #43 has landed by the time this PRD is startable, or the option goes in today's form), disabled with a note while open at login is off.
+- **Editor option.** In the General tab (PRD #43 has landed by the time this PRD is startable, or the option goes in today's form), disabled with a note while open at login is off. Hidden on a macOS version that was not measured.
 - **What the user is told.** The option's note says that connecting at login can prompt for sign-in, can send a second-factor request, and, once PRD #4 has landed, changes this Mac's routes and DNS for that VPN without anyone at the keyboard.
 
 ## Testing decisions
@@ -82,7 +82,15 @@ Blocked by: M1.
 - **Flags live in the side preferences file and are cleared on restore.** The flag is about this Mac's login, not the connection, and must not come back with an old backup.
 - **The system is the source of truth for the login item.** A stored flag can drift when the user changes Login Items in System Settings.
 - **The login item has no stored error.** After every request the app reads the state again, and that decides what it shows. "Approval needed" covers both an item that was never approved and one turned off in System Settings, because macOS reports them alike.
-- **`LoginConnectPlan` stays off `main` until the signal is measured.** If no signal is reliable, it would be dead code.
+- **Only on measured macOS versions** (maintainer, 2026-12-30). The app has a list of the versions where the signal was measured with a signed build. On any other version the option is hidden for every profile, a saved choice does nothing, and nothing connects at login. "Open at login" is not affected.
+- **`LoginConnectPlan` stays off `main` until the signal is measured,** and so does everything else that connects at login. If no signal is reliable, it would be dead code. It merges together with the first entry of the list.
+- **The app reports the signal before it uses it.** `zeovpn status --json` has `app.openedAtLogin`, so the signed app itself can be measured. Rejected: a log line. The app writes no log by design, and an exception for a measurement would weaken that rule.
+- **No restart for a measurement** (maintainer, 2026-12-30). The planned measurement with separate apps, a logout and a restart does not run unless the maintainer asks for it. The signed app gives the proof when somebody restarts for their own reasons:
+  - After that login, and before the app quits, somebody reads `app.openedAtLogin` with `zeovpn status --json`, and the start time of that same process and the time of the login from macOS. The result goes here by hand, with the exact builds of macOS and the app, whether the login item and "Reopen windows" were on, and whether the user opened the app first. An unclear login or a clock that changed makes it inconclusive.
+  - Ordinary starts with the login item on, from Finder, the Dock, a launcher, `open`, after a crash and after an update, must say `false`. They need no logout.
+  - The app keeps no history of its starts. That would be a log by another name.
+  - One marked login does not add a version to the list. It does not show what the mark says when macOS reopens the app with the login item off, or when the user starts the app in the first minutes after the login. A logout without a restart, fast user switching and other patch versions stay open too. The list stays empty until the maintainer has decided, with the results and these gaps in view.
+  - To decide then: whether a start must also come soon after the login, and at most once for each login. Both would limit a wrong mark, not prevent it. The mark stays required in any case.
 - **A start at login needs its own path to the runtime.** The withdrawal and the 2 minutes must be checked in the step that creates the attempt; a check right before `connect` is too early. No code for it before the measurement.
 
 ## Progress
@@ -91,5 +99,6 @@ Blocked by: M1.
 - [x] M1: gate and merge, after PRD #49 (#78)
 - [ ] M1: example 1 live on #52, with and without a window open at the last logout
 - [x] M2: `LoginConnectPlan` with tests, on the branch `feature/prd-54-login-connect-plan`
-- [ ] M2: launch signal measured. A separate measuring app comes first; if it finds a reliable signal, the signed app repeats the measurement without starting anything. Fast user switching is not measured.
+- [x] M2: the app reports the candidate signal, the login item mark of the event that opens it, and does nothing with it
+- [ ] M2: launch signal measured with the signed app, at a restart that happens anyway and at ordinary starts (see the Decision Log). Waits for such a restart; nobody is asked for one.
 - [ ] M2: the start itself, the flag, the editor option and its docs; or M2 closed as not feasible

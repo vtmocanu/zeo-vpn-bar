@@ -54,7 +54,18 @@ final class AppDelegate: ReopeningDelegate {
     private var control: AppControlEndpoint?
     private lazy var pauses = SystemPauseObserver { [model] in model.emptyTypedText(for: $0) }
 
+    /// macOS can deliver the open event before or after this.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        noteLaunchMark()
+    }
+
+    private func noteLaunchMark() {
+        guard model.openedAtLogin == nil else { return }
+        model.openedAtLogin = LaunchMark.openedAtLogin(NSAppleEventManager.shared().currentAppleEvent)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        noteLaunchMark()
         NSApplication.shared.letEverySheetEnd()
         model.notifications.activate { [model] in model.openFromNotification($0) }
         control = AppControlEndpoint.start(model: model, location: ControlEndpointLocation.standard())
