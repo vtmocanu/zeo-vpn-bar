@@ -6,9 +6,11 @@ import VPNCore
 
 enum TunnelSession {
     static let reconnectIntervalSeconds = Int32(RECONNECT_INTERVAL_MIN)
-    /// How long one GlobalProtect reconnect may take, retries included. The
-    /// library's own bound is 60 s of pauses plus up to four 15 s connects;
-    /// this one also covers a gateway that accepts and then stays silent.
+    /// How long one reconnect may take, retries included, before the session
+    /// is tried once more with the cookie it has, and how long that may take
+    /// before it ends. The library's own bound is 60 s of pauses plus up to
+    /// four 15 s connects; this one also covers a gateway that accepts and
+    /// then stays silent.
     static let stallLimit = DispatchTimeInterval.seconds(120)
     /// GlobalProtect without ESP. When ESP does not come up, the library opens
     /// the HTTPS tunnel once with no retry, and one failure there ends the
@@ -27,9 +29,11 @@ enum TunnelSession {
     ) throws -> TunnelExitCode {
         let control = try AuthControl(descriptor: descriptor, trace: trace)
         let context = try TunnelLibraryContext(start, control: control, tunnelDescriptor: tunnelDescriptor)
-        let watchdog = StallWatchdog(limit: stallLimit, interrupt: { control.interrupt() }, abandon: { _exit(70) })
+        let watchdog = StallWatchdog(limit: stallLimit, rescue: { control.pause(if: $0) }, interrupt: { control.interrupt() }, abandon: { _exit(70) })
         let tlsOnly = start.engineProtocol == .globalProtect && globalProtectTLSOnly
-        if tlsOnly { context.watchdog = watchdog }
+        // Not for GlobalProtect with ESP: its periodic HIP check opens HTTPS
+        // sessions that no confirmed reconnect follows.
+        if tlsOnly || start.engineProtocol == .anyConnect { context.watchdog = watchdog }
         // Last of the deferred steps: a teardown that hangs is abandoned too.
         defer { watchdog.finish() }
         control.start(budget: budget)
@@ -92,8 +96,16 @@ enum TunnelSession {
         // to TCP; the library then invokes setupTunnel with its final MTU.
         _ = openconnect_setup_dtls(vpn, 10)
         trace("tunnel.mainloop.enter")
-        let result = openconnect_mainloop(vpn, reconnectTimeout, reconnectInterval)
+        var result = openconnect_mainloop(vpn, reconnectTimeout, reconnectInterval)
         trace("tunnel.mainloop.return=\(result)")
+        // The loop returns zero after a pause, with its connections closed,
+        // and then starts with a reconnect. Each pause the watchdog wrote
+        // allows that once.
+        while result == 0, context.failure == nil, !watchdog.expired, control.takePause() {
+            context.resumeAfterPause()
+            result = openconnect_mainloop(vpn, reconnectTimeout, reconnectInterval)
+            trace("tunnel.mainloop.return=\(result)")
+        }
         if control.protocolViolated { throw RunnerProtocolError.invalidBody }
         if watchdog.expired {
             if let failure = context.failure { return failure }
@@ -189,7 +201,7 @@ final class TunnelLibraryContext {
     var transportFailure = false
     var applied: EngineNetworkMetadata?
     var reconnecting = false
-    /// Set only for GlobalProtect over TLS alone.
+    /// Not set for GlobalProtect with ESP.
     var watchdog: StallWatchdog?
     private var reconnectTimes: [ContinuousClock.Instant] = []
 
@@ -214,7 +226,9 @@ final class TunnelLibraryContext {
             if failure == nil { failure = .sessionRejected }
         case Int32(COPENCONNECT_RECONNECTING.rawValue): reconnectStarted()
         case Int32(COPENCONNECT_RECONNECT_DUE.rawValue):
-            guard watchdog != nil else { return }
+            // For AnyConnect a read error can be the DTLS session's, which
+            // starts no HTTPS reconnect; its TLS negotiation says so instead.
+            guard watchdog != nil, engineProtocol == .globalProtect else { return }
             reconnectStarted()
         case Int32(COPENCONNECT_TLS_NEGOTIATION.rawValue):
             // After up, AnyConnect opens a new HTTPS session only to reconnect.
@@ -231,6 +245,12 @@ final class TunnelLibraryContext {
         guard applied != nil else { return }
         // Armed once per reconnect: a retry never extends the limit.
         watchdog?.arm()
+        do { try beginReconnect() } catch { control.abortProtocol() }
+    }
+
+    /// The next loop starts with a reconnect that no message announces.
+    func resumeAfterPause() {
+        watchdog?.armAfterRescue()
         do { try beginReconnect() } catch { control.abortProtocol() }
     }
 

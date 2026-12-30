@@ -48,7 +48,7 @@ private final class TunnelGateway: @unchecked Sendable {
         }.start()
     }
 
-    func startReconnect(headers: String = defaultHeaders, rotateKey: Bool = false, holdHandshake: Bool = false, holdResponse: Bool = false, refuseReconnect: Bool = false, expectedCookie: String = "fixture-cookie") {
+    func startReconnect(headers: String = defaultHeaders, rotateKey: Bool = false, holdHandshake: Bool = false, holdResponse: Bool = false, refuseReconnect: Bool = false, answersRescue: Bool = false, expectedCookie: String = "fixture-cookie") {
         Thread {
             var result = fake_gateway_read_request(self.pointer)
             if result == 0 && fake_gateway_request_contains(self.pointer, expectedCookie) != 1 { result = -EINVAL }
@@ -69,6 +69,12 @@ private final class TunnelGateway: @unchecked Sendable {
             } else if result == 0 && !holdHandshake && !holdResponse && !refuseReconnect {
                 result = headers.withCString { fake_gateway_cstp_response(self.pointer, 200, $0) }
             }
+            if result == 0 && answersRescue {
+                result = holdHandshake ? 0 : fake_gateway_wait_client_gone(self.pointer)
+                if result == 0 { result = fake_gateway_read_request(self.pointer) }
+                if result == 0 && fake_gateway_request_contains(self.pointer, expectedCookie) != 1 { result = -EINVAL }
+                if result == 0 { result = headers.withCString { fake_gateway_cstp_response(self.pointer, 200, $0) } }
+            }
             if self.release.wait(timeout: .now() + 30) != .success { result = -ETIMEDOUT }
             fake_gateway_close_connection(self.pointer)
             self.lock.lock(); self.code = result; self.lock.unlock()
@@ -87,8 +93,9 @@ private final class TunnelGateway: @unchecked Sendable {
 
     /// `offersESP` pushes ESP keys. `reconnect` closes the first tunnel when
     /// triggered, then answers a second session, accepts its tunnel request
-    /// and never answers, or refuses every new connection.
-    enum GlobalProtectReconnect { case none, answered, silentTunnel, refused }
+    /// and never answers, or refuses every new connection. After a silent one
+    /// a third session is answered, stays silent, or has its cookie refused.
+    enum GlobalProtectReconnect { case none, answered, silentTunnel, refused, silentThenAnswered, silentTwice, silentThenRejected }
     func startGlobalProtect(suffixes: [String] = ["example.com"], rejectedCookie: Bool = false, offersESP: Bool = false, reconnect: GlobalProtectReconnect = .none) {
         Thread {
             let search = suffixes.map { "<member>\($0)</member>" }.joined()
@@ -97,26 +104,33 @@ private final class TunnelGateway: @unchecked Sendable {
                 ("POST /ssl-vpn/hipreportcheck.esp", "<response><hip-report-needed>no</hip-report-needed></response>"),
             ]
             var result: Int32 = 0
-            func serve(answersTunnel: Bool) {
+            func serve(answersTunnel: Bool, rejects: Bool, refusesTunnel: Bool = false) {
                 for (request, xml) in steps {
                     if result == 0 { result = fake_gateway_read_request(self.pointer) }
                     if result == 0 && fake_gateway_request_contains(self.pointer, request) != 1 { result = -EINVAL }
                     if result == 0 && fake_gateway_request_contains(self.pointer, "fixture-cookie") != 1 { result = -EINVAL }
-                    if result == 0 { result = fake_gateway_respond_status(self.pointer, rejectedCookie ? 512 : 200, xml) }
-                    if rejectedCookie { return }
+                    if result == 0 { result = fake_gateway_respond_status(self.pointer, rejects ? 512 : 200, xml) }
+                    if rejects { return }
                 }
                 if result == 0 { result = fake_gateway_read_request(self.pointer) }
                 if result == 0 && fake_gateway_request_contains(self.pointer, "GET /ssl-tunnel-connect.sslvpn?") != 1 { result = -EINVAL }
+                // What the library takes as a refused cookie in a reconnect.
+                if result == 0 && refusesTunnel { result = fake_gateway_respond_status(self.pointer, 502, "") }
                 if result == 0 && answersTunnel { result = fake_gateway_gp_tunnel_response(self.pointer) }
             }
-            serve(answersTunnel: true)
+            serve(answersTunnel: true, rejects: rejectedCookie)
             self.responded.signal()
             if reconnect != .none {
                 if self.reconnectAllowed.wait(timeout: .now() + 30) != .success { result = -ETIMEDOUT }
                 fake_gateway_close_connection(self.pointer)
                 if reconnect == .refused { result = fake_gateway_stop_listening(self.pointer) }
-                else { serve(answersTunnel: reconnect == .answered) }
+                else { serve(answersTunnel: reconnect == .answered, rejects: rejectedCookie) }
                 self.reconnectAccepted.signal()
+                if [.silentThenAnswered, .silentTwice, .silentThenRejected].contains(reconnect) {
+                    // Only the client's own leaving proves the rescue.
+                    if result == 0 { result = fake_gateway_wait_client_gone(self.pointer) }
+                    serve(answersTunnel: reconnect == .silentThenAnswered, rejects: false, refusesTunnel: reconnect == .silentThenRejected)
+                }
             }
             if self.release.wait(timeout: .now() + 30) != .success { result = -ETIMEDOUT }
             fake_gateway_close_connection(self.pointer)
@@ -167,6 +181,8 @@ private final class TunnelRunnerFixture: @unchecked Sendable {
     private var status: Int32?
     private let traceLock = NSLock()
     private var traceLabels: [String] = []
+    /// Runs on the thread that traced, before it goes on. Set before `start`.
+    var onTrace: (@Sendable (String) -> Void)?
     private let started = ContinuousClock.now
     init() throws {
         var commands: [Int32] = [-1, -1]
@@ -187,6 +203,7 @@ private final class TunnelRunnerFixture: @unchecked Sendable {
         }.start()
     }
     private func record(_ label: String) {
+        defer { onTrace?(label) }
         traceLock.lock(); defer { traceLock.unlock() }
         if traceLabels.count == 96 { traceLabels.removeFirst() }
         let elapsed = started.duration(to: .now).components
@@ -967,7 +984,182 @@ func tlsNegotiationStartsAReconnectOnlyForAnyConnect(engineProtocol: OpenConnect
     try runner.finish(); try gateway.finish()
 }
 
-/// The gateway accepts the tunnel request of a reconnect and never answers.
+/// The gateway accepts the tunnel request of a reconnect and never answers:
+/// after the limit the runner leaves that connection and signs in to a new
+/// one with the cookie it has. The tunnel stays, without a second `up`.
+@Test func aSilentGlobalProtectReconnectIsRescuedWithTheSameCookie() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.startGlobalProtect(reconnect: .silentThenAnswered)
+    runner.start(globalProtectTLSOnly: true, stallLimit: .seconds(2))
+    try startTunnel(runner, gateway, engineProtocol: .globalProtect)
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    guard case .up = try tunnelEvent(runner) else { Issue.record("expected up"); return }
+    gateway.triggerReconnect()
+    #expect(try tunnelEvent(runner) == .reconnecting)
+    try gateway.waitForReconnect()
+    guard case .metadata = try tunnelEvent(runner) else { Issue.record("expected metadata; \(runner.transitions())"); return }
+    // Longer than both limits: a rescued tunnel is a normal one again.
+    Thread.sleep(forTimeInterval: 5)
+    try stopTunnel(runner)
+    #expect(try tunnelEvent(runner) == .exited(.engineExited))
+    try runner.finish(); try gateway.finish()
+}
+
+@Test func aSecondSilenceOrARefusedCookieEndsTheRescue() throws {
+    for (reconnect, expected) in [(TunnelGateway.GlobalProtectReconnect.silentTwice, TunnelExitCode.gatewayUnreachable), (.silentThenRejected, .sessionRejected)] {
+        let gateway = try TunnelGateway()
+        defer { withExtendedLifetime(gateway) {} }
+        let runner = try TunnelRunnerFixture()
+        defer { withExtendedLifetime(runner) {} }
+        gateway.startGlobalProtect(reconnect: reconnect)
+        runner.start(globalProtectTLSOnly: true, stallLimit: .seconds(2))
+        try startTunnel(runner, gateway, engineProtocol: .globalProtect)
+        #expect(try tunnelEvent(runner) == .tlsConnected)
+        guard case .up = try tunnelEvent(runner) else { Issue.record("expected up"); return }
+        let started = ContinuousClock.now
+        gateway.triggerReconnect()
+        #expect(try tunnelEvent(runner) == .reconnecting)
+        #expect(try tunnelEvent(runner) == .exited(expected), "\(reconnect): \(runner.transitions())")
+        let took = started.duration(to: .now)
+        #expect(took >= .seconds(reconnect == .silentTwice ? 4 : 2) && took < .seconds(12), "took \(took)")
+        try runner.finish(); try gateway.finish()
+    }
+}
+
+@Test func stopDuringTheRescueEndsAtOnce() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.startGlobalProtect(reconnect: .silentTwice)
+    runner.start(globalProtectTLSOnly: true, stallLimit: .seconds(3))
+    try startTunnel(runner, gateway, engineProtocol: .globalProtect)
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    guard case .up = try tunnelEvent(runner) else { Issue.record("expected up"); return }
+    gateway.triggerReconnect()
+    #expect(try tunnelEvent(runner) == .reconnecting)
+    Thread.sleep(forTimeInterval: 4)
+    #expect(runner.transitions().contains("watchdog.pauseWrite=0"))
+    let started = ContinuousClock.now
+    try stopTunnel(runner)
+    #expect(try tunnelEvent(runner) == .exited(.engineExited))
+    try runner.finish()
+    #expect(started.duration(to: .now) < .seconds(2))
+    try gateway.finish()
+}
+
+/// The stop arrives after the paused loop returned and before it would run
+/// again: it does not run again.
+@Test func aStopBetweenTheTwoLoopsKeepsTheSecondOneFromStarting() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    let cancelled = DispatchSemaphore(value: 0), returns = DispatchSemaphore(value: 0)
+    runner.onTrace = { [unowned runner] label in
+        if label == "watcher.endInput" { cancelled.signal() }
+        guard label.hasPrefix("tunnel.mainloop.return=") else { return }
+        returns.signal()
+        guard label == "tunnel.mainloop.return=0" else { return }
+        do { try stopTunnel(runner) } catch { Issue.record("stop: \(error)") }
+        #expect(cancelled.wait(timeout: .now() + 10) == .success)
+    }
+    gateway.startGlobalProtect(reconnect: .silentTunnel)
+    runner.start(globalProtectTLSOnly: true, stallLimit: .seconds(2))
+    try startTunnel(runner, gateway, engineProtocol: .globalProtect)
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    guard case .up = try tunnelEvent(runner) else { Issue.record("expected up"); return }
+    gateway.triggerReconnect()
+    #expect(try tunnelEvent(runner) == .reconnecting)
+    #expect(try tunnelEvent(runner) == .exited(.engineExited))
+    try runner.finish(); try gateway.finish()
+    #expect(returns.wait(timeout: .now()) == .success && returns.wait(timeout: .now()) == .timedOut, "\(runner.transitions())")
+}
+
+/// A read error that AnyConnect prints can be its DTLS session's while the
+/// TLS tunnel works: it neither reports a reconnect nor starts the limit.
+/// None of the messages around a DTLS reconnect is classified as one.
+@Test func anAnyConnectDatagramFailureStartsNoLimit() throws {
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    let control = try AuthControl(descriptor: runner.runner)
+    let command = try TunnelStartCommand(
+        engineProtocol: .anyConnect, connectURL: EngineConnectURL(rawValue: "https://vpn.example.com/")!,
+        gatewayAddress: IPAddressLiteral(rawValue: "203.0.113.1")!,
+        serverPin: ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!,
+        cookie: tunnelCookie(), certificatePassphrase: nil
+    )
+    let context = try TunnelLibraryContext(command, control: control, tunnelDescriptor: runner.tunnel)
+    context.applied = try EngineNetworkMetadata(
+        ipv4: IPv4Assignment(address: IPAddressLiteral(rawValue: "192.0.2.10")!, netmask: IPAddressLiteral(rawValue: "255.255.255.0")!),
+        ipv6: nil, mtu: 1400, dnsServers: [], defaultDomain: nil, splitDNSDomains: [],
+        ipv4SplitInclude: [], ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [],
+        gatewayAddress: IPAddressLiteral(rawValue: "203.0.113.1")!, overflow: []
+    )
+    let expired = DispatchSemaphore(value: 0)
+    let watchdog = StallWatchdog(limit: .milliseconds(100), interrupt: { expired.signal() }, abandon: {})
+    context.watchdog = watchdog
+    context.progress(Int32(COPENCONNECT_RECONNECT_DUE.rawValue))
+    for format in ["DTLS Dead Peer Detection detected dead peer!\n", "DTLS Rehandshake failed; reconnecting.\n", "DTLS rekey due\n", "Attempt new DTLS connection\n"] {
+        #expect(copenconnect_classify_format(format) == Int32(COPENCONNECT_UNCLASSIFIED.rawValue))
+    }
+    #expect(expired.wait(timeout: .now() + 0.5) == .timedOut && !context.reconnecting && !watchdog.expired)
+    // The control: a real HTTPS reconnect does start it.
+    context.progress(Int32(COPENCONNECT_TLS_NEGOTIATION.rawValue))
+    #expect(expired.wait(timeout: .now() + 10) == .success)
+    watchdog.finish()
+}
+
+/// A pause that a confirmed session still consumes: the reconnect it causes
+/// is reported and limited, although the library announces nothing.
+@Test func aPauseConsumedAfterTheConfirmationReportsAndLimitsTheReconnect() throws {
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    let control = try AuthControl(descriptor: runner.runner)
+    let command = try TunnelStartCommand(
+        engineProtocol: .globalProtect, connectURL: EngineConnectURL(rawValue: "https://vpn.example.com/")!,
+        gatewayAddress: IPAddressLiteral(rawValue: "203.0.113.1")!,
+        serverPin: ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!,
+        cookie: tunnelCookie(), certificatePassphrase: nil
+    )
+    let context = try TunnelLibraryContext(command, control: control, tunnelDescriptor: runner.tunnel)
+    let expired = DispatchSemaphore(value: 0), rescued = DispatchSemaphore(value: 0)
+    let watchdog = StallWatchdog(limit: .milliseconds(200), rescue: { _ in rescued.signal() }, interrupt: { expired.signal() }, abandon: {})
+    context.watchdog = watchdog
+    context.resumeAfterPause()
+    #expect(context.reconnecting)
+    #expect(try tunnelEvent(runner) == .reconnecting)
+    #expect(expired.wait(timeout: .now() + 10) == .success && rescued.wait(timeout: .now()) == .timedOut)
+    watchdog.finish()
+}
+
+@Test func aSilentAnyConnectReconnectIsRescuedWithTheSameCookieAndASecondSilenceEndsIt() throws {
+    for answers in [true, false] {
+        let gateway = try TunnelGateway()
+        defer { withExtendedLifetime(gateway) {} }
+        let runner = try TunnelRunnerFixture()
+        defer { withExtendedLifetime(runner) {} }
+        gateway.startReconnect(holdResponse: true, answersRescue: answers)
+        runner.start(stallLimit: .seconds(2)); try startTunnel(runner, gateway)
+        #expect(try tunnelEvent(runner) == .tlsConnected)
+        guard case .up = try tunnelEvent(runner) else { Issue.record("expected up"); return }
+        gateway.triggerReconnect()
+        #expect(try tunnelEvent(runner) == .reconnecting)
+        if answers {
+            guard case .metadata = try tunnelEvent(runner) else { Issue.record("expected metadata; \(runner.transitions())"); return }
+            try stopTunnel(runner)
+            #expect(try tunnelEvent(runner) == .exited(.engineExited))
+        } else {
+            #expect(try tunnelEvent(runner) == .exited(.gatewayUnreachable), "\(runner.transitions())")
+        }
+        try runner.finish(); try gateway.finish()
+    }
+}
+
+/// Without an answer to the rescue either, the session ends.
 @Test func aSilentGlobalProtectReconnectEndsAtTheStallLimit() throws {
     let gateway = try TunnelGateway()
     defer { withExtendedLifetime(gateway) {} }
@@ -1023,7 +1215,8 @@ func tlsNegotiationStartsAReconnectOnlyForAnyConnect(engineProtocol: OpenConnect
     let started = ContinuousClock.now
     #expect(try tunnelEvent(runner) == .exited(unusable ? .gatewayRouteUnusable : .gatewayUnreachable))
     let took = started.duration(to: .now)
-    #expect(took > .seconds(3) && took < .seconds(10), "took \(took)")
+    // The limit runs twice: once before the rescue, once after it.
+    #expect(took > .seconds(7) && took < .seconds(14), "took \(took)")
     try runner.finish(); try gateway.finish()
 }
 

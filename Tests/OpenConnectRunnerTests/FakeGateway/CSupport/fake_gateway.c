@@ -266,6 +266,16 @@ int fake_gateway_stage(const fake_gateway *g) { return atomic_load(&g->stage); }
 
 void fake_gateway_close_connection(fake_gateway *g) { close_client(g); }
 
+/* Keeps the connection open and says nothing until the client leaves it. */
+int fake_gateway_wait_client_gone(fake_gateway *g)
+{
+    char byte;
+    ssize_t n;
+    do { n = gnutls_record_recv(g->session, &byte, 1); } while (n == GNUTLS_E_INTERRUPTED);
+    if (n > 0) return -EINVAL;
+    return n == GNUTLS_E_AGAIN ? -ETIMEDOUT : 0;
+}
+
 static int send_bytes(fake_gateway *g, const char *bytes, size_t count)
 {
     while (count) {

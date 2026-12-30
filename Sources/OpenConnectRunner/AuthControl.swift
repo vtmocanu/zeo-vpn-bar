@@ -25,6 +25,7 @@ final class AuthControl: @unchecked Sendable {
     private var responseReady = false
     private var commandPipe: Int32 = -1
     private var interruptSocket: Int32 = -1
+    private var pauseWritten = false
     private var wakeReader: Int32 = -1
     private var wakeWriter: Int32 = -1
     // Charged only on the library thread; excess diagnostics never reach I/O.
@@ -189,6 +190,25 @@ final class AuthControl: @unchecked Sendable {
     func send(_ event: TunnelRunnerEvent) throws {
         let body = try RunnerFrameCodec.encode(event)
         try RunnerFrameIO.writeFrame(body, to: descriptor, stream: .tunnelToHelper)
+    }
+
+    /// Lets the running loop return, to be run again once. `stillDue` is asked
+    /// right before the write. Nothing after a cancel.
+    func pause(if stillDue: () -> Bool) {
+        condition.lock(); defer { condition.unlock() }
+        guard !finished, !cancelled, commandPipe >= 0, stillDue() else { return }
+        let result = copenconnect_pause(commandPipe)
+        pauseWritten = pauseWritten || result == 0
+        trace("watchdog.pauseWrite=\(result)")
+    }
+
+    /// Whether the loop may run again: one written pause allows it once, and
+    /// a cancel or a protocol violation never does.
+    func takePause() -> Bool {
+        condition.lock(); defer { condition.unlock() }
+        guard pauseWritten, !finished, !cancelled, !violation else { return false }
+        pauseWritten = false
+        return true
     }
 
     func abortProtocol() { endInput(protocolViolation: true) }
