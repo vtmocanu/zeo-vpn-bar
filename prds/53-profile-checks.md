@@ -3,7 +3,7 @@
 - **Issue:** [#53](https://github.com/vtmocanu/zeo-vpn-bar/issues/53)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Medium
-- **Status:** In progress. Reviewed on 2026-12-30 against what #4 merged: its routes exist only in builds made for tests, so in a normal build every profile check is skipped with that reason. First the engine, which nothing in the app can start, then a root test that proves the binding, then the interface.
+- **Status:** In progress. Reviewed on 2026-12-30 against what #4 merged: its routes exist only in builds made for tests, so in a normal build every profile check is skipped with that reason. The engine is merged. The interface (M1 and M2) is built and merges only after the root test that proves the binding has passed; that test and the live checks on #52 have not run yet.
 - **Depends on:** PRD #4 (routes, switched off in normal builds), PRD #48 and PRD #43 (both merged).
 - **Design mock:** `prds/mockups/40-ux-redesign/editor-checks.html`, and the profile groups of `window-health.html` (static HTML; open in a browser, or start at `index.html`).
 
