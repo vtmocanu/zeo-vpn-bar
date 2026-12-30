@@ -233,28 +233,43 @@ struct VPNChecksTests {
         #expect(mine.result.number < next.result.number)
     }
 
-    @Test("a result from before a skip neither shows nor counts")
-    func skippedLater() throws {
-        let check = try Self.check(1)
-        func failed(_ number: UInt64) -> CheckResult {
-            var result = CheckResult(id: check.id, revision: check.revision, observation: .notConnected, verdict: .failed, elapsed: .zero)
-            result.number = number
-            return result
-        }
+    /// A failed result by its number, a passed one as a negative one, or a skip.
+    private enum Event { case result(Int), skip(UInt64) }
+
+    private static func failures(after events: [Event]) throws -> CheckFailure? {
+        let check = try check(1)
         var failures = CheckFailures()
-        for number in [1, 2] as [UInt64] { failures.count(failed(number), of: check) }
-        #expect(failures.failing.count == 1)
-        failures.skip(check, number: 4)
-        #expect(failures.failing.isEmpty)
-        for number in [3, 5] as [UInt64] { failures.count(failed(number), of: check) }
-        #expect(failures.failing.isEmpty)
-        failures.count(failed(6), of: check)
-        #expect(failures.failing.count == 1)
-        // Late, between the two: only the last one counts.
-        failures.skip(check, number: 5)
-        #expect(failures.failing.isEmpty)
-        failures.count(failed(7), of: check)
-        #expect(failures.failing.count == 1)
+        for event in events {
+            switch event {
+            case .skip(let number): failures.skip(check, number: number)
+            case .result(let number):
+                var result = CheckResult(
+                    id: check.id, revision: check.revision, observation: .notConnected, verdict: number < 0 ? .pass : .failed, elapsed: .zero)
+                result.number = UInt64(abs(number))
+                failures.count(result, of: check)
+            }
+        }
+        return failures.failing[check.id]
+    }
+
+    @Test("a skip ends what came before it, and nothing that came after, whenever it arrives")
+    func skipOrder() throws {
+        // In order: the count begins again, and an older result is not counted.
+        #expect(try Self.failures(after: [.result(1), .result(2), .skip(4)]) == nil)
+        #expect(try Self.failures(after: [.result(1), .skip(4), .result(3), .result(5)]) == nil)
+        #expect(try Self.failures(after: [.result(1), .skip(4), .result(5), .result(6)])?.result == 6)
+        // Late, from before both failures.
+        #expect(try Self.failures(after: [.result(6), .result(7), .skip(5)])?.result == 7)
+        #expect(try Self.failures(after: [.result(6), .result(7), .result(-8), .skip(5)])?.result == 7)
+        // Late, with failures on both sides.
+        #expect(try Self.failures(after: [.result(1), .result(2), .result(6), .result(7), .skip(5)])?.result == 2)
+        #expect(try Self.failures(after: [.result(1), .result(2), .result(6), .skip(5)]) == nil)
+        // Late, between the two.
+        #expect(try Self.failures(after: [.result(4), .result(6), .skip(5)]) == nil)
+        #expect(try Self.failures(after: [.result(4), .result(6), .skip(5), .result(7)])?.result == 7)
+        // Twice.
+        #expect(try Self.failures(after: [.result(4), .result(6), .skip(5), .skip(5), .result(7)])?.result == 7)
+        #expect(try Self.failures(after: [.skip(5), .result(6), .result(7), .skip(5)])?.result == 7)
     }
 
     @Test("a break that is known before the app shows it stops every use of the tunnel")

@@ -15,9 +15,12 @@ struct CheckFailures: Equatable, Sendable {
         let check: CheckDefinition
         var newest: UInt64 = 0
         var verdict = CheckVerdict.pass
-        /// How often in a row it was that verdict.
-        var count = 0
+        /// The last results in a row with that verdict, as many as are needed.
+        var latest: [UInt64] = []
         var failure: CheckFailure?
+        /// The older of the last two failed results in a row, which the failure
+        /// rests on.
+        var basis: UInt64 = 0
     }
 
     private static let needed = 2
@@ -33,14 +36,13 @@ struct CheckFailures: Equatable, Sendable {
     /// The next result of the check is its first.
     mutating func forget(_ id: CheckID) { rows[id] = nil }
 
-    /// The check was skipped, which ends a failure and the count: only a later
-    /// result counts again. If one was counted already, it is the first.
+    /// The check was skipped: no result from before it counts any more. It can
+    /// arrive late or twice; later results and what they confirmed stay.
     mutating func skip(_ check: CheckDefinition, number: UInt64) {
-        guard var row = rows[check.id], row.check == check, row.newest > number else {
-            return rows[check.id] = Row(check: check, newest: number)
-        }
-        row.count = min(row.count, 1)
-        row.failure = nil
+        var row = rows[check.id].flatMap { $0.check == check ? $0 : nil } ?? Row(check: check)
+        row.newest = max(row.newest, number)
+        row.latest.removeAll { $0 < number }
+        if row.basis < number { row.failure = nil }
         rows[check.id] = row
     }
 
@@ -51,12 +53,14 @@ struct CheckFailures: Equatable, Sendable {
         var row = rows[check.id].flatMap { $0.check == check ? $0 : nil } ?? Row(check: check)
         guard result.number > row.newest else { return }
         row.newest = result.number
-        row.count = verdict == row.verdict ? row.count + 1 : 1
+        row.latest = verdict == row.verdict ? row.latest.suffix(Self.needed - 1) + [result.number] : [result.number]
         row.verdict = verdict
-        if row.count >= Self.needed {
+        if row.latest.count >= Self.needed {
             switch verdict {
             case .pass: row.failure = nil
-            case .failed: row.failure = row.failure ?? CheckFailure(check: check.id, result: result.number)
+            case .failed:
+                row.failure = row.failure ?? CheckFailure(check: check.id, result: result.number)
+                row.basis = row.latest[0]
             }
         }
         rows[check.id] = row
