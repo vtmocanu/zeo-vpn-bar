@@ -62,21 +62,28 @@ Acceptance examples:
   - A scripted engine adapter, helper lease service, helper status and removal source, login item and check transport. None of them starts a process or opens a connection.
   - A notification delivery that shows nothing.
   - `terminate` goes to the real model's Quit.
+- **Actions that leave the app are dependencies too.** Choosing a certificate file, saving the recovery report and opening System Settings go through one small `SystemActions` dependency instead of being called from the views. The demo version gives the example certificate, and refuses the other two with a short text; the examples never show the recovery page. A source rule forbids file dialogs and `openURL` anywhere else in the app.
+- **Taking the demo down, in this order.** The scenes show the real model again; the demo model accepts no more work; its attempts, checks, timers, reconnects and observers are stopped and awaited; then its folder is removed. `AppModel` gets one `stop()` for this. Turning demo mode on again while the old one is still stopping waits for it.
+- **Observers of the whole system have one owner.** The screen lock, unlock and sleep observers and the sheet observer belong to the app delegate and are handed to the models; a second model registers none of its own.
+- **Folders left by a crash.** Each demo folder has a file that the running app keeps locked. At the start the app removes only folders in its own private place whose lock it can take.
 - **The type system helps.** `DemoComposition` takes no argument from the real graph except the Quit hook, so the demo model holds no reference to a real store, helper client or runtime.
 - **What always follows the real model:** the control endpoint of `zeovpn`, termination and its cleanup, the unlock hint, reconnect, certificate dates and scheduled checks. None of this changes when demo mode is turned on.
-- **Notifications wait.** The real `NotificationDispatcher` gets a hold. While it is held, events still update the planner, but nothing is delivered, and notifications already shown are removed, because they can carry a real name. On release it posts one notification for each reason that is still true: a VPN that needs the user, or one that dropped meanwhile and is still down. The settings for these notifications and for the reconnect alerts (#85) decide as usual. A reason that ended meanwhile is dropped.
-- **Quit.** The question comes from the real model, through the Quit hook, in a form without names: "Quit Zeo VPN Bar? This disconnects 2 of your own VPNs." Without a real connection Quit asks nothing; connected examples do not count.
+- **Notifications wait.** The hold is in `NotificationDispatcher`; the planner keeps deciding what is still true and hears every event. While held, nothing is delivered, and notifications already shown are removed, because they can carry a real name. A post that was already on its way when the hold began checks it again after each wait, for the permission and for the system, and is withdrawn if it arrived late. On release, each reason that is still true is posted once: a VPN that needs the user, or one that dropped meanwhile and is still down. The settings for these notifications and for the reconnect alerts (#85) decide as usual. A reason that ended meanwhile is dropped.
+- **Clicks on a notification.** One that still arrives while demo mode is on opens the main window on the examples and names no profile.
+- **Windows and Quit stand above both models.** `ShownModel` owns them. A change of the shown model drops every pending request to open or bring forward a window. Quit asks on the surface in front, popover or main window, from the number of real connections alone: "Quit Zeo VPN Bar? This disconnects 2 of your own VPNs." Without a real connection it asks nothing; connected examples do not count. An accepted Quit ends the real model as today, and then the demo.
+- **Logout, restart and shutdown** ask nothing, as today. The real connections are ended as today, and the demo folder is removed if there is time; otherwise the next start removes it.
 - **Source rules.** The tests that forbid an `EngineAdapter` conformance and other test-like parts in the app get exceptions for the `Demo` folder only. A new rule forbids the names of the live parts (`SystemKeychainBackend`, `PrivilegedHelperClient`, `CheckRunner()`, `ProfileStorePaths.production`, `SystemLoginItem`, `SystemNotificationDelivery`) inside that folder.
 
 ## Testing decisions
 
-- **No real value can appear.** A real model is filled with a different marker in every text it can show: profile name, hosts, group, username, pins, certificate name and issuer, slot labels, prompt texts and choices from the server, interface, addresses, routes, DNS names, diagnostics lines, checks and their results, pending deletions, messages. With demo mode on, the test mounts the menu bar label, the popover and every page through the same roots as the app, in every example state, and collects all text, accessibility labels, help texts and window titles, and a full dump of the shown model. No marker may be in them.
-  - Control: with demo mode off the same collection finds every marker. A marker that is not found makes the test fail, so a new page or field cannot be missed silently.
-  - A list of the text fields of the profile, check and certificate types is compared with the markers, so a new field without a marker fails too.
-- **Nothing real is touched.** The real graph is built from recording parts. Every action of every page is performed in demo mode; the recordings stay unchanged, apart from the real model's own scheduled work, which is stopped in this test.
+- **First proof: what is shown.** In demo mode every root view gets the demo model, compared by identity, and the demo graph is made of demo parts only. The test names every scene and every root view; a scene that is not in its list fails.
+- **Second proof: what is called.** The real graph is built from recording parts, `SystemActions` included. Every action of every page is performed in demo mode; the recordings stay unchanged, apart from the real model's own scheduled work, which is stopped in this test.
+- **Safety net: markers.** A real model carries a different marker in every text it can show: profile, server, certificate, prompt, address, route, DNS, diagnostics, check, deletion and message. With demo mode on, all text, accessibility labels, help texts and window titles of every root view are collected; no marker may be in them. Control: with demo mode off, the same collection finds every marker. This cannot notice a new field without a marker, which is why it is not the first proof.
 - **Real life goes on.** With demo mode on: a real attempt connects, drops, reconnects and waits for the user; `zeovpn status` reports it; none of it changes the shown model.
 - **Notifications.** Held, withdrawn, released once per reason that is still true (needs the user; dropped and still down), none with the setting turned off, none for a VPN that came back, none for a reason that has ended, also when demo mode is turned on and off twice.
-- **Switching.** On, off and on again gives the first examples again; no selection, draft or typed text survives; the temporary folder is gone.
+- **Posts on their way.** One that waits for the permission and one that waits for the system, each across the start and across the end of the hold: at most one notification, and none during the hold.
+- **Teardown.** Turned off during a connecting example, a running check and a waiting retry: everything stops before the folder goes, and no callback arrives later. A folder whose lock is held is left alone.
+- **Switching.** On, off and on again gives the first examples again; no selection, draft, typed text or pending window request survives; the temporary folder is gone.
 - **The counts in Settings.** They follow the real VPNs, singular and plural, and the group shows no marker.
 - **Quit.** With and without real connections, from the popover, the app's menu and a system request.
 - **Pictures.** The render tests draw the examples, reusing their existing invented data where it fits.
@@ -85,7 +92,7 @@ Acceptance examples:
 
 ### M1: Demo mode, safe and complete
 
-- `ShownModel`, `DemoComposition`, the examples, the Settings group with its counts, the held notifications, Quit, all tests above.
+- `ShownModel`, `SystemActions`, `AppModel.stop()`, `DemoComposition`, the examples, the Settings group with its counts, the held notifications, Quit, all tests above.
 - `docs/usage.md` gets a section "Demo mode", with what it does not hide: other apps, other menu bar icons, and `zeovpn` in a terminal.
 - Acceptance: all six examples.
 
@@ -97,6 +104,7 @@ A menu "State" in the Demo group that puts one example into any state, for pictu
 
 - **Replace, do not mask (user, 2026-12-30).** Masking needs a rule for every place that shows something, and each new place can miss it. A second model has nothing real to miss.
 - **A second model, not a condition.** The model already gets everything it touches through `AppDependencies`. Rejected: a flag in the views, or swapping the stores inside the running model, which holds live connections.
+- **Identity and recorded calls are the proof, markers the safety net.** A list of fields cannot notice a field nobody added to it.
 - **The switch is not stored.** A restart always shows the real VPNs, so nobody is left in demo mode by accident.
 - **The label is in Settings only (user, 2026-12-30).** A mark elsewhere would be in the screenshots.
 - **Trouble with a real VPN shows in Settings, as a number.** The user can look there; the popover, the icon and notifications stay clean. Rejected: showing it nowhere.
