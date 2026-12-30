@@ -115,7 +115,7 @@ struct NotificationPlanner {
     /// The notice that fits a profile's certificate now.
     struct DueCertificate: Equatable, Sendable {
         let notice: CertificateNotice
-        /// On the last day a notice can stay, but none is new.
+        /// On the last day a notice the user got can stay, but none is new.
         var isLastDay = false
     }
 
@@ -233,7 +233,10 @@ struct NotificationPlanner {
         toldCertificates.formUnion(told)
         var changes: [Change] = []
         for (key, notification) in live where key.kind == .certificate {
-            if due[key.profileID]?.notice != notification.certificate { changes += withdraw(key.profileID, .certificate) }
+            let due = due[key.profileID]
+            // One that is still on its way would be new.
+            let isTooLate = due?.isLastDay == true && !wasTold(key.profileID, notification.certificate)
+            if due?.notice != notification.certificate || isTooLate { changes += withdraw(key.profileID, .certificate) }
         }
         return changes + postDueCertificates()
     }
@@ -315,12 +318,17 @@ struct NotificationPlanner {
         var changes: [Change] = []
         for (profileID, due) in dueCertificates {
             guard isKnown(profileID), !due.isLastDay, live[Key(profileID: profileID, kind: .certificate)] == nil,
-                  !toldCertificates.contains(where: { $0.profileID == profileID && $0.notice.covers(due.notice) })
+                  !wasTold(profileID, due.notice)
             else { continue }
             let reason: NotificationText.Reason = due.notice.stage == .soon ? .certificateSoon : .certificateWithinWeek
             changes += post(profileID, .certificate, reason, certificate: due.notice)
         }
         return changes
+    }
+
+    private func wasTold(_ profileID: ProfileID, _ notice: CertificateNotice?) -> Bool {
+        guard let notice else { return false }
+        return toldCertificates.contains { $0.profileID == profileID && $0.notice.covers(notice) }
     }
 
     private mutating func userWasTold(_ id: UUID) {

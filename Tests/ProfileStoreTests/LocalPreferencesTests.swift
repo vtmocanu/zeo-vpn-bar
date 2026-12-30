@@ -428,8 +428,19 @@ func aCertificateNoticeNeverReplacesAFileThatCannotBeRead() async throws {
     #expect(try h.text() == "not json")
     #expect(try h.keptCopies().isEmpty)
     try h.write(#"{"schemaVersion":2}"#)
-    await #expect(throws: LocalPreferencesError.newerVersion) { try await store.recordCertificateNotice(notice, for: h.idA) }
+    try await store.recordCertificateNotice(notice, for: h.idA)
     #expect(try h.text() == #"{"schemaVersion":2}"#)
+
+    // The file is damaged after it was read and before it is replaced.
+    try FileManager.default.removeItem(at: h.file)
+    let file = h.file
+    let late = ProfileStore(paths: h.files.paths, migrators: [], writer: AtomicFileWriter(failureHook: { phase in
+        if phase == .afterTempWrite { try Data("not json".utf8).write(to: file) }
+    }))
+    try await late.load()
+    await #expect(throws: ProfileStoreError.writeVerificationFailed) { try await late.recordCertificateNotice(notice, for: h.idA) }
+    #expect(try h.text() == "not json")
+    #expect(try h.keptCopies().isEmpty)
 }
 
 @Test

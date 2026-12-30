@@ -71,12 +71,17 @@ struct ProfilePageProbe: NSViewRepresentable {
 
 /// Lies behind the page's warning that the client certificate expires.
 struct CertificateWarningProbe: NSViewRepresentable {
-    let model: AppModel
-    let profileID: ProfileID
-    let warning: String
+    struct Content: Equatable {
+        let profileID: ProfileID
+        let certificate: ClientIdentityID?
+        let warning: String
+    }
 
-    final class LineView: SightView {
-        var content: (profileID: ProfileID, warning: String)?
+    let model: AppModel
+    let content: Content
+
+    class LineView: SightView {
+        var content: Content?
         weak var model: AppModel?
 
         override func viewDidMoveToWindow() {
@@ -84,7 +89,7 @@ struct CertificateWarningProbe: NSViewRepresentable {
             if window != nil { model?.certificateLine = self }
         }
 
-        var shown: (profileID: ProfileID, warning: String)? { isInSight ? content : nil }
+        var shown: Content? { isInSight ? content : nil }
     }
 
     func makeNSView(context: Context) -> LineView {
@@ -95,6 +100,6 @@ struct CertificateWarningProbe: NSViewRepresentable {
 
     func updateNSView(_ view: LineView, context: Context) {
         view.model = model
-        view.content = (profileID, warning)
+        view.content = content
     }
 }

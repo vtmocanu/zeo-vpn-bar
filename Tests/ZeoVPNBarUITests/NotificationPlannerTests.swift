@@ -275,6 +275,18 @@ struct NotificationPlannerTests {
         #expect(unstored.isEmpty)
     }
 
+    @Test("a notice still on its way when the last day begins is given up")
+    func certificateLastDay() {
+        var rig = Rig()
+        let certificate = ClientIdentityID()
+        rig.apply(rig.planner.certificatesChanged([rig.id: Self.due(.withinWeek, certificate)], told: []))
+        #expect(rig.shown.count == 1)
+        for _ in 0..<2 {
+            rig.apply(rig.planner.certificatesChanged([rig.id: Self.due(.withinWeek, certificate, isLastDay: true)], told: []))
+            #expect(rig.shown.isEmpty && rig.posts == 1)
+        }
+    }
+
     @Test("a notice from an earlier run is not repeated; the next stage and another certificate are told")
     func certificateToldBefore() {
         let certificate = ClientIdentityID(), other = ClientIdentityID()

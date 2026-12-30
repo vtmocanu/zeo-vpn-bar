@@ -25,7 +25,9 @@ struct ProfileDetailView: View {
                 .background(ProfilePageProbe(model: model, profileID: profile.id, state: state))
             if let warning = model.certificateWarning(for: profile) {
                 CertificateWarningView(warning: warning)
-                    .background(CertificateWarningProbe(model: model, profileID: profile.id, warning: warning))
+                    .background(CertificateWarningProbe(model: model, content: .init(
+                        profileID: profile.id, certificate: AppModel.clientIdentity(profile.backendExtension), warning: warning
+                    )))
             }
             if let details {
                 let display = ConnectionDetailsDisplay(details, profileNames: profileNames)

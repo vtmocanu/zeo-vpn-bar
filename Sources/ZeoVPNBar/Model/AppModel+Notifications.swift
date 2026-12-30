@@ -5,11 +5,13 @@ import VPNRuntime
 /// Tells ``NotificationPlanner`` what happened.
 extension AppModel {
     func makeNotifications() -> NotificationDispatcher {
-        let dispatcher = NotificationDispatcher(delivery: dependencies.notifications())
+        let dispatcher = NotificationDispatcher(
+            delivery: dependencies.notifications(), settle: { [weak self] in await self?.notificationSettle() }
+        )
         dispatcher.visible = { [weak self] in
             guard let self else { return .init() }
             var visible = profilePage?.shown.map { self.visible(onPageOf: $0.profileID, drawn: $0.state) } ?? .init()
-            visible.certificateProfile = certificateLine?.shown.flatMap { self.certificateProfile(onPageOf: $0.profileID, drawn: $0.warning) }
+            visible.certificateProfile = certificateLine?.shown.flatMap { self.certificateProfile(onPageOf: $0) }
             return visible
         }
         dispatcher.certificateWasTold = { [weak self] told in
@@ -34,14 +36,17 @@ extension AppModel {
         return .init(prompt: .init(profileID: profileID, attemptID: attemptID, prompt: prompt))
     }
 
-    /// The profile, if its page has drawn the current warning about its
-    /// certificate.
-    func certificateProfile(onPageOf profileID: ProfileID, drawn warning: String) -> ProfileID? {
-        guard let profile = profiles.first(where: { $0.id == profileID }), certificateWarning(for: profile) == warning else { return nil }
-        return profileID
+    /// The profile, if its page has drawn the current warning about the
+    /// certificate it has now.
+    func certificateProfile(onPageOf drawn: CertificateWarningProbe.Content) -> ProfileID? {
+        guard let profile = profiles.first(where: { $0.id == drawn.profileID }), !identitySaves.contains(profile.id),
+              drawn.certificate == Self.clientIdentity(profile.backendExtension), certificateWarning(for: profile) == drawn.warning
+        else { return nil }
+        return profile.id
     }
 
-    /// Call whenever the date or the certificates' details were read.
+    /// Call whenever the date or the certificates' details were read, and when
+    /// a certificate is being replaced: until that ended, none is due.
     func applyNotificationCertificates() {
         // Without the preferences it is not known what was told already.
         guard let localPreferences else { return }
@@ -50,7 +55,7 @@ extension AppModel {
         var told: Set<NotificationPlanner.ToldCertificate> = []
         for profile in profiles {
             if let notice = localPreferences.certificateNotice(of: profile.id) { told.insert(.init(profileID: profile.id, notice: notice)) }
-            guard let identity = Self.clientIdentity(profile.backendExtension) else { continue }
+            guard let identity = Self.clientIdentity(profile.backendExtension), !identitySaves.contains(profile.id) else { continue }
             let expiry = ClientIdentityExpiry(certificateDetails[identity], now: certificateNow, calendar: calendar)
             guard let stage = expiry.notice else { continue }
             due[profile.id] = .init(notice: .init(certificate: identity, stage: stage), isLastDay: expiry == .expiresToday)

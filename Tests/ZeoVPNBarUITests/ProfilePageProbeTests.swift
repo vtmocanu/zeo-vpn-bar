@@ -52,9 +52,11 @@ struct ProfilePageProbeTests {
         defer { w.cleanUp() }
         let warning = try #require(w.warning)
         #expect(w.model.certificateLine == nil)
-        #expect(w.model.certificateProfile(onPageOf: w.profile.id, drawn: warning) == w.profile.id)
-        #expect(w.model.certificateProfile(onPageOf: w.profile.id, drawn: "Client certificate expires today") == nil)
-        #expect(w.model.certificateProfile(onPageOf: ProfileID(), drawn: warning) == nil)
+        let drawn = CertificateWarningProbe.Content(profileID: w.profile.id, certificate: w.identity, warning: warning)
+        #expect(w.model.certificateProfile(onPageOf: drawn) == w.profile.id)
+        #expect(w.model.certificateProfile(onPageOf: .init(profileID: w.profile.id, certificate: w.identity, warning: "Client certificate expires today")) == nil)
+        #expect(w.model.certificateProfile(onPageOf: .init(profileID: w.profile.id, certificate: ClientIdentityID(), warning: warning)) == nil)
+        #expect(w.model.certificateProfile(onPageOf: .init(profileID: ProfileID(), certificate: w.identity, warning: warning)) == nil)
 
         let host = NSHostingView(rootView: ProfileDetailView(model: w.model, profile: w.profile) {})
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
@@ -63,7 +65,7 @@ struct ProfilePageProbeTests {
         defer { window.close() }
         host.layoutSubtreeIfNeeded()
         let line = try #require(w.model.certificateLine)
-        #expect(line.content?.profileID == w.profile.id && line.content?.warning == warning && line.window === window)
+        #expect(line.content == drawn && line.window === window)
         #expect(line.bounds.height > 10 && line.bounds.width > 100)
         #expect(line.shown == nil && w.model.notifications.visible() == .init())
     }

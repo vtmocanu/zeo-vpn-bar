@@ -37,8 +37,9 @@ Acceptance examples:
 - **Told.** A notice counts as given when the system took it while it was still current, or when it was due and the user had the warning in full view. A denied permission or a refusal by the system gives nothing, and the next look at the date tries again.
 - **Storage: the local preferences**, per profile: the certificate's ID and the last notice. An import makes a new ID, so a new certificate starts from nothing.
   - Written only while that certificate is the profile's saved one, and never back to an earlier notice.
+  - From the moment a save replaces the certificate until it ends, no notice is due for that profile.
   - The app writes this by itself, so it never replaces a preferences file that it could not read or that a newer version wrote. In those cases, and after a failed write, the notice can come once more after a restart, but not in the same run.
-- **Visibility.** The page's warning line gets a probe like the status card's, with the same conditions. It counts only when it has drawn the current warning.
+- **Visibility.** The page's warning line gets a probe like the status card's, with the same conditions. It counts only when it has drawn the current warning of the certificate the profile has now.
 - **Settings:** "A client certificate expires soon", on by default.
 
 ## Testing decisions
@@ -58,7 +59,7 @@ Everything above in one pull request, with `docs/usage.md`.
 ## Decision Log
 
 - **Two notices, at 45 and at 7 days** (user, 2026-12-30). The first is when the app itself starts to warn; the second is for someone who put it off.
-- **None on the day of the expiry** (user, 2026-12-30).
+- **None on the day of the expiry** (user, 2026-12-30). One that still waits for the permission or the system when that day begins is given up; one the user got stays until the expiry.
 - **On by default** (user, 2026-12-30). The first notice can come right after the update, together with the question of macOS for permission.
 - **The text gives no number that changes.** A notification can stay for weeks, and "in 45 days" would be wrong on the next day.
 - **Visibility is looked at only when a notice is due,** as in PRD #49. Looking at the page at any other time is not tracked, so someone who saw the warning with the option off gets the notice after turning it on.

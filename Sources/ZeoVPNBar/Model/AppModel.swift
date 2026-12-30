@@ -160,6 +160,8 @@ final class AppModel {
 
     /// Tests replace it before the model starts.
     @ObservationIgnored lazy var notifications = makeNotifications()
+    /// The time a window gets to draw what just happened; tests replace it.
+    @ObservationIgnored var notificationSettle: @MainActor () async -> Void = { try? await Task.sleep(for: .milliseconds(500)) }
     /// The profile page in the main window, while there is one.
     @ObservationIgnored weak var profilePage: ProfilePageProbe.CardView?
     /// The page's warning about the client certificate, while it shows one.

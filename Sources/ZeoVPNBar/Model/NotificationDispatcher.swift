@@ -59,7 +59,7 @@ final class NotificationDispatcher {
 
     init(
         delivery: any NotificationDelivery,
-        settle: @escaping @MainActor () async -> Void = { try? await Task.sleep(for: .milliseconds(500)) }
+        settle: @escaping @MainActor () async -> Void
     ) {
         self.delivery = delivery
         self.settle = settle
