@@ -21,13 +21,21 @@ class SightView: NSView {
 /// Lies behind a profile page's status card, which has the state, the prompt
 /// and the failure. It answers whether the user can see that card right now.
 struct ProfilePageProbe: NSViewRepresentable {
+    /// What the card is drawn for.
+    struct Content: Equatable {
+        let profileID: ProfileID
+        let state: ProfileRuntimeState
+        /// Why automatic reconnect stopped, if the card says so.
+        var stop: ReconnectStop?
+        /// The card says that the engine is repairing the tunnel.
+        var isRepairing = false
+    }
+
     let model: AppModel
-    let profileID: ProfileID
-    /// The state the card is drawn for.
-    let state: ProfileRuntimeState
+    let content: Content
 
     final class CardView: SightView {
-        var content: (profileID: ProfileID, state: ProfileRuntimeState)?
+        var content: Content?
         weak var model: AppModel?
 
         override func viewDidMoveToWindow() {
@@ -36,7 +44,7 @@ struct ProfilePageProbe: NSViewRepresentable {
         }
 
         /// What the card shows, only if all of it is in sight.
-        var shown: (profileID: ProfileID, state: ProfileRuntimeState)? { isInSight ? content : nil }
+        var shown: Content? { isInSight ? content : nil }
     }
 
     struct Conditions {
@@ -59,13 +67,13 @@ struct ProfilePageProbe: NSViewRepresentable {
     func makeNSView(context: Context) -> CardView {
         let view = CardView()
         view.model = model
-        view.content = (profileID, state)
+        view.content = content
         return view
     }
 
     func updateNSView(_ view: CardView, context: Context) {
         view.model = model
-        view.content = (profileID, state)
+        view.content = content
     }
 }
 

@@ -22,7 +22,13 @@ struct ProfileDetailView: View {
         VStack(alignment: .leading, spacing: 16) {
             header
             statusCard
-                .background(ProfilePageProbe(model: model, profileID: profile.id, state: state))
+                .background(ProfilePageProbe(
+                    model: model,
+                    content: .init(
+                        profileID: profile.id, state: state, stop: model.shownReconnect(profile.id)?.stop,
+                        isRepairing: details?.isReconnecting == true
+                    )
+                ))
             if let warning = model.certificateWarning(for: profile) {
                 CertificateWarningView(warning: warning)
                     .background(CertificateWarningProbe(model: model, content: .init(

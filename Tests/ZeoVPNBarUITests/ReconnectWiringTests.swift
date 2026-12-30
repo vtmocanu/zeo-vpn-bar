@@ -131,6 +131,116 @@ struct ReconnectWiringTests {
         #expect(w.attempts == 2)
     }
 
+    /// The world with a fake notification centre, and the wait of a restored
+    /// connection under the test's control.
+    private static func notifying() async throws -> (World, FakeDelivery, hold: HeldDelays) {
+        let w = try await world(), delivery = FakeDelivery(), hold = HeldDelays()
+        delivery.current = .allowed
+        w.model.notifications = NotificationDispatcher(delivery: delivery, settle: {})
+        w.model.applyNotificationProfiles()
+        w.model.reconnectionHold = { await hold.sleep(.seconds(60)) }
+        return (w, delivery, hold)
+    }
+
+    private static func titles(_ delivery: FakeDelivery) -> [String] { delivery.shown.values.map(\.title) }
+
+    @Test("a drop, a failed retry and the end of the retries give two notifications")
+    func gaveUpNotification() async throws {
+        let (w, delivery, hold) = try await Self.notifying()
+        defer { hold.release(); w.cleanUp() }
+        let first = try await Self.dropped(w)
+        #expect(await eventually { Self.titles(delivery) == ["A VPN disconnected"] })
+        w.delays.release()
+        #expect(await eventually {
+            guard let attempt = w.model.runtimeStates[w.id]?.attemptID, attempt != first.attemptID else { return false }
+            return w.h.engine.session(attempt) != nil
+        })
+        let attempt = try #require(w.model.runtimeStates[w.id]?.attemptID)
+        try #require(w.h.engine.session(attempt)).emit(.failed(.sessionRejected))
+        #expect(await eventually { Self.titles(delivery) == ["A VPN stays disconnected"] })
+        #expect(delivery.presented == 2 && hold.requested.isEmpty)
+    }
+
+    @Test("a restored connection is told after its minute, and not if it dropped before", arguments: [true, false])
+    func reconnectedNotification(holds: Bool) async throws {
+        let (w, delivery, hold) = try await Self.notifying()
+        defer { hold.release(); w.cleanUp() }
+        let first = try await Self.dropped(w)
+        #expect(await eventually { delivery.presented == 1 })
+        w.delays.release()
+        let second = try await Self.bringUp(w, after: first.attemptID)
+        #expect(await eventually { hold.requested == [.seconds(60)] && delivery.shown.isEmpty })
+        if !holds {
+            second.emit(.failed(.gatewayUnreachable))
+            #expect(await eventually { Self.titles(delivery) == ["A VPN disconnected"] })
+        }
+        #expect(w.model.notifications.restoredConnection(of: w.id) == (holds ? second.attemptID : nil))
+        if holds {
+            hold.release()
+            #expect(await eventually { Self.titles(delivery) == ["A VPN reconnected"] })
+            await w.model.disconnect(w.id)
+            #expect(await eventually { delivery.shown.isEmpty })
+        }
+        #expect(delivery.presented == 2)
+    }
+
+    @Test("a restored connection that dropped is not told while the app has not heard of the drop")
+    func dropOnItsWay() async throws {
+        let (w, _, hold) = try await Self.notifying()
+        defer { hold.release(); w.cleanUp() }
+        let first = try await Self.dropped(w)
+        w.delays.release()
+        let second = try await Self.bringUp(w, after: first.attemptID)
+
+        /// Notifications that heard of the connection and of nothing since.
+        func behind() -> NotificationDispatcher {
+            let dispatcher = NotificationDispatcher(delivery: FakeDelivery(), settle: {})
+            w.model.notifications = dispatcher
+            w.model.applyNotificationProfiles()
+            dispatcher.automaticTryWillStart(w.id, second.attemptID)
+            dispatcher.handle { $0.stateChanged(w.id, .connected(second.attemptID), visible: $1) }
+            return dispatcher
+        }
+        let up = behind()
+        await w.model.connectionHeld(w.id, second.attemptID)
+        #expect(up.restoredConnection(of: w.id) == nil)
+
+        second.emit(.failed(.gatewayUnreachable))
+        #expect(await w.h.wait(w.id, for: .failed(.gatewayUnreachable)))
+        let down = behind()
+        await w.model.connectionHeld(w.id, second.attemptID)
+        // Still not told, so nothing was posted.
+        #expect(down.restoredConnection(of: w.id) == second.attemptID)
+    }
+
+    @Test("nothing is told while the engine repairs the tunnel, and the page then does not show a connection")
+    func repairAtTheEndOfTheMinute() async throws {
+        let (w, _, hold) = try await Self.notifying()
+        defer { hold.release(); w.cleanUp() }
+        let first = try await Self.dropped(w)
+        w.delays.release()
+        let second = try await Self.bringUp(w, after: first.attemptID)
+        let state = ProfileRuntimeState.connected(second.attemptID)
+        let page = ProfilePageProbe.Content(profileID: w.id, state: state)
+        #expect(w.model.visible(onPage: page) == .init(connectedProfile: w.id))
+
+        second.emit(.reconnecting)
+        #expect(await eventually { w.model.connectionDetails[w.id]?.isReconnecting == true })
+        #expect(w.model.runtimeStates[w.id] == state)
+        // Drawn before the repair, and during it.
+        #expect(w.model.visible(onPage: page) == .init())
+        #expect(w.model.visible(onPage: .init(profileID: w.id, state: state, isRepairing: true)) == .init())
+        await w.model.connectionHeld(w.id, second.attemptID)
+        #expect(w.model.notifications.restoredConnection(of: w.id) == second.attemptID)
+
+        second.emit(.metadataReceived(try ConnectionDetailsUITests.metadata()))
+        #expect(await eventually { w.model.connectionDetails[w.id]?.isReconnecting == false })
+        #expect(w.model.visible(onPage: .init(profileID: w.id, state: state, isRepairing: true)) == .init())
+        #expect(hold.requested.count == 1)
+        await w.model.connectionHeld(w.id, second.attemptID)
+        #expect(w.model.notifications.restoredConnection(of: w.id) == nil)
+    }
+
     @Test("owed cleanup stops automatic reconnect, although the cause alone would allow it")
     func owedCleanup() async throws {
         let w = try await Self.world()

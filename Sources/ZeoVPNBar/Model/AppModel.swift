@@ -156,6 +156,12 @@ final class AppModel {
         try await Task.sleep(for: $0, clock: .continuous)
     }
 
+    /// How long a restored connection has to hold before the user is told.
+    /// Time asleep does not count. Tests replace it before the model starts.
+    @ObservationIgnored var reconnectionHold: @Sendable () async throws -> Void = {
+        try await Task.sleep(for: .seconds(60), clock: .suspending)
+    }
+
     // MARK: Notifications
 
     /// Tests replace it before the model starts.
@@ -429,7 +435,7 @@ final class AppModel {
         if runtimeStates[profileID] != state { runtimeStateRevisions[profileID, default: 0] &+= 1 }
         runtimeStates[profileID] = state
         reconnect.stateChanged(profileID, state)
-        notifications.handle { $0.stateChanged(profileID, state, visible: $1) }
+        notifyOfState(profileID, state)
         let current = state.attemptID
         memoryOnly = memoryOnly.filter { $0.profileID != profileID || $0.attemptID == current }
         if let previous, previous != current { rememberPresets[previous] = nil }

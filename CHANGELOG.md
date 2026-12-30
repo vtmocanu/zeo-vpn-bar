@@ -6,6 +6,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Added
 
+- Notifications when automatic reconnect gives up, and when it has restored a connection that then held for one minute, the second with its own option on the Settings page. See [Settings and notifications](docs/usage.md#settings-and-notifications).
 - A notification when a check starts failing: an option for each check with a schedule and an expected result, off by default, and one for all of them on the Settings page. See [Checks](docs/usage.md#checks).
 - Notifications 45 and 7 days before a client certificate expires, with their own option on the Settings page. See [Settings and notifications](docs/usage.md#settings-and-notifications).
 - A setting that shows or hides the letters in the menu bar icon; without them the icon stays narrow. See [Settings and notifications](docs/usage.md#settings-and-notifications).

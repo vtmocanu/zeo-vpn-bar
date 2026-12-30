@@ -11,6 +11,8 @@ struct NotificationText: Equatable, Sendable {
         case lockedKeychain
         case disconnected
         case couldNotConnect
+        case staysDisconnected
+        case reconnected
         case certificateSoon
         case certificateWithinWeek
     }
@@ -27,13 +29,19 @@ struct NotificationText: Equatable, Sendable {
         case .lockedKeychain:
             title = "\(subject) needs you"
             body = "Unlock your Keychain to continue connecting."
-        // Also true while automatic reconnect tries again, and after it gave up.
+        // Also true while automatic reconnect tries again.
         case .disconnected:
             title = "\(subject) disconnected"
             body = "Open Zeo VPN Bar for details."
         case .couldNotConnect:
             title = "\(subject) could not connect"
             body = "Open Zeo VPN Bar for details."
+        case .staysDisconnected:
+            title = "\(subject) stays disconnected"
+            body = "Automatic reconnect has stopped. Open Zeo VPN Bar for details."
+        case .reconnected:
+            title = "\(subject) reconnected"
+            body = "Automatic reconnect restored the connection."
         // No number of days that would be wrong tomorrow.
         case .certificateSoon:
             title = "\(subject)'s client certificate expires soon"
@@ -62,8 +70,11 @@ struct NotificationPlanner {
     enum Kind: Hashable, Sendable {
         /// The profile waits for the user. Lives as long as that one prompt.
         case needsUser
-        /// An attempt ended with a failure. Stays until the next attempt.
+        /// An attempt ended with a failure, or automatic reconnect gave up.
+        /// Stays until the next attempt.
         case ended
+        /// Automatic reconnect restored the connection. Stays until it ends.
+        case reconnected
         /// The profile's client certificate expires soon. Stays until the
         /// notice does not fit any more.
         case certificate
@@ -74,6 +85,7 @@ struct NotificationPlanner {
     struct Settings: Equatable, Sendable {
         var needsUser = true
         var ended = true
+        var reconnected = true
         var certificate = true
         var checks = true
         var showsNames = false
@@ -82,6 +94,7 @@ struct NotificationPlanner {
             switch kind {
             case .needsUser: return needsUser
             case .ended: return ended
+            case .reconnected: return reconnected
             case .certificate: return certificate
             case .checks: return checks
             }
@@ -118,6 +131,10 @@ struct NotificationPlanner {
         var prompt: ShownPrompt?
         /// The profile whose page shows a failure or what it left behind.
         var endedProfile: ProfileID?
+        /// The profile whose page shows why automatic reconnect stopped.
+        var stoppedProfile: ProfileID?
+        /// The profile whose page shows that it is connected.
+        var connectedProfile: ProfileID?
         /// The profile whose page shows the current warning about its
         /// certificate.
         var certificateProfile: ProfileID?
@@ -145,6 +162,8 @@ struct NotificationPlanner {
         let text: NotificationText
         /// Only for ``Kind/certificate``.
         var certificate: CertificateNotice?
+        /// Only for ``Kind/ended``: automatic reconnect gave up.
+        var isGivingUp = false
         /// Only for ``Kind/checks``: the failures that are news.
         var failures: Set<CheckFailure> = []
     }
@@ -169,6 +188,11 @@ struct NotificationPlanner {
         /// nor asked the user anything. One that asked has withdrawn the
         /// drop's notification, so its failure needs one of its own.
         var isQuietRetry = false
+        /// The attempt whose end made automatic reconnect give up.
+        var gaveUpAfter: AttemptID?
+        /// The connection that is up, if a quiet retry made it and the user
+        /// was not told yet.
+        var restored: AttemptID?
         /// The prompt that was handled last, posted or not.
         var prompt: Prompt?
     }
@@ -225,6 +249,12 @@ struct NotificationPlanner {
             changes += withdraw(profileID, .needsUser)
             if !record.isQuietRetry { changes += withdraw(profileID, .ended) }
         }
+        if !state.isConnected {
+            record.restored = nil
+            changes += withdraw(profileID, .reconnected)
+        } else if record.isQuietRetry {
+            record.restored = state.attemptID
+        }
         let prompt = Prompt(state)
         if prompt != nil || state.isConnected {
             record.isQuietRetry = false
@@ -244,11 +274,33 @@ struct NotificationPlanner {
         guard isKnown(profileID), let record = records[profileID], record.newestAttempt == report.attemptID,
               let cause = report.cause, !Self.followsUserRequest(cause),
               // One notification for the first drop, none for each failed retry.
-              !record.isQuietRetry
+              !record.isQuietRetry, record.gaveUpAfter != report.attemptID
         else { return [] }
         let withdrawn = withdraw(profileID, .ended)
         if visible.endedProfile == profileID { return withdrawn }
         return withdrawn + post(profileID, .ended, report.reachedConnected ? .disconnected : .couldNotConnect)
+    }
+
+    /// Call when automatic reconnect gives up after at least one try, before
+    /// the end report that made it stop, if there is one. That report then
+    /// adds nothing.
+    mutating func reconnectGaveUp(_ profileID: ProfileID, visible: Visible) -> [Change] {
+        guard isKnown(profileID), let record = records[profileID] else { return [] }
+        records[profileID]?.gaveUpAfter = record.newestAttempt
+        let withdrawn = withdraw(profileID, .ended)
+        if visible.stoppedProfile == profileID { return withdrawn }
+        return withdrawn + post(profileID, .ended, .staysDisconnected)
+    }
+
+    /// The connection to call ``connectionHeld(_:_:visible:)`` for once it has
+    /// been up for a while.
+    func restoredConnection(of profileID: ProfileID) -> AttemptID? { records[profileID]?.restored }
+
+    /// Call once for a restored connection. Nothing if it ended meanwhile.
+    mutating func connectionHeld(_ profileID: ProfileID, _ attemptID: AttemptID, visible: Visible) -> [Change] {
+        guard isKnown(profileID), records[profileID]?.restored == attemptID else { return [] }
+        records[profileID]?.restored = nil
+        return visible.connectedProfile == profileID ? [] : post(profileID, .reconnected, .reconnected)
     }
 
     /// Call whenever the date, a certificate or a profile's choice of one can
@@ -311,10 +363,11 @@ struct NotificationPlanner {
         if let notification = [pendingChecks, postedChecks].compactMap(\.self).first(where: { $0.id == id }) {
             return isNews(notification, visible: visible)
         }
-        guard let (key, _) = live.first(where: { $0.value.id == id }) else { return false }
+        guard let (key, notification) = live.first(where: { $0.value.id == id }) else { return false }
         let isVisible = switch key.kind {
         case .needsUser: isShown(records[key.profileID], of: key.profileID, in: visible)
-        case .ended: visible.endedProfile == key.profileID
+        case .ended: (notification.isGivingUp ? visible.stoppedProfile : visible.endedProfile) == key.profileID
+        case .reconnected: visible.connectedProfile == key.profileID
         case .certificate: visible.certificateProfile == key.profileID
         case .checks: false
         }
@@ -438,7 +491,8 @@ struct NotificationPlanner {
         guard settings.allows(kind) else { return [] }
         let notification = Notification(
             id: makeID(), profileID: profileID, kind: kind,
-            text: NotificationText(reason, name: settings.showsNames ? names[profileID] : nil), certificate: certificate
+            text: NotificationText(reason, name: settings.showsNames ? names[profileID] : nil), certificate: certificate,
+            isGivingUp: reason == .staysDisconnected
         )
         live[Key(profileID: profileID, kind: kind)] = notification
         return [.post(notification)]
