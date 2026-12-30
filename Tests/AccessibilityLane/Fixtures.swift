@@ -135,7 +135,7 @@ enum AXFixtures {
             ipv6: nil, mtu: 1400, dnsServers: [IPAddressLiteral(rawValue: "192.0.2.53")!],
             defaultDomain: DNSDomain(rawValue: "domain.example.com"), splitDNSDomains: [],
             ipv4SplitInclude: [], ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [],
-            gatewayAddress: IPAddressLiteral(rawValue: "203.0.113.1")!, overflow: false)
+            gatewayAddress: IPAddressLiteral(rawValue: "203.0.113.1")!, overflow: [])
         value.diagnostics = [EngineDiagnosticLine(rawValue: diagnostic)!]
         return value
     }

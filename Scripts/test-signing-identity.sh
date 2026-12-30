@@ -38,12 +38,14 @@ select_certificate() {
 validate() {
     env PATH="$temp_dir/tools:$PATH" \
         CONFIGURATION=Integration DEVELOPMENT_TEAM=ABCDE12345 \
-        CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES CODE_SIGN_STYLE=Manual \
+        CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES CODE_SIGN_STYLE="${ZEO_TEST_SIGN_STYLE:-Automatic}" \
         CODE_SIGN_IDENTITY='Apple Development' CODE_SIGN_ALLOW_ENTITLEMENTS_MODIFICATION=NO \
         CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO ENABLE_DEBUG_DYLIB=NO ENABLE_HARDENED_RUNTIME=YES \
         ENABLE_TESTABILITY=NO OTHER_CODE_SIGN_FLAGS= SWIFT_ACTIVE_COMPILATION_CONDITIONS=ZEO_SIGNED_INTEGRATION \
-        PRODUCT_BUNDLE_IDENTIFIER=io.github.vtmocanu.zeo-vpn-bar \
-        CODE_SIGN_ENTITLEMENTS=Resources/ZeoVPNBarApp.entitlements SRCROOT="$root" \
+        PRODUCT_BUNDLE_IDENTIFIER="${ZEO_TEST_PRODUCT:-io.github.vtmocanu.zeo-vpn-bar}" \
+        CODE_SIGN_ENTITLEMENTS="${ZEO_TEST_ENTITLEMENTS:-Resources/ZeoVPNBarApp-Integration.entitlements}" SRCROOT="$root" \
+        PROVISIONING_PROFILE_SPECIFIER="${ZEO_TEST_APP_SELECTOR:-}" PROVISIONING_PROFILE="${ZEO_TEST_LEGACY_SELECTOR:-}" \
+        ZEO_APP_PROVISIONING_PROFILE=11111111-2222-3333-4444-555555555555 ZEO_SKIP_APP_PROFILE_CHECK=YES \
         ZEO_SKIP_SIGNING_IDENTITY_CHECK=NO "$root/Scripts/validate-signing-configuration.sh"
 }
 expect_rejected() {
@@ -70,6 +72,11 @@ make_certificate duplicate-cn 'Apple Development: Fixture (MEMBER1234)/CN=Apple 
 # The certificate OU wins over the display-name parenthetical, in both directions.
 select_certificate matching MEMBER1234
 expect_accepted
+ZEO_TEST_SIGN_STYLE=Manual expect_rejected 'CODE_SIGN_STYLE must be Automatic' 'app rejects Manual managed-profile signing'
+ZEO_TEST_APP_SELECTOR=11111111-2222-3333-4444-555555555555 expect_rejected 'must not use explicit provisioning selectors'
+ZEO_TEST_LEGACY_SELECTOR=11111111-2222-3333-4444-555555555555 expect_rejected 'must not use explicit provisioning selectors'
+ZEO_TEST_PRODUCT=io.github.vtmocanu.zeo-vpn-bar.helper ZEO_TEST_ENTITLEMENTS=Resources/ZeoVPNHelperDaemon.entitlements \
+    expect_rejected 'CODE_SIGN_STYLE must be Manual' 'helper rejects Automatic signing'
 select_certificate wrong-ou ABCDE12345
 expect_rejected 'no valid Apple Development identity matches the configured certificate subject OU' 'displayed team with wrong certificate OU'
 printf '     0 valid identities found\n' >"$LH1_IDENTITIES"

@@ -75,10 +75,14 @@ struct RootGatewayReady: Decodable {
 func rootSyntheticJourney(
     certificate: Bool, invoking: InvokingIdentity, source: String, owner: RootResources,
     fixture: String, runner: URL, identity: RunnerCodeIdentity, killTunnel: Bool = false,
-    certificateMode: SyntheticCertificateMode? = nil, cancellation: LaneCancellation? = nil
+    certificateMode: SyntheticCertificateMode? = nil, cancellation: LaneCancellation? = nil,
+    routes: RootRouteSliceJourney? = nil
 ) throws {
     guard certificateMode == nil || certificate,
-          !killTunnel || certificateMode != .wrongPassphrase else { throw LaneMessageError.malformedHeader }
+          !killTunnel || certificateMode != .wrongPassphrase,
+          routes == nil || (certificateMode == nil && !killTunnel && laneRouteSliceBuild),
+          routes?.receipts == nil || routes?.fixtureDNS == true,
+          routes?.statusSampling != true || (!certificate && routes?.observeExchange != nil) else { throw LaneMessageError.malformedHeader }
     try RootPreflight.check()
     let resources = try RootResources()
     let files = try RootLaneFiles(identity: invoking)
@@ -87,50 +91,37 @@ func rootSyntheticJourney(
     var relay: RootAgentRelay?
     var fixtureChannel: Int32?
     var fixtureChild: LaneChild?
+    var dnsActivation: RootDNSActivation?
 
     func spawn(agent: Bool) throws -> (LaneChild, Int32) {
-        let executable = agent ? files.probePath : fixture
-        if agent { try files.verifyProbe(source: source, invokingUID: invoking.uid) }
-        let executableFD = try LaneFiles.openExecutable(executable, invokingUID: invoking.uid)
-        Darwin.close(executableFD)
-        var pair: [Int32] = [-1, -1]
-        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw LaneMessageError.ioFailure }
-        var transferred = false
-        defer {
-            Darwin.close(pair[1])
-            if !transferred { Darwin.close(pair[0]) }
-        }
-        try pair.forEach { try LaneMessage.configureSocket($0, timeoutSeconds: 15) }
-        let pid = executable.withCString {
-            agent ? zeovpn_lane_spawn_desktop_auth_agent($0, invoking.uid, invoking.gid, pair[1])
-                : zeovpn_lane_spawn_desktop_fixture($0, invoking.uid, invoking.gid, pair[1])
-        }
-        guard pid > 0 else { throw LaneMessageError.ioFailure }
-        let child = LaneChild(pid: pid)
-        do { try resources.record(child, uid: nil) }
-        catch { _ = try? child.killAndReap(); throw error }
-        resources.record(descriptor: pair[0])
-        transferred = true
-        return (child, pair[0])
+        try spawnLaneDesktopChild(agent: agent, files: files, resources: resources, invoking: invoking, source: source, fixture: fixture)
+    }
+
+    func armPilot(storePath: String, ready: RootGatewayReady) throws -> Bool {
+#if ZEOVPN_ROUTE_SLICE
+        guard let pilot = routes?.pilot else { return false }
+        try pilot.arm(storePath: storePath, host: ready.host, port: ready.port, pin: ready.pin, uid: invoking.uid)
+        return true
+#else
+        return false
+#endif
     }
 
     func stopFixture() throws {
         guard let fixtureChild, let fixtureChannel else { return }
-        if try fixtureChild.poll() == nil {
-            try LaneMessage(kind: .stop).write(to: fixtureChannel)
-            guard shutdown(fixtureChannel, SHUT_WR) == 0 else { throw LaneMessageError.ioFailure }
-            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-            while try fixtureChild.poll() == nil && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
-        }
-        guard try fixtureChild.poll() == LaneChildOutcome(forced: false, exitStatus: 0, signal: nil) else {
-            throw RootJourneyFailure.childExit
-        }
+        try stopLaneFixture(fixtureChild, channel: fixtureChannel)
     }
 
     func cleanup() throws {
+        // The record goes first: a helper still up then revokes its
+        // publication. A refused withdrawal is reported; the process, engine,
+        // route and interface cleanup below still runs, and the run's files
+        // (the unverified record among them) are kept for review.
+        var withdrawal: (any Error)?
+        do { try dnsActivation?.withdraw() } catch { withdrawal = error }
         // Keep the relay serving during the ledger's cooperative agent stop.
         // EOF invalidates its router, including after a forced agent kill.
-        try resources.cleanUp(files: files, stopEngines: {}, enginesGone: {
+        try resources.cleanUp(files: files, priorFailure: withdrawal, stopEngines: {}, enginesGone: {
             !(coordinator?.engineSupervisor.hasActiveEngines ?? false) && (runtime?.processes.isClean ?? true)
                 && (relay?.hasEnded ?? true)
         }, sweep: { uid in
@@ -152,17 +143,31 @@ func rootSyntheticJourney(
         fixtureChannel = gatewayFD
         var gatewaySetup: [String: Any] = ["directory": files.desktopPath, "clientCertificate": certificate]
         if let certificateMode { gatewaySetup["certificateMode"] = certificateMode.rawValue }
+        if let routes { gatewaySetup["splitIncludes"] = routes.splitIncludes }
+        if routes?.fixtureDNS == true { gatewaySetup["fixtureDNS"] = true }
+        if routes?.receipts != nil { gatewaySetup["answerDNS"] = true }
+        if routes?.longHold == true { gatewaySetup["longHold"] = true }
         try LaneMessage(kind: .setup, body: JSONSerialization.data(withJSONObject: gatewaySetup)).write(to: gatewayFD)
         let readyMessage = try LaneMessage.read(from: gatewayFD, deadline: .now.advanced(by: .seconds(15)))
         guard readyMessage.kind == .setup else { throw RootJourneyFailure.gatewaySetup }
         let ready = try RootGatewayReady.decode(readyMessage.body, directory: files.desktopPath, certificate: certificate)
-        let environment = RootRuntimeEnvironment(runner: runner, files: files, resources: resources)
+        let environment = RootRuntimeEnvironment(runner: runner, root: files.path, resources: resources, routeSlice: routes != nil,
+                                                 fixtureDNS: routes?.fixtureDNS == true)
         runtime = environment
         try RootPreflight.check()
         let helper = LeaseCoordinator(root: files.storePath, expectedOwnerUID: 0,
             random: SystemCapabilityRandomSource(), fileSystem: POSIXLeaseFileSystem(), engineEnvironment: environment.environment)
         coordinator = helper
         guard helper.currentHealth().mode == .active else { throw journeyFailure("helper-not-active", nil) }
+        if routes?.fixtureDNS == true {
+            // Held before anything is published: cleanup withdraws whatever
+            // a failed activation left.
+            if try !armPilot(storePath: files.storePath, ready: ready) {
+                let activation = try RootDNSActivation.acquire(storePath: files.storePath)
+                dnsActivation = activation
+                try activation.activate(host: ready.host, port: ready.port, pin: ready.pin)
+            }
+        }
         let (agent, agentFD) = try spawn(agent: true)
         do { try waitForAgentReady(descriptor: agentFD, lifetime: .seconds(15)) }
         catch { _ = try agent.killAndReap(); throw error }
@@ -171,10 +176,15 @@ func rootSyntheticJourney(
         }
         let setup = AuthAgentSetup(directory: files.desktopPath, runner: runner.path,
             arm64Hash: arm.hex, x86Hash: x86.hex, host: ready.host, port: ready.port,
-            pin: ready.pin, identityFile: ready.identityFile, certificateMode: certificateMode)
-        let reader = RootAgentRelay(descriptor: agentFD, router: HelperServiceFactory.makeRouter(sharing: helper))
+            pin: ready.pin, identityFile: ready.identityFile, certificateMode: certificateMode,
+            statusSampling: routes?.statusSampling == true ? true : nil, longHold: routes?.longHold == true ? true : nil)
+        let observeReply: @Sendable (Data) throws -> Void
+        if let hook = routes?.observeReply { observeReply = hook } else { observeReply = { _ in } }
+        let reader = RootAgentRelay(descriptor: agentFD, router: HelperServiceFactory.makeRouter(sharing: helper, clientUID: invoking.uid),
+                                    observeReply: observeReply, observeExchange: routes?.observeExchange)
         relay = reader
-        reader.start()
+        reader.start(lifetime: .seconds(routes?.longHold == true ? 660 : 180))
+        try routes?.beforeConnect?()
         try LaneMessage(kind: .setup, body: JSONEncoder().encode(setup)).write(to: agentFD)
         let deadline = ContinuousClock.now.advanced(by: .seconds(120))
         if certificateMode == .wrongPassphrase {
@@ -229,6 +239,8 @@ func rootSyntheticJourney(
         }
         guard reader.hasConnected, !reader.hasFailed, reader.terminalProgress == nil else { throw journeyFailure("initial-connect", reader) }
         try waitForFixedProgress(descriptor: gatewayFD, code: "tunnel-established", lifetime: .seconds(15))
+        // From here the receipt log is the gateway channel's only reader.
+        routes?.receipts?.start(gatewayFD)
         let launches = environment.processes.launched
         guard launches.count == 1, let launch = launches.first,
               let process = environment.processes.inspect(launch.pid),
@@ -241,7 +253,8 @@ func rootSyntheticJourney(
             throw journeyFailure("tunnel-interface", reader)
         }
         try KernelInterfaceSnapshot.read(interfaceNames[0]).requireHostAddresses(
-            [IPAddressLiteral(rawValue: "192.0.2.10")!], mtu: 1400)
+            routes?.hostAddresses ?? [IPAddressLiteral(rawValue: "192.0.2.10")!], mtu: 1400)
+        try routes?.afterUp(interfaceNames[0], files.path, launch.pid, launch.uid)
         if certificate {
             guard let file = launch.identityFile, file.uid == launch.uid, file.gid == launch.uid,
                   file.mode == 0o400, (1...30_720).contains(file.size), environment.channels.startCount == 1 else {
@@ -274,8 +287,9 @@ func rootSyntheticJourney(
             try RunnerVerifier.installed().verifyRunningProcess(launch.pid)
             try KernelInterfaceSnapshot.read(interfaceNames[0]).requireHostAddresses([IPAddressLiteral(rawValue: "192.0.2.10")!], mtu: 1400)
         }
-        if killTunnel {
-            environment.processes.killChild(launch.pid)
+        let engineEnds = killTunnel || routes?.expectsEngineEnd == true
+        if engineEnds {
+            if killTunnel { environment.processes.killChild(launch.pid) }
             let exitDeadline = ContinuousClock.now.advanced(by: .seconds(20))
             while try agent.poll() == nil && ContinuousClock.now < exitDeadline { Thread.sleep(forTimeInterval: 0.01) }
             guard try agent.poll() == LaneChildOutcome(forced: false, exitStatus: 70, signal: nil) else { throw RootJourneyFailure.childExit }
@@ -294,13 +308,18 @@ func rootSyntheticJourney(
         guard !helper.engineSupervisor.hasActiveEngines, environment.processes.isClean,
               try POSIXEngineProcesses().processes(ownedBy: launch.uid).isEmpty,
               interfaceNames.allSatisfy({ if_nametoindex($0) == 0 }) else { throw RootJourneyFailure.engineTeardown }
-        if killTunnel {
+        if engineEnds {
             guard environment.processes.recordedExit(launch.pid) == .signaled(SIGKILL) else { throw RootJourneyFailure.engineTeardown }
         }
+        try routes?.afterTeardown(files.path)
         try stopFixture()
+        if let receipts = routes?.receipts {
+            guard receipts.join(), routes?.gradeReceiptFaults == true || !receipts.snapshot.malformed else { throw RootJourneyFailure.gatewaySetup }
+        }
         try cleanup()
         reader.invalidate()
         if killTunnel { report("runner-sigkill-detach", "pass", "supervisor-reaped-sigkill-interface-disappeared-before-cleanup") }
+        else if let routes { if let reason = routes.passReason { report(routes.caseName, "pass", reason) } }
         else if certificateMode == .reconnect { report("engine-certificate-reconnect", "pass", "fd5-owned-0400-second-tls-runtime-metadata-same-runner-kernel-host-mtu-cleanup") }
         else { report(certificate ? "synthetic-certificate" : "synthetic-password", "pass", "real-auth-drop-tunnel-kernel-identity-clean-disconnect") }
     } catch {
@@ -315,6 +334,49 @@ func rootSyntheticJourney(
         throw failure
     }
 }
+/// Spawns the desktop auth agent (the copied probe, verified first) or the
+/// gateway fixture as the invoking user, over a fresh socket pair whose
+/// parent end `resources` owns. Shared by the single and the M2 journeys.
+func spawnLaneDesktopChild(agent: Bool, files: RootLaneFiles, resources: RootResources, invoking: InvokingIdentity,
+                           source: String, fixture: String) throws -> (child: LaneChild, channel: Int32) {
+    let executable = agent ? files.probePath : fixture
+    if agent { try files.verifyProbe(source: source, invokingUID: invoking.uid) }
+    let executableFD = try LaneFiles.openExecutable(executable, invokingUID: invoking.uid)
+    Darwin.close(executableFD)
+    var pair: [Int32] = [-1, -1]
+    guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw LaneMessageError.ioFailure }
+    var transferred = false
+    defer {
+        Darwin.close(pair[1])
+        if !transferred { Darwin.close(pair[0]) }
+    }
+    try pair.forEach { try LaneMessage.configureSocket($0, timeoutSeconds: 15) }
+    let pid = executable.withCString {
+        agent ? zeovpn_lane_spawn_desktop_auth_agent($0, invoking.uid, invoking.gid, pair[1])
+            : zeovpn_lane_spawn_desktop_fixture($0, invoking.uid, invoking.gid, pair[1])
+    }
+    guard pid > 0 else { throw LaneMessageError.ioFailure }
+    let child = LaneChild(pid: pid)
+    do { try resources.record(child, uid: nil) }
+    catch { _ = try? child.killAndReap(); throw error }
+    resources.record(descriptor: pair[0])
+    transferred = true
+    return (child, pair[0])
+}
+
+/// Stops a gateway fixture cooperatively; it must exit 0 unforced.
+func stopLaneFixture(_ child: LaneChild, channel: Int32) throws {
+    if try child.poll() == nil {
+        try LaneMessage(kind: .stop).write(to: channel)
+        guard shutdown(channel, SHUT_WR) == 0 else { throw LaneMessageError.ioFailure }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while try child.poll() == nil && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
+    }
+    guard try child.poll() == LaneChildOutcome(forced: false, exitStatus: 0, signal: nil) else {
+        throw RootJourneyFailure.childExit
+    }
+}
+
 /// Names the failing journey step and the relay's fixed state before throwing.
 func journeyFailure(_ step: String, _ reader: RootAgentRelay?, as failure: RootJourneyFailure = .connection) -> RootJourneyFailure {
     report("journey-step", "fail", step + (reader.map { ":" + $0.stateLabel } ?? ""))

@@ -82,6 +82,58 @@ expect_rejected "$double_app" 'x86_64 slice of' 'in-memory Keychain double in on
 grep -F 'contains InMemoryCredentialBackend' "$log" >/dev/null \
     || fail 'in-memory Keychain double failed outside the absence assertion'
 
+# Route-slice marker controls. The app executable is planted; the helper keeps
+# its real bytes (the verifier reads its embedded Info.plist), with a project
+# string of its own replaced, same length, by the marker in chosen slices.
+helper_path='Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper'
+helper_string='runner identity already installed with a different value'
+helper_marker='ZEOVPN-ROUTE-SLICE-BUILD-v1 xxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+marked_helper() {
+    local destination="$1" slices="$2" arch
+    for arch in arm64 x86_64; do
+        lipo -thin "$arch" "$app/$helper_path" -output "$temp_dir/helper-$arch"
+        if [[ " $slices " == *" $arch "* ]]; then
+            [[ "${#helper_string}" -eq "${#helper_marker}" ]] || fail 'helper marker patch differs in length'
+            grep -F -- "$helper_string" "$temp_dir/helper-$arch" >/dev/null || fail 'helper patch source is missing'
+            FROM="$helper_string" TO="$helper_marker" perl -0777 -pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/g' "$temp_dir/helper-$arch"
+        fi
+    done
+    lipo -create "$temp_dir/helper-arm64" "$temp_dir/helper-x86_64" -output "$destination"
+}
+# The default mode refuses the marker in any app or helper slice.
+cp -R "$app" "$temp_dir/RouteSlice-app.app"
+planted_executable "$temp_dir/RouteSlice-app.app/Contents/MacOS/ZeoVPNBar" "$controls" "$controls ZEOVPN-ROUTE-SLICE-BUILD-v1"
+cp -R "$app" "$temp_dir/RouteSlice-helper.app"
+marked_helper "$temp_dir/RouteSlice-helper.app/$helper_path" arm64
+for role in app helper; do
+    expect_rejected "$temp_dir/RouteSlice-$role.app" 'contains ZEOVPN-ROUTE-SLICE-BUILD-v1' "route-slice marker in the $role"
+done
+# The real child verifier in its route-slice mode, on the real built bundle:
+# the marker is then required in every app and helper slice.
+slice_app="$temp_dir/RouteSlice.app"
+cp -R "$app" "$slice_app"
+planted_executable "$slice_app/Contents/MacOS/ZeoVPNBar" "$controls ZEOVPN-ROUTE-SLICE-BUILD-v1" "$controls ZEOVPN-ROUTE-SLICE-BUILD-v1"
+marked_helper "$slice_app/$helper_path" 'arm64 x86_64'
+"$root/Scripts/verify-app-bundle.sh" --route-slice "$slice_app" >"$log" 2>&1 \
+    || fail "route-slice bundle with every marker was rejected: $(cat "$log")"
+grep -Fx 'Bundle verification passed (route slice: YES).' "$log" >/dev/null || fail 'route-slice bundle did not report success'
+expect_rejected "$slice_app" 'contains ZEOVPN-ROUTE-SLICE-BUILD-v1' 'route-slice bundle verified in the default mode'
+expect_slice_gap() {
+    local candidate="$1" label="$2"
+    if "$root/Scripts/verify-app-bundle.sh" --route-slice "$candidate" >"$log" 2>&1; then
+        fail "route-slice verification accepted $label"
+    fi
+    grep -F 'lacks positive control ZEOVPN-ROUTE-SLICE-BUILD-v1' "$log" >/dev/null \
+        || fail "$label failed outside the marker assertion: $(cat "$log")"
+}
+expect_slice_gap "$app" 'a bundle without markers'
+cp -R "$slice_app" "$temp_dir/RouteSlice-gap-app.app"
+planted_executable "$temp_dir/RouteSlice-gap-app.app/Contents/MacOS/ZeoVPNBar" "$controls ZEOVPN-ROUTE-SLICE-BUILD-v1" "$controls"
+expect_slice_gap "$temp_dir/RouteSlice-gap-app.app" 'an app x86_64 slice without the marker'
+cp -R "$slice_app" "$temp_dir/RouteSlice-gap-helper.app"
+marked_helper "$temp_dir/RouteSlice-gap-helper.app/$helper_path" x86_64
+expect_slice_gap "$temp_dir/RouteSlice-gap-helper.app" 'a helper arm64 slice without the marker'
+
 blind_app="$temp_dir/Blind.app"
 cp -R "$app" "$blind_app"
 planted_executable "$blind_app/Contents/MacOS/ZeoVPNBar" 'PrivilegedHelperClient' 'PrivilegedHelperClient'
@@ -139,7 +191,7 @@ expect_rejected "$candidate" 'Contents/Helpers holds something other than the ru
 # Command-line tool controls (PRD #8).
 cli_path='Contents/Helpers/zeovpn'
 # A universal ad hoc binary holding the given strings, standing in for the
-# tool.
+# tool. PLANTED_CLI_PLIST, when set, is embedded as its Info.plist section.
 planted_cli() {
     local destination="$1"
     shift
@@ -153,7 +205,8 @@ planted_cli() {
     done
     for arch in arm64 x86_64; do
         printf '%s\nint main(void) { return 0; }\n' "$declarations" >"$temp_dir/cli-$arch.c"
-        xcrun clang -arch "$arch" -o "$temp_dir/cli-$arch" "$temp_dir/cli-$arch.c"
+        xcrun clang -arch "$arch" -o "$temp_dir/cli-$arch" "$temp_dir/cli-$arch.c" \
+            ${PLANTED_CLI_PLIST:+"-Wl,-sectcreate,__TEXT,__info_plist,$PLANTED_CLI_PLIST"}
     done
     lipo -create "$temp_dir/cli-arm64" "$temp_dir/cli-x86_64" -output "$destination"
     codesign -f -s - "$destination" 2>/dev/null
@@ -184,6 +237,29 @@ plutil -create xml1 "$temp_dir/cli.entitlements"
 plutil -insert 'com\.apple\.security\.cs\.allow-jit' -bool YES "$temp_dir/cli.entitlements"
 codesign -f -s - --entitlements "$temp_dir/cli.entitlements" "$candidate/$cli_path" 2>/dev/null
 expect_rejected "$candidate" 'command-line tool arm64 slice has entitlements' 'command-line tool with entitlements'
+
+# Without an embedded identifier, codesign names the signature after the file.
+candidate="$(mutant UnidentifiedCLI)"
+planted_cli "$candidate/$cli_path" ControlSocketClient
+expect_rejected "$candidate" 'command-line tool arm64 slice does not embed identifier io.github.vtmocanu.zeo-vpn-bar.cli' 'command-line tool without an embedded identifier'
+
+candidate="$(mutant MisidentifiedCLI)"
+plutil -create xml1 "$temp_dir/cli-info.plist"
+plutil -insert CFBundleIdentifier -string io.github.vtmocanu.zeo-vpn-bar.other "$temp_dir/cli-info.plist"
+PLANTED_CLI_PLIST="$temp_dir/cli-info.plist" planted_cli "$candidate/$cli_path" ControlSocketClient
+expect_rejected "$candidate" 'command-line tool arm64 slice does not embed identifier io.github.vtmocanu.zeo-vpn-bar.cli' 'command-line tool embedding another identifier'
+
+# Each slice is checked on its own: a right arm64 identifier does not cover
+# a wrong x86_64 one.
+candidate="$(mutant MixedIdentifierCLI)"
+plutil -create xml1 "$temp_dir/cli-right.plist"
+plutil -insert CFBundleIdentifier -string io.github.vtmocanu.zeo-vpn-bar.cli "$temp_dir/cli-right.plist"
+printf '__attribute__((used)) static const char planted_0[] = "ControlSocketClient";\nint main(void) { return 0; }\n' >"$temp_dir/cli-mixed.c"
+xcrun clang -arch arm64 -o "$temp_dir/cli-mixed-arm64" "$temp_dir/cli-mixed.c" "-Wl,-sectcreate,__TEXT,__info_plist,$temp_dir/cli-right.plist"
+xcrun clang -arch x86_64 -o "$temp_dir/cli-mixed-x86_64" "$temp_dir/cli-mixed.c" "-Wl,-sectcreate,__TEXT,__info_plist,$temp_dir/cli-info.plist"
+lipo -create "$temp_dir/cli-mixed-arm64" "$temp_dir/cli-mixed-x86_64" -output "$candidate/$cli_path"
+codesign -f -s - "$candidate/$cli_path" 2>/dev/null
+expect_rejected "$candidate" 'command-line tool x86_64 slice does not embed identifier io.github.vtmocanu.zeo-vpn-bar.cli' 'command-line tool with one misidentified slice'
 
 candidate="$(mutant ThinRunner)"
 lipo -thin arm64 "$app/$runner_path" -output "$candidate/$runner_path"

@@ -13,6 +13,9 @@ import PrivilegedIPCCodec
 /// compiles the live path without registering a daemon.
 public enum ZeoVPNHelperBootstrap {
     public static func run() {
+        #if ZEOVPN_ROUTE_SLICE
+        RouteSliceBuild.retain()
+        #endif
         #if ZEOVPN_LIVE_XPC
         LiveHelperListener.shared.start()
         RunLoop.main.run()
@@ -50,7 +53,7 @@ private final class LiveHelperListener: NSObject, NSXPCListenerDelegate, @unchec
         _ listener: NSXPCListener,
         shouldAcceptNewConnection connection: NSXPCConnection
     ) -> Bool {
-        HelperConnectionBinding.bind(connection, router: HelperServiceFactory.makeRouter(sharing: coordinator))
+        HelperConnectionBinding.bind(connection, router: HelperServiceFactory.makeRouter(sharing: coordinator, clientUID: connection.effectiveUserIdentifier))
         return true
     }
 }

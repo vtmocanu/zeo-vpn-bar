@@ -141,17 +141,21 @@ struct ChecksBar: View {
 
 /// The whole page as a sheet, for ``ChecksBar``.
 struct ChecksSheet: ViewModifier {
-    let model: ChecksModel?
+    let app: AppModel
     @Binding var isOpen: Bool
 
     func body(content: Content) -> some View {
         content.sheet(isPresented: $isOpen) {
-            if let model { ChecksSheetContent(model: model) }
+            if let model = app.checks {
+                ChecksSheetContent(app: app, model: model)
+                    .modifier(QuitQuestionSheet(model: app))
+            }
         }
     }
 }
 
 struct ChecksSheetContent: View {
+    let app: AppModel
     let model: ChecksModel
     @State private var form: CheckFormRequest?
     @Environment(\.dismiss) private var dismiss
@@ -172,7 +176,10 @@ struct ChecksSheetContent: View {
             .padding(.vertical, 14)
         }
         .frame(minWidth: 560, idealWidth: 620, minHeight: 400, idealHeight: 520)
-        .sheet(item: $form) { CheckFormView(model: model, check: $0.check) }
+        .sheet(item: $form) {
+            CheckFormView(model: model, check: $0.check)
+                .modifier(QuitQuestionSheet(model: app))
+        }
     }
 }
 

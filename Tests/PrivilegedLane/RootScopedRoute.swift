@@ -38,6 +38,7 @@ final class RootScopedRoute {
     }
 
     static func validDelta(before: Set<String>, after: Set<String>, interface: String) -> Bool {
+        let before = LaneRoutes.withoutNeighbours(before), after = LaneRoutes.withoutNeighbours(after)
         let added = after.subtracting(before)
         return before.isSubset(of: after) && added.count == 1 && added.allSatisfy { row in
             let fields = row.split(separator: " ")
@@ -76,7 +77,7 @@ final class RootScopedRoute {
     func verifyRestored() throws {
         guard !needsRemoval else { throw ScopedRouteFailure.changed }
         let after = try LaneRoutes.capture(interface: interface)
-        guard after == before else {
+        guard LaneRoutes.withoutNeighbours(after) == LaneRoutes.withoutNeighbours(before) else {
             LaneRoutes.reportDelta(site: "scoped-route-restore", before: before, after: after, testInterface: interface)
             throw ScopedRouteFailure.changed
         }
@@ -87,6 +88,9 @@ final class RootScopedRoute {
         let baseline: Set<String> = ["default link#1 UG en0"]
         let valid = baseline.union(["198.51.100.77 link#42 UHIS utun256"])
         guard validDelta(before: baseline, after: valid, interface: "utun256") else { throw ScopedRouteFailure.changed }
+        let neighbour: Set<String> = ["198.51.100.8 aa:bb:cc:dd:ee:ff HOST-CACHE-NEIGHBOUR en0"]
+        guard validDelta(before: baseline.union(neighbour), after: valid, interface: "utun256"),
+              validDelta(before: baseline, after: valid.union(neighbour), interface: "utun256") else { throw ScopedRouteFailure.changed }
         for invalid in [baseline, valid.union(["198.51.100.78 link#42 UHIS utun256"]),
                         Set(["198.51.100.77 link#42 UHIS utun256"]),
                         baseline.union(["198.51.100.77 link#42 UHS utun256"]),

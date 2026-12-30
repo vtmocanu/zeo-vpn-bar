@@ -39,7 +39,7 @@ struct StatusCardDisplayTests {
             (.waitingForCredentialAccess(a), .cancel, .needsUser, "Waiting for the Keychain", [.retryCredentialAccess, .cancel]),
             (.finalizingCredentials(a), .cancel, .working, "Finishing sign-in", [.cancel]),
             (.connected(a), .disconnect, .good, "Connected", [.disconnect]),
-            (.connectedWithPersistenceWarning(a, slots: [T.slot]), .disconnect, .good, "Connected", [.disconnect]),
+            (.connectedWithPersistenceWarning(a, slots: [T.slot: -25308]), .disconnect, .good, "Connected", [.disconnect]),
             (.disconnecting(a), .unavailable(.busy), .neutral, "Disconnecting", []),
             (.cleanupPending(T.lease), .connect, .needsUser, "Cleanup still owed", [.connect]),
             (.cleanupPending(T.deletion), .unavailable(.deletionPending), .needsUser, "Cleanup still owed", []),
@@ -65,7 +65,7 @@ struct StatusCardDisplayTests {
 
     @Test("a dropped tunnel shows Reconnecting only for its own attempt, and keeps Retry Save")
     func engineReconnect() throws {
-        let saved = ProfileRuntimeState.connectedWithPersistenceWarning(T.attempt, slots: [T.slot])
+        let saved = ProfileRuntimeState.connectedWithPersistenceWarning(T.attempt, slots: [T.slot: -25308])
         for state in [ProfileRuntimeState.connected(T.attempt), saved] {
             let card = try Self.card(state, .disconnect, reconnecting: true)
             #expect(card.title == "Reconnecting")
@@ -280,7 +280,7 @@ struct StatusCardDisplayTests {
             try Self.card(.disconnected, .connect, message: .unexpected),
             try Self.card(.connecting(T.attempt), .cancel, reconnect: .trying(number: 1)),
             try Self.card(.waitingForCredentialAccess(T.attempt), .cancel),
-            try Self.card(.connectedWithPersistenceWarning(T.attempt, slots: [T.slot]), .disconnect, reconnecting: true),
+            try Self.card(.connectedWithPersistenceWarning(T.attempt, slots: [T.slot: -25308]), .disconnect, reconnecting: true),
             try Self.card(.failed(.authenticationRejected), .connect, offersReplacement: true),
         ]
         #expect(Set(cards.map(\.tone)).count == Card.Tone.allCases.count)

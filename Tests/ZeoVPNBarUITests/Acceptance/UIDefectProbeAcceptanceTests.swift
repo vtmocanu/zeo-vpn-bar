@@ -60,7 +60,10 @@ struct UIDefectProbeAcceptanceTests {
         #expect(await rig.wait(profile.id) { $0 == .failed(.authenticationRejected) })
 
         rig.status.set(HelperObservation(registration: .requiresApproval, probe: nil))
-        await rig.model.refreshHelperStatus()
+        // The rejected attempt's settle queues its own helper read, which may
+        // have observed the ready helper before the change above; a joined
+        // read would publish that, so this one must start after the change.
+        await rig.model.refreshHelperStatus(startingNewRead: true)
         let offered = !rig.model.replaceableSlots(profile.id).isEmpty
         await rig.model.replaceSavedCredential(profile.id)
         let explained = rig.model.profileMessages[profile.id] != nil

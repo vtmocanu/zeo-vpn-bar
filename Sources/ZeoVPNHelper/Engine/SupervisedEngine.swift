@@ -6,6 +6,11 @@ import VPNCore
 /// Identifies the connection whose router started an engine.
 struct EngineConnectionToken: Hashable, Sendable {
     private let id = UUID()
+    /// The client's effective user, as the kernel reported it for the
+    /// accepted connection; nil when unknown.
+    let uid: UInt32?
+
+    init(uid: UInt32? = nil) { self.uid = uid }
 }
 
 /// One engine's state. Mutable fields sit behind `lock`; the supervisor's
@@ -47,6 +52,125 @@ final class SupervisedEngine: @unchecked Sendable {
     private var metadata: EngineNetworkMetadata?
     private var applied: (ipv4: IPAddressLiteral?, ipv6: IPAddressLiteral?)?
     private var diagnostics: [EngineDiagnosticLine] = []
+    /// Fixed at creation from the starting session's negotiated mode.
+    let routeSlice: Bool
+    /// The start request's endpoint and the one pin the runner accepts:
+    /// what a fixture DNS activation must match (M3 D2c-2). Kept apart from
+    /// the handoff, which is wiped once the runner starts.
+    struct DNSSubject: Equatable, Sendable {
+        let endpoint: VPNEndpoint
+        let pin: ServerPin
+    }
+    let dnsSubject: DNSSubject?
+    private var networkReportValue: RouteSliceApplier.Report?
+    /// What the route plan installed in this attempt, refreshed by every
+    /// takeover. Kept once applying succeeded, even if publication or a
+    /// later reconnect then failed.
+    var networkReport: RouteSliceApplier.Report? { lock.withLock { networkReportValue } }
+    private var networkMetadataValue: EngineNetworkMetadata?
+    private var networkFailureValue: RouteSliceApplier.Failure?
+    /// The profile of each lease the current plan names as an owner, taken
+    /// while that lease was live (when the plan was made).
+    private var networkOwnersValue: [LeaseID: ProfileID] = [:]
+    /// The latest takeover for this attempt failed or did not run; cleared
+    /// by the next one that succeeds.
+    private var takeoverFailedValue = false
+    /// Prefixes the kept plan skips as owned by a lease that has since been
+    /// released, whose takeover failed or did not run: reported as
+    /// `takeoverFailed`, never as still used by that profile.
+    private var takeoverFailedPrefixesValue: Set<IPPrefix> = []
+
+    /// The report facts, read together: the current report, the first
+    /// network failure, the latest metadata pushed to the plan, the owners'
+    /// profiles, whether the latest takeover failed, and the prefixes it
+    /// left unrouted.
+    var networkFacts: (report: RouteSliceApplier.Report?, failure: RouteSliceApplier.Failure?, metadata: EngineNetworkMetadata?,
+                       owners: [LeaseID: ProfileID], takeoverFailed: Bool, takeoverFailedPrefixes: Set<IPPrefix>) {
+        lock.withLock {
+            (networkReportValue, networkFailureValue, networkMetadataValue, networkOwnersValue, takeoverFailedValue, takeoverFailedPrefixesValue)
+        }
+    }
+
+    /// The owners' profiles for the report the connect apply is about to
+    /// publish (recorded inside the network section, before `markRoutedUp`).
+    func recordNetworkOwners(_ owners: [LeaseID: ProfileID]) {
+        lock.withLock { networkOwnersValue = owners }
+    }
+
+    /// M2: a takeover's result for this attempt after `released` left,
+    /// inside the network section. A planned takeover that succeeded
+    /// replaces the report with its plan and adds what it installed. One
+    /// that failed or did not run keeps the current plan, adds what it
+    /// verified, marks the takeover failed, and reports every prefix the
+    /// plan skips as owned by `released` as `takeoverFailed`. The report is
+    /// published (or the attempt failed with one) inside the section before
+    /// the lease can take anything over, so no takeover is ever dropped.
+    func refreshNetworkReport(_ takeover: NetworkOwnership.TakeoverReport, owners: [LeaseID: ProfileID], released: LeaseID) {
+        lock.withLock {
+            guard let current = networkReportValue, stage != .exited else { return }
+            let installed = current.installed + takeover.added.filter { !current.installed.contains($0) }
+            let protections = current.installedProtectionCount + takeover.protections
+            if !takeover.failed, let plan = takeover.plan {
+                networkReportValue = .init(plan: plan, installed: installed, foreignRoutes: takeover.foreign,
+                                           installedProtectionCount: protections)
+                networkReportValue?.dnsServerRoutes = current.dnsServerRoutes
+                networkOwnersValue = owners
+                takeoverFailedValue = false
+                takeoverFailedPrefixesValue = []
+            } else {
+                let foreign = current.foreignRoutes + takeover.foreign.filter { !current.foreignRoutes.contains($0) }
+                networkReportValue = .init(plan: current.plan, installed: installed, foreignRoutes: foreign,
+                                           installedProtectionCount: protections)
+                networkReportValue?.dnsServerRoutes = current.dnsServerRoutes
+                networkOwnersValue.merge(owners) { kept, _ in kept }
+                takeoverFailedValue = true
+                for skip in current.plan.crossLease?.skipped ?? [] where skip.reason == .ownedByOtherProfile(released) {
+                    takeoverFailedPrefixesValue.insert(skip.prefix)
+                }
+            }
+        }
+    }
+
+    /// Whether the current plan skips a prefix because `owner` holds it.
+    func reportNames(owner: LeaseID) -> Bool {
+        lock.withLock {
+            networkReportValue?.plan.crossLease?.skipped.contains { $0.reason == .ownedByOtherProfile(owner) } ?? false
+        }
+    }
+
+    /// The latest metadata the server pushed (at up or reconnect), recorded
+    /// before it is checked, so a failure still reports its DNS facts.
+    /// M3 D2c-2: the apply's report for an attempt that ends before up
+    /// without a route failure (a proven-clean DNS add failure).
+    func recordUnpublishedReport(_ report: RouteSliceApplier.Report) {
+        lock.withLock { networkReportValue = report; dnsFailedAtStartValue = true }
+    }
+
+    /// The attempt stays up, but its scoped DNS could not start and was
+    /// rolled back.
+    func recordDNSFailedAtStart() { lock.withLock { dnsFailedAtStartValue = true } }
+
+    /// DNS failed before any driver existed: the attempt ended with it, or
+    /// stayed up without scoped DNS.
+    var dnsFailedAtStart: Bool { lock.withLock { dnsFailedAtStartValue } }
+    private var dnsFailedAtStartValue = false
+    /// Why the connect apply deliberately did not publish DNS.
+    func recordDNSHold(_ hold: EngineNetworkReport.DNSHold?) { lock.withLock { dnsHoldValue = hold } }
+    var dnsHold: EngineNetworkReport.DNSHold? { lock.withLock { dnsHoldValue } }
+    private var dnsHoldValue: EngineNetworkReport.DNSHold?
+
+    func recordNetworkMetadata(_ metadata: EngineNetworkMetadata) {
+        lock.withLock { networkMetadataValue = metadata }
+    }
+
+    /// Records why applying or keeping the route plan failed; the first
+    /// failure wins. A report, when given, is kept as the historical result.
+    func recordNetworkFailure(_ failure: RouteSliceApplier.Failure, report: RouteSliceApplier.Report? = nil) {
+        lock.withLock {
+            if networkFailureValue == nil { networkFailureValue = failure }
+            if let report { networkReportValue = report }
+        }
+    }
 
     init(
         leaseID: LeaseID,
@@ -54,8 +178,12 @@ final class SupervisedEngine: @unchecked Sendable {
         attemptID: AttemptID,
         connection: EngineConnectionToken,
         gatewayAddress: IPAddressLiteral,
-        handoff: EngineStartHandoff
+        handoff: EngineStartHandoff,
+        routeSlice: Bool = false,
+        dnsSubject: DNSSubject? = nil
     ) {
+        self.routeSlice = routeSlice
+        self.dnsSubject = dnsSubject
         self.leaseID = leaseID
         self.profileID = profileID
         self.attemptID = attemptID
@@ -77,6 +205,8 @@ final class SupervisedEngine: @unchecked Sendable {
     var currentInterface: (any TunnelInterface)? { lock.withLock { interface } }
 
     var currentChannel: (any TunnelChannel)? { lock.withLock { channel } }
+
+    var currentMetadata: EngineNetworkMetadata? { lock.withLock { metadata } }
 
     /// The wire status. Never waits.
     func status() -> EngineStatusResult? {
@@ -174,11 +304,73 @@ final class SupervisedEngine: @unchecked Sendable {
         }
     }
 
+    /// Publishes a route-slice engine as up with its report, atomically with
+    /// the stop, outcome and deadline checks: refused (false) once a stop was
+    /// requested, an outcome decided, or `deadline` (when given) passed. A
+    /// nil report (a reconnect) keeps the current one, which a takeover may
+    /// have refreshed: it is never written back from an older read.
+    func markRoutedUp(metadata: EngineNetworkMetadata, report: RouteSliceApplier.Report?,
+                      deadline: ContinuousClock.Instant? = nil, now: () -> ContinuousClock.Instant = { ContinuousClock.now }) -> Bool {
+        lock.withLock {
+            guard !stopRequested, decided == nil, stage != .exited else { return false }
+            guard report != nil || networkReportValue != nil else { return false }
+            if let deadline, now() >= deadline { return false }
+            self.metadata = metadata
+            applied = (metadata.ipv4?.address, metadata.ipv6?.address)
+            if let report { networkReportValue = report }
+            stage = .up
+            return true
+        }
+    }
+
     func markReconnecting() {
         lock.withLock {
             if stage != .exited { stage = .reconnecting }
+            unreadableRouteChecks = 0
         }
     }
+
+    /// Unreadable route checks in a row (route-slice builds); a readable one or a reconnect
+    /// starts over.
+    private var unreadableRouteChecks = 0
+
+    #if ZEOVPN_ROUTE_SLICE
+    enum RouteCheck { case due, skipped, over }
+
+    /// Whether the split routes are to be read now: only while up. Over once
+    /// a stop was requested or an outcome decided.
+    var routeCheck: RouteCheck {
+        lock.withLock {
+            guard !stopRequested, decided == nil, stage != .exited else { return .over }
+            return stage == .up ? .due : .skipped
+        }
+    }
+
+    /// Counts one check and, when it must end the attempt, claims the end in
+    /// the same step: a proven loss at once, an unreadable table the second
+    /// time in a row. True only when this call decided the outcome, with its
+    /// cause recorded; the caller then kills the runner. Nothing counts and
+    /// nothing is claimed when a reconnect, stop or outcome came first.
+    func claimEnd(after standing: RouteStanding) -> Bool {
+        lock.withLock {
+            guard !stopRequested, decided == nil, stage == .up else { return false }
+            let failure: RouteSliceApplier.Failure
+            switch standing {
+            case .standing:
+                unreadableRouteChecks = 0
+                return false
+            case .lost: failure = .routesLost
+            case .unreadable:
+                unreadableRouteChecks += 1
+                guard unreadableRouteChecks >= 2 else { return false }
+                failure = .routesUnverified
+            }
+            if networkFailureValue == nil { networkFailureValue = failure }
+            decided = .some(.networkApplyFailed)
+            return true
+        }
+    }
+    #endif
 
     /// The addresses applied at `up`.
     var appliedPair: (ipv4: IPAddressLiteral?, ipv6: IPAddressLiteral?)? { lock.withLock { applied } }

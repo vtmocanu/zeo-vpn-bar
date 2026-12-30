@@ -13,7 +13,9 @@ import ZeoVPNHelperLaunch
 /// exit-test child aborts before its body runs (measured).
 private let threadSanitizerIsActive = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "__tsan_init") != nil
 
-@Suite("Helper launch shim, unprivileged")
+/// Serialized: a fork under ThreadSanitizer while a sibling test holds the
+/// Objective-C runtime lock deadlocks the process (sampled).
+@Suite("Helper launch shim, unprivileged", .serialized)
 struct LaunchShimTests {
     /// Waits for `child` and returns its exit status, or nil if it died by
     /// a signal.

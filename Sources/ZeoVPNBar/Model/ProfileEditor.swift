@@ -72,6 +72,8 @@ final class ProfileEditor {
     /// when the on-disk catalog and startup sweep decide their ownership.
     @ObservationIgnored private var uncertainImports: Set<ClientIdentityID> = []
     @ObservationIgnored private let model: AppModel
+    /// What the fields held when the editor opened or last saved the profile.
+    private var baseline: Fields?
     /// Names this editor's server list in a drag, so a row dragged from
     /// another editor or from an older list is refused.
     @ObservationIgnored private let dragID = UUID()
@@ -100,6 +102,21 @@ final class ProfileEditor {
             title = mode == .create ? "New VPN" : "Edit VPN"
         }
         savedIdentity = draft.openConnect?.clientIdentityID
+        baseline = Fields(draft: draft, reconnectAutomatically: reconnectAutomatically, menuBarLabel: menuBarLabelText)
+    }
+
+    private struct Fields: Equatable {
+        var draft: ProfileDraft
+        var reconnectAutomatically: Bool
+        var menuBarLabel: String
+    }
+
+    /// Quitting now would lose something. An open passphrase entry counts,
+    /// because what is typed there stays in the view.
+    var hasUnsavedChanges: Bool {
+        saving || importing || pendingCertificateFile != nil || !importedIdentities.isEmpty || asksForDetails
+            || reconnectOptionUnconfirmed || menuBarLabelUnconfirmed
+            || Fields(draft: draft, reconnectAutomatically: reconnectAutomatically, menuBarLabel: menuBarLabelText) != baseline
     }
 
     /// Ordinary edits apply on the next attempt; changing the client identity
@@ -569,6 +586,7 @@ final class ProfileEditor {
                 importedIdentities.remove(identity)
             }
             savedIdentity = draft.backend == .openConnect ? draft.openConnect?.clientIdentityID : nil
+            baseline?.draft = draft
             let unused = importedIdentities
             importedIdentities.removeAll()
             for identity in unused { await discardImport(identity) }
@@ -604,10 +622,15 @@ final class ProfileEditor {
     /// Like ``saveReconnectOption(_:)``.
     private func saveMenuBarLabel(_ id: ProfileID) async -> UIMessage? {
         let label = ProfileLabel.normalized(menuBarLabelText)
-        guard menuBarLabelUnconfirmed || label != model.storedMenuBarLabels[id] else { return nil }
+        let typed = menuBarLabelText
+        guard menuBarLabelUnconfirmed || label != model.storedMenuBarLabels[id] else {
+            baseline?.menuBarLabel = typed
+            return nil
+        }
         switch await model.setMenuBarLabel(label, for: id) {
         case nil:
             menuBarLabelUnconfirmed = false
+            baseline?.menuBarLabel = typed
             return nil
         case .localPreferences(let error)?:
             if error == .newerVersion { menuBarLabelUnconfirmed = false }
@@ -627,10 +650,15 @@ final class ProfileEditor {
     /// Returns what to tell the user when that did not succeed.
     private func saveReconnectOption(_ id: ProfileID) async -> UIMessage? {
         let shown = model.localPreferences?.reconnectAutomatically(id) ?? false
-        guard reconnectOptionUnconfirmed || reconnectAutomatically != shown else { return nil }
-        switch await model.setReconnectAutomatically(reconnectAutomatically, for: id) {
+        let chosen = reconnectAutomatically
+        guard reconnectOptionUnconfirmed || chosen != shown else {
+            baseline?.reconnectAutomatically = chosen
+            return nil
+        }
+        switch await model.setReconnectAutomatically(chosen, for: id) {
         case nil:
             reconnectOptionUnconfirmed = false
+            baseline?.reconnectAutomatically = chosen
             return nil
         case .localPreferences(let error)?:
             // Refused before anything was written. A newer file has also

@@ -34,10 +34,17 @@ extension AppModel {
                 details: connectionDetails[profile.id],
                 control: connectControl(for: profile),
                 canRetryCleanup: profileEditingBlock == nil,
-                warning: certificateWarning(for: profile),
+                warning: rowWarning(for: profile),
                 reconnect: reconnect.statuses[profile.id]
             )
         }
+    }
+
+    /// Everything the row warns about, one per line: cleanup an ended attempt
+    /// may still owe first, then the client certificate.
+    func rowWarning(for profile: VPNProfile) -> String? {
+        let warnings = [popoverWarning(for: profile.id), certificateWarning(for: profile)].compactMap { $0 }
+        return warnings.isEmpty ? nil : warnings.joined(separator: "\n")
     }
 
     var menuBarIcon: MenuBarIconDisplay {

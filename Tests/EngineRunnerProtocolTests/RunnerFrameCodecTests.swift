@@ -92,14 +92,14 @@ private func metadata() throws -> EngineNetworkMetadata {
         ipv6SplitInclude: [],
         ipv6SplitExclude: [],
         gatewayAddress: gateway(),
-        overflow: false
+        overflow: []
     )
 }
 
 private let metadataJSON = """
 {"defaultDomain":null,"dnsServers":["198.51.100.53"],"gatewayAddress":"203.0.113.1","ipv4":{"address":"198.51.100.2","netmask":"255.255.255.0"},\
 "ipv4SplitExclude":[],"ipv4SplitInclude":["192.0.2.0/24"],"ipv6":null,"ipv6SplitExclude":[],"ipv6SplitInclude":[],"mtu":1400,\
-"overflow":false,"splitDNSDomains":["example.com"]}
+"overflow":[],"splitDNSDomains":["example.com"]}
 """
 
 /// Runs `body` over the frame's bytes.
@@ -154,7 +154,7 @@ private func decodeTunnelCommand(_ frame: String) throws -> TunnelRunnerCommand 
 }
 
 private func envelope(_ type: String, _ body: String) -> String {
-    "{\"body\":\(body),\"frameVersion\":1,\"type\":\"\(type)\"}"
+    "{\"body\":\(body),\"frameVersion\":2,\"type\":\"\(type)\"}"
 }
 
 @Suite("Runner protocol: frame codec golden bytes and round trips")
@@ -379,12 +379,14 @@ struct RunnerFrameCodecRejectionTests {
         #expect(tunnelCommandError("") == .frameLengthInvalid)
         #expect(tunnelCommandError(envelope("stop", "{\"x\":\"" + String(repeating: "a", count: 16_384) + "\"}")) == .frameLengthInvalid)
         #expect(tunnelCommandError("{") == .malformedFrame)
-        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":1}") == .malformedFrame)
-        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":1,\"type\":\"stop\",\"x\":1}") == .malformedFrame)
-        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":1,\"type\":7}") == .malformedFrame)
-        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":2,\"type\":\"stop\"}") == .unsupportedFrameVersion)
-        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":\"1\",\"type\":\"stop\"}") == .unsupportedFrameVersion)
-        #expect(tunnelCommandError("{\"body\":[],\"frameVersion\":1,\"type\":\"stop\"}") == .invalidBody)
+        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":2}") == .malformedFrame)
+        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":2,\"type\":\"stop\",\"x\":1}") == .malformedFrame)
+        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":2,\"type\":7}") == .malformedFrame)
+        // Version 1 carried a Boolean metadata overflow: refused, never read.
+        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":1,\"type\":\"stop\"}") == .unsupportedFrameVersion)
+        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":3,\"type\":\"stop\"}") == .unsupportedFrameVersion)
+        #expect(tunnelCommandError("{\"body\":{},\"frameVersion\":\"2\",\"type\":\"stop\"}") == .unsupportedFrameVersion)
+        #expect(tunnelCommandError("{\"body\":[],\"frameVersion\":2,\"type\":\"stop\"}") == .invalidBody)
         #expect(tunnelCommandError(envelope("stop", "{\"x\":1}")) == .invalidBody)
         #expect(tunnelCommandError(String(repeating: "[", count: 9) + String(repeating: "]", count: 9)) == .limitExceeded)
         // Positive control.
@@ -401,7 +403,7 @@ struct RunnerFrameCodecRejectionTests {
     }
 
     @Test
-    func bodyErrorsAreInvalidBody() {
+    func bodyErrorsAreInvalidBody() throws {
         #expect(tunnelCommandError(tunnelStartFrame()) == nil)
         #expect(tunnelCommandError(tunnelStartFrame(["cookie": nil])) == .invalidBody)
         #expect(tunnelCommandError(tunnelStartFrame(["extra": "1"])) == .invalidBody)
@@ -417,6 +419,29 @@ struct RunnerFrameCodecRejectionTests {
         let badMTU = metadataJSON.replacingOccurrences(of: "\"mtu\":1400", with: "\"mtu\":100")
         #expect(tunnelEventError(envelope("up", "{\"metadata\":\(badMTU)}")) == .invalidBody)
         #expect(tunnelEventError(envelope("up", "{\"metadata\":\(metadataJSON)}")) == nil)
+        // Overflow is a strictly sorted array of known kinds; the version 1
+        // Boolean is refused rather than read as either value.
+        for bad in ["false", "true", "[\"routePrefixes\",\"dnsServers\"]", "[\"dnsServers\",\"dnsServers\"]", "[\"other\"]", "[1]", "\"dnsServers\""] {
+            let mutated = metadataJSON.replacingOccurrences(of: "\"overflow\":[]", with: "\"overflow\":\(bad)")
+            #expect(tunnelEventError(envelope("metadata", "{\"metadata\":\(mutated)}")) == .invalidBody, "\(bad)")
+        }
+        // Every kind round-trips by name, in token order.
+        for (kind, token) in EngineNetworkOverflow.wireTokens {
+            let mutated = metadataJSON.replacingOccurrences(of: "\"overflow\":[]", with: "\"overflow\":[\"\(token)\"]")
+            let frame = envelope("metadata", "{\"metadata\":\(mutated)}")
+            var decoded: TunnelRunnerEvent?
+            try over(frame) { decoded = try RunnerFrameCodec.decodeTunnelEvent($0) }
+            guard case .metadata(let metadata)? = decoded else { Issue.record("expected metadata"); continue }
+            #expect(metadata.overflow == kind)
+            let encoded = try RunnerFrameCodec.encode(TunnelRunnerEvent.metadata(metadata))
+            #expect(encoded.withUnsafeBytes { String(decoding: $0, as: UTF8.self) } == frame)
+        }
+        let all = metadataJSON.replacingOccurrences(
+            of: "\"overflow\":[]", with: "\"overflow\":[\"dnsServers\",\"routePrefixes\",\"searchDomains\",\"splitDNSDomains\"]")
+        var decodedAll: TunnelRunnerEvent?
+        try over(envelope("up", "{\"metadata\":\(all)}")) { decodedAll = try RunnerFrameCodec.decodeTunnelEvent($0) }
+        guard case .up(let allKinds)? = decodedAll else { Issue.record("expected up"); return }
+        #expect(allKinds.overflow == [.dnsServers, .routePrefixes, .searchDomains, .splitDNSDomains])
         #expect(tunnelEventError(envelope("exited", "{\"code\":\"bogus\"}")) == .invalidBody)
         #expect(tunnelEventError(envelope("diagnostic", "{\"line\":\"\"}")) == .invalidBody)
         #expect(authEventError(envelope("failed", "{\"code\":\"engineCrashed\"}")) == .invalidBody)
@@ -572,7 +597,7 @@ struct RunnerFrameMaximalTests {
             ipv6SplitInclude: v6,
             ipv6SplitExclude: v6,
             gatewayAddress: #require(IPAddressLiteral(rawValue: "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff")),
-            overflow: true
+            overflow: [.dnsServers, .routePrefixes, .searchDomains, .splitDNSDomains]
         )
         let frame = try RunnerFrameCodec.encode(TunnelRunnerEvent.metadata(record))
         #expect(frame.count <= RunnerStream.tunnelToHelper.maximumFrameBytes)

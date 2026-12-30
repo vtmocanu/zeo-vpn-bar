@@ -99,21 +99,39 @@ public struct LaneMessage: Sendable {
         guard received == 0 else { throw LaneMessageError.ioFailure }
     }
 
+    /// Deadline-bounded `requireEnd` that sets no socket option: a peer that
+    /// already exited leaves the socket disconnected, and macOS then rejects
+    /// `setsockopt` with EINVAL even though the EOF is still readable.
+    public static func requireEnd(from descriptor: Int32, deadline: ContinuousClock.Instant) throws {
+        var byte: UInt8 = 0
+        while true {
+            guard try waitReadable(descriptor, deadline: deadline) else { continue }
+            let received = recv(descriptor, &byte, 1, MSG_DONTWAIT)
+            if received < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) { continue }
+            if received > 0 { throw LaneMessageError.trailingBytes }
+            guard received == 0 else { throw LaneMessageError.ioFailure }
+            return
+        }
+    }
+
+    /// One poll slice of at most a second; throws once the deadline passes.
+    private static func waitReadable(_ descriptor: Int32, deadline: ContinuousClock.Instant) throws -> Bool {
+        let remaining = ContinuousClock.now.duration(to: deadline).components
+        guard remaining.seconds > 0 || remaining.attoseconds > 0 else { throw LaneMessageError.ioFailure }
+        let milliseconds = min(1_000, max(1, Int(remaining.seconds) * 1_000 + Int(remaining.attoseconds / 1_000_000_000_000_000)))
+        var socket = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+        let ready = Darwin.poll(&socket, 1, Int32(milliseconds))
+        if ready < 0 && errno == EINTR { return false }
+        guard ready >= 0 else { throw LaneMessageError.ioFailure }
+        return ready > 0
+    }
+
     private static func readExactly(_ count: Int, from descriptor: Int32, deadline: ContinuousClock.Instant?) throws -> Data {
         var bytes = Data(count: count)
         try bytes.withUnsafeMutableBytes { buffer in
             var offset = 0
             while offset < count {
-                if let deadline {
-                    let remaining = ContinuousClock.now.duration(to: deadline).components
-                    guard remaining.seconds > 0 || remaining.attoseconds > 0 else { throw LaneMessageError.ioFailure }
-                    let milliseconds = min(1_000, max(1, Int(remaining.seconds) * 1_000 + Int(remaining.attoseconds / 1_000_000_000_000_000)))
-                    var socket = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
-                    let ready = Darwin.poll(&socket, 1, Int32(milliseconds))
-                    if ready < 0 && errno == EINTR { continue }
-                    guard ready >= 0 else { throw LaneMessageError.ioFailure }
-                    if ready == 0 { continue }
-                }
+                if let deadline, try !waitReadable(descriptor, deadline: deadline) { continue }
                 let received = deadline == nil
                     ? Darwin.read(descriptor, buffer.baseAddress!.advanced(by: offset), count - offset)
                     : recv(descriptor, buffer.baseAddress!.advanced(by: offset), count - offset, MSG_DONTWAIT)

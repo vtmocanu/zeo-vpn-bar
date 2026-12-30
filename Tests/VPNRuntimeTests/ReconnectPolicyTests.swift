@@ -31,6 +31,14 @@ func anEstablishedConnectionThatEndsWithAnEligibleCauseIsRetried(cause: RuntimeF
     #expect(decide(report(cause)) == .retry(number: 1, delay: .seconds(2)))
 }
 
+#if ZEOVPN_ROUTE_SLICE
+@Test(arguments: [RuntimeFailureCause.networkApplyFailed, .routeSliceBusy])
+func aRouteFailureOrAnIncompatibleConnectionStops(cause: RuntimeFailureCause) {
+    #expect(decide(report(cause)) == .stop(.causeNotEligible(cause)))
+    #expect(decide(report(cause, connectedFor: nil), triesUsed: 1) == .stop(.causeNotEligible(cause)))
+}
+#endif
+
 @Test(arguments: ineligible)
 func everyOtherCauseStops(cause: RuntimeFailureCause) {
     #expect(decide(report(cause)) == .stop(.causeNotEligible(cause)))

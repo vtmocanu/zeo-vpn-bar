@@ -130,7 +130,7 @@ struct CredentialJourneyAcceptanceTests {
         session.emit(.connected)
 
         #expect(await world.reach(Acceptance.idA) {
-            $0 == .connectedWithPersistenceWarning(a, slots: [Acceptance.loginPassword])
+            $0 == .connectedWithPersistenceWarning(a, slots: [Acceptance.loginPassword: -25308])
         })
         #expect(world.stored(Acceptance.idA) == Acceptance.savedA)
         #expect(!world.log.states(Acceptance.idA).contains { $0.accIsFailed })
@@ -153,7 +153,7 @@ struct CredentialJourneyAcceptanceTests {
         world.backend.setWriteFailure(-25308)
         session.emit(.authenticated)
         session.emit(.connected)
-        #expect(await world.reach(Acceptance.idA) { $0 == .connectedWithPersistenceWarning(a, slots: [Acceptance.loginPassword]) })
+        #expect(await world.reach(Acceptance.idA) { $0 == .connectedWithPersistenceWarning(a, slots: [Acceptance.loginPassword: -25308]) })
 
         await world.coordinator.disconnect(profileID: Acceptance.idA)
         world.backend.setWriteFailure(nil)

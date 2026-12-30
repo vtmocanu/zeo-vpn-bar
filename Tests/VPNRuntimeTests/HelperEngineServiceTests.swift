@@ -6,6 +6,17 @@ import Testing
 import VPNCore
 import VPNRuntime
 
+// A route-slice client starts engines only on a slice session.
+#if ZEOVPN_ROUTE_SLICE
+private let sessionVersion = PrivilegedIPCWireContract.routeSliceProtocolVersion
+private let supportedVersions: [UInt16] = [1, 2, PrivilegedIPCWireContract.routeSliceProtocolVersion]
+private let routeSlice = true
+#else
+private let sessionVersion: UInt16 = 2
+private let supportedVersions: [UInt16] = [1, 2]
+private let routeSlice = false
+#endif
+
 actor EngineWireTransport: PrivilegedIPCTransport {
     enum Mode: Sendable {
         case normal, down, malformed, wrongID, refused
@@ -30,21 +41,22 @@ actor EngineWireTransport: PrivilegedIPCTransport {
         if mode == .down { throw PrivilegedHelperClientError.helperUnavailableOrUntrusted }
         if mode == .malformed { return Data([0xff]) }
         if mode == .refused {
-            return WireEnvelopeCodec.encodeResponseFrame(requestID: id, protocolVersion: 2, operation: operation,
+            return WireEnvelopeCodec.encodeResponseFrame(requestID: id, protocolVersion: sessionVersion, operation: operation,
                 body: .failure(CodecErrorCatalog.payload(for: .conflict)))
         }
         let payload: JSONValue
         switch operation {
         case .negotiate:
-            payload = PayloadEncoders.negotiateResultPayload(try NegotiateResult(selectedProtocolVersion: 2, supportedProtocolVersions: SupportedProtocolVersions([1, 2])))
+            payload = PayloadEncoders.negotiateResultPayload(try NegotiateResult(selectedProtocolVersion: sessionVersion, supportedProtocolVersions: SupportedProtocolVersions(supportedVersions)))
         case .engineStart: payload = PayloadEncoders.engineStartResultPayload(try EngineStartResult(engineState: .starting))
         case .engineStatus:
-            payload = PayloadEncoders.engineStatusResultPayload(try EngineStatusResult(engineState: .starting, interfaceName: nil, metadata: nil, exitReason: nil, diagnostics: []))
+            payload = PayloadEncoders.engineStatusResultPayload(try EngineStatusResult(engineState: .starting, interfaceName: nil, metadata: nil, exitReason: nil, diagnostics: []),
+                                                                 routeSlice: routeSlice)
         case .engineStop: payload = PayloadEncoders.engineStopResultPayload(try EngineStopResult(engineState: .exited))
         default: throw PrivilegedHelperClientError.malformedResponse
         }
         return WireEnvelopeCodec.encodeResponseFrame(requestID: mode == .wrongID ? RequestID() : id,
-            protocolVersion: operation == .negotiate ? 0 : 2, operation: operation, body: .success(payload))
+            protocolVersion: operation == .negotiate ? 0 : sessionVersion, operation: operation, body: .success(payload))
     }
 }
 

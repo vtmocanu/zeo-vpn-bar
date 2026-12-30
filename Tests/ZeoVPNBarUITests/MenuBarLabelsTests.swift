@@ -69,7 +69,7 @@ struct MenuBarLabelsTests {
             (.connected(T.attempt), nil, nil, .up), (.connected(T.attempt), live, nil, .reconnecting),
             // Details of an earlier attempt say nothing about this one.
             (.connected(T.attempt), old, nil, .up),
-            (.connectedWithPersistenceWarning(T.attempt, slots: [T.slot]), nil, nil, .up),
+            (.connectedWithPersistenceWarning(T.attempt, slots: [T.slot: -25308]), nil, nil, .up),
             (.disconnecting(T.attempt), nil, nil, .none), (.cleanupPending(T.lease), nil, nil, .none),
             (.failed(.userCancelled), nil, nil, .none), (.failed(.gatewayUnreachable), nil, nil, .none),
             (.failed(.gatewayUnreachable), nil, waiting, .reconnecting), (.disconnected, nil, waiting, .reconnecting),
@@ -294,10 +294,19 @@ struct MenuBarLabelsTests {
         let web = try #require(h.model.profiles.last)
         #expect(editor.mode == .edit(web.id))
         #expect(h.model.localPreferences?.reconnectAutomatically(web.id) == true)
+        // What is saved is no unsaved change any more; what was refused is.
+        #expect(editor.hasUnsavedChanges)
+        editor.typedMenuBarLabel = ""
+        #expect(!editor.hasUnsavedChanges)
+        editor.reconnectAutomatically = false
+        #expect(editor.hasUnsavedChanges)
+        editor.reconnectAutomatically = true
+        #expect(!editor.hasUnsavedChanges)
         editor.typedMenuBarLabel = "E"
         #expect(await editor.save())
         #expect(h.model.profiles.count == 2)
         #expect(h.model.storedMenuBarLabels[web.id] == "E")
+        #expect(!editor.hasUnsavedChanges)
     }
 
     @Test("a settings file of a newer app refuses both the option and the letter, and says so for each")

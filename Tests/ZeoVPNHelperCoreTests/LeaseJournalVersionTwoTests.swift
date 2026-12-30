@@ -56,7 +56,7 @@ struct LeaseJournalVersionTwoTests {
     @Test
     func aVersionOneJournalIsReadAsVersionTwo() throws {
         let snapshot = try decode(journal(version: 1, engines: [nil]))
-        #expect(snapshot.schemaVersion == 2)
+        #expect(snapshot.schemaVersion == LeaseJournalSnapshot.currentSchemaVersion)
         #expect(snapshot.leases.first?.engine == nil)
         #expect(snapshot.quarantinedIdentities.isEmpty)
     }
@@ -69,7 +69,9 @@ struct LeaseJournalVersionTwoTests {
 
     @Test
     func aFutureVersionIsUnsupported() {
-        #expect(throws: LeaseJournalError.unsupportedSchemaVersion) { try decode(journal(version: 3, engines: [nil])) }
+        // One past every version this build reads (a route-slice build reads v6).
+        let future = (LeaseJournalSnapshot.readableSchemaVersions.max() ?? 0) + 1
+        #expect(throws: LeaseJournalError.unsupportedSchemaVersion) { try decode(journal(version: future, engines: [nil])) }
     }
 
     @Test
@@ -130,6 +132,8 @@ struct LeaseJournalVersionTwoTests {
         _ = try createLease(coordinator, profileB, operationID(50))
         let bytes = try #require(sandbox.journalBytes())
         let stored = try #require(try JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        // Engine-free, so v2 in every build (a route-slice build writes v3 only
+        // while an engine record exists).
         #expect(stored["schemaVersion"] as? Int == 2)
         #expect(try journalSnapshot(sandbox).leases.map(\.leaseID).contains(syntheticLeaseID(1)))
     }
@@ -144,9 +148,17 @@ struct LeaseJournalVersionTwoTests {
         try sandbox.makePrivateDirectory(sandbox.leasesPath + "/" + syntheticLeaseID(1).rawValue)
         try sandbox.writeJournal(journal(engines: [engineJSON(process: (4_242, 10, 0))], quarantine: "[34005]"))
         let coordinator = sandbox.coordinator()
-        #expect(coordinator.currentHealth().mode == .active)
         let after = try journalSnapshot(sandbox)
+        #if ZEOVPN_ROUTE_SLICE
+        // Route-slice builds cannot prove the interface gone without engine
+        // support, so the record is kept and the helper stays quiescing.
+        #expect(coordinator.currentHealth().mode == .quiescing)
+        #expect(after.leases.first?.engine != nil)
+        #expect(Set(after.quarantinedIdentities) == [34_005])
+        #else
+        #expect(coordinator.currentHealth().mode == .active)
         #expect(after.leases.first?.engine == nil)
         #expect(Set(after.quarantinedIdentities) == [34_000, 34_005])
+        #endif
     }
 }

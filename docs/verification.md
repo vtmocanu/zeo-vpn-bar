@@ -784,16 +784,18 @@ the password.
 - For the checks (`ZEOVPN_SESSION_PHASES=all`), run the
   [fixture setup](#one-time-setup) once, so both fixture profiles exist with
   their passwords saved.
-- Turn off every VPN configuration and stop any other VPN, proxy or filter
-  agent. Before the password, the runner refuses a running `openconnect` or
-  `openvpn`, a checkout that is not the reviewed commit, leftover app staging
-  from an earlier run, less than 2 GiB free, a locked screen, or no
-  foreground terminal. After the password, the broker's quiescence check
-  runs before any root lane and fails closed: an active network extension,
-  DNS or app proxy, VPN configuration, unknown content filter, a known agent
-  process, or anything listening on local port 53 stops the session. A
-  firewall filter you trust can be allowlisted in
-  `~/.config/zeo-vpn-bar/session-quiescence.json` (mode 0600 or 0644):
+- Disconnect every VPN and turn off any proxy or firewall filter. Before the
+  password, the runner refuses a running `openconnect` or `openvpn`, a
+  checkout that is not the reviewed commit, leftover app staging from an
+  earlier run, less than 2 GiB free, a locked screen, or no foreground
+  terminal. After the password, the broker's quiescence check runs before any
+  root lane and fails closed: an enabled content filter or DNS proxy, an
+  enabled VPN or app proxy that is on demand or not proven idle, a tunnel
+  interface with an address, a known agent process, or anything listening on
+  local port 53 stops the session. An installed network extension with no
+  enabled configuration does not. A firewall filter you trust can be
+  allowlisted in `~/.config/zeo-vpn-bar/session-quiescence.json` (mode 0600
+  or 0644):
   `{"filters": [{"bundle": "<bundle ID>", "team": "<team ID>"}], "agents": []}`.
   The check repeats before the app baseline and with the final snapshot.
 - The runner keeps the Mac awake while it runs.
@@ -864,6 +866,89 @@ are `INFO`: their connect and disconnect exit statuses never change the
 session's exit status. A gateway the runner cannot settle (an attempt that is
 not its own, a profile left active, a lease left) still stops the session
 with exit 9.
+
+### Scoped-DNS fixture case (optional)
+
+`--dns-fixture` (or `ZEOVPN_LIVE_DNS_FIXTURE=1`, with `--phases all`, never
+with `--real-gateways`) runs the fixture checks against a fixture the broker
+starts as you, from its staged copy, and publishes the fixture's resolvers
+for the two fixture profiles only. The live app must be a route-slice build
+(`ZEOVPN_ROUTE_SLICE=1 task app:build-live`); the runner verifies the
+recorded build mode before the password. The fixture state directory and
+both profile IDs from `Scripts/setup-live-fixtures` are written into the
+manifest and shown with its digest before the password.
+
+```sh
+Scripts/run-live-session --phases all --dns-fixture
+```
+
+Around the broker's fixture steps the runner checks:
+
+- Before the fixture starts and before activation: a fresh read with the
+  helper ready, no lease, every profile settled, and no fixture domain or
+  server in either `scutil --dns` section.
+- After the fixture starts: both profiles match their slots and the pins the
+  broker's fixture reported; otherwise nothing is activated (exit 1).
+- During the checks: with A connected, exactly one resolver in the ordinary
+  `scutil --dns` section with A's domain and server only, on the default
+  port and bound to no interface, nothing in the scoped section, and A's
+  `/31` guard on `lo0`. Then a delivery check: `dscacheutil` looks up a
+  fresh `n<16 hex>.a.fixture.test` name, which must answer A's fixed
+  documentation address only, and A's fixture must report receiving that
+  exact name (its receipt), all within one 30-second deadline. B, which
+  only waits for its challenge, publishes nothing and is never queried (B
+  publication and delivery are not exercised unattended). Cancelling B
+  leaves A's resolver, and A still resolves a fresh name; after A
+  disconnects both are gone. At each check point the aggregate helper lease
+  count must lie between the connected and the active fixture profiles,
+  with every other profile settled.
+- Every receipt up to the fixture stop must be for a name the runner asked,
+  from the slot it asked: an unknown or wrong-slot receipt fails "fixture
+  query delivery", even after its lookup passed. Delivery shows the query
+  reached the fixture through the published resolver; it does not show that
+  a fallback to ordinary DNS was impossible.
+- Before the withdrawal and again after it, before the fixture stops: the
+  same quiet read as before the start. A miss ends the session with exit 9
+  and the evidence kept (`dns-unconfirmed`, `dns-unconfirmed-after-revoke`).
+- The broker's fixture events must arrive numbered 1, 2, … without a gap,
+  and the fixture stop's count must equal the last one seen; a lost fixture
+  is exit 9 (`fixture-lost`).
+
+#### Supervised two-profile run
+
+`--dns-supervised` (only with `--dns-fixture`, and only from a terminal)
+changes one check, `check two at once`: instead of cancelling B, it waits
+for a person to answer B's challenge. That is the one step that needs a
+person: the challenge can only be answered in the app, never from the
+command line. Check A, check B (cancelled) and the guarded quit are
+unchanged.
+
+```sh
+Scripts/run-live-session --phases all --dns-fixture --dns-supervised
+```
+
+- A connects; B's tracked connect waits for its challenge, with A's
+  resolver published alone. The runner then prints one instruction: answer
+  fixture profile B's challenge in the app with `fixture-code` (the
+  fixture's public test value). Nothing is typed in the terminal.
+- One deadline covers the wait through B's exit: 5 minutes, cut short so
+  10 minutes remain before the activation record expires and before the
+  broker's 2-hour fixture-check window ends. It is checked again before
+  the prompt; with under a second left, the check fails and the person is
+  never asked. A result read, or an exit, at or after the deadline does not
+  count.
+- Only B's own tracked connect counts: its reached result for its own
+  attempt token with B connected, then exit 0. A cancel in the app fails
+  the check. A result for another attempt is exit 9 at once, and nothing
+  more is sent to the app.
+- With both connected: exactly A's and B's resolvers in the ordinary
+  section (nothing scoped), both `/31` guards on `lo0`, two helper leases,
+  then a fresh name through each, answered with its slot's documentation
+  address and received by that slot's fixture.
+- Disconnecting B leaves A's resolver and guard exactly, and A still
+  resolves a fresh name; then A disconnects and nothing is left. The run
+  needs four lookups in all: A alone in check A, A and B with both
+  connected, and A after B's disconnect.
 
 ### Results
 

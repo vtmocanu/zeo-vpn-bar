@@ -14,12 +14,15 @@ public final class LiveSlotServer: @unchecked Sendable {
     private let limits: LiveGatewayLimits
     private let clock: any LiveGatewayClock
     private let exchange: LiveLoginExchange
+    /// Whether the slot's in-tunnel DNS responder runs (`--answer-dns`);
+    /// only a slot that pushes DNS has one.
+    public let answersDNS: Bool
     private let lock = NSLock()
     private var counted = 0
 
     /// Binds the slot's port on the IPv4 loopback address.
     public init(slot: LiveSlotConfiguration, identity: LiveSlotIdentity, limits: LiveGatewayLimits,
-                clock: any LiveGatewayClock = SystemMonotonicClock()) throws(LiveServerError) {
+                clock: any LiveGatewayClock = SystemMonotonicClock(), answersDNS: Bool = false) throws(LiveServerError) {
         var bound: UInt16 = 0
         let descriptor = live_gateway_listen(slot.port, &bound)
         guard descriptor >= 0 else { throw descriptor == -EADDRINUSE ? .portUnavailable : .listen }
@@ -31,6 +34,42 @@ public final class LiveSlotServer: @unchecked Sendable {
         self.limits = limits
         self.clock = clock
         self.exchange = LiveLoginExchange(slot: slot, limits: limits)
+        self.answersDNS = answersDNS && slot.dns != nil
+    }
+
+    /// Answered queries per tunnel; past it the responder only ignores.
+    /// Empty AAAA replies are counted apart, under the same limit.
+    public static let maximumAnswersPerTunnel = 64
+
+    /// The replies one tunnel has sent.
+    public struct Replies: Equatable, Sendable {
+        public var answered = 0
+        public var empty = 0
+        public init(answered: Int = 0, empty: Int = 0) { self.answered = answered; self.empty = empty }
+    }
+
+    /// One data frame's payload through the responder: the reply goes out as
+    /// a whole data frame first, and the receipt is emitted only once that
+    /// send succeeded; an empty reply has none. Returns false only when the
+    /// send failed.
+    public static func respond(to payload: [UInt8], slot: LiveSlotConfiguration, replies: inout Replies,
+                        send: ([UInt8]) -> Bool, events: (LiveGatewayEvent) -> Void) -> Bool {
+        guard let dns = slot.dns, let client = LiveDNSResponder.address(slot.address) else { return true }
+        func sent(_ reply: [UInt8]) -> Bool { send(LiveCSTPHeader.encode(.data, length: reply.count) + reply) }
+        switch LiveDNSResponder.answer(payload, client: client, dns: dns) {
+        case .answered(let reply, let nonce):
+            guard replies.answered < maximumAnswersPerTunnel else { return true }
+            guard sent(reply) else { return false }
+            replies.answered += 1
+            events(.dnsQuery(nonce: nonce))
+        case .empty(let reply):
+            guard replies.empty < maximumAnswersPerTunnel else { return true }
+            guard sent(reply) else { return false }
+            replies.empty += 1
+        case .ignored:
+            break
+        }
+        return true
     }
 
     deinit { stopListening() }
@@ -222,22 +261,28 @@ public final class LiveSlotServer: @unchecked Sendable {
         /// every header before reading its payload, and discards the rest.
         private mutating func tunnel() {
             var idleDeadline = now + limits.tunnelIdleMilliseconds
+            var replies = LiveSlotServer.Replies()
             while true {
                 let window = limits.frameMilliseconds
                 guard let header = receive(LiveCSTPHeader.size, firstByteBy: idleDeadline, completeBy: { $0 + window }),
                       let frame = LiveCSTPHeader.parse(header.bytes, maximumLength: limits.frameBytes) else { return }
                 // The whole frame, payload included, within the window of its first byte.
                 let frameDeadline = header.startedAt + window
+                var payload: [UInt8] = []
                 if frame.length > 0 {
-                    guard receive(frame.length, firstByteBy: frameDeadline, completeBy: { _ in frameDeadline }) != nil else {
-                        return
-                    }
+                    guard let body = receive(frame.length, firstByteBy: frameDeadline, completeBy: { _ in frameDeadline })
+                    else { return }
+                    payload = body.bytes
                 }
                 switch frame.kind {
                 case .dpdRequest:
                     guard send(LiveCSTPHeader.encode(.dpdResponse)) else { return }
                 case .disconnect:
                     return
+                case .data where server.answersDNS:
+                    let events = self.events
+                    guard LiveSlotServer.respond(to: payload, slot: server.slot, replies: &replies,
+                                                 send: { send($0) }, events: events) else { return }
                 case .data, .compressed, .dpdResponse, .keepalive:
                     break
                 }

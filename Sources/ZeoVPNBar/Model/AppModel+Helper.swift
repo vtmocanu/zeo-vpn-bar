@@ -4,19 +4,25 @@ import VPNRuntime
 
 extension AppModel {
     /// Reads the helper status. Called on start, on app activation, after a
-    /// registration request, and from Check again; on a timer only while an
-    /// install waits, and once per unresponsive episode to confirm
-    /// `notResponding` (issue #29). A removal phase is laid over what the
-    /// helper reports.
+    /// registration request, from Check again, and when a connection attempt
+    /// settles (connected, failed, disconnected or cleanup pending); on a
+    /// timer only while an install waits, and once per unresponsive episode
+    /// to confirm `notResponding` (issue #29). A removal phase is laid over
+    /// what the helper reports.
     ///
     /// Reads are serialized. A call joins a read already running under the
     /// same phase generation; a call after a phase change waits for that read,
     /// whose result is then discarded, and starts its own. So no read started
     /// before a phase change is published after it, and a caller that needs
     /// the state after its own change always gets a read started after it.
-    func refreshHelperStatus() async {
+    /// With `startingNewRead`, a call never joins: it queues a read behind the
+    /// running one, for a caller whose change (a settled attempt taking or
+    /// releasing a lease) does not advance the phase generation. Each read
+    /// starts only after the previous one is published or discarded, so an
+    /// older lease count is never published over a newer one.
+    func refreshHelperStatus(startingNewRead: Bool = false) async {
         let generation = helperPhaseGeneration
-        if let running = helperRefresh, running.generation == generation {
+        if !startingNewRead, let running = helperRefresh, running.generation == generation {
             helperReadJoins += 1
             await running.task.value
             return

@@ -166,6 +166,8 @@ final class AppModel {
     var opensMainWindow = false
     /// ⌘Q in the main window waits for the user's answer.
     var asksToQuit = false
+    /// The open sheets that can show that question, the front one last.
+    var quitSheets: [QuitSheet] = []
 
     // MARK: Open at login
 
@@ -398,6 +400,10 @@ final class AppModel {
         case .connected, .connectedWithPersistenceWarning, .failed, .disconnected, .cleanupPending:
             await refreshCredentialStates(profileID)
             await reloadCleanupLists()
+            // A settled attempt takes or releases a helper lease, so the
+            // status line's lease count is read again here, by a read that
+            // starts after the settle: one already in flight may predate it.
+            await refreshHelperStatus(startingNewRead: true)
         case .connecting, .waitingForAuthentication, .waitingForCredentialAccess, .finalizingCredentials,
              .disconnecting:
             break

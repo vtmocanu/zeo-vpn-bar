@@ -107,12 +107,12 @@ final class AXHost: NSObject, FixtureHost {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
-@MainActor func runAXHost(_ makeHost: (URL) -> any FixtureHost) throws {
+@MainActor func runAXHost(policy: NSApplication.ActivationPolicy = .regular, _ makeHost: (URL) -> any FixtureHost) throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-m9-ax-\(UUID())")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: directory) }
     let application = NSApplication.shared
-    application.setActivationPolicy(.regular)
+    application.setActivationPolicy(policy)
     let host = makeHost(directory)
     application.delegate = host
     withExtendedLifetime(host) { application.run() }

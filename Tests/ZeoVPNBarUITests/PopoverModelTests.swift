@@ -231,7 +231,7 @@ struct PopoverModelTests {
     }
 
     private static func settle(_ host: NSWindow, _ condition: () -> Bool) async -> Bool {
-        await eventually(timeout: .seconds(10)) {
+        await eventually {
             host.contentView?.layoutSubtreeIfNeeded()
             return condition()
         }

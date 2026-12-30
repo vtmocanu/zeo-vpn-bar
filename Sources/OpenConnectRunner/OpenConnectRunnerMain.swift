@@ -61,6 +61,8 @@ public enum OpenConnectRunnerMain {
         routeProbe: (VPNEndpoint) -> Bool = { RouteProbe.isUnusable($0) },
         reconnectTimeout: Int32 = 60,
         reconnectInterval: Int32 = TunnelSession.reconnectIntervalSeconds,
+        globalProtectTLSOnly: Bool = TunnelSession.globalProtectTLSOnly,
+        stallLimit: DispatchTimeInterval = TunnelSession.stallLimit,
         trace: @escaping @Sendable (String) -> Void = { _ in }
     ) -> Int32 {
         trace("tunnel.entry")
@@ -76,7 +78,7 @@ public enum OpenConnectRunnerMain {
             let code: TunnelExitCode
             switch consume command {
             case .tunnelStart(let start):
-                code = try TunnelSession.run(start, descriptor: descriptor, tunnelDescriptor: tunnelDescriptor, identityDescriptor: identityDescriptor, budget: budget, routeProbe: routeProbe, reconnectTimeout: reconnectTimeout, reconnectInterval: reconnectInterval, trace: trace)
+                code = try TunnelSession.run(start, descriptor: descriptor, tunnelDescriptor: tunnelDescriptor, identityDescriptor: identityDescriptor, budget: budget, routeProbe: routeProbe, reconnectTimeout: reconnectTimeout, reconnectInterval: reconnectInterval, globalProtectTLSOnly: globalProtectTLSOnly, stallLimit: stallLimit, trace: trace)
             case .stop: code = .engineExited
             }
             let body = try RunnerFrameCodec.encode(TunnelRunnerEvent.exited(code))

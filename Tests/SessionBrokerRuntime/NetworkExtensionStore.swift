@@ -158,19 +158,33 @@ public struct FilterCandidate: Equatable, Sendable {
     public let fingerprint: String
 }
 
-/// An enabled packet tunnel without on demand. Under the current rule every
-/// enabled tunnel blocks (utun and route attribution is not yet established),
-/// so its scutil state is diagnostic only; once attribution is reliable it is
-/// meant to pass only on positive evidence that it is inactive.
+/// An enabled packet tunnel, app-layer proxy or untyped tunnel without on demand: a
+/// configuration that could run, which passes only when the check proves it
+/// idle (`SystemQuiescence.tunnelBlockers`).
 public struct TunnelCandidate: Equatable, Sendable {
+    public enum Kind: String, Sendable { case packetTunnel = "packet tunnel", appProxy = "app-layer proxy"
+        /// Stored with type 0, as seen for an installed client's idle entry:
+        /// which of the two it is stays unknown.
+        case untyped = "tunnel of unset type"
+    }
     public let configuration: String
     public let provider: String
+    public let kind: Kind
+
+    public init(configuration: String, provider: String, kind: Kind = .packetTunnel) {
+        self.configuration = configuration
+        self.provider = provider
+        self.kind = kind
+    }
 }
 
 public struct StoreClassification: Equatable, Sendable {
     public var blockers: [String] = []
     public var filters: [FilterCandidate] = []
     public var tunnels: [TunnelCandidate] = []
+    /// False when the store as a whole could not be read or decoded, so an
+    /// enabled configuration may be missing from the lists above.
+    public var readable = true
 }
 
 /// The provisional classification of the Network Extension configuration
@@ -201,6 +215,7 @@ public enum NetworkExtensionStore {
             archive = try KeyedArchive(try BinaryPlist.parse(bytes))
         } catch {
             result.blockers.append("network extension store unreadable: \(error)")
+            result.readable = false
             return result
         }
         for key in archive.top.keys.sorted() where !metadataKeys.contains(key) {
@@ -272,12 +287,18 @@ public enum NetworkExtensionStore {
             return
         }
         switch tunnelType {
+        case 2 where onDemand:
+            result.blockers.append("configuration \(id): enabled on-demand app-layer proxy (\(provider))")
         case 2:
-            result.blockers.append("configuration \(id): enabled app-layer tunnel provider (\(provider))")
+            result.tunnels.append(TunnelCandidate(configuration: id, provider: provider, kind: .appProxy))
         case 1 where onDemand:
             result.blockers.append("configuration \(id): enabled on-demand packet tunnel (\(provider))")
         case 1:
             result.tunnels.append(TunnelCandidate(configuration: id, provider: provider))
+        case 0 where onDemand:
+            result.blockers.append("configuration \(id): enabled on-demand tunnel of unset type (\(provider))")
+        case 0:
+            result.tunnels.append(TunnelCandidate(configuration: id, provider: provider, kind: .untyped))
         default:
             result.blockers.append("configuration \(id): enabled VPN with unknown tunnel type \(tunnelType) (\(provider))")
         }

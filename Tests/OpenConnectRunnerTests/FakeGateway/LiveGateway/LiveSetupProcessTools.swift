@@ -102,8 +102,8 @@ public final class LiveSetupProcessTools: LiveSetupTools {
             case .end: return failed(process.isRunning ? "not-ready" : "exited")
             case .bytes(let chunk): buffer += chunk
             }
-            guard buffer.count <= 16_384 else { return failed("not-ready") }
             while let newline = buffer.firstIndex(of: UInt8(ascii: "\n")) {
+                guard newline <= 16_384 else { return failed("not-ready") }
                 let line = Array(buffer[..<newline])
                 buffer.removeSubrange(...newline)
                 switch Self.parse(line) {
@@ -112,6 +112,9 @@ public final class LiveSetupProcessTools: LiveSetupTools {
                 case .other: continue
                 }
             }
+            // The bound is per line, finished or not: a single read can
+            // carry both ready lines and a burst of later output.
+            guard buffer.count <= 16_384 else { return failed("not-ready") }
         }
         // Later event lines are drained and discarded at each pause, so the
         // fixture never blocks on a full pipe.

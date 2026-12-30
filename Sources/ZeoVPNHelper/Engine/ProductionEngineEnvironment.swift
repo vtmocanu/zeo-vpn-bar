@@ -34,7 +34,7 @@ extension EngineEnvironment {
         let source = runnerSource
             ?? BundledRunnerLocation.currentHelperExecutable().flatMap(BundledRunnerLocation.runner(forHelperAt:))
             ?? ""
-        return EngineEnvironment(
+        var environment = EngineEnvironment(
             staging: RunnerStager(source: source, directory: RunnerStager.productionDirectory, owner: 0, group: 0),
             interfaces: POSIXTunnelInterfaces(),
             addresses: POSIXInterfaceAddressTable(),
@@ -43,5 +43,21 @@ extension EngineEnvironment {
             channels: SocketTunnelChannels(),
             scheduler: ThreadEngineScheduler()
         )
+        environment.interfacePresence = POSIXInterfacePresenceObserver()
+        #if ZEOVPN_ROUTE_SLICE
+        // Any other build keeps the unavailable defaults: it cannot read or
+        // change a route or a resolver, whatever calls them.
+        environment.routes = POSIXRouteTable()
+        environment.networkSnapshot = SystemNetworkSnapshotReader()
+        // M3 D2a: real cleanup seams. Nothing publishes or installs a guard
+        // yet, so they act only on recorded state: a resolver key is pruned
+        // on proven absence, an applied guard removed on an exact match.
+        environment.resolverStore = { () -> any ResolverStoreSession in
+            if let session = SystemResolverStoreSession() { return session }
+            return UnavailableResolverStoreSession()
+        }
+        environment.guardTable = SystemResolverGuardTable()
+        #endif
+        return environment
     }
 }

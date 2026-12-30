@@ -116,8 +116,11 @@ final class FakeInterface: TunnelInterface, @unchecked Sendable {
         set { lock.withLock { applyFailsValue = newValue } }
     }
 
-    init(unit: Int, name: String? = nil) {
+    private let onClose: (@Sendable (String) -> Void)?
+
+    init(unit: Int, name: String? = nil, onClose: (@Sendable (String) -> Void)? = nil) {
         self.name = TunnelInterfaceName(rawValue: name ?? "utun\(unit)")!
+        self.onClose = onClose
     }
 
     var applied: (ipv4: IPAddressLiteral?, ipv6: IPAddressLiteral?, mtu: UInt16)? { lock.withLock { appliedValue } }
@@ -140,7 +143,11 @@ final class FakeInterface: TunnelInterface, @unchecked Sendable {
     }
 
     func close() {
-        lock.withLock { closedValue = true }
+        let first = lock.withLock {
+            defer { closedValue = true }
+            return !closedValue
+        }
+        if first { onClose?(name.rawValue) }
     }
 }
 
@@ -170,13 +177,26 @@ final class FakeInterfaces: TunnelInterfaceProvider, @unchecked Sendable {
 
     var attemptedUnits: [Int] { lock.withLock { attempts } }
     var openedInterfaces: [FakeInterface] { lock.withLock { opened } }
+    private var closeHook: (@Sendable (String) -> Void)?
+
+    /// Runs once when an interface opened after it was set first closes,
+    /// with the interface's name (a test can purge its routes there).
+    var onClose: (@Sendable (String) -> Void)? {
+        get { lock.withLock { closeHook } }
+        set { lock.withLock { closeHook = newValue } }
+    }
+
+    /// Whether an interface with this name is open (opened, not closed).
+    func isOpen(_ name: String) -> Bool {
+        lock.withLock { opened.contains { $0.name.rawValue == name && !$0.isClosed } }
+    }
 
     func openInterface(unit: Int) throws -> any TunnelInterface {
         gate?.wait()
         return try lock.withLock {
             attempts.append(unit)
             if busy.contains(unit) { throw TunnelInterfaceError.unitBusy }
-            let interface = FakeInterface(unit: unit, name: names[unit])
+            let interface = FakeInterface(unit: unit, name: names[unit], onClose: closeHook)
             opened.append(interface)
             return interface
         }
@@ -454,7 +474,15 @@ final class FakeProcesses: EngineProcessControl, @unchecked Sendable {
         return lock.withLock { sweepers[processID] != nil ? .exited(0) : nil }
     }
 
+    /// A child that survives SIGKILL (for example stuck in the kernel).
+    var ignoresKill: Bool {
+        get { lock.withLock { ignoresKillValue } }
+        set { lock.withLock { ignoresKillValue = newValue } }
+    }
+    private var ignoresKillValue = false
+
     func killChild(_ processID: Int32) {
+        guard !ignoresKill else { return }
         runner(for: processID)?.end(.signaled(SIGKILL))
     }
 
@@ -546,6 +574,10 @@ struct EngineHarness {
     let directory = FakeDirectory()
     let channels = FakeChannels()
     let processes: FakeProcesses
+    let routes = RouteTableDouble()
+    /// Absent unless a test says otherwise.
+    let presence = FakeInterfacePresence()
+    let snapshot = FakeNetworkSnapshot()
 
     init() {
         processes = FakeProcesses(channels: channels)
@@ -563,6 +595,9 @@ struct EngineHarness {
         )
         environment.stopTimeout = stopTimeout
         environment.reapTimeout = .milliseconds(500)
+        environment.routes = routes
+        environment.interfacePresence = presence
+        environment.networkSnapshot = snapshot
         if let now { environment.now = now }
         return environment
     }
@@ -624,6 +659,51 @@ func metadata(
         ipv6SplitInclude: [],
         ipv6SplitExclude: [],
         gatewayAddress: gateway,
-        overflow: false
+        overflow: []
     )
+}
+
+/// Answers interface presence from a test-chosen rule; absent by default.
+final class FakeInterfacePresence: InterfacePresenceObserver, @unchecked Sendable {
+    let lock = NSLock()
+    private var rule: @Sendable (String) -> InterfacePresence = { _ in .absent }
+    private(set) var observed: [String] = []
+    func answer(_ rule: @escaping @Sendable (String) -> InterfacePresence) { lock.withLock { self.rule = rule } }
+    func observe(_ name: String) -> InterfacePresence {
+        lock.withLock { observed.append(name); return rule(name) }
+    }
+    /// Names whose index cannot be read.
+    private var unreadable: Set<String> = []
+    func unreadableIndex(_ names: Set<String>) { lock.withLock { unreadable = names } }
+    private var distinct = false
+    /// Gives each tunnel its own index (`distinctIndex`) instead of 9.
+    func useDistinctIndices() { lock.withLock { distinct = true } }
+    /// `utunN` is index 1000 + N.
+    static func distinctIndex(_ name: String) -> UInt32? {
+        guard name.hasPrefix("utun"), let unit = UInt32(name.dropFirst(4)) else { return nil }
+        return 1_000 + unit
+    }
+    /// Every fake tunnel is interface index 9 (or its distinct index),
+    /// unless it is unreadable. The loopback is 1, never a tunnel's index.
+    func index(of name: String) -> UInt32? {
+        if name == "lo0" { return 1 }
+        return lock.withLock { unreadable.contains(name) ? nil : distinct ? Self.distinctIndex(name) : 9 }
+    }
+}
+
+/// Known-empty local networks and resolvers unless a test says otherwise;
+/// `onRead` runs on every local-network read (once per replan), so a test can
+/// change the world between checkpoints.
+final class FakeNetworkSnapshot: NetworkSnapshotReader, @unchecked Sendable {
+    let lock = NSLock()
+    var lans: [IPPrefix]? = []
+    var resolvers: [IPAddressLiteral]? = []
+    var onRead: (@Sendable (Int) -> Void)?
+    private(set) var reads = 0
+    func localNetworks() -> [IPPrefix]? {
+        let (count, hook, value) = lock.withLock { reads += 1; return (reads, onRead, lans) }
+        hook?(count)
+        return value
+    }
+    func systemResolvers() -> [IPAddressLiteral]? { lock.withLock { resolvers } }
 }

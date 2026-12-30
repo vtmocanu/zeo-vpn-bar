@@ -86,6 +86,7 @@ Blocked by: M1.
 - **`ProfileStatusDisplay` is owned here** and reused by PRD #42, which is why #42 depends on this PRD.
 - **A switch for connect and disconnect, buttons for everything else.** A switch reads as on or off at a glance; Cancel, Answer and Retry are not on or off states.
 - **No secrets in the popover in this PRD.** Focus and dismissal behaviour of a menu bar window with secure fields needs its own verification (PRD #45).
+- **The popover is 320 points wide, not 372 as in the mock** (user, 2026-12-30). Longer texts wrap. In a row with two controls (Enter, Answer, Try again or Retry beside Cancel or the switch) both are below the text, because beside it they cut off longer names.
 - **State is carried by shape as well as colour** so it survives the monochrome menu bar and colour-blind users.
 - **A cancelled attempt is not shown as a failure** (2026-12-29, agreed by lead, reviewer and the umbrella's coordinator). The runtime publishes `failed(.userCancelled)` after Cancel. That one cause shows "Cancelled" with the off mark, no Details link and no failed icon; every other cause keeps the failed presentation. The rule is in `ProfileStatusDisplay`, so PRD #42 inherits it.
 - **A reconnecting profile is not counted as connected** and shows no address, because the tunnel is down. Its switch stays on, as `ConnectControl` offers Disconnect. If nothing else is connected, the icon is idle.

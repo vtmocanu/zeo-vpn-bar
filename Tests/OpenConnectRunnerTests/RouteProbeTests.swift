@@ -64,6 +64,11 @@ import Testing
     #expect(copenconnect_classify_format("Reconnect gave different IPv6 address (%s != %s)\n") == Int32(COPENCONNECT_IP_CHANGED.rawValue))
     #expect(copenconnect_classify_format("Cookie is no longer valid, ending session\n") == Int32(COPENCONNECT_SESSION_REJECTED.rawValue))
     #expect(copenconnect_classify_format("SSL negotiation with %s\n") == Int32(COPENCONNECT_TLS_NEGOTIATION.rawValue))
+    for format in ["GPST Dead Peer Detection detected dead peer!\n", "GlobalProtect rekey due\n",
+                   "Read error on %s session: %s\n", "Write error on %s session: %s\n"] {
+        #expect(copenconnect_classify_format(format) == Int32(COPENCONNECT_RECONNECT_DUE.rawValue))
+    }
+    #expect(copenconnect_classify_format("GlobalProtect HIP check due\n") == 0)
     #expect(copenconnect_classify_format("%s\n") == 0)
     #expect(copenconnect_classify_format("unrecognized secret %s") == 0)
 }

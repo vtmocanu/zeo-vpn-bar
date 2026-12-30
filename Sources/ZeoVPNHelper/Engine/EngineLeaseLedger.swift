@@ -1,6 +1,9 @@
 import Foundation
 import PrivilegedIPC
 import VPNCore
+#if ZEOVPN_ROUTE_SLICE
+import FixtureDNSRecord
+#endif
 
 /// What the lease tuple check found.
 enum EngineLeaseCheck: Equatable, Sendable {
@@ -57,9 +60,57 @@ protocol EngineLeaseLedger: AnyObject, Sendable {
     func writeEngineIdentityFile(leaseID: LeaseID, bytes: UnsafeRawBufferPointer, uid: UInt32, gid: UInt32) throws -> Int32
     /// Unlinks `client.p12` by its fixed name; an absent file is success.
     func removeEngineIdentityFile(leaseID: LeaseID) -> Bool
+    /// Replaces the engine's protection routes in one journal write; an
+    /// empty list removes its network state. `false` when the lease or
+    /// attempt does not match, a key is already held by another engine, or
+    /// the write did not commit (the previous state is kept).
+    func updateProtectionRoutes(leaseID: LeaseID, attemptID: AttemptID, routes: [LeaseJournalSnapshot.ProtectionRoute]) -> Bool
+    /// Moves one protection route, by key and record unchanged, from the
+    /// source engine to the target engine in one journal write
+    /// (`LeaseJournalSnapshot.transferringProtectionRoute`). `false` when
+    /// either lease or attempt does not match, the transfer is refused, or
+    /// the write did not commit (the previous state is kept).
+    func transferProtectionRoute(key: String, from source: LeaseID, attempt sourceAttempt: AttemptID,
+                                 to target: LeaseID, attempt targetAttempt: AttemptID) -> Bool
+    /// M3 D1d: the engine's DNS cleanup records (journal v6) for recovery.
+    /// `.absent` only for the matching attempt with no such record.
+    func dnsRecords(leaseID: LeaseID, attemptID: AttemptID) -> DNSRecordsRead
+    #if ZEOVPN_ROUTE_SLICE
+    /// M3 D2c-2: the fixture DNS activation, read beside the journal.
+    func fixtureActivation(now: Int64, probe: any FixtureOwnerProbe) -> FixtureActivationRead
+    /// The DNS pilot grant, read beside the journal.
+    func pilotGrant(now: Int64) -> PilotGrantRead
+    /// Leaves what an attempt would publish for the user to approve.
+    func proposePilot(_ proposal: DNSPilotProposal) -> Bool
+    /// Every guard prefix journaled under any lease but `leaseID`.
+    func dnsGuardPrefixes(excludingLease leaseID: LeaseID) -> [IPPrefix]
+    /// Every other lease with a resolver record, and the attempt it belongs
+    /// to: its entry is published, or not yet proven gone.
+    func dnsResolverLeases(excludingLease leaseID: LeaseID) -> [LeaseID: AttemptID]
+    #endif
+    /// Replaces the engine's resolver and guard records in one journal
+    /// write, keeping its protection routes; nil clears a member. `false`
+    /// when the lease or attempt does not match, the records are invalid, or
+    /// the write did not commit (the previous state is kept).
+    func updateDNSRecords(leaseID: LeaseID, attemptID: AttemptID, resolvers: [LeaseJournalSnapshot.Resolver]?,
+                          guards: [LeaseJournalSnapshot.Guard]?) -> Bool
     /// Clears the engine record. A UID whose sweep found survivors is
-    /// quarantined in the same write.
+    /// quarantined in the same write. Refused while the record still holds
+    /// network state.
     func clearEngine(leaseID: LeaseID, attemptID: AttemptID, quarantining uid: UInt32?) -> Bool
+    /// The engine's committed protection routes; empty when it has none or
+    /// the lease or attempt does not match.
+    func protectionRoutes(leaseID: LeaseID, attemptID: AttemptID) -> [LeaseJournalSnapshot.ProtectionRoute]
+    /// Every journaled engine's protection routes.
+    func allProtectionRoutes() -> [LeaseJournalSnapshot.ProtectionRoute]
+    /// The attempt the lease's engine record names; nil without a record.
+    func journaledAttempt(leaseID: LeaseID) -> AttemptID?
+    /// Every journaled engine record: lease, attempt and interface unit.
+    func journaledEngines() -> [(leaseID: LeaseID, attemptID: AttemptID, interfaceUnit: Int)]
+    /// Marks an engine whose teardown or protection cleanup is unproven.
+    /// Route-slice builds then refuse new engines and reactivation until
+    /// its record is cleared. Memory only: every startup re-derives it.
+    func markCleanupPending(leaseID: LeaseID, attemptID: AttemptID)
     func isQuarantined(_ uid: UInt32) -> Bool
     /// Keeps a UID out of the pool until a later sweep finds it empty.
     func quarantine(_ uid: UInt32) -> Bool

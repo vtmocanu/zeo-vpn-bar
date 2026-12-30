@@ -22,7 +22,7 @@ struct ConnectionDetailsUITests {
             ipv4SplitExclude: [IPPrefix(rawValue: "203.0.113.0/24")!],
             ipv6SplitInclude: [IPPrefix(rawValue: "2001:db8:1::/64")!],
             ipv6SplitExclude: [IPPrefix(rawValue: "2001:db8:2::/64")!],
-            gatewayAddress: IPAddressLiteral(rawValue: "203.0.113.10")!, overflow: true
+            gatewayAddress: IPAddressLiteral(rawValue: "203.0.113.10")!, overflow: .searchDomains
         )
     }
 

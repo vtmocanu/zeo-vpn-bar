@@ -5,7 +5,9 @@ import Testing
 /// `App/` names one of the console and stdio-stream, unified-logging, or
 /// process- and app-launch APIs the rules below list. Each would be a channel
 /// for a credential or lease capability that no in-process sentinel test can
-/// observe. The scan matches source text, so it holds for every build
+/// observe. Routing-socket access is confined to the helper's routing client,
+/// dynamic-store writes have no production writer yet, and network setup keys
+/// are never named. The scan matches source text, so it holds for every build
 /// configuration, including ones CI never compiles; it does not see an API
 /// the rules do not name. The stdio rule flags `fputs`, `fwrite` and the like
 /// to any handle, not only to stdout and stderr.
@@ -37,6 +39,10 @@ struct RepositorySourceScanTests {
     static let notificationRule = "user notifications"
     static let adHocRule = "debug-only verifier condition"
     static let reflectiveRule = "reflective lookup"
+    static let routeRule = "routing table access"
+    static let storeWriteRule = "dynamic store write"
+    static let rejectRouteRule = "reject route request"
+    static let fixtureActivationRule = "fixture DNS activation path"
 
     static let rules: [Rule] = [
         Rule(
@@ -68,6 +74,17 @@ struct RepositorySourceScanTests {
             ]
         ),
         Rule(name: adHocRule, patterns: [#"\bZEOVPN_ADHOC_RUNNER\b"#]),
+        // Route changes and dumps go only through the helper's routing client.
+        Rule(name: routeRule, patterns: [#"\b(RTM_ADD|RTM_DELETE|RTM_CHANGE|PF_ROUTE|AF_ROUTE|NET_RT_DUMP|NET_RT_FLAGS)\b"#]),
+        // Only the resolver store session writes the dynamic store (allowlist).
+        Rule(name: storeWriteRule, patterns: [#"\bSCDynamicStore(SetValue|AddValue|AddTemporaryValue|RemoveValue|SetMultiple)\b"#]),
+        // A reject route is requested only through the spec field (route.c
+        // is the one routing writer, by the route rule), and only the guard
+        // table sets it.
+        Rule(name: rejectRouteRule, patterns: [#"\.(?<tok>reject)\s*=(?!=)"#, #"->(?<tok>reject)\b"#]),
+        Rule(name: fixtureActivationRule, patterns: [#"(?<tok>fixture-dns)"#, #"(?<tok>activation\.json)"#]),
+        // Setup keys are never touched, read or written.
+        Rule(name: "network setup key", patterns: [#""Setup:"#]),
         // Any mention: a looked-up symbol or class defeats every name rule above.
         Rule(
             name: reflectiveRule,
@@ -99,6 +116,21 @@ struct RepositorySourceScanTests {
                 "posix_spawn_file_actions_addclose",
                 "posix_spawn_file_actions_destroy",
             ],
+            // M3 D2c-2: the fixed `/usr/sbin/scutil --dns`, for rendering evidence.
+            "Sources/ZeoVPNHelper/Networking/ResolverRenderingReader.swift": [
+                "posix_spawn",
+                "posix_spawnattr_t",
+                "posix_spawnattr_init",
+                "posix_spawnattr_setflags",
+                "posix_spawnattr_setsigmask",
+                "posix_spawnattr_setsigdefault",
+                "posix_spawnattr_destroy",
+                "posix_spawn_file_actions_t",
+                "posix_spawn_file_actions_init",
+                "posix_spawn_file_actions_adddup2",
+                "posix_spawn_file_actions_addopen",
+                "posix_spawn_file_actions_destroy",
+            ],
         ],
         notificationRule: [
             "Sources/ZeoVPNBar/Composition/SystemNotificationDelivery.swift": [
@@ -115,6 +147,30 @@ struct RepositorySourceScanTests {
         ],
         adHocRule: [
             "Sources/RunnerTrust/RunnerVerifier.swift": ["ZEOVPN_ADHOC_RUNNER"],
+        ],
+        routeRule: [
+            "Sources/ZeoVPNHelperLaunch/route.c": ["RTM_ADD", "RTM_DELETE", "RTM_CHANGE", "PF_ROUTE", "NET_RT_DUMP"],
+        ],
+        // PRD #4 M3 D1: the one production store session. It adds a scoped
+        // resolver as a temporary value and removes only its own key; it never
+        // sets, so it cannot replace a value another session wrote.
+        storeWriteRule: [
+            "Sources/ZeoVPNHelper/Networking/SystemResolverStoreSession.swift": [
+                "SCDynamicStoreAddTemporaryValue", "SCDynamicStoreRemoveValue",
+            ],
+        ],
+        // PRD #4 M3 D1e: the loopback reject guard. The encoder honours the
+        // field only for an unscoped IPv4 /31 add or delete on its own link,
+        // and only the system guard table sets it.
+        rejectRouteRule: [
+            "Sources/ZeoVPNHelperLaunch/route.c": ["reject"],
+            "Sources/ZeoVPNHelper/Networking/SystemResolverGuardTable.swift": ["reject"],
+        ],
+        // PRD #4 M3 D2c-1: the fixture DNS activation lives beside the lease
+        // journal; only the lease store names it. The session broker's record
+        // store writes it from Tests/, which this scan does not cover.
+        fixtureActivationRule: [
+            "Sources/ZeoVPNHelper/LeaseStore.swift": ["fixture-dns", "activation.json"],
         ],
         // PRD #8: the command-line tool must write to a terminal. Exactly its
         // entry point may name the standard streams; it handles no secret,
@@ -225,6 +281,57 @@ struct RepositorySourceScanTests {
         #expect(Self.violations([path: "print(value)\n"]) == ["\(path): \(Self.stdioRule)"])
         #expect(Self.violations(["Sources/ZeoVPNCLI/Render.swift": "FileHandle.standardOutput.write(d)\n"])
             == ["Sources/ZeoVPNCLI/Render.swift: \(Self.stdioRule)"])
+    }
+
+    /// PRD #4 M3 D1: the resolver store session exists and names exactly its
+    /// two allowlisted writes; a set, or a write anywhere else, is a violation.
+    @Test("the resolver store session matches exactly its store-write allowlist")
+    func resolverStoreSessionMatchesItsAllowlist() throws {
+        let path = "Sources/ZeoVPNHelper/Networking/SystemResolverStoreSession.swift"
+        let text = try #require(try Self.productionFiles()[path])
+        let rule = try #require(Self.rules.first { $0.name == Self.storeWriteRule })
+        let found = Set(rule.patterns.flatMap { Self.tokens(of: $0, in: text) })
+        #expect(found == Self.allowlist[Self.storeWriteRule]?[path])
+        #expect(Self.violations([path: "SCDynamicStoreSetValue(store, key, value)\n"]) == ["\(path): \(Self.storeWriteRule)"])
+        #expect(Self.violations(["Sources/ZeoVPNHelper/Networking/ResolverLifecycle.swift": "SCDynamicStoreRemoveValue(s, k)\n"])
+            == ["Sources/ZeoVPNHelper/Networking/ResolverLifecycle.swift: \(Self.storeWriteRule)"])
+    }
+
+    /// PRD #4 M3 D1e: the guard table and the encoder exist and name the
+    /// reject field; setting it anywhere else is a violation.
+    @Test("the reject route request is set only by the guard table and read only by the encoder")
+    func rejectRouteMatchesItsAllowlist() throws {
+        let rule = try #require(Self.rules.first { $0.name == Self.rejectRouteRule })
+        for path in ["Sources/ZeoVPNHelperLaunch/route.c", "Sources/ZeoVPNHelper/Networking/SystemResolverGuardTable.swift"] {
+            let text = try #require(try Self.productionFiles()[path])
+            #expect(Set(rule.patterns.flatMap { Self.tokens(of: $0, in: text) }) == ["reject"])
+        }
+        let elsewhere = "Sources/ZeoVPNHelper/Networking/RouteTable.swift"
+        #expect(Self.violations([elsewhere: "spec.reject = 1\n"]) == ["\(elsewhere): \(Self.rejectRouteRule)"])
+        #expect(Self.violations(["Sources/ZeoVPNHelperLaunch/interface.c": "if (spec->reject) {}\n"])
+            == ["Sources/ZeoVPNHelperLaunch/interface.c: \(Self.rejectRouteRule)"])
+        #expect(Self.violations([elsewhere: "if spec.reject == 1 {}\n"]).isEmpty)
+    }
+
+    @Test("the fixture DNS activation path is named only by the lease store")
+    func fixtureActivationMatchesItsAllowlist() throws {
+        let rule = try #require(Self.rules.first { $0.name == Self.fixtureActivationRule })
+        let path = "Sources/ZeoVPNHelper/LeaseStore.swift"
+        let text = try #require(try Self.productionFiles()[path])
+        #expect(Set(rule.patterns.flatMap { Self.tokens(of: $0, in: text) }) == ["fixture-dns", "activation.json"])
+        let elsewhere = "Sources/ZeoVPNHelper/LeaseCoordinator.swift"
+        #expect(Self.violations([elsewhere: "let name = \"fixture-dns\"\n"]) == ["\(elsewhere): \(Self.fixtureActivationRule)"])
+        #expect(Self.violations([elsewhere: "let name = \"activation.json\"\n"]) == ["\(elsewhere): \(Self.fixtureActivationRule)"])
+    }
+
+    @Test("the resolver rendering reader exists and matches exactly its launch allowlist")
+    func renderingReaderMatchesItsAllowlist() throws {
+        let path = "Sources/ZeoVPNHelper/Networking/ResolverRenderingReader.swift"
+        let text = try #require(try Self.productionFiles()[path])
+        let rule = try #require(Self.rules.first { $0.name == Self.launchRule })
+        let found = Set(rule.patterns.flatMap { Self.tokens(of: $0, in: text) })
+        #expect(found == Self.allowlist[Self.launchRule]?[path])
+        #expect(text.contains("ResolverRenderingReader(executable: \"/usr/sbin/scutil\")"))
     }
 
     @Test("the auth launcher exists and positively matches its launch allowlist")
@@ -397,6 +504,13 @@ struct RepositorySourceScanTests {
         ("Sources/OpenConnectEngine/AuthRunnerLauncher.swift", "posix_spawn(&pid, p, &fa, &attr, a, e); posix_spawn_file_actions_init(&fa); var attr: posix_spawnattr_t? = nil", []),
         ("Sources/ZeoVPNHelperLaunch/launch.c", "pid_t child = fork(); if (child == 0) { execve(path, argv, envp); }", []),
         ("Sources/RunnerTrust/RunnerVerifier.swift", "#if ZEOVPN_ADHOC_RUNNER", []),
+        ("Sources/ZeoVPNHelperLaunch/route.c", "int fd = socket(PF_ROUTE, SOCK_RAW, 0);", []),
+        ("Sources/ZeoVPNHelperLaunch/route.c", "h.rtm_type = RTM_GET;", []),
+        ("Sources/ZeoVPNHelperLaunch/route.c", "int mib[] = {CTL_NET, PF_ROUTE, 0, AF_INET, NET_RT_FLAGS, 0};", ["routing table access"]),
+        ("Sources/ZeoVPNHelperLaunch/interface.c", "int fd = socket(PF_ROUTE, SOCK_RAW, 0);", ["routing table access"]),
+        ("Sources/ZeoVPNHelper/Engine/EngineSupervisor.swift", "let kind = RTM_ADD", ["routing table access"]),
+        ("Sources/ZeoVPNHelper/Networking/Resolver.swift", "SCDynamicStoreSetValue(store, key, value)", ["dynamic store write"]),
+        ("Sources/ZeoVPNHelper/Networking/Resolver.swift", "let key = \"Setup:/Network/Service\"", ["network setup key"]),
     ]
 
     @Test("control: the launch allowlist is exact per path and per token", arguments: launchAllowlistCases)

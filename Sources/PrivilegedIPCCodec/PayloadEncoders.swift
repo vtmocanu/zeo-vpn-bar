@@ -130,14 +130,18 @@ public enum PayloadEncoders {
         .object(["engineState": .string(result.engineState.rawValue)])
     }
 
-    public static func engineStatusResultPayload(_ result: EngineStatusResult) -> JSONValue {
-        .object([
+    /// On a route-slice session the result also carries `network` (an
+    /// object or null); on any other session it never does.
+    public static func engineStatusResultPayload(_ result: EngineStatusResult, routeSlice: Bool = false) -> JSONValue {
+        var members: [String: JSONValue] = [
             "diagnostics": .array(result.diagnostics.map { .string($0.rawValue) }),
             "engineState": .string(result.engineState.rawValue),
             "exitReason": result.exitReason.map { .string($0.rawValue) } ?? .null,
             "interfaceName": result.interfaceName.map { .string($0.rawValue) } ?? .null,
-            "metadata": result.metadata.map(EngineMetadataCodec.payload) ?? .null,
-        ])
+            "metadata": result.metadata.map { EngineMetadataCodec.payload($0, overflow: .aggregate) } ?? .null,
+        ]
+        if routeSlice { members["network"] = result.network.map(EngineNetworkReportCodec.payload) ?? .null }
+        return .object(members)
     }
 
     public static func engineStopResultPayload(_ result: EngineStopResult) -> JSONValue {

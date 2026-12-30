@@ -71,7 +71,7 @@ struct MainWindowRenderTests {
             try C.card(.waitingForAuthentication(a, .engineChallenge(form)), .cancel),
             try C.card(.waitingForCredentialAccess(a), .cancel),
             try C.card(.finalizingCredentials(a), .cancel),
-            try C.card(.connectedWithPersistenceWarning(a, slots: [T.slot]), .disconnect),
+            try C.card(.connectedWithPersistenceWarning(a, slots: [T.slot: -25308]), .disconnect),
             try C.card(.connected(a), .disconnect, reconnecting: true),
         ]
         let ended = [

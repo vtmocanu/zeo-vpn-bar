@@ -20,16 +20,89 @@ func emit(_ status: String, _ reason: String) {
     print("{\"caseID\":\"desktop-gateway\",\"reason\":\"\(reason)\",\"status\":\"\(status)\"}")
 }
 
+/// The split includes the S7 route cases may ask the fixture to push: a
+/// closed set of documentation prefixes, four IPv4 and one IPv6 (PRD #4).
+/// The /26 lies inside the third /24, so two profiles can cover one address
+/// with different keys (the M2 shared-protection case). The /27 at .32 covers
+/// the same documentation resolver (.53) under a third key, so the M2
+/// re-point case's second profile still needs the protection on its own.
+enum FixtureSplitInclude: String, Decodable, CaseIterable {
+    /// The scoped-DNS cases' include (M3 D3c): it routes slot A's resolver.
+    case firstDocumentation = "192.0.2.0/24"
+    case secondDocumentation = "198.51.100.0/24"
+    case thirdDocumentation = "203.0.113.0/24"
+    case ipv6Documentation = "2001:db8:1::/64"
+    case thirdDocumentationLow = "203.0.113.0/26"
+    case thirdDocumentationUpper = "203.0.113.32/27"
+    /// The CSTP header value: a dotted netmask for IPv4 as gateways send it,
+    /// a prefix length for IPv6.
+    var header: String {
+        switch self {
+        case .firstDocumentation: "X-CSTP-Split-Include: 192.0.2.0/255.255.255.0\r\n"
+        case .secondDocumentation: "X-CSTP-Split-Include: 198.51.100.0/255.255.255.0\r\n"
+        case .thirdDocumentation: "X-CSTP-Split-Include: 203.0.113.0/255.255.255.0\r\n"
+        case .ipv6Documentation: "X-CSTP-Split-Include: 2001:db8:1::/64\r\n"
+        case .thirdDocumentationLow: "X-CSTP-Split-Include: 203.0.113.0/255.255.255.192\r\n"
+        case .thirdDocumentationUpper: "X-CSTP-Split-Include: 203.0.113.32/255.255.255.224\r\n"
+        }
+    }
+    /// The IPv6 tunnel assignment, sent only when an IPv6 include is pushed.
+    static let ipv6AddressHeader = "X-CSTP-Address-IP6: 2001:db8::10/64\r\n"
+    static func headers(_ includes: [FixtureSplitInclude]) -> String {
+        (includes.contains(.ipv6Documentation) ? ipv6AddressHeader : "") + includes.map(\.header).joined()
+    }
+}
+
+/// The IPv4 tunnel assignment: a closed set, so two fixtures serving two
+/// concurrent profiles (the M2 cases) never assign one address twice.
+enum FixtureTunnelAddress: String, Decodable, CaseIterable {
+    case first = "192.0.2.10"
+    case second = "192.0.2.11"
+}
+
 struct GatewaySetup: Decodable {
     let directory: String
     let clientCertificate: Bool
     var certificateMode: SyntheticCertificateMode? = nil
+    /// Absent for every existing case: no split include is pushed.
+    var splitIncludes: [FixtureSplitInclude]? = nil
+    /// Absent for every existing case: 192.0.2.10. Only beside split includes.
+    var tunnelAddress: FixtureTunnelAddress? = nil
+    /// Absent for every existing case: no DNS is pushed. True pushes slot
+    /// A's fixed scoped DNS (M3 D3c), only beside the include that routes
+    /// its server.
+    var fixtureDNS: Bool? = nil
+    /// Measurement 18 only: answer the pushed scoped DNS from inside the
+    /// tunnel and report each answered nonce to the lane. Only `true`, only
+    /// beside `fixtureDNS`.
+    var answerDNS: Bool? = nil
+    /// Only `true`, only beside `fixtureDNS`: hold the tunnel for up to
+    /// eleven minutes instead of two.
+    var longHold: Bool? = nil
+    var assignedAddress: FixtureTunnelAddress { tunnelAddress ?? .first }
+    /// The scoped DNS the D3c cases push: one documentation server and one
+    /// `.test` domain, the same tuple as the live fixture's slot A.
+    static let fixtureDNSHeaders = "X-CSTP-DNS: 192.0.2.53\r\nX-CSTP-Split-DNS: a.fixture.test\r\n"
     static func decode(_ body: Data) throws -> GatewaySetup {
         guard let fields = try JSONSerialization.jsonObject(with: body) as? [String: Any],
-              Set(fields.keys).isSubset(of: ["directory", "clientCertificate", "certificateMode"]) else { throw FixtureFailure.configuration }
+              Set(fields.keys).isSubset(of: ["directory", "clientCertificate", "certificateMode", "splitIncludes", "tunnelAddress",
+                                             "fixtureDNS", "answerDNS", "longHold"])
+        else { throw FixtureFailure.configuration }
         let setup = try JSONDecoder().decode(Self.self, from: body)
         guard setup.directory.hasPrefix("/"), !setup.directory.contains("\0"),
-              setup.certificateMode == nil || setup.clientCertificate else { throw FixtureFailure.configuration }
+              setup.certificateMode == nil || setup.clientCertificate,
+              setup.tunnelAddress == nil || setup.splitIncludes != nil,
+              setup.fixtureDNS == nil || setup.fixtureDNS == true && setup.splitIncludes?.contains(.firstDocumentation) == true,
+              setup.longHold == nil || setup.longHold == true && setup.fixtureDNS == true,
+              setup.answerDNS == nil || setup.answerDNS == true && setup.fixtureDNS == true else {
+            throw FixtureFailure.configuration
+        }
+        if let includes = setup.splitIncludes {
+            // At least one, each at most once, and never combined with a certificate fault mode.
+            guard !includes.isEmpty, Set(includes).count == includes.count, setup.certificateMode == nil else {
+                throw FixtureFailure.configuration
+            }
+        }
         var info = stat()
         guard lstat(setup.directory, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
               info.st_uid == getuid(), info.st_mode & 0o077 == 0 else { throw FixtureFailure.configuration }
@@ -42,6 +115,51 @@ struct GatewayReady: Encodable {
     let port: UInt16
     let pin: String
     let identityFile: String?
+}
+
+/// Measurement 18: answers slot A's scoped DNS inside the tunnel until the
+/// lane's stop arrives on descriptor 3 (which also interrupts a partial
+/// frame), the client disconnects, or the connection ends. A receipt goes
+/// to the lane only after its whole reply frame was sent. Any failure ends
+/// the fixture with an error, so no evidence is silently lost.
+func answerTunnelDNS(_ gateway: OpaquePointer, address: String) throws {
+    guard fake_gateway_data_phase(gateway) == 0, let dns = LiveSlotConfiguration.pushedDNS["A"] else { throw FixtureFailure.gateway }
+    let base = LiveSlotConfiguration.slotA
+    let slot = LiveSlotConfiguration(name: base.name, port: base.port, username: base.username, password: base.password,
+        address: address, netmask: base.netmask, splitInclude: base.splitInclude, serverKeyFile: base.serverKeyFile,
+        caKeyFile: base.caKeyFile, dns: dns)
+    let end = FixtureTunnelDNS.run(slot: slot, limits: .fixture,
+        now: { Int64(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000_000) },
+        receive: { count, timeout in
+            var buffer = [UInt8](repeating: 0, count: count)
+            let result = fake_gateway_data_recv(gateway, &buffer, UInt32(count), Int32(clamping: timeout), 3)
+            switch result {
+            case let n where n > 0: return .bytes(Array(buffer[..<Int(n)]))
+            case 0: return .closed
+            case -ECANCELED: return .stopped
+            case -ETIMEDOUT: return .timedOut
+            default: return .failed
+            }
+        },
+        send: { bytes in
+            switch fake_gateway_data_send(gateway, bytes, UInt32(bytes.count), 5_000, 3) {
+            case 0: return .sent
+            case -ECANCELED: return .stopped
+            default: return .failed
+            }
+        },
+        event: { event in
+            let receipt: FixtureDNSReceipt
+            switch event {
+            case .answered(let nonce): receipt = .answered(nonce: nonce)
+            case .exhausted: receipt = .exhausted
+            }
+            return (try? LaneMessage(kind: .progress, body: receipt.body).write(to: 3)) != nil
+        })
+    switch end {
+    case .stopped, .disconnected, .closed: return
+    case .idle, .frameTimedOut, .invalidFrame, .receiveFailed, .sendFailed, .receiptFailed: throw FixtureFailure.gateway
+    }
 }
 
 func serve(_ setup: GatewaySetup) throws {
@@ -61,7 +179,7 @@ func serve(_ setup: GatewaySetup) throws {
         identityFile: setup.clientCertificate ? encrypted.path : nil)
     try LaneMessage(kind: .setup, body: JSONEncoder().encode(ready)).write(to: 3)
     func stop() throws {
-        let message = try LaneMessage.read(from: 3, deadline: .now.advanced(by: .seconds(120)))
+        let message = try LaneMessage.read(from: 3, deadline: .now.advanced(by: .seconds(setup.longHold == true ? 660 : 120)))
         guard message.kind == .stop else { throw FixtureFailure.protocolViolation }
         try LaneMessage.requireEnd(from: 3)
         fake_gateway_close_connection(gateway)
@@ -103,15 +221,20 @@ func serve(_ setup: GatewaySetup) throws {
     }
     let headers = """
     X-CSTP-Version: 1\r
-    X-CSTP-Address: 192.0.2.10\r
+    X-CSTP-Address: \(setup.assignedAddress.rawValue)\r
     X-CSTP-Netmask: 255.255.255.0\r
     X-CSTP-MTU: 1400\r
     X-CSTP-Keepalive: 60\r
     X-CSTP-DPD: 60\r
 
-    """
+    """ + FixtureSplitInclude.headers(setup.splitIncludes ?? []) + (setup.fixtureDNS == true ? GatewaySetup.fixtureDNSHeaders : "")
     guard headers.withCString({ fake_gateway_cstp_response(gateway, 200, $0) }) == 0 else { throw FixtureFailure.gateway }
     try LaneMessage(kind: .progress, body: Data("tunnel-established".utf8)).write(to: 3)
+    if setup.answerDNS == true {
+        try answerTunnelDNS(gateway, address: setup.assignedAddress.rawValue)
+        try stop()
+        return
+    }
     if setup.certificateMode == .reconnect {
         let trigger = try LaneMessage.read(from: 3, deadline: .now.advanced(by: .seconds(30)))
         guard trigger.kind == .progress, trigger.body == Data("reconnect".utf8) else { throw FixtureFailure.protocolViolation }
@@ -145,6 +268,90 @@ func selfTest() async throws {
         do { _ = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: configuration)); throw FixtureFailure.protocolViolation }
         catch FixtureFailure.configuration {}
     }
+    // Split includes: only the closed documentation prefixes, once each, without a fault mode.
+    for includes in [["198.51.100.0/24"], ["198.51.100.0/24", "203.0.113.0/24"], ["2001:db8:1::/64"], ["203.0.113.0/26"],
+                     ["203.0.113.32/27"], ["192.0.2.0/24"]] {
+        var configuration = base
+        configuration["splitIncludes"] = includes
+        let setup = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: configuration))
+        guard setup.splitIncludes?.map(\.rawValue) == includes else { throw FixtureFailure.protocolViolation }
+    }
+    // A second tunnel address, only beside split includes and from the closed set.
+    var second = base
+    second["splitIncludes"] = ["203.0.113.0/26"]
+    second["tunnelAddress"] = "192.0.2.11"
+    guard try GatewaySetup.decode(JSONSerialization.data(withJSONObject: second)).assignedAddress == .second,
+          try GatewaySetup.decode(JSONSerialization.data(withJSONObject: base)).assignedAddress == .first else {
+        throw FixtureFailure.protocolViolation
+    }
+    // The re-point case's second profile: the upper /27 with the second address.
+    var upper = base
+    upper["splitIncludes"] = ["203.0.113.32/27"]
+    upper["tunnelAddress"] = "192.0.2.11"
+    guard try GatewaySetup.decode(JSONSerialization.data(withJSONObject: upper)).assignedAddress == .second,
+          FixtureSplitInclude.thirdDocumentationUpper.header == "X-CSTP-Split-Include: 203.0.113.32/255.255.255.224\r\n" else {
+        throw FixtureFailure.protocolViolation
+    }
+    // Slot A's scoped DNS: only `true`, only beside split includes.
+    var pushed = base
+    pushed["splitIncludes"] = ["192.0.2.0/24"]
+    pushed["fixtureDNS"] = true
+    guard try GatewaySetup.decode(JSONSerialization.data(withJSONObject: pushed)).fixtureDNS == true,
+          GatewaySetup.fixtureDNSHeaders == "X-CSTP-DNS: 192.0.2.53\r\nX-CSTP-Split-DNS: a.fixture.test\r\n",
+          FixtureSplitInclude.firstDocumentation.header == "X-CSTP-Split-Include: 192.0.2.0/255.255.255.0\r\n" else {
+        throw FixtureFailure.protocolViolation
+    }
+    // In-tunnel answers: only `true`, only beside fixtureDNS.
+    var answering = pushed
+    answering["answerDNS"] = true
+    guard try GatewaySetup.decode(JSONSerialization.data(withJSONObject: answering)).answerDNS == true else {
+        throw FixtureFailure.protocolViolation
+    }
+    for refused in [["fixtureDNS": true], ["fixtureDNS": false, "splitIncludes": ["192.0.2.0/24"]],
+                    ["fixtureDNS": true, "splitIncludes": ["198.51.100.0/24"]],
+                    ["answerDNS": true, "splitIncludes": ["192.0.2.0/24"]],
+                    ["longHold": true, "splitIncludes": ["192.0.2.0/24"]],
+                    ["longHold": false, "fixtureDNS": true, "splitIncludes": ["192.0.2.0/24"]],
+                    ["answerDNS": false, "fixtureDNS": true, "splitIncludes": ["192.0.2.0/24"]]] as [[String: Any]] {
+        let configuration = base.merging(refused) { $1 }
+        do { _ = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: configuration)); throw FixtureFailure.protocolViolation }
+        catch FixtureFailure.configuration {}
+    }
+    // A prefix outside the closed set is refused, including another /27.
+    var unlisted = base
+    unlisted["splitIncludes"] = ["203.0.113.64/27"]
+    do { _ = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: unlisted)); throw FixtureFailure.protocolViolation }
+    catch is DecodingError {}
+    var unknownAddress = second
+    unknownAddress["tunnelAddress"] = "192.0.2.12"
+    do { _ = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: unknownAddress)); throw FixtureFailure.protocolViolation }
+    catch is DecodingError {}
+    for refused: [String: Any] in [["splitIncludes": []], ["splitIncludes": ["198.51.100.0/24", "198.51.100.0/24"]],
+                                   ["splitIncludes": ["198.51.100.0/24"], "certificateMode": "reconnect"],
+                                   ["tunnelAddress": "192.0.2.11"]] {
+        var configuration = base
+        configuration.merge(refused) { $1 }
+        do { _ = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: configuration)); throw FixtureFailure.protocolViolation }
+        catch FixtureFailure.configuration {}
+    }
+    for refused in [["203.0.113.0/25"], ["192.0.2.0/25"], ["2001:db8::/64"], ["2001:db8:1::/48"], ["198.51.100.0/255.255.255.0"]] {
+        var configuration = base
+        configuration["splitIncludes"] = refused
+        do { _ = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: configuration)); throw FixtureFailure.protocolViolation }
+        catch is DecodingError {}
+    }
+    guard FixtureSplitInclude.allCases.map(\.header) == ["X-CSTP-Split-Include: 192.0.2.0/255.255.255.0\r\n",
+                                                          "X-CSTP-Split-Include: 198.51.100.0/255.255.255.0\r\n",
+                                                          "X-CSTP-Split-Include: 203.0.113.0/255.255.255.0\r\n",
+                                                          "X-CSTP-Split-Include: 2001:db8:1::/64\r\n",
+                                                          "X-CSTP-Split-Include: 203.0.113.0/255.255.255.192\r\n",
+                                                          "X-CSTP-Split-Include: 203.0.113.32/255.255.255.224\r\n"],
+          FixtureSplitInclude.headers([.secondDocumentation, .thirdDocumentation])
+            == "X-CSTP-Split-Include: 198.51.100.0/255.255.255.0\r\nX-CSTP-Split-Include: 203.0.113.0/255.255.255.0\r\n",
+          FixtureSplitInclude.headers([.ipv6Documentation])
+            == "X-CSTP-Address-IP6: 2001:db8::10/64\r\nX-CSTP-Split-Include: 2001:db8:1::/64\r\n" else {
+        throw FixtureFailure.protocolViolation
+    }
     var unknown = base
     unknown["certificateMode"] = "unknown"
     do { _ = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: unknown)); throw FixtureFailure.protocolViolation }
@@ -174,11 +381,13 @@ if arguments.first == "--serve-live-questions" {
     exit(LiveGatewayMain.serve(directoryPath: arguments[1], stopOnEndOfInput: arguments.count == 3,
                                slots: LiveSlotConfiguration.questionSlots))
 }
-// --serve-live takes the state directory and, optionally, --stop-on-eof;
-// --setup-live takes --zeovpn PATH and the state directory; every other role
-// takes no argument.
-let liveArguments = arguments.first == FixtureRole.serveLive.rawValue
-    && (arguments.count == 2 || (arguments.count == 3 && arguments[2] == "--stop-on-eof"))
+// --serve-live takes the state directory and, optionally and in this order,
+// --stop-on-eof, --push-dns and --answer-dns (only after --push-dns); --setup-live takes --zeovpn PATH and the
+// state directory; every other role takes no argument.
+let liveOptions = Array(arguments.dropFirst(2))
+let liveArguments = arguments.first == FixtureRole.serveLive.rawValue && arguments.count >= 2
+    && [[], ["--stop-on-eof"], ["--push-dns"], ["--stop-on-eof", "--push-dns"], ["--push-dns", "--answer-dns"],
+        ["--stop-on-eof", "--push-dns", "--answer-dns"]].contains(liveOptions)
 let setupArguments = arguments.first == FixtureRole.setupLive.rawValue && arguments.count == 4
     && arguments[1] == "--zeovpn" && arguments[2].hasPrefix("/") && arguments[3].hasPrefix("/")
 guard let first = arguments.first, let role = FixtureRole(rawValue: first),
@@ -186,7 +395,9 @@ guard let first = arguments.first, let role = FixtureRole(rawValue: first),
     emit("fail", "invalid-role"); exit(64)
 }
 if role == .serveLive {
-    exit(LiveGatewayMain.serve(directoryPath: arguments[1], stopOnEndOfInput: arguments.count == 3))
+    exit(LiveGatewayMain.serve(directoryPath: arguments[1], stopOnEndOfInput: liveOptions.contains("--stop-on-eof"),
+                               pushDNS: liveOptions.contains("--push-dns"),
+                               answerDNS: liveOptions.contains("--answer-dns")))
 }
 if role == .setupLive {
     guard let fixture = Bundle.main.executableURL?.resolvingSymlinksInPath().path else {

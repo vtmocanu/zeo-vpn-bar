@@ -83,9 +83,16 @@ struct OpenConnectRuntimeStack {
     let tunnelFrames: TunnelFrameCapture
     let identityFiles: LaneIdentityFileSystem
     let sentinels: LaneProfileSentinels
+    #if ZEOVPN_ROUTE_SLICE
+    /// The route-slice helper's in-memory routing table.
+    var routes: IntegrationRouteTable?
+    #endif
 
     @MainActor
-    static func make(gateway: EngineGateway) async throws -> OpenConnectRuntimeStack {
+    static func make(
+        gateway: EngineGateway,
+        makeProfileStore: (ProfileStorePaths) -> ProfileStore = { ProfileStore(paths: $0) }
+    ) async throws -> OpenConnectRuntimeStack {
         let interfaces = LaneInterfaces()
         let arguments = ChildArgumentCapture()
         let events = EngineEventCapture()
@@ -96,6 +103,9 @@ struct OpenConnectRuntimeStack {
         final class ProcessBox: @unchecked Sendable {
             var value: LaneProcesses?
             var fixture: LaneRunnerFixture?
+            #if ZEOVPN_ROUTE_SLICE
+            var routes: IntegrationRouteTable?
+            #endif
         }
         let box = ProcessBox()
         let sandbox = try HelperSandbox(fileSystem: identityFiles, engineEnvironment: { base in
@@ -107,7 +117,7 @@ struct OpenConnectRuntimeStack {
             let anchor = directory.appendingPathComponent("stage")
             try FileManager.default.createDirectory(at: anchor, withIntermediateDirectories: false,
                 attributes: [.posixPermissions: NSNumber(value: 0o755)])
-            return EngineEnvironment(
+            var environment = EngineEnvironment(
                 staging: RunnerStager(source: fixture.executable.path,
                     directory: anchor.appendingPathComponent("runners").path,
                     owner: getuid(), group: getgid(), anchor: anchor.path,
@@ -115,6 +125,17 @@ struct OpenConnectRuntimeStack {
                 interfaces: interfaces, addresses: LaneAddressTable(), directory: LaneIdentityDirectory(),
                 processes: processes, channels: CapturingTunnelChannels(capture: tunnelFrames), scheduler: ThreadEngineScheduler()
             )
+            #if ZEOVPN_ROUTE_SLICE
+            // A route-slice helper proves its gateway's route and applies
+            // pushed routes before it reports up.
+            let presence = IntegrationInterfacePresence(interfaces: interfaces)
+            let routes = IntegrationRouteTable(isOpen: { presence.isOpen(index: $0) })
+            box.routes = routes
+            environment.routes = routes
+            environment.interfacePresence = presence
+            environment.networkSnapshot = IntegrationNetworkSnapshot()
+            #endif
+            return environment
         })
         let processes = try #require(box.value)
         let base = URL(fileURLWithPath: sandbox.base)
@@ -122,7 +143,7 @@ struct OpenConnectRuntimeStack {
         let launcher = AuthRunnerLauncher(executable: fixture.executable, verifier: fixture.verifier,
             didSpawn: { arguments.capture($0, role: "auth") })
         let paths = ProfileStorePaths(baseDirectory: base.appendingPathComponent("app"))
-        let store = ProfileStore(paths: paths)
+        let store = makeProfileStore(paths)
         try await store.load()
         let credentials = CredentialStore(backend: InMemoryCredentialBackend())
         let adapter = OpenConnectAdapter(profileStore: store, paths: paths, launcher: launcher)
@@ -133,11 +154,14 @@ struct OpenConnectRuntimeStack {
             helperStatusSource: LaneHelperStatusSource(client: client),
             adapters: EngineAdapterRegistry(adapters: [CapturingAdapter(wrapped: adapter, capture: events)]),
             clock: ContinuousClock(), timeouts: .default, engineService: client))
-        let world = OpenConnectRuntimeStack(sandbox: sandbox, processes: processes, interfaces: interfaces,
+        var world = OpenConnectRuntimeStack(sandbox: sandbox, processes: processes, interfaces: interfaces,
             profileStore: store, coordinator: model.coordinator, profileID: IntegrationFixtures.idA,
             credentials: credentials, adapter: adapter, paths: paths, client: client, model: model,
             arguments: arguments, events: events, tunnelFrames: tunnelFrames, identityFiles: identityFiles,
             sentinels: LaneProfileSentinels())
+        #if ZEOVPN_ROUTE_SLICE
+        world.routes = box.routes
+        #endif
         try await world.addProfile(gateway: gateway, id: world.profileID)
         await model.start()
         return world

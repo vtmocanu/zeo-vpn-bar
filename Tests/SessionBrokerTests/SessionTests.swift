@@ -94,8 +94,9 @@ final class OutputCollector: @unchecked Sendable {
         return finished
     }
 
-    /// Blocks: call through `offPool`.
-    func wait(timeout: Double = 30, _ predicate: ([String: Any]) -> Bool) -> Line? {
+    /// Blocks: call through `offPool`. Returns as soon as the line is there; the
+    /// limit only ends a broken session's wait, and matches `outcome`'s.
+    func wait(timeout: Double = 90, _ predicate: ([String: Any]) -> Bool) -> Line? {
         condition.lock()
         defer { condition.unlock() }
         let deadline = Date().addingTimeInterval(timeout)
@@ -134,8 +135,11 @@ final class SessionHarness: @unchecked Sendable {
 
     /// `lane` is the body of the stub lane script. `$dir` is its copy's
     /// directory; `cleanup` removes it as the real lane does when it finishes.
+    /// `fixtureDNS` is the manifest's `fixtureDNS` value (JSON), staged as
+    /// tests may before the case is supported.
     init(lane: String, phases: String = "root,helper", quiescence: QuiescenceChecking = QuietQuiescence(),
-         scanner: FakeScanner = FakeScanner(), laneLimits: LaneLimits = SessionHarness.laneLimits) throws {
+         scanner: FakeScanner = FakeScanner(), laneLimits: LaneLimits = SessionHarness.laneLimits,
+         fixtureDNS: String? = nil) throws {
         fixture = try StagingFixture()
         let script = """
         #!/bin/sh
@@ -146,8 +150,12 @@ final class SessionHarness: @unchecked Sendable {
         try fixture.product(.lane, Data(script.utf8))
         var manifest = String(decoding: fixture.manifestBytes(), as: UTF8.self)
         manifest = manifest.replacingOccurrences(of: #""phases":"root,helper""#, with: #""phases":"\#(phases)""#)
+        if let fixtureDNS {
+            manifest = manifest.replacingOccurrences(of: #""lanes":"#, with: #""fixtureDNS":\#(fixtureDNS),"lanes":"#)
+        }
         parent = try StagingParent(policy: fixture.policy)
-        staging = try SessionStaging.create(parent: parent, manifestBytes: Array(manifest.utf8))
+        staging = try SessionStaging.create(parent: parent, manifestBytes: Array(manifest.utf8),
+                                            allowFixtureDNS: fixtureDNS != nil)
         var commands: [Int32] = [-1, -1]
         var out: [Int32] = [-1, -1]
         #expect(pipe(&commands) == 0)

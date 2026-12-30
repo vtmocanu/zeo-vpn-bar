@@ -164,7 +164,7 @@ func futureSchemaVersionDegrades() throws {
     let sandbox = try LeaseStoreSandbox()
     try sandbox.prepareRoot()
     try sandbox.makePrivateDirectory(sandbox.leasesPath + "/" + leaseOne.rawValue)
-    try sandbox.writeJournal(journalText(schemaVersion: 3, leases: [(leaseOne, profileA, operationID(1), "active")]))
+    try sandbox.writeJournal(journalText(schemaVersion: LeaseJournalSnapshot.currentSchemaVersion + 1, leases: [(leaseOne, profileA, operationID(1), "active")]))
     try expectDegraded(sandbox, reportedLeases: [leaseOne])
 }
 

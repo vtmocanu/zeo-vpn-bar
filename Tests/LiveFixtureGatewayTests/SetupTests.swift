@@ -979,6 +979,45 @@ struct LiveSetupProcessTests {
         #expect(Self.gone(pid))
     }
 
+    @Test func readyLinesAndABurstInOneReadAreStillReady() throws {
+        let directory = try TemporaryStateDirectory()
+        let burst = directory.path + "/burst"
+        let ready = "{\"event\":\"ready\",\"pin\":\"pin-sha256:a\",\"port\":1,\"slot\":\"A\"}\n"
+            + "{\"event\":\"ready\",\"pin\":\"pin-sha256:b\",\"port\":2,\"slot\":\"B\"}\n"
+        try Data((ready + String(repeating: "x\n", count: 15_000)).utf8).write(to: URL(fileURLWithPath: burst))
+        let fixture = try Self.script(directory, "burst-fixture", "cat '\(burst)'\nexec /bin/sleep 30")
+        let tools = LiveSetupProcessTools(zeovpnPath: fixture, fixturePath: fixture, readyMilliseconds: 10_000)
+        #expect(tools.startFixture(stateDirectory: directory.path) == .ready(["A": "pin-sha256:a", "B": "pin-sha256:b"]))
+        let pid = try #require(tools.fixtureProcessID)
+        #expect(tools.stopFixture())
+        #expect(Self.gone(pid))
+    }
+
+    @Test func anOverlongUnfinishedLineIsNotReady() throws {
+        let directory = try TemporaryStateDirectory()
+        let long = directory.path + "/long"
+        try Data(String(repeating: "x", count: 20_000).utf8).write(to: URL(fileURLWithPath: long))
+        let fixture = try Self.script(directory, "long-fixture", "cat '\(long)'\nexec /bin/sleep 30")
+        let tools = LiveSetupProcessTools(zeovpnPath: fixture, fixturePath: fixture, readyMilliseconds: 10_000)
+        let start = tools.now()
+        #expect(tools.startFixture(stateDirectory: directory.path) == .failed(reason: "not-ready", cleanedUp: true))
+        #expect(tools.now() - start < 5_000, "the line bound ends the wait, not the deadline")
+        #expect(tools.fixtureProcessID == nil)
+    }
+
+    @Test func anOverlongFinishedLineIsNotReady() throws {
+        let directory = try TemporaryStateDirectory()
+        let long = directory.path + "/long-line"
+        let ready = "{\"event\":\"ready\",\"pin\":\"pin-sha256:a\",\"port\":1,\"slot\":\"A\"}\n"
+        try Data((ready + String(repeating: "x", count: 20_000) + "\n").utf8).write(to: URL(fileURLWithPath: long))
+        let fixture = try Self.script(directory, "long-line-fixture", "cat '\(long)'\nexec /bin/sleep 30")
+        let tools = LiveSetupProcessTools(zeovpnPath: fixture, fixturePath: fixture, readyMilliseconds: 10_000)
+        let start = tools.now()
+        #expect(tools.startFixture(stateDirectory: directory.path) == .failed(reason: "not-ready", cleanedUp: true))
+        #expect(tools.now() - start < 5_000, "the line bound ends the wait, not the deadline")
+        #expect(tools.fixtureProcessID == nil)
+    }
+
     @Test func aFixtureThatNeverBecomesReadyIsStoppedAndReaped() throws {
         let directory = try TemporaryStateDirectory()
         // Ignores end of input, so stopping it needs a signal.

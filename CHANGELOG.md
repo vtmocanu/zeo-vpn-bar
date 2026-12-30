@@ -18,6 +18,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 - CI repository secret scan: a pinned, checksum-verified `gitleaks` binary scans full history, including merge resolutions, with its own planted-key self-controls (`Scripts/scan-secrets.sh`).
 - A local, name-free private-content scanner (`Scripts/check-private-content.sh`) that checks file contents, paths, commit messages, and author/committer identities against a pattern file kept outside the repository, ahead of the repository going public; its self-test also runs in CI with fake literals only (`private-content-scanner` job).
 - A `zeovpn` command-line tool in `Contents/Helpers` reads the running app's state from a terminal: `zeovpn status [--json]`, `zeovpn logs [--follow] [--json] [PROFILE]`, and `zeovpn connect` / `zeovpn disconnect PROFILE`, which wait for the final state, with distinct exit statuses. It talks only to the running app over a same-user socket and never to the privileged helper. See [Usage](docs/usage.md#command-line).
+- In builds that apply VPN DNS, `zeovpn status` shows each connection's DNS state, why it is held, and which pushed servers or domains were left out. See [Usage](docs/usage.md#command-line).
 - `zeovpn profile add` creates an OpenConnect profile from settings that are not secret (name, protocol, endpoints, username, server pins), through the editor's own checks and Save; passwords and certificates are still added in the app. See [Usage](docs/usage.md#command-line).
 - `zeovpn helper install` and `zeovpn helper remove` install and remove the privileged helper exactly as the app's Install Helper and Remove Helper do, and wait for the result with distinct exit statuses for scripts: `install --no-wait` exits 4 when macOS needs approval in System Settings, and removal is refused while any profile has an attempt. `zeovpn status --json` reports the helper state as a machine token. Concurrent installs from the window and commands now register once. See [Usage](docs/usage.md#command-line).
 - `zeovpn helper resume` resumes a paused helper exactly as the app's Resume Helper does. A helper installed again after a removal comes back paused, so `zeovpn helper install` now ends refused (exit 5) with the helper `paused` and names the resume command, instead of failing. See [Usage](docs/usage.md#command-line) and issue #31.
@@ -46,6 +47,10 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 - Once the app accepts a quit (the menu's Quit or `zeovpn quit`), it starts no new connection from the menu or the tool until it exits; the menu says the app is quitting.
 - The cleanup manifest schema moved to v2 to add a lease-intent ledger. An older build reads a v2 manifest as corrupt.
 - Display names and credential-slot labels reject U+2028 and U+2029. A schema-v1 store that already holds such a name now loads in recovery; if its backup holds the same name, diagnostic export is the only recovery path.
+
+### Fixed
+
+- Quit in the popover and `zeovpn quit` end the app also while a form, a sheet or a dialog is open. Before, the app could keep running and refuse every new connection until it was restarted. A quit request from macOS is no longer ignored because of a sheet or a confirmation dialog that is already open; the panel for exporting a diagnostic file is not covered. Quit and ⌘Q now ask first if a form has unsaved changes. See [Settings and notifications](docs/usage.md#settings-and-notifications).
 
 ### Known limitations
 
