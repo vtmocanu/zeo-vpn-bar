@@ -60,6 +60,34 @@ struct RouteReportDisplayTests {
         }
     }
 
+    @Test("what the user left out is named apart from what the gateway excludes")
+    func leftOutByUser() throws {
+        func prefix(_ text: String) -> IPPrefix { IPPrefix(rawValue: text)! }
+        let plan = try EngineNetworkReport.DNSPlan(servers: [IPAddressLiteral(rawValue: "192.0.2.53")!], matchDomainCount: 1, skippedServers: [
+            .init(server: IPAddressLiteral(rawValue: "198.51.100.53")!, reason: .excluded),
+            .init(server: IPAddressLiteral(rawValue: "203.0.113.53")!, reason: .excluded),
+        ])
+        let full = try EngineNetworkReport(
+            installedRouteCount: 1, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0,
+            skipped: [.init(prefix: prefix("198.51.100.0/25"), reason: .excluded), .init(prefix: prefix("203.0.113.0/24"), reason: .excluded)],
+            skippedOverflow: 0, dnsServersNotApplied: 1, dnsDomainsNotApplied: 1, failure: nil, dns: .configured, dnsPlan: plan,
+            leftOutRoutes: [prefix("192.0.2.128/25"), prefix("198.51.100.0/24")])
+        let shown = RouteReportDisplay(full, ended: false)
+        #expect(shown.leftOut == "Left out by you: 192.0.2.128/25, 198.51.100.0/24")
+        #expect(shown.skipped == ["198.51.100.0/25: left out by you", "203.0.113.0/24: excluded by the gateway"])
+        #expect(shown.dnsSkipped == ["198.51.100.53: in a route you left out", "203.0.113.53: excluded by the gateway"])
+        #expect(RouteReportDisplay(try report(), ended: false).leftOut == nil)
+        for failure in [EngineNetworkReport.Failure.leftOutRouted, .unreadable, .routesUnverified] {
+            let failed = try EngineNetworkReport(
+                installedRouteCount: 1, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0,
+                skipped: [.init(prefix: prefix("198.51.100.0/25"), reason: .excluded)], skippedOverflow: 0, dnsServersNotApplied: 0,
+                dnsDomainsNotApplied: 0, failure: failure, leftOutRoutes: [prefix("198.51.100.0/24")])
+            let shown = RouteReportDisplay(failed, ended: true)
+            #expect(shown.leftOut == "Requested exclusions: 198.51.100.0/24" && shown.failure != nil)
+            #expect(shown.skipped == ["198.51.100.0/25: exclusion requested by you"])
+        }
+    }
+
     @Test("live and ended wording, skipped lines with overflow, DNS not applied, failure")
     func wording() throws {
         let skipped = (0..<32).map { EngineNetworkReport.Skipped(prefix: IPPrefix(rawValue: "198.51.100.\($0)/32")!, reason: .localNetwork) }

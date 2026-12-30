@@ -11,6 +11,9 @@ struct RouteReportDisplay: Equatable, Sendable {
     /// "Routes applied: …" while up; "Last attempt applied: …" once ended.
     let applied: String
     let skipped: [String]
+    /// The ranges the user leaves out, as the helper was asked. After a
+    /// failure they are only named as requested: nothing proves the result.
+    let leftOut: String?
     /// Only when the helper sent no DNS state: the metadata counts alone.
     let dnsNotApplied: String?
     let dnsState: String?
@@ -25,14 +28,22 @@ struct RouteReportDisplay: Equatable, Sendable {
             + Self.plural(Int(report.protectionRouteCount), "protection route") + ", "
             + Self.plural(Int(report.reusedHostRouteCount), "reused host route")
         applied = (ended ? "Last attempt applied: " : "Routes applied: ") + counts
-        var skipped = report.skipped.map { $0.prefix.rawValue + ": " + Self.reason($0, profileNames: profileNames) }
+        let userRanges = report.leftOutRoutes
+        leftOut = userRanges.isEmpty ? nil : (report.failure == nil ? "Left out by you: " : "Requested exclusions: ") + userRanges.map(\.rawValue).joined(separator: ", ")
+        var skipped = report.skipped.map { skip in
+            let byUser = skip.reason == .excluded && userRanges.contains { $0.contains(skip.prefix) }
+            return skip.prefix.rawValue + ": " + (byUser ? (report.failure == nil ? "left out by you" : "exclusion requested by you") : Self.reason(skip, profileNames: profileNames))
+        }
         if report.skippedOverflow > 0 { skipped.append("and \(report.skippedOverflow) more skipped") }
         self.skipped = skipped
         let servers = Int(report.dnsServersNotApplied), domains = Int(report.dnsDomainsNotApplied)
         dnsNotApplied = report.dns != nil || servers + domains == 0 ? nil
             : "DNS not applied: " + Self.plural(servers, "server") + ", " + Self.plural(domains, "domain")
         dnsState = report.dns.map { Self.dnsState($0, plan: report.dnsPlan, hold: report.dnsHold, ended: ended) }
-        dnsSkipped = (report.dnsPlan?.skippedServers ?? []).map { $0.server.rawValue + ": " + Self.reason($0.reason) }
+        dnsSkipped = (report.dnsPlan?.skippedServers ?? []).map { skip in
+            let byUser = skip.reason == .excluded && userRanges.contains { $0.contains(skip.server) }
+            return skip.server.rawValue + ": " + (byUser ? "in a route you left out" : Self.reason(skip.reason))
+        }
             + report.dnsSkippedDomains.map { Self.domainText($0.domain) + ": " + Self.reason($0.reason) }
         // Neutral: the failure may follow a successful apply (a reconnect).
         failure = report.failure.map { "Route plan failed: " + Self.failure($0) }
@@ -143,6 +154,7 @@ struct RouteReportDisplay: Equatable, Sendable {
         case .takeoverFailed: "a route another profile released could not be taken over"
         case .routesLost: "a VPN route was removed or replaced, so the VPN was disconnected; reconnect to restore it"
         case .routesUnverified: "the VPN routes could not be checked, so the VPN was disconnected; reconnect to try again"
+        case .leftOutRouted: "a route you left out was still on this VPN, so the VPN was disconnected; reconnect to try again"
         }
     }
 }

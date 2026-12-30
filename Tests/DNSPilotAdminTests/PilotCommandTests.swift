@@ -36,11 +36,12 @@ private final class Sandbox {
         }).run(arguments)
     }
 
-    func propose(_ profile: String = profileA, uid: UInt32 = 501, domains: [String] = ["corp.example"], mode: mode_t = 0o600) throws {
+    func propose(_ profile: String = profileA, uid: UInt32 = 501, domains: [String] = ["corp.example"], servers: [String] = ["198.51.100.53"],
+                 mode: mode_t = 0o600) throws {
         let subject = try #require(DNSPilotSubject(
             profileID: ProfileID(rawValue: profile)!, endpoint: try VPNEndpoint(host: "vpn.example.com", port: 443),
             serverPin: ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!,
-            servers: [IPAddressLiteral(rawValue: "198.51.100.53")!], domains: domains.map { DNSDomain(rawValue: $0)! }))
+            servers: servers.map { IPAddressLiteral(rawValue: $0)! }, domains: domains.map { DNSDomain(rawValue: $0)! }))
         let path = pilot + "/" + DNSPilotProposal.fileName(for: profile)
         try? FileManager.default.removeItem(atPath: path)
         let bytes = try #require(DNSPilotProposal(uid: uid, proposedAt: now, subject: subject)).encoded()
@@ -315,6 +316,20 @@ struct PilotCommandTests {
         try box.propose()
         try box.propose(profileC, domains: ["other.example"])
         #expect(box.run("renew", profileA, profileB) == 1 && box.grant == standing)
+    }
+
+    @Test("a waiting request with fewer servers than approved, as after a route was switched off, is not renewed")
+    func renewAgainstFewerServers() throws {
+        let box = try Sandbox()
+        try box.propose(servers: ["198.51.100.53", "203.0.113.53"])
+        box.answers = ["yes"]
+        #expect(box.run("approve", "--days", "1") == 0)
+        let approved = box.grant
+        try box.propose(servers: ["198.51.100.53"])
+        let before = box.files
+        #expect(box.run("renew", profileA) == 1 && box.grant == approved && box.files == before)
+        try box.propose(servers: ["198.51.100.53", "203.0.113.53"])
+        #expect(box.run("renew", profileA) == 0)
     }
 
     @Test("renew needs a record of the same user for every profile, and leaves no approved profile out")

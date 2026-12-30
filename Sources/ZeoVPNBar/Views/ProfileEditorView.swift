@@ -10,11 +10,13 @@ extension ProfileEditor: Identifiable {}
 enum ProfileEditorTab: CaseIterable, Hashable {
     case general
     case signInAndTrust
+    case routes
 
     var title: String {
         switch self {
         case .general: "General"
         case .signInAndTrust: "Sign-in and trust"
+        case .routes: "Routes"
         }
     }
 
@@ -23,6 +25,7 @@ enum ProfileEditorTab: CaseIterable, Hashable {
         switch field {
         case .displayName, .menuBarLabel, .endpointCount, .host, .port, .duplicate, .username, .gpEntry: self = .general
         case .authGroup, .serverPinCount, .serverPin, .clientIdentity: self = .signInAndTrust
+        case .leftOutRoutes: self = .routes
         }
     }
 }
@@ -55,7 +58,7 @@ struct ProfileEditorView: View {
             // Every tab stays mounted: leaving Sign-in and trust must not
             // cancel a certificate import that waits for its passphrase.
             ZStack {
-                ForEach(ProfileEditorTab.allCases, id: \.self) { item in
+                ForEach(editor.tabs, id: \.self) { item in
                     ScrollView {
                         content(of: item)
                             .padding(.horizontal, 28)
@@ -100,7 +103,7 @@ struct ProfileEditorView: View {
                     .foregroundStyle(.secondary)
             }
             HStack(spacing: 22) {
-                ForEach(ProfileEditorTab.allCases, id: \.self) { item in tabButton(item) }
+                ForEach(editor.tabs, id: \.self) { item in tabButton(item) }
             }
             .accessibilityElement(children: .contain)
             .accessibilityAddTraits(.isTabBar)
@@ -150,6 +153,7 @@ struct ProfileEditorView: View {
         switch item {
         case .general: general
         case .signInAndTrust: signInAndTrust
+        case .routes: LeftOutRoutesSection(editor: editor)
         }
     }
 
@@ -297,7 +301,7 @@ struct ProfileEditorView: View {
     /// certificate whose import failed.
     private func showMarkedTab() {
         if editor.fieldErrors.isEmpty, editor.pendingCertificateFile != nil { tab = .signInAndTrust }
-        guard !hasErrors(tab), let marked = ProfileEditorTab.allCases.first(where: hasErrors) else { return }
+        guard !hasErrors(tab), let marked = editor.tabs.first(where: hasErrors) else { return }
         tab = marked
     }
 }

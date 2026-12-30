@@ -62,6 +62,9 @@ final class SupervisedEngine: @unchecked Sendable {
         let pin: ServerPin
     }
     let dnsSubject: DNSSubject?
+    /// The ranges the start request leaves out, for the attempt's whole life:
+    /// an edit of the profile takes effect at the next connect.
+    let leftOutRoutes: [IPPrefix]
     private var networkReportValue: RouteSliceApplier.Report?
     /// What the route plan installed in this attempt, refreshed by every
     /// takeover. Kept once applying succeeded, even if publication or a
@@ -180,10 +183,12 @@ final class SupervisedEngine: @unchecked Sendable {
         gatewayAddress: IPAddressLiteral,
         handoff: EngineStartHandoff,
         routeSlice: Bool = false,
-        dnsSubject: DNSSubject? = nil
+        dnsSubject: DNSSubject? = nil,
+        leftOutRoutes: [IPPrefix] = []
     ) {
         self.routeSlice = routeSlice
         self.dnsSubject = dnsSubject
+        self.leftOutRoutes = leftOutRoutes
         self.leaseID = leaseID
         self.profileID = profileID
         self.attemptID = attemptID
@@ -360,11 +365,25 @@ final class SupervisedEngine: @unchecked Sendable {
                 unreadableRouteChecks = 0
                 return false
             case .lost: failure = .routesLost
+            case .leftOutRouted: failure = .leftOutRouted
             case .unreadable:
                 unreadableRouteChecks += 1
                 guard unreadableRouteChecks >= 2 else { return false }
                 failure = .routesUnverified
             }
+            if networkFailureValue == nil { networkFailureValue = failure }
+            decided = .some(.networkApplyFailed)
+            return true
+        }
+    }
+
+    /// Ends the connected attempt because a change to its routes could not be
+    /// proven to keep a left-out range off the tunnel. True as in
+    /// `claimEnd(after:)`. A reconnect under way does not save it: the routes
+    /// are changed already.
+    func claimEnd(unproven failure: RouteSliceApplier.Failure) -> Bool {
+        lock.withLock {
+            guard !stopRequested, decided == nil, stage == .up || stage == .reconnecting else { return false }
             if networkFailureValue == nil { networkFailureValue = failure }
             decided = .some(.networkApplyFailed)
             return true

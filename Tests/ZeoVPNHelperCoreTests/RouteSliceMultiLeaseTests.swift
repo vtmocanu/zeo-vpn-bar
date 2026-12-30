@@ -106,10 +106,10 @@ private final class MultiLeaseRig {
     /// Starts the member's slice engine and pushes `up` without waiting for
     /// the apply.
     @discardableResult
-    func start(_ member: Member, v4: [String], v6: [String] = [], v6Excludes: [String] = []) async throws -> FakeRunner {
+    func start(_ member: Member, v4: [String], v6: [String] = [], v6Excludes: [String] = [], leftOut: [String] = []) async throws -> FakeRunner {
         let index = fixture.harness.processes.launches.count
         guard case .success = fixture.supervisor.start(
-            try startRequest(member.lease, profile: member.profile, attempt: member.attempt, gateway: member.gateway),
+            try startRequest(member.lease, profile: member.profile, attempt: member.attempt, gateway: member.gateway, leftOut: leftOut),
             connection: fixture.connection, routeSlice: true) else { throw LeaseTestError.unexpectedBody }
         let runner = try #require(await fixture.launchedRunner(index))
         runners[member.lease.leaseID] = runner
@@ -121,8 +121,9 @@ private final class MultiLeaseRig {
 
     /// As `start`, then waits until the engine is up or exited.
     @discardableResult
-    func connect(_ member: Member, v4: [String], v6: [String] = [], v6Excludes: [String] = []) async throws -> EngineStatusResult? {
-        try await start(member, v4: v4, v6: v6, v6Excludes: v6Excludes)
+    func connect(_ member: Member, v4: [String], v6: [String] = [], v6Excludes: [String] = [],
+                 leftOut: [String] = []) async throws -> EngineStatusResult? {
+        try await start(member, v4: v4, v6: v6, v6Excludes: v6Excludes, leftOut: leftOut)
         _ = await eventually { [.up, .exited].contains(status(member)?.engineState) }
         return status(member)
     }
@@ -802,6 +803,122 @@ struct RouteStandingTests {
         #expect(table.splitRoutes(leaseID: a.lease.leaseID, attemptID: a.attempt) == [v4])
         #expect(table.splitRoutes(leaseID: a.lease.leaseID, attemptID: b.attempt) == nil)
         #expect(table.splitRoutes(leaseID: b.lease.leaseID, attemptID: b.attempt) == nil)
+    }
+}
+
+@Suite("Route slice: routes the user leaves out, through the supervisor", .timeLimit(.minutes(1)))
+struct LeftOutRouteEngineTests {
+    private func row(_ text: String, index: UInt32) -> KernelRoute {
+        KernelRoute(prefix: prefix(text), gateway: .link(index: index), interfaceIndex: index, flags: UInt32(RTF_UP | RTF_STATIC))
+    }
+
+    @Test("the rest of the pushed route is installed, the report names what was left out, and a stop removes every row")
+    func connect() async throws {
+        let rig = try MultiLeaseRig()
+        let a = try rig.member(1, profileA)
+        let status = try #require(try await rig.connect(a, v4: ["198.51.100.0/24"], leftOut: ["198.51.100.0/25"]))
+        #expect(status.engineState == .up && status.network?.installedRouteCount == 1)
+        #expect(status.network?.leftOutRoutes == [prefix("198.51.100.0/25")])
+        #expect(rig.adds.dropFirst() == [try rig.link("198.51.100.128/25", a)])
+        await rig.disconnect(a)
+        #expect(rig.routes.rows == [RouteTableDouble.row(for: defaultRoute)])
+    }
+
+    @Test("a VPN with every route left out is up without one")
+    func everything() async throws {
+        let rig = try MultiLeaseRig()
+        let a = try rig.member(1, profileA)
+        let status = try #require(try await rig.connect(a, v4: ["198.51.100.0/24"], leftOut: ["198.51.100.0/24"]))
+        #expect(status.engineState == .up && status.network?.installedRouteCount == 0 && status.network?.failure == nil)
+        #expect(rig.routes.rows == [RouteTableDouble.row(for: defaultRoute)])
+    }
+
+    @Test("when the other VPN leaves, only the part the user kept is taken over")
+    func takeover() async throws {
+        let rig = try MultiLeaseRig()
+        let a = try rig.member(1, profileA), b = try rig.member(2, profileB)
+        try await rig.connect(a, v4: ["198.51.100.0/26", "198.51.100.64/26"])
+        try await rig.connect(b, v4: ["198.51.100.0/25"], leftOut: ["198.51.100.0/26"])
+        await rig.disconnect(a)
+        let taken = RouteTableDouble.row(for: try rig.link("198.51.100.64/26", b))
+        #expect(await eventually { rig.routes.rows.contains(taken) })
+        #expect(rig.status(b)?.engineState == .up && rig.status(b)?.network?.leftOutRoutes == [prefix("198.51.100.0/26")])
+        #expect(rig.routes.rows.filter { $0.interfaceIndex == taken.interfaceIndex } == [taken])
+    }
+
+    @Test("a takeover that cannot be proven ends that attempt at once: a left-out range on the tunnel, or no answer; also while it reconnects",
+          arguments: [false, true], [false, true])
+    func unprovenTakeover(unreadable: Bool, reconnecting: Bool) async throws {
+        let rig = try MultiLeaseRig()
+        let a = try rig.member(1, profileA), b = try rig.member(2, profileB)
+        try await rig.connect(a, v4: ["198.51.100.64/26"])
+        try await rig.connect(b, v4: ["198.51.100.0/25"], leftOut: ["198.51.100.0/26"])
+        let taken = try rig.link("198.51.100.64/26", b), routes = rig.routes
+        let inside = row("198.51.100.16/28", index: try rig.tunnel(b))
+        let added = Counter(), reads = Counter()
+        routes.onAdd = { request in
+            guard request == taken, added.next() == 1 else { return }
+            guard unreadable else { return routes.place(inside) }
+            // The read back of the added route still answers; the proof after it does not.
+            routes.onRoutes = { if reads.next() == 1 { routes.failures[.routes] = .timedOut } }
+        }
+        if reconnecting {
+            try #require(rig.runners[b.lease.leaseID]).push(.reconnecting)
+            #expect(await eventually { rig.status(b)?.engineState == .reconnecting })
+        }
+        await rig.disconnect(a)
+        #expect(await eventually { rig.status(b)?.exitReason == .networkApplyFailed })
+        #expect(rig.status(b)?.network?.failure == (unreadable ? .unreadable : .leftOutRouted))
+        routes.onRoutes = nil
+        routes.failures[.routes] = nil
+    }
+
+    @Test("a row on the tunnel inside a left-out range ends the attempt before it is up")
+    func beforeUp() async throws {
+        let rig = try MultiLeaseRig()
+        let a = try rig.member(1, profileA)
+        let runner = try await rig.start(a, v4: [], leftOut: ["198.51.100.0/25"])
+        _ = runner
+        #expect(await eventually { rig.status(a)?.engineState == .up })
+        await rig.disconnect(a)
+
+        let b = try rig.member(2, profileB)
+        for unit in LeaseJournalSnapshot.interfaceUnits.prefix(8) { rig.routes.place(row("198.51.100.16/28", index: 1_000 + UInt32(unit))) }
+        try await rig.connect(b, v4: ["198.51.100.0/24"], leftOut: ["198.51.100.0/25"])
+        #expect(await eventually { rig.status(b)?.engineState == .exited })
+        #expect(rig.status(b)?.exitReason == .networkApplyFailed && rig.status(b)?.network?.failure == .leftOutRouted)
+    }
+
+    @Test("a row that appears there later ends that attempt only")
+    func whileConnected() async throws {
+        let rig = try MultiLeaseRig(routeCheckInterval: .milliseconds(40))
+        let a = try rig.member(1, profileA), b = try rig.member(2, profileB)
+        try await rig.connect(a, v4: ["198.51.100.0/24"], leftOut: ["198.51.100.0/25"])
+        try await rig.connect(b, v4: ["203.0.113.128/25"])
+        rig.routes.place(row("198.51.100.16/28", index: try rig.tunnel(a)))
+        #expect(await eventually { rig.status(a)?.engineState == .exited })
+        #expect(rig.status(a)?.exitReason == .networkApplyFailed && rig.status(a)?.network?.failure == .leftOutRouted)
+        #expect(rig.status(b)?.engineState == .up && rig.status(b)?.network?.failure == nil)
+    }
+
+    @Test("a reconnect adds nothing back, and does not come up with a left-out range on the tunnel")
+    func reconnect() async throws {
+        let rig = try MultiLeaseRig()
+        let a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: ["198.51.100.0/24"], leftOut: ["198.51.100.0/25"])
+        let runner = try #require(rig.runners[a.lease.leaseID]), pushed = try rig.metadata(a, v4: ["198.51.100.0/24"]), adds = rig.adds
+        runner.push(.reconnecting)
+        #expect(await eventually { rig.status(a)?.engineState == .reconnecting })
+        runner.push(.metadata(pushed))
+        #expect(await eventually { rig.status(a)?.engineState == .up })
+        #expect(rig.adds == adds && rig.status(a)?.network?.leftOutRoutes == [prefix("198.51.100.0/25")])
+
+        runner.push(.reconnecting)
+        #expect(await eventually { rig.status(a)?.engineState == .reconnecting })
+        rig.routes.place(row("198.51.100.0/25", index: try rig.tunnel(a)))
+        runner.push(.metadata(pushed))
+        #expect(await eventually { rig.status(a)?.engineState == .exited })
+        #expect(rig.status(a)?.network?.failure == .leftOutRouted)
     }
 }
 #endif

@@ -6,6 +6,18 @@ import sys
 # Exact canonical literals used as public mathematical constants/negative
 # fixtures. No deployment endpoints, blanket subnet rules or inline bypasses.
 ALLOWED = {
+    "Sources/VPNCore/NetworkPolicy.swift": frozenset({
+        "169.254.0.0/16", "fe80::/10",
+    }),
+    "Tests/VPNCoreTests/NetworkPolicyTests.swift": frozenset({
+        "169.254.7.0/24", "fe80::/64",
+    }),
+    "Tests/ZeoVPNHelperCoreTests/LeftOutRoutesTests.swift": frozenset({
+        "127.0.0.0/8",
+    }),
+    "Tests/ZeoVPNBarUITests/LeftOutRoutesTests.swift": frozenset({
+        "fe80::/64",
+    }),
     "Sources/ZeoVPNHelper/Networking/RoutePreprocessing.swift": frozenset({
         "127.0.0.0/8", "169.254.0.0/16", "fe80::/10",
     }),

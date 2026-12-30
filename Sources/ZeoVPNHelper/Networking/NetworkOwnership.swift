@@ -25,6 +25,8 @@ final class NetworkOwnership: @unchecked Sendable {
         let attemptID: AttemptID
         let tunnelIndex: UInt32
         let metadata: EngineNetworkMetadata
+        /// The ranges its user leaves out: a takeover keeps to them too.
+        let leftOutRoutes: [IPPrefix]
         /// Connection order, assigned at commit; earlier leases rank first.
         let order: UInt64
 
@@ -88,11 +90,12 @@ final class NetworkOwnership: @unchecked Sendable {
         /// tunnel routes, and the protections its plan installed or shared.
         /// Protections it already holds (its admission's) are kept.
         mutating func commitConnect(leaseID: LeaseID, attemptID: AttemptID, tunnelIndex: UInt32, metadata: EngineNetworkMetadata,
-                                    report: RouteSliceApplier.Report) {
+                                    leftOutRoutes: [IPPrefix], report: RouteSliceApplier.Report) {
             leases.removeAll { $0.leaseID == leaseID }
             connecting.removeAll { $0.leaseID == leaseID }
             view.tunnelRoutes.removeAll { $0.owner == leaseID }
-            leases.append(.init(leaseID: leaseID, attemptID: attemptID, tunnelIndex: tunnelIndex, metadata: metadata, order: nextOrder))
+            leases.append(.init(leaseID: leaseID, attemptID: attemptID, tunnelIndex: tunnelIndex, metadata: metadata,
+                                leftOutRoutes: leftOutRoutes, order: nextOrder))
             nextOrder += 1
             view.tunnelRoutes += report.installed.map { .init(owner: leaseID, route: $0) }
             view.tunnelRoutes += report.dnsServerRoutes.map { .init(owner: leaseID, route: $0, dnsServer: true) }
@@ -178,9 +181,11 @@ final class NetworkOwnership: @unchecked Sendable {
         }
 
         /// Test seam: a connected lease with nothing installed yet.
-        mutating func register(leaseID: LeaseID, attemptID: AttemptID, tunnelIndex: UInt32, metadata: EngineNetworkMetadata) {
+        mutating func register(leaseID: LeaseID, attemptID: AttemptID, tunnelIndex: UInt32, metadata: EngineNetworkMetadata,
+                               leftOutRoutes: [IPPrefix] = []) {
             drop(leaseID)
-            leases.append(.init(leaseID: leaseID, attemptID: attemptID, tunnelIndex: tunnelIndex, metadata: metadata, order: nextOrder))
+            leases.append(.init(leaseID: leaseID, attemptID: attemptID, tunnelIndex: tunnelIndex, metadata: metadata,
+                                leftOutRoutes: leftOutRoutes, order: nextOrder))
             nextOrder += 1
         }
     }
@@ -291,6 +296,9 @@ extension NetworkOwnership {
         /// The takeover failed (an unresolved write), was refused, or was
         /// deferred: the prefixes it would have taken stay unrouted.
         let failed: Bool
+        /// The routes were added, but a range the lease's user leaves out is
+        /// on its tunnel, or that could not be ruled out: its attempt ends.
+        var leftOut: RouteSliceApplier.Failure? = nil
 
         static func notRun(_ leaseID: LeaseID) -> Self { .init(leaseID: leaseID, plan: nil, added: [], foreign: [], protections: 0, failed: true) }
     }
@@ -629,7 +637,9 @@ extension NetworkOwnership.Table {
         // no row (0 is never a tunnel's).
         let input = RouteReleasePlan.Input(
             releasing: leaseID, releasedTunnelIndex: connected?.tunnelIndex ?? admitted?.tunnelIndex ?? 0, leases: live, ownership: before,
-            remaining: others.map { .init(leaseID: $0.leaseID, metadata: $0.metadata, tunnelIndex: $0.tunnelIndex) },
+            remaining: others.map {
+                .init(leaseID: $0.leaseID, metadata: $0.metadata, leftOutRoutes: $0.leftOutRoutes, tunnelIndex: $0.tunnelIndex)
+            },
             helperTunnelInterfaces: otherTunnels, helperTunnelHosts: others.flatMap(\.hosts),
             localNetworks: facts.snapshot.localNetworks(), systemResolvers: facts.snapshot.systemResolvers(),
             kernelRoutes: kernel, journaledProtections: ledger.allProtectionRoutes(), executesRepoints: facts.repointsEnabled)
@@ -787,7 +797,7 @@ extension NetworkOwnership.Table {
     private func replan(_ lease: NetworkOwnership.Lease, facts: NetworkOwnership.ReleaseFacts) -> RouteSlicePlan.Plan? {
         guard let v4 = try? facts.routes.routes(of: .ipv4), let v6 = try? facts.routes.routes(of: .ipv6) else { return nil }
         let input = RouteSlicePlan.Input(
-            leaseID: lease.leaseID, metadata: lease.metadata, tunnelIndex: lease.tunnelIndex,
+            leaseID: lease.leaseID, metadata: lease.metadata, leftOutRoutes: lease.leftOutRoutes, tunnelIndex: lease.tunnelIndex,
             helperTunnelInterfaces: tunnelIndices, helperTunnelHosts: leases.flatMap(\.hosts),
             localNetworks: facts.snapshot.localNetworks(), systemResolvers: facts.snapshot.systemResolvers(),
             kernelRoutes: v4 + v6, journaledProtections: facts.ledger.allProtectionRoutes(),
@@ -886,6 +896,15 @@ extension NetworkOwnership.Table {
         }
         view.tunnelRoutes += added.map { .init(owner: lease.leaseID, route: $0) }
         adopt(shared: cross?.sharedProtections ?? [], new: verified)
+        // The proof belongs to this change, not to the next regular check.
+        // Everything written is verified and owned, so nothing is unresolved:
+        // the attempt's own teardown releases it.
+        let leftOut = LeftOutRoutes(ranges: lease.leftOutRoutes, tunnelIndex: lease.tunnelIndex, hosts: lease.hosts)
+        if let failure = leftOut.failure(table: facts.routes) {
+            var failed = report(failed: true)
+            failed.leftOut = failure
+            return (.failed(lease.leaseID, replanned: replanned), nil, failed)
+        }
         return (.added(lease.leaseID, added, replanned: replanned), nil, report(failed: false))
     }
 }

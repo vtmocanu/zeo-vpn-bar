@@ -110,6 +110,7 @@ struct RouteReportView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(verbatim: report.applied)
             if let failure = report.failure { Text(verbatim: failure).foregroundStyle(.red) }
+            if let leftOut = report.leftOut { Text(verbatim: leftOut) }
             if !report.skipped.isEmpty {
                 Text("Skipped").font(.subheadline)
                 ForEach(Array(report.skipped.enumerated()), id: \.offset) { _, line in Text(verbatim: line) }

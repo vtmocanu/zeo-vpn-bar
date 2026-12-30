@@ -98,7 +98,17 @@ final class AppModel {
     /// Advanced each time a profile's state changes, so a caller can tell that
     /// a state ended even if an equal one follows later.
     var runtimeStateRevisions: [ProfileID: UInt64] = [:]
-    var connectionDetails: [ProfileID: RuntimeConnectionDetails] = [:]
+    var connectionDetails: [ProfileID: RuntimeConnectionDetails] = [:] {
+        didSet {
+            for (id, details) in connectionDetails {
+                guard let metadata = details.metadata else { continue }
+                let reported = ReportedNetwork(metadata)
+                if reportedNetworks[id] != reported { reportedNetworks[id] = reported }
+            }
+        }
+    }
+    /// What each VPN reported last, also after it disconnected.
+    private(set) var reportedNetworks: [ProfileID: ReportedNetwork] = [:]
     @ObservationIgnored var detailsGeneration: [ProfileID: UInt64] = [:]
     /// Open `logs --follow` connections, keyed by registration identity.
     @ObservationIgnored var controlFollows: [ObjectIdentifier: ControlFollowRegistration] = [:]

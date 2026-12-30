@@ -66,6 +66,9 @@ final class ProfileEditor {
     /// The user asked for the details, which needs the passphrase.
     private var detailsRequested = false
     private var savedIdentity: ClientIdentityID?
+    /// Off when the editor opened or last saved: these rows stay in the list
+    /// when switched on, also when the VPN does not report them now.
+    private var savedLeftOutRoutes: Set<IPPrefix>
     @ObservationIgnored private var discarded = false
     /// A throwing write may already have installed a catalog referencing
     /// these IDs. The store's unsavedImports protects them until restart,
@@ -102,6 +105,7 @@ final class ProfileEditor {
             title = mode == .create ? "New VPN" : "Edit VPN"
         }
         savedIdentity = draft.openConnect?.clientIdentityID
+        savedLeftOutRoutes = draft.leftOutRoutes
         baseline = Fields(draft: draft, reconnectAutomatically: reconnectAutomatically, menuBarLabel: menuBarLabelText)
     }
 
@@ -229,6 +233,32 @@ final class ProfileEditor {
             }
         }
     }
+
+    // MARK: Routes
+
+    /// A new profile has reported nothing yet. A build that cannot leave
+    /// routes out shows the tab only for a profile that has some off.
+    var tabs: [ProfileEditorTab] {
+        guard case .edit = mode, draft.backend == .openConnect,
+              LeftOutRoutesDisplay.isAvailable || !savedLeftOutRoutes.isEmpty || !draft.leftOutRoutes.isEmpty
+        else { return [.general, .signInAndTrust] }
+        return [.general, .signInAndTrust, .routes]
+    }
+
+    var routesDisplay: LeftOutRoutesDisplay {
+        var reported: ReportedNetwork?
+        if case .edit(let id) = mode { reported = model.reportedNetworks[id] }
+        return .init(reported: reported, shown: savedLeftOutRoutes, leftOut: draft.leftOutRoutes)
+    }
+
+    func setCarried(_ carried: Bool, _ route: IPPrefix) {
+        edit(.leftOutRoutes) {
+            if carried { $0.leftOutRoutes.remove(route) } else { $0.leftOutRoutes.insert(route) }
+        }
+    }
+
+    /// A running connection keeps the routes it started with.
+    var routesNeedNewConnection: Bool { LeftOutRoutesDisplay.isAvailable && appliesOnNextConnect }
 
     // MARK: Client certificate
 
@@ -587,6 +617,7 @@ final class ProfileEditor {
             }
             savedIdentity = draft.backend == .openConnect ? draft.openConnect?.clientIdentityID : nil
             baseline?.draft = draft
+            savedLeftOutRoutes = draft.leftOutRoutes
             let unused = importedIdentities
             importedIdentities.removeAll()
             for identity in unused { await discardImport(identity) }

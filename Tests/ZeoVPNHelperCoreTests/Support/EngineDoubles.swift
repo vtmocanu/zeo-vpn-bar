@@ -620,7 +620,8 @@ func startRequest(
     attempt attemptID: AttemptID,
     withIdentity: Bool = false,
     capabilityBytes: [UInt8]? = nil,
-    gateway: IPAddressLiteral = fixtureGateway
+    gateway: IPAddressLiteral = fixtureGateway,
+    leftOut: [String] = []
 ) throws -> EngineStartRequest {
     let identity: EngineClientIdentity? = withIdentity
         ? try EngineClientIdentity(passphrase: SecretBytes(copying: fixturePassphrase), pkcs12: SecretBytes(copying: fixturePKCS12))
@@ -635,7 +636,8 @@ func startRequest(
         gatewayAddress: gateway,
         serverPin: ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!,
         cookie: SecretBytes(copying: fixtureCookie),
-        clientIdentity: identity
+        clientIdentity: identity,
+        excludedRoutes: leftOut.map { IPPrefix(rawValue: $0)! }
     )
 }
 

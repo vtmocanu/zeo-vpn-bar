@@ -45,17 +45,6 @@ func stableProfileContainsOnlyFoundationFields() throws {
 
 @Test
 func backendExtensionAcceptsOnlyOpenConnectSettings() throws {
-    let payload = Data([1])
-    #expect(throws: VPNProfileValidationError.unsupportedExtension) {
-        try ProfileExtensionEnvelope(schemaVersion: 1, payload: payload)
-    }
-    #expect(throws: VPNProfileValidationError.unsupportedExtension) {
-        try ProfileExtensionEnvelope(
-            schemaVersion: 1,
-            payload: Data(repeating: 0, count: 65_537)
-        )
-    }
-
     let endpoint = try VPNEndpoint(host: "vpn.example.com", port: 443)
     let settings = try OpenConnectSettings(
         engineProtocol: .anyConnect,
@@ -84,14 +73,19 @@ func backendExtensionAcceptsOnlyOpenConnectSettings() throws {
     #expect(try configured.renamed(to: "Renamed").backendExtension == .openConnect(settings))
     let incomplete = try VPNProfile(displayName: "Example", backend: .openConnect, endpoints: [endpoint])
     #expect(incomplete.backendExtension == nil)
-    #expect(throws: VPNProfileValidationError.unsupportedExtension) {
-        try VPNProfile(
-            displayName: "Example",
-            backend: .openConnect,
-            endpoints: [endpoint],
-            networkPolicyExtension: ProfileExtensionEnvelope()
-        )
-    }
+}
+
+@Test(arguments: VPNBackend.allCases)
+func aNetworkPolicyBelongsToEitherBackendAndSurvivesARename(backend: VPNBackend) throws {
+    let route = try #require(IPPrefix(rawValue: "192.0.2.0/24"))
+    let policy = try NetworkPolicy(excludedRoutes: [route])
+    let profile = try VPNProfile(
+        displayName: "Example",
+        backend: backend,
+        endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443)],
+        networkPolicyExtension: policy
+    )
+    #expect(try profile.renamed(to: "Renamed").networkPolicyExtension == policy)
 }
 
 @Test

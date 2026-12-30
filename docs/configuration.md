@@ -12,7 +12,8 @@ Each profile contains:
 - A normalized display name
 - An `openConnect` or `openVPN` backend discriminator
 - One to sixteen ordered, normalized endpoint candidates
-- A versioned OpenConnect backend extension when configured; the network-policy extension remains null
+- A versioned OpenConnect backend extension when configured
+- A versioned network policy when the user leaves out reported routes, otherwise null. Version 1 holds only `routes.exclude`: 1 to 64 different canonical prefixes. An app that does not know a policy or its version refuses the whole file and never rewrites it
 
 Each endpoint owns its host and port. DNS names use ASCII LDH syntax and normalize to lowercase without one trailing root dot. IPv6 literals normalize to their standard textual form. An IPv4 address is accepted only in its canonical dotted-decimal form (no leading zeros). A host name whose last label is all digits, or with any label starting with `0x`, is rejected: the system resolver reads numeric forms such as `2130706433`, `127.1` and `0x7f000001` as IPv4 addresses, and any `0x` label is refused to stay clear of hex forms, including names the resolver would not read as addresses. Schemes, paths, user information, embedded ports, zone identifiers, and bracketed IPv6 are rejected.
 
