@@ -100,12 +100,16 @@ struct ProfileCheckRestoreTests {
     func discardAndRestart() async throws {
         let (store, _) = try await damaged([])
         try await store.discardCorruptOriginal()
+        let copy = ClientIdentityID()
+        try FileManager.default.createDirectory(at: files.paths.identitiesDirectory, withIntermediateDirectories: true)
+        try Data([1]).write(to: files.paths.identityFile(copy))
         let failing = OSAllocatedUnfairLock(initialState: true)
         let next = ProfileStore(paths: files.paths, migrators: [], writer: Self.failing(.directorySync, failing))
         try await next.load()
         await #expect(throws: ProfileStoreError.savedNotSynced) { try await next.removeUnreferencedClientIdentities() }
+        #expect(FileManager.default.fileExists(atPath: files.paths.identityFile(copy).path))
         failing.withLock { $0 = false }
-        #expect(try await next.removeUnreferencedClientIdentities().isEmpty)
+        #expect(try await next.removeUnreferencedClientIdentities() == [copy])
     }
 
     @Test("Discard reads the file again: one that is good by now is used, and one that cannot be read is kept", arguments: [true, false])

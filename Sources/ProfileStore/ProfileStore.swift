@@ -553,7 +553,8 @@ public actor ProfileStore {
     public func restoreManifestFromBackup() throws {
         try requireLoaded()
         guard manifestCorrupt else { throw ProfileStoreError.notInRecovery }
-        try readCorruptManifestAgain()
+        // What is kept aside below is exactly what was found damaged here.
+        let damaged = try readCorruptManifestAgain()
         guard manifestCorrupt else { return }
         guard case .data(let backupData) = try POSIXFile.read(
             at: paths.manifestBackupFile,
@@ -562,7 +563,7 @@ public actor ProfileStore {
             throw ProfileStoreError.backupUnavailable
         }
 
-        switch try POSIXFile.read(at: paths.manifestFile, cap: ProfileStoreLimits.maximumManifestFileBytes) {
+        switch damaged {
         case .data(let corrupt):
             let quarantine = paths.manifestQuarantineURL(timestamp: timestamp())
             try POSIXFile.ensureDirectory(paths.storeDirectory)
@@ -596,17 +597,21 @@ public actor ProfileStore {
 
     /// The file may be good by now. Throws while it cannot be read. One that is
     /// gone is not a good one, so recovery goes on.
-    private func readCorruptManifestAgain() throws {
+    @discardableResult
+    private func readCorruptManifestAgain() throws -> POSIXFile.ReadOutcome {
         let outcome = try readManifestFile()
-        if case .missing = outcome { return }
+        if case .missing = outcome { return outcome }
         applyManifest(outcome)
+        return outcome
     }
 
     /// The same for the profiles.
-    private func readCorruptProfilesAgain() throws {
+    @discardableResult
+    private func readCorruptProfilesAgain() throws -> POSIXFile.ReadOutcome {
         let found = try readProfilesFile()
-        if case .missing = found { return }
+        if case .missing = found { return found }
         applyProfiles(found)
+        return found
     }
 
     /// Removes the corrupt manifest copy retained by a restore in this
@@ -682,12 +687,15 @@ public actor ProfileStore {
         }
         let restored = try validatedBackup()
         try clearAutomaticActionsForRestore()
+        // What is kept aside below is exactly what was found damaged here.
+        let damaged = try readCorruptProfilesAgain()
+        guard recovery != nil else { return }
 
         // Retain the corrupt original (never move) before it is overwritten,
         // including when it is oversized (copied uncapped) so byte-retention
         // holds on the restore path too. A non-regular file (e.g. a symlink)
         // cannot be safely retained, so restore refuses rather than destroy it.
-        switch try POSIXFile.read(at: paths.profilesFile, cap: ProfileStoreLimits.maximumProfilesFileBytes) {
+        switch damaged {
         case .data(let corrupt):
             let quarantine = paths.quarantineURL(timestamp: timestamp())
             try POSIXFile.ensureDirectory(paths.storeDirectory)
