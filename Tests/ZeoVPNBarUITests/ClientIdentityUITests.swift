@@ -492,6 +492,10 @@ struct ClientIdentityUITests {
         }))
         let (_, model) = Self.observedModel(paths: paths, store: store)
         await model.start()
+        let slot = try CredentialSlotDescriptor(id: CredentialSlotID(rawValue: "certificate-passphrase")!,
+            kind: .passphrase, persistencePolicy: .allowed, label: "Certificate passphrase")
+        try await model.credentialStore.save(profileID: profile.id, descriptor: slot,
+                                             binding: CredentialBinding(profile: profile), secret: accSecret("old-passphrase"))
         try FileManager.default.createDirectory(at: paths.identitiesDirectory, withIntermediateDirectories: true)
         try M8IdentityFixture.data.write(to: paths.identityFile(old))
         let editor = ProfileEditor(model: model, mode: .edit(profile.id))
@@ -502,6 +506,12 @@ struct ClientIdentityUITests {
         gate.open()
         #expect(await saving.value == false)
         #expect(editor.formMessage == .profileStore(.savedNotSynced))
+        // The certificate in use now never gets the passphrase of the old one.
+        let kept = try await model.credentialStore.loadSecret(profileID: profile.id, slotID: slot.id, binding: CredentialBinding(profile: profile))
+        switch consume kept {
+        case .absent: break
+        default: Issue.record("the old certificate's passphrase is still saved")
+        }
         #expect(model.identityCleanupFailures.isEmpty)
         #expect(try await store.profile(id: profile.id)?.clientIdentityID == new)
         await #expect(throws: ProfileStoreError.savedNotSynced) { try await store.removeUnreferencedClientIdentities() }

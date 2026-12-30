@@ -138,6 +138,13 @@ struct ProfileRenameTests {
         await #expect(throws: ProfileStoreError.savedNotSynced) { try await bench.store.update(old) { _ in newer } }
         #expect(try await bench.store.profiles() == [newer])
         await #expect(throws: ProfileStoreError.savedNotSynced) { try await bench.store.removeUnreferencedClientIdentities() }
+        // Another change that starts from the old version is still refused.
+        let third = try Fixtures.profile(endpoints: [("192.0.2.10", 8443)])
+        await #expect(throws: ProfileStoreError.profileChanged) { try await bench.store.update(old) { _ in third } }
+        // The next run of the app does not know about the failed write.
+        let next = ProfileStore(paths: bench.files.paths, migrators: [], writer: writer)
+        try await next.load()
+        await #expect(throws: ProfileStoreError.savedNotSynced) { try await next.removeUnreferencedClientIdentities() }
         failing.withLock { $0 = false }
         #expect(try await bench.store.update(old) { _ in newer } == newer)
         #expect(try await bench.store.removeUnreferencedClientIdentities().isEmpty)
@@ -203,8 +210,8 @@ struct ProfileRenameTests {
             await #expect(throws: ProfileStoreError.ioFailure(code: EACCES)) { try await bench.store.load() }
         }
 
-        // Connections still find the profile, but the list is not vouched for.
-        #expect(try await bench.store.profile(id: profile.id) != nil)
+        // No connection starts with settings that may not be the stored ones.
+        await #expect(throws: ProfileStoreError.writeOutcomeUnknown) { try await bench.store.profile(id: profile.id) }
         let unknown = await bench.store.listing()
         #expect(throws: ProfileStoreError.self) { try unknown.result.get() }
         await #expect(throws: ProfileStoreError.self) { try await bench.store.upsert(profile) }

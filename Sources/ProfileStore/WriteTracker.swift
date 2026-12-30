@@ -12,8 +12,11 @@ struct WriteTracker<Value: Sendable>: Sendable {
 
     /// Set while it is not known which file the failed write left behind.
     private(set) var open: Attempt?
-    /// The new file is in place, but a power cut could still undo that.
-    private(set) var needsSync = false
+    /// The file is in place, but a power cut could still undo that. So it is
+    /// for a file that was only read: an earlier run may have left it so.
+    private(set) var needsSync: Bool
+
+    init(needsSync: Bool = false) { self.needsSync = needsSync }
 
     mutating func wrote() { self = Self() }
 

@@ -47,6 +47,8 @@ public actor ProfileStore {
     private var revision: UInt64 = 0
     private var profilesWrite = WriteTracker<ProfileCatalog>() { didSet { revision &+= 1 } }
     private var manifestWrite = WriteTracker<CleanupManifest>() { didSet { revision &+= 1 } }
+    /// The last ``update(_:_:)`` if it ended with `savedNotSynced`.
+    private var unconfirmedUpdate: (expected: VPNProfile, written: VPNProfile)?
     /// See ``endUse()``.
     private var closed = false
     /// True when the manifest on disk failed to decode; the corrupt file is kept
@@ -142,7 +144,10 @@ public actor ProfileStore {
         let found = try POSIXFile.read(at: paths.profilesFile, cap: ProfileStoreLimits.maximumProfilesFileBytes)
         // From here on the catalog is the one in the file, or the store is in
         // recovery. After a read that fails, a failed write stays unconfirmed.
-        defer { profilesWrite = WriteTracker() }
+        defer {
+            profilesWrite = WriteTracker(needsSync: true)
+            unconfirmedUpdate = nil
+        }
         switch found {
         case .missing:
             catalog = ProfileCatalog()
@@ -220,7 +225,7 @@ public actor ProfileStore {
     /// unreadable manifest sets `manifestCorrupt` (recovery) with the on-disk
     /// bytes left byte-identical; it never fails the whole store.
     private func loadManifest() {
-        manifestWrite = WriteTracker()
+        manifestWrite = WriteTracker(needsSync: true)
         let outcome: POSIXFile.ReadOutcome
         do {
             outcome = try POSIXFile.read(at: paths.manifestFile, cap: ProfileStoreLimits.maximumManifestFileBytes)
@@ -253,6 +258,7 @@ public actor ProfileStore {
     public func profiles() throws -> [VPNProfile] {
         try requireLoaded()
         try requireReady()
+        try confirmLastWrite()
         try resolveManifestWrite()
         let tombstoned = Set(manifest.entries.map(\.profileID.rawValue))
         return catalog.profiles.filter { !tombstoned.contains($0.id.rawValue) }
@@ -315,14 +321,20 @@ public actor ProfileStore {
         try confirmLastWrite()
         guard let stored = catalog.profiles.first(where: { $0.id == expected.id }) else { throw ProfileStoreError.profileNotFound }
         // The same change again, after it was written but not confirmed.
-        if profilesWrite.needsSync, try change(stored) == stored {
+        if let last = unconfirmedUpdate, last.expected == expected, last.written == stored, try change(stored) == stored {
+            try resolveManifestWrite()
+            guard !manifest.isTombstoned(stored.id) else { throw ProfileStoreError.profileDeletionPending }
             try syncProfiles()
+            unconfirmedUpdate = nil
             return stored
         }
         guard stored.hasSameSettings(as: expected) else { throw ProfileStoreError.profileChanged }
         let changed = try change(stored)
         guard changed.id == stored.id else { throw ProfileStoreError.profileChanged }
-        try upsert(changed)
+        do { try upsert(changed) } catch ProfileStoreError.savedNotSynced {
+            unconfirmedUpdate = (expected, changed)
+            throw ProfileStoreError.savedNotSynced
+        }
         return changed
     }
 
@@ -352,17 +364,22 @@ public actor ProfileStore {
     /// Finds out which file a failed write left behind, if that is still open.
     /// Throws while it cannot tell; until then nothing may be written, because
     /// it would be based on a catalog that may not be the stored one.
-    private func confirmLastWrite() throws {
-        guard profilesWrite.open != nil, let written = try profilesWrite.resolve({ try primaryBytes() }) else { return }
+    /// Returns whether it was the new one.
+    @discardableResult
+    private func confirmLastWrite() throws -> Bool {
+        guard profilesWrite.open != nil, let written = try profilesWrite.resolve({ try primaryBytes() }) else { return false }
         catalog = written
         // The file from before the migration is already in the backup.
         pendingMigrationBackup = false
+        return true
     }
 
     /// The same for the cleanup manifest.
-    private func resolveManifestWrite() throws {
-        guard manifestWrite.open != nil, let written = try manifestWrite.resolve({ try manifestBytes() }) else { return }
+    @discardableResult
+    private func resolveManifestWrite() throws -> Bool {
+        guard manifestWrite.open != nil, let written = try manifestWrite.resolve({ try manifestBytes() }) else { return false }
         manifest = written
+        return true
     }
 
     /// Makes a profiles file that is in place durable. Nothing that the version
@@ -701,6 +718,7 @@ public actor ProfileStore {
     /// or the write stays open in ``profilesWrite``. `before` is what the file
     /// holds now.
     private func installProfiles(_ next: ProfileCatalog, over before: Data?) throws -> Result<Void, WriteFailure> {
+        unconfirmedUpdate = nil
         let attempt = WriteTracker.Attempt(before: before, after: try ProfilesCodec.encode(next), value: next)
         do {
             try writeProfiles(next)
@@ -709,10 +727,7 @@ public actor ProfileStore {
             return .success(())
         } catch {
             profilesWrite.failed(attempt)
-            return .failure(Self.failure(error, isInPlace: {
-                try confirmLastWrite()
-                return try primaryBytes() == attempt.after
-            }, sync: { try syncProfiles() }))
+            return .failure(Self.failure(error, isInPlace: { try confirmLastWrite() }, sync: { try syncProfiles() }))
         }
     }
 
@@ -725,10 +740,7 @@ public actor ProfileStore {
             return .success(())
         } catch {
             manifestWrite.failed(attempt)
-            return .failure(Self.failure(error, isInPlace: {
-                try resolveManifestWrite()
-                return try manifestBytes() == attempt.after
-            }, sync: { try syncCleanupRecords() }))
+            return .failure(Self.failure(error, isInPlace: { try resolveManifestWrite() }, sync: { try syncCleanupRecords() }))
         }
     }
 

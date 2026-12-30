@@ -269,6 +269,12 @@ func anUnconfirmedDeletionRemovesNothing() async throws {
     await #expect(throws: RuntimeError.profileStore(.savedNotSynced)) { try await h.coordinator.retryCleanup(profileID: a.id) }
     #expect(h.backend.itemCount == 1)
     #expect(try await h.profileStore.cleanupEntries().map(\.profileID) == [a.id])
+    // The next run of the app has to confirm the record as well.
+    let next = ProfileStore(paths: h.paths, migrators: [], writer: AtomicFileWriter(failureHook: { phase in
+        if phase == .directorySync { throw ProfileStoreError.ioFailure(code: EIO) }
+    }))
+    try await next.load()
+    await #expect(throws: ProfileStoreError.savedNotSynced) { try await next.syncCleanupRecords() }
 
     failing.withLock { $0 = false }
     try await h.coordinator.retryCleanup(profileID: a.id)

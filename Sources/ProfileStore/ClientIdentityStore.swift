@@ -176,6 +176,9 @@ extension ProfileStore {
         try requireLoaded()
         try requireReady()
         try syncProfiles()
+        // A deleted profile no longer holds its copy, once that is durable.
+        // Records that need recovery name no deleted profile.
+        if manifestState == .ready { try syncCleanupRecords() }
         if let holder = catalog.profile(referencing: identity), !manifest.isTombstoned(holder.id) {
             throw ClientIdentityError.identityInUse
         }

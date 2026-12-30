@@ -280,9 +280,9 @@ extension AppModel {
         }
         let validation = ProfileDraftValidator.validate(effectiveDraft)
         guard let endpoints = validation.endpoints, validation.isValid else { return .invalid }
+        var releasedIdentity: ClientIdentityID?
         do {
             let profile: VPNProfile
-            var releasedIdentity: ClientIdentityID?
             switch mode {
             case .create:
                 profile = try VPNProfile(
@@ -339,10 +339,15 @@ extension AppModel {
             }
             await reloadLists()
             return .saved(profile.id)
-        } catch ProfileStoreError.savedNotSynced {
-            // The new version is the one in use, so it is shown.
+        } catch let error as ProfileStoreError where error == .savedNotSynced || error == .writeOutcomeUnknown {
+            // The new version is or may be the one in use. Its certificate must
+            // not get the old one's passphrase, which can be typed again. The
+            // old copy itself stays.
+            if releasedIdentity != nil, case .edit(let id) = mode {
+                await forget(id, OpenConnectEditorSlots.certificatePassphrase)
+            }
             await reloadLists()
-            return .failed(.profileStore(.savedNotSynced))
+            return .failed(.profileStore(error))
         } catch let error as ProfileStoreError {
             await reloadReadiness()
             return .failed(.profileStore(error))
