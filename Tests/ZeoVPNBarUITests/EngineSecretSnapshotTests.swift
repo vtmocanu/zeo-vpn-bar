@@ -196,7 +196,7 @@ struct EngineSecretSnapshotTests {
     /// It sees the same states, and its text must be the app's own.
     @Test("the notification dispatcher keeps nothing of a gateway sign-in form")
     func notificationDispatcherSnapshot() throws {
-        let dispatcher = NotificationDispatcher(delivery: NoNotificationDelivery())
+        let dispatcher = NotificationDispatcher(delivery: NoNotificationDelivery(), settle: {})
         let (profile, attempt) = (ProfileID(), AttemptID())
         let form = try GatewayChallengeUITests.form(error: Self.sentinels[0])
         dispatcher.handle { planner, _ in planner.profilesChanged([profile: "Work VPN"]) }

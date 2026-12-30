@@ -111,11 +111,12 @@ public actor ProfileStore {
     /// symlink at the path) is surfaced, never treated as an empty store.
     ///
     /// The manifest is loaded independently: a corrupt manifest sets the manifest
-    /// into recovery without blocking access to healthy profiles.
+    /// into recovery without blocking access to healthy profiles. The local
+    /// preferences are read even when this throws.
     public func load() throws {
+        loadLocalPreferences()
         try loadProfiles()
         loadManifest()
-        loadLocalPreferences()
         loaded = true
     }
 

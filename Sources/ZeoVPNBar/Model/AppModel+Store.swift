@@ -239,7 +239,12 @@ extension AppModel {
     ) async -> ProfileSaveOutcome {
         if let block = profileEditingBlock { return .failed(.profileEditingBlocked(block)) }
         var markedProfile: ProfileID?
-        defer { if let id = markedProfile { identitySaves.remove(id) } }
+        defer {
+            if let id = markedProfile {
+                identitySaves.remove(id)
+                applyNotificationCertificates()
+            }
+        }
         var effectiveDraft = draft
         if case .edit(let id) = mode {
             reconnect.endSequence(id)
@@ -299,6 +304,8 @@ extension AppModel {
             }
             readinessGeneration &+= 1
             profileReadiness[profile.id] = nil
+            // A notice about the old certificate ends before it is replaced.
+            if markedProfile != nil { applyNotificationCertificates() }
             try await profileStore.upsert(profile)
             onStored(profile)
             if let releasedIdentity {
@@ -420,6 +427,7 @@ extension AppModel {
         // until the outcome is known: deleted if the profile is removed, its
         // real result otherwise.
         beginControlDeletion(id)
+        applyNotificationCertificates()
         do {
             try await coordinator.deleteProfile(id: id)
             profileMessages[id] = nil
@@ -430,6 +438,7 @@ extension AppModel {
         }
         await reloadLists()
         endControlDeletion(id)
+        applyNotificationCertificates()
         if isConfirmedGone(id) {
             reconnect.remove(id)
             notice = .profileDeleted(name: name)

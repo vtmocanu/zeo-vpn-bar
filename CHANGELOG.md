@@ -7,6 +7,10 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 ### Added
 
 - A password or passphrase that is half typed in the main window is emptied when the screen locks or the Mac goes to sleep, and a refused entry shows its reason next to its field. See [Typed text](docs/credentials.md#typed-text).
+- Notifications when automatic reconnect gives up, and when it has restored a connection that then held for one minute, the second with its own option on the Settings page. See [Settings and notifications](docs/usage.md#settings-and-notifications).
+- A notification when a check starts failing: an option for each check with a schedule and an expected result, off by default, and one for all of them on the Settings page. See [Checks](docs/usage.md#checks).
+- Notifications 45 and 7 days before a client certificate expires, with their own option on the Settings page. See [Settings and notifications](docs/usage.md#settings-and-notifications).
+- A setting that shows or hides the letters in the menu bar icon; without them the icon stays narrow. See [Settings and notifications](docs/usage.md#settings-and-notifications).
 - Open at login: an option on the Settings page starts the app in the menu bar after you log in. It shows the state that macOS reports, also after a change in System Settings. See [Settings and notifications](docs/usage.md#settings-and-notifications).
 - Notifications when a VPN needs you to sign in, or drops or fails to connect, and a question before Quit in the popover or ⌘Q disconnects a VPN. A Settings page turns each of them on or off; profile names in notifications are off by default. See [Settings and notifications](docs/usage.md#settings-and-notifications).
 - Menu bar app that builds profile storage, Keychain-backed credential storage, and profile-scoped runtime coordination at launch. See [Architecture](docs/architecture.md).

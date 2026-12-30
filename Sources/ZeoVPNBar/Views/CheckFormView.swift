@@ -114,6 +114,13 @@ struct CheckFormView: View {
                     .fixedSize()
                 }
             }
+            if form.canNotify {
+                VStack(alignment: .leading, spacing: 3) {
+                    Toggle("Notify me when this starts failing", isOn: $form.notifiesWhenFailing)
+                        .toggleStyle(.checkbox)
+                    EditorNote("After two scheduled runs in a row failed.")
+                }
+            }
             if let typed = try? form.definition() { EditorNote(CheckDisplay(typed).egress) }
             trialResult
         }

@@ -206,7 +206,8 @@ struct PopoverRenderTests {
             }
         }.padding(16)
         let warnings = try [41, 1, 0.1, -3].map {
-            ClientIdentityExpiry(try details(days: $0), now: now, calendar: calendar).warning(in: calendar.timeZone)
+            let expiry = ClientIdentityExpiry(try details(days: $0), now: now, calendar: calendar)
+            return try #require(expiry.warning(in: calendar.timeZone))
         }
         let rows = warnings.map { T.row(.disconnected, .connect, name: "Work VPN", warning: $0) }
             + [T.row(.failed(.authenticationRejected), .connect, name: "Rejected", warning: warnings[3])]

@@ -1,4 +1,5 @@
 import Foundation
+import ProfileStore
 import Testing
 import VPNCore
 @testable import VPNRuntime
@@ -47,6 +48,9 @@ struct NotificationPlannerTests {
         }
 
         var titles: [String] { shown.map(\.text.title) }
+
+        /// The certificate notices to store since the last call.
+        mutating func unstored() -> [CertificateNotice] { planner.takeUnstoredCertificates().map(\.notice) }
     }
 
     private static let slot = CredentialSlotID(rawValue: "password")!
@@ -196,6 +200,133 @@ struct NotificationPlannerTests {
         #expect(rig.shown.isEmpty)
     }
 
+    /// A drop, and as many failed retries.
+    private static func failing(_ rig: inout Rig, retries: Int) {
+        var attempt = AttemptID()
+        rig.state(.connected(attempt))
+        rig.end(attempt)
+        for _ in 0..<retries {
+            attempt = AttemptID()
+            rig.state(.connecting(attempt), automatic: true)
+            rig.state(.failed(.gatewayUnreachable))
+            rig.end(attempt, .gatewayUnreachable, connected: false)
+        }
+    }
+
+    @Test("when the retries stop, one notification takes the place of the drop's and alerts again")
+    func gaveUp() {
+        var rig = Rig()
+        Self.failing(&rig, retries: 1)
+        let attempt = AttemptID()
+        rig.state(.connecting(attempt), automatic: true)
+        rig.state(.failed(.sessionRejected))
+        // The supervisor hears of the end first.
+        rig.apply(rig.planner.reconnectGaveUp(rig.id, visible: .init()))
+        rig.end(attempt, .sessionRejected, connected: false)
+        #expect(rig.titles == ["A VPN stays disconnected"] && rig.posts == 2)
+        #expect(rig.shown.first?.text.body == "Automatic reconnect has stopped. Open Zeo VPN Bar for details.")
+        rig.state(.connecting(AttemptID()))
+        #expect(rig.shown.isEmpty)
+    }
+
+    @Test("giving up when a restored connection drops gives one notification, also without a report")
+    func gaveUpAfterConnection() {
+        var rig = Rig(), attempt = Self.restored(&rig)
+        rig.state(.failed(.sessionRejected))
+        rig.apply(rig.planner.reconnectGaveUp(rig.id, visible: .init()))
+        rig.end(attempt, .sessionRejected)
+        #expect(rig.titles == ["A VPN stays disconnected"] && rig.posts == 2)
+
+        // Another drop, reported first; the stop comes at the next check.
+        attempt = AttemptID()
+        rig.state(.connected(attempt))
+        rig.end(attempt)
+        #expect(rig.titles == ["A VPN disconnected"] && rig.posts == 3)
+        rig.apply(rig.planner.reconnectGaveUp(rig.id, visible: .init()))
+        #expect(rig.titles == ["A VPN stays disconnected"] && rig.posts == 4)
+    }
+
+    @Test("giving up posts nothing on the profile's page, with the option off, or for an unknown profile")
+    func gaveUpQuietly() {
+        var rig = Rig()
+        Self.failing(&rig, retries: 1)
+        rig.apply(rig.planner.reconnectGaveUp(rig.id, visible: .init(stoppedProfile: rig.id)))
+        #expect(rig.shown.isEmpty && rig.posts == 1)
+        rig.apply(rig.planner.settingsChanged(.init(ended: false)))
+        rig.apply(rig.planner.reconnectGaveUp(rig.id, visible: .init()))
+        rig.apply(rig.planner.reconnectGaveUp(ProfileID(), visible: .init()))
+        #expect(rig.posts == 1)
+    }
+
+    @Test("the failure on the page is not the end of the retries: only that one gives the notification up")
+    func gaveUpSeen() throws {
+        var rig = Rig()
+        Self.failing(&rig, retries: 1)
+        rig.apply(rig.planner.reconnectGaveUp(rig.id, visible: .init(endedProfile: rig.id)))
+        #expect(rig.titles == ["A VPN stays disconnected"])
+        let id = try #require(rig.shown.first?.id)
+        var needed = rig.planner.isStillNeeded(id, visible: .init(endedProfile: rig.id))
+        #expect(needed)
+        needed = rig.planner.isStillNeeded(id, visible: .init(stoppedProfile: rig.id))
+        #expect(!needed && !rig.planner.isWanted(id))
+    }
+
+    /// A drop, and the retry that connects.
+    private static func restored(_ rig: inout Rig) -> AttemptID {
+        failing(&rig, retries: 0)
+        let attempt = AttemptID()
+        rig.state(.connecting(attempt), automatic: true)
+        rig.state(.connected(attempt))
+        return attempt
+    }
+
+    @Test("a restored connection that holds is told once, until it ends")
+    func reconnected() {
+        var rig = Rig()
+        let attempt = Self.restored(&rig)
+        #expect(rig.shown.isEmpty && rig.planner.restoredConnection(of: rig.id) == attempt)
+        rig.apply(rig.planner.connectionHeld(rig.id, attempt, visible: .init()))
+        #expect(rig.titles == ["A VPN reconnected"] && rig.posts == 2)
+        rig.apply(rig.planner.connectionHeld(rig.id, attempt, visible: .init()))
+        rig.state(.connected(attempt))
+        #expect(rig.posts == 2 && rig.planner.restoredConnection(of: rig.id) == nil)
+        rig.state(.disconnecting(attempt))
+        #expect(rig.shown.isEmpty)
+    }
+
+    @Test("no word about a connection that dropped, was made by the user or with their help, or is in view")
+    func notReconnected() {
+        var rig = Rig(), attempt = Self.restored(&rig)
+        rig.state(.failed(.engineExited))
+        rig.end(attempt)
+        rig.apply(rig.planner.connectionHeld(rig.id, attempt, visible: .init()))
+        #expect(rig.titles == ["A VPN disconnected"])
+
+        rig = Rig()
+        attempt = AttemptID()
+        rig.state(.connecting(attempt))
+        rig.state(.connected(attempt))
+        #expect(rig.planner.restoredConnection(of: rig.id) == nil)
+
+        rig = Rig()
+        Self.failing(&rig, retries: 0)
+        attempt = AttemptID()
+        rig.state(.connecting(attempt), automatic: true)
+        rig.state(.waitingForAuthentication(attempt, Self.password))
+        rig.state(.connected(attempt))
+        #expect(rig.planner.restoredConnection(of: rig.id) == nil)
+
+        rig = Rig()
+        attempt = Self.restored(&rig)
+        rig.apply(rig.planner.connectionHeld(rig.id, attempt, visible: .init(connectedProfile: rig.id)))
+        #expect(rig.posts == 1)
+
+        rig = Rig(settings: .init(reconnected: false))
+        attempt = Self.restored(&rig)
+        rig.apply(rig.planner.connectionHeld(rig.id, attempt, visible: .init()))
+        #expect(rig.posts == 1)
+    }
+
     @Test("a retry that needs the user becomes an ordinary attempt")
     func retryNeedsUser() {
         var rig = Rig(), attempt = AttemptID()
@@ -243,6 +374,119 @@ struct NotificationPlannerTests {
         #expect(!needed)
     }
 
+    // MARK: Client certificates
+
+    private static func due(_ stage: CertificateNotice.Stage, _ certificate: ClientIdentityID, isLastDay: Bool = false) -> Planner.DueCertificate {
+        .init(notice: .init(certificate: certificate, stage: stage), isLastDay: isLastDay)
+    }
+
+    @Test("each stage posts once, a later one replaces it, and the expiry withdraws it")
+    func certificateStages() {
+        var rig = Rig()
+        let certificate = ClientIdentityID()
+        rig.apply(rig.planner.certificatesChanged([:], told: []))
+        #expect(rig.shown.isEmpty)
+        for _ in 0..<2 { rig.apply(rig.planner.certificatesChanged([rig.id: Self.due(.soon, certificate)], told: [])) }
+        #expect(rig.titles == ["A VPN's client certificate expires soon"] && rig.posts == 1)
+        rig.planner.wasDelivered(rig.shown[0].id, true)
+        for _ in 0..<2 { rig.apply(rig.planner.certificatesChanged([rig.id: Self.due(.withinWeek, certificate)], told: [])) }
+        #expect(rig.titles == ["A VPN's client certificate expires within 7 days"] && rig.posts == 2)
+        rig.planner.wasDelivered(rig.shown[0].id, true)
+        rig.apply(rig.planner.certificatesChanged([rig.id: Self.due(.withinWeek, certificate, isLastDay: true)], told: []))
+        #expect(rig.shown.count == 1)
+        rig.apply(rig.planner.certificatesChanged([:], told: []))
+        #expect(rig.shown.isEmpty && rig.posts == 2)
+        var unstored = rig.unstored()
+        #expect(unstored.map(\.stage) == [.soon, .withinWeek])
+        unstored = rig.unstored()
+        #expect(unstored.isEmpty)
+    }
+
+    @Test("a notice still on its way when the last day begins is given up")
+    func certificateLastDay() {
+        var rig = Rig()
+        let certificate = ClientIdentityID()
+        rig.apply(rig.planner.certificatesChanged([rig.id: Self.due(.withinWeek, certificate)], told: []))
+        #expect(rig.shown.count == 1)
+        for _ in 0..<2 {
+            rig.apply(rig.planner.certificatesChanged([rig.id: Self.due(.withinWeek, certificate, isLastDay: true)], told: []))
+            #expect(rig.shown.isEmpty && rig.posts == 1)
+        }
+    }
+
+    @Test("a notice from an earlier run is not repeated; the next stage and another certificate are told")
+    func certificateToldBefore() {
+        let certificate = ClientIdentityID(), other = ClientIdentityID()
+        let cases: [(CertificateNotice.Stage, Planner.DueCertificate, Int)] = [
+            (.soon, Self.due(.soon, certificate), 0), (.withinWeek, Self.due(.withinWeek, certificate), 0),
+            // The clock went back.
+            (.withinWeek, Self.due(.soon, certificate), 0),
+            (.soon, Self.due(.withinWeek, certificate), 1), (.withinWeek, Self.due(.soon, other), 1),
+            (.soon, Self.due(.withinWeek, certificate, isLastDay: true), 0),
+        ]
+        for (index, (stage, due, posts)) in cases.enumerated() {
+            var rig = Rig()
+            let told = Planner.ToldCertificate(profileID: rig.id, notice: .init(certificate: certificate, stage: stage))
+            rig.apply(rig.planner.certificatesChanged([rig.id: due], told: [told]))
+            #expect(rig.posts == posts, "case \(index)")
+            let unstored = rig.unstored()
+            #expect(unstored.isEmpty)
+        }
+    }
+
+    @Test("only a notice that was delivered or seen counts as told")
+    func certificateTold() {
+        var rig = Rig()
+        let due = [rig.id: Self.due(.soon, ClientIdentityID())]
+        rig.apply(rig.planner.certificatesChanged(due, told: []))
+        // Permission denied, or refused by the system.
+        rig.planner.wasDelivered(rig.shown[0].id, false)
+        var unstored = rig.unstored()
+        #expect(unstored.isEmpty)
+        rig.apply(rig.planner.certificatesChanged(due, told: []))
+        #expect(rig.posts == 2)
+        let id = rig.shown.last!.id
+        var needed = rig.planner.isStillNeeded(id, visible: .init(endedProfile: rig.id, certificateProfile: ProfileID()))
+        #expect(needed)
+        unstored = rig.unstored()
+        #expect(unstored.isEmpty)
+        needed = rig.planner.isStillNeeded(id, visible: .init(certificateProfile: rig.id))
+        #expect(!needed)
+        unstored = rig.unstored()
+        #expect(unstored == [due[rig.id]!.notice])
+        rig.apply(rig.planner.certificatesChanged(due, told: []))
+        #expect(rig.posts == 2)
+    }
+
+    @Test("turning the option on posts what is due; a replaced certificate withdraws the old notice")
+    func certificateSettings() {
+        var rig = Rig(settings: .init(certificate: false))
+        rig.apply(rig.planner.certificatesChanged([rig.id: Self.due(.soon, ClientIdentityID())], told: []))
+        #expect(rig.posts == 0)
+        rig.apply(rig.planner.settingsChanged(.init()))
+        #expect(rig.shown.count == 1)
+        let old = rig.shown[0].id
+        rig.apply(rig.planner.certificatesChanged([rig.id: Self.due(.soon, ClientIdentityID())], told: []))
+        #expect(rig.shown.count == 1 && rig.shown[0].id != old && !rig.planner.isWanted(old))
+        rig.apply(rig.planner.settingsChanged(.init(certificate: false)))
+        #expect(rig.shown.isEmpty)
+    }
+
+    @Test("a connection neither removes nor repeats a certificate's notice, and a deleted profile or a quit does remove it")
+    func certificateBeside() {
+        for quits in [true, false] {
+            var rig = Rig()
+            let attempt = AttemptID(), due = [rig.id: Self.due(.soon, ClientIdentityID())]
+            rig.apply(rig.planner.certificatesChanged(due, told: []))
+            rig.state(.connected(attempt))
+            rig.end(attempt)
+            #expect(rig.shown.count == 2)
+            rig.apply(quits ? rig.planner.shutDown() : rig.planner.profilesChanged([:]))
+            rig.apply(rig.planner.certificatesChanged(due, told: []))
+            #expect(rig.shown.isEmpty && rig.posts == 2)
+        }
+    }
+
     // MARK: Settings and profiles
 
     @Test("a kind that is off posts nothing, and turning it off withdraws")
@@ -270,9 +514,9 @@ struct NotificationPlannerTests {
             rig.state(.connected(attempt))
             rig.end(attempt)
             let id = rig.shown[0].id
-            #expect(rig.planner.isWanted(id) && rig.planner.profile(of: id) == rig.id)
+            #expect(rig.planner.isWanted(id) && rig.planner.destination(of: id) == .profile(rig.id))
             rig.apply(quits ? rig.planner.shutDown() : rig.planner.profilesChanged([:]))
-            #expect(rig.shown.isEmpty && !rig.planner.isWanted(id) && rig.planner.profile(of: id) == nil)
+            #expect(rig.shown.isEmpty && !rig.planner.isWanted(id) && rig.planner.destination(of: id) == nil)
             // Still on their way when it happened.
             rig.state(.waitingForAuthentication(AttemptID(), Self.password))
             rig.end(attempt)
@@ -281,6 +525,142 @@ struct NotificationPlannerTests {
             rig.end(late)
             #expect(rig.posts == 1)
         }
+    }
+
+    // MARK: Checks
+
+    private static func failures(_ numbers: UInt64...) -> Set<CheckFailure> {
+        Set(numbers.map { CheckFailure(check: CheckID(), result: $0) })
+    }
+
+    /// Reports the checks, and lets the system take what is posted.
+    private static func report(_ failures: Set<CheckFailure>, to rig: inout Rig) {
+        rig.apply(rig.planner.checksChanged(failures))
+        takeNewest(&rig)
+    }
+
+    private static func takeNewest(_ rig: inout Rig) {
+        guard let id = rig.shown.last?.id, rig.planner.isStillNeeded(id, visible: .init()) else { return }
+        rig.apply(rig.planner.wasDelivered(id, true))
+    }
+
+    @Test("each failing check alerts once, in one notification, which goes with the last")
+    func checks() {
+        var rig = Rig()
+        let first = Self.failures(1), second = Self.failures(2), more = Self.failures(3, 4)
+        Self.report(first, to: &rig)
+        #expect(rig.titles == ["A check is failing"] && rig.posts == 1)
+        #expect(rig.planner.destination(of: rig.shown[0].id) == .checks)
+        Self.report(first, to: &rig)
+        #expect(rig.posts == 1)
+        // The same whether the user dismissed the first one: the app is not told.
+        Self.report(first.union(second), to: &rig)
+        #expect(rig.titles == ["2 checks are failing"] && rig.posts == 2)
+        Self.report(first.union(second).union(more), to: &rig)
+        #expect(rig.titles == ["4 checks are failing"] && rig.posts == 3)
+        Self.report(more, to: &rig)
+        #expect(rig.titles == ["4 checks are failing"] && rig.posts == 3)
+        Self.report([], to: &rig)
+        #expect(rig.shown.isEmpty && rig.posts == 3)
+        Self.report(Self.failures(9), to: &rig)
+        #expect(rig.titles == ["A check is failing"] && rig.posts == 4)
+    }
+
+    @Test("a failure in full view counts as seen, for that check only")
+    func checksInSight() {
+        var rig = Rig()
+        let first = Self.failures(1), second = Self.failures(2)
+        rig.apply(rig.planner.checksChanged(first))
+        let id = rig.shown[0].id
+        let isNews = rig.planner.isStillNeeded(id, visible: .init(checkFailures: first))
+        #expect(!isNews)
+        rig.shown = []
+        Self.report(first, to: &rig)
+        #expect(rig.posts == 1 && rig.shown.isEmpty)
+        rig.apply(rig.planner.checksChanged(first.union(second)))
+        #expect(rig.titles == ["2 checks are failing"])
+        let next = rig.shown[0].id
+        let nextIsNews = rig.planner.isStillNeeded(next, visible: .init(checkFailures: first))
+        #expect(nextIsNews)
+    }
+
+    @Test("one of two failures that is in view counts as seen, also when the system refuses the notification")
+    func checksPartlyInSight() {
+        var rig = Rig()
+        let first = Self.failures(1), second = Self.failures(2)
+        rig.apply(rig.planner.checksChanged(first.union(second)))
+        let id = rig.shown[0].id
+        let isNews = rig.planner.isStillNeeded(id, visible: .init(checkFailures: first))
+        #expect(isNews)
+        rig.apply(rig.planner.wasDelivered(id, false))
+        rig.shown = []
+        // The second check recovers, and the first is out of view by now.
+        rig.apply(rig.planner.checksChanged(first))
+        #expect(rig.shown.isEmpty && rig.posts == 1)
+        rig.apply(rig.planner.checksChanged(first.union(second)))
+        #expect(rig.titles == ["2 checks are failing"] && rig.posts == 2)
+    }
+
+    @Test("the earlier notification stays until the system has taken the new one")
+    func checksReplaced() {
+        var rig = Rig()
+        let first = Self.failures(1), second = Self.failures(2)
+        Self.report(first, to: &rig)
+        let earlier = rig.shown[0].id
+        rig.apply(rig.planner.checksChanged(first.union(second)))
+        #expect(rig.shown.count == 2 && rig.planner.isWanted(earlier))
+        let refused = rig.shown[1].id
+        rig.apply(rig.planner.wasDelivered(refused, false))
+        #expect(rig.planner.isWanted(earlier) && !rig.planner.isWanted(refused))
+        rig.shown.removeAll { $0.id == refused }
+        // The new check recovers before the next try is taken.
+        rig.apply(rig.planner.checksChanged(first.union(second)))
+        #expect(rig.shown.count == 2)
+        rig.apply(rig.planner.checksChanged(first))
+        #expect(rig.shown.map(\.id) == [earlier])
+        Self.report(first.union(second), to: &rig)
+        #expect(rig.titles == ["2 checks are failing"] && !rig.planner.isWanted(earlier))
+    }
+
+    @Test("an answer that comes late does not count for a newer failure of the same check")
+    func checksLate() {
+        var rig = Rig()
+        let check = CheckID()
+        rig.apply(rig.planner.checksChanged([.init(check: check, result: 1)]))
+        let old = rig.shown[0].id
+        rig.apply(rig.planner.checksChanged([]))
+        rig.apply(rig.planner.checksChanged([.init(check: check, result: 9)]))
+        #expect(!rig.planner.isWanted(old) && rig.shown.count == 1)
+        rig.apply(rig.planner.wasDelivered(old, true))
+        #expect(rig.shown.count == 1 && rig.planner.isWanted(rig.shown[0].id))
+        let newest = rig.shown[0].id
+        let isNews = rig.planner.isStillNeeded(newest, visible: .init())
+        #expect(isNews)
+    }
+
+    @Test("the option withdraws and brings back what is news; a quit ends it")
+    func checksOption() {
+        var rig = Rig()
+        let first = Self.failures(1), second = Self.failures(2)
+        Self.report(first, to: &rig)
+        rig.apply(rig.planner.settingsChanged(.init(checks: false)))
+        #expect(rig.shown.isEmpty)
+        rig.apply(rig.planner.settingsChanged(.init()))
+        #expect(rig.shown.isEmpty && rig.posts == 1, "the user was told")
+        rig.apply(rig.planner.settingsChanged(.init(checks: false)))
+        Self.report(first.union(second), to: &rig)
+        #expect(rig.posts == 1)
+        rig.apply(rig.planner.settingsChanged(.init()))
+        Self.takeNewest(&rig)
+        #expect(rig.titles == ["2 checks are failing"] && rig.posts == 2)
+        // It names no profile, so neither names nor profiles matter to it.
+        rig.apply(rig.planner.settingsChanged(.init(showsNames: true)))
+        rig.apply(rig.planner.settingsChanged(.init()))
+        rig.apply(rig.planner.profilesChanged([:]))
+        #expect(rig.shown.count == 1)
+        rig.apply(rig.planner.shutDown())
+        Self.report(first.union(Self.failures(3)), to: &rig)
+        #expect(rig.shown.isEmpty && rig.posts == 2)
     }
 
     // MARK: Text
@@ -306,6 +686,12 @@ struct NotificationPlannerTests {
             "A VPN needs you | Unlock your Keychain to continue connecting.",
             "A VPN disconnected | Open Zeo VPN Bar for details.",
             "A VPN could not connect | Open Zeo VPN Bar for details.",
+            "A VPN stays disconnected | Automatic reconnect has stopped. Open Zeo VPN Bar for details.",
+            "A VPN reconnected | Automatic reconnect restored the connection.",
+            "A VPN's client certificate expires soon | Open Zeo VPN Bar for details.",
+            "A VPN's client certificate expires within 7 days | Open Zeo VPN Bar for details.",
         ])
+        #expect([1, 2, 16].map { NotificationText(failingChecks: $0).title } == ["A check is failing", "2 checks are failing", "16 checks are failing"])
+        #expect(NotificationText(failingChecks: 2).body == "Open Zeo VPN Bar for details.")
     }
 }
