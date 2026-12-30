@@ -209,6 +209,21 @@ struct TunnelCheckTests {
         #expect(await runner.run(check, in: path.period).skip == nil)
     }
 
+    @Test("a run that ends right after a break has no result")
+    func brokenWhileRunning() async throws {
+        let check = try Self.connect(), path = try Self.path(), tunnel = FakeTunnel(isSlowToStop: true)
+        let runner = Self.runner(tunnel)
+        await runner.use([check])
+        await runner.use(.usable(path), for: Self.profile)
+        let run = Task { await runner.run(check) }
+        while tunnel.connection.running.isEmpty { await Task.yield() }
+        #expect(runner.isCurrent(path, of: Self.profile))
+        _ = runner.endPeriod(of: Self.profile)
+        #expect(!runner.isCurrent(path, of: Self.profile))
+        tunnel.connection.answer("192.0.2.1", .connected)
+        #expect(await run.value.skip == .notReady)
+    }
+
     @Test("a break ends the period at once, and an older usable state does not bring it back")
     func broken() async throws {
         let check = try Self.connect(), path = try Self.path(), tunnel = FakeTunnel(connections: ["192.0.2.1": .connected])

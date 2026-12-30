@@ -33,9 +33,15 @@ struct CheckFailures: Equatable, Sendable {
     /// The next result of the check is its first.
     mutating func forget(_ id: CheckID) { rows[id] = nil }
 
-    /// The check was skipped: only a later result counts again.
+    /// The check was skipped, which ends a failure and the count: only a later
+    /// result counts again. If one was counted already, it is the first.
     mutating func skip(_ check: CheckDefinition, number: UInt64) {
-        rows[check.id] = Row(check: check, newest: max(number, rows[check.id]?.newest ?? 0))
+        guard var row = rows[check.id], row.check == check, row.newest > number else {
+            return rows[check.id] = Row(check: check, newest: number)
+        }
+        row.count = min(row.count, 1)
+        row.failure = nil
+        rows[check.id] = row
     }
 
     /// Call with the results of one check in the order of its runs. Two

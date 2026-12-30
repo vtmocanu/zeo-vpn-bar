@@ -128,6 +128,18 @@ public actor CheckRunner {
 
     public nonisolated func breaks(of profile: ProfileID) -> UInt64 { tunnels.breaks(of: profile) }
 
+    /// Whether this is the tunnel's period now, with the breaks known so far.
+    /// Ask before a result is taken: its period can have ended after the run.
+    public nonisolated func isCurrent(_ path: TunnelPath, of profile: ProfileID) -> Bool { tunnels.path(for: profile) == path }
+
+    /// The period can have ended before the run was cancelled, and the
+    /// interface can be gone before the caller says so.
+    private func isUsable(_ run: Run) -> Bool {
+        guard case .profile(let profile) = run.check.scope else { return true }
+        guard let path = run.path else { return false }
+        return path.isPresent && isCurrent(path, of: profile)
+    }
+
     private func cancelEnded(of profile: ProfileID) {
         let state = tunnels[profile]
         var (reason, current) = (CheckSkip.notReady, TunnelPath?.none)
@@ -273,8 +285,7 @@ public actor CheckRunner {
         if !run.isCancelled {
             switch end {
             case .result(var result):
-                // The interface can be gone before the caller says so.
-                guard run.path?.isPresent != false else {
+                guard isUsable(run) else {
                     run.answer(skipped(.notReady))
                     break
                 }
@@ -282,7 +293,7 @@ public actor CheckRunner {
                 (result.ended, result.number, result.period) = (date(), lastEnded, run.path?.period)
                 run.answer(.finished(result))
             case .skipped(let reason):
-                run.answer(skipped(run.path?.isPresent != false ? reason : .notReady))
+                run.answer(skipped(isUsable(run) ? reason : .notReady))
             }
         }
         startNext()

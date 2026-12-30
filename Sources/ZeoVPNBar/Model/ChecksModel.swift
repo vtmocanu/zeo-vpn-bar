@@ -246,7 +246,8 @@ final class ChecksModel {
     // MARK: Tunnels
 
     /// Takes the state of a VPN's tunnel. Everything about its checks is up to
-    /// date when this returns; the runner hears of it right after.
+    /// date when this returns; the runner hears of it right after. After every
+    /// break the path has to be a new one, also for the same interface.
     ///
     /// When a period begins, the checks with a schedule run once. That run shows
     /// its result but does not count towards a failure to notify about: names
@@ -322,7 +323,7 @@ final class ChecksModel {
         await lastTunnel?.value
         let outcome = await runner.tryOut(draft, trial: trial, in: path.period)
         // What it saw holds only while the period lasts.
-        return period(of: draft.scope) == path.period ? outcome : .skipped(skip(of: draft) ?? .notReady, number: 0)
+        return period(of: draft.scope) == path.period && runner.isCurrent(path, of: profile) ? outcome : .skipped(skip(of: draft) ?? .notReady, number: 0)
     }
 
     func endTrial(_ trial: UInt64) async {
@@ -330,17 +331,19 @@ final class ChecksModel {
     }
 
     /// `period` is the one the run was asked for in, for a VPN's check.
-    private func ended(_ check: CheckDefinition, _ outcome: CheckRunOutcome, askedIn period: TunnelPath.Period? = nil) {
+    func ended(_ check: CheckDefinition, _ outcome: CheckRunOutcome, askedIn period: TunnelPath.Period? = nil) {
         let left = (running[check.id] ?? 1) - 1
         running[check.id] = left > 0 ? left : nil
         switch outcome {
         case .finished(let result): show(result, of: check)
         case .skipped(let reason, let number):
-            // One of an earlier period says nothing about this one, and one
-            // that arrives late nothing about a later result.
-            guard checks.contains(check), let period, path(for: check)?.period == period, isNewest(number, of: check) else { return }
-            lastRuns[check.id] = nil
-            skips[check] = Skip(reason: reason, number: number)
+            // One of an earlier period says nothing about this one.
+            guard checks.contains(check), let period, path(for: check)?.period == period else { return }
+            // A later result stays on the row, but it does not count by itself.
+            if isNewest(number, of: check) {
+                lastRuns[check.id] = nil
+                skips[check] = Skip(reason: reason, number: number)
+            }
             // Skipped is never failing.
             let wasFailing = failing[check.id] != nil
             failures.skip(check, number: number)
@@ -362,7 +365,11 @@ final class ChecksModel {
     }
 
     private func isCurrent(_ result: CheckResult, of check: CheckDefinition) -> Bool {
-        checks.contains(check) && (check.scope == .thisMac || result.period != nil && result.period == path(for: check)?.period)
+        guard checks.contains(check) else { return false }
+        guard let profile = check.scope.profile else { return true }
+        // The runner knows of a break before the state here changes.
+        guard let path = path(for: check), result.period == path.period else { return false }
+        return runner.isCurrent(path, of: profile)
     }
 
     // MARK: Schedule

@@ -250,6 +250,11 @@ struct VPNChecksTests {
         #expect(failures.failing.isEmpty)
         failures.count(failed(6), of: check)
         #expect(failures.failing.count == 1)
+        // Late, between the two: only the last one counts.
+        failures.skip(check, number: 5)
+        #expect(failures.failing.isEmpty)
+        failures.count(failed(7), of: check)
+        #expect(failures.failing.count == 1)
     }
 
     @Test("a break that is known before the app shows it stops every use of the tunnel")
@@ -280,6 +285,45 @@ struct VPNChecksTests {
         rig.model.use(.unavailable(.notReady), for: Self.profile)
         #expect(await run.value.skip == .notReady)
         rig.tunnel.held.release()
+    }
+
+    @Test("a result that comes after a break does not show, also before the app hears of the break")
+    func lateResult() async throws {
+        let check = try Self.check(1, every: nil), rig = await Rig([check])
+        try await rig.connect(hasRound: false)
+        await rig.model.run(check)
+        var ready = try #require(rig.model.lastRuns[check.id]?.result)
+        rig.tunnel.hold(true)
+        rig.tunnel.answer(.failed, at: Self.host(1))
+        let run = Task { await rig.model.run(check) }
+        #expect(await eventually { rig.tunnel.held.requested.count == 1 })
+        _ = rig.model.noteTunnel(Self.profile, true)
+        rig.tunnel.held.release()
+        await run.value
+        #expect(rig.model.lastRuns.isEmpty && rig.model.skip(of: check) == .notReady)
+        // One that had left the runner before the break.
+        ready.number += 100
+        rig.model.show(ready, of: check)
+        #expect(rig.model.lastRuns.isEmpty)
+    }
+
+    @Test("a skip that arrives after a later run by hand still ends the failure")
+    func lateSkip() async throws {
+        let check = try Self.check(1), rig = await Rig([check])
+        rig.tunnel.answer(.failed, at: Self.host(1))
+        try await rig.connect()
+        for _ in 0..<2 { await rig.round() }
+        let counted = try #require(rig.model.failing[check.id]).result
+        for _ in 0..<2 { await rig.model.run(check) }
+        let shown = try #require(rig.model.lastRuns[check.id])
+        #expect(shown.result.number > counted + 1 && rig.model.failing.count == 1)
+        rig.model.ended(check, .skipped(.noRoute, number: counted + 1), askedIn: shown.result.period)
+        #expect(rig.model.lastRuns[check.id] == shown && rig.model.skip(of: check) == nil)
+        #expect(rig.model.failing.isEmpty)
+        await rig.round()
+        #expect(rig.model.failing.isEmpty)
+        await rig.round()
+        #expect(rig.model.failing.count == 1)
     }
 
     // MARK: The list
@@ -394,6 +438,14 @@ struct VPNChecksTests {
         try show(interface: name)
         let second = try #require(path())
         #expect(second != first && second.interfaceIndex == first.interfaceIndex)
+        // A break that no state between the two readings showed.
+        let checks = try #require(model.checks)
+        model.tunnelBreaks[profile.id] = checks.noteTunnel(profile.id, true)
+        model.readTunnels()
+        let third = try #require(path())
+        #expect(third != second && checks.period(of: .profile(profile.id)) == third.period)
+        model.readTunnels()
+        #expect(path() == third)
         try show(.routesLost, interface: name)
         #expect(path() == nil)
         try show(of: AttemptID(), interface: name)

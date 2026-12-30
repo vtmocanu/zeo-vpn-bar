@@ -6,6 +6,8 @@ import VPNRuntime
 /// A tunnel without a break since its path was made.
 struct UsableTunnel {
     let attempt: AttemptID
+    /// The number of breaks when it was made.
+    let breaks: UInt64
     let path: TunnelPath
 }
 
@@ -56,14 +58,14 @@ extension AppModel {
     /// allow it.
     private func tunnel(of id: ProfileID) -> TunnelState {
         let state = runtimeStates[id] ?? .disconnected
-        let earlier = usableTunnels.removeValue(forKey: id)
+        let earlier = usableTunnels.removeValue(forKey: id), breaks = tunnelBreaks[id] ?? 0
         switch state {
         case .connected(let attempt), .connectedWithPersistenceWarning(let attempt, _):
             guard let details = ProfileStatusDisplay.current(connectionDetails[id], for: state),
                   let name = Self.usableInterface(details), var path = TunnelPath(interfaceName: name.rawValue) else { return .unavailable(.notReady) }
-            if let earlier, earlier.attempt == attempt, earlier.path.interfaceName == path.interfaceName,
+            if let earlier, earlier.attempt == attempt, earlier.breaks == breaks, earlier.path.interfaceName == path.interfaceName,
                earlier.path.interfaceIndex == path.interfaceIndex { path = earlier.path }
-            usableTunnels[id] = UsableTunnel(attempt: attempt, path: path)
+            usableTunnels[id] = UsableTunnel(attempt: attempt, breaks: breaks, path: path)
             return .usable(path)
         case .connecting, .waitingForAuthentication, .waitingForCredentialAccess, .finalizingCredentials, .disconnecting:
             return .unavailable(.notReady)
