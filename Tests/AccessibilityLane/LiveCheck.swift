@@ -146,8 +146,7 @@ enum LiveCheck {
             cleanUp.add("main-window-close") {
                 // Never under an editor or a dialog that could not be closed.
                 guard cleanUp.owed == 1, try c.editor() == nil else { throw LiveStop.failed("earlier-clean-up-owed") }
-                guard let window = try c.mainWindow(), let button = c.value(window, kAXCloseButtonAttribute) else { return }
-                try c.press(button as! AXUIElement, "close-button")
+                try c.closeMainWindow()
             }
         }
 

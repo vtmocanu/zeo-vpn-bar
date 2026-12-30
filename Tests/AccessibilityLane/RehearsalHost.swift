@@ -15,14 +15,45 @@ import VPNRuntime
 /// A stand-in app for practising the live check: the production popover and
 /// main window in a real menu bar item, over a scripted engine and helper.
 /// Everything it writes, its control socket included, is in one private
-/// temporary folder. It has no bundle, so it shares no identity, preferences
-/// or Keychain service with the installed app.
+/// temporary folder. Its bundle, which macOS needs to open it again, has an
+/// identifier of its own, so it shares no identity, preferences or Keychain
+/// service with the installed app.
 struct RehearsalFolder {
     let url: URL
+    /// Beside the folder, which must be empty when the stand-in starts.
+    var bundle: URL { URL(fileURLWithPath: url.path + ".app", isDirectory: true) }
     var store: URL { url.appendingPathComponent("s", isDirectory: true) }
     var control: ControlEndpointLocation { ControlEndpointLocation(directory: url.path + "/c") }
     /// While this file exists the scripted gateways do not answer.
     var gatewaysStopped: URL { url.appendingPathComponent("gateways-stopped") }
+
+    /// Makes both folders, and a bundle around a copy of this program. Started
+    /// without arguments, as macOS would, that copy only reports a wrong role.
+    /// Returns the program inside.
+    func make(from program: URL) throws -> URL {
+        let files = FileManager.default, mode: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
+        try files.createDirectory(at: url, withIntermediateDirectories: false, attributes: mode)
+        try files.createDirectory(at: bundle, withIntermediateDirectories: false, attributes: mode)
+        let contents = bundle.appendingPathComponent("Contents"), programs = contents.appendingPathComponent("MacOS")
+        try files.createDirectory(at: programs, withIntermediateDirectories: true, attributes: mode)
+        let copy = programs.appendingPathComponent(program.lastPathComponent)
+        try files.copyItem(at: program, to: copy)
+        let info: [String: Any] = [
+            "CFBundleIdentifier": LiveTarget.bundleID + ".rehearsal", "CFBundleName": "Zeo VPN Bar Stand-in",
+            "CFBundleExecutable": copy.lastPathComponent, "CFBundlePackageType": "APPL", "LSUIElement": true,
+        ]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: contents.appendingPathComponent("Info.plist"))
+        return copy
+    }
+
+    /// True when nothing of either is left.
+    @discardableResult
+    func remove() -> Bool {
+        [url, bundle].map { folder in
+            try? FileManager.default.removeItem(at: folder)
+            return !FileManager.default.fileExists(atPath: folder.path)
+        }.allSatisfy { $0 }
+    }
 }
 
 struct RehearsalHelper: HelperStatusSource, HelperLeaseService {
@@ -116,7 +147,7 @@ func runRehearsalHost(_ folder: RehearsalFolder) throws {
     // However the run ends, killed included, its stand-in goes with it.
     let parent = getppid()
     let gone = DispatchSource.makeProcessSource(identifier: parent, eventMask: .exit, queue: .global())
-    gone.setEventHandler { try? FileManager.default.removeItem(at: folder.url); exit(0) }
+    gone.setEventHandler { folder.remove(); exit(0) }
     gone.resume()
     guard parent > 1, getppid() == parent else { throw AXObservationFailure.identity }
     // The app must not start inside an async call: that would hold the main
@@ -157,7 +188,9 @@ private func prepareRehearsal(_ folder: RehearsalFolder) async throws -> (AppMod
         profileStore: ProfileStore(paths: paths), credentialStore: CredentialStore(backend: InMemoryCredentialBackend()),
         helperLeaseService: helper, helperStatusSource: helper,
         adapters: EngineAdapterRegistry(adapters: [RehearsalEngine(gatewaysStopped: folder.gatewaysStopped)]),
-        clock: ContinuousClock(), timeouts: .default
+        clock: ContinuousClock(), timeouts: .default,
+        // The production page over the folder. It has no check, so none runs.
+        checks: AppComposition.make(profileStorePaths: paths).checks
     ))
     await model.start()
     guard let control = AppControlEndpoint.start(model: model, location: folder.control) else { throw AXObservationFailure.unavailable }
@@ -199,15 +232,17 @@ extension LiveCheck {
         watchLiveSignals()
         let clock = newClock()
         let folder = RehearsalFolder(url: FileManager.default.temporaryDirectory.appendingPathComponent("zr-" + UUID().uuidString.prefix(8)))
-        guard let lane = Bundle.main.executableURL,
-              (try? FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])) != nil
-        else { return .notReady }
+        guard let lane = Bundle.main.executableURL, let program = try? folder.make(from: lane) else {
+            folder.remove()
+            axReport("ready", "fail", "rehearsal-host-did-not-start")
+            return .notReady
+        }
         let host = Process()
-        host.executableURL = lane
+        host.executableURL = program
         host.arguments = ["--rehearsal-host", folder.url.path]
         host.standardOutput = FileHandle.standardError
         guard (try? host.run()) != nil else {
-            try? FileManager.default.removeItem(at: folder.url)
+            folder.remove()
             return .notReady
         }
         // The host is this run's own child; nothing else is ever stopped.
@@ -222,8 +257,7 @@ extension LiveCheck {
                 while host.isRunning, Date() < end { Thread.sleep(forTimeInterval: 0.05) }
             }
             let ended = !host.isRunning
-            if ended { try? FileManager.default.removeItem(at: folder.url) }
-            return ended && !FileManager.default.fileExists(atPath: folder.url.path)
+            return ended && folder.remove()
         }
         atHardStop = { _ = endHost() }
         let result = check(folder, host: host, lane: lane, evidence: evidence, clock: clock)
@@ -244,7 +278,7 @@ extension LiveCheck {
             control: .init(stop: { _ in FileManager.default.createFile(atPath: folder.gatewaysStopped.path, contents: nil) },
                            start: { _ in (try? FileManager.default.removeItem(at: folder.gatewaysStopped)) != nil })
         )
-        return run(LiveTarget(pid: host.processIdentifier, tool: lane, toolPrefix: ["--rehearsal-tool", folder.url.path], control: folder.control,
+        return run(LiveTarget(pid: host.processIdentifier, bundle: folder.bundle, tool: lane, toolPrefix: ["--rehearsal-tool", folder.url.path], control: folder.control,
                               store: folder.store.appendingPathComponent("ProfileStore")),
                    fixtureState: folder.url, pins: [RehearsalApp.pin, RehearsalApp.pin], evidence: evidence, gateways: gateways, clock: clock)
     }

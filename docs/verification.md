@@ -665,9 +665,9 @@ a rerun after an interrupted first run (issue #22).
 
 ## Live popover check
 
-`ZeoVPNAccessibilityLane --live-check` clicks through the menu bar popover
-and the profile editor of the running app and reads the result through the
-Accessibility API. It asks no questions. Run it on the installed app only with
+`ZeoVPNAccessibilityLane --live-check` clicks through the menu bar popover,
+the main window's pages and the profile editor of the running app and reads the
+result through the Accessibility API. It asks no questions. Run it on the installed app only with
 somebody at the Mac, hands off the mouse and keyboard, and with other windows
 closed or hidden, for at most 3 minutes. Any key, click or pointer move that is
 not its own ends the run with status `75`, unless it comes within 0.3 seconds of
@@ -716,6 +716,14 @@ fixture state directory. The evidence folder must be yours with mode 0700.
   rehearsal tries it, with a certificate it makes in a temporary folder. A failed
   import alone does not fail the rehearsal; if its dialog, editor or files cannot
   be put back, the exit status is still 2.
+- **The main window:** it closes the window, opens the running app once more
+  with `/usr/bin/open` and its path, and expects the window in front and no
+  new process of the app. Then it selects Helper,
+  Checks and Settings in the sidebar and presses nothing on them. The window's
+  selection is not put back.
+- **The letter in the menu bar:** it has no text to read, so the check only
+  expects the icon to get wider while the fixture profile is connected. The
+  `icon-letter` line says `blocked` if four or more others are already active.
 - **How it ends:** also after a failure, a time limit or an interrupt, it
   cancels its editor, ends its attempts and starts the gateways again. Both
   fixture profiles must then be `disconnected` or `failed` with no connection
@@ -749,15 +757,17 @@ without their names.
 `--live-rehearsal [/absolute/private/folder]` runs the same checks against a
 stand-in app that it starts and ends itself: the production popover and main
 window in a real menu bar item, with a scripted engine and helper. Its stores
-and control socket are in a temporary folder. It does not use the installed
-app, its profiles, the Keychain, the helper or any network, but it opens
+and control socket are in a temporary folder. It runs from a temporary app
+bundle, `io.github.vtmocanu.zeo-vpn-bar.rehearsal`, so that macOS can open it
+again; macOS may keep a preferences file with that name. It does not use the
+installed app, its profiles, the Keychain, the helper or any network, but it opens
 windows and needs the same permissions and an untouched Mac. Only the rehearsal
 drags a server to another place: nothing can promise where a drag ends once
 another window gets in the way.
 
 Not covered on the installed app: importing a certificate, dragging a server, ⌘Q, ⌘O, tab order, many
-profiles, Enter, reconnecting, a credential that could not be saved, the letters on the icon,
-and cleanup owed.
+profiles, Enter, reconnecting, a credential that could not be saved, which letter the icon shows
+and its frame, the question before quitting, the setup page, and cleanup owed.
 
 ## Unattended live sessions
 
