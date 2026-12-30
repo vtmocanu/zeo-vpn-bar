@@ -19,7 +19,8 @@ struct SharedCredentialStoreAcceptanceTests {
         let slot = AccEngine.slots[0]
         let attemptID = try #require(await rig.connectAnswering(profile.id, remember: [slot]))
         #expect(rig.model.profileMessages[profile.id] == nil)
-        #expect(try await rig.model.credentialStore.currentState(profileID: profile.id, slotID: slot) == .pendingReplacement)
+        #expect(try await rig.model.credentialStore.currentState(
+            profileID: profile.id, slotID: slot, binding: CredentialBinding(profile: profile)) == .pendingReplacement)
 
         await forget()
 

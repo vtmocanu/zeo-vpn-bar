@@ -531,16 +531,18 @@ extension AppModel {
     }
 
     func restoreProfilesFromBackup() async {
-        guard canRestoreProfiles else { return }
+        guard canRestoreProfiles, let checks else { return }
         reconnect.disarmAll()
         var failure: UIMessage?
         do {
-            try await profileStore.restoreFromValidatedBackup()
+            try await checks.restoreProfiles(of: profileStore)
             retainedProfilesCopy = await profileStore.hasRetainedCorruptProfiles
         } catch let error as ProfileStoreError {
             failure = .profileStore(error)
         } catch let error as LocalPreferencesError {
             failure = .localPreferences(error)
+        } catch let error as CheckClearingError {
+            failure = .checksNotCleared(error)
         } catch {
             failure = .unexpected
         }

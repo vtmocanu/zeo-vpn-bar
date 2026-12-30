@@ -250,7 +250,7 @@ struct OpenConnectEndToEndTests {
         defer { world.processes.cleanUp() }
         gateway.start()
         _ = try await Self.connected(world)
-        world.sandbox.router.connectionInvalidated()
+        world.sandbox.reconnect()
         try #require(await eventually {
             world.processes.activeCount == 0 && world.interfaces.opened.allSatisfy(\.isClosed)
         })
@@ -283,7 +283,7 @@ struct OpenConnectEndToEndTests {
         gateway.start()
         _ = try await Self.connected(world)
         gate.arm()
-        world.sandbox.router.connectionInvalidated()
+        world.sandbox.reconnect()
         try #require(await eventually {
             world.processes.activeCount == 0 && world.interfaces.opened.allSatisfy(\.isClosed)
         })

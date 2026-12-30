@@ -67,7 +67,7 @@ struct ProfileJourneyAcceptanceTests {
         #expect(Set(rig.model.profiles.map(\.id)).count == 2)
     }
 
-    @Test("edit keeps identity and engine, a rename mid-attempt is allowed and applies on the next connect, and saved credentials follow the identity")
+    @Test("edit keeps identity and engine, a rename mid-attempt is allowed and applies on the next connect, and a saved credential stays but is not used for an added server")
     func editKeepsIdentity() async throws {
         let paths = AccFixtures.temporaryPaths()
         let profile = try AccFixtures.profile()
@@ -92,9 +92,10 @@ struct ProfileJourneyAcceptanceTests {
         #expect(saved.displayName == "Profile Renamed")
         #expect(saved.backend == profile.backend)
         #expect(saved.endpoints.count == 2)
-        // The running attempt is untouched; the saved secret stays under the id.
+        // The running attempt is untouched. The saved secret stays under the id,
+        // but the next connect asks, because a server was added.
         #expect(rig.state(profile.id) == .connected(attemptID))
-        #expect(rig.model.slotDisplay(profile.id, AccEngine.slots[0]) == .state(.saved))
+        #expect(rig.model.slotDisplay(profile.id, AccEngine.slots[0]) == .state(.savedForOtherServer))
     }
 
     @Test("editing a profile that is gone never re-adds it")
