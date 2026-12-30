@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import PrivilegedIPC
 @testable import ProfileStore
 import Testing
 import VPNCore
@@ -378,7 +379,7 @@ struct ClientCertificateDetailsTests {
         let delivery = FakeDelivery(), helper = HeldHelper()
         let w = try await Self.world(stored: details("2027-02-08T12:00:00Z"), now: "2026-12-24T12:00:00Z", delivery: delivery, helper: helper)
         defer { w.cleanUp() }
-        try await w.model.profileStore.recordLeaseIntent(profileID: w.profile.id, operation: OperationID())
+        try await w.model.profileStore.recordLeaseIntent(profileID: w.profile.id, operation: #require(OperationReference(uuid: UUID())))
         var deletion: Task<Void, Never>?
         delivery.whileAsking = {
             deletion = Task { await w.model.deleteProfile(w.profile.id) }
