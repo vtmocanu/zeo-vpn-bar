@@ -29,6 +29,7 @@ test,test:route-slice,test:tsan Test "the editor and the profile page with a cer
 test,test:route-slice,test:tsan Test "the form for each kind of check"
 test,test:route-slice,test:tsan Test "the longest texts at the popover's width"
 test,test:route-slice,test:tsan Test "the page with results, empty and damaged"
+test,test:route-slice,test:tsan Test "the password prompt, next to the mock; with a refusal, and with more fields than fit"
 test,test:route-slice,test:tsan Test "the popover over real models with temporary stores: profiles, none, and damaged storage"
 test,test:route-slice,test:tsan Test "window with a connected and a failed profile"
 test,test:route-slice,test:tsan Test noInterruptDuplicatesRemainAfterCandidateAndConnectionChurn()

@@ -71,7 +71,7 @@ struct SettingsPageView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if permission.offersSystemSettings {
-                Button("Open System Settings…") { model.dependencies.systemActions.openNotificationSettings() }
+                NotificationSettingsButton(actions: model.dependencies.systemActions)
             }
         }
         .settingsRow()

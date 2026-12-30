@@ -202,7 +202,7 @@ struct DemoModeTests {
         private(set) var calls = 0
         func certificateFile() -> CertificateFileSource { calls += 1; return .none }
         func reportDestination(suggestedName: String) -> URL? { calls += 1; return nil }
-        func openNotificationSettings() { calls += 1 }
+        func notificationSettingsPage() -> URL? { calls += 1; return nil }
     }
 
     @Test("every action on the examples works, and calls nothing of the user's")
@@ -273,7 +273,7 @@ struct DemoModeTests {
         let identity = try #require(change.draft.openConnect?.clientIdentityID)
         #expect(await change.save())
         #expect(await eventually { demo.certificateDetails[identity]?.name == "Alex Example" })
-        demo.dependencies.systemActions.openNotificationSettings()
+        #expect(demo.dependencies.systemActions.notificationSettingsPage() == nil)
         #expect(demo.dependencies.systemActions.reportDestination(suggestedName: "report") == nil)
 
         let after = try (files(), own.backend.operations, own.helper.calls.count, own.status.registerCount, own.status.observeCount)

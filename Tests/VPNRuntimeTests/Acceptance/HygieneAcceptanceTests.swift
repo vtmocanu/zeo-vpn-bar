@@ -243,25 +243,29 @@ struct HygieneAcceptanceTests {
         #expect(findings.isEmpty, "\(findings)")
     }
 
-    @Test("only the OpenConnect adapter and session ship in production sources")
+    @Test("only the OpenConnect adapter and session, and the demo's pretend ones, ship in production sources")
     func noEngineShipsInSources() throws {
         let files = try Self.swiftFiles(under: "Sources")
         #expect(files.contains { $0.0.lastPathComponent == "EngineAdapter.swift" }, "scan root is wrong")
-        let allowed = [
-            "Sources/OpenConnectEngine/OpenConnectEngine.swift": "public struct OpenConnectAdapter: EngineAdapter {",
-            "Sources/OpenConnectEngine/OpenConnectSession.swift": "actor OpenConnectSession: EngineSession {",
+        let allowed: Set<String> = [
+            "Sources/OpenConnectEngine/OpenConnectEngine.swift: public struct OpenConnectAdapter: EngineAdapter {",
+            "Sources/OpenConnectEngine/OpenConnectSession.swift: actor OpenConnectSession: EngineSession {",
+            // They start no process and open no connection.
+            "Sources/ZeoVPNBar/Demo/DemoEngine.swift: struct DemoEngine: EngineAdapter {",
+            "Sources/ZeoVPNBar/Demo/DemoEngine.swift: private actor DemoSession: EngineSession {",
         ]
         var findings: [String] = []
         var matched: Set<String> = []
         for (url, source) in files {
             let path = String(url.path.dropFirst(Self.repositoryRoot.path.count + 1))
             for line in Acceptance.engineConformances(in: source) {
-                if allowed[path] == line.trimmingCharacters(in: .whitespaces) {
-                    #expect(matched.insert(path).inserted, "duplicate allowed conformance")
+                let found = "\(path): \(line.trimmingCharacters(in: .whitespaces))"
+                if allowed.contains(found) {
+                    #expect(matched.insert(found).inserted, "duplicate allowed conformance")
                 } else { findings.append("\(path): \(line)") }
             }
         }
-        #expect(matched == Set(allowed.keys), "allowlist must positively match both production types")
+        #expect(matched == allowed, "allowlist must positively match every type it names")
         #expect(findings.isEmpty, "\(findings)")
     }
 }

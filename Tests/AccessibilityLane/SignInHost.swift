@@ -221,7 +221,7 @@ func runSignInHost(_ folder: RehearsalFolder) throws {
     while prepared.result == nil { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05)) }
     guard let observer = try prepared.result?.get() else { throw AXObservationFailure.unavailable }
     let model = observer.model
-    let pauses = SystemPauseObserver { model.emptyTypedText(for: $0) }
+    let pauses = SystemPauseObserver(report: { model.emptyTypedText(for: $0) }, unlocked: { Task { await model.keychainMayHaveUnlocked() } })
     model.sleepIsReported = pauses.start()
     guard model.sleepIsReported else { throw AXObservationFailure.unavailable }
     model.popoverSignInIsProven = true

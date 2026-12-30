@@ -10,7 +10,8 @@ protocol SystemActions: Sendable {
     func certificateFile() -> CertificateFileSource
     /// Asks where to save a report. Nil if nowhere.
     func reportDestination(suggestedName: String) -> URL?
-    func openNotificationSettings()
+    /// The page of System Settings about notifications. Nil if it is not to open.
+    func notificationSettingsPage() -> URL?
 }
 
 enum CertificateFileSource: Equatable, Sendable {
@@ -25,7 +26,7 @@ struct NoSystemActions: SystemActions {
     nonisolated init() {}
     func certificateFile() -> CertificateFileSource { .none }
     func reportDestination(suggestedName: String) -> URL? { nil }
-    func openNotificationSettings() {}
+    func notificationSettingsPage() -> URL? { nil }
 }
 
 struct LiveSystemActions: SystemActions {
@@ -39,7 +40,19 @@ struct LiveSystemActions: SystemActions {
         return panel.runModal() == .OK ? panel.url : nil
     }
 
-    func openNotificationSettings() { NSWorkspace.shared.open(SettingsDisplay.notificationSettings) }
+    func notificationSettingsPage() -> URL? { SettingsDisplay.notificationSettings }
+}
+
+/// Opens the page that the graph names, or nothing.
+struct NotificationSettingsButton: View {
+    let actions: any SystemActions
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Button("Open System Settings…") {
+            if let page = actions.notificationSettingsPage() { openURL(page) }
+        }
+    }
 }
 
 extension View {
