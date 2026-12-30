@@ -138,7 +138,7 @@ What a result does not say:
 
 - A pass means that the host was reached through this VPN. Another program can use another way to the same address, for example a second VPN with a more exact route.
 - A network filter of another program can take over a connection before the way is chosen.
-- After sleep, or when this Mac loses its network, a VPN can look connected for a while although nothing gets through. Its checks can then fail instead of being skipped, and two scheduled failures in a row notify you if the check has that option.
+- After sleep, or when this Mac loses its network, a VPN can look connected for a while although nothing gets through. Its checks can then fail instead of being skipped, and two scheduled failures in a row can notify you if the check has that option.
 
 Deleting a VPN deletes its checks. Restoring the profiles from a backup removes the checks of every VPN and keeps those of this Mac. While a VPN has a check, a version of the app from before these checks runs no checks at all, and leaves the file alone.
 
