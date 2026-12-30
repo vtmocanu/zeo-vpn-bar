@@ -2,7 +2,9 @@ import AppControl
 import AppKit
 import CredentialStore
 import Foundation
+import LocalChecks
 import Observation
+import PrivilegedIPC
 import ProfileStore
 import VPNCore
 import VPNRuntime
@@ -110,6 +112,8 @@ final class AppModel {
     /// The number of breaks that came with the last event of each profile.
     @ObservationIgnored var tunnelBreaks: [ProfileID: UInt64] = [:]
     #if ZEOVPN_ROUTE_SLICE
+    /// Finds a tunnel's interface; tests replace it.
+    @ObservationIgnored var tunnelPath: @MainActor (TunnelInterfaceName) -> TunnelPath? = { TunnelPath(interfaceName: $0.rawValue) }
     /// The connected VPNs that have routes for the same addresses, also those
     /// whose line the user turned off.
     var routeOverlaps: [RouteOverlap] = []
@@ -321,7 +325,8 @@ final class AppModel {
         let (events, continuation) = AsyncStream.makeStream(of: RuntimeEvent.self, bufferingPolicy: .unbounded)
         // Said here and not when the event is received: a check must not use a
         // tunnel that broke while an earlier event is still worked on.
-        let noteTunnel = checks?.noteTunnel ?? { _, _ in 0 }
+        let noteTunnel: @Sendable (ProfileID, Bool) -> UInt64
+        if let checks { noteTunnel = checks.noteTunnel } else { noteTunnel = { _, _ in 0 } }
         coordinator = RuntimeCoordinator(
             profileStore: dependencies.profileStore,
             credentialStore: dependencies.credentialStore,

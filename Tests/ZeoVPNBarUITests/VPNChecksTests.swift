@@ -443,8 +443,9 @@ struct VPNChecksTests {
             model.connectionDetails[profile.id] = details
             model.readTunnels()
         }
-        // A real tunnel, if this Mac has one: loopback is not a tunnel's name.
-        guard let name = (0..<64).map({ "utun\($0)" }).first(where: { if_nametoindex($0) != 0 }) else { return }
+        // Loopback stands in for the tunnel: every Mac has it.
+        let name = "utun301"
+        model.tunnelPath = { $0.rawValue == name ? TunnelPath(interfaceName: "lo0") : nil }
         model.runtimeStates[profile.id] = .connected(attempt)
         try show(reported: false, interface: name)
         #expect(path() == nil)
@@ -465,6 +466,8 @@ struct VPNChecksTests {
         #expect(third != second && checks.period(of: .profile(profile.id)) == third.period)
         model.readTunnels()
         #expect(path() == third)
+        try show(interface: "utun302")
+        #expect(path() == nil)
         try show(.routesLost, interface: name)
         #expect(path() == nil)
         try show(of: AttemptID(), interface: name)

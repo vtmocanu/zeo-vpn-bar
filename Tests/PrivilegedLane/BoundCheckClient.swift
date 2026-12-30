@@ -112,7 +112,7 @@ private actor BoundCheckClient {
             guard let path = TunnelPath(interfaceName: interface) else { throw LaneMessageError.malformedHeader }
             stale[slot] = paths[slot]
             paths[slot] = path
-            states[try profile(slot)] = .usable(path)
+            states.set(.usable(path), for: try profile(slot))
             await runner.use(.usable(path), for: try profile(slot))
             return BoundCheckReply(index: path.interfaceIndex)
         case .check(let slot, let address):
@@ -126,7 +126,7 @@ private actor BoundCheckClient {
         case .stale(let slot, let address):
             return BoundCheckReply(ends: try await useStale(slot, address))
         case .endChecks(let slot):
-            states[try profile(slot)] = .unavailable(.notConnected)
+            states.set(.unavailable(.notConnected), for: try profile(slot))
             await runner.use(.unavailable(.notConnected), for: try profile(slot))
             // The answers come at once, the sockets are closed a little later.
             let answers = await ends()

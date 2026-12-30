@@ -62,7 +62,7 @@ extension AppModel {
         switch state {
         case .connected(let attempt), .connectedWithPersistenceWarning(let attempt, _):
             guard let details = ProfileStatusDisplay.current(connectionDetails[id], for: state),
-                  let name = Self.usableInterface(details), var path = TunnelPath(interfaceName: name.rawValue) else { return .unavailable(.notReady) }
+                  let name = Self.usableInterface(details), var path = tunnelPath(name) else { return .unavailable(.notReady) }
             if let earlier, earlier.attempt == attempt, earlier.breaks == breaks, earlier.path.interfaceName == path.interfaceName,
                earlier.path.interfaceIndex == path.interfaceIndex { path = earlier.path }
             usableTunnels[id] = UsableTunnel(attempt: attempt, breaks: breaks, path: path)
