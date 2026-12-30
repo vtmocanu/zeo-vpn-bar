@@ -353,7 +353,7 @@ struct PopoverDisplayTests {
                 refusal: { $0 == rows[0].id ? "Refused" : nil }, perform: { _, _ in }, open: { _ in }, quit: {}
             ))
             host.layoutSubtreeIfNeeded()
-            #expect(host.fittingSize.width == 372)
+            #expect(host.fittingSize.width == 320)
         }
     }
 }

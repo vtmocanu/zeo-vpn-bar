@@ -21,8 +21,8 @@ struct PopoverHeightTests {
             ),
             refusal: { _ in nil }, perform: { _, _ in }, open: { _ in }, quit: {}, quitQuestion: question
         ))
-        let minimum = host.sizeThatFits(in: NSSize(width: 372, height: 0)).height
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 372, height: minimum), styleMask: [.borderless], backing: .buffered, defer: false)
+        let minimum = host.sizeThatFits(in: NSSize(width: PopoverContentView.width, height: 0)).height
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: PopoverContentView.width, height: minimum), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host.view
         window.layoutIfNeeded()
