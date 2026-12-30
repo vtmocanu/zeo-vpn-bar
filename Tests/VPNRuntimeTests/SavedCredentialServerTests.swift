@@ -29,7 +29,7 @@ struct SavedCredentialServerTests {
         try await h.saveCredential(RuntimeFixtures.secretA, profileID: Self.a, slot: login)
         let key = CredentialItemKey(profileID: Self.a, slotID: login)
         let changed = try [
-            Self.profile([("vpn.example.net", 443)]), Self.profile([("vpn.example.com", 8443)]), Self.profile(pin: "B"),
+            Self.profile([("vpn.example.net", 443)]), Self.profile([("vpn.example.com", 8443)]), Self.profile(pin: "E"),
             Self.profile([("vpn.example.com", 443), ("backup.example.com", 443)]),
         ][change]
         try await h.profileStore.upsert(changed)

@@ -27,18 +27,18 @@ struct CredentialBindingTests {
 
     @Test("name, user name and order do not change the binding; a host, port, pin or added server does")
     func whatCounts() throws {
-        let base = try Fixtures.binding(servers: [("vpn.example.com", 443), ("backup.example.com", 443)], pins: ["A", "B"])
+        let base = try Fixtures.binding(servers: [("vpn.example.com", 443), ("backup.example.com", 443)], pins: ["A", "E"])
         #expect(base.fingerprint.count == 32)
         #expect(try base == Fixtures.binding(
-            servers: [("backup.example.com", 443), ("vpn.example.com", 443)], pins: ["B", "A"], name: "Other", user: "someone"))
+            servers: [("backup.example.com", 443), ("vpn.example.com", 443)], pins: ["E", "A"], name: "Other", user: "someone"))
         let others = try [
-            Fixtures.binding(servers: [("vpn.example.net", 443), ("backup.example.com", 443)], pins: ["A", "B"]),
-            Fixtures.binding(servers: [("vpn.example.com", 8443), ("backup.example.com", 443)], pins: ["A", "B"]),
-            Fixtures.binding(servers: [("vpn.example.com", 443)], pins: ["A", "B"]),
+            Fixtures.binding(servers: [("vpn.example.net", 443), ("backup.example.com", 443)], pins: ["A", "E"]),
+            Fixtures.binding(servers: [("vpn.example.com", 8443), ("backup.example.com", 443)], pins: ["A", "E"]),
+            Fixtures.binding(servers: [("vpn.example.com", 443)], pins: ["A", "E"]),
             Fixtures.binding(
-                servers: [("vpn.example.com", 443), ("backup.example.com", 443), ("third.example.com", 443)], pins: ["A", "B"]),
+                servers: [("vpn.example.com", 443), ("backup.example.com", 443), ("third.example.com", 443)], pins: ["A", "E"]),
             Fixtures.binding(servers: [("vpn.example.com", 443), ("backup.example.com", 443)], pins: ["A"]),
-            Fixtures.binding(servers: [("vpn.example.com", 443), ("backup.example.com", 443)], pins: ["A", "C"]),
+            Fixtures.binding(servers: [("vpn.example.com", 443), ("backup.example.com", 443)], pins: ["A", "I"]),
         ]
         #expect(Set(others.map(\.fingerprint)).count == others.count)
         #expect(!others.contains(base))
@@ -84,7 +84,7 @@ struct CredentialBindingTests {
     @Test("a staged secret is saved for the servers it was staged with, also on a retry; a failed save keeps the old item")
     func stagedBindingAndFailedSave() async throws {
         let backend = InMemoryCredentialBackend(), store = CredentialStore(backend: backend)
-        let old = try Fixtures.binding(), new = try Fixtures.binding(pins: ["B"]), key = try Fixtures.key()
+        let old = try Fixtures.binding(), new = try Fixtures.binding(pins: ["E"]), key = try Fixtures.key()
         try await store.save(profileID: Fixtures.profileID(), descriptor: Fixtures.descriptor(), binding: old, secret: secret("old"))
         try await store.stageCandidate(
             profileID: Fixtures.profileID(), descriptor: Fixtures.descriptor(), attemptID: Fixtures.attemptID(),
@@ -125,7 +125,7 @@ struct CredentialBindingTests {
             : try await store.purge(profileID: Fixtures.profileID())
         #expect(outcome == .removed)
         #expect(backend.itemCount == 0)
-        #expect(try await Self.state(store, Fixtures.binding(pins: ["B"])) == .absent)
+        #expect(try await Self.state(store, Fixtures.binding(pins: ["E"])) == .absent)
     }
 
     @Test("a locked Keychain waits, whatever the item was saved for")
@@ -134,6 +134,6 @@ struct CredentialBindingTests {
         try await store.save(
             profileID: Fixtures.profileID(), descriptor: Fixtures.descriptor(), binding: Fixtures.binding(), secret: secret("old"))
         backend.setReadLocked(true)
-        #expect(try await Self.read(store, Fixtures.binding(pins: ["B"])) == .waiting)
+        #expect(try await Self.read(store, Fixtures.binding(pins: ["E"])) == .waiting)
     }
 }
