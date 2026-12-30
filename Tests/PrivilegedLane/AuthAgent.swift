@@ -268,7 +268,8 @@ func runAuthAgent() async throws {
     let engineAdapter: any EngineAdapter = sampling ? LeaseRecordingAdapter(inner: adapter, recorder: leases) : adapter
     for slot in adapter.credentialSlots(for: profile) {
         let value = slot.id == OpenConnectAdapter.certificatePassphrase ? "fixture-passphrase" : "fixture-password"
-        try await credentials.save(profileID: id, descriptor: slot, secret: SecretBytes(copying: Array(value.utf8)))
+        try await credentials.save(profileID: id, descriptor: slot, binding: CredentialBinding(profile: profile),
+                                   secret: SecretBytes(copying: Array(value.utf8)))
     }
     let reconnect = AgentReconnectObservation(transport: transport)
     let runtime = RuntimeCoordinator(profileStore: store, credentialStore: credentials, helper: client,

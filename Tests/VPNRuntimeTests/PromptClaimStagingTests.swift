@@ -23,7 +23,8 @@ private final class BusyBackend: CredentialBackend, @unchecked Sendable {
         }
     }
 
-    func exists(_ key: CredentialItemKey) throws -> Bool {
+    func exists(_ key: CredentialItemKey) throws -> Bool { try memory.exists(key) }
+    func match(_ key: CredentialItemKey, _ binding: CredentialBinding) throws -> CredentialBindingMatch? {
         if key == busyKey {
             let limit = Date().addingTimeInterval(20)
             condition.withLock {
@@ -32,11 +33,17 @@ private final class BusyBackend: CredentialBackend, @unchecked Sendable {
                 released = true
             }
         }
-        return try memory.exists(key)
+        return try memory.match(key, binding)
     }
-    func copy(_ key: CredentialItemKey) throws -> SecretBytes? { try memory.copy(key) }
-    func add(_ key: CredentialItemKey, secret: borrowing SecretBytes) throws { try memory.add(key, secret: secret) }
-    func update(_ key: CredentialItemKey, secret: borrowing SecretBytes) throws { try memory.update(key, secret: secret) }
+    func copy(_ key: CredentialItemKey, for binding: CredentialBinding) throws -> CredentialReadOutcome {
+        try memory.copy(key, for: binding)
+    }
+    func add(_ key: CredentialItemKey, secret: borrowing SecretBytes, binding: CredentialBinding) throws {
+        try memory.add(key, secret: secret, binding: binding)
+    }
+    func update(_ key: CredentialItemKey, secret: borrowing SecretBytes, binding: CredentialBinding) throws {
+        try memory.update(key, secret: secret, binding: binding)
+    }
     func delete(_ key: CredentialItemKey) throws -> Bool { try memory.delete(key) }
     func deleteAll(forProfile profileID: ProfileID) throws -> Int { try memory.deleteAll(forProfile: profileID) }
 }
@@ -67,7 +74,8 @@ struct PromptClaimStagingTests {
         let attempt = try await runtime.connect(profile: a, adapter: h.adapter, promptingFor: [])
         let claim = try await runtime.claimPrompt(attemptID: attempt, displayed: both)
 
-        let busy = Task { _ = try await store.currentState(profileID: RuntimeFixtures.idB, slotID: login) }
+        let binding = CredentialBinding(profile: a)
+        let busy = Task { _ = try await store.currentState(profileID: RuntimeFixtures.idB, slotID: login, binding: binding) }
         #expect(await eventually { backend.isBusy })
         let submit = Task {
             try await runtime.submitCredential(
@@ -121,7 +129,7 @@ struct PromptClaimStagingTests {
         s.backend.letGo()
         await #expect(throws: RuntimeError.staleAttempt) { try await s.submit.value }
         try await s.busy.value
-        #expect(try await s.store.currentState(profileID: s.id, slotID: login) == .absent)
+        #expect(try await s.store.currentState(profileID: s.id, slotID: login, binding: s.h.binding(s.id)) == .absent)
         #expect(s.h.adapter.sessions.isEmpty)
     }
 }

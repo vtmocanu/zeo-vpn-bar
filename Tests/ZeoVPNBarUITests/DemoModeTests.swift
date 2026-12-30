@@ -111,9 +111,14 @@ struct DemoModeTests {
         #expect(await eventually { model.runtimeStates[dataCentre] == .disconnected })
         let backend = DemoCredentialBackend(), key = CredentialItemKey(profileID: staging, slotID: DemoEngine.loginPassword)
         entry = UIFixtures.loginSentinel
-        try backend.add(key, secret: try #require(SecretEntry.take(&entry)))
-        let kept = try #require(try backend.copy(key))
-        #expect(kept.count == 1)
+        let binding = CredentialBinding(profile: try #require(model.profiles.first { $0.id == staging }))
+        let other = CredentialBinding(profile: try #require(model.profiles.first { $0.id == dataCentre }))
+        try backend.add(key, secret: try #require(SecretEntry.take(&entry)), binding: binding)
+        switch try backend.copy(key, for: binding) {
+        case .found(let kept): #expect(kept.count == 1)
+        default: Issue.record("the saved password is not found")
+        }
+        #expect(try backend.match(key, binding) == .same && backend.match(key, other) == .otherServer)
         for case let url as URL in try #require(FileManager.default.enumerator(at: place, includingPropertiesForKeys: nil)) {
             guard let data = try? Data(contentsOf: url) else { continue }
             #expect(data.range(of: Data(UIFixtures.loginSentinel.utf8)) == nil, "\(url.lastPathComponent)")

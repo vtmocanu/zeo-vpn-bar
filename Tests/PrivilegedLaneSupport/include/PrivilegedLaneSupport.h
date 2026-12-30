@@ -231,6 +231,11 @@ struct zeovpn_lane_capture *zeovpn_lane_capture_open_lan_probe_peer(const char *
  * 192.0.2.0/24, on any up interface except loopback whose
  * name resolves to `index`, point-to-point included. Root only. */
 struct zeovpn_lane_capture *zeovpn_lane_capture_open_lan_probe_egress(const char *name, unsigned index);
+/* PRD #53's bound sockets: everything outbound, whatever the protocol, to
+ * 198.51.100.0/24, 203.0.113.0/24, 192.0.2.200 and 192.0.2.201, and
+ * everything to port 53, which the caller drops in memory unless it carries
+ * the case's own name, on any up interface except loopback whose name resolves to `index`. Root only. */
+struct zeovpn_lane_capture *zeovpn_lane_capture_open_bound_check(const char *name, unsigned index);
 /* *microseconds receives the pcap header timestamp (host wall clock). */
 int zeovpn_lane_capture_next(struct zeovpn_lane_capture *capture, unsigned char *bytes, size_t capacity, size_t *count, int *link,
                              long long *microseconds);
@@ -259,6 +264,8 @@ int zeovpn_lane_dns_reply_outcome(const unsigned char *bytes, size_t count);
  * carries answers with QR clear; a standard query opcode is still required. */
 int zeovpn_lane_dns_query_outcome(const unsigned char *bytes, size_t count);
 pid_t zeovpn_lane_spawn_desktop_network_lookup(const char *path, uid_t uid, gid_t gid, int channel);
+/* PRD #53: the desktop user's checks and bound sockets. */
+pid_t zeovpn_lane_spawn_desktop_bound_check(const char *path, uid_t uid, gid_t gid, int channel);
 pid_t zeovpn_lane_spawn_desktop_dscacheutil(const char *name, uid_t uid, gid_t gid, int output);
 int zeovpn_lane_root_parent(int descriptor);
 pid_t zeovpn_lane_spawn_desktop_live_agent(const char *path, uid_t uid, gid_t gid, int channel);

@@ -155,6 +155,14 @@ final class HelperSandbox: @unchecked Sendable {
         }
     }
 
+    /// Ends the app's connection and opens a new one to the same helper, which
+    /// has not negotiated yet.
+    func reconnect() {
+        let router = HelperServiceFactory.makeRouter(sharing: coordinator)
+        self.router.connectionInvalidated()
+        lock.withLock { currentRouter = router }
+    }
+
     /// A client whose transport hands each request to the current router and
     /// records the exchange.
     func client(supportedProtocolVersions: [UInt16] = PrivilegedIPCWireContract.supportedProtocolVersions) throws -> PrivilegedHelperClient {

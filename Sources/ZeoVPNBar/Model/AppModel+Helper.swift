@@ -323,6 +323,10 @@ extension AppModel {
             setHelperRemovalPhase(nil)
             helperMessage = .helperRemovalCleanupFailed(failedLeases: failed, attemptsRemaining: remaining)
             result = .failed(UIMessage.helperRemovalCleanupFailed(failedLeases: failed, attemptsRemaining: remaining).text)
+        case .inUseElsewhere:
+            setHelperRemovalPhase(nil)
+            helperMessage = .helperInUseElsewhere
+            result = .failed(UIMessage.helperInUseElsewhere.text)
         case .helperRefused(let code, let remaining):
             setHelperRemovalPhase(nil)
             helperMessage = .helperRemovalRefused(code, attemptsRemaining: remaining)
@@ -371,6 +375,9 @@ extension AppModel {
             setHelperRemovalPhase(.needsAttention(.manualRecovery))
             helperMessage = nil
             result = .failed(HelperStatus.removalNeedsAttention(.manualRecovery).summary)
+        case .removalOwnedElsewhere:
+            helperMessage = .helperRemovalOwnedElsewhere
+            result = .failed(UIMessage.helperRemovalOwnedElsewhere.text)
         case .helperRefused(let code):
             helperMessage = .helperResumeRefused(code)
             result = .failed(UIMessage.helperResumeRefused(code).text)

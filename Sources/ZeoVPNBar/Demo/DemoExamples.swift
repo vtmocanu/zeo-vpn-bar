@@ -12,7 +12,7 @@ struct DemoExamples: Sendable {
     let hidden: ProfileID
     /// Asked to connect at the start.
     let connecting: [ProfileID]
-    let saved: Set<CredentialItemKey>
+    let saved: [CredentialItemKey: CredentialBinding]
     let engine: DemoEngine
     let checks: [CheckDefinition]
     /// Run once at the start, so that they show a result.
@@ -58,7 +58,9 @@ struct DemoExamples: Sendable {
         profiles = [work, client, staging, lab, office, dataCentre, backup]
         hidden = backup.id
         connecting = [work, client, staging, lab, office].map(\.id)
-        saved = Set([work, client, lab, office, dataCentre, backup].map { CredentialItemKey(profileID: $0.id, slotID: DemoEngine.loginPassword) })
+        saved = Dictionary(uniqueKeysWithValues: [work, client, lab, office, dataCentre, backup].map {
+            (CredentialItemKey(profileID: $0.id, slotID: DemoEngine.loginPassword), CredentialBinding(profile: $0))
+        })
 
         let question = try GatewayAuthForm(
             promptID: Self.need(ChallengePromptID(rawValue: 1)), formID: Self.need(GatewayFormID(rawValue: GatewayAuthForm.challengeFormID)),

@@ -8,31 +8,47 @@ import VPNRuntime
 /// Remembers only that a password is saved, never what was typed.
 final class DemoCredentialBackend: CredentialBackend, @unchecked Sendable {
     private let lock = NSLock()
-    private var saved: Set<CredentialItemKey>
+    /// With the servers that each one is for.
+    private var saved: [CredentialItemKey: CredentialBinding]
 
-    init(saved: Set<CredentialItemKey> = []) { self.saved = saved }
+    init(saved: [CredentialItemKey: CredentialBinding] = [:]) { self.saved = saved }
 
-    func exists(_ key: CredentialItemKey) throws -> Bool { lock.withLock { saved.contains(key) } }
+    func exists(_ key: CredentialItemKey) throws -> Bool { lock.withLock { saved[key] != nil } }
 
-    func copy(_ key: CredentialItemKey) throws -> SecretBytes? {
-        try exists(key) ? SecretBytes(copying: [0x78]) : nil
+    func match(_ key: CredentialItemKey, _ binding: CredentialBinding) throws -> CredentialBindingMatch? {
+        lock.withLock { saved[key] }.map { CredentialBindingMatch(stored: $0.fingerprint, wanted: binding) }
     }
 
-    func add(_ key: CredentialItemKey, secret: borrowing SecretBytes) throws {
-        guard lock.withLock({ saved.insert(key).inserted }) else { throw CredentialStoreError.duplicateItem }
+    func copy(_ key: CredentialItemKey, for binding: CredentialBinding) throws -> CredentialReadOutcome {
+        switch try match(key, binding) {
+        case nil: return .absent
+        case .same?: return .found(SecretBytes(copying: [0x78]))
+        case .otherServer?: return .savedForOtherServer
+        case .withoutServer?: return .savedWithoutServer
+        }
     }
 
-    func update(_ key: CredentialItemKey, secret: borrowing SecretBytes) throws {
-        guard try exists(key) else { throw CredentialStoreError.itemNotFound }
+    func add(_ key: CredentialItemKey, secret: borrowing SecretBytes, binding: CredentialBinding) throws {
+        try lock.withLock {
+            guard saved[key] == nil else { throw CredentialStoreError.duplicateItem }
+            saved[key] = binding
+        }
     }
 
-    func delete(_ key: CredentialItemKey) throws -> Bool { lock.withLock { saved.remove(key) != nil } }
+    func update(_ key: CredentialItemKey, secret: borrowing SecretBytes, binding: CredentialBinding) throws {
+        try lock.withLock {
+            guard saved[key] != nil else { throw CredentialStoreError.itemNotFound }
+            saved[key] = binding
+        }
+    }
+
+    func delete(_ key: CredentialItemKey) throws -> Bool { lock.withLock { saved.removeValue(forKey: key) != nil } }
 
     func deleteAll(forProfile profileID: ProfileID) throws -> Int {
         lock.withLock {
-            let owned = saved.filter { $0.profileID == profileID }
-            saved.subtract(owned)
-            return owned.count
+            let before = saved.count
+            saved = saved.filter { $0.key.profileID != profileID }
+            return before - saved.count
         }
     }
 }

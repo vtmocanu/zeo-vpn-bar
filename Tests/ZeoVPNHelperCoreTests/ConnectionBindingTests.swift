@@ -118,6 +118,45 @@ struct ConnectionBindingTests {
         router.connectionInvalidated()
         server.listener.invalidate()
     }
+
+    /// Two real XPC connections: the second cannot recover the first one's
+    /// lease or begin an unregister, until the first one goes away.
+    @Test(.timeLimit(.minutes(1)))
+    func aSecondConnectionCannotCleanUpTheFirstOnesLease() async throws {
+        let sandbox = try LeaseStoreSandbox()
+        let coordinator = sandbox.coordinator()
+        let server = BindingListener(coordinator: coordinator)
+        defer { server.listener.invalidate() }
+        func open() async throws -> NSXPCConnection {
+            let client = NSXPCConnection(listenerEndpoint: server.listener.endpoint)
+            client.remoteObjectInterface = NSXPCInterface(with: PrivilegedIPCService.self)
+            client.resume()
+            _ = try #require(await perform(client, negotiateFrame()))
+            return client
+        }
+        func ask(_ client: NSXPCConnection, _ operation: PrivilegedIPCOperation, _ payload: JSONValue) async throws -> ResponseBody {
+            let frame = WireEnvelopeCodec.encodeRequestFrame(
+                requestID: RequestID(), protocolVersion: 2, operation: operation, payload: payload
+            )
+            return try WireEnvelopeCodec.decodeResponseFrame(try #require(await perform(client, frame))).body
+        }
+        let owner = try await open()
+        let other = try await open()
+        defer { other.invalidate() }
+        _ = try successResult(try await ask(owner, .leaseCreate, createPayload(profileA, operationID(1))))
+
+        #expect(errorCode(try await ask(other, .leaseRecover, recoverPayload(profileA, operationID(1)))) == .internalFailure)
+        #expect(errorCode(try await ask(other, .lifecycleBeginUnregister, beginPayload())) == .conflict)
+        #expect(sandbox.leaseDirectoryNames().count == 1)
+        #expect(coordinator.currentHealth().mode == .active)
+
+        owner.invalidate()
+        // The end arrives on its own; the same request then succeeds.
+        #expect(await eventually(timeout: .seconds(50)) {
+            errorCode(send(coordinator, .leaseRecover, recoverPayload(profileA, operationID(1)))) == nil
+        })
+        #expect(sandbox.leaseDirectoryNames().isEmpty)
+    }
 }
 
 private func engineStatus(_ supervisor: EngineSupervisor, _ lease: CreatedLease, _ profile: ProfileID, _ attemptID: AttemptID) -> EngineStatusResult? {

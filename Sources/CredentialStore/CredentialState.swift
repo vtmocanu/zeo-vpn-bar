@@ -15,8 +15,15 @@ import VPNCore
 public enum CredentialState: Equatable, Sendable {
     /// No saved item and no staged candidate.
     case absent
-    /// A Keychain item exists for this (profile, slot).
+    /// A Keychain item exists for this (profile, slot), saved for the
+    /// profile's present servers and pins.
     case saved
+    /// An item exists, but it was saved for other servers or pins. It is not
+    /// used; it stays until a new one replaces it or Forget removes it.
+    case savedForOtherServer
+    /// An item exists that does not say for which servers it was saved. It is
+    /// treated like ``savedForOtherServer``.
+    case savedWithoutServer
     /// A candidate is held in memory for the current attempt with remembering
     /// off; it is never persisted and is discarded when the attempt ends.
     case memoryOnly
@@ -84,6 +91,11 @@ public enum CredentialReadOutcome: ~Copyable, Sendable {
     case found(SecretBytes)
     /// No item exists for this (profile, slot).
     case absent
+    /// The item was saved for other servers or pins; its secret is not given.
+    case savedForOtherServer
+    /// The item does not say for which servers it was saved; its secret is
+    /// not given.
+    case savedWithoutServer
     /// The Keychain was locked. This is not an authentication failure and does
     /// not modify the saved item; the caller waits for unlock or cancels.
     case waitingForCredentialAccess

@@ -1,0 +1,276 @@
+import Darwin
+import Foundation
+import os
+import Testing
+import VPNCore
+@testable import LocalChecks
+
+/// Sockets of one tunnel that a test answers for. It has no system lookup.
+final class FakeTunnel: CheckSockets, @unchecked Sendable {
+    private let lock = NSLock()
+    private var bindings: [TunnelBinding] = []
+    private var asked: [String] = []
+    let answer: CheckObservation
+    let connection: FakeTransport
+
+    init(answer: CheckObservation = .notSent, connections: [String: ConnectOutcome] = [:], isSlowToStop: Bool = false) {
+        self.answer = answer
+        connection = FakeTransport(answers: connections, isSlowToStop: isSlowToStop)
+    }
+
+    var used: [TunnelBinding] { lock.withLock { bindings } }
+    var questions: [String] { lock.withLock { asked } }
+
+    func sockets(_ binding: TunnelBinding) -> any CheckSockets {
+        lock.withLock { bindings.append(binding) }
+        return self
+    }
+
+    func connect(to address: IPAddressLiteral, port: UInt16) async -> ConnectOutcome { await connection.connect(to: address, port: port) }
+
+    func query(_ question: DNSQuestion, resolver: IPAddressLiteral) async -> CheckObservation {
+        lock.withLock { asked.append("\(question.name.rawValue) \(resolver.rawValue)") }
+        return answer
+    }
+}
+
+/// PRD #53: a VPN's check uses its tunnel or nothing.
+@Suite("Tunnel checks", .timeLimit(.minutes(1)))
+struct TunnelCheckTests {
+    static let profile = ProfileID()
+
+    static func path() throws -> TunnelPath { try #require(TunnelPath(interfaceName: "lo0")) }
+
+    static func connect(_ host: String = "192.0.2.1", profile: ProfileID = profile) throws -> CheckDefinition {
+        try CheckDefinition(kind: .tcpConnect(try VPNEndpoint(host: host, port: 443), expect: .connects), scope: .profile(profile))
+    }
+
+    static func named(_ expect: CheckDefinition.ConnectExpectation = .connects) throws -> CheckDefinition {
+        try CheckDefinition(
+            kind: .resolvedConnect(try VPNEndpoint(host: "git.work.example.com", port: 443), resolver: try address("198.51.100.53"), expect: expect),
+            scope: .profile(profile)
+        )
+    }
+
+    static func query(resolver: String = "198.51.100.53") throws -> CheckDefinition {
+        let name = try CheckDefinition.name("git.work.example.com")
+        return try CheckDefinition(kind: .resolverQuery(resolver: try address(resolver), name: name, expect: .anyAddress), scope: .profile(profile))
+    }
+
+    static func runner(_ tunnel: FakeTunnel, _ transport: FakeTransport = FakeTransport()) -> CheckRunner {
+        CheckRunner(transport: transport, tunnelSockets: tunnel.sockets, clock: ManualClock())
+    }
+
+    @Test("example data answers a VPN's check too, although a real interface has the tunnel's name")
+    func examples() async throws {
+        let runner = CheckRunner(examples: CheckExamples(addresses: [try address("198.51.100.14")], refusedPorts: [5432]))
+        // Nothing real can answer at this documentation address.
+        let check = try Self.connect()
+        await runner.use([check])
+        await runner.use(.usable(try Self.path()), for: Self.profile)
+        #expect(try CheckRunnerTests.finished(await runner.run(check)).observation == .connected)
+        await runner.stop()
+    }
+
+    // MARK: Definition
+
+    @Test("a VPN's check can name no path outside the tunnel, and this Mac's cannot be one of a VPN")
+    func scopes() throws {
+        let scope = CheckDefinition.Scope.profile(Self.profile)
+        let name = try CheckDefinition.name("example.org")
+        #expect(throws: CheckValidationError.notForScope) { try CheckDefinition(kind: .systemLookup(name: name, expect: nil), scope: scope) }
+        #expect(throws: CheckValidationError.notForScope) { try Self.connect("example.org") }
+        let kind = try Self.named().kind
+        #expect(throws: CheckValidationError.notForScope) { try CheckDefinition(kind: kind) }
+        for host in [loopback, "::1", "::ffff:" + loopback] {
+            #expect(throws: CheckValidationError.destinationNotAllowed) { try Self.connect(host) }
+            #expect(throws: CheckValidationError.destinationNotAllowed) { try Self.query(resolver: host) }
+            _ = try connectCheck(host)
+        }
+        let endpoint = try VPNEndpoint(host: "192.0.2.1", port: 443)
+        #expect(throws: CheckValidationError.invalidName) {
+            try CheckDefinition(kind: .resolvedConnect(endpoint, resolver: try address("192.0.2.53"), expect: nil), scope: scope)
+        }
+    }
+
+    // MARK: Runs
+
+    static func end(_ check: CheckDefinition, _ tunnel: FakeTunnel) async -> CheckRun.End {
+        await CheckRun.end(of: check, sockets: tunnel, clock: ManualClock())
+    }
+
+    static func observation(_ end: CheckRun.End) throws -> CheckObservation {
+        guard case .result(let result) = end else {
+            Issue.record("skipped: \(end)")
+            throw CancellationError()
+        }
+        return result.observation
+    }
+
+    @Test("a name's addresses come from the given resolver, and each is tried in turn")
+    func resolved() async throws {
+        let found = CheckObservation.addresses([try address("198.51.100.7"), try address("198.51.100.8")])
+        let tunnel = FakeTunnel(answer: found, connections: ["198.51.100.7": .refused, "198.51.100.8": .connected])
+        #expect(try Self.observation(await Self.end(try Self.named(), tunnel)) == .connected(try address("198.51.100.8")))
+        #expect(tunnel.questions == ["git.work.example.com 198.51.100.53"])
+        let refusing = FakeTunnel(answer: found, connections: ["198.51.100.7": .refused, "198.51.100.8": .refused])
+        #expect(try Self.observation(await Self.end(try Self.named(.isRefused), refusing)) == .refused(candidates: 2))
+        // A lookup that failed is what the run saw.
+        #expect(try Self.observation(await Self.end(try Self.named(), FakeTunnel(answer: .nameNotFound))) == .nameNotFound)
+    }
+
+    @Test("an answer with this Mac's own address is never connected to")
+    func loopbackAnswer() async throws {
+        let tunnel = FakeTunnel(answer: .addresses([try address(loopback)]), connections: [loopback: .connected])
+        #expect(try Self.observation(await Self.end(try Self.named(), tunnel)) == .incomplete)
+        #expect(tunnel.connection.attemptCount == 0)
+    }
+
+    @Test("what the tunnel does not take is skipped, and an address it did not take leaves the rest incomplete")
+    func noRoute() async throws {
+        #expect(await Self.end(try Self.query(), FakeTunnel()) == .skipped(.noRoute))
+        #expect(await Self.end(try Self.named(), FakeTunnel()) == .skipped(.noRoute))
+        #expect(await Self.end(try Self.connect(), FakeTunnel(connections: ["192.0.2.1": .notSent])) == .skipped(.noRoute))
+        let found = CheckObservation.addresses([try address("198.51.100.7"), try address("192.0.2.1")])
+        let none = FakeTunnel(answer: found, connections: ["198.51.100.7": .notSent, "192.0.2.1": .notSent])
+        #expect(await Self.end(try Self.named(), none) == .skipped(.noRoute))
+        let some = FakeTunnel(answer: found, connections: ["198.51.100.7": .refused, "192.0.2.1": .notSent])
+        #expect(try Self.observation(await Self.end(try Self.named(.isRefused), some)) == .incomplete)
+    }
+
+    @Test("an IPv6 address is skipped before any socket")
+    func ipv6() async throws {
+        let tunnel = FakeTunnel(answer: .noAddress, connections: ["2001:db8::1": .connected])
+        #expect(await Self.end(try Self.connect("2001:db8::1"), tunnel) == .skipped(.ipv6))
+        #expect(await Self.end(try Self.query(resolver: "2001:db8::53"), tunnel) == .skipped(.ipv6))
+        #expect(tunnel.questions.isEmpty && tunnel.connection.attemptCount == 0)
+    }
+
+    // MARK: Runner
+
+    @Test("without a usable tunnel nothing starts, saved or tried out, and the reason is the caller's")
+    func unavailable() async throws {
+        let (tunnel, transport) = (FakeTunnel(), FakeTransport())
+        let runner = Self.runner(tunnel, transport)
+        let check = try Self.connect()
+        await runner.use([check])
+        #expect(await runner.run(check) == .skipped(.notConnected))
+        await runner.use(.unavailable(.noRoutesInThisBuild), for: Self.profile)
+        #expect(await runner.run(check) == .skipped(.noRoutesInThisBuild))
+        #expect(await runner.tryOut(check, trial: 1) == .skipped(.noRoutesInThisBuild))
+        // Another VPN's tunnel is of no use to it.
+        await runner.use(.usable(try Self.path()), for: ProfileID())
+        #expect(await runner.run(check) == .skipped(.noRoutesInThisBuild))
+        #expect(tunnel.used.isEmpty && transport.attemptCount == 0)
+    }
+
+    @Test("saved, all and tried out runs use the profile's tunnel, and results name its period")
+    func usable() async throws {
+        let (tunnel, transport) = (FakeTunnel(connections: ["192.0.2.1": .connected]), FakeTransport())
+        let runner = Self.runner(tunnel, transport)
+        let (check, path) = (try Self.connect(), try Self.path())
+        await runner.use([check])
+        await runner.use(.usable(path), for: Self.profile)
+        let results = [await runner.run(check), await CheckRunnerTests.all(runner, [check])[0], await runner.tryOut(check, trial: 1)]
+        for outcome in results { #expect(try CheckRunnerTests.finished(outcome).period == path.period) }
+        #expect(tunnel.used.map(\.path) == [path, path, path])
+        #expect(transport.attemptCount == 0)
+    }
+
+    @Test("the end of a period skips what runs and waits, and a late answer changes nothing", arguments: [true, false])
+    func periodEnds(isReplaced: Bool) async throws {
+        let tunnel = FakeTunnel(isSlowToStop: true)
+        let own = FakeTransport()
+        let runner = Self.runner(tunnel, own)
+        let checks = try (1...5).map { try Self.connect("192.0.2.\($0)") }
+        let other = try connectCheck()
+        await runner.use(checks + [other])
+        await runner.use(.usable(try Self.path()), for: Self.profile)
+        let all = Task { await CheckRunnerTests.all(runner, checks) }
+        await CheckRunnerTests.reach(4, 1, runner)
+        while tunnel.connection.running.count < 4 { await Task.yield() }
+        // This Mac's check waits for a place and is not touched.
+        let mine = CheckRunnerTests.start(runner, other)
+        await CheckRunnerTests.reach(4, 2, runner)
+        let next = try Self.path()
+        await runner.use(isReplaced ? .usable(next) : .unavailable(.notConnected), for: Self.profile)
+        #expect(await all.value == Array(repeating: .skipped(isReplaced ? .notReady : .notConnected), count: 5))
+        #expect(tunnel.used.allSatisfy { !$0.whileCurrent {} })
+        for number in 1...4 { tunnel.connection.answer("192.0.2.\(number)", .connected) }
+        while own.running.isEmpty { await Task.yield() }
+        own.answer("192.0.2.1", .connected)
+        #expect(try CheckRunnerTests.finished(await mine.value).period == nil)
+        guard isReplaced else { return }
+        // The new period has runs of its own.
+        let again = CheckRunnerTests.start(runner, checks[0])
+        while tunnel.connection.running.isEmpty { await Task.yield() }
+        tunnel.connection.answer("192.0.2.1", .connected)
+        #expect(try CheckRunnerTests.finished(await again.value).period == next.period)
+    }
+
+    @Test("a period cannot end while a socket is bound and used for the first time")
+    func revocation() async throws {
+        let states = TunnelStates()
+        let path = try Self.path()
+        states[Self.profile] = .usable(path)
+        let isEnded = OSAllocatedUnfairLock(initialState: false)
+        let ender = AsyncStream.makeStream(of: Void.self)
+        let isUsed = states.whileCurrent(path, of: Self.profile) {
+            Thread.detachNewThread {
+                states[Self.profile] = .unavailable(.notConnected)
+                isEnded.withLock { $0 = true }
+                ender.continuation.yield()
+            }
+            // Long enough for the thread to get to the lock. Without the lock
+            // it would end the period now.
+            usleep(50_000)
+            #expect(!isEnded.withLock { $0 })
+        }
+        #expect(isUsed)
+        for await _ in ender.stream { break }
+        #expect(!states.whileCurrent(path, of: Self.profile) { Issue.record("used after its end") })
+    }
+
+    // MARK: Real sockets
+
+    static func sockets(port: UInt16 = 53, isCurrent: Bool = true) throws -> TunnelSockets {
+        let binding = TunnelBinding(path: try path()) { use in
+            if isCurrent { use() }
+            return isCurrent
+        }
+        return TunnelSockets(binding: binding, resolverPort: port)
+    }
+
+    @Test("bound to an interface, a socket reaches what is on it")
+    func bound() async throws {
+        let listener = try LocalSocket(type: SOCK_STREAM)
+        #expect(listen(listener.descriptor, 1) == 0)
+        #expect(await (try Self.sockets()).connect(to: try address(loopback), port: listener.port) == .connected)
+        let responder = try LocalResponder { [SystemCheckTransportTests.good($0)] }
+        let seen = await (try Self.sockets(port: responder.port)).query(try DNSMessageTests.query(), resolver: try address(loopback))
+        #expect(try seen == SystemCheckTransportTests.found())
+    }
+
+    @Test("the socket is bound to the interface's number")
+    func bindsToIndex() throws {
+        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        defer { close(descriptor) }
+        let path = try Self.path()
+        #expect(TunnelBinding(path: path) { _ in true }.bind(descriptor, family: AF_INET))
+        var index: UInt32 = 0
+        var length = socklen_t(MemoryLayout<UInt32>.size)
+        #expect(getsockopt(descriptor, IPPROTO_IP, IP_BOUND_IF, &index, &length) == 0)
+        #expect(index == path.interfaceIndex && index == if_nametoindex("lo0"))
+    }
+
+    @Test("a period that is over, and IPv6, open nothing")
+    func refusedBinding() async throws {
+        let listener = try LocalSocket(type: SOCK_STREAM)
+        #expect(listen(listener.descriptor, 1) == 0)
+        let over = try Self.sockets(port: listener.port, isCurrent: false)
+        #expect(await over.connect(to: try address(loopback), port: listener.port) == .notSent)
+        #expect(await over.query(try DNSMessageTests.query(), resolver: try address(loopback)) == .notSent)
+        #expect(await (try Self.sockets()).connect(to: try address("::1"), port: listener.port) == .notSent)
+        #expect(TunnelPath(interfaceName: "zeo-none") == nil)
+    }
+}

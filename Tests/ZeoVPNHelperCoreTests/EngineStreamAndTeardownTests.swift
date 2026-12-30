@@ -52,6 +52,53 @@ struct EngineEventStreamTests {
         #expect(fixture.exitReason(lease, profileA, attempt(1)) == .some(.invalidMetadata))
     }
 
+    /// The gateway chooses the tunnel's address. With one of these it would
+    /// receive traffic meant for a device of the user's own network.
+    @Test(arguments: ["198.51.100.10", "2001:db8:7::10"])
+    func anAddressOfADNSServerOrRouterIsInvalidMetadata(reserved: String) async throws {
+        let fixture = try EngineFixture()
+        fixture.harness.services.lock.withLock {
+            fixture.harness.services.addressSet = [IPAddressLiteral(rawValue: reserved)!]
+        }
+        let lease = try fixture.lease(profileA, 1)
+        _ = try fixture.start(lease, profileA, attempt(1))
+        let runner = try #require(await fixture.launchedRunner())
+        _ = await eventually { runner.sentCommands.contains("tunnelStart") }
+        runner.push(.tlsConnected)
+        runner.push(.up(try metadata(ipv4: "198.51.100.10", ipv6: "2001:db8:7::10")))
+        #expect(await eventually { fixture.state(lease, profileA, attempt(1)) == .exited })
+        #expect(fixture.exitReason(lease, profileA, attempt(1)) == .some(.invalidMetadata))
+        #expect(fixture.harness.interfaces.openedInterfaces.first?.applied == nil, "nothing was applied")
+    }
+
+    /// Only the addresses themselves are refused, not their network.
+    @Test
+    func anAddressBesideADNSServerIsApplied() async throws {
+        let fixture = try EngineFixture()
+        fixture.harness.services.lock.withLock {
+            fixture.harness.services.addressSet = [IPAddressLiteral(rawValue: "198.51.100.1")!]
+        }
+        let lease = try fixture.lease(profileA, 1)
+        _ = try await fixture.startUp(lease, profileA, attempt(1), address: "198.51.100.10")
+        #expect(fixture.state(lease, profileA, attempt(1)) == .up)
+    }
+
+    @Test(arguments: NetworkServiceAddresses.Unreadable.allCases)
+    func unreadableNetworkSettingsEndTheEngineAndSayWhich(failure: NetworkServiceAddresses.Unreadable) async throws {
+        let fixture = try EngineFixture()
+        fixture.harness.services.lock.withLock { fixture.harness.services.failure = failure }
+        let lease = try fixture.lease(profileA, 1)
+        _ = try fixture.start(lease, profileA, attempt(1))
+        let runner = try #require(await fixture.launchedRunner())
+        _ = await eventually { runner.sentCommands.contains("tunnelStart") }
+        runner.push(.tlsConnected)
+        runner.push(.up(try metadata()))
+        #expect(await eventually { fixture.state(lease, profileA, attempt(1)) == .exited })
+        #expect(fixture.exitReason(lease, profileA, attempt(1)) == .some(.interfaceUnavailable))
+        #expect(fixture.harness.interfaces.openedInterfaces.first?.applied == nil)
+        #expect(diagnostics(fixture, lease, profileA, attempt(1)).contains(failure.diagnostic))
+    }
+
     /// A12 item 8: A passes nothing yet (its interface-table read is held);
     /// B checks, reserves and comes up with the same address; A then finds
     /// B's reservation and ends. The address is applied once.

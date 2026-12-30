@@ -28,6 +28,7 @@ enum LaneRole: String {
     case networkSpikeCleanup = "--network-spike-cleanup"
     case networkSpikeWorker = "--network-spike-worker"
     case networkSpikeClient = "--network-spike-client"
+    case boundCheckClient = "--bound-check-client"
     case liveTemplate = "--live-template"
     case liveAgent = "--live-agent"
     case publicPin = "--public-pin"
@@ -492,6 +493,7 @@ do {
         // The DNS pilot's batches take no quiescence policy.
         if CommandLine.arguments.count == 3, let batch = RouteSlicePilotBatch(rawValue: CommandLine.arguments[2]) { selection = .pilot(batch) }
         else if let readiness { selection = .readiness(readiness) }
+        else if CommandLine.arguments[2] == "network-bound-check" { selection = .boundCheck }
         else { report("entry", "fail", "invalid-arguments"); exit(64) }
         if CommandLine.arguments.count == 4 {
             switch CommandLine.arguments[3] {
@@ -544,6 +546,7 @@ do {
     if role == .helperKillDriver { try runRootHelperDriver(); exit(0) }
     if role == .networkSpikeWorker { try runRootNetworkSpikeWorker(); exit(0) }
     if role == .networkSpikeClient { try runNetworkSpikeLookupClient(); exit(0) }
+    if role == .boundCheckClient { try await runBoundCheckClient(); exit(0) }
     if role == .liveTemplate {
         guard CommandLine.arguments.count == 3 else { throw LiveConfigurationFailure.location }
         try LiveConfiguration.writeTemplate(CommandLine.arguments[2])

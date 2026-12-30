@@ -72,7 +72,8 @@ struct CapabilitySentinelTests {
         let engine = FakeEngineAdapter()
         for (slot, text) in zip(FakeEngineAdapter.allSlots, [UIFixtures.loginSentinel, UIFixtures.certificateSentinel, UIFixtures.passphraseSentinel]) {
             let descriptor = try CredentialSlotDescriptor(id: slot, kind: .password, persistencePolicy: .allowed, label: "Secret")
-            try await credentialStore.save(profileID: profile.id, descriptor: descriptor, secret: SecretBytes(copying: Array(text.utf8)))
+            try await credentialStore.save(profileID: profile.id, descriptor: descriptor, binding: CredentialBinding(profile: profile),
+                                           secret: SecretBytes(copying: Array(text.utf8)))
             engine.expect(text, profileID: profile.id, slot: slot)
         }
         let helper = SentinelCapabilityLeaseService()

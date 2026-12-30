@@ -16,8 +16,10 @@ import VPNCore
 ///   produced it. Only a matching authentication-success event may commit it; a
 ///   stale or unrelated event never overwrites a saved value
 ///   (PRD "Replace an expired credential").
+/// - **One set of servers.** Every item records the servers and pins it was saved
+///   for. A read for any other set gives no secret, only the reason.
 /// - **Update in place.** Persisting checks existence and uses
-///   ``CredentialBackend/update(_:secret:)`` when an item exists, adding only when
+///   ``CredentialBackend/update(_:secret:binding:)`` when an item exists, adding only when
 ///   absent, and never deletes-and-re-adds on ordinary replacement.
 /// - **Persistence is distinct from authentication.** A failed persist after
 ///   authentication succeeds becomes ``CredentialState/persistenceWarning``; the
@@ -60,38 +62,48 @@ public actor CredentialStore {
     /// The composite state for one (profile, slot).
     ///
     /// Never returns ``CredentialState/waitingForCredentialAccess`` because a
-    /// state query does not read protected data; only ``loadSecret(profileID:slotID:)``
+    /// state query does not read protected data; only ``loadSecret(profileID:slotID:binding:)``
     /// can enter waiting-for-access.
-    public func currentState(profileID: ProfileID, slotID: CredentialSlotID) throws -> CredentialState {
+    public func currentState(
+        profileID: ProfileID,
+        slotID: CredentialSlotID,
+        binding: CredentialBinding
+    ) throws -> CredentialState {
         let key = CredentialItemKey(profileID: profileID, slotID: slotID)
         if let candidate = candidates[key] {
             if persistenceWarnings.contains(key) { return .persistenceWarning }
             return candidate.remember ? .pendingReplacement : .memoryOnly
         }
         if deletionPending.contains(key) { return .deletionPending }
-        return (try backend.exists(key)) ? .saved : .absent
+        do {
+            switch try backend.match(key, binding) {
+            case nil: return .absent
+            case .same?: return .saved
+            case .otherServer?: return .savedForOtherServer
+            case .withoutServer?: return .savedWithoutServer
+            }
+        } catch CredentialStoreError.interactionNotAllowed {
+            // Locked: only whether an item exists can be told.
+            return (try backend.exists(key)) ? .saved : .absent
+        }
     }
 
     // MARK: Reading
 
-    /// Reads a saved secret for reconnect.
+    /// Reads a saved secret for reconnect, if it was saved for `binding`.
     ///
     /// A locked Keychain returns ``CredentialReadOutcome/waitingForCredentialAccess``
     /// rather than an error and never modifies the saved item
     /// (PRD "Wait for Keychain access"). Any other Keychain failure is thrown.
-    public func loadSecret(profileID: ProfileID, slotID: CredentialSlotID) throws -> CredentialReadOutcome {
-        let key = CredentialItemKey(profileID: profileID, slotID: slotID)
-        let result: SecretBytes?
+    public func loadSecret(
+        profileID: ProfileID,
+        slotID: CredentialSlotID,
+        binding: CredentialBinding
+    ) throws -> CredentialReadOutcome {
         do {
-            result = try backend.copy(key)
+            return try backend.copy(CredentialItemKey(profileID: profileID, slotID: slotID), for: binding)
         } catch CredentialStoreError.interactionNotAllowed {
             return .waitingForCredentialAccess
-        }
-        switch consume result {
-        case .some(let secret):
-            return .found(secret)
-        case .none:
-            return .absent
         }
     }
 
@@ -108,13 +120,14 @@ public actor CredentialStore {
     public func save(
         profileID: ProfileID,
         descriptor: CredentialSlotDescriptor,
+        binding: CredentialBinding,
         secret: consuming SecretBytes
     ) throws {
         guard descriptor.persistencePolicy == .allowed else {
             throw CredentialStoreError.persistenceForbidden
         }
         let key = CredentialItemKey(profileID: profileID, slotID: descriptor.id)
-        try persist(key, secret: secret)
+        try persist(key, secret: secret, binding: binding)
         clearCandidate(key)
         persistenceWarnings.remove(key)
         deletionPending.remove(key)
@@ -129,6 +142,8 @@ public actor CredentialStore {
     /// matching authentication-success event (``CredentialState/pendingReplacement``).
     /// Staging a candidate for a forbidden slot with `remember` on is refused.
     ///
+    /// The candidate keeps `binding` until it is saved, on a retry too.
+    ///
     /// A new candidate supersedes any prior candidate for the same (profile, slot)
     /// and clears a prior persistence warning.
     @discardableResult
@@ -136,6 +151,7 @@ public actor CredentialStore {
         profileID: ProfileID,
         descriptor: CredentialSlotDescriptor,
         attemptID: AttemptID,
+        binding: CredentialBinding,
         secret: consuming SecretBytes,
         remember: Bool
     ) throws -> CredentialState {
@@ -146,7 +162,7 @@ public actor CredentialStore {
             throw CredentialStoreError.persistenceForbidden
         }
         let key = CredentialItemKey(profileID: profileID, slotID: descriptor.id)
-        candidates[key] = StagedCandidate(attemptID: attemptID, remember: remember, secret: secret)
+        candidates[key] = StagedCandidate(attemptID: attemptID, binding: binding, remember: remember, secret: secret)
         persistenceWarnings.remove(key)
         return remember ? .pendingReplacement : .memoryOnly
     }
@@ -252,7 +268,7 @@ public actor CredentialStore {
             return .notPersistedMemoryOnly
         }
         do {
-            try candidate.withSecret { try persist(key, secret: $0) }
+            try candidate.withSecret { try persist(key, secret: $0, binding: candidate.binding) }
             clearCandidate(key)
             persistenceWarnings.remove(key)
             // A value is now durably saved, so any prior failed-deletion marker is
@@ -270,14 +286,14 @@ public actor CredentialStore {
     /// adding only when absent. Never deletes-and-re-adds
     /// (PRD "Planned replacement behavior"). The add/duplicate branch tolerates a
     /// concurrent add by falling back to update.
-    private func persist(_ key: CredentialItemKey, secret: borrowing SecretBytes) throws {
+    private func persist(_ key: CredentialItemKey, secret: borrowing SecretBytes, binding: CredentialBinding) throws {
         if try backend.exists(key) {
-            try backend.update(key, secret: secret)
+            try backend.update(key, secret: secret, binding: binding)
         } else {
             do {
-                try backend.add(key, secret: secret)
+                try backend.add(key, secret: secret, binding: binding)
             } catch CredentialStoreError.duplicateItem {
-                try backend.update(key, secret: secret)
+                try backend.update(key, secret: secret, binding: binding)
             }
         }
     }
@@ -303,11 +319,13 @@ public actor CredentialStore {
 /// wiped when the candidate is dropped.
 private final class StagedCandidate {
     let attemptID: AttemptID
+    let binding: CredentialBinding
     let remember: Bool
     private var secret: SecretBytes
 
-    init(attemptID: AttemptID, remember: Bool, secret: consuming SecretBytes) {
+    init(attemptID: AttemptID, binding: CredentialBinding, remember: Bool, secret: consuming SecretBytes) {
         self.attemptID = attemptID
+        self.binding = binding
         self.remember = remember
         self.secret = secret
     }
