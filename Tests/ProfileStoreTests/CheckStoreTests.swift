@@ -78,7 +78,7 @@ struct CheckStoreTests {
     static let notifying = #""type":"tcpConnect","host":"example.org","port":443,"expect":"connects","everyMinutes":5,"notifyWhenFailing":true"#
 
     @Test("the file is version 2 only while a check has the option to notify")
-    func notifying() async throws {
+    func versionTwo() async throws {
         let endpoint = try CheckDefinition.endpoint(host: "example.org", port: "443")
         let notifying = try CheckDefinition(kind: .tcpConnect(endpoint, expect: .connects), schedule: .five, notifiesWhenFailing: true)
         let store = CheckStore(paths: paths)
