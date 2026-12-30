@@ -43,7 +43,13 @@ func routersShareOneCoordinatorForLeasesAndHealth() throws {
     #expect(health.activeLeaseCount == 1)
     #expect(health.mode == .active)
 
-    // And recovers it.
+    // It cannot recover the lease while the first connection is open.
+    let refused = try body(second.handle(requestFrame(.leaseRecover, version: 1, recoverPayload(profileA, operationID(1)))))
+    #expect(errorCode(refused) == .internalFailure)
+    #expect(sandbox.leaseDirectoryNames().count == 1)
+
+    // Once that ended, it recovers it.
+    first.connectionInvalidated()
     let recovered = try body(second.handle(requestFrame(.leaseRecover, version: 1, recoverPayload(profileA, operationID(1)))))
     #expect(try recoverOutcome(recovered) == .removed)
 }

@@ -169,6 +169,51 @@ struct MenuBarLabelsTests {
         #expect(width(["\u{12219}\u{12219}", "\u{12219}", "\u{12031}\u{12219}"], more: 125) <= 130)
     }
 
+    /// PRD #94.
+    @Test("a failed check adds a badge on the corner of the shield, with and without letters, inside the 130 points")
+    func failedCheck() throws {
+        func display(_ rows: [PopoverRowDisplay], failed: Int, _ stored: [ProfileID: String] = [:]) -> MenuBarIconDisplay {
+            MenuBarIconDisplay(storeStatus: .ready, rows: rows, storedLabels: stored, failedChecks: failed)
+        }
+        func image(_ rows: [PopoverRowDisplay], failed: Int, _ stored: [ProfileID: String] = [:]) -> NSImage {
+            MenuBarIcon.image(display(rows, failed: failed, stored))
+        }
+        for rows in [[], [T.row(.failed(.pinMismatch), .connect)], [Self.up("W")], ["Work", "Lab", "Client", "Home"].map(Self.up)] {
+            let plain = image(rows, failed: 0), marked = image(rows, failed: 1)
+            #expect(marked.isTemplate && marked.size.width == plain.size.width + 5 && marked.size.width <= 130)
+            // How many failed is said in words only.
+            #expect(image(rows, failed: 9).size == marked.size)
+            // Outside the badge and its clear ring the shield is the same, with
+            // the image one point higher on both sides.
+            let alone = MenuBarIcon.image(display(rows, failed: 0).kind)
+            let before = try Self.pixels(alone).alpha, after = try Self.pixels(marked).alpha
+            #expect(after.count == before.count + 4)
+            let centre = (x: alone.size.width * 2 + 1, y: Double(after.count) - 9)
+            for (y, row) in before.enumerated() {
+                for (x, alpha) in row.enumerated() where hypot(Double(x) + 0.5 - centre.x, Double(y) + 2.5 - centre.y) > 12 {
+                    #expect(abs(after[y + 2][x] - alpha) < 0.02, "\(x), \(y)")
+                }
+            }
+            // The badge is solid, with a cross cut out of its middle.
+            let (x, y) = (Int(centre.x), Int(centre.y))
+            #expect(after[y][x] < 0.3 && after[y][x - 7] > 0.9 && after[y][x + 6] > 0.9)
+        }
+        // The widest letters move into the count.
+        let rows = (0..<128).map { Self.up("Profile \($0)") }
+        let wide = Dictionary(uniqueKeysWithValues: zip(rows.map(\.id), ["WW", "MW", "WM"]))
+        #expect(image(rows, failed: 1, wide).size.width <= 130)
+        let labels = display(rows, failed: 1, wide).labels
+        #expect(labels.labels.count == 3 && labels.overflow == 125)
+        let whole = MenuBarIcon.fitting(labels, in: 1_000)
+        #expect(whole.labels == labels.labels && whole.overflow == 125)
+        for width in [100, 75, 50, 0] as [CGFloat] {
+            let shown = MenuBarIcon.fitting(labels, in: width)
+            // None is lost, and the first ones stay.
+            #expect(shown.labels.count < 3 && shown.labels.count + shown.overflow == 128)
+            #expect(shown.labels == Array(labels.labels.prefix(shown.labels.count)))
+        }
+    }
+
     @Test("a solid letter is cut out of a filled box, and a dashed one drawn inside a broken outline")
     func solidAndDashed() throws {
         let solid = try Self.pixels(MenuBarIcon.badge("W")).alpha

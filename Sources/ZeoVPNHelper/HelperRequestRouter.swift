@@ -20,7 +20,8 @@ import PrivilegedIPCCodec
 ///
 /// Each router serves one connection and carries that connection's token:
 /// every engine it starts is registered to the token before `starting` is
-/// answered, and `connectionInvalidated()` stops them.
+/// answered, and `connectionInvalidated()` stops them. The coordinator gets
+/// the token with every request, so a lease belongs to a connection.
 public final class HelperRequestRouter: @unchecked Sendable {
     private let helperVersions: SupportedProtocolVersions
     private let healthProvider: HelperHealthProviding
@@ -30,9 +31,10 @@ public final class HelperRequestRouter: @unchecked Sendable {
     let connection: EngineConnectionToken
     private let lock = NSLock()
     private var negotiatedVersion = PrivilegedIPCWireContract.negotiationProtocolVersion
-    /// Set once the connection is invalidated; a later start is refused, so
-    /// no engine can outlive the connection by arriving after the
-    /// invalidation handler ran.
+    /// Set once the connection is invalidated. A later start, lease or
+    /// lifecycle request is refused, so no engine can outlive the connection
+    /// and nothing can end up owned by a connection that is gone, by
+    /// arriving after the invalidation handler ran.
     private var invalidated = false
 
     public convenience init(
@@ -59,14 +61,18 @@ public final class HelperRequestRouter: @unchecked Sendable {
         self.engineSupervisor = engineSupervisor
     }
 
-    /// Stops every engine this router's connection started and refuses any
-    /// later start. Called when the connection is invalidated; never waits
+    /// Stops every engine this router's connection started, gives up what the
+    /// connection owned, and refuses any later start, lease or lifecycle
+    /// request. Called when the connection is invalidated; never waits
     /// and may be called again. A start in progress holds the router lock
     /// until its engine is registered, so it is either refused here or
     /// stopped below.
     public func connectionInvalidated() {
         lock.withLock { invalidated = true }
         engineSupervisor?.stopEngines(startedBy: connection)
+        // After the flag: a request in progress held the router lock, so its
+        // ownership is recorded by now and cleared here.
+        coordinator?.connectionEnded(connection)
     }
 
     private static let fallbackVersions = try! SupportedProtocolVersions([1])
@@ -227,15 +233,17 @@ public final class HelperRequestRouter: @unchecked Sendable {
         default:
             break
         }
-        guard let coordinator else {
-            // A router built without a coordinator cannot service leases.
+        guard !invalidated, let coordinator else {
+            // The connection is gone, or a router built without a coordinator,
+            // which cannot service leases.
             return failure(frame, operation: operation, version: negotiatedVersion, code: .internalFailure)
         }
         let body = coordinator.handle(
             operation: operation,
             payload: payload,
             requestID: frame.requestID,
-            negotiatedVersion: negotiatedVersion
+            negotiatedVersion: negotiatedVersion,
+            connection: connection
         )
         return WireEnvelopeCodec.encodeResponseFrame(
             requestID: frame.requestID,

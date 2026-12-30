@@ -359,9 +359,7 @@ struct ClientIdentityUITests {
         await h.model.replaceSavedCredential(profile.id)
         #expect(await eventually { h.model.promptedSlots(profile.id).map(\.id) == [slot.id] })
         let second = try #require(await h.model.coordinator.state(of: profile.id).attemptID)
-        let submitted = h.model.submitCredential(profileID: profile.id, slotID: slot.id,
-                                                 secret: accSecret(newPassphrase), remember: false)
-        await submitted?.value
+        await h.model.answer(profile.id, slot: slot.id, secret: accSecret(newPassphrase), remember: false)
         #expect(await eventually { h.engine.session(second)?.startedCredentialMatches == [slot.id: true] })
         let accepted = try #require(h.engine.session(second))
         accepted.emit(.authenticated)

@@ -230,7 +230,8 @@ private final class RecordingCoordinator: PrivilegedOperationCoordinating, @unch
         operation: PrivilegedIPCOperation,
         payload: JSONValue,
         requestID: RequestID,
-        negotiatedVersion: UInt16
+        negotiatedVersion: UInt16,
+        connection: EngineConnectionToken
     ) -> ResponseBody {
         lock.lock()
         self.operation = operation
@@ -238,4 +239,6 @@ private final class RecordingCoordinator: PrivilegedOperationCoordinating, @unch
         lock.unlock()
         return body
     }
+
+    func connectionEnded(_ connection: EngineConnectionToken) {}
 }

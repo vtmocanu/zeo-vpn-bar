@@ -121,7 +121,6 @@ The engine must reproduce what that workflow achieves while keeping login passwo
 - Protocols other than `anyconnect` and `gp`
 - Reconnect policy beyond OpenConnect's own in-session reconnect, and connect-all, notifications or polished status UX
 - Developer ID signing, notarization and release packaging (distribution PRD)
-- Preventing a second app instance or a second user session from stopping engines through the signed app's existing cross-profile authorities (recorded residual, see Security model)
 - Migrating existing deployment configuration
 
 ## User journeys
@@ -351,7 +350,7 @@ Every gateway-derived string shown in the app (form messages, banners, labels, o
 - The request `Data` delivered by XPC, and Swift-internal copies, cannot be wiped. On the send side the app wipes its own single `Data` copy of an engine frame after the send returns, but XPC's internal copy of the message cannot be wiped.
 - The lease capability still travels through a `String` in the codec on every operation; it is 32 random bytes that are useless once the lease is removed.
 - The encrypted PKCS#12 copy is readable by same-user processes; its passphrase is exposed to offline guessing if the file is copied.
-- Another signed app connection (a second instance, or the app in another user session) can stop engines through `lease.recover` and unregister, which PRD #1 defines as cross-profile authorities of the signed app.
+- Another signed app connection (a second instance, or the app in another user session) cannot stop a live connection's engines through `lease.recover` or unregister. It can still pause the helper while no lease exists. A copy that finished the cleanup for a removal and did not unregister keeps the helper paused for the others until it resumes the helper or ends.
 - A compromised runner keeps its UID's reach: world-readable files, shared temporary directories and the network. A sandbox profile is a follow-up.
 - Import passes the passphrase to `SecPKCS12Import` as a `CFString`, and Security holds the decrypted key and a `CFData` copy of the file in its own heap; none of these can be wiped.
 - Import refuses a `.p12` whose visible MAC or encryption iteration count exceeds 1,000,000, and runs off the profile store, but key bags nested inside an encrypted section hide both their iteration counts and their number until the passphrase is applied, so a crafted file plus the attacker's passphrase can still make one import slow. The follow-up validates the file out of process.
