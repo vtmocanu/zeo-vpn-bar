@@ -141,13 +141,22 @@ struct AppControlRenameTests {
         }
     }
 
-    @Test("a read of the profiles that ends after a newer one does not bring the old name back")
-    func olderRead() async throws {
-        try await Self.with { h, a, _ in
-            let older = try await h.model.profileStore.listing()
-            #expect(Self.renamed(await h.model.controlRenameProfile(a.id.rawValue, to: "New")) != nil)
-            h.model.showCatalog(older)
-            #expect(h.model.profiles.first?.displayName == "New")
+    @Test("an answer about the profiles that arrives after a newer one changes nothing, whether either is a list or a failure",
+          arguments: [false, true], [false, true])
+    func olderAnswer(olderFailed: Bool, newerFailed: Bool) async throws {
+        try await Self.with { h, a, b in
+            func answer(_ revision: UInt64, failed: Bool, _ name: String) throws -> ProfileListing {
+                ProfileListing(revision: revision, result: failed ? .failure(.writeVerificationFailed) : .success([try a.renamed(to: name), b]))
+            }
+            let first = await h.model.profileStore.listing().revision
+            h.model.showCatalog(try answer(first + 2, failed: newerFailed, "Newer"))
+            let shown = h.model.profiles, message = h.model.storeMessage
+            #expect(shown.first?.displayName == (newerFailed ? a.displayName : "Newer"))
+            #expect(message == (newerFailed ? .profileStore(.writeVerificationFailed) : nil))
+            h.model.showCatalog(try answer(first + 1, failed: olderFailed, "Older"))
+            #expect(h.model.profiles == shown)
+            #expect(h.model.storeMessage == message)
+            #expect(h.model.catalogIsCurrent == !newerFailed)
         }
     }
 

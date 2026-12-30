@@ -21,6 +21,13 @@ public enum ManifestState: Equatable, Sendable {
     case recovery
 }
 
+/// One answer about the listed profiles. Every change of the store makes a
+/// higher revision, so of two answers the one with the lower is out of date.
+public struct ProfileListing: Sendable {
+    public let revision: UInt64
+    public let result: Result<[VPNProfile], ProfileStoreError>
+}
+
 /// Serialized, versioned, atomic persistence for the stable profile envelope,
 /// plus the secret-free cleanup manifest that profile deletion advances.
 ///
@@ -32,12 +39,21 @@ public actor ProfileStore {
     private let migrators: [ProfileMigrator]
     let writer: AtomicFileWriter
 
-    private var loaded = false
-    private var recovery: RecoveryReport?
+    private var loaded = false { didSet { revision &+= 1 } }
+    private var recovery: RecoveryReport? { didSet { revision &+= 1 } }
     private(set) var catalog = ProfileCatalog() { didSet { revision &+= 1 } }
     private(set) var manifest = CleanupManifest() { didSet { revision &+= 1 } }
-    /// Advanced by every change of what ``profiles()`` answers from.
+    /// Advanced by every change of what ``listing()`` answers from.
     private var revision: UInt64 = 0
+    /// A write that failed when it is not known which file it left behind.
+    private var unconfirmedWrite: UnconfirmedWrite? { didSet { revision &+= 1 } }
+
+    private struct UnconfirmedWrite {
+        /// What the file held before; nil if there was none.
+        let before: Data?
+        let after: Data
+        let catalogAfter: ProfileCatalog
+    }
     /// True when the manifest on disk failed to decode; the corrupt file is kept
     /// byte-identical and the in-memory manifest stays empty until recovery.
     private var manifestCorrupt = false
@@ -122,6 +138,7 @@ public actor ProfileStore {
     }
 
     private func loadProfiles() throws {
+        unconfirmedWrite = nil
         switch try POSIXFile.read(at: paths.profilesFile, cap: ProfileStoreLimits.maximumProfilesFileBytes) {
         case .missing:
             catalog = ProfileCatalog()
@@ -235,10 +252,20 @@ public actor ProfileStore {
         return catalog.profiles.filter { !tombstoned.contains($0.id.rawValue) }
     }
 
-    /// ``profiles()`` with the order of this read among the others: a higher
-    /// revision is newer.
-    public func listing() throws -> (revision: UInt64, profiles: [VPNProfile]) {
-        (revision, try profiles())
+    /// What ``profiles()`` answers, or why that is not known to be what is
+    /// stored, with the order of this answer among the others.
+    public func listing() -> ProfileListing {
+        let result: Result<[VPNProfile], ProfileStoreError>
+        do {
+            // First, because it can change the catalog.
+            try confirmLastWrite()
+            result = .success(try profiles())
+        } catch let error as ProfileStoreError {
+            result = .failure(error)
+        } catch {
+            result = .failure(.writeVerificationFailed)
+        }
+        return ProfileListing(revision: revision, result: result)
     }
 
     public func profile(id: ProfileID) throws -> VPNProfile? {
@@ -260,6 +287,7 @@ public actor ProfileStore {
     public func upsert(_ profile: VPNProfile) throws {
         try requireLoaded()
         try requireReady()
+        try confirmLastWrite()
         guard !manifest.isTombstoned(profile.id) else { throw ProfileStoreError.profileDeletionPending }
         var next = catalog
         try next.upsert(profile)
@@ -280,28 +308,47 @@ public actor ProfileStore {
         try requireLoaded()
         try requireReady()
         try requireManifestReady()
+        try confirmLastWrite()
         guard !manifest.isTombstoned(id) else { throw ProfileStoreError.profileDeletionPending }
         guard let stored = catalog.profiles.first(where: { $0.id == id }) else { throw ProfileStoreError.profileNotFound }
         let renamed = try stored.renamed(to: displayName)
         var next = catalog
         try next.upsert(renamed)
         guard try admit(profiles()) else { return nil }
+        let attempt = UnconfirmedWrite(before: try primaryBytes(), after: try ProfilesCodec.encode(next), catalogAfter: next)
         do {
             try persistProfiles(next)
         } catch {
             // The write can fail after the new file is in place. The next save
             // must not then put the old name back.
-            if primaryHolds(next) { catalog = next }
+            unconfirmedWrite = attempt
+            try? confirmLastWrite()
             throw error
         }
         catalog = next
         return renamed
     }
 
-    private func primaryHolds(_ expected: ProfileCatalog) -> Bool {
-        guard case .data(let data)? = try? POSIXFile.read(at: paths.profilesFile, cap: ProfileStoreLimits.maximumProfilesFileBytes),
-              case .success(let found) = ProfilesCodec.decodeStrict(data) else { return false }
-        return found == expected
+    /// Finds out which file a failed write left behind, if that is still open.
+    /// Throws while it cannot tell; until then nothing may be written, because
+    /// it would be based on a catalog that may not be the stored one.
+    private func confirmLastWrite() throws {
+        guard let write = unconfirmedWrite else { return }
+        let found = try primaryBytes()
+        if found == write.after {
+            catalog = write.catalogAfter
+        } else if found != write.before {
+            throw ProfileStoreError.writeVerificationFailed
+        }
+        unconfirmedWrite = nil
+    }
+
+    private func primaryBytes() throws -> Data? {
+        switch try POSIXFile.read(at: paths.profilesFile, cap: ProfileStoreLimits.maximumProfilesFileBytes) {
+        case .missing: return nil
+        case .data(let data): return data
+        case .oversize, .notRegularFile: throw ProfileStoreError.writeVerificationFailed
+        }
     }
 
     /// Deletes a profile tombstone-first: the cleanup entry is persisted (and
@@ -311,6 +358,7 @@ public actor ProfileStore {
         try requireLoaded()
         try requireReady()
         try requireManifestReady()
+        try confirmLastWrite()
         guard catalog.contains(id) else { throw ProfileStoreError.profileNotFound }
 
         var nextManifest = manifest
@@ -346,6 +394,7 @@ public actor ProfileStore {
     public func removeCleanupEntry(profileID: ProfileID) throws {
         try requireLoaded()
         try requireManifestReady()
+        try confirmLastWrite()
         if catalog.contains(profileID) {
             var nextCatalog = catalog
             nextCatalog.remove(profileID)

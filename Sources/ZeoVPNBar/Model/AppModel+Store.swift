@@ -133,30 +133,25 @@ extension AppModel {
     }
 
     /// Reads the profiles again, and nothing else about them.
-    func reloadCatalog() async {
-        do {
-            showCatalog(try await profileStore.listing())
-        } catch let error as ProfileStoreError {
+    func reloadCatalog() async { showCatalog(await profileStore.listing()) }
+
+    /// Refuses an answer that is older than the one shown, a failure as well:
+    /// reads overlap, and an older one that ends later would bring old names
+    /// and settings back, or take back what is known by now.
+    func showCatalog(_ listing: ProfileListing) {
+        guard listing.revision >= catalogRevision else { return }
+        catalogRevision = listing.revision
+        switch listing.result {
+        case .success(let listed):
+            profiles = listed
+            catalogIsCurrent = true
+            applyNotificationProfiles()
+            endControlActionsForRemovedProfiles()
+            for profile in listed { namesSeen[profile.id] = profile.displayName }
+        case .failure(let error):
             catalogReadFailed()
             storeMessage = .profileStore(error)
-        } catch {
-            catalogReadFailed()
-            storeMessage = .unexpected
         }
-        for profile in profiles {
-            namesSeen[profile.id] = profile.displayName
-        }
-    }
-
-    /// Refuses a read that is older than the one shown: reads overlap, and an
-    /// older one that ends later would bring old names and settings back.
-    func showCatalog(_ read: (revision: UInt64, profiles: [VPNProfile])) {
-        guard read.revision >= catalogRevision else { return }
-        catalogRevision = read.revision
-        profiles = read.profiles
-        catalogIsCurrent = true
-        applyNotificationProfiles()
-        endControlActionsForRemovedProfiles()
     }
 
     /// Whether two versions of one profile differ at most in the name, which

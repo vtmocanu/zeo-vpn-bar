@@ -82,22 +82,69 @@ struct ProfileRenameTests {
         #expect(try await bench.onDisk().map(\.displayName) == [name, "Other"])
     }
 
+    enum Obstacle: CaseIterable { case unreadable, foreign }
+
+    @Test("while a failed write cannot be checked nothing else is written, and once it can, the new name counts", arguments: Obstacle.allCases)
+    func unknownOutcome(_ obstacle: Obstacle) async throws {
+        let base = OSAllocatedUnfairLock<StoreFiles?>(initialState: nil)
+        // After the new file is in place: hide it, then fail.
+        let writer = AtomicFileWriter { phase in
+            guard phase == .afterRename, let files = base.withLock({ $0 }) else { return }
+            let path = files.paths.profilesFile.path
+            switch obstacle {
+            case .unreadable: try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: path)
+            case .foreign:
+                try FileManager.default.moveItem(atPath: path, toPath: path + ".aside")
+                try Data("{}".utf8).write(to: files.paths.profilesFile)
+            }
+            throw ProfileStoreError.ioFailure(code: EIO)
+        }
+        let profile = try Fixtures.profile()
+        let bench = try await Bench(profile, writer: writer)
+        defer { bench.remove() }
+        base.withLock { $0 = bench.files }
+        await #expect(throws: ProfileStoreError.ioFailure(code: EIO)) { try await bench.store.rename(profile.id, to: "New") { _ in true } }
+        base.withLock { $0 = nil }
+
+        // Connections still find the profile, but the list is not vouched for.
+        #expect(try await bench.store.profile(id: profile.id) != nil)
+        let unknown = await bench.store.listing()
+        #expect(throws: ProfileStoreError.self) { try unknown.result.get() }
+        await #expect(throws: ProfileStoreError.self) { try await bench.store.upsert(profile) }
+        await #expect(throws: ProfileStoreError.self) { try await bench.store.rename(profile.id, to: "Third") { _ in true } }
+        await #expect(throws: ProfileStoreError.self) { try await bench.store.deleteProfile(id: profile.id, cleanupSteps: []) }
+        #expect(try await bench.store.cleanupEntries().isEmpty)
+
+        let file = bench.files.paths.profilesFile
+        switch obstacle {
+        case .unreadable: try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        case .foreign:
+            try FileManager.default.removeItem(at: file)
+            try FileManager.default.moveItem(atPath: file.path + ".aside", toPath: file.path)
+        }
+        let known = await bench.store.listing()
+        #expect(try known.result.get().map(\.displayName) == ["New"])
+        #expect(known.revision > unknown.revision)
+        _ = try await bench.store.rename(profile.id, to: "Third") { _ in true }
+        #expect(try await bench.onDisk().map(\.displayName) == ["Third"])
+    }
+
     @Test("the write is admitted with the profiles as they are then, and every change gives a newer listing")
     func admissionAndRevision() async throws {
         struct Refused: Error {}
         let profile = try Fixtures.profile()
         let bench = try await Bench(profile)
         defer { bench.remove() }
-        let before = try await bench.store.listing()
+        let before = await bench.store.listing()
         await #expect(throws: Refused.self) {
             try await bench.store.rename(profile.id, to: "New") { listed in
                 #expect(listed == [profile])
                 throw Refused()
             }
         }
-        #expect(try await bench.store.listing().revision == before.revision)
+        #expect(await bench.store.listing().revision == before.revision)
         _ = try await bench.store.rename(profile.id, to: "New") { _ in true }
-        #expect(try await bench.store.listing().revision > before.revision)
+        #expect(await bench.store.listing().revision > before.revision)
     }
 
     @Test("a request nobody waits for any more writes nothing")
