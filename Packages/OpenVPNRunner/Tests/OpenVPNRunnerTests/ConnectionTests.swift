@@ -1,3 +1,4 @@
+import COpenVPN
 import Darwin
 import Foundation
 import Testing
@@ -381,6 +382,27 @@ final class ConnectionTests {
         defer { client.finish() }
         #expect(client.waitForEnd() == .stopped)
         #expect(!server.logText.contains("TLS: Initial packet"))
+    }
+
+    /// The first tick comes after 200 ms, and the tunnel is ready before it.
+    @Test func aTunnelAfterTheTimeLimitIsNotUsed() throws {
+        let server = try TestServer(keys)
+        defer { server.stop() }
+        let client = try Client(keys, server) { $0.connectTimeoutSeconds = 0 }
+        defer { client.finish() }
+        let end = client.waitForEnd()
+        #expect(end == .handshake || end == .noAnswer)
+        #expect(client.networkReports == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func aStopWinsOverAnInvalidConfiguration(stops: Bool) throws {
+        var callbacks = copenvpn_callbacks()
+        let session = try #require(copenvpn_create(&callbacks))
+        defer { copenvpn_free(session) }
+        if stops { copenvpn_stop(session) }
+        var options = copenvpn_options()
+        #expect(copenvpn_run(session, &options) == (stops ? COPENVPN_END_STOPPED : COPENVPN_END_INVALID_CONFIGURATION))
     }
 
     @Test func aSecondRunDoesNothing() throws {

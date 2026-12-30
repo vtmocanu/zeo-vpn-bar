@@ -43,12 +43,17 @@ step() {
 while read -r name version hash url; do
     [[ -z "$name" || "$name" == \#* ]] && continue
     archive="$cache/sources/$name-$version.tar.gz"
-    [[ -f "$archive" ]] || curl --fail --silent --show-error --location --proto '=https' --retry 3 \
-        --output "$archive" "$url"
-    [[ "$(shasum -a 256 "$archive" | cut -d ' ' -f 1)" == "$hash" ]] \
-        || { rm -f "$archive"; fail "SHA-256 mismatch for $name"; }
+    # Another worktree can build at the same time, so each build checks and uses
+    # its own copy, and only whole files get their final names.
+    copy="$work/$name.tar.gz"
+    if ! cp "$archive" "$copy" 2>/dev/null || [[ "$(shasum -a 256 "$copy" | cut -d ' ' -f 1)" != "$hash" ]]; then
+        curl --fail --silent --show-error --location --proto '=https' --retry 3 --output "$copy" "$url"
+        [[ "$(shasum -a 256 "$copy" | cut -d ' ' -f 1)" == "$hash" ]] || fail "SHA-256 mismatch for $name"
+        cp "$copy" "$work/$name.whole"
+        mv -f "$work/$name.whole" "$archive"
+    fi
     mkdir "$work/$name"
-    tar -xf "$archive" -C "$work/$name" --strip-components 1
+    tar -xf "$copy" -C "$work/$name" --strip-components 1
 done <"$here/sources.pins"
 
 case "$(uname -m)" in
@@ -70,6 +75,5 @@ perl -0pi -e 's{(#ifdef HAVE_NET_IF_UTUN_H\n)(    /\* If dev_node does not start
 step openvpn-make make -C "$work/openvpn" -j 4
 
 mkdir -p "$cache/$key"
-cp "$work/openvpn/src/openvpn/openvpn" "$program.new"
-mv -f "$program.new" "$program"
+mv -f "$work/openvpn/src/openvpn/openvpn" "$program"
 printf '%s\n' "$program"

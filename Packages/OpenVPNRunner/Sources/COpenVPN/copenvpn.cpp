@@ -85,7 +85,7 @@ class Session final : public ClientAPI::OpenVPNClient {
         const ClientAPI::EvalConfig evaluated = eval_config(config);
         wipe(config.content);
         wipe(config.privateKeyPassword);
-        if (evaluated.error) return COPENVPN_END_INVALID_CONFIGURATION;
+        if (evaluated.error) return stopped_or(COPENVPN_END_INVALID_CONFIGURATION);
 
         ClientAPI::ProvideCreds credentials;
         credentials.username = text(options.username);
@@ -94,7 +94,7 @@ class Session final : public ClientAPI::OpenVPNClient {
         const ClientAPI::Status provided = provide_creds(credentials);
         wipe(credentials.password);
         wipe(credentials.response);
-        if (provided.error) return COPENVPN_END_INVALID_CONFIGURATION;
+        if (provided.error) return stopped_or(COPENVPN_END_INVALID_CONFIGURATION);
 
         if (stop_requested_) return COPENVPN_END_STOPPED;
         deadline_ = Clock::now() + std::chrono::seconds(options.connect_timeout_seconds);
@@ -119,21 +119,28 @@ class Session final : public ClientAPI::OpenVPNClient {
   private:
     using Clock = std::chrono::steady_clock;
 
-    // The first reason counts: what follows it is only its consequence. So is
-    // everything after a stop, for example a tunnel that is not made any more.
+    // A stop explains whatever comes after it.
+    copenvpn_end stopped_or(copenvpn_end end) const { return stop_requested_ ? COPENVPN_END_STOPPED : end; }
+
+    // The first reason counts: what follows it is only its consequence.
     void end_with(copenvpn_end end) {
         if (!ended_) {
             ended_ = true;
-            end_ = stop_requested_ ? COPENVPN_END_STOPPED : end;
+            end_ = stopped_or(end);
         }
         stop();
     }
 
     void clock_tick() override {
         if (stop_requested_ || ended_) return stop();
-        if (connected_ || Clock::now() < deadline_) return;
+        end_if_late();
+    }
+
+    bool end_if_late() {
+        if (connected_ || Clock::now() < deadline_) return false;
         end_with(answered_ ? COPENVPN_END_HANDSHAKE
                            : transport_failed_ ? COPENVPN_END_UNREACHABLE : COPENVPN_END_NO_ANSWER);
+        return true;
     }
 
     void event(const ClientAPI::Event &event) override {
@@ -273,6 +280,8 @@ class Session final : public ClientAPI::OpenVPNClient {
         // No cipher known means that the library's text changed: better no
         // connection than one that nobody has checked.
         if (refused_ || ended_ || stop_requested_) return -1;
+        // The time can also be over between two ticks.
+        if (end_if_late()) return -1;
         copenvpn_record record;
         if (!copenvpn_record_take(&record_, &record)
             || !callbacks_.protection(callbacks_.context, record.cipher, record.digest, record.compression)) {
