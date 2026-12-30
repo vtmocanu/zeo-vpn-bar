@@ -47,21 +47,33 @@ final class SystemNotificationDelivery: NSObject, NotificationDelivery, UNUserNo
 
     /// Without title and text, macOS shows no banner and keeps no entry in
     /// Notification Center.
-    func play(_ sound: VPNSound) async {
-        // Allowed before the app had sounds: asking again adds them, and macOS
-        // shows no question.
-        if await center.notificationSettings().soundSetting == .notSupported { _ = await requestPermission() }
+    func play(_ id: UUID, _ sound: VPNSound) async -> Bool {
         let content = UNMutableNotificationContent()
         content.sound = switch sound {
         case .dropped: .default
         case .connected: UNNotificationSound(named: .init("Glass.aiff"))
         }
-        try? await center.add(UNNotificationRequest(identifier: Self.soundPrefix + UUID().uuidString, content: content, trigger: nil))
+        do {
+            try await center.add(UNNotificationRequest(identifier: id.uuidString, content: content, trigger: nil))
+            return true
+        } catch {
+            return false
+        }
     }
 
-    func isSoundOff() async -> Bool { await center.notificationSettings().soundSetting == .disabled }
+    /// Someone who allowed notifications before the app had sounds has none
+    /// yet. Asking again adds them, and macOS shows no question.
+    func canPlay() async -> Bool {
+        if await center.notificationSettings().soundSetting == .notSupported, !hasAskedForSound {
+            hasAskedForSound = true
+            _ = await requestPermission()
+        }
+        return await center.notificationSettings().soundSetting == .enabled
+    }
 
-    private nonisolated static let soundPrefix = "sound."
+    private var hasAskedForSound = false
+
+    func isSoundOff() async -> Bool { await center.notificationSettings().soundSetting == .disabled }
 
     func remove(_ id: UUID) {
         center.removePendingNotificationRequests(withIdentifiers: [id.uuidString])
@@ -88,11 +100,11 @@ final class SystemNotificationDelivery: NSObject, NotificationDelivery, UNUserNo
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        if notification.request.identifier.hasPrefix(Self.soundPrefix) { return [.sound] }
         guard let id = UUID(uuidString: notification.request.identifier) else { return [] }
         return switch await presentation?(id) ?? .nothing {
         case .alert: [.banner, .list]
         case .listOnly: [.list]
+        case .soundOnly: [.sound]
         case .nothing: []
         }
     }

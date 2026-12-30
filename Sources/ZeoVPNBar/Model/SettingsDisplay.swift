@@ -57,7 +57,7 @@ struct SettingsDisplay: Equatable {
         newCheckSchedule = preferences?.newCheckSchedule
         self.permission = switch permission {
         case .allowed: nil
-        case .notAsked: .init(text: "macOS asks for your permission when the first notification or sound is due.", offersSystemSettings: false)
+        case .notAsked: .init(text: "macOS asks for your permission when the first notification is due. Until then no sound is played.", offersSystemSettings: false)
         case .denied: .init(text: "Notifications for Zeo VPN Bar are turned off in System Settings, so none are shown and no sound is played.", offersSystemSettings: true)
         }
         canChange = preferences != nil

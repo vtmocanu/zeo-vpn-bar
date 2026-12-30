@@ -40,12 +40,22 @@ struct SoundPlanner {
         var automaticAttempt: AttemptID?
         /// The connection that was counted last.
         var connectedAttempt: AttemptID?
-        /// The lost connection whose sound waits, in case it comes back soon.
-        var waitingDrop: AttemptID?
-        /// The connection is lost and its sound was due.
-        var dropWasTold = false
+        /// The connection that was lost, until there is another.
+        var lost: AttemptID?
+        /// The sound for it waits, in case it comes back soon.
+        var isWaiting = false
+        /// macOS took the sound for it.
+        var wasTold = false
+        /// The attempt that the user ended. What it reports later is no loss.
+        var endedByUser: AttemptID?
         /// The attempt whose end made automatic reconnect give up.
         var gaveUpAfter: AttemptID?
+    }
+
+    /// One sound to play, with the losses it tells of.
+    struct Cue: Equatable, Sendable {
+        let sound: VPNSound
+        let losses: [ProfileID: AttemptID]
     }
 
     /// Nil until the preferences were read: the user can have turned both off.
@@ -87,7 +97,7 @@ struct SoundPlanner {
         }
         guard var record = records[profileID], record.connectedAttempt != attemptID else { return nil }
         // A loss that nobody was told of has ended without a sound.
-        let isNews = attemptID != record.automaticAttempt || (record.dropWasTold && due[profileID] == nil)
+        let isNews = attemptID != record.automaticAttempt || record.wasTold
         record.connectedAttempt = attemptID
         records[profileID] = record
         forgetDrop(profileID)
@@ -98,18 +108,20 @@ struct SoundPlanner {
     mutating func attemptEnded(_ profileID: ProfileID, _ report: AttemptEndReport) -> Wait? {
         guard let record = records[profileID], record.newestAttempt == report.attemptID else { return nil }
         if due[profileID] == .connected { due[profileID] = nil }
-        guard let cause = report.cause, !NotificationPlanner.followsUserRequest(cause) else {
+        guard let cause = report.cause, !NotificationPlanner.followsUserRequest(cause), record.endedByUser != report.attemptID else {
             forgetDrop(profileID)
             return nil
         }
         guard report.reachedConnected, record.gaveUpAfter != report.attemptID, !isSilent else { return nil }
-        records[profileID]?.waitingDrop = report.attemptID
+        records[profileID]?.lost = report.attemptID
+        records[profileID]?.isWaiting = true
+        records[profileID]?.wasTold = false
         return .drop(profileID, report.attemptID)
     }
 
     /// The connection has been gone for a while. Nothing if it came back.
     mutating func dropHeld(_ profileID: ProfileID, _ attemptID: AttemptID) -> Wait? {
-        guard records[profileID]?.waitingDrop == attemptID else { return nil }
+        guard let record = records[profileID], record.isWaiting, record.lost == attemptID else { return nil }
         return tellDrop(profileID)
     }
 
@@ -118,21 +130,34 @@ struct SoundPlanner {
     mutating func reconnectGaveUp(_ profileID: ProfileID) -> Wait? {
         guard let record = records[profileID] else { return nil }
         records[profileID]?.gaveUpAfter = record.newestAttempt
+        if record.lost == nil { records[profileID]?.lost = record.newestAttempt }
         return tellDrop(profileID)
     }
 
-    /// The user wants this profile down.
-    mutating func userDisconnected(_ profileID: ProfileID) {
+    /// The user wants this profile down, or only this attempt if it is still
+    /// the newest.
+    mutating func userDisconnected(_ profileID: ProfileID, only attemptID: AttemptID? = nil) {
+        guard let newest = records[profileID]?.newestAttempt, attemptID == nil || attemptID == newest else { return }
+        records[profileID]?.endedByUser = newest
         forgetDrop(profileID)
         due[profileID] = nil
     }
 
     /// Sounds of almost the same moment have come together: one is played, and
     /// a loss matters more than a connection.
-    mutating func gathered() -> VPNSound? {
+    mutating func gathered() -> Cue? {
         defer { (isGathering, due) = (false, [:]) }
-        let wanted = due.values.filter { settings?.allows($0) == true }
-        return wanted.contains(.dropped) ? .dropped : wanted.first
+        let wanted = due.filter { settings?.allows($0.value) == true }
+        guard !wanted.isEmpty else { return nil }
+        guard wanted.values.contains(.dropped) else { return Cue(sound: .connected, losses: [:]) }
+        let losses = records.filter { wanted[$0.key] == .dropped }.compactMapValues(\.lost)
+        return Cue(sound: .dropped, losses: losses)
+    }
+
+    /// Call when macOS took it. Only then does a connection that automatic
+    /// reconnect restores sound too.
+    mutating func wasPlayed(_ cue: Cue) {
+        for (profileID, lost) in cue.losses where records[profileID]?.lost == lost { records[profileID]?.wasTold = true }
     }
 
     /// While silent, nothing is due, and nothing of that time is told later.
@@ -145,15 +170,14 @@ struct SoundPlanner {
     // MARK: Parts
 
     private mutating func forgetDrop(_ profileID: ProfileID) {
-        records[profileID]?.waitingDrop = nil
-        records[profileID]?.dropWasTold = false
+        records[profileID]?.lost = nil
+        records[profileID]?.isWaiting = false
+        records[profileID]?.wasTold = false
         if due[profileID] == .dropped { due[profileID] = nil }
     }
 
     private mutating func tellDrop(_ profileID: ProfileID) -> Wait? {
-        records[profileID]?.waitingDrop = nil
-        guard !isSilent, settings?.dropped == true else { return nil }
-        records[profileID]?.dropWasTold = true
+        records[profileID]?.isWaiting = false
         return add(.dropped, profileID)
     }
 
@@ -170,13 +194,14 @@ struct SoundPlanner {
 @MainActor
 final class SoundDispatcher {
     private var planner = SoundPlanner()
-    private let play: @MainActor (VPNSound) async -> Void
+    /// Returns whether macOS took it.
+    private let play: @MainActor (VPNSound) async -> Bool
     /// How long a lost connection can take to come back in silence. Time
     /// asleep does not count. Tests replace both.
     var untilDropHeld: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(5), clock: .suspending) }
     var untilGathered: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(1), clock: .suspending) }
 
-    init(play: @escaping @MainActor (VPNSound) async -> Void) { self.play = play }
+    init(play: @escaping @MainActor (VPNSound) async -> Bool) { self.play = play }
 
     /// Applies one event to the planner, and waits if it asks for that.
     func handle(_ event: (inout SoundPlanner) -> SoundPlanner.Wait?) {
@@ -188,7 +213,7 @@ final class SoundDispatcher {
                 handle { $0.dropHeld(profileID, attemptID) }
             case .gathering:
                 try? await untilGathered()
-                if let sound = planner.gathered() { await play(sound) }
+                if let cue = planner.gathered(), await play(cue.sound) { planner.wasPlayed(cue) }
             }
         }
     }

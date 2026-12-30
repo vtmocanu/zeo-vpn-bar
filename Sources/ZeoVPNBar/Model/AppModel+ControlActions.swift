@@ -197,6 +197,7 @@ extension AppModel {
                 return immediate(.staleAttempt, message: Self.staleAttemptMessage)
             }
             reconnect.disarm(profile.id, onlyIfArmed: attempt)
+            notifications.sounds.note { $0.userDisconnected(profile.id, only: attempt) }
             watch = ControlActionWatch(kind: .disconnect, profileID: profile.id, name: name, queue: queue, owned: attempt)
             register(watch)
             if case .disconnecting = current { break }

@@ -66,7 +66,20 @@ final class FakeDelivery: NotificationDelivery {
     }
     func present() async -> Set<UUID> { Set(shown.keys) }
     var played: [VPNSound] = []
-    func play(_ sound: VPNSound) async { played.append(sound) }
+    var canPlaySounds = true
+    /// Runs while the system "answers" about a sound or "takes" it.
+    var beforePlaying: (@MainActor () async -> Void)?
+    var whilePlaying: (@MainActor () async -> Void)?
+    func canPlay() async -> Bool {
+        await beforePlaying?()
+        return canPlaySounds
+    }
+    func play(_ id: UUID, _ sound: VPNSound) async -> Bool {
+        await whilePlaying?()
+        if asksWhileAdding, presentation?(id) == .nothing { return true }
+        played.append(sound)
+        return true
+    }
     var soundOff = false
     func isSoundOff() async -> Bool { soundOff }
 }
