@@ -154,7 +154,7 @@ struct OpenConnectEndToEndTests {
         #expect(file.actualOwner == getuid())
         #expect(file.mode == 0o400)
         #expect(file.bytes == encrypted)
-        try await world.auditConnectedState(encryptedCopies: [world.paths.identityFile(identity): encrypted])
+        try await world.auditConnectedState(encryptedCopies: [source: encrypted, world.paths.identityFile(identity): encrypted])
         try await Self.clean(world)
         #expect(world.interfaces.opened.allSatisfy { $0.isClosed && $0.addressesRemoved })
         let leaseFiles = try FileManager.default.contentsOfDirectory(atPath: world.sandbox.root + "/leases")

@@ -194,18 +194,18 @@ struct OpenConnectRuntimeStack {
 
     /// For a journey that searches everything after its disconnect: what exists
     /// only while the tunnel is up, which is the app's connected state and the
-    /// files of the app and the leases. The recordings keep growing and wait for
-    /// the full search.
+    /// files on disk. The recordings keep growing and wait for the full search.
     func auditConnectedState(encryptedCopies: [URL: Data] = [:]) async throws {
-        let (profiles, viewState) = await MainActor.run {
-            (sentinels.profiles, SentinelScanner.text((model.runtimeStates, model.connectionDetails)))
+        // The app's own copy of the state follows the coordinator's.
+        try #require(await eventually { await MainActor.run { model.runtimeStates[profileID]?.isConnected == true } })
+        let (profiles, viewState, isConnected) = await MainActor.run {
+            (sentinels.profiles, SentinelScanner.text((model.runtimeStates, model.connectionDetails)),
+             model.runtimeStates[profileID]?.isConnected == true && model.connectionDetails[profileID]?.interfaceName != nil)
         }
+        #expect(isConnected, "The searched view state is not that of a connected VPN")
         let secrets = profiles.values.flatMap(\.all)
         try SentinelScanner.check(viewState, absent: secrets + Set(encryptedCopies.values), name: "connected app view-state mirrors")
-        var checked: Set<URL> = []
-        for directory in [URL(fileURLWithPath: sandbox.root), paths.baseDirectory] {
-            checked.formUnion(try Self.auditFiles(under: directory, secrets: secrets, encryptedCopies: encryptedCopies))
-        }
+        let checked = try Self.auditFiles(under: URL(fileURLWithPath: sandbox.base), secrets: secrets, encryptedCopies: encryptedCopies)
         #expect(checked == Set(encryptedCopies.keys))
     }
 
