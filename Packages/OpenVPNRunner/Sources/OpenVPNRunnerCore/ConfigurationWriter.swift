@@ -79,8 +79,10 @@ enum ConfigurationWriter {
             .map { "pull-filter accept \"cipher \($0.rawValue)\"" }
         lines.append("pull-filter reject \"cipher\"")
         lines += OpenVPNStart.Digest.allCases.map { "pull-filter accept \"auth \($0.rawValue)\"" }
-        // auth-token and auth-nocache are other options, not digests.
-        lines += ["pull-filter accept \"auth-\"", "pull-filter reject \"auth\""]
+        // Other options with the same beginning, not digests.
+        lines += [
+            "pull-filter accept \"auth-token\"", "pull-filter accept \"auth-nocache\"", "pull-filter reject \"auth\"",
+        ]
         if !allowsCompression {
             lines += [
                 "pull-filter accept \"compress stub-v2\"",

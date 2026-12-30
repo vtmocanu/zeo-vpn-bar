@@ -385,7 +385,7 @@ tasks:
       - Scripts/scan-secrets.sh
 
   scan:deps:
-    desc: Scan the pinned OpenConnect stack for published CVEs with grype, with its own controls (CI only; not in gate)
+    desc: Scan the pinned OpenConnect and OpenVPN stacks for published CVEs with grype, with its own controls (CI only; not in gate)
     cmds:
       - Scripts/scan-deps.sh
 

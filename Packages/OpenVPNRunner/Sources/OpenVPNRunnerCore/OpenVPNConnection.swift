@@ -45,8 +45,9 @@ public enum OpenVPNConnectionEvent: Equatable, Sendable {
     case connected
 }
 
-/// One connection. `run` blocks its thread until the end; `stop` may come from
-/// any other thread, also before `run`.
+/// One connection. `run` blocks its thread until the end and works once: a
+/// second call does nothing and returns `.other`. `stop` may come from any other
+/// thread, also before `run`, which then opens no connection.
 public final class OpenVPNConnection: @unchecked Sendable {
     // The library's thread owns everything but `session`, which never changes.
     private var session: OpaquePointer!
@@ -101,7 +102,8 @@ public final class OpenVPNConnection: @unchecked Sendable {
                         options.allow_cbc = start.allowsCBC
                         options.allow_compression = start.allowsCompression
                         options.connect_timeout_seconds = timeout
-                        return copenvpn_run(session, &options)
+                        // The library holds only a plain pointer to this object.
+                        return withExtendedLifetime(self) { copenvpn_run(session, &options) }
                     }
                 }
             }
@@ -159,6 +161,7 @@ public final class OpenVPNConnection: @unchecked Sendable {
             switch what {
             case COPENVPN_OMITTED_ROUTE: connection.collector.omittedRoute()
             case COPENVPN_OMITTED_DNS: connection.collector.omittedDNS()
+            case COPENVPN_OMITTED_DOMAIN: connection.collector.omittedDomain()
             default: connection.collector.omittedOther()
             }
         },
@@ -203,13 +206,15 @@ public final class OpenVPNConnection: @unchecked Sendable {
     /// ends, and a new start gets them through all checks again.
     private func establish() -> Int32 {
         guard let protection, let report = try? collector.report() else { return -1 }
-        if let accepted {
-            guard accepted == report else { return -1 }
-        } else {
+        if let accepted, accepted != report { return -1 }
+        // First the descriptor: settings are announced only for a tunnel that exists.
+        let descriptor = fcntl(tunnel, F_DUPFD_CLOEXEC, 3)
+        guard descriptor >= 0 else { return -1 }
+        if accepted == nil {
             accepted = report
             onEvent(.network(report, protection))
         }
-        return fcntl(tunnel, F_DUPFD_CLOEXEC, 3)
+        return descriptor
     }
 }
 

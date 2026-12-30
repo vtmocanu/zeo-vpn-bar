@@ -99,7 +99,7 @@ private func text(_ value: borrowing SecretBytes) -> String {
         #expect(!strict.contains { $0.contains("CBC") })
         #expect(strict.contains("pull-filter reject \"comp-lzo\""))
         // The token is another option with the same beginning, so its rule comes first.
-        let token = strict.firstIndex(of: "pull-filter accept \"auth-\"")
+        let token = strict.firstIndex(of: "pull-filter accept \"auth-token\"")
         let digest = strict.firstIndex(of: "pull-filter reject \"auth\"")
         #expect(token != nil && digest != nil && token! < digest!)
         let old = ConfigurationWriter.pushLimits(allowsCBC: true, allowsCompression: true)

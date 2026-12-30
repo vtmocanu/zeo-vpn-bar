@@ -83,7 +83,7 @@ An option is matched by its exact name and number of arguments. An unknown one r
 The library applies a pushed cipher, `auth` and compression before Zeo sees the routes and DNS. So the limits have to be inside the runner, not in Zeo's network report:
 
 - **Cipher and `auth`:** only what this profile allows. AES-CBC is possible only if the file needed it and the user accepted the warning. Anything else ends the attempt with "no common cipher".
-- **Compression:** if the file does not have it, the runner's own push filter refuses it, except for the empty frame types that compress nothing. The attempt ends with "This server wants to use compression", and the user can allow it for this profile.
+- **Compression:** if the file does not have it, the runner's own push filter refuses it, except for the empty frame type `stub-v2`. The older empty types (`comp-lzo no`, `compress stub`) also need the user's yes: the library accepts them only in the mode that can unpack as well. The attempt ends with "This server wants to use compression", and the user can allow it for this profile.
 - **Routes, DNS, addresses, MTU:** as data to the helper, by the rules of PRD #4.
 - **Everything else** is ignored or ends the attempt. A pushed option cannot start a program, because the library has no script or plugin support.
 
@@ -202,7 +202,7 @@ Every milestone is safe to merge alone, with the switch off.
 - [ ] The runner connects to the fixture server with a certificate, carries packets both ways over a socket pair, and reports addresses, routes, DNS and MTU as typed data.
 - [ ] The old server works with exactly the settings of "Old options", and `BF-CBC` is refused.
 - [ ] A server that pushes a cipher, `auth` or compression outside the profile's limits is refused.
-- [ ] A wrong server certificate, a client certificate used as a server, and a wrong TLS key each end with their own code.
+- [ ] A wrong server certificate, a client certificate used as a server, and a wrong TLS key each end with a fixed code. A server drops packets with a wrong TLS key and never answers, so that case shares the code "no answer" with a silent server, and the text for the user names both causes.
 - [ ] The pull request that brings in the library also brings every notice that must ship with it, and lists them.
 - [ ] License files, bill of materials and dependency scan include the new parts. The app bundle does not contain the runner while the switch is off.
 

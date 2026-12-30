@@ -14,24 +14,21 @@ private final class Client: @unchecked Sendable {
     private var events: [OpenVPNConnectionEvent] = []
     private var end: OpenVPNConnectionEnd?
 
-    init(_ keys: TestKeys, _ server: TestServer, tcp: Bool = false, change: (inout OpenVPNStart) throws -> Void = { _ in }) throws {
+    init(_ keys: TestKeys, _ server: TestServer, tcp: Bool = false, stopFirst: Bool = false,
+         change: (inout OpenVPNStart) throws -> Void = { _ in }) throws {
         var ends: [Int32] = [-1, -1]
         try #require(socketpair(AF_UNIX, SOCK_DGRAM, 0, &ends) == 0)
         tunnel = ends[0]
         otherEnd = ends[1]
         let gateway = try #require(IPAddressLiteral(rawValue: TestServer.address))
-        var start = OpenVPNStart(
-            address: gateway, port: server.port, transport: tcp ? .tcp : .udp,
-            trust: .authority(try keys.text("ca.crt"), mark: .extendedKeyUsage, name: nil))
-        start.clientCertificate = try keys.text("client.crt")
-        start.clientKey = SecretBytes(copying: try keys.bytes("client.key"))
-        start.connectTimeoutSeconds = 6
+        var start = try Self.settings(gateway, keys, server, tcp: tcp)
         try change(&start)
         let box = Box()
         connection = try #require(OpenVPNConnection(
             gateway: gateway, allowsCBC: start.allowsCBC, allowsCompression: start.compression != nil, tunnel: otherEnd,
             onEvent: { box.client?.add($0) }))
         box.client = self
+        if stopFirst { connection.stop() }
         let request = Request(start)
         let thread = Thread { [connection, self] in
             let result = connection.run(request.take())
@@ -42,6 +39,22 @@ private final class Client: @unchecked Sendable {
         }
         thread.stackSize = 8 << 20
         thread.start()
+    }
+
+    private static func settings(
+        _ gateway: IPAddressLiteral, _ keys: TestKeys, _ server: TestServer, tcp: Bool
+    ) throws -> OpenVPNStart {
+        var start = OpenVPNStart(
+            address: gateway, port: server.port, transport: tcp ? .tcp : .udp,
+            trust: .authority(try keys.text("ca.crt"), mark: .extendedKeyUsage, name: nil))
+        start.clientCertificate = try keys.text("client.crt")
+        start.clientKey = SecretBytes(copying: try keys.bytes("client.key"))
+        start.connectTimeoutSeconds = 6
+        return start
+    }
+
+    func request(_ keys: TestKeys, _ server: TestServer) throws -> OpenVPNStart {
+        try Self.settings(try #require(IPAddressLiteral(rawValue: TestServer.address)), keys, server, tcp: false)
     }
 
     private final class Box: @unchecked Sendable { weak var client: Client? }
@@ -79,8 +92,12 @@ private final class Client: @unchecked Sendable {
         return nil
     }
 
-    var sawNetwork: Bool {
-        condition.withLock { events.contains { if case .network = $0 { true } else { false } } }
+    func waitForSecondConnection() -> Bool {
+        wait { events.count { $0 == .connected } > 1 ? true : end != nil ? false : nil } ?? false
+    }
+
+    var networkReports: Int {
+        condition.withLock { events.count { if case .network = $0 { true } else { false } } }
     }
 
     func finish() {
@@ -231,7 +248,7 @@ final class ConnectionTests {
         let client = try Client(keys, server)
         defer { client.finish() }
         #expect(client.waitForEnd() == end)
-        #expect(!client.sawNetwork)
+        #expect(client.networkReports == 0)
     }
 
     @Test func bfCBCIsRefusedAlsoForAnOldProfile() throws {
@@ -308,6 +325,64 @@ final class ConnectionTests {
             #expect(client.waitForEnd() == .stopped)
             client.finish()
         }
+    }
+
+    @Test func aStopBeforeTheStartOpensNoConnection() throws {
+        let server = try TestServer(keys)
+        defer { server.stop() }
+        let client = try Client(keys, server, stopFirst: true)
+        defer { client.finish() }
+        #expect(client.waitForEnd() == .stopped)
+        #expect(!server.logText.contains("TLS: Initial packet"))
+    }
+
+    @Test func aSecondRunDoesNothing() throws {
+        let server = try TestServer(keys)
+        defer { server.stop() }
+        let client = try Client(keys, server)
+        defer { client.finish() }
+        #expect(client.waitForConnection() != nil)
+        #expect(client.connection.run(try client.request(keys, server)) == .other)
+        client.connection.stop()
+        #expect(client.waitForEnd() == .stopped)
+    }
+
+    @Test func aReconnectNegotiatesAgainAndKeepsTheSettings() throws {
+        let server = try TestServer(keys, options: ["explicit-exit-notify 1"])
+        defer { server.stop() }
+        let client = try Client(keys, server)
+        defer { client.finish() }
+        #expect(client.waitForConnection() != nil)
+        server.restart()
+        #expect(client.waitForSecondConnection())
+        #expect(client.networkReports == 1)
+    }
+
+    @Test func aServerThatNeedsDNSSECIsLeftOut() throws {
+        let server = try TestServer(keys, options: [
+            "push \"dns server 1 address 198.51.100.53\"", "push \"dns server 1 dnssec yes\"",
+            "push \"dns search-domains corp.example.com\"",
+        ])
+        defer { server.stop() }
+        let client = try Client(keys, server)
+        defer { client.finish() }
+        let report = try #require(client.waitForConnection()?.0)
+        #expect(report.metadata.dnsServers.isEmpty)
+        #expect(report.metadata.splitDNSDomains.isEmpty)
+        #expect(report.metadata.overflow == [.dnsServers, .splitDNSDomains])
+    }
+
+    @Test func aServersOwnNamesAreNotMixedWithSearchDomains() throws {
+        let server = try TestServer(keys, options: [
+            "push \"dns server 1 address 198.51.100.53\"", "push \"dns server 1 resolve-domains corp.example.com\"",
+            "push \"dns search-domains other.example.com\"",
+        ])
+        defer { server.stop() }
+        let client = try Client(keys, server)
+        defer { client.finish() }
+        let report = try #require(client.waitForConnection()?.0)
+        #expect(report.metadata.splitDNSDomains.map(\.rawValue) == ["corp.example.com"])
+        #expect(report.metadata.overflow == .splitDNSDomains)
     }
 
     @Test func noDescriptorIsLeftOpen() throws {

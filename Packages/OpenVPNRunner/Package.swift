@@ -39,7 +39,7 @@ let package = Package(
         ),
         .testTarget(
             name: "OpenVPNRunnerTests",
-            dependencies: ["OpenVPNRunnerCore", .product(name: "VPNCore", package: "ZeoVPNBar")]
+            dependencies: ["COpenVPN", "OpenVPNRunnerCore", .product(name: "VPNCore", package: "ZeoVPNBar")]
         ),
     ],
     cxxLanguageStandard: .cxx17

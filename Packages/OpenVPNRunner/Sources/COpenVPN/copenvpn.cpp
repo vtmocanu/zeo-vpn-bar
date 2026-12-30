@@ -29,16 +29,6 @@ bool starts_with(const std::string &value, const char *prefix) {
     return value.compare(0, std::strlen(prefix), prefix) == 0;
 }
 
-// The word after `label`, up to a comma or the end of the line. False when the
-// label is missing.
-bool word_after(const std::string &value, const char *label, std::string &word) {
-    const auto at = value.find(label);
-    if (at == std::string::npos) return false;
-    const auto start = at + std::strlen(label);
-    word = value.substr(start, value.find_first_of(",\r\n", start) - start);
-    return true;
-}
-
 struct FatalEvent {
     const char *name;
     copenvpn_end end;
@@ -75,6 +65,7 @@ class Session final : public ClientAPI::OpenVPNClient {
     explicit Session(const copenvpn_callbacks &callbacks) : callbacks_(callbacks) {}
 
     copenvpn_end run(const copenvpn_options &options) {
+        if (started_.exchange(true)) return COPENVPN_END_OTHER;
         ClientAPI::Config config;
         config.content = text(options.configuration);
         config.privateKeyPassword = text(options.key_passphrase);
@@ -98,6 +89,7 @@ class Session final : public ClientAPI::OpenVPNClient {
         wipe(credentials.response);
         if (provided.error) return COPENVPN_END_INVALID_CONFIGURATION;
 
+        if (stop_requested_) return COPENVPN_END_STOPPED;
         const ClientAPI::Status status = connect();
         if (ended_) return end_;
         if (stop_requested_) return COPENVPN_END_STOPPED;
@@ -127,6 +119,11 @@ class Session final : public ClientAPI::OpenVPNClient {
     }
 
     void event(const ClientAPI::Event &event) override {
+        // Each of these comes before a negotiation, never between its record
+        // and its tunnel.
+        if (event.name == "WAIT" || event.name == "CONNECTING" || event.name == "RECONNECTING") {
+            copenvpn_record_clear(&record_);
+        }
         if (event.name == "WAIT") {
             callbacks_.state(callbacks_.context, COPENVPN_STATE_WAITING);
         } else if (event.name == "CONNECTING") {
@@ -163,13 +160,8 @@ class Session final : public ClientAPI::OpenVPNClient {
             callbacks_.omitted(callbacks_.context, COPENVPN_OMITTED_ROUTE);
         } else if (starts_with(value, "exception parsing DNS settings")) {
             callbacks_.omitted(callbacks_.context, COPENVPN_OMITTED_DNS);
-        } else if (starts_with(value, "PROTOCOL OPTIONS:")) {
-            cipher_.clear();
-            digest_.clear();
-            compression_.clear();
-            word_after(value, "data channel: cipher ", cipher_);
-            word_after(value, ", digest ", digest_);
-            word_after(value, "  compress: ", compression_);
+        } else {
+            copenvpn_record_read(&record_, value.c_str());
         }
     }
 
@@ -203,11 +195,14 @@ class Session final : public ClientAPI::OpenVPNClient {
     // priority; the first one that plain DNS on port 53 can reach is taken.
     bool tun_builder_set_dns_options(const DnsOptions &dns) override {
         bool taken = false;
+        bool search_used = false;
         for (const auto &entry : dns.servers) {
             const DnsServer &server = entry.second;
             const bool plain = server.transport == DnsServer::Transport::Unset
                                || server.transport == DnsServer::Transport::Plain;
-            bool usable = plain && !taken && !server.addresses.empty();
+            // The report cannot say "only with DNSSEC", so such a server is
+            // left out, not used without it.
+            bool usable = plain && !taken && !server.addresses.empty() && server.dnssec != DnsServer::Security::Yes;
             for (const auto &address : server.addresses) usable = usable && (address.port == 0 || address.port == 53);
             if (!usable) {
                 callbacks_.omitted(callbacks_.context, COPENVPN_OMITTED_DNS);
@@ -217,12 +212,18 @@ class Session final : public ClientAPI::OpenVPNClient {
             for (const auto &address : server.addresses) {
                 if (!keep(callbacks_.dns_server(callbacks_.context, address.address.c_str()))) return false;
             }
-            for (const auto &domain : server.domains) {
+            // A server without names of its own answers for the search domains:
+            // all DNS is never sent to a VPN, so they are its only scope.
+            const auto &domains = server.domains.empty() ? dns.search_domains : server.domains;
+            search_used = server.domains.empty();
+            for (const auto &domain : domains) {
                 if (!keep(callbacks_.dns_domain(callbacks_.context, domain.domain.c_str()))) return false;
             }
         }
-        for (const auto &domain : dns.search_domains) {
-            if (!keep(callbacks_.dns_domain(callbacks_.context, domain.domain.c_str()))) return false;
+        // Without such a server they would be sent to one that never claimed
+        // them, or to none.
+        if (!search_used && !dns.search_domains.empty()) {
+            callbacks_.omitted(callbacks_.context, COPENVPN_OMITTED_DOMAIN);
         }
         return true;
     }
@@ -243,8 +244,9 @@ class Session final : public ClientAPI::OpenVPNClient {
         // No cipher known means that the library's text changed: better no
         // connection than one that nobody has checked.
         if (refused_ || ended_ || stop_requested_) return -1;
-        if (cipher_.empty()
-            || !callbacks_.protection(callbacks_.context, cipher_.c_str(), digest_.c_str(), compression_.c_str())) {
+        copenvpn_record record;
+        if (!copenvpn_record_take(&record_, &record)
+            || !callbacks_.protection(callbacks_.context, record.cipher, record.digest, record.compression)) {
             end_with(COPENVPN_END_CIPHER);
             return -1;
         }
@@ -267,6 +269,7 @@ class Session final : public ClientAPI::OpenVPNClient {
     void external_pki_sign_request(ClientAPI::ExternalPKISignRequest &request) override { request.error = true; }
 
     const copenvpn_callbacks callbacks_;
+    std::atomic<bool> started_{false};
     std::atomic<bool> stop_requested_{false};
     // Everything below belongs to the thread that runs the connection.
     bool ended_ = false;
@@ -274,9 +277,7 @@ class Session final : public ClientAPI::OpenVPNClient {
     bool answered_ = false;
     bool transport_failed_ = false;
     bool refused_ = false;
-    std::string cipher_;
-    std::string digest_;
-    std::string compression_;
+    copenvpn_record record_{};
 };
 
 } // namespace

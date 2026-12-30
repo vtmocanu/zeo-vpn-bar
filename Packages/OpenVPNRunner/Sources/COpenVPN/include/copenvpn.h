@@ -50,7 +50,8 @@ enum copenvpn_omission {
     COPENVPN_OMITTED_ROUTE = 0,
     COPENVPN_OMITTED_DNS = 1,
     COPENVPN_OMITTED_PROXY = 2,
-    COPENVPN_OMITTED_WINS = 3
+    COPENVPN_OMITTED_WINS = 3,
+    COPENVPN_OMITTED_DOMAIN = 4
 };
 
 /* A callback that returns bool ends the attempt with
@@ -101,7 +102,9 @@ typedef struct copenvpn_session copenvpn_session;
 /* NULL when memory or the library's setup fails. */
 copenvpn_session *copenvpn_create(const struct copenvpn_callbacks *callbacks);
 
-/* Blocks until the connection ended. Call it once for each session. */
+/* Blocks until the connection ended. Works once for each session: a second
+ * call, also from another thread, changes nothing and returns
+ * COPENVPN_END_OTHER. After an earlier copenvpn_stop it opens no connection. */
 enum copenvpn_end copenvpn_run(copenvpn_session *session, const struct copenvpn_options *options);
 
 /* From any thread, before or during the run, any number of times. */
@@ -111,6 +114,22 @@ void copenvpn_stop(copenvpn_session *session);
 void copenvpn_free(copenvpn_session *session);
 
 const char *copenvpn_library_version(void);
+
+/* What one negotiation agreed on, read from the library's log because it says
+ * so nowhere else. A record is good for one tunnel only: `take` empties it, so
+ * a later negotiation without a readable record of its own gets no tunnel. */
+struct copenvpn_record {
+    bool complete;
+    char cipher[32];
+    char digest[32];
+    char compression[32];
+};
+
+void copenvpn_record_clear(struct copenvpn_record *record);
+/* True when the line is such a record, readable or not. It replaces the old one. */
+bool copenvpn_record_read(struct copenvpn_record *record, const char *line);
+/* False when there is no complete record. */
+bool copenvpn_record_take(struct copenvpn_record *record, struct copenvpn_record *taken);
 
 #ifdef __cplusplus
 }

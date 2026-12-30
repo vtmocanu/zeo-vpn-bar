@@ -93,6 +93,7 @@ struct NetworkCollector {
 
     mutating func omittedRoute() { overflow.insert(.routePrefixes) }
     mutating func omittedDNS() { overflow.insert(.dnsServers) }
+    mutating func omittedDomain() { overflow.insert(.splitDNSDomains) }
     mutating func omittedOther() { otherOmissions += 1 }
 
     mutating func report() throws -> OpenVPNNetworkReport {

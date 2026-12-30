@@ -120,6 +120,9 @@ final class TestServer {
 
     var logText: String { (try? String(contentsOf: log, encoding: .utf8)) ?? "" }
 
+    /// The server starts over inside its process and tells its clients.
+    func restart() { kill(process.processIdentifier, SIGUSR1) }
+
     func stop() {
         guard process.isRunning else { return }
         process.terminate()
