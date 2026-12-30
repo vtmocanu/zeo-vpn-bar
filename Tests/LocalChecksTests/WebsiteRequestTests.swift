@@ -141,8 +141,19 @@ struct WebsiteRequestTests {
             let server = try LocalTLSServer(certificates, name)
             #expect(try await Self.ask(server, certificates, trusting: issuer) == .observed(.certificateNotTrusted), "\(name)")
             let said = server.next()
-            #expect(said == "ended" || said == "asked page.example.com 0", "\(name): \(said ?? "-")")
+            #expect(said == "ended" || said == "asked page.example.com 0 none", "\(name): \(said ?? "-")")
         }
+    }
+
+    @Test("a server that asks for a client certificate gets none")
+    func noClientCertificate() async throws {
+        let certificates = try TestCertificates()
+        try certificates.issuer("root")
+        try certificates.server("good", for: "page.example.com", issuer: "root")
+        let server = try LocalTLSServer(certificates, "good", kind: .asks)
+        #expect(try await Self.ask(server, certificates, trusting: "root") == Self.answered(200))
+        let said = server.next()
+        #expect(said?.hasPrefix("asked page.example.com ") == true && said?.hasSuffix(" none") == true, "\(said ?? "-")")
     }
 
     @Test("a missing issuer and the state of a certificate are not fetched")
@@ -169,7 +180,7 @@ struct WebsiteRequestTests {
         let certificates = try TestCertificates()
         try certificates.issuer("root")
         try certificates.server("good", for: "page.example.com", issuer: "root")
-        #expect(try await Self.ask(try LocalTLSServer(certificates, "good", isOld: true), certificates, trusting: "root") == .observed(.encryptionFailed))
+        #expect(try await Self.ask(try LocalTLSServer(certificates, "good", kind: .old), certificates, trusting: "root") == .observed(.encryptionFailed))
         let plain = try LocalServer(["HTTP/1.1 400 x\r\n\r\n"], then: .wait)
         let run = Task { await WebsiteRequest.run(try WebsiteAddress("page.example.com:\(plain.port)"), at: try address(loopback)) }
         // It never sends the end of a header, so this server notes what came only

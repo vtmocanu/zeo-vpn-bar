@@ -96,6 +96,7 @@ struct CheckFormView: View {
                 field("Name", text: $form.name, .name)
             case .website:
                 field("Address of the page", text: $form.website, .website)
+                EditorNote("Checks are saved as plain text. Do not enter a page whose address is itself a secret.")
             }
             EditorGroup(title: "Expected result", note: "Optional") {
                 if form.subject == .connection {

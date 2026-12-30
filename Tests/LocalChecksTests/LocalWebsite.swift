@@ -176,6 +176,13 @@ final class TestCertificates {
 /// identity in this one would have to go through a keychain.
 final class LocalTLSServer {
     struct Failure: Error {}
+    enum Kind: String {
+        case new
+        /// TLS 1.0 and 1.1 only.
+        case old
+        /// Asks for a client certificate, and goes on without one.
+        case asks
+    }
 
     private static let program = """
     import socket, ssl, sys
@@ -185,6 +192,9 @@ final class LocalTLSServer {
     if newest == "old":
         context.minimum_version = ssl.TLSVersion.TLSv1
         context.maximum_version = ssl.TLSVersion.TLSv1_1
+    if newest == "asks":
+        context.verify_mode = ssl.CERT_OPTIONAL
+        context.load_verify_locations(certificate)
     names = []
     context.sni_callback = lambda s, name, c: names.append(name)
     listener = socket.create_server(("localhost", 0), family=socket.AF_INET)
@@ -199,7 +209,7 @@ final class LocalTLSServer {
                     part = s.recv(4096)
                     if not part: break
                     text += part
-                print("asked", names[-1], len(text), flush=True)
+                print("asked", names[-1], len(text), "none" if s.getpeercert(True) is None else "certificate", flush=True)
                 s.sendall(b"HTTP/1.1 200 OK\\r\\n\\r\\n")
         except OSError as error:
             print("ended", flush=True)
@@ -209,9 +219,9 @@ final class LocalTLSServer {
     private let output = Pipe()
     let port: UInt16
 
-    init(_ certificates: TestCertificates, _ name: String, isOld: Bool = false) throws {
+    init(_ certificates: TestCertificates, _ name: String, kind: Kind = .new) throws {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        process.arguments = ["-I", "-c", Self.program, certificates.path(name + ".pem"), certificates.path(name + ".key"), isOld ? "old" : "new"]
+        process.arguments = ["-I", "-c", Self.program, certificates.path(name + ".pem"), certificates.path(name + ".key"), kind.rawValue]
         (process.standardOutput, process.standardInput, process.standardError) = (output, FileHandle.nullDevice, FileHandle.nullDevice)
         try process.run()
         guard let line = Self.line(output), let port = UInt16(line) else {
@@ -221,8 +231,8 @@ final class LocalTLSServer {
         self.port = port
     }
 
-    /// What the server says about the next connection: "asked" with the name and
-    /// the length of the request, or "ended".
+    /// What the server says about the next connection: "asked" with the name, the
+    /// length of the request and whether a client certificate came, or "ended".
     func next() -> String? { Self.line(output) }
 
     private static func line(_ pipe: Pipe) -> String? {
