@@ -198,6 +198,28 @@ struct ClientIdentityUITests {
         #expect(!FileManager.default.fileExists(atPath: paths.identitiesDirectory.path), "nothing was written")
     }
 
+    @Test("cancelling the returned import task ends the check and writes nothing")
+    func cancellingTheTaskEndsTheCheck() async throws {
+        let base = UIFixtures.makeBase()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let paths = ProfileStorePaths(baseDirectory: base)
+        let validator = CancellableIdentityValidator()
+        let store = ProfileStore(paths: paths, migrators: [], writer: AtomicFileWriter(), identityValidator: validator)
+        let (_, model) = Self.observedModel(paths: paths, store: store)
+        await model.start()
+        let editor = ProfileEditor(model: model, mode: .create)
+        editor.configureOpenConnect()
+        let source = base.appendingPathComponent("source.p12")
+        try M8IdentityFixture.data.write(to: source)
+        let task = try #require(editor.importClientIdentity(from: source, passphrase: SecretBytes(copying: [1])))
+        #expect(await eventually { validator.entered })
+        task.cancel()
+        await task.value
+        #expect(validator.sawCancel)
+        #expect(!editor.importing && editor.formMessage == nil && editor.importedIdentities.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: paths.identitiesDirectory.path))
+    }
+
     /// Without the cancel this would wait for the check's own limit.
     @Test("Cancel ends a running certificate check, also one that a save started", arguments: [false, true])
     func cancelEndsTheCheck(saves: Bool) async throws {

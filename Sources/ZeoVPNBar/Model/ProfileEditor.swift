@@ -312,6 +312,8 @@ final class ProfileEditor {
             }
             detailsRequested = false
             draftCertificateChanged()
+        } catch is CancellationError {
+            // Asked for; there is nothing to report.
         } catch let error as ClientIdentityError {
             if !discarded { formMessage = .clientIdentity(error) }
         } catch let error as ProfileStoreError {
@@ -416,7 +418,7 @@ final class ProfileEditor {
         }
         cancelCertificateCheck = { work.cancel() }
         defer { cancelCertificateCheck = nil }
-        return try await work.value
+        return try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
     }
 
     /// Reads and validates one file. `importing` is already set by the caller.
@@ -447,6 +449,8 @@ final class ProfileEditor {
                 await discardImport(previous)
             }
             return true
+        } catch is CancellationError {
+            // Asked for; there is nothing to report.
         } catch let error as ClientIdentityError {
             if !discarded { formMessage = .clientIdentity(error) }
         } catch let error as ProfileStoreError {
