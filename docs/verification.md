@@ -766,7 +766,7 @@ If the icon is not visible, a line on standard error says where it is
 
 `--live-reopen` starts such a stand-in as an app bundle of its own
 (`io.github.vtmocanu.zeo-vpn-bar.rehearsal`; macOS may keep a preferences file
-with that name), closes its window, sees it gone, opens the running app once more
+with that name), closes its window, sees it stay gone for two seconds, opens the running app once more
 with `/usr/bin/open`, and expects the window in front and no second process at
 the end. If the stand-in started without a window, it is first opened again as
 it is (`window-open-first`); if no window comes, that is a failure of its own, and

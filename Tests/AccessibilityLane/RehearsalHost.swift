@@ -408,6 +408,9 @@ extension LiveCheck {
             let close = try c.clock.wait(8, "no-window-to-close") { try c.mainWindow().flatMap { c.value($0, kAXCloseButtonAttribute) } }
             try c.press(close as! AXUIElement, "close-button")
             _ = try c.clock.wait(4, "window-did-not-close") { try c.mainWindow() == nil ? true : nil }
+            // Long enough for `--live-state` beside this run to read it closed.
+            Thread.sleep(forTimeInterval: 2)
+            guard try c.mainWindow() == nil else { throw LiveStop.failed("window-came-back-by-itself") }
         }
         /// Opens the app again and expects `shown`, and no second app: also
         /// without a window, since a second app explains one.
