@@ -2,6 +2,7 @@ import EngineRunnerProtocol
 import Foundation
 import os
 import OpenConnectRunnerTestSupport
+import RunnerTrust
 import Security
 import Testing
 import VPNCore
