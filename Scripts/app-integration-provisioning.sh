@@ -1,7 +1,27 @@
 #!/bin/bash
 # App-only Integration checks. Sourced by the signing validator and verifier.
 # The caller supplies fail() and an owner-only temporary directory.
-app_bundle_id='io.github.vtmocanu.zeo-vpn-bar'
+default_app_bundle_id='io.github.vtmocanu.zeo-vpn-bar'
+app_bundle_id="$default_app_bundle_id"
+
+# The same rules as PeerCodeSigningRequirements.isAllowedAppIdentifier: ASCII
+# letters, digits, hyphens and dots, two parts or more, and no name that this
+# project's helper, runner or command-line tool could carry.
+check_app_identifier() {
+    local LC_ALL=C identifier="$1" part='[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?' lowercased
+    [[ "$identifier" != "$default_app_bundle_id" ]] || return 0
+    [[ "${#identifier}" -le 155 && "$identifier" =~ ^$part(\.$part)+$ ]] \
+        || fail 'app identifier is invalid'
+    lowercased="$(printf '%s' "$identifier" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+    [[ "$lowercased" != "$default_app_bundle_id" && "$lowercased" != "$default_app_bundle_id."* ]] \
+        || fail 'app identifier is reserved for this project'
+}
+
+# Every later check in the calling script then demands exactly this identifier.
+select_app_identifier() {
+    check_app_identifier "$1"
+    app_bundle_id="$1"
+}
 
 app_profile_cache_path() {
     local selector="$1" parent

@@ -242,6 +242,13 @@ umask 077
 provisioning_temporary="$(mktemp -d "${TMPDIR:-/tmp}/zeo-app-profile.XXXXXX")"
 trap 'rm -rf "$provisioning_temporary"' EXIT
 source "$script_dir/app-integration-provisioning.sh"
+# Without a signing file that names another one, only the project's own app
+# identifier is accepted.
+if [[ -n "$signing_config" ]]; then
+    configured="$("$script_dir/check-live-app-snapshot.sh" --app-identifier "$signing_config")" \
+        || fail 'signing file is invalid'
+    [[ -z "$configured" ]] || select_app_identifier "$configured"
+fi
 helper="$app/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper"
 runner="$app/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"
 cli="$app/Contents/Helpers/zeovpn"
@@ -284,9 +291,9 @@ for binary in "$app" "$helper" "$runner" "$cli"; do
     done
 done
 if [[ "$live_mode" == route-slice ]]; then
-    "$script_dir/verify-app-bundle.sh" --route-slice --signed "$app_team" "$app"
+    "$script_dir/verify-app-bundle.sh" --route-slice --signed "$app_team" "$app_bundle_id" "$app"
 else
-    "$script_dir/verify-app-bundle.sh" --signed "$app_team" "$app"
+    "$script_dir/verify-app-bundle.sh" --signed "$app_team" "$app_bundle_id" "$app"
 fi
 embedded_profile="$app/Contents/embedded.provisionprofile"
 if [[ -n "$selected_profile" ]]; then

@@ -21,6 +21,10 @@ A native macOS menu bar app for managing multiple concurrent VPN connections. Op
 
 The VPNs in these pictures are examples.
 
+## Get Zeo
+
+There is no ready download yet. You can build Zeo on your own Mac and sign it with your own Apple account; with a free account you build it again every 7 days. See [Build Zeo with your own Apple account](docs/build-it-yourself.md).
+
 ## Quick Start
 
 The app includes an OpenConnect adapter for AnyConnect-compatible and GlobalProtect gateway or portal profiles, profile editing, client-certificate import and Keychain-backed credentials. Default builds omit the live helper. The explicit [signed local lane](docs/live-helper-verification.md) enables it. Measured there: two OpenConnect tunnels up at the same time and torn down one after the other. In a separate build the user reported that one GlobalProtect login was saved, used again after a restart of the app, and forgotten. Builds do not apply a VPN's routes or DNS unless a separate route build is made, and DNS there also needs an administrator's approval. OpenVPN has no engine yet, and there is no packaged release. The separate [verification lane](docs/verification.md) exercises the engine independently.
@@ -72,6 +76,7 @@ The Apple Development fixture and live daemon lanes have separate acceptance con
 ## Documentation
 
 - [Installation](docs/installation.md)
+- [Build Zeo with your own Apple account](docs/build-it-yourself.md)
 - [Configuration](docs/configuration.md)
 - [Architecture](docs/architecture.md)
 - [Credential storage](docs/credentials.md)

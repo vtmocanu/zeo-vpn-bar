@@ -12,11 +12,14 @@ public struct ValidatedPeerCodeSigningRequirement: Equatable, Sendable {
 public enum PeerCodeSigningRequirementError: Error, Equatable, Sendable {
     case missingInfoValue
     case invalidTeamID
+    case invalidAppIdentifier
     case unexpectedRequirement
     case invalidRequirementSyntax
 }
 
 public enum PeerCodeSigningRequirements {
+    /// The app's identifier in this project's own builds. A build signed with
+    /// another Apple account may name its own (`authorizedClient`).
     public static let appIdentifier = "io.github.vtmocanu.zeo-vpn-bar"
     public static let helperIdentifier = "io.github.vtmocanu.zeo-vpn-bar.helper"
     public static let machServiceName = helperIdentifier
@@ -39,21 +42,54 @@ public enum PeerCodeSigningRequirements {
     public static func authorizedHelper(
         in bundle: Bundle = .main
     ) throws -> ValidatedPeerCodeSigningRequirement {
-        try load(
-            infoKey: authorizedHelperInfoKey,
-            template: authorizedHelperTemplate,
-            from: bundle
+        try validateExpandedRequirement(
+            infoValue(authorizedHelperInfoKey, in: bundle),
+            template: authorizedHelperTemplate
         )
     }
 
     public static func authorizedClient(
         in bundle: Bundle = .main
     ) throws -> ValidatedPeerCodeSigningRequirement {
-        try load(
-            infoKey: authorizedClientInfoKey,
-            template: authorizedClientTemplate,
-            from: bundle
+        try validateExpandedClientRequirement(infoValue(authorizedClientInfoKey, in: bundle))
+    }
+
+    /// The helper's requirement on the app. The app's identifier belongs to the
+    /// Apple account that builds it, so it is read from the helper's signed
+    /// Info.plist like the Team ID. It is checked byte by byte, so it cannot hold
+    /// a quote, and the whole text must then equal the template for that one name.
+    static func validateExpandedClientRequirement(
+        _ value: String
+    ) throws -> ValidatedPeerCodeSigningRequirement {
+        let bytes = Array(value.utf8)
+        guard bytes.starts(with: identifierClause.utf8) else {
+            throw PeerCodeSigningRequirementError.unexpectedRequirement
+        }
+        let identifier = String(
+            decoding: bytes.dropFirst(identifierClause.utf8.count).prefix { $0 != UInt8(ascii: "\"") },
+            as: UTF8.self
         )
+        guard isAllowedAppIdentifier(identifier) else {
+            throw PeerCodeSigningRequirementError.invalidAppIdentifier
+        }
+        return try validateExpandedRequirement(value, template: requirementTemplate(identifier: identifier))
+    }
+
+    /// `check_app_identifier` in Scripts/app-integration-provisioning.sh applies
+    /// the same rules at build time. Names below our own belong to the helper, the
+    /// runner and the command-line tool and are never an app.
+    static func isAllowedAppIdentifier(_ identifier: String) -> Bool {
+        guard identifier.utf8.count <= 155, identifier.utf8.allSatisfy({
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
+                || $0 == UInt8(ascii: "-") || $0 == UInt8(ascii: ".")
+        }) else { return false }
+        if identifier == appIdentifier { return true }
+        let lowercased = identifier.lowercased()
+        guard lowercased != appIdentifier, !lowercased.hasPrefix(appIdentifier + ".") else { return false }
+        let parts = identifier.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count >= 2 && parts.allSatisfy {
+            !$0.isEmpty && !$0.hasPrefix("-") && !$0.hasSuffix("-")
+        }
     }
 
     static func validateExpandedRequirement(
@@ -101,20 +137,17 @@ public enum PeerCodeSigningRequirements {
         return ValidatedPeerCodeSigningRequirement(value: value)
     }
 
-    private static func load(
-        infoKey: String,
-        template: String,
-        from bundle: Bundle
-    ) throws -> ValidatedPeerCodeSigningRequirement {
-        guard let value = bundle.object(forInfoDictionaryKey: infoKey) as? String else {
+    private static func infoValue(_ key: String, in bundle: Bundle) throws -> String {
+        guard let value = bundle.object(forInfoDictionaryKey: key) as? String else {
             throw PeerCodeSigningRequirementError.missingInfoValue
         }
-        return try validateExpandedRequirement(value, template: template)
+        return value
     }
 
+    private static let identifierClause = "anchor apple generic and identifier \""
+
     private static func requirementTemplate(identifier: String) -> String {
-        "anchor apple generic "
-            + "and identifier \"\(identifier)\" "
+        identifierClause + "\(identifier)\" "
             + "and certificate leaf[subject.OU] = \"\(developmentTeamBuildSetting)\" "
             + "and ! entitlement[\"com.apple.security.get-task-allow\"] exists "
             + "and ! entitlement[\"com.apple.security.cs.disable-library-validation\"] exists "

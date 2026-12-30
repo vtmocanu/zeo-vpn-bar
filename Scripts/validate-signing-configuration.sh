@@ -13,7 +13,11 @@ require_value() {
     [[ "$actual" == "$expected" ]] || fail "$name must be $expected, found ${actual:-<empty>}"
 }
 
+source "${SRCROOT:?SRCROOT is required}/Scripts/app-integration-provisioning.sh"
+
 if [[ "${CONFIGURATION:-}" != "Integration" ]]; then
+    [[ "${ZEO_APP_BUNDLE_IDENTIFIER:-$default_app_bundle_id}" == "$default_app_bundle_id" ]] \
+        || fail 'only the Integration configuration may use another app identifier'
     exit 0
 fi
 
@@ -43,10 +47,10 @@ conditions=" ${SWIFT_ACTIVE_COMPILATION_CONDITIONS:-} "
 temporary="$(mktemp -d "${TMPDIR:-/tmp}/zeo-signing.XXXXXX")"
 chmod 700 "$temporary"
 trap 'rm -rf "$temporary"' EXIT
-source "${SRCROOT:?SRCROOT is required}/Scripts/app-integration-provisioning.sh"
+select_app_identifier "${ZEO_APP_BUNDLE_IDENTIFIER:-}"
 
 case "${PRODUCT_BUNDLE_IDENTIFIER:-}" in
-    io.github.vtmocanu.zeo-vpn-bar)
+    "$app_bundle_id")
         expected_entitlements='Resources/ZeoVPNBarApp-Integration.entitlements'
         require_value CODE_SIGN_STYLE Automatic
         [[ "${ZEO_APP_PROVISIONING_PROFILE:-}" =~ ^[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$ ]] \
@@ -73,6 +77,9 @@ if [[ "$PRODUCT_BUNDLE_IDENTIFIER" == "$app_bundle_id" ]]; then
     check_app_entitlements "$(plutil -convert xml1 -o - -- "$entitlements_path")" '$(DEVELOPMENT_TEAM)' "$temporary"
     if [[ "${ZEO_SKIP_APP_PROFILE_CHECK:-NO}" != YES ]]; then
         "$SRCROOT/Scripts/check-live-app-snapshot.sh" --check-signing "$SRCROOT/Configurations/LocalSigning.xcconfig"
+        configured="$("$SRCROOT/Scripts/check-live-app-snapshot.sh" --app-identifier "$SRCROOT/Configurations/LocalSigning.xcconfig")"
+        [[ "$app_bundle_id" == "${configured:-$default_app_bundle_id}" ]] \
+            || fail 'app identifier differs from the local signing file'
         app_profile_cache_path "${ZEO_APP_PROVISIONING_PROFILE:-}"
         check_app_profile "$app_profile_cached" "$team_id" "$ZEO_APP_PROVISIONING_PROFILE" "$temporary"
         [[ "${AppIdentifierPrefix:-}" == "$app_profile_prefix." ]] \
