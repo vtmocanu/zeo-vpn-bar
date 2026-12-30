@@ -45,7 +45,7 @@ extension ProfileStore {
     /// sweep until a profile referencing it is saved or it is removed.
     ///
     /// Validation runs off the actor, so other store calls are served while
-    /// it runs; the store's state is checked again before the copy is
+    /// it runs. Cancelling ends it and nothing is written. The store's state is checked again before the copy is
     /// written.
     ///
     /// The details are stored with the copy, before it is flushed. Failing to
@@ -62,6 +62,7 @@ extension ProfileStore {
         }
         let contents = try ClientIdentityFileReader.read(at: source)
         let details = try await Self.validate(contents, passphrase: passphrase, with: identityValidator)
+        try Task.checkCancellation()
         try requireLoaded()
         try requireReady()
 
@@ -128,6 +129,7 @@ extension ProfileStore {
         let contents = try ClientIdentityFileReader.read(file)
         let details = try await Self.validate(contents, passphrase: passphrase, with: identityValidator)
 
+        try Task.checkCancellation()
         try requireLoaded()
         try requireReady()
         guard try ClientIdentityFileReader.isCurrent(file, inDirectory: directory, name: identity.rawValue) else {

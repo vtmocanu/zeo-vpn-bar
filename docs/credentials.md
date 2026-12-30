@@ -132,9 +132,10 @@ Synthetic PBES2/AES-256 exports were refused by `SecPKCS12Import` in an earlier
 test, while six made with OpenSSL 4.1 were accepted on macOS 27.2.1; other
 macOS versions were not tested with those files. Synthetic
 SHA1/3DES legacy exports imported and worked in the real runner. A real-file
-result remains on the user session list. The accepted residual for an EC key
-with explicit curve parameters is an import-time framework exception; obtain
-a named-curve export from the issuer before importing such a key.
+result remains on the user session list. An EC key with explicit curve
+parameters makes the framework fail, so such a file cannot be imported; obtain
+a named-curve export from the issuer. The check runs in a separate short-lived
+process, so a file that makes it fail or hang ends only that import.
 
 If the system refuses an otherwise valid modern export, prefer requesting a
 compatible encrypted export from its issuer. If you control the certificate

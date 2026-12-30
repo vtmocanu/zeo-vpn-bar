@@ -116,6 +116,21 @@ struct RepositorySourceScanTests {
                 "posix_spawn_file_actions_addclose",
                 "posix_spawn_file_actions_destroy",
             ],
+            // The app's own executable, to check one certificate file.
+            "Sources/ProfileStore/ClientIdentityCheckLauncher.swift": [
+                "posix_spawn",
+                "posix_spawnattr_t",
+                "posix_spawnattr_init",
+                "posix_spawnattr_setflags",
+                "posix_spawnattr_setsigmask",
+                "posix_spawnattr_setsigdefault",
+                "posix_spawnattr_destroy",
+                "posix_spawn_file_actions_t",
+                "posix_spawn_file_actions_init",
+                "posix_spawn_file_actions_adddup2",
+                "posix_spawn_file_actions_addopen",
+                "posix_spawn_file_actions_destroy",
+            ],
             // M3 D2c-2: the fixed `/usr/sbin/scutil --dns`, for rendering evidence.
             "Sources/ZeoVPNHelper/Networking/ResolverRenderingReader.swift": [
                 "posix_spawn",

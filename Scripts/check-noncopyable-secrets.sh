@@ -131,6 +131,9 @@ secret_containers=(
     # One wipeable runner frame crosses a dedicated I/O thread boundary.
     # Stores only the existing secret root and its single-consumer lock.
     OpenConnectEngine:AuthFrameHandoff
+    # Private, move-only: one certificate file and its passphrase in the
+    # check process, from standard input until the check ends.
+    ProfileStore:ClientIdentityCheckProcess.Request
 )
 
 # Listed containers that store no root, each with the root member that stores
