@@ -113,7 +113,7 @@ struct PopoverPromptView: View {
                     Text(verbatim: DisplayText.sanitize(slot.label))
                         .font(.caption.weight(.semibold))
                         .accessibilityHidden(true)
-                    SecureField(text: $entries[slot.id, default: ""], prompt: nil) {
+                    SecureField(text: binding(for: slot.id), prompt: nil) {
                         Text(verbatim: DisplayText.sanitize(slot.label))
                     }
                     .labelsHidden()
@@ -135,6 +135,10 @@ struct PopoverPromptView: View {
         // Room for the focus ring, which the scroll view would cut off.
         .padding(4)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func binding(for slot: CredentialSlotID) -> Binding<String> {
+        Binding(get: { entries[slot] ?? "" }, set: { entries[slot] = $0 })
     }
 
     private func refusal(_ message: UIMessage) -> some View {
