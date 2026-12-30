@@ -414,7 +414,9 @@ enum LaneRoutes {
 
 /// Direct production utun/ioctl checks. The runner-held and SIGKILL lifetime
 /// checks remain separate; closing our descriptors alone cannot prove them.
-func rootInterfaceCases() throws {
+/// `owner` gets the interface, and learns after a failed check whether the
+/// interface and its routes are gone.
+func rootInterfaceCases(owner: RootResources?) throws {
     guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
     let beforeCreation = try LaneRoutes.capture(interface: nil)
     let provider = POSIXTunnelInterfaces()
@@ -424,6 +426,38 @@ func rootInterfaceCases() throws {
         catch TunnelInterfaceError.unitBusy { continue }
     }
     guard let (unit, interface) = selected else { throw InterfaceCaseFailure.noUnit }
+    owner?.record(interface)
+    // Every look counts for the history: a later one that passes does not
+    // undo an earlier one that failed.
+    func verifyGone() throws {
+        func verify() throws { try verifyInterfaceGone(interface.name.rawValue, beforeCreation: beforeCreation) }
+        if let owner { try owner.history.attempt(verify) } else { try verify() }
+    }
+    do { try checkInterface(interface, unit: unit, provider: provider, verifyGone: verifyGone) }
+    catch {
+        let failure = error
+        interface.removeHostAddresses(); interface.close()
+        // Now, not at the end of the lane: this Mac's own routes change.
+        do { try verifyGone() }
+        catch { report("interface-cleanup", "fail", "owned-resource-cleanup-incomplete") }
+        throw failure
+    }
+}
+
+private func verifyInterfaceGone(_ name: String, beforeCreation: Set<String>) throws {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while if_nametoindex(name) != 0 && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
+    guard if_nametoindex(name) == 0 else { throw InterfaceCaseFailure.remained }
+    let afterClose = try LaneRoutes.capture(interface: nil)
+    guard LaneRoutes.withoutNeighbours(afterClose) == LaneRoutes.withoutNeighbours(beforeCreation) else {
+        LaneRoutes.reportDelta(site: "interface-close-whole-table", before: beforeCreation, after: afterClose, testInterface: nil)
+        throw InterfaceCaseFailure.routeChanged
+    }
+}
+
+private func checkInterface(
+    _ interface: any TunnelInterface, unit: Int, provider: POSIXTunnelInterfaces, verifyGone: () throws -> Void
+) throws {
     defer { interface.removeHostAddresses(); interface.close() }
     let name = interface.name.rawValue
     let expectedIndex = if_nametoindex(name)
@@ -459,14 +493,7 @@ func rootInterfaceCases() throws {
     guard if_nametoindex(name) != 0 else { throw InterfaceCaseFailure.disappearedEarly }
     Darwin.close(duplicate)
     ownsDuplicate = false
-    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-    while if_nametoindex(name) != 0 && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
-    guard if_nametoindex(name) == 0 else { throw InterfaceCaseFailure.remained }
-    let afterClose = try LaneRoutes.capture(interface: nil)
-    guard LaneRoutes.withoutNeighbours(afterClose) == LaneRoutes.withoutNeighbours(beforeCreation) else {
-        LaneRoutes.reportDelta(site: "interface-close-whole-table", before: beforeCreation, after: afterClose, testInterface: nil)
-        throw InterfaceCaseFailure.routeChanged
-    }
+    try verifyGone()
     _ = try reportHostRoutes(routeRecord)
     report("ipv6-attach-routes", attachRows > 0 ? "observed" : "absent", "kernel-ipv6-attachment-classes-removed-with-interface")
     report("utun-control-descriptors", "pass", "busy-and-final-descriptor-detach")

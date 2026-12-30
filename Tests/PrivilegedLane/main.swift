@@ -272,6 +272,7 @@ func selfTest() async throws {
     try await control("framing-controls") { try LaneMessage.selfTest() }
     try await control("route-slice-lane-controls") { try RouteSliceLaneGate.selfTest() }
     try await control("framing-cap-controls") { try framingCapControls() }
+    try await control("root-cleanup-history-controls") { try RootCleanupHistory.selfTest() }
     try await control("report-controls") { try reportControls() }
     try await control("failure-label-controls") { try failureLabelControls() }
     try await control("network-worker-failure-controls") { try networkSpikeWorkerFailureControls() }
@@ -340,7 +341,7 @@ func selfTest() async throws {
         throw LaneMessageError.ioFailure
     }
     try refuses(.rootRequired) { _ = try RootLaneFiles(identity: InvokingIdentity(uid: getuid(), gid: getgid())) }
-    try refuses(.rootRequired) { try rootInterfaceCases() }
+    try refuses(.rootRequired) { try rootInterfaceCases(owner: nil) }
     do {
         try await runRootCases(invoking: InvokingIdentity(uid: getuid(), gid: getgid()), runner: URL(fileURLWithPath: "/fixture/runner"), cancellation: LaneCancellation())
         throw GuardFailure.buildProductMissing
