@@ -1,8 +1,8 @@
 # Build Zeo with your own Apple account
 
-There is no ready download of Zeo VPN Bar yet. To use it for real connections, you build it on your own Mac and sign it with your own Apple account. A free account should be enough (not tried).
+There is no ready download of Zeo VPN Bar yet. To use it for real connections, you build it on your own Mac and sign it with your own Apple account. A free account should be enough; a brand-new one has not been tried.
 
-The project's own builds are made this way with the project's account. **The steps with another account and another app identifier have not been tried yet.** Steps that rest on Apple's documentation or on our reading of the code are marked "not tried". If one of them fails, please open an issue.
+What was tried, on 30 December 2026: steps 1 to 4 in a fresh copy of the source, with a new app identifier and the project's own Apple account. The app was built, and its signatures were checked: its helper accepts it, and the helper of the project's own build refuses it. **Not tried yet: another Apple account, a Mac that Apple does not know yet, and installing or using an app with its own identifier.** Steps that rest on Apple's documentation or on our reading of the code are marked "not tried". If one of them fails, please open an issue.
 
 ## Know this first
 
@@ -36,7 +36,7 @@ All your own values go into one file, which Git ignores:
 cp Configurations/LocalSigning.xcconfig.example Configurations/LocalSigning.xcconfig
 ```
 
-Edit `Configurations/LocalSigning.xcconfig` so that it has these three lines:
+Edit `Configurations/LocalSigning.xcconfig` so that it has these three lines. In the example the third one is switched off; remove the `//` in front of it.
 
 ```
 DEVELOPMENT_TEAM = ABCDE12345
@@ -62,7 +62,7 @@ Only the app gets your identifier. The helper, the OpenConnect runner and the `z
 task app:renew-profile UPDATE=1
 ```
 
-Xcode asks Apple for the profile, and the task writes its number into your file. For the project's own account this works. **The first profile of a new account or a new identifier has not been tried.**
+Xcode asks Apple for the profile, and the task writes its number into your file. This was tried with a new identifier on an account and a Mac that already worked. **The first profile of a new account has not been tried.** The task is done when it prints `Valid app profile` with a date. The log of its test build may still end with `BUILD FAILED` and `library 'openconnect' not found`. That is expected: OpenConnect is only built in step 4.
 
 If it finds no valid profile, look into `.build/profile-renewal/xcodebuild.log`. Apple may not know this Mac yet. This command asks Xcode to register it with your account (not tried). An error about a missing `.provisionprofile` file at its end is expected here; run the task above again after it.
 
