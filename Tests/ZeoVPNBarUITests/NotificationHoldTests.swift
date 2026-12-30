@@ -12,6 +12,7 @@ struct NotificationHoldTests {
     private static let password = AuthenticationPrompt.credentials([CredentialSlotID(rawValue: "password")!])
 
     /// A dispatcher over a scripted system, with two profiles.
+    @MainActor
     private struct Rig {
         let delivery = FakeDelivery()
         let dispatcher: NotificationDispatcher

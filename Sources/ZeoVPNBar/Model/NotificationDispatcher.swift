@@ -123,6 +123,15 @@ final class NotificationDispatcher {
         updateTrouble()
     }
 
+    private func carryOut(_ changes: [NotificationPlanner.Change]) {
+        for change in changes {
+            switch change {
+            case .withdraw(let id): delivery.remove(id)
+            case .post(let notification): Task { await post(notification) }
+            }
+        }
+    }
+
     private func updateTrouble() {
         if planner.trouble != trouble { trouble = planner.trouble }
     }

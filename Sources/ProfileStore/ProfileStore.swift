@@ -54,7 +54,7 @@ public actor ProfileStore {
         let after: Data
         let catalogAfter: ProfileCatalog
     }
-    /// See ``close()``.
+    /// See ``endUse()``.
     private var closed = false
     /// True when the manifest on disk failed to decode; the corrupt file is kept
     /// byte-identical and the in-memory manifest stays empty until recovery.
@@ -674,7 +674,7 @@ public actor ProfileStore {
     /// Refuses every later operation as not loaded, for good, also the next step
     /// of one that is suspended. Nothing is written once this has returned, so
     /// the folder can then be removed.
-    public func close() { closed = true }
+    public func endUse() { closed = true }
 
     func requireLoaded() throws {
         guard loaded, !closed else { throw ProfileStoreError.notLoaded }

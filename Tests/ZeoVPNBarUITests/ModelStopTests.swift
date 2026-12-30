@@ -59,7 +59,8 @@ struct ModelStopTests {
         #expect(await h.model.setAppPreference(.notifyWhenEnded, to: false) != nil)
         await #expect(throws: ProfileStoreError.notLoaded) { try await h.model.profileStore.load() }
         await #expect(throws: ProfileStoreError.notLoaded) { try await h.model.profileStore.upsert(a) }
-        #expect(await h.model.checks?.save(ChecksModelTests.check(1)) == .notSaved)
+        let check = try ChecksModelTests.check(1)
+        #expect(await h.model.checks?.save(check) == .notSaved)
         #expect(!FileManager.default.fileExists(atPath: h.base.path))
     }
 
@@ -135,9 +136,14 @@ struct ModelStopTests {
         var hasBegun: Bool { lock.withLock { begun } }
         func open() { gate.signal() }
         func exists(_ key: CredentialItemKey) throws -> Bool { try backend.exists(key) }
-        func copy(_ key: CredentialItemKey) throws -> SecretBytes? { try backend.copy(key) }
-        func add(_ key: CredentialItemKey, secret: borrowing SecretBytes) throws { try backend.add(key, secret: secret) }
-        func update(_ key: CredentialItemKey, secret: borrowing SecretBytes) throws { try backend.update(key, secret: secret) }
+        func match(_ key: CredentialItemKey, _ binding: CredentialBinding) throws -> CredentialBindingMatch? { try backend.match(key, binding) }
+        func copy(_ key: CredentialItemKey, for binding: CredentialBinding) throws -> CredentialReadOutcome { try backend.copy(key, for: binding) }
+        func add(_ key: CredentialItemKey, secret: borrowing SecretBytes, binding: CredentialBinding) throws {
+            try backend.add(key, secret: secret, binding: binding)
+        }
+        func update(_ key: CredentialItemKey, secret: borrowing SecretBytes, binding: CredentialBinding) throws {
+            try backend.update(key, secret: secret, binding: binding)
+        }
         func delete(_ key: CredentialItemKey) throws -> Bool {
             lock.withLock { begun = true }
             // Also ends if the test failed before it opened this.

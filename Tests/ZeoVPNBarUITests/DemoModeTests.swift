@@ -9,7 +9,9 @@ import VPNRuntime
 @testable import ZeoVPNBarUI
 
 /// PRD #95: the app shows examples instead of the user's own VPNs.
-@Suite("Demo mode", .timeLimit(.minutes(1)))
+/// One after the other: the request to bring the window forward belongs to the
+/// whole app, and a switch in one test would end that of another.
+@Suite("Demo mode", .serialized, .timeLimit(.minutes(1)))
 @MainActor
 struct DemoModeTests {
     private static let noQuit = DemoQuit(question: { nil }, quit: {})
@@ -74,8 +76,10 @@ struct DemoModeTests {
         let (work, client, staging) = (try Self.id("Work VPN", in: model), try Self.id("Client Portal", in: model), try Self.id("Staging", in: model))
         #expect(await eventually { model.runtimeStates[work]?.isConnected == true })
         #expect(await eventually { state("Lab")?.isConnected == true })
-        #expect(await eventually { model.promptedSlots(staging) == [DemoEngine.loginPassword] })
-        #expect(await eventually { model.runtimeStates[client]?.isPrompting == true })
+        #expect(await eventually { model.promptedSlots(staging).map(\.id) == [DemoEngine.loginPassword] })
+        #expect(await eventually {
+            if case .waitingForAuthentication(_, .engineChallenge)? = model.runtimeStates[client] { true } else { false }
+        })
         #expect(model.promptedSlots(client).isEmpty, "it asks the server's question, not for a password")
         #expect(await eventually { if case .failed? = state("Office") { true } else { false } })
         #expect(state("Data Centre") == .disconnected && state("Backup Site") == .disconnected)
@@ -100,28 +104,29 @@ struct DemoModeTests {
         defer { try? FileManager.default.removeItem(at: place) }
         let demo = try await DemoComposition.start(in: place, quit: Self.noQuit)
         let model = demo.model, staging = try Self.id("Staging", in: model), dataCentre = try Self.id("Data Centre", in: model)
-        #expect(await eventually { model.promptedSlots(staging) == [DemoEngine.loginPassword] })
-        var entry = UIFixtures.loginSentinel
-        let secret = try #require(SecretEntry.take(&entry))
+        #expect(await eventually { model.promptedSlots(staging).map(\.id) == [DemoEngine.loginPassword] })
+        let typed = Array(UIFixtures.loginSentinel.utf8), secret = SecretBytes(copying: typed)
         await model.answer(staging, slot: DemoEngine.loginPassword, secret: secret, remember: true)
         #expect(await eventually { model.runtimeStates[staging]?.isConnected == true })
+        #expect(EngineSecretSnapshotTests.leaks(SecretPathAcceptanceTests.uiOwnedDump(model).text).isEmpty)
         await model.connect(dataCentre)
         #expect(await eventually { model.runtimeStates[dataCentre]?.isConnected == true })
         await model.disconnect(dataCentre)
         #expect(await eventually { model.runtimeStates[dataCentre] == .disconnected })
         let backend = DemoCredentialBackend(), key = CredentialItemKey(profileID: staging, slotID: DemoEngine.loginPassword)
-        entry = UIFixtures.loginSentinel
         let binding = CredentialBinding(profile: try #require(model.profiles.first { $0.id == staging }))
         let other = CredentialBinding(profile: try #require(model.profiles.first { $0.id == dataCentre }))
-        try backend.add(key, secret: try #require(SecretEntry.take(&entry)), binding: binding)
+        try backend.add(key, secret: SecretBytes(copying: typed), binding: binding)
         switch try backend.copy(key, for: binding) {
         case .found(let kept): #expect(kept.count == 1)
         default: Issue.record("the saved password is not found")
         }
         #expect(try backend.match(key, binding) == .same && backend.match(key, other) == .otherServer)
-        for case let url as URL in try #require(FileManager.default.enumerator(at: place, includingPropertiesForKeys: nil)) {
-            guard let data = try? Data(contentsOf: url) else { continue }
-            #expect(data.range(of: Data(UIFixtures.loginSentinel.utf8)) == nil, "\(url.lastPathComponent)")
+        let files = try FileManager.default.subpathsOfDirectory(atPath: place.path)
+        #expect(files.contains { $0.hasSuffix("profiles.json") })
+        for file in files {
+            guard let data = try? Data(contentsOf: place.appendingPathComponent(file)) else { continue }
+            #expect(data.range(of: Data(typed)) == nil, "\(file)")
         }
         await demo.end()
     }
@@ -228,7 +233,7 @@ struct DemoModeTests {
         await demo.disconnect(work)
         await demo.forget(dataCentre, DemoEngine.loginPassword)
         await demo.connect(dataCentre)
-        #expect(await eventually { demo.promptedSlots(dataCentre) == [DemoEngine.loginPassword] })
+        #expect(await eventually { demo.promptedSlots(dataCentre).map(\.id) == [DemoEngine.loginPassword] })
         await demo.disconnect(dataCentre)
         let editor = ProfileEditor(model: demo, mode: .create)
         editor.draft = ProfileDraft(displayName: "New example", backend: .openConnect, endpoints: [.init(host: "vpn.example.com", port: "443")])

@@ -414,12 +414,15 @@ final class AppModel {
         _ = await helperRegistration?.value
         await helperRefresh?.task.value
         // After the final states, which can have set these.
-        let waits = [certificateTimer, overlapReading?.wait, helperWaitLoop, helperUnresponsiveCheck].compactMap(\.self)
+        var waits = [certificateTimer, helperWaitLoop, helperUnresponsiveCheck].compactMap(\.self)
+        #if ZEOVPN_ROUTE_SLICE
+        if let wait = overlapReading?.wait { waits.append(wait) }
+        #endif
         for wait in waits { wait.cancel() }
         advanceHelperPhase()
         for wait in waits { await wait.value }
         await certificateMark?.value
-        await profileStore.close()
+        await profileStore.endUse()
     }
 
     /// Loads both stores. Cleanup resumes only when the profiles and the

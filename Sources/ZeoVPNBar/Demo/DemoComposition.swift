@@ -61,7 +61,8 @@ enum DemoComposition {
 
     static func dependencies(_ paths: ProfileStorePaths, _ folder: DemoFolder, _ examples: DemoExamples, _ quit: DemoQuit) throws -> AppDependencies {
         let certificate = folder.url.appendingPathComponent("Example certificate.p12")
-        try Data("example".utf8).write(to: certificate)
+        // Nothing reads it; it only has to exist.
+        try Data([0]).write(to: certificate)
         let details = ClientIdentityDetails(name: "Alex Example", expires: Date(timeIntervalSinceNow: 400 * 86_400))
         let helper = DemoHelper()
         return AppDependencies(
