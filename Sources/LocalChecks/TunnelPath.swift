@@ -61,17 +61,29 @@ final class TunnelStates: Sendable {
         if case .usable(let path) = self[profile] { return path }
         return nil
     }
+
+    /// Does `use` if the period of `path` still lasts. The period cannot end
+    /// before `use` has returned, so `use` must not wait for anything.
+    func whileCurrent(_ path: TunnelPath, of profile: ProfileID, _ use: () -> Void) -> Bool {
+        states.withLockUnchecked {
+            guard $0[profile] == .usable(path) else { return false }
+            use()
+            return true
+        }
+    }
 }
 
 /// Ties a socket to one tunnel before anything is sent over it.
 struct TunnelBinding: Sendable {
     let path: TunnelPath
-    /// Whether the period of `path` still lasts.
-    let isCurrent: @Sendable () -> Bool
+    /// Does what it is given while the period of `path` lasts and cannot end;
+    /// false, and nothing done, when it is over.
+    let whileCurrent: @Sendable (_ use: () -> Void) -> Bool
 
+    /// Only inside ``whileCurrent``.
     func bind(_ descriptor: Int32, family: Int32) -> Bool {
         // Only IPv4 is known to stay inside the tunnel.
-        guard family == AF_INET, isCurrent(), path.isPresent else { return false }
+        guard family == AF_INET, path.isPresent else { return false }
         var index = path.interfaceIndex
         return setsockopt(descriptor, IPPROTO_IP, IP_BOUND_IF, &index, socklen_t(MemoryLayout<UInt32>.size)) == 0
     }

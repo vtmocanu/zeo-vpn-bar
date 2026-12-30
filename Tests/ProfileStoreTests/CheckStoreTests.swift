@@ -124,10 +124,10 @@ struct CheckStoreTests {
         let own = try Self.checks()
         let other = try Self.profileCheck(ProfileID())
         try await store.save([other] + own)
-        try await store.beginRestore()
+        try await store.beginRestore(of: paths)
         #expect(await CheckStore(paths: paths).load() == .ready(own))
         await #expect(throws: CheckStoreError.restoring) { try await store.save(own + [other]) }
-        await #expect(throws: CheckClearingError.alreadyRestoring) { try await store.beginRestore() }
+        await #expect(throws: CheckClearingError.alreadyRestoring) { try await store.beginRestore(of: paths) }
         try await store.save([own[0]])
         await store.endRestore()
         try await store.save([own[0], other])

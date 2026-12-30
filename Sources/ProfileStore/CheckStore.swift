@@ -121,10 +121,12 @@ public actor CheckStore {
 
     // MARK: Restoring profiles
 
-    /// Clears the checks of every VPN and keeps this Mac's. Until
-    /// ``endRestore()``, no VPN's check can be saved. If it throws, no restore
-    /// has begun, and the profiles must stay as they are.
-    func beginRestore() throws(CheckClearingError) {
+    /// Clears the checks of every VPN and keeps this Mac's, in the file beside
+    /// the profiles of `profiles`. Until ``endRestore()``, no VPN's check can be
+    /// saved. If it throws, no restore has begun, and the profiles must stay as
+    /// they are.
+    func beginRestore(of profiles: ProfileStorePaths) throws(CheckClearingError) {
+        guard profiles.checksFile.standardizedFileURL == paths.checksFile.standardizedFileURL else { throw .notConfirmed }
         guard !isRestoring else { throw .alreadyRestoring }
         let snapshot = snapshot()
         state = Self.state(of: snapshot)
@@ -136,7 +138,9 @@ public actor CheckStore {
         case .newerVersion: throw .newerVersion
         }
         let kept = checks.filter { $0.scope == .thisMac }
-        if kept != checks {
+        // Written also when no VPN has a check: an earlier clearing can have
+        // failed before it was safe on disk.
+        if snapshot != .missing {
             do { try write(kept, over: snapshot) } catch { throw .notConfirmed }
             guard state == .ready(kept) else { throw .notConfirmed }
         }

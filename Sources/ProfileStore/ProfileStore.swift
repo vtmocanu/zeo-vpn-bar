@@ -445,7 +445,7 @@ public actor ProfileStore {
     public func restoreFromValidatedBackup(clearing checks: CheckStore) async throws {
         try requireLoaded()
         _ = try validatedBackup()
-        try await checks.beginRestore()
+        try await checks.beginRestore(of: paths)
         do {
             // It looks at everything again: the store was free meanwhile.
             try installValidatedBackup()

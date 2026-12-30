@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import Testing
 import VPNCore
 @testable import LocalChecks
@@ -183,7 +184,7 @@ struct TunnelCheckTests {
         let next = try Self.path()
         await runner.use(isReplaced ? .usable(next) : .unavailable(.notConnected), for: Self.profile)
         #expect(await all.value == Array(repeating: .skipped(isReplaced ? .notReady : .notConnected), count: 5))
-        #expect(tunnel.used.allSatisfy { !$0.isCurrent() })
+        #expect(tunnel.used.allSatisfy { !$0.whileCurrent {} })
         for number in 1...4 { tunnel.connection.answer("192.0.2.\(number)", .connected) }
         while own.running.isEmpty { await Task.yield() }
         own.answer("192.0.2.1", .connected)
@@ -196,10 +197,37 @@ struct TunnelCheckTests {
         #expect(try CheckRunnerTests.finished(await again.value).period == next.period)
     }
 
+    @Test("a period cannot end while a socket is bound and used for the first time")
+    func revocation() async throws {
+        let states = TunnelStates()
+        let path = try Self.path()
+        states[Self.profile] = .usable(path)
+        let isEnded = OSAllocatedUnfairLock(initialState: false)
+        let ender = AsyncStream.makeStream(of: Void.self)
+        let isUsed = states.whileCurrent(path, of: Self.profile) {
+            Thread.detachNewThread {
+                states[Self.profile] = .unavailable(.notConnected)
+                isEnded.withLock { $0 = true }
+                ender.continuation.yield()
+            }
+            // Long enough for the thread to get to the lock. Without the lock
+            // it would end the period now.
+            usleep(50_000)
+            #expect(!isEnded.withLock { $0 })
+        }
+        #expect(isUsed)
+        for await _ in ender.stream { break }
+        #expect(!states.whileCurrent(path, of: Self.profile) { Issue.record("used after its end") })
+    }
+
     // MARK: Real sockets
 
     static func sockets(port: UInt16 = 53, isCurrent: Bool = true) throws -> TunnelSockets {
-        TunnelSockets(binding: TunnelBinding(path: try path()) { isCurrent }, resolverPort: port)
+        let binding = TunnelBinding(path: try path()) { use in
+            if isCurrent { use() }
+            return isCurrent
+        }
+        return TunnelSockets(binding: binding, resolverPort: port)
     }
 
     @Test("bound to an interface, a socket reaches what is on it")
@@ -217,7 +245,7 @@ struct TunnelCheckTests {
         let descriptor = socket(AF_INET, SOCK_STREAM, 0)
         defer { close(descriptor) }
         let path = try Self.path()
-        #expect(TunnelBinding(path: path) { true }.bind(descriptor, family: AF_INET))
+        #expect(TunnelBinding(path: path) { _ in true }.bind(descriptor, family: AF_INET))
         var index: UInt32 = 0
         var length = socklen_t(MemoryLayout<UInt32>.size)
         #expect(getsockopt(descriptor, IPPROTO_IP, IP_BOUND_IF, &index, &length) == 0)

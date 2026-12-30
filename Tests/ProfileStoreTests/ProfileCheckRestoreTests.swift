@@ -66,11 +66,26 @@ struct ProfileCheckRestoreTests {
         let failing = CheckStore(paths: files.paths, writer: AtomicFileWriter(failureHook: {
             if $0 == phase { throw ProfileStoreError.writeVerificationFailed }
         }))
-        await #expect(throws: CheckClearingError.notConfirmed) { try await store.restoreFromValidatedBackup(clearing: failing) }
-        #expect(try files.readProfiles() == corrupt)
+        // The second time the list can look cleared already.
+        for _ in 1...2 {
+            await #expect(throws: CheckClearingError.notConfirmed) { try await store.restoreFromValidatedBackup(clearing: failing) }
+            #expect(try files.readProfiles() == corrupt)
+        }
         // It is not left in the middle of a restore.
         try await store.restoreFromValidatedBackup(clearing: CheckStore(paths: files.paths))
         #expect(await store.state == .ready)
+    }
+
+    @Test("the checks of another folder are neither cleared nor enough for a restore")
+    func otherFolder() async throws {
+        let (own, vpn) = try checks()
+        let (store, corrupt) = try await damaged(own + [vpn])
+        let elsewhere = CheckStore(paths: ProfileStorePaths(baseDirectory: Fixtures.makeBase()))
+        try await elsewhere.save([vpn])
+        await #expect(throws: CheckClearingError.notConfirmed) { try await store.restoreFromValidatedBackup(clearing: elsewhere) }
+        #expect(await elsewhere.load() == .ready([vpn]))
+        #expect(await CheckStore(paths: files.paths).load() == .ready(own + [vpn]))
+        #expect(try files.readProfiles() == corrupt)
     }
 
     @Test("no good backup changes no check, and profiles that cannot be written leave them cleared")

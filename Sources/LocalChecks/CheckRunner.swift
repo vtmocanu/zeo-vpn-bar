@@ -211,7 +211,7 @@ public actor CheckRunner {
                     run.answer(.skipped(.notReady))
                     continue
                 }
-                let sockets = tunnelSockets(TunnelBinding(path: path) { [tunnels] in tunnels.path(for: profile) == path })
+                let sockets = tunnelSockets(TunnelBinding(path: path) { [tunnels] in tunnels.whileCurrent(path, of: profile, $0) })
                 run.task = Task { [weak self] in
                     let end = await CheckRun.end(of: check, sockets: sockets, clock: clock)
                     await self?.ended(token, end)

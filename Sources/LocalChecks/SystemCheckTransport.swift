@@ -56,9 +56,24 @@ final class SocketOperation<Value: Sendable>: @unchecked Sendable {
         }
     }
 
+    /// Opens the socket and does `first` with it: its first use of the network,
+    /// which must not wait. With a tunnel, the socket is bound to it before, and
+    /// the tunnel's period cannot end in between. False when nothing was done.
+    func begin(_ address: SocketAddress, type: Int32, tunnel: TunnelBinding?, _ first: (_ descriptor: Int32) -> Void) -> Bool {
+        var isOpen = false
+        func use() {
+            isOpen = open(address, type: type, tunnel: tunnel)
+            if isOpen { first(descriptor) }
+        }
+        guard let tunnel else {
+            use()
+            return isOpen
+        }
+        return tunnel.whileCurrent(use) && isOpen
+    }
+
     /// A non-blocking socket that no child process inherits.
-    /// With a tunnel, it is bound to it, or not opened at all.
-    func open(_ address: SocketAddress, type: Int32, tunnel: TunnelBinding?) -> Bool {
+    private func open(_ address: SocketAddress, type: Int32, tunnel: TunnelBinding?) -> Bool {
         descriptor = socket(address.family, type, 0)
         return descriptor >= 0
             && fcntl(descriptor, F_SETFD, FD_CLOEXEC) == 0
@@ -180,11 +195,12 @@ final class ConnectAttempt: SocketWork {
     }
 
     func start() {
-        guard operation.open(address, type: SOCK_STREAM, tunnel: tunnel) else { return operation.end(.notSent) }
-        let code = address.connect(operation.descriptor)
-        guard code == EINPROGRESS || code == EINTR else {
-            return code == 0 || code == ECONNREFUSED ? decide(code) : operation.end(.notSent)
-        }
+        var code: Int32 = 0
+        guard operation.begin(address, type: SOCK_STREAM, tunnel: tunnel, { code = address.connect($0) }) else { return operation.end(.notSent) }
+        // Said at once, these come from this Mac's own routes. Later they can
+        // be the answer of a router to an attempt that was sent.
+        if code == ENETUNREACH || code == EHOSTUNREACH { return operation.end(.notSent) }
+        guard code == EINPROGRESS || code == EINTR else { return decide(code) }
         operation.watch(DispatchSource.makeWriteSource(fileDescriptor: operation.descriptor, queue: operation.queue)) { [unowned self] in
             var code: Int32 = 0
             var length = socklen_t(MemoryLayout<Int32>.size)
@@ -201,6 +217,9 @@ final class ConnectAttempt: SocketWork {
             operation.end(.connected)
         case ECONNREFUSED:
             operation.end(.refused)
+        case ENETDOWN, EADDRNOTAVAIL:
+            // Only this Mac says so, at whatever time.
+            operation.end(.notSent)
         default:
             operation.end(.failed)
         }
@@ -235,9 +254,11 @@ final class ResolverQuery: SocketWork {
 
     func start() {
         let query = question.encoded(id: id)
-        guard operation.open(address, type: SOCK_DGRAM, tunnel: tunnel), address.connect(operation.descriptor) == 0,
-              send(operation.descriptor, query, query.count, 0) == query.count
-        else { return operation.end(.notSent) }
+        var isSent = false
+        let isOpen = operation.begin(address, type: SOCK_DGRAM, tunnel: tunnel) {
+            isSent = address.connect($0) == 0 && send($0, query, query.count, 0) == query.count
+        }
+        guard isOpen, isSent else { return operation.end(.notSent) }
         operation.watch(DispatchSource.makeReadSource(fileDescriptor: operation.descriptor, queue: operation.queue)) { [unowned self] in receive() }
     }
 
