@@ -48,6 +48,18 @@ extension ProfileStore {
         try persistLocalPreferences(tree)
     }
 
+    /// Keeps that the user turned off the line about these two profiles, for
+    /// the shared addresses that the digest names. A failure can still leave
+    /// the new value on disk, as with ``setReconnectAutomatically(_:for:)``.
+    public func setDismissedOverlap(_ digest: String, _ a: ProfileID, _ b: ProfileID) throws {
+        for id in [a, b] {
+            guard try profile(id: id) != nil else { throw ProfileStoreError.profileNotFound }
+        }
+        var tree = pruned(try editableLocalPreferences())
+        tree.setDismissedOverlap(digest, a, b)
+        try persistLocalPreferences(tree)
+    }
+
     /// Stores the profile's menu bar label, normalized; nil removes it. No two
     /// profiles can have the same one. A failure can still leave the new value
     /// on disk, as with ``setReconnectAutomatically(_:for:)``.

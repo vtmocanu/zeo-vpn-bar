@@ -47,6 +47,12 @@ public struct LocalPreferences: Equatable, Sendable {
         tree.isHiddenInPopup(profileID)
     }
 
+    /// The digest of the shared addresses for which the user turned off the
+    /// line about these two profiles, in either order.
+    public func dismissedOverlap(_ a: ProfileID, _ b: ProfileID) -> String? {
+        tree.dismissedOverlap(a, b)
+    }
+
     public func isOn(_ preference: AppPreference) -> Bool {
         tree.appPreference(preference)
     }
@@ -91,6 +97,7 @@ struct LocalPreferencesTree: Equatable, Sendable {
         static let automatic = "automatic"
         static let menuBarLabel = "menuBarLabel"
         static let hiddenInPopup = "hiddenInPopup"
+        static let dismissedOverlaps = "dismissedOverlaps"
         static let certificateNotice = "certificateNotice"
         static let certificate = "certificate"
         static let stage = "stage"
@@ -190,6 +197,28 @@ struct LocalPreferencesTree: Equatable, Sendable {
         profiles[profileID.rawValue] = .object(entry)
     }
 
+    /// Kept once per pair, with the profile whose ID sorts first. A value of
+    /// the wrong type reads as absent.
+    func dismissedOverlap(_ a: ProfileID, _ b: ProfileID) -> String? {
+        let (holder, other) = Self.ordered(a, b)
+        guard case .object(let entry)? = profiles[holder],
+              case .string(let digest)? = Self.object(entry[Key.dismissedOverlaps])[other] else { return nil }
+        return digest
+    }
+
+    mutating func setDismissedOverlap(_ digest: String, _ a: ProfileID, _ b: ProfileID) {
+        let (holder, other) = Self.ordered(a, b)
+        var entry = Self.object(profiles[holder])
+        var dismissed = Self.object(entry[Key.dismissedOverlaps])
+        dismissed[other] = .string(digest)
+        entry[Key.dismissedOverlaps] = .object(dismissed)
+        profiles[holder] = .object(entry)
+    }
+
+    private static func ordered(_ a: ProfileID, _ b: ProfileID) -> (holder: String, other: String) {
+        a.rawValue < b.rawValue ? (a.rawValue, b.rawValue) : (b.rawValue, a.rawValue)
+    }
+
     /// An entry that this build does not understand reads as absent.
     func certificateNotice(of profileID: ProfileID) -> CertificateNotice? {
         guard case .object(let entry)? = profiles[profileID.rawValue],
@@ -217,7 +246,11 @@ struct LocalPreferencesTree: Equatable, Sendable {
     }
 
     mutating func removeProfiles(except known: Set<String>) {
-        profiles = profiles.filter { known.contains($0.key) }
+        profiles = profiles.filter { known.contains($0.key) }.mapValues { value in
+            guard case .object(var entry) = value, case .object(let dismissed)? = entry[Key.dismissedOverlaps] else { return value }
+            entry[Key.dismissedOverlaps] = .object(dismissed.filter { known.contains($0.key) })
+            return .object(entry)
+        }
     }
 
     private var profiles: [String: JSONValue] {

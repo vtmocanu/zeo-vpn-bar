@@ -35,14 +35,16 @@ struct PopoverRenderTests {
 
     private static func popover(
         _ content: PopoverDisplay.Content, rows: [PopoverRowDisplay] = [], question: String? = nil, keepsEditing: Bool = false,
-        hidden: String? = nil, pending: String? = nil, helper: HelperStatus = .ready(activeLeaseCount: 0), refusal: String? = nil
+        hidden: String? = nil, pending: String? = nil, helper: HelperStatus = .ready(activeLeaseCount: 0), refusal: String? = nil,
+        shared: SameAddressesDisplay? = nil, sharedFailure: String? = nil
     ) -> some View {
         PopoverContentView(
             display: PopoverDisplay(
-                header: MenuBarIconDisplay(storeStatus: .ready, rows: rows).header, content: content, hidden: hidden, pendingDeletions: pending,
+                header: MenuBarIconDisplay(storeStatus: .ready, rows: rows).header, content: content, hidden: hidden, sameAddresses: shared, pendingDeletions: pending,
                 helper: helper.title, version: AppVersion.current, canAddProfile: true
             ),
-            refusal: { _ in refusal }, perform: { _, _ in }, open: { _ in }, quit: {}, quitQuestion: question, keepsEditing: keepsEditing
+            refusal: { _ in refusal }, perform: { _, _ in }, open: { _ in }, quit: {}, quitQuestion: question, keepsEditing: keepsEditing,
+            sameAddressesFailure: sharedFailure
         )
     }
 
@@ -108,6 +110,10 @@ struct PopoverRenderTests {
         ]
         let question = "Quit Zeo VPN Bar? This disconnects \(name), Lab."
         let unsaved = " Any unsaved changes will be lost."
+        let shared = SameAddressesDisplay(
+            text: "\(name) and Lab both have routes for some of the same addresses. Of your VPNs, \(name) is used for them.",
+            details: ProfileID(), pair: .init(first: ProfileID(), second: ProfileID(), digest: "")
+        )
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             try Self.write(Self.popover(.rows(connected), rows: connected, question: question), "width-connected", appearance)
             try Self.write(Self.popover(.rows(waiting), rows: waiting, question: question + unsaved, keepsEditing: true), "width-waiting", appearance)
@@ -118,6 +124,9 @@ struct PopoverRenderTests {
             try Self.write(Self.popover(.storageNeedsAttention, helper: .paused), "width-storage", appearance)
             try Self.write(Self.popover(.allHidden), "width-all-hidden", appearance)
             try Self.write(Self.popover(.rows(Array(connected.prefix(1))), rows: Array(connected.prefix(1)), hidden: "3 hidden"), "width-hidden", appearance)
+            try Self.write(Self.popover(.rows(connected), rows: connected, hidden: "3 hidden", shared: shared), "width-shared", appearance)
+            try Self.write(Self.popover(.rows(connected), rows: connected, shared: shared, sharedFailure: "A newer app version wrote the settings."),
+                           "width-shared-refused", appearance)
             try Self.write(Self.popover(.loading), "width-loading", appearance)
         }
     }
