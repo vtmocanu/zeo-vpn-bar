@@ -41,7 +41,7 @@ class ReopeningDelegate: NSObject, NSApplicationDelegate {
     /// Also with a visible window: that can be the popover, or a main window
     /// behind those of another app. False: nothing is left for the system to do.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        shownModel?.opensMainWindow = true
+        shownModel?.reopensMainWindow = true
         return false
     }
 }

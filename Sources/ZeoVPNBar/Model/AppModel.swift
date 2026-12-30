@@ -177,6 +177,9 @@ final class AppModel {
     @ObservationIgnored weak var certificateLine: CertificateWarningProbe.LineView?
     /// A click on a notification waits here until a view opens the window.
     var opensMainWindow = false
+    /// The running app was opened again. Unlike above, whoever opened it decides
+    /// whether the app becomes the active one: `open -g` leaves it as it is.
+    var reopensMainWindow = false
     /// ⌘Q in the main window waits for the user's answer.
     var asksToQuit = false
     /// The open sheets that can show that question, the front one last.

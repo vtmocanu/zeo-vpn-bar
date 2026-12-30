@@ -18,11 +18,13 @@ struct ReopeningTests {
         let h = try await UIHarness.make(profiles: [try UIFixtures.profile(UIFixtures.nameA)])
         defer { try? FileManager.default.removeItem(at: h.base) }
         let states = h.model.runtimeStates
-        #expect(!h.model.opensMainWindow)
+        #expect(!h.model.reopensMainWindow)
         let delegate = Delegate(h.model)
         #expect(!delegate.applicationShouldHandleReopen(.shared, hasVisibleWindows: hasVisibleWindows))
         // The window alone: whatever it showed stays selected.
-        #expect(h.model.opensMainWindow && h.model.windowRequest == nil)
+        #expect(h.model.reopensMainWindow && h.model.windowRequest == nil)
+        // Not the way that makes the app active by itself.
+        #expect(!h.model.opensMainWindow)
         #expect(h.model.runtimeStates == states)
     }
 
