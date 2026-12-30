@@ -376,7 +376,7 @@ struct DemoModeTests {
         for (name, request) in [("demo-window", WindowRequest.profile(work)), ("demo-checks", .checks)] {
             try await PictureWindow.write(window, name, prepare: { model.requestWindow(request) }, until: { model.windowRequest == nil })
         }
-        try await PictureWindow.write(SettingsPageView(model: model).environment(w.shown).frame(width: 720), "demo-settings")
+        try await PictureWindow.write(SettingsPageView(model: model).environment(w.shown).frame(width: 720).padding(20), "demo-settings")
     }
 
     private static func picture(_ view: some View) throws -> Data {
