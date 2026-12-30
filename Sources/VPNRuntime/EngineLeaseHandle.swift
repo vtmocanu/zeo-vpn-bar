@@ -43,6 +43,7 @@ public struct EngineStartParameters: ~Copyable, Sendable {
     private let connectURL: EngineConnectURL
     private let gatewayAddress: IPAddressLiteral
     private let serverPin: ServerPin
+    private let excludedRoutes: [IPPrefix]
     private let cookie: SecretBytes
     private let clientIdentity: EngineClientIdentity?
 
@@ -53,9 +54,11 @@ public struct EngineStartParameters: ~Copyable, Sendable {
         gatewayAddress: IPAddressLiteral,
         serverPin: ServerPin,
         cookie: consuming SecretBytes,
-        clientIdentity: consuming EngineClientIdentity?
+        clientIdentity: consuming EngineClientIdentity?,
+        excludedRoutes: [IPPrefix] = []
     ) throws {
         try EngineStartRequest.validateCookie(cookie)
+        let excludedRoutes = try EngineStartRequest.validateExcludedRoutes(excludedRoutes)
         if clientIdentity != nil, engineProtocol != .anyConnect {
             throw EngineRequestError.clientIdentityNotAllowed
         }
@@ -63,6 +66,7 @@ public struct EngineStartParameters: ~Copyable, Sendable {
         self.connectURL = connectURL
         self.gatewayAddress = gatewayAddress
         self.serverPin = serverPin
+        self.excludedRoutes = excludedRoutes
         self.cookie = cookie
         self.clientIdentity = clientIdentity
     }
@@ -80,6 +84,7 @@ public struct EngineStartParameters: ~Copyable, Sendable {
         let connectURL = self.connectURL
         let gatewayAddress = self.gatewayAddress
         let serverPin = self.serverPin
+        let excludedRoutes = self.excludedRoutes
         let cookie = self.cookie
         let clientIdentity = self.clientIdentity
         return try EngineStartRequest(
@@ -92,7 +97,8 @@ public struct EngineStartParameters: ~Copyable, Sendable {
             gatewayAddress: gatewayAddress,
             serverPin: serverPin,
             cookie: cookie,
-            clientIdentity: clientIdentity
+            clientIdentity: clientIdentity,
+            excludedRoutes: excludedRoutes
         )
     }
 }

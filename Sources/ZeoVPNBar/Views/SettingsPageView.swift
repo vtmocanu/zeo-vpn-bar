@@ -6,7 +6,7 @@ import VPNCore
 struct SettingsPageView: View {
     let model: AppModel
     @State private var failure: UIMessage?
-    @Environment(\.openURL) private var openURL
+    @Environment(ShownModel.self) private var shown: ShownModel?
 
     var body: some View {
         let display = SettingsDisplay(preferences: model.localPreferences, permission: model.notifications.permission)
@@ -29,6 +29,7 @@ struct SettingsPageView: View {
             }
             SettingsGroup("Checks") { newCheckSchedule(display) }
             SettingsGroup("Command line") { commandLine }
+            if let shown { DemoSettingsGroup(shown: shown) }
             Text(verbatim: "Zeo VPN Bar " + AppVersion.current)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -70,7 +71,7 @@ struct SettingsPageView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if permission.offersSystemSettings {
-                Button("Open System Settings…") { openURL(SettingsDisplay.notificationSettings) }
+                NotificationSettingsButton(actions: model.dependencies.systemActions)
             }
         }
         .settingsRow()
@@ -129,7 +130,7 @@ struct SettingsPageView: View {
 }
 
 /// A titled group of settings with a border.
-private struct SettingsGroup<Content: View>: View {
+struct SettingsGroup<Content: View>: View {
     let title: String
     let content: Content
 

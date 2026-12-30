@@ -6,7 +6,8 @@ import VPNRuntime
 extension AppModel {
     func makeNotifications() -> NotificationDispatcher {
         let dispatcher = NotificationDispatcher(
-            delivery: dependencies.notifications(), settle: { [weak self] in await self?.notificationSettle() }
+            delivery: dependencies.notifications(), settle: { [weak self] in await self?.notificationSettle() },
+            untilShown: { [weak self] in await self?.notificationUntilShown() }
         )
         dispatcher.visible = { [weak self] in
             guard let self else { return .init() }
@@ -19,7 +20,10 @@ extension AppModel {
         dispatcher.certificateWasTold = { [weak self] told in
             guard let self else { return }
             // Not stored: the notice can come once more after a restart.
-            Task { [profileStore] in try? await profileStore.recordCertificateNotice(told.notice, for: told.profileID) }
+            certificateMark = Task { [profileStore, previous = certificateMark] in
+                await previous?.value
+                try? await profileStore.recordCertificateNotice(told.notice, for: told.profileID)
+            }
         }
         return dispatcher
     }

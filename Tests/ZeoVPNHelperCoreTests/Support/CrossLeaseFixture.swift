@@ -40,6 +40,8 @@ enum CrossLeaseFixture {
         var v4Exclude: [String] = []
         var v6: [String] = []
         var v6Exclude: [String] = []
+        /// The ranges the user leaves out.
+        var leftOut: [String] = []
     }
 
     static func metadata(_ lease: Lease, _ push: Push) throws -> EngineNetworkMetadata {
@@ -83,7 +85,8 @@ enum CrossLeaseFixture {
 
         func input(for lease: Lease) throws -> RouteSlicePlan.Input {
             RouteSlicePlan.Input(
-                leaseID: lease.id, metadata: try metadata(lease, pushes[lease.id] ?? Push()), tunnelIndex: lease.tunnel,
+                leaseID: lease.id, metadata: try metadata(lease, pushes[lease.id] ?? Push()),
+                leftOutRoutes: (pushes[lease.id]?.leftOut ?? []).map(prefix), tunnelIndex: lease.tunnel,
                 helperTunnelInterfaces: Set(leases.map(\.tunnel)), helperTunnelHosts: leases.flatMap { [$0.hostV4, $0.hostV6] },
                 localNetworks: lans, systemResolvers: resolvers, kernelRoutes: kernelRoutes, journaledProtections: journal,
                 crossLease: .init(leases: leases.map(\.live), ownership: view, repointsEnabled: repointsEnabled))
@@ -134,7 +137,8 @@ enum CrossLeaseFixture {
             return RouteReleasePlan.Input(
                 releasing: lease.id, releasedTunnelIndex: lease.tunnel, leases: leases.map(\.live), ownership: view,
                 remaining: try connected.filter { $0 != lease }.map {
-                    .init(leaseID: $0.id, metadata: try metadata($0, pushes[$0.id] ?? Push()), tunnelIndex: $0.tunnel)
+                    .init(leaseID: $0.id, metadata: try metadata($0, pushes[$0.id] ?? Push()),
+                          leftOutRoutes: (pushes[$0.id]?.leftOut ?? []).map(prefix), tunnelIndex: $0.tunnel)
                 },
                 helperTunnelInterfaces: Set(remaining.map(\.tunnel)), helperTunnelHosts: remaining.flatMap { [$0.hostV4, $0.hostV6] },
                 localNetworks: lans, systemResolvers: resolvers, kernelRoutes: rows, journaledProtections: journal,

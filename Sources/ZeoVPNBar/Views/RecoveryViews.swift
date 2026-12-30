@@ -32,10 +32,7 @@ struct RecoveryView: View {
     }
 
     private func export() {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "zeo-vpn-bar-diagnostic.json"
-        panel.allowedContentTypes = [.json]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let url = model.dependencies.systemActions.reportDestination(suggestedName: "zeo-vpn-bar-diagnostic.json") else { return }
         Task { await model.exportDiagnostic(to: url) }
     }
 }

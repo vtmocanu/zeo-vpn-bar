@@ -6,7 +6,7 @@ import VPNCore
 /// every count bounded; unknown tokens refused.
 public enum EngineNetworkReportCodec {
     static let keys: Set<String> = [
-        "dns", "dnsDomainsNotApplied", "dnsServersNotApplied", "failure", "installedRouteCount", "protectionRouteCount",
+        "dns", "dnsDomainsNotApplied", "dnsServersNotApplied", "failure", "installedRouteCount", "leftOutRoutes", "protectionRouteCount",
         "retainedProtectionCount", "reusedHostRouteCount", "skipped", "skippedOverflow",
     ]
 
@@ -20,6 +20,7 @@ public enum EngineNetworkReportCodec {
             "dnsServersNotApplied": CodecScalars.numberToken(report.dnsServersNotApplied),
             "failure": report.failure.map { .string($0.rawValue) } ?? .null,
             "installedRouteCount": CodecScalars.numberToken(report.installedRouteCount),
+            "leftOutRoutes": .array(report.leftOutRoutes.map { .string($0.rawValue) }),
             "protectionRouteCount": CodecScalars.numberToken(report.protectionRouteCount),
             "retainedProtectionCount": CodecScalars.numberToken(report.retainedProtectionCount),
             "reusedHostRouteCount": CodecScalars.numberToken(report.reusedHostRouteCount),
@@ -35,6 +36,7 @@ public enum EngineNetworkReportCodec {
               let overflow = overflow(value), let servers = count(value, "dnsServersNotApplied"),
               let domains = count(value, "dnsDomainsNotApplied"),
               case .array(let rawSkipped)? = value.member("skipped"), rawSkipped.count <= EngineNetworkReport.maximumSkipped,
+              case .array(let rawLeftOut)? = value.member("leftOutRoutes"), rawLeftOut.count <= NetworkPolicy.maximumExcludedRoutes,
               let failureValue = value.member("failure"), let dnsValue = value.member("dns")
         else { return nil }
         let dns: EngineNetworkReport.DNSState?, dnsPlan: EngineNetworkReport.DNSPlan?
@@ -65,10 +67,13 @@ public enum EngineNetworkReportCodec {
             guard let entry = skippedEntry(raw) else { return nil }
             skipped.append(entry)
         }
+        let leftOut = rawLeftOut.compactMap { CodecScalars.string(from: $0).flatMap(IPPrefix.init(rawValue:)) }
+        guard leftOut.count == rawLeftOut.count else { return nil }
         return try? EngineNetworkReport(installedRouteCount: installed, protectionRouteCount: protections, reusedHostRouteCount: reused,
                                         retainedProtectionCount: retained, skipped: skipped, skippedOverflow: overflow,
                                         dnsServersNotApplied: servers, dnsDomainsNotApplied: domains, failure: failure, dns: dns,
-                                        dnsPlan: dnsPlan, dnsSkippedDomains: dnsSkippedDomains, dnsDiagnosis: dnsDiagnosis, dnsHold: dnsHold)
+                                        dnsPlan: dnsPlan, dnsSkippedDomains: dnsSkippedDomains, dnsDiagnosis: dnsDiagnosis, dnsHold: dnsHold,
+                                        leftOutRoutes: leftOut)
     }
 
     /// `owner` is present exactly for `ownedByOtherProfile`, as a canonical

@@ -19,7 +19,7 @@ Clicking the icon opens a popover:
 
 - The header counts the connected profiles and those that need you ("1 of 2 connected · 1 needs you"). The + button creates a profile.
 - Each profile has a row with a status mark, its name, its state in plain words, and what you can do now. A switch connects and disconnects; while an attempt runs, Cancel replaces it. A connected row also shows the tunnel's interface, and its address, when the engine has reported them. A profile that cannot connect has a disabled switch and the reason, for example "OpenVPN engine not installed".
-- Enter (credentials) and Answer (a question from the server) open the main window on that profile, where you type the answer. Try again re-reads the Keychain, Retry repeats an owed cleanup, and Details opens the main window on a profile that failed or whose credential was not saved.
+- Enter (a password or certificate passphrase) and Answer (a question from the server) open the sign-in right in the popover; see [Signing in from the popover](#signing-in-from-the-popover). Try again re-reads the Keychain, Retry repeats an owed cleanup, and Details opens the main window on a profile that failed or whose credential was not saved.
 - A profile whose tunnel dropped and is being restored shows "Reconnecting…" and is not counted as connected. An attempt you cancel shows "Cancelled", not a failure.
 - "Show in menu bar popup" on a profile's page in the main window is on by default. Off hides the profile here while it is idle; it shows while it is connected or connecting, when it needs you or has failed, and while cleanup is owed. "2 hidden" below the rows says how many are left out, and opens the main window, which always lists every profile. The header counts the rows that show. The setting is kept on this Mac, outside the profile.
 - In a build with routes, a line below the rows says when two connected VPNs both have routes for some of the same addresses, and which of them is used. Details opens the first one's page, where "Same addresses as …" in the routes card lists the addresses. "Don't show again" removes the line for these two until the shared addresses change; the page keeps the list. The app does not see routes of other programs, so single addresses can differ.
@@ -52,6 +52,7 @@ In the window you can:
 - Configure AnyConnect-compatible or GlobalProtect settings, full server pins, an optional username or AnyConnect authentication group, and an AnyConnect client certificate. Portal mode requires every gateway host the portal may return to be listed as a server.
 - Let Zeo get the server's pin. For a new profile with one server (not a GlobalProtect portal), leave the pin empty. Save and Save and connect then look at the server first, without sending a sign-in, and show its certificate name, issuer, validity and full pin, and whether macOS trusts the certificate for that host. Nothing is saved until you choose Trust and Save or Trust and Connect; Cancel, also with Return, keeps the editor open with everything you typed. If macOS does not trust the certificate or could not check it, compare the pin with your IT team or another trusted source first and tick the box that says so. The connection that follows accepts exactly the approved key. Other servers that use the same key can also receive your sign-in, if this server sends the connection to them. A saved profile whose pins you removed needs a typed pin.
 - Review a changed server key: when a server shows another key, the connection stops and nothing repeats. Review Server Key… on the profile's page compares the saved pin with the new one. Trust and Connect, offered only if macOS trusts the new certificate for that host, replaces the pin and nothing else; the saved password is then asked again, and VPN DNS may need your approval again. The command line and automatic reconnect never look at a key or accept one.
+- Leave out routes of an OpenConnect profile, in a build with split routing: the editor of an existing profile then has a third tab, Routes, with one switch per route the VPN reported at its last connection since the app started. A route that is off is left out of this VPN, also from its wider routes. Its addresses may then use another VPN, or your normal network outside any VPN, or have no route at all. Default and nearly default routes have no switch, and at most 64 routes can be off. A change applies at the next connection. The tab warns when a DNS server of the VPN needs a route that is off. A build without split routing shows the tab only for a profile that already has routes off; they have no effect there.
 - See which client certificate a profile uses and when it expires: the certificate card on Sign-in and trust shows its name and expiry date. From 45 days before the expiry, the card, the profile's page and its row in the popover show a warning; after the expiry they say that it expired. The warning never blocks a connection. For a certificate that was imported before the app kept these details, the card says "Details not available": choose Show details and enter the certificate's passphrase once (macOS 15 or newer). This needs no Save and does not disturb a running connection.
 - Forget or replace saved credentials. Remember choices belong to the Connect prompt; the profile editor does not store passwords.
 - Open Helper, under This Mac in the sidebar, to see the privileged helper's state and its next step, and to install, remove, resume or recover it, once a build includes the live helper lane. The page refreshes when you return to the app and on Check Again. The sidebar item shows the state in short, with a mark after a failed action. A profile's page shows one line with Open Helper only while the helper prevents connecting.
@@ -79,6 +80,20 @@ connection ended, the cards show what the helper last reported about it.
 Diagnostics show the current attempt's bounded lines and clear when it ends.
 Those paths are verified in the separate [local lane](verification.md);
 the current Development app does not provide the helper needed to reach them.
+
+## Signing in from the popover
+
+Choose Enter or Answer in a profile's row. The popover then shows only that sign-in, under the profile's name:
+
+- **Enter** shows a field for each password or passphrase the app needs, with Remember where the app may save it, and says "Asked by Zeo VPN Bar on this Mac". Above each field it says which servers the entry is for and, if a saved one was not used, why. If it says that the server changed and you did not change it, cancel.
+- **Answer** shows the server's own question, with exactly the fields and choices the server sent, and says "Requested by the VPN server". The answer is never saved. A long question scrolls; the profile's name, that line and Cancel stay in view.
+- Cancel ends the connection attempt.
+
+The popover empties its fields as soon as it closes, also when you click another app to look up a code. The attempt keeps waiting: open the popover again and type the answer in one go. If the attempt has ended meanwhile, the row shows its new state. The main window can answer the same sign-in, and keeps a half-typed answer while you are in another app. Use it when you copy a password in several steps.
+
+Both empty their fields when the screen locks or the Mac goes to sleep. If the app cannot find out about sleep, Enter and Answer open the main window instead. That window then empties its fields when the screen locks, but not for sleep alone.
+
+"That sign-in prompt has already ended. Nothing was sent." means that the sign-in you saw was no longer current when the app handled your answer: the attempt had ended, or it was asking for something else.
 
 ## Checks
 
@@ -135,6 +150,18 @@ Settings, under This Mac in the main window's sidebar, has the app's own options
 - "Schedule for new checks" is "Only when I ask" by default. The form of a new check starts with it, and you can choose another there. The checks you already have keep theirs.
 
 Nothing is posted while the profile's own page is in front of you in the main window, with its status card, or for a certificate its warning, in full view. A failing check counts as seen when its row on the Checks page is in full view. A click on a notification opens the window on that profile or on the checks, and does nothing else. macOS asks for permission when the first notification is due. If you refused it, the page says so and opens System Settings.
+
+## Demo mode
+
+"Show example VPNs", at the end of Settings, is for screenshots. The menu bar icon, the popover and the main window then show invented VPNs and checks instead of yours. You can connect, edit and delete the examples; any password is accepted, and nothing of it reaches your profiles, your Keychain, the helper or the network.
+
+- Your own VPNs stay connected and reconnect as usual. While they are not shown, Settings says how many of them need you or disconnected, without a name.
+- Notifications that are already there are removed, and new ones wait. After you turn demo mode off, those that still matter come once.
+- Quit asks if your own VPNs are connected, and says how many, also if you turned that question off for normal use.
+- Every start of demo mode begins with the same examples, and a restart of the app shows your own VPNs.
+- It does not start while a form is open in the main window.
+
+Demo mode does not hide other apps, their menu bar icons, or what `zeovpn` prints: the tool always speaks about your own VPNs.
 
 ## Command line
 

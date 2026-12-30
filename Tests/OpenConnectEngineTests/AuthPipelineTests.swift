@@ -188,6 +188,7 @@ struct AuthPipelineTests {
         (EngineRequestError.invalidCookie, "invalidCookie"),
         (.invalidCertificatePassphrase, "invalidCertificatePassphrase"),
         (.invalidPKCS12, "invalidPKCS12"), (.clientIdentityNotAllowed, "clientIdentityNotAllowed"),
+        (.invalidExcludedRoutes, "invalidExcludedRoutes"),
     ])
     func fixedDiagnosticConstantsAreCheckedAndContainNoResultValue(_ error: EngineRequestError, _ name: String) throws {
         let line = try #require(OpenConnectSession.rejectionDiagnostic(error))

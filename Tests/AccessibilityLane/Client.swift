@@ -125,7 +125,7 @@ func runAXClient(hostPID: pid_t, developmentPID: pid_t?) throws {
                 return ()
             }
         }
-        for tab in ProfileEditorTab.allCases {
+        for tab in AXFixtures.editorTabs {
             try check(AXFixtures.editorTitles[tab]) { try AXFixtures.requireEditor($0, tab: tab) }
         }
         try check(AXFixtures.certificateEditorTitle, AXFixtures.requireCertificate)

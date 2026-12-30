@@ -36,9 +36,9 @@ private func sliceStatus(_ fixture: EngineFixture, _ lease: CreatedLease, profil
 }
 
 /// Starts a route-slice engine and brings its runner up with `metadata`.
-private func startSlice(_ fixture: EngineFixture, metadata: EngineNetworkMetadata) async throws -> (CreatedLease, FakeRunner) {
+private func startSlice(_ fixture: EngineFixture, metadata: EngineNetworkMetadata, leftOut: [String] = []) async throws -> (CreatedLease, FakeRunner) {
     let lease = try fixture.lease(profileA, 1)
-    guard case .success = fixture.supervisor.start(try startRequest(lease, profile: profileA, attempt: attempt(1)),
+    guard case .success = fixture.supervisor.start(try startRequest(lease, profile: profileA, attempt: attempt(1), leftOut: leftOut),
                                                    connection: fixture.connection, routeSlice: true) else {
         throw LeaseTestError.unexpectedBody
     }
@@ -828,6 +828,46 @@ struct RouteSliceScopedDNSTests {
         #expect(rig.status(lease)?.network?.dnsHold == (armed ? .neighbourNotRouted : nil))
         let files = (try? FileManager.default.contentsOfDirectory(atPath: rig.fixture.sandbox.root + "/dns-pilot")) ?? []
         #expect(files.isEmpty && rig.store.keys.isEmpty)
+    }
+
+    @Test("an approval for two servers does not cover the one that is left when the other lies in a left-out range")
+    func leftOutOneOfTwoServers() async throws {
+        let rig = try DNSFixture()
+        try rig.grant(servers: ["198.51.100.53", "198.51.100.61"])
+        let both = try routedMetadata(dns: ["198.51.100.53", "198.51.100.61"], split: ["corp.test"])
+        let (lease, _) = try await startSlice(rig.fixture, metadata: both, leftOut: ["198.51.100.60/31"])
+        #expect(rig.status(lease)?.engineState == .up && rig.status(lease)?.network?.dnsHold == .approvalChanged)
+        #expect(rig.store.keys.isEmpty && rig.table.installs == 0 && rig.serverHostAdds == 0)
+    }
+
+    @Test("a neighbour declared unused, in a range the user leaves out: no guard and no DNS")
+    func leftOutUnusedNeighbour() async throws {
+        let rig = try DNSFixture()
+        try rig.activate()
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed, leftOut: ["198.51.100.52/32"])
+        #expect(rig.status(lease)?.engineState == .up && rig.status(lease)?.network?.dnsHold == .neighbourNotRouted)
+        #expect(rig.store.keys.isEmpty && rig.table.installs == 0 && rig.status(lease)?.network?.installedRouteCount == splitRouteCount)
+    }
+
+    /// The pushed /24, and the seven parts of the pushed /25 around one
+    /// left-out address. The part beside it is a single address too, so the
+    /// tunnel carries that one without a DNS pin; a pin would raise the count.
+    private var splitRouteCount: UInt16 { 8 }
+
+    @Test("a server, or the address next to it, in a range the user leaves out: the VPN is up, no DNS, no pin and no proposal",
+          arguments: ["198.51.100.53/32", "198.51.100.52/32"])
+    func leftOutServerOrNeighbour(leftOut: String) async throws {
+        let rig = try DNSFixture()
+        try rig.grant()
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed, leftOut: [leftOut])
+        #expect(rig.status(lease)?.engineState == .up && rig.status(lease)?.network?.dns == .publicationHeld)
+        #expect(rig.status(lease)?.network?.dnsHold == (leftOut == "198.51.100.52/32" ? .neighbourNotRouted : nil))
+        #expect(rig.store.keys.isEmpty && rig.table.installs == 0 && rig.status(lease)?.network?.installedRouteCount == splitRouteCount)
+        let left = leftOut == "198.51.100.52/32" ? partnerHost : serverHost, kept = left == serverHost ? partnerHost : serverHost
+        let operations = rig.fixture.harness.routes.operations
+        #expect(!operations.contains(.add(left)) && operations.filter { $0 == .add(kept) }.count == 1)
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: rig.fixture.sandbox.root + "/dns-pilot")) ?? []
+        #expect(!files.contains(DNSPilotProposal.fileName(for: profileA.rawValue)))
     }
 
     @Test("a revoked or replaced grant withdraws the publication", arguments: [false, true])

@@ -139,7 +139,7 @@ struct RouteCardsTests {
         }
     }
 
-    @Test("pictures", .enabled(if: renderDirectory != nil))
+    @Test("route card images", .enabled(if: renderDirectory != nil))
     func pictures() throws {
         let metadata = try ConnectionDetailsUITests.metadata()
         let overlap = RouteOverlap(first: Self.other, second: ProfileID(), parts: [.init(prefix: try Self.prefix("198.51.100.64/26"), used: Self.other)], digest: "d")

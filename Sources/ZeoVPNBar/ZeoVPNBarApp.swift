@@ -17,16 +17,20 @@ public struct ZeoVPNBarApplication: App {
 
     public var body: some Scene {
         MenuBarExtra {
-            PopoverView(model: appDelegate.model)
+            PopoverView(model: appDelegate.shown.model)
+                // Nothing typed, chosen or opened for one model reaches another.
+                .id(ObjectIdentifier(appDelegate.shown.model))
         } label: {
-            MenuBarLabel(model: appDelegate.model)
+            MenuBarLabel(model: appDelegate.shown.model)
         }
         .menuBarExtraStyle(.window)
 
         Window(MainWindow.title, id: MainWindow.id) {
-            MainWindowView(model: appDelegate.model)
+            MainWindowView(model: appDelegate.shown.model)
+                .id(ObjectIdentifier(appDelegate.shown.model))
+                .environment(appDelegate.shown)
         }
-        .commands { QuitCommand(model: appDelegate.model) }
+        .commands { QuitCommand(model: appDelegate.shown.model) }
     }
 }
 
@@ -49,10 +53,22 @@ class ReopeningDelegate: NSObject, NSApplicationDelegate {
 /// Owns the app model and starts it after launch.
 @MainActor
 final class AppDelegate: ReopeningDelegate {
-    let model = AppModel(dependencies: AppComposition.production())
-    override var shownModel: AppModel? { model }
+    /// The user's own, also while the examples are shown.
+    private let model: AppModel
+    let shown: ShownModel
+    override var shownModel: AppModel? { shown.model }
     private var control: AppControlEndpoint?
-    private lazy var pauses = SystemPauseObserver { [model] in model.emptyTypedText(for: $0) }
+    /// The one listener for the whole system; the models register none.
+    private lazy var pauses = SystemPauseObserver(
+        report: { [shown] event in shown.models.forEach { $0.emptyTypedText(for: event) } },
+        unlocked: { [model] in Task { await model.keychainMayHaveUnlocked() } }
+    )
+
+    override init() {
+        model = AppModel(dependencies: AppComposition.production())
+        shown = ShownModel(own: model)
+        super.init()
+    }
 
     /// macOS can deliver the open event before or after this.
     func applicationWillFinishLaunching(_ notification: Notification) {
@@ -67,10 +83,11 @@ final class AppDelegate: ReopeningDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         noteLaunchMark()
         NSApplication.shared.letEverySheetEnd()
-        model.notifications.activate { [model] in model.openFromNotification($0) }
+        Task.detached { DemoFolder.removeLeftOvers() }
+        // Of a notification that still arrives during the demo, this gets nil.
+        model.notifications.activate { [shown] in shown.model.openFromNotification($0) }
         control = AppControlEndpoint.start(model: model, location: ControlEndpointLocation.standard())
-        // Without word of sleep, typed text is still emptied on a screen lock.
-        _ = pauses.start()
+        model.sleepIsReported = pauses.start()
         Task { await model.start() }
     }
 

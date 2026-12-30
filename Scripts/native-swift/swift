@@ -1,0 +1,12 @@
+#!/bin/bash
+# Put this folder first on PATH to build with SwiftPM's native build system.
+# With the default one of Xcode 27, `swift test` cannot load its unsigned test
+# bundles and OpenConnectEngineTests does not link.
+case "${1:-}" in
+    build | test | run)
+        subcommand="$1"
+        shift
+        exec /usr/bin/swift "$subcommand" --build-system native "$@"
+        ;;
+    *) exec /usr/bin/swift "$@" ;;
+esac

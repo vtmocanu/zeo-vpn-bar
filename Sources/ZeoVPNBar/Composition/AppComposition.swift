@@ -32,6 +32,9 @@ struct AppDependencies: Sendable {
     var lookAtServerKey: @Sendable (VPNEndpoint) async -> Result<ServerKeyReport, ServerKeyLookFailure> = { _ in
         .failure(.runnerFailed)
     }
+    /// Asked instead of the model's own question before quitting, if given: for
+    /// a model whose connections are not the user's.
+    var quitQuestion: (@MainActor @Sendable () -> String?)?
     /// The user's checks. Without them the window has no Checks page.
     var checks: (@MainActor @Sendable () -> ChecksModel)?
     /// Injected graphs default to one that shows nothing, so no test asks for
@@ -39,6 +42,8 @@ struct AppDependencies: Sendable {
     var notifications: @MainActor @Sendable () -> any NotificationDelivery = { NoNotificationDelivery() }
     /// Injected graphs default to none, so no test registers a login item.
     var loginItem: any LoginItemService = LoginItemNotIncluded()
+    /// Injected graphs default to none, so no test opens a dialog.
+    var systemActions: any SystemActions = NoSystemActions()
 }
 
 /// Builds the production dependency graph. Construction performs no I/O; the
@@ -47,6 +52,7 @@ enum AppComposition {
     static func production() -> AppDependencies {
         var dependencies = make(profileStorePaths: .production)
         dependencies.notifications = { SystemNotificationDelivery() }
+        dependencies.systemActions = LiveSystemActions()
         #if ZEOVPN_LIVE_XPC
         dependencies.loginItem = SystemLoginItem()
         #endif

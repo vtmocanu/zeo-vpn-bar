@@ -48,13 +48,22 @@ identity; it does not read a new password from Keychain.
 
 ## Typed text
 
-A password or passphrase typed in the main window belongs to one sign-in: the profile and the attempt that asked. It is never sent to another one. One submission at a time is accepted, and Submit sends one field; what is typed in the others stays.
+Text typed into a sign-in belongs to one prompt: the profile, the attempt and, for a server's question, that question. It is never sent to another one. If the window and the popover show the same prompt, only one submission at a time is accepted.
 
-The fields are emptied when you cancel, when the sign-in ends or another one replaces it, when you choose another profile, when the screen locks, and when the Mac goes to sleep. They are kept while you are in another app, so that you can copy a password in several steps. A display that turns off without a lock empties nothing. If macOS does not accept the app's request to be told about sleep, the fields are emptied on a screen lock, but not on sleep alone.
+| What happens | Popover | Main window |
+|---|---|---|
+| A submission starts | All fields are emptied | What was submitted is emptied |
+| Cancel, or the prompt ends or is replaced | Emptied | Emptied |
+| Another profile is chosen | Emptied | Emptied |
+| The popover closes | Emptied | Not affected |
+| Switching to another app | Emptied | Kept |
+| Screen lock or system sleep | Emptied | Emptied |
 
-An entry that is refused before anything is sent, because it is too long, stays in its field.
+A display that turns off without a lock empties nothing in the main window; in the popover it may. Mission Control, and another window that covers the popover completely, empty the popover too. If macOS does not accept the app's request to be told about sleep, the popover takes no sign-in text, and the main window empties its fields on a screen lock, but not on sleep alone; everything else in the table still applies.
 
-Emptied means that the fields are empty, and that a press of Submit which has not started sending is withdrawn. A submission that has started can continue. It does not mean that no copy remains in memory; see the limits below. The answer to a server's own question does not follow the rule for lock and sleep yet.
+A press that is refused before anything is sent, for example because an entry is too long, leaves the fields as they are.
+
+Emptied means that the fields are empty, and that a button press which has not started sending is withdrawn. A submission that has started can continue. It does not mean that no copy remains in memory; see the limits below.
 
 ## Reading and transport
 

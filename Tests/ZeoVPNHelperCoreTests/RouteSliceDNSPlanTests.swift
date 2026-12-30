@@ -35,8 +35,9 @@ private let defaultV6 = KernelRoute(prefix: prefix("::/0"), gateway: .address(ad
 private func input(_ metadata: EngineNetworkMetadata, tunnel: [RouteRequest] = [tunnelRoute("198.51.100.0/24")],
                    protected: [String] = [], resolvers: [String] = [], lans: [String] = [],
                    kernel: [KernelRoute] = [defaultV4], capacity: Int = 10, tunnelIndex: UInt32 = 9,
-                   hosts: [String] = ["198.51.100.200", "2001:db8:9::2"], helperTunnels: Set<UInt32> = [9]) -> RouteSliceDNSPlan.Input {
-    .init(metadata: metadata, tunnelIndex: tunnelIndex, tunnelRoutes: tunnel, protectedAddresses: protected.map(address),
+                   hosts: [String] = ["198.51.100.200", "2001:db8:9::2"], helperTunnels: Set<UInt32> = [9],
+                   leftOut: [String] = []) -> RouteSliceDNSPlan.Input {
+    .init(metadata: metadata, leftOutRoutes: leftOut.map(prefix), tunnelIndex: tunnelIndex, tunnelRoutes: tunnel, protectedAddresses: protected.map(address),
           helperTunnelHosts: hosts.map(address), systemResolvers: resolvers.map(address), localNetworks: lans.map(prefix),
           kernelRoutes: kernel, helperTunnelInterfaces: helperTunnels, remainingRouteCapacity: capacity)
 }
@@ -141,6 +142,13 @@ struct RouteSliceDNSPlanTests {
         // A scoped row never selects.
         let scoped = KernelRoute(prefix: prefix("203.0.113.0/24"), gateway: .link(index: 12), interfaceIndex: 12, flags: UInt32(RTF_UP | RTF_STATIC | RTF_IFSCOPE))
         #expect(try RouteSliceDNSPlan.make(input(fallback, kernel: [defaultV4, scoped])).serverRoutes == [tunnelRoute("203.0.113.53/32")])
+    }
+
+    @Test("a server in a range the user leaves out is not used, though a wider tunnel route is there")
+    func leftOutServer() throws {
+        let plan = try RouteSliceDNSPlan.make(input(try metadata(servers: ["198.51.100.53", "198.51.100.130"]), leftOut: ["198.51.100.0/25"]))
+        #expect(plan.servers == [address("198.51.100.130")])
+        #expect(plan.skippedServers == [.init(server: address("198.51.100.53"), reason: .excluded)])
     }
 
     @Test("IPv6 servers: covered by a v6 tunnel route, or a v6 host route over a usable v6 default")

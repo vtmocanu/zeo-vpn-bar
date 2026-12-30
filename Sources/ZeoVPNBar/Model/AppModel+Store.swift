@@ -315,7 +315,8 @@ extension AppModel {
                     displayName: draft.displayName,
                     backend: existing.backend,
                     endpoints: endpoints,
-                    backendExtension: validation.backendExtension
+                    backendExtension: validation.backendExtension,
+                    networkPolicyExtension: NetworkPolicy.leavingOut(Array(draft.leftOutRoutes))
                 )
             }
             readinessGeneration &+= 1

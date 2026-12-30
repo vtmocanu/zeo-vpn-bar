@@ -17,6 +17,13 @@ final class ScriptedHelperLeaseService: HelperLeaseService, @unchecked Sendable 
     private var removeReply: LeaseReleaseOutcome = .removed
     private var recoverReply: LeaseReleaseOutcome = .alreadyAbsent
 
+    /// Runs after a recover was logged and before it is answered.
+    private var recovering: (@Sendable () async -> Void)?
+
+    func whileRecovering(_ wait: @escaping @Sendable () async -> Void) {
+        lock.withLock { recovering = wait }
+    }
+
     var calls: [Call] {
         lock.withLock { log }
     }
@@ -48,9 +55,11 @@ final class ScriptedHelperLeaseService: HelperLeaseService, @unchecked Sendable 
     }
 
     func leaseRecover(profileID: ProfileID, operationID: OperationID) async -> LeaseReleaseOutcome {
-        lock.withLock {
+        let wait = lock.withLock {
             log.append(.recover(profileID, operationID))
-            return recoverReply
+            return recovering
         }
+        await wait?()
+        return lock.withLock { recoverReply }
     }
 }

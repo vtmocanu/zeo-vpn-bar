@@ -103,7 +103,7 @@ extension AppModel {
         var overlaps = vpns.count < 2 ? [] : RouteOverlap.find(vpns.compactMap(\.routes))
         if !allReported { overlaps = overlaps.map { $0.unnamed() } }
         guard overlaps != routeOverlaps else { return dropOverlapReading() }
-        guard overlapReading?.overlaps != overlaps else { return }
+        guard !isStopped, overlapReading?.overlaps != overlaps else { return }
         dropOverlapReading()
         overlapReading = OverlapReading(overlaps: overlaps, wait: Task { [weak self, overlapSettle, overlaps] in
             guard (try? await overlapSettle()) != nil, !Task.isCancelled, let self else { return }

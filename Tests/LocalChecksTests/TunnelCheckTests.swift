@@ -61,6 +61,17 @@ struct TunnelCheckTests {
         CheckRunner(transport: transport, tunnelSockets: tunnel.sockets, clock: ManualClock())
     }
 
+    @Test("example data answers a VPN's check too, although a real interface has the tunnel's name")
+    func examples() async throws {
+        let runner = CheckRunner(examples: CheckExamples(addresses: [try address("198.51.100.14")], refusedPorts: [5432]))
+        // Nothing real can answer at this documentation address.
+        let check = try Self.connect()
+        await runner.use([check])
+        await runner.use(.usable(try Self.path()), for: Self.profile)
+        #expect(try CheckRunnerTests.finished(await runner.run(check)).observation == .connected(address("192.0.2.1")))
+        await runner.stop()
+    }
+
     // MARK: Definition
 
     @Test("a VPN's check can name no path outside the tunnel, and this Mac's cannot be one of a VPN")

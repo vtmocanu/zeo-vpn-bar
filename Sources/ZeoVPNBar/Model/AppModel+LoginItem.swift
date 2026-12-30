@@ -7,6 +7,7 @@ extension AppModel {
     /// active, when the Settings page appears and around each change, because
     /// the user can change it in System Settings at any time.
     func refreshLoginItem() async {
+        guard !isStopped else { return }
         loginItemReads += 1
         let read = loginItemReads
         let status = await dependencies.loginItem.status()
@@ -19,7 +20,9 @@ extension AppModel {
 
     /// Turns the login item on or off, one change at a time. The state read
     /// back decides whether it worked.
-    func setOpensAtLogin(_ value: Bool) async {
+    func setOpensAtLogin(_ value: Bool) async { _ = await unlessStopped { await changeOpensAtLogin(value) } }
+
+    private func changeOpensAtLogin(_ value: Bool) async {
         guard !loginItemIsChanging else { return }
         loginItemIsChanging = true
         loginItemFailedChange = nil
@@ -37,6 +40,6 @@ extension AppModel {
     }
 
     func openLoginItemSettings() {
-        dependencies.loginItem.openSystemSettings()
+        if !isStopped { dependencies.loginItem.openSystemSettings() }
     }
 }

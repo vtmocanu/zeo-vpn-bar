@@ -52,6 +52,8 @@ final class PromptSession {
     /// prompt or earlier fields, so it is shown beside the prompt, not in it.
     private(set) var notice: UIMessage?
     private var pending: Submission?
+    /// Whether the window of this very surface reports its closing.
+    var closingIsWatched = false
 
     @ObservationIgnored let surface: Surface
     /// Makes the system's text editor give up the text it holds.
@@ -85,7 +87,9 @@ final class PromptSession {
         guard next != identity else { return }
         empty()
         identity = next
-        notice = nil
+        // That a press came too late is still worth saying once its prompt has
+        // gone; a dismissal or the next prompt ends it.
+        if next != nil || notice != .promptNoLongerActive { notice = nil }
         pending = nil
         result = CredentialAnswerResult()
     }
