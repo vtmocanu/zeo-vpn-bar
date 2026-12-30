@@ -89,7 +89,7 @@ Blocked by: M1 (the Settings page holds the toggle).
 - **Actions only navigate.** A notification can outlive the prompt it was about.
 - **Closed list of kinds; integrations tracked separately (#55).** Each later kind gets one owner once both of its sides have landed.
 - **Login behaviour split out to PRD #54.** It is a separate outcome with its own unknown (how a login launch is recognised).
-- **During automatic reconnect there is one notification, at the first drop.** It says "disconnected", which stays true during the tries and after they have given up. Exception: a try that asked the user something and then failed posts "could not connect", because the question had already withdrawn the first notification.
+- **During automatic reconnect there is one notification, at the first drop.** It says "disconnected", which stays true during the tries and after they have given up. Exception: a try that asked the user something and then failed posts "could not connect", because the question had already withdrawn the first notification. PRD #85 adds a second one for when the tries have given up.
 - **A locked Keychain counts as "needs me to sign in", with its own sentence.** The user must unlock the Keychain, not sign in.
 - **A failure the user is looking at is not posted, like a prompt.** Only the profile's own page counts: its window is in front, no sheet covers it, the whole status card is in view and has drawn that state. In every other case the notification is posted. The check waits half a second, so that the window can draw first.
 - **The planner keeps the identity of a prompt, never the gateway's form.**

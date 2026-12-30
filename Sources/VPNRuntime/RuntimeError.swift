@@ -1,3 +1,4 @@
+import Foundation
 import ProfileStore
 import VPNCore
 
@@ -8,6 +9,13 @@ public enum CleanupUnavailableReason: Equatable, Sendable {
     case manifestRecovery
     /// The profile store has not loaded or is in recovery.
     case profileStoreUnavailable
+}
+
+/// One submission's hold on a credential prompt, from
+/// ``RuntimeCoordinator/answeringPrompt(profileID:attemptID:displayed:submit:)``. Carries
+/// no secret; the slots are submitted under it one by one.
+public struct PromptClaim: Equatable, Sendable {
+    let id = UUID()
 }
 
 /// Typed, secret-free errors from ``RuntimeCoordinator`` calls. Closed values
@@ -41,6 +49,9 @@ public enum RuntimeError: Error, Equatable, Sendable {
     /// The challenge response names a prompt that was already answered or
     /// replaced; the response was wiped.
     case stalePrompt
+    /// Another submission holds the current prompt; nothing of this one was
+    /// taken.
+    case promptBeingAnswered
     /// The slot is not one the current prompt asks for.
     case unexpectedSlot
     /// The slot's persistence policy forbids remembering it.

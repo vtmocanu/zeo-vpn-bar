@@ -75,6 +75,23 @@ struct CheckStoreTests {
 
     static let good = entry(#""type":"tcpConnect","host":"example.org","port":443"#)
 
+    static let notifying = #""type":"tcpConnect","host":"example.org","port":443,"expect":"connects","everyMinutes":5,"notifyWhenFailing":true"#
+
+    @Test("the file is version 2 only while a check has the option to notify")
+    func versionTwo() async throws {
+        let endpoint = try CheckDefinition.endpoint(host: "example.org", port: "443")
+        let notifying = try CheckDefinition(kind: .tcpConnect(endpoint, expect: .connects), schedule: .five, notifiesWhenFailing: true)
+        let store = CheckStore(paths: paths)
+        for (checks, version) in [(try Self.checks(), 1), (try Self.checks() + [notifying], 2), (try Self.checks(), 1)] {
+            try await store.save(checks)
+            #expect(await CheckStore(paths: paths).load() == .ready(checks))
+            let text = String(data: try #require(contents), encoding: .utf8)
+            #expect(text?.contains("\"schemaVersion\" : \(version)") == true)
+            #expect(text?.contains("notifyWhenFailing") == (version == 2))
+        }
+        #expect(CheckFile.decode(Data(Self.file(Self.good, version: "2").utf8)) == CheckFile.decode(Data(Self.file(Self.good).utf8)))
+    }
+
     @Test("a hand-written file of the right form is read")
     func handWritten() throws {
         guard case .ready(let checks) = CheckFile.decode(Data(Self.file(Self.good).utf8)) else {
@@ -101,6 +118,11 @@ struct CheckStoreTests {
         file(entry(#""type":"systemLookup","name":"example.org","within":"192.0.2.0/24""#)),
         file(entry(#""type":"resolverQuery","name":"example.org","resolver":"dns.example""#)),
         file(entry(#""type":"tcpConnect","host":"example.org","port":443"#, id: "not-an-id")),
+        // The option to notify: not in version 1, only as true, and only where a run can fail on a schedule.
+        file(entry(notifying)), file(entry(notifying.replacing("true", with: "false")), version: "2"),
+        file(entry(notifying.replacing("true", with: "1")), version: "2"),
+        file(entry(notifying.replacing(#""everyMinutes":5,"#, with: "")), version: "2"),
+        file(entry(notifying.replacing(#""expect":"connects","#, with: "")), version: "2"),
     ])
     func unreadable(text: String) async throws {
         try write(text)
@@ -157,7 +179,7 @@ struct CheckStoreTests {
     func newerVersion() async throws {
         let store = CheckStore(paths: paths)
         await store.load()
-        let text = #"{"schemaVersion":2,"checks":{}}"#
+        let text = #"{"schemaVersion":3,"checks":{}}"#
         try write(text)
         await #expect(throws: CheckStoreError.unavailable) { try await store.save([]) }
         #expect(await store.state == .newerVersion)
@@ -203,7 +225,7 @@ struct CheckStoreTests {
     @Test("a file that changed meanwhile is not replaced, by a save or a reset", arguments: [true, false])
     func changedMeanwhile(isReset: Bool) async throws {
         try write(isReset ? "broken" : Self.file(Self.good))
-        let newer = Data(#"{"schemaVersion":2}"#.utf8)
+        let newer = Data(#"{"schemaVersion":3}"#.utf8)
         let file = paths.checksFile
         let store = CheckStore(paths: paths, writer: AtomicFileWriter(failureHook: { if $0 == .afterTempWrite { try newer.write(to: file) } }))
         await #expect(throws: ProfileStoreError.writeVerificationFailed) {

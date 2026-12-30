@@ -19,6 +19,12 @@ enum ReconnectStatus: Equatable, Sendable {
         }
     }
 
+    /// Why the sequence stopped, if it did.
+    var stop: ReconnectStop? {
+        if case .stopped(let stop) = self { return stop }
+        return nil
+    }
+
     /// What every surface of the app shows beside `state`. The supervisor
     /// hears of an attempt's end after the runtime state changed, so a try can
     /// still be listed during teardown, cleanup, a prompt or a connection;
@@ -102,6 +108,9 @@ final class ReconnectSupervisor {
         var connect: @MainActor (ProfileID, AttemptID, ReconnectPermit) async -> StartOutcome
         /// Ends this one attempt; does nothing when it is not current.
         var endAttempt: @MainActor (ProfileID, AttemptID) async -> Void
+        /// The sequence stopped by itself after at least one try that the
+        /// runtime admitted. Not for a try that waits for the user.
+        var gaveUp: @MainActor (ProfileID) -> Void = { _ in }
         var now: @MainActor () -> ReconnectClockReading = { .current() }
         var sleep: @Sendable (Duration) async throws -> Void = {
             try await Task.sleep(for: $0, clock: .continuous)
@@ -143,6 +152,8 @@ final class ReconnectSupervisor {
         let permit = ReconnectPermit()
         var triesUsed: Int
         var phase: Phase
+        /// Whether the runtime admitted a try since the count last started.
+        var hadTry = false
 
         func isTrying(_ attemptID: AttemptID) -> Bool {
             if case .trying(attemptID) = phase { return true }
@@ -279,6 +290,7 @@ final class ReconnectSupervisor {
         if record.requested.removeValue(forKey: attemptID) != nil {
             // Its first state proves that the runtime admitted it.
             record.armed = Armed(id: attemptID)
+            if record.sequence?.isTrying(attemptID) == true { record.sequence?.hadTry = true }
         }
         switch state {
         case .finalizingCredentials, .connected, .connectedWithPersistenceWarning:
@@ -312,6 +324,10 @@ final class ReconnectSupervisor {
             return
         }
         record.armed = nil
+        // The policy starts the count again too: this is a new drop.
+        if let lasted = report.connectedFor, lasted >= ReconnectPolicy.stableConnection {
+            record.sequence?.hadTry = false
+        }
         records[profileID] = record
 
         guard dependencies.isEnabled(profileID) else { return endSequence(profileID) }
@@ -418,7 +434,9 @@ final class ReconnectSupervisor {
     }
 
     private func stop(_ profileID: ProfileID, _ reason: ReconnectStop) {
+        let hadTry = records[profileID]?.sequence?.hadTry == true
         endSequence(profileID)
         statuses[profileID] = .stopped(reason)
+        if hadTry { dependencies.gaveUp(profileID) }
     }
 }

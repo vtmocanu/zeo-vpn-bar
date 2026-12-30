@@ -72,8 +72,9 @@ struct EngineSecretSnapshotTests {
             var entry = typed
             guard let secret = SecretEntry.take(&entry) else { Issue.record("credential missing"); return }
             #expect(entry.isEmpty)
-            let task = h.model.submitCredential(profileID: profile.id, slotID: slot, secret: secret, remember: slot == login)
-            await task?.value
+            // An answer counts only for the prompt as it is by now.
+            #expect(await eventually { h.model.promptedSlots(profile.id).first?.id == slot })
+            #expect(await h.model.answer(profile.id, slot: slot, secret: secret, remember: slot == login) == CredentialAnswerResult())
             // Keep a refusal, so the snapshot covers a filled object.
             await actions.track(profile.id) { .secretTooLong }
             snapshot(h.model, editor, actions)
@@ -124,7 +125,7 @@ struct EngineSecretSnapshotTests {
             }
         }
         #expect(declarations == names.count)
-        #expect(Set(names) == ["AppModel", "ProfileEditor", "PopoverActions", "ReconnectSupervisor", "ChecksModel", "NotificationDispatcher", "QuitSheet"])
+        #expect(Set(names) == ["AppModel", "ProfileEditor", "PopoverActions", "PromptSession", "ReconnectSupervisor", "ChecksModel", "NotificationDispatcher", "QuitSheet"])
     }
 
     @Test("a chosen certificate file keeps the passphrase out of the editor before, during, and after a failed and a good import")
@@ -197,7 +198,7 @@ struct EngineSecretSnapshotTests {
     /// It sees the same states, and its text must be the app's own.
     @Test("the notification dispatcher keeps nothing of a gateway sign-in form")
     func notificationDispatcherSnapshot() throws {
-        let dispatcher = NotificationDispatcher(delivery: NoNotificationDelivery())
+        let dispatcher = NotificationDispatcher(delivery: NoNotificationDelivery(), settle: {})
         let (profile, attempt) = (ProfileID(), AttemptID())
         let form = try GatewayChallengeUITests.form(error: Self.sentinels[0])
         dispatcher.handle { planner, _ in planner.profilesChanged([profile: "Work VPN"]) }

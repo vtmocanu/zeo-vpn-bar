@@ -59,6 +59,8 @@ public protocol ControlTransport: Sendable {
     /// Creates one profile, as the editor's Save does. A refusal arrives as
     /// ``ControlClientError/refused(_:)``.
     func createProfile(_ spec: ControlProfileSpec) throws(ControlClientError) -> ControlProfileCreated
+    /// Gives one profile, by exact ID or unique name, another name.
+    func renameProfile(_ selector: String, to newName: String) throws(ControlClientError) -> ControlProfileRenamed
     /// One profile's settings that are not secret, by exact ID or unique name.
     func showProfile(_ selector: String) throws(ControlClientError) -> ControlProfileSettings
     /// Runs a helper operation and reports each helper status through
@@ -103,9 +105,13 @@ public protocol ControlTransport: Sendable {
     func guardedQuit(attempt: String, deadline: ControlDeadline) throws(ControlClientError)
 }
 
-/// Transports that predate the tracked operations answer as an app that does
-/// not know them.
+/// Transports that predate the tracked operations or the rename answer as an
+/// app that does not know them.
 extension ControlTransport {
+    public func renameProfile(_ selector: String, to newName: String) throws(ControlClientError) -> ControlProfileRenamed {
+        throw .versionMismatch
+    }
+
     public func trackedConnect(
         profile: String,
         accepted: (String) -> Void,
@@ -359,6 +365,17 @@ public struct ControlSocketClient: ControlTransport {
             throw .protocolFailure
         }
         return created
+    }
+
+    public func renameProfile(_ selector: String, to newName: String) throws(ControlClientError) -> ControlProfileRenamed {
+        let connection = try open()
+        defer { close(connection) }
+        let deadline = ControlDeadline.after(seconds: answerTimeoutSeconds)
+        try send(ControlRequest(operation: .renameProfile, profile: selector, newName: newName), to: connection, deadline: deadline)
+        guard case .profileRenamed(let renamed) = try receive(from: connection, deadline: deadline) else {
+            throw .protocolFailure
+        }
+        return renamed
     }
 
     public func showProfile(_ selector: String) throws(ControlClientError) -> ControlProfileSettings {
