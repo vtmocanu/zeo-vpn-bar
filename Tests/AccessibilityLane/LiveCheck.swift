@@ -72,13 +72,20 @@ enum LiveCheck {
             let c = LiveContext(target, evidence: nil, clock: newClock(), cleanUp: LiveCleanUp())
             var value: CFTypeRef?
             // An app without a window says so with an empty list.
-            guard AXUIElementCopyAttributeValue(c.app, kAXWindowsAttribute as CFString, &value) == .success, value is [AXUIElement] else { return .notReady }
-            var window = "closed"
-            if let main = try c.mainWindow() {
-                guard let isMinimized = c.value(main, kAXMinimizedAttribute) as? Bool else { return .notReady }
+            guard AXUIElementCopyAttributeValue(c.app, kAXWindowsAttribute as CFString, &value) == .success, let windows = value as? [AXUIElement] else { return .notReady }
+            // Both answers come from this one list.
+            var window = "closed", menu = "closed"
+            for element in windows {
+                guard try c.identity(element, kAXTitleAttribute) == LiveContext.windowTitle else {
+                    if try c.identity(element, kAXRoleAttribute) != kAXSheetRole { menu = "open" }
+                    continue
+                }
+                guard window == "closed", let isMinimized = c.value(element, kAXMinimizedAttribute) as? Bool else { return .notReady }
                 window = isMinimized ? "minimized" : "open"
             }
-            let menu = try PopoverDriver(c: c).hasOtherWindow() ? "open" : "closed"
+            // Still the same process, and still the one that answers.
+            guard try LiveTarget.installed(app).pid == target.pid, target.servesItsSocket,
+                  NSRunningApplication(processIdentifier: target.pid)?.launchDate == launched else { return .notReady }
             print("app \(target.pid)-\(Int(launched.timeIntervalSince1970 * 1000)) menu \(menu) window \(window)")
             return .passed
         } catch { return .notReady }
