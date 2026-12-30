@@ -17,14 +17,15 @@ struct ServerKeyReviewTests {
 
     private static func profile(
         pins: [ServerPin] = [pin("B")], hosts: [String] = ["vpn.example.com"], portal: Bool = false, user: String = "user.a",
-        id: ProfileID = ProfileID()
+        leavingOut routes: [IPPrefix] = [], id: ProfileID = ProfileID()
     ) throws -> VPNProfile {
         try VPNProfile(
             id: id, displayName: "Work VPN", backend: .openConnect, endpoints: hosts.map { try VPNEndpoint(host: $0, port: 443) },
             backendExtension: .openConnect(OpenConnectSettings(
                 engineProtocol: portal ? .globalProtect : .anyConnect, gpEntry: portal ? .portal : nil, authGroup: nil,
                 username: VPNUsername(rawValue: user), serverPins: pins, clientIdentityID: nil
-            ))
+            )),
+            networkPolicyExtension: NetworkPolicy.leavingOut(routes)
         )
     }
 
@@ -47,7 +48,7 @@ struct ServerKeyReviewTests {
 
     @Test("an approval replaces the pin and nothing else, once, and connects")
     func approval() async throws {
-        let old = try Self.profile()
+        let old = try Self.profile(leavingOut: [#require(IPPrefix(rawValue: "198.51.100.0/24"))])
         let h = try await Self.harness(old, shows: Self.pin("C"))
         defer { try? FileManager.default.removeItem(at: h.base) }
         let review = try await Self.finishedLook(h, old)
@@ -83,13 +84,15 @@ struct ServerKeyReviewTests {
         #expect(try await h.model.profileStore.profile(id: old.id) == old)
     }
 
-    @Test("a profile that changed meanwhile is not overwritten, and nothing connects")
-    func changedMeanwhile() async throws {
+    @Test("a profile that changed meanwhile is not overwritten, and nothing connects", arguments: [false, true])
+    func changedMeanwhile(onlyRoutes: Bool) async throws {
         let old = try Self.profile()
         let h = try await Self.harness(old, shows: Self.pin("C"))
         defer { try? FileManager.default.removeItem(at: h.base) }
         let review = try await Self.finishedLook(h, old)
-        let newer = try Self.profile(user: "user.b", id: old.id)
+        let newer = onlyRoutes
+            ? try Self.profile(leavingOut: [#require(IPPrefix(rawValue: "198.51.100.0/24"))], id: old.id)
+            : try Self.profile(user: "user.b", id: old.id)
         try await h.model.profileStore.upsert(newer)
         #expect(await review.approve() == false)
         #expect(review.phase == .refused(.profileStore(.profileChanged)))
@@ -113,6 +116,26 @@ struct ServerKeyReviewTests {
             try Self.profile(hosts: ["vpn.example.com", "backup.example.com"]), try Self.profile(portal: true),
             try UIFixtures.profile("Lab"),
         ] { #expect(ServerKeyReview(model: h.model, profile: other) == nil) }
+    }
+
+    /// Reconnect, the command line and everything else have no way to a look.
+    @Test("only the editor's save and the review on the profile's page look at a server")
+    func whatStartsALook() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let sources = root.appendingPathComponent("Sources")
+        var users: [String: Set<String>] = [:]
+        let files = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+        for case let file as URL in files where file.pathExtension == "swift" {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            for call in [".lookAtServerKey(", "ServerKeyLooker()", " ServerKeyReview(", ".save(passphrase: ", ".saveAndConnect(passphrase: "] where text.contains(call) {
+                users[call, default: []].insert(file.lastPathComponent)
+            }
+        }
+        #expect(users[".lookAtServerKey("] == ["ProfileEditor.swift", "ServerKeyReview.swift"])
+        #expect(users["ServerKeyLooker()"] == ["AppComposition.swift"])
+        #expect(users[" ServerKeyReview("] == ["ProfileDetailView.swift"])
+        #expect(users[".save(passphrase: "] == ["ProfileEditorView.swift"])
+        #expect(users[".saveAndConnect(passphrase: "] == ["ProfileEditorView.swift"])
     }
 
     @Test("the command line's text points to the app, and only for a refused key")

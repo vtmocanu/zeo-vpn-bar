@@ -40,7 +40,7 @@ private final class LookGateway: @unchecked Sendable {
     func seen() throws -> Seen {
         try #require(done.wait(timeout: .now() + 15) == .success)
         return Seen(applicationBytes: fake_gateway_request_bytes(pointer), stage: fake_gateway_stage(pointer),
-                    clientCertificate: fake_gateway_client_authenticated(pointer) == 1)
+                    clientCertificate: fake_gateway_client_certificate_seen(pointer) == 1)
     }
 }
 

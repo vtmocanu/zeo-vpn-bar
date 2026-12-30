@@ -30,6 +30,8 @@ private struct GatewayStep: Sendable {
     var expected: [String] = []
     var status = 200
     var forbidden: [String] = []
+    /// Answers with a redirect to this address, without a body.
+    var location: String?
 }
 
 private final class FixtureIOResult: @unchecked Sendable {
@@ -134,7 +136,11 @@ private final class GatewayFixture: @unchecked Sendable {
                     if forbidden.withCString({ fake_gateway_request_contains(self.pointer, $0) }) == 1 { result = -EINVAL }
                 }
                 if result != 0 { break }
-                result = step.xml.withCString { fake_gateway_respond_status(self.pointer, Int32(step.status), $0) }
+                if let location = step.location {
+                    result = fake_gateway_cstp_response(self.pointer, 302, "Location: \(location)\r\nContent-Length: 0\r\nConnection: close\r\n")
+                } else {
+                    result = step.xml.withCString { fake_gateway_respond_status(self.pointer, Int32(step.status), $0) }
+                }
                 if result != 0 { break }
             }
             self.complete(result)
@@ -437,6 +443,87 @@ private func readEvent(from runner: RunnerFixture, includeDiagnostics: Bool = fa
     }
     try runner.finish()
     try gateway.finish()
+}
+
+/// Makes the gateway ask for a client certificate, and returns the file with
+/// the one it accepts. Its folder goes with `directory`.
+private func clientIdentity(for gateway: GatewayFixture, in directory: URL) throws -> RunnerFilePath {
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    let path = directory.appendingPathComponent("client.p12").path
+    try #require(path.withCString { path in
+        "fixture-passphrase".withCString { fake_gateway_require_identity(gateway.pointer, path, $0) }
+    } == 0)
+    return try #require(RunnerFilePath(rawValue: path))
+}
+
+private func expectPinMismatch(from runner: RunnerFixture) throws {
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .failed(let code): #expect(code == .pinMismatch)
+    case .succeeded: Issue.record("another key produced success")
+    case .form: Issue.record("another key reached authentication")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
+    }
+}
+
+/// PRD #118: the key that the look saw is approved, then the server gets
+/// another one. Neither the password nor the client certificate is sent.
+@Test func aKeySwappedAfterTheLookGetsNoPasswordAndNoClientCertificate() throws {
+    let gateway = try GatewayFixture(rsa: true)
+    defer { withExtendedLifetime(gateway) {} }
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("runner-identity-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let certificate = try clientIdentity(for: gateway, in: directory)
+    gateway.start(expectRejectedTLS: true)
+    let look = ServerKeyLook.run(try VPNEndpoint(host: gateway.host, port: Int(gateway.port)))
+    var approved: ServerPin?
+    if case .serverKey(let sighting) = consume look { approved = sighting.pin }
+    try gateway.finish()
+    #expect(approved == gateway.pin)
+
+    try #require(fake_gateway_rotate_server_key(gateway.pointer) >= 0)
+    let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.start(expectRejectedTLS: true)
+    runner.start()
+    try sendStart(to: runner, gateway: gateway, pin: try #require(approved), certificatePath: certificate,
+                  certificatePassphrase: "fixture-passphrase")
+    try expectPinMismatch(from: runner)
+    try runner.finish()
+    try gateway.finish()
+    #expect(fake_gateway_client_certificate_seen(gateway.pointer) == 0)
+}
+
+/// The library sends the filled form again to the host that an answer to the
+/// password names, so the pin has to stop that connection too.
+@Test(arguments: [false, true])
+func aRedirectToAnotherKeyGetsNoPasswordAndNoClientCertificate(afterThePassword: Bool) throws {
+    let gateway = try GatewayFixture(rsa: true)
+    defer { withExtendedLifetime(gateway) {} }
+    let other = try GatewayFixture(rsa: true)
+    defer { withExtendedLifetime(other) {} }
+    #expect(gateway.pin != other.pin)
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("runner-identity-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let certificate = try clientIdentity(for: gateway, in: directory)
+    fake_gateway_request_client_certificate(other.pointer)
+    let redirect = "https://\(other.host):\(other.port)/"
+    gateway.start(script: afterThePassword
+        ? [GatewayStep(xml: loginXML), GatewayStep(xml: "", expected: ["fixture-password"], location: redirect)]
+        : [GatewayStep(xml: "", location: redirect)])
+    other.start(expectRejectedTLS: true)
+    let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    runner.start()
+    try sendStart(to: runner, gateway: gateway, certificatePath: certificate, certificatePassphrase: "fixture-passphrase")
+    try expectPinMismatch(from: runner)
+    try runner.finish()
+    try gateway.finish()
+    try other.finish()
+    // The approved server did get the certificate, the other one did not.
+    #expect(fake_gateway_client_certificate_seen(gateway.pointer) == 1)
+    #expect(fake_gateway_client_certificate_seen(other.pointer) == 0)
 }
 
 @Test func cancelAsFirstFrameReturnsCancelled() throws {

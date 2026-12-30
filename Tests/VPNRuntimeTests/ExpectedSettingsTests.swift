@@ -6,15 +6,22 @@ import VPNRuntime
 /// A start that names the version of the profile it is meant for (PRD #118).
 @Suite("Start of an expected version")
 struct ExpectedSettingsTests {
-    @Test(.timeLimit(.minutes(1)))
-    func anEditBeforeTheStartIsRefusedWithoutAnAttempt() async throws {
+    enum Edit: CaseIterable { case server, routes }
+
+    @Test(.timeLimit(.minutes(1)), arguments: Edit.allCases)
+    func anEditBeforeTheStartIsRefusedWithoutAnAttempt(edit: Edit) async throws {
         let approved = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
         let h = try await RuntimeHarness.make(profiles: [approved])
         try await h.saveCredential(RuntimeFixtures.secretA, profileID: approved.id, slot: login)
         let operationsBefore = h.backend.operations
-        try await h.profileStore.upsert(
-            try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA, host: "other.example.com")
+        let route = try #require(IPPrefix(rawValue: "198.51.100.0/24"))
+        try await h.profileStore.upsert(switch edit {
+        case .server: try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA, host: "other.example.com")
+        case .routes: try VPNProfile(
+            id: approved.id, displayName: approved.displayName, backend: approved.backend, endpoints: approved.endpoints,
+            backendExtension: approved.backendExtension, networkPolicyExtension: NetworkPolicy(excludedRoutes: [route])
         )
+        })
         await #expect(throws: RuntimeError.settingsChanged) {
             try await h.coordinator.connect(profileID: approved.id, expecting: approved)
         }

@@ -27,7 +27,7 @@ struct fake_gateway {
     gnutls_x509_crt_t cert;
     gnutls_x509_privkey_t ca_key;
     gnutls_x509_crt_t ca;
-    int require_client, client_authenticated;
+    int require_client, client_authenticated, client_certificate_seen;
     const char *priorities; /* NULL uses the library's default */
     gnutls_x509_privkey_t second_key;
     gnutls_x509_crt_t second_cert;
@@ -212,6 +212,8 @@ int fake_gateway_read_request(fake_gateway *g)
     gnutls_handshake_set_timeout(g->session, 10000);
     atomic_store(&g->stage, 3); /* TLS handshake */
     do { r = gnutls_handshake(g->session); } while (r == GNUTLS_E_INTERRUPTED);
+    unsigned sent = 0;
+    if (gnutls_certificate_get_peers(g->session, &sent) && sent) g->client_certificate_seen = 1;
     if (r < 0) return r;
     if (g->require_client) {
         unsigned count = 0, status = 0;
@@ -294,6 +296,7 @@ int fake_gateway_ca_trusted(const fake_gateway *g)
 }
 
 int fake_gateway_client_authenticated(const fake_gateway *g) { return g->client_authenticated; }
+int fake_gateway_client_certificate_seen(const fake_gateway *g) { return g->client_certificate_seen; }
 
 static int require_identity(fake_gateway *g, const char *path, const char *passphrase, int legacy)
 {
@@ -642,6 +645,7 @@ int fake_gateway_rotate_server_key(fake_gateway *g)
     if ((result = gnutls_x509_privkey_generate(g->key, g->key_algorithm, g->key_bits, 0)) < 0) return result;
     if ((result = make_certificate(&g->cert, g->key, "CN=localhost", g->ca, g->ca_key, 0)) < 0) return result;
     if ((result = gnutls_certificate_allocate_credentials(&g->credentials)) < 0) return result;
+    if ((result = gnutls_certificate_set_x509_trust(g->credentials, &g->ca, 1)) < 0) return result;
     gnutls_x509_crt_t chain[] = {g->cert, g->ca};
     return gnutls_certificate_set_x509_key(g->credentials, chain, 2, g->key);
 }

@@ -23,6 +23,8 @@ int fake_gateway_require_identity(fake_gateway *gateway, const char *path, const
  * Kept separate so existing PBES2 runner fixtures retain their exact export. */
 int fake_gateway_require_legacy_identity(fake_gateway *gateway, const char *path, const char *passphrase);
 int fake_gateway_client_authenticated(const fake_gateway *gateway);
+/* 1 once a client sent any certificate, accepted or not. */
+int fake_gateway_client_certificate_seen(const fake_gateway *gateway);
 /* A monitor accepts and immediately closes TCP connections, without TLS.
  * Used only on a gateway with no scripted worker. Stop joins the monitor. */
 int fake_gateway_monitor_start(fake_gateway *gateway);
@@ -35,6 +37,7 @@ int fake_gateway_gp_tunnel_response(fake_gateway *gateway);
 int fake_gateway_stop_listening(fake_gateway *gateway);
 void fake_gateway_emit_progress(void *callbacks, int message_class, const char *secret);
 int fake_gateway_stage(const fake_gateway *gateway);
+/* The next connection sees another key; fake_gateway_pin keeps the first. */
 int fake_gateway_rotate_server_key(fake_gateway *gateway);
 /* Asks for a client certificate; a client without one is refused. */
 void fake_gateway_request_client_certificate(fake_gateway *gateway);
