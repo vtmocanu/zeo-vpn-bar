@@ -30,6 +30,9 @@ struct CheckFailures: Equatable, Sendable {
         rows = rows.filter { checks.contains($0.value.check) }
     }
 
+    /// The next result of the check is its first.
+    mutating func forget(_ id: CheckID) { rows[id] = nil }
+
     /// Call with the results of one check in the order of its runs. Two
     /// requests can share a run: its result counts once.
     mutating func count(_ result: CheckResult, of check: CheckDefinition) {

@@ -3,13 +3,19 @@ import ProfileStore
 import SwiftUI
 import VPNCore
 
-/// The user's checks of this Mac: what each one tests, and what it last saw.
-/// The window's detail column scrolls it.
+/// The user's checks of this Mac and of each VPN: what each one tests, and what
+/// it last saw. The window's detail column scrolls it.
 struct ChecksPageView: View {
+    struct VPN: Identifiable, Equatable {
+        let id: ProfileID
+        let name: String
+    }
+
     let model: ChecksModel
+    /// Every VPN, in the sidebar's order.
+    var vpns: [VPN] = []
     /// Opens the form for a check, or for a new one.
-    let openForm: (CheckDefinition?) -> Void
-    @State private var deleting: CheckDefinition?
+    let openForm: (CheckFormRequest) -> Void
     @State private var confirmingStartOver = false
 
     var body: some View {
@@ -21,21 +27,15 @@ struct ChecksPageView: View {
             }
             switch model.state {
             case nil: ProgressView()
-            case .ready(let checks)?: list(checks)
+            case .ready?: lists
             case .unreadable?: unreadable
             case .newerVersion?:
-                note("Your checks were saved by a newer version of Zeo VPN Bar. Update the app to use them. The file has not been changed, and no check runs.")
+                CheckNote("Your checks were saved by a newer version of Zeo VPN Bar. Update the app to use them. The file has not been changed, and no check runs.")
             case .blocked?:
-                note("The checks file could not be read, and the app cannot tell what is in it. It has not been changed, and no check runs. Look for checks.json in the app's Application Support folder.")
+                CheckNote("The checks file could not be read, and the app cannot tell what is in it. It has not been changed, and no check runs. Look for checks.json in the app's Application Support folder.")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .confirmationDialog("Delete this check?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { check in
-            Button("Delete Check", role: .destructive) { Task { await model.delete(check) } }
-            Button("Cancel", role: .cancel) {}
-        } message: { check in
-            Text(verbatim: CheckDisplay(check).title)
-        }
     }
 
     private var header: some View {
@@ -47,8 +47,8 @@ struct ChecksPageView: View {
                 Spacer(minLength: 0)
                 Button("Run All Now") { Task { await model.runAll() } }
                     .disabled(model.checks.isEmpty)
-                Button("New Check…") { openForm(nil) }
-                    .disabled(!model.canAdd)
+                Button("New Check…") { openForm(CheckFormRequest()) }
+                    .disabled(!model.canAdd(to: .thisMac))
             }
             Text("Tests you define, with the result you expect. Each row says exactly what was tested; a pass claims nothing more than that. Checks only read and never change this Mac.")
                 .foregroundStyle(.secondary)
@@ -56,34 +56,56 @@ struct ChecksPageView: View {
         }
     }
 
+    /// The VPNs that have checks. Those of a VPN that is not listed show
+    /// nowhere, and do not run.
+    private var groups: [VPN] {
+        let profiles = model.profiles
+        return vpns.filter { profiles.contains($0.id) }
+    }
+
     @ViewBuilder
-    private func list(_ checks: [CheckDefinition]) -> some View {
-        if checks.isEmpty {
-            note("No checks yet. A new check runs only when you ask, unless you give it a schedule.")
-        } else {
-            // Every minute, for "last run".
-            TimelineView(.periodic(from: .now, by: 60)) { context in
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(checks, id: \.id) { check in
-                        if check.id != checks.first?.id { Divider() }
-                        CheckRowView(row: CheckRowDisplay(
-                            check, last: model.lastRuns[check.id], isRunning: model.running[check.id] != nil, now: max(context.date, .now)
-                        )) {
-                            Button("Try It Now") { Task { await model.run(check) } }
-                                .disabled(model.running[check.id] != nil)
-                            Button("Edit…") { openForm(check) }
-                            Button("Delete…", role: .destructive) { deleting = check }
-                        }
-                        .background(CheckRowProbe(model: model, run: model.running[check.id] == nil ? model.lastRuns[check.id] : nil))
-                    }
-                }
-                .pageCard()
-            }
-            if checks.count >= CheckStore.maximumChecks {
-                note("The list is full: at most \(CheckStore.maximumChecks) checks.")
+    private var lists: some View {
+        let groups = groups, own = model.checks(of: .thisMac)
+        if let summary = ChecksSummary(model).text { Text(verbatim: summary).fontWeight(.medium) }
+        ForEach(groups) { vpn in
+            let scope = CheckDefinition.Scope.profile(vpn.id)
+            group(vpn.name, "runs while connected", add: { openForm(CheckFormRequest(scope: scope, vpn: vpn.name)) }, scope: scope) {
+                openForm(CheckFormRequest(check: $0, vpn: vpn.name))
             }
         }
-        note("macOS may ask whether Zeo VPN Bar may find devices on your local network. Without that permission, checks of local addresses may fail.")
+        if !groups.isEmpty, !own.isEmpty {
+            group("This Mac", "runs while the app is open", scope: .thisMac) { openForm(CheckFormRequest(check: $0)) }
+        } else if groups.isEmpty, !own.isEmpty {
+            CheckListView(model: model, scope: .thisMac) { openForm(CheckFormRequest(check: $0)) }
+        } else if own.isEmpty {
+            CheckNote("No checks of this Mac yet. A new check runs only when you ask, unless you give it a schedule.")
+        }
+        if groups.isEmpty, !vpns.isEmpty {
+            CheckNote("A VPN can have checks of its own, which use only its tunnel. Add them under Checks when you edit the VPN.")
+        }
+        CheckNote("macOS may ask whether Zeo VPN Bar may find devices on your local network. Without that permission, checks of local addresses may fail.")
+    }
+
+    private func group(
+        _ title: String, _ when: String, add: (() -> Void)? = nil, scope: CheckDefinition.Scope, edit: @escaping (CheckDefinition) -> Void
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(verbatim: title)
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Text(verbatim: "· " + when)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                if let add {
+                    Button("New Check…", action: add)
+                        .controlSize(.small)
+                        .disabled(!model.canAdd(to: scope))
+                        .accessibilityLabel(Text(verbatim: "New check for " + title))
+                }
+            }
+            CheckListView(model: model, scope: scope, edit: edit)
+        }
     }
 
     private var unreadable: some View {
@@ -99,18 +121,74 @@ struct ChecksPageView: View {
             Text("A copy of the damaged file is kept beside it.")
         }
     }
+}
 
-    private func note(_ text: String) -> some View {
+struct CheckNote: View {
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
         Text(verbatim: text)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
     }
 }
 
+/// The checks of this Mac or of one VPN, with their last results.
+struct CheckListView: View {
+    let model: ChecksModel
+    let scope: CheckDefinition.Scope
+    /// Nil leaves out what changes a check.
+    var edit: ((CheckDefinition) -> Void)?
+    @State private var deleting: CheckDefinition?
+
+    var body: some View {
+        let checks = model.checks(of: scope)
+        VStack(alignment: .leading, spacing: 8) {
+            // Every minute, for "last run".
+            TimelineView(.periodic(from: .now, by: 60)) { context in
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(checks, id: \.id) { check in
+                        if check.id != checks.first?.id { Divider() }
+                        CheckRowView(row: CheckRowDisplay(check, in: model, now: max(context.date, .now))) {
+                            Button("Try It Now") { Task { await model.run(check) } }
+                                .disabled(model.isRunning(check))
+                            if let edit {
+                                Button("Edit…") { edit(check) }
+                                Button("Delete…", role: .destructive) { deleting = check }
+                            }
+                        }
+                        .background(CheckRowProbe(model: model, run: model.running[check.id] == nil ? model.lastRuns[check.id] : nil))
+                    }
+                }
+                .pageCard()
+            }
+            if edit != nil, let limit = model.limit(reachedBy: scope) { CheckNote(limit) }
+        }
+        .confirmationDialog("Delete this check?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { check in
+            Button("Delete Check", role: .destructive) { Task { await model.delete(check) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { check in
+            Text(verbatim: CheckDisplay(check).title)
+        }
+    }
+}
+
 /// The form that is open: for this check, or for a new one.
 struct CheckFormRequest: Identifiable {
     let id = UUID()
-    let check: CheckDefinition?
+    var check: CheckDefinition?
+    /// For a new check.
+    var scope = CheckDefinition.Scope.thisMac
+    /// The VPN's name, for the form's title.
+    var vpn: String?
+}
+
+extension CheckFormView {
+    init(model: ChecksModel, request: CheckFormRequest) {
+        self.init(model: model, check: request.check, scope: request.scope, vpn: request.vpn)
+    }
 }
 
 /// The way to the checks on a page without a sidebar: they can run there too.
@@ -164,7 +242,7 @@ struct ChecksSheetContent: View {
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                ChecksPageView(model: model) { form = CheckFormRequest(check: $0) }
+                ChecksPageView(model: model) { form = $0 }
                     .padding(24)
             }
             Divider()
@@ -178,7 +256,7 @@ struct ChecksSheetContent: View {
         }
         .frame(minWidth: 560, idealWidth: 620, minHeight: 400, idealHeight: 520)
         .sheet(item: $form) {
-            CheckFormView(model: model, check: $0.check)
+            CheckFormView(model: model, request: $0)
                 .modifier(QuitQuestionSheet(model: app))
         }
     }
@@ -257,7 +335,7 @@ struct CheckRowView<Buttons: View>: View {
         case .pass?: return "checkmark.circle.fill"
         case .failed?: return "xmark.circle.fill"
         case .observed?: return "info.circle"
-        case nil: return "circle.dashed"
+        case nil: return row.isSkipped ? "minus.circle" : "circle.dashed"
         }
     }
 

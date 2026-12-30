@@ -7,6 +7,8 @@ import VPNCore
 struct CheckFormView: View {
     let model: ChecksModel
     let check: CheckDefinition?
+    /// The name of the VPN whose check it is.
+    let vpn: String?
     @State private var form: CheckForm
     @State private var problem: CheckForm.Problem?
     /// The run of what is typed; any change of the form ends it.
@@ -23,18 +25,20 @@ struct CheckFormView: View {
         case none
         case running
         case ended(CheckResultDisplay)
+        case skipped(CheckSkip)
     }
 
-    init(model: ChecksModel, check: CheckDefinition?) {
+    init(model: ChecksModel, check: CheckDefinition?, scope: CheckDefinition.Scope = .thisMac, vpn: String? = nil) {
         self.model = model
         self.check = check
-        opened = check.map(CheckForm.init) ?? CheckForm()
+        self.vpn = vpn
+        opened = check.map(CheckForm.init) ?? CheckForm(scope: scope)
         _form = State(initialValue: opened)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(check == nil ? "New check" : "Edit check")
+            Text(verbatim: (check == nil ? "New check" : "Edit check") + (vpn.map { " for " + $0 } ?? ""))
                 .font(.title2.bold())
                 .accessibilityAddTraits(.isHeader)
                 .padding(.horizontal, 28)
@@ -62,7 +66,7 @@ struct CheckFormView: View {
         VStack(alignment: .leading, spacing: 18) {
             EditorGroup(title: "What to test") {
                 Picker("What to test", selection: $form.subject) {
-                    ForEach(CheckForm.Subject.allCases, id: \.self) { Text(verbatim: $0.title).tag($0) }
+                    ForEach(form.subjects, id: \.self) { Text(verbatim: $0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -74,6 +78,7 @@ struct CheckFormView: View {
                     field("Port", text: $form.port, .port)
                         .frame(width: 110)
                 }
+                if form.needsResolver { field("Resolver to ask for the host's address", text: $form.resolver, .resolver) }
             case .resolver:
                 field("Resolver address", text: $form.resolver, .resolver)
                 field("Name", text: $form.name, .name)
@@ -153,6 +158,8 @@ struct CheckFormView: View {
                 ProgressView().controlSize(.small)
                 Text("Test run…")
             }
+        case .skipped(let reason):
+            Text(verbatim: "Test run: " + reason.text)
         case .ended(let result):
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: "Test run: " + CheckRowDisplay.verdict(result))
@@ -197,10 +204,14 @@ struct CheckFormView: View {
         trialNumber = number
         trial = .running
         Task {
-            let result = await model.tryOut(draft, trial: number)
+            let outcome = await model.tryOut(draft, trial: number)
             // Not the result of an older form.
             guard number == trialNumber else { return }
-            trial = result.map { .ended(CheckResultDisplay(draft, observation: $0.observation, elapsed: $0.elapsed)) } ?? .none
+            switch outcome {
+            case .finished(let result): trial = .ended(CheckResultDisplay(draft, observation: result.observation, elapsed: result.elapsed))
+            case .skipped(let reason): trial = .skipped(reason)
+            case .busy, .cancelled: trial = .none
+            }
         }
     }
 

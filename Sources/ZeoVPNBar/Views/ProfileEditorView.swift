@@ -10,11 +10,13 @@ extension ProfileEditor: Identifiable {}
 enum ProfileEditorTab: CaseIterable, Hashable {
     case general
     case signInAndTrust
+    case checks
 
     var title: String {
         switch self {
         case .general: "General"
         case .signInAndTrust: "Sign-in and trust"
+        case .checks: "Checks"
         }
     }
 
@@ -150,6 +152,7 @@ struct ProfileEditorView: View {
         switch item {
         case .general: general
         case .signInAndTrust: signInAndTrust
+        case .checks: EditorChecksTab(editor: editor)
         }
     }
 

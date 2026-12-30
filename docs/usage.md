@@ -45,7 +45,7 @@ A profile's page starts with a status card. It says what is happening, why, and 
 
 In the window you can:
 
-- Create a profile: name, engine (OpenConnect or OpenVPN, fixed once created), and one to sixteen servers in the order they are tried, each with its own port. The editor has two tabs. General holds the name, the protocol, the GlobalProtect entry, the servers and the username; Sign-in and trust holds the authentication group, the client certificate and the server pins. Move a server with its up and down buttons or by dragging its handle; the first row is labelled First and the others Backup. An invalid entry is marked as you type, with its error under the field, and the footer counts the marked fields; Save keeps the editor open until they are fixed. Editing a profile can change everything but the engine.
+- Create a profile: name, engine (OpenConnect or OpenVPN, fixed once created), and one to sixteen servers in the order they are tried, each with its own port. The editor has three tabs. General holds the name, the protocol, the GlobalProtect entry, the servers and the username; Sign-in and trust holds the authentication group, the client certificate and the server pins; Checks holds the [checks of this VPN](#checks-of-a-vpn), once the profile is saved. Move a server with its up and down buttons or by dragging its handle; the first row is labelled First and the others Backup. An invalid entry is marked as you type, with its error under the field, and the footer counts the marked fields; Save keeps the editor open until they are fixed. Editing a profile can change everything but the engine.
 - Choose the profile's menu bar letter, on the General tab: 1 or 2 letters or digits. While the field is empty, it shows the letter the profile gets by itself. Two profiles cannot be given the same letter. If your choice is the letter another profile got by itself, that profile gets another one.
 - Save and connect: saves the profile, selects it, and connects once its settings check finishes. If Connect is not available, the profile stays saved and its page shows why. If you asked for another profile in the popover while the editor was open, the window shows that one instead; the saved profile still connects. A profile with an active attempt offers Save only.
 - Delete a profile, after a confirmation, which stops any attempt and moves it out of the catalog into a pending-deletion tombstone right away; removing its saved credentials and helper lease runs afterward, so a saved credential can outlive the deleted profile until that cleanup finishes. Until then the profile is under Pending deletion in the sidebar, with the outcome of each step and Retry Cleanup.
@@ -91,6 +91,28 @@ What a result does not say:
 While there is no sidebar, on the setup page and while the profiles need attention, **Checks…** at the bottom of the window opens the same page.
 
 A check only reads. It never connects or disconnects a VPN, and never changes DNS or routes.
+
+### Checks of a VPN
+
+A VPN can have checks of its own, at most 16, and 48 for all VPNs together. This Mac keeps its own 16. Add them on the **Checks** tab when you edit the VPN; each one is saved at once, also if you then cancel the editor. The Checks page shows them in a group for each VPN, and the VPN's own page shows them too.
+
+Such a check uses only this VPN's tunnel, and never another way. It can ask a resolver, or open a connection. A connection to a name needs the address of the resolver to ask, because this Mac's own resolver could send the name outside the VPN. The name is sent unencrypted, so the VPN's network can read it.
+
+A check with a schedule runs once after the VPN connects, and then on its schedule while it stays connected. The run after connecting shows its result, but does not count towards the two failed runs of a notification. A check without a schedule runs only when you ask.
+
+**Skipped** is not a failure. It never marks the icon and never notifies. When the VPN disconnects or its tunnel breaks, its checks are skipped at once, and a failure they had is forgotten. A check is skipped while:
+
+- the VPN is not connected, or its tunnel is not ready, for example while it reconnects;
+- this version of the app sends no traffic through a VPN. That is so in every normal build today;
+- the VPN has no route to the address;
+- the address is an IPv6 address.
+
+What a result does not say:
+
+- A pass means that the host was reached through this VPN. Another program can use another way to the same address, for example a second VPN with a more exact route.
+- A network filter of another program can take over a connection before the way is chosen.
+
+Deleting a VPN deletes its checks. Restoring the profiles from a backup removes the checks of every VPN and keeps those of this Mac. While a VPN has a check, a version of the app from before these checks runs no checks at all, and leaves the file alone.
 
 ## Automatic reconnect
 

@@ -35,6 +35,10 @@ final class ChecksModel {
     /// Nil until the file has been read.
     private(set) var state: CheckStore.State?
     private(set) var lastRuns: [CheckID: LastRun] = [:]
+    /// The VPNs' tunnels as last told; a missing one is not connected.
+    private var tunnels: [ProfileID: TunnelState] = [:]
+    /// Checks that a usable tunnel could not carry at their last run.
+    private var skips: [CheckDefinition: CheckSkip] = [:]
     /// Checks with a run that was asked for here or by the schedule.
     private(set) var running: [CheckID: Int] = [:]
     private(set) var problem: Problem?
@@ -56,8 +60,15 @@ final class ChecksModel {
     @ObservationIgnored private var lastOperation: Task<Void, Never>?
     @ObservationIgnored private var lastTrial: UInt64 = 0
     @ObservationIgnored private var timer: Task<Void, Never>?
-    /// The scheduled rounds are handed to the runner, and counted, one after
-    /// the other.
+    /// The runner hears of the tunnels in this order. A VPN's run waits for it,
+    /// so it never starts in a state that the runner does not know yet.
+    @ObservationIgnored private var lastTunnel: Task<Void, Never>?
+    /// The VPNs' rounds, one VPN at a time, so that a round of this Mac waits
+    /// for one of them at most.
+    @ObservationIgnored private var tunnelRounds: [TunnelRound] = []
+    @ObservationIgnored private var tunnelRound: Task<Void, Never>?
+    /// The scheduled rounds of this Mac are handed to the runner, and counted,
+    /// one after the other.
     @ObservationIgnored private var lastRequest: Task<AsyncStream<(check: CheckDefinition, outcome: CheckRunOutcome)>, Never>?
     @ObservationIgnored private var lastRound: Task<Void, Never>?
     /// The clock and the wait; tests replace them before ``start()``.
@@ -71,20 +82,43 @@ final class ChecksModel {
         self.runner = runner
     }
 
-    /// This Mac's checks. A VPN's checks are not shown and not run yet
-    /// (PRD #53).
+    /// The checks of this Mac and of every VPN.
     var checks: [CheckDefinition] {
-        if case .ready(let checks)? = state { return checks.filter { $0.scope == .thisMac } }
+        if case .ready(let checks)? = state { return checks }
         return []
+    }
+
+    func checks(of scope: CheckDefinition.Scope) -> [CheckDefinition] { checks.filter { $0.scope == scope } }
+
+    /// Why a VPN's check has no result now. Nil for a check that ran, or that
+    /// can run and did not yet.
+    func skip(of check: CheckDefinition) -> CheckSkip? {
+        guard let profile = check.scope.profile else { return nil }
+        if case .unavailable(let reason) = tunnel(of: profile) { return reason }
+        return skips[check]
+    }
+
+    private func tunnel(of profile: ProfileID) -> TunnelState { tunnels[profile] ?? .unavailable(.notConnected) }
+
+    private func path(for check: CheckDefinition) -> TunnelPath? {
+        if let profile = check.scope.profile, case .usable(let path) = tunnel(of: profile) { return path }
+        return nil
     }
 
     /// The checks whose last result is failed, runs by hand included. Unlike
     /// ``failing``, one result is enough, and the next pass ends it.
     var failedChecks: Set<CheckID> { Set(lastRuns.filter { $0.value.result.verdict == .failed }.keys) }
 
-    var canAdd: Bool {
-        if case .ready? = state { return checks.count < CheckStore.maximumChecks }
-        return false
+    func canAdd(to scope: CheckDefinition.Scope) -> Bool {
+        guard case .ready? = state else { return false }
+        return limit(reachedBy: scope) == nil
+    }
+
+    /// The limit that keeps another check out, in words.
+    func limit(reachedBy scope: CheckDefinition.Scope) -> String? {
+        if checks(of: scope).count >= CheckStore.maximumChecks { return "The list is full: at most \(CheckStore.maximumChecks) checks." }
+        guard scope != .thisMac, checks.count(where: { $0.scope != .thisMac }) >= CheckStore.maximumProfileChecks else { return nil }
+        return "Your VPNs have \(CheckStore.maximumProfileChecks) checks together, which is the most."
     }
 
     // MARK: The list
@@ -110,6 +144,17 @@ final class ChecksModel {
             guard let index = checks.firstIndex(of: check) else { throw Problem.changedMeanwhile }
             checks.remove(at: index)
         }
+    }
+
+    /// Removes the checks of VPNs that do not exist any more.
+    func removeChecks(of profiles: Set<ProfileID>) async {
+        guard !self.profiles.isDisjoint(with: profiles) else { return }
+        _ = await change { checks in checks.removeAll { $0.scope.profile.map(profiles.contains) == true } }
+    }
+
+    /// The VPNs that have checks.
+    var profiles: Set<ProfileID> {
+        Set(checks.compactMap(\.scope.profile))
     }
 
     /// Puts an unreadable file aside and begins with no checks.
@@ -168,30 +213,80 @@ final class ChecksModel {
         state = new
         let checks = checks
         lastRuns = lastRuns.filter { checks.contains($0.value.check) }
+        // By version: a changed check was not skipped yet.
+        skips = skips.filter { checks.contains($0.key) }
         failures.keep(checks)
         failuresWereCounted()
         let start = now()
         var next: [CheckDefinition: ContinuousClock.Instant] = [:]
         for check in checks {
-            guard let schedule = check.schedule else { continue }
-            next[check] = due[check] ?? start.advanced(by: .seconds(schedule.rawValue * 60))
+            guard check.schedule != nil, canRun(check) else { continue }
+            next[check] = due[check] ?? start.advanced(by: check.interval)
         }
         due = next
         await runner.use(checks)
         setTimer()
     }
 
+    // MARK: Tunnels
+
+    /// Takes the state of a VPN's tunnel. Everything about its checks is up to
+    /// date when this returns; the runner hears of it right after.
+    ///
+    /// When a period begins, the checks with a schedule run once. That run shows
+    /// its result but does not count towards a failure to notify about: names
+    /// and routes can need a moment.
+    func use(_ state: TunnelState, for profile: ProfileID) {
+        guard tunnel(of: profile) != state else { return }
+        tunnels[profile] = state
+        let checks = checks(of: .profile(profile))
+        // Nothing of the earlier period holds any more, also in a new one.
+        for check in checks { forget(check) }
+        failuresWereCounted()
+        let earlier = lastTunnel
+        lastTunnel = Task { [runner] in
+            await earlier?.value
+            await runner.use(state, for: profile)
+        }
+        if case .usable(let path) = state {
+            let start = now()
+            let scheduled = checks.filter { $0.schedule != nil }
+            for check in scheduled { due[check] = start.advanced(by: check.interval) }
+            if !scheduled.isEmpty { add(TunnelRound(path: path, checks: scheduled, counts: false)) }
+        }
+        setTimer()
+    }
+
+    /// The check has no result, no count and no next run.
+    private func forget(_ check: CheckDefinition) {
+        lastRuns[check.id] = nil
+        skips[check] = nil
+        due[check] = nil
+        failures.forget(check.id)
+    }
+
+    /// A run of an ended period is on its way out and does not show.
+    func isRunning(_ check: CheckDefinition) -> Bool { running[check.id] != nil && canRun(check) }
+
+    private func canRun(_ check: CheckDefinition) -> Bool { check.scope == .thisMac || path(for: check) != nil }
+
     // MARK: Runs
 
     func run(_ check: CheckDefinition) async {
+        let period = path(for: check)?.period
         running[check.id, default: 0] += 1
-        ended(check, await runner.run(check))
+        if check.scope != .thisMac { await lastTunnel?.value }
+        ended(check, await runner.run(check), askedIn: period)
     }
 
+    /// Runs them all, this Mac's first.
     func runAll() async {
-        let checks = checks
+        let checks = checks(of: .thisMac) + checks.filter { $0.scope != .thisMac }
+        let periods = checks.map { path(for: $0)?.period }
         for check in checks { running[check.id, default: 0] += 1 }
-        for await (check, outcome) in await runner.runAll(checks) { ended(check, outcome) }
+        await lastTunnel?.value
+        let asked = Dictionary(uniqueKeysWithValues: zip(checks, periods))
+        for await (check, outcome) in await runner.runAll(checks) { ended(check, outcome, askedIn: asked[check] ?? nil) }
     }
 
     /// A number for one test run of the form, higher than every earlier one.
@@ -201,25 +296,44 @@ final class ChecksModel {
     }
 
     /// Runs what the form holds, without saving it.
-    func tryOut(_ draft: CheckDefinition, trial: UInt64) async -> CheckResult? {
-        if case .finished(let result) = await runner.tryOut(draft, trial: trial) { return result }
-        return nil
+    func tryOut(_ draft: CheckDefinition, trial: UInt64) async -> CheckRunOutcome {
+        await lastTunnel?.value
+        return await runner.tryOut(draft, trial: trial)
     }
 
     func endTrial(_ trial: UInt64) async {
         await runner.endTrial(trial)
     }
 
-    private func ended(_ check: CheckDefinition, _ outcome: CheckRunOutcome) {
+    /// `period` is the one the run was asked for in, for a VPN's check.
+    private func ended(_ check: CheckDefinition, _ outcome: CheckRunOutcome, askedIn period: TunnelPath.Period? = nil) {
         let left = (running[check.id] ?? 1) - 1
         running[check.id] = left > 0 ? left : nil
-        if case .finished(let result) = outcome { show(result, of: check) }
+        switch outcome {
+        case .finished(let result): show(result, of: check)
+        case .skipped(let reason):
+            // One of an earlier period says nothing about this one.
+            guard checks.contains(check), let period, path(for: check)?.period == period else { return }
+            lastRuns[check.id] = nil
+            skips[check] = reason
+            // Skipped is never failing.
+            let wasFailing = failing[check.id] != nil
+            failures.forget(check.id)
+            if wasFailing { failuresWereCounted() }
+        case .busy, .cancelled: break
+        }
     }
 
-    /// Results can arrive late: only the newest one of the saved version shows.
+    /// Results can arrive late: only the newest one of the saved version shows,
+    /// and a VPN's only while the tunnel it came through can be used.
     func show(_ result: CheckResult, of check: CheckDefinition) {
-        guard checks.contains(check), result.number > lastRuns[check.id]?.result.number ?? 0 else { return }
+        guard isCurrent(result, of: check), result.number > lastRuns[check.id]?.result.number ?? 0 else { return }
         lastRuns[check.id] = LastRun(check: check, result: result)
+        skips[check] = nil
+    }
+
+    private func isCurrent(_ result: CheckResult, of check: CheckDefinition) -> Bool {
+        checks.contains(check) && (check.scope == .thisMac || result.period != nil && result.period == path(for: check)?.period)
     }
 
     // MARK: Schedule
@@ -239,11 +353,15 @@ final class ChecksModel {
         let now = now()
         var round: [CheckDefinition] = []
         for check in checks {
-            guard let schedule = check.schedule, let time = due[check], time <= now else { continue }
-            due[check] = now.advanced(by: .seconds(schedule.rawValue * 60))
+            guard let time = due[check], time <= now else { continue }
+            due[check] = now.advanced(by: check.interval)
             round.append(check)
         }
-        if !round.isEmpty { run(round: round) }
+        let own = round.filter { $0.scope == .thisMac }
+        if !own.isEmpty { run(round: own) }
+        for (path, checks) in Dictionary(grouping: round, by: path(for:)) {
+            if let path { add(TunnelRound(path: path, checks: checks, counts: true)) }
+        }
         setTimer()
     }
 
@@ -264,10 +382,48 @@ final class ChecksModel {
                 if case .finished(let result) = outcome { results.append((check, result)) }
             }
             await earlierRound?.value
-            // A check that was changed or deleted meanwhile does not count.
-            for (check, result) in results where self.checks.contains(check) { failures.count(result, of: check) }
-            failuresWereCounted()
+            count(results)
         }
+    }
+
+    /// A check that was changed or deleted meanwhile does not count, and
+    /// neither does a VPN's whose tunnel broke.
+    private func count(_ results: [(check: CheckDefinition, result: CheckResult)]) {
+        for (check, result) in results where isCurrent(result, of: check) { failures.count(result, of: check) }
+        failuresWereCounted()
+    }
+
+    /// Scheduled runs of one VPN's checks, in one period of its tunnel.
+    private struct TunnelRound {
+        let path: TunnelPath
+        let checks: [CheckDefinition]
+        /// Whether the results count towards a failure to notify about.
+        let counts: Bool
+    }
+
+    /// The VPNs take turns in the order in which they were due. There is no
+    /// more than one round of a VPN per interval, so few can wait.
+    private func add(_ round: TunnelRound) {
+        tunnelRounds.append(round)
+        guard tunnelRound == nil else { return }
+        tunnelRound = Task {
+            while !tunnelRounds.isEmpty { await run(tunnelRounds.removeFirst()) }
+            tunnelRound = nil
+        }
+    }
+
+    private func run(_ round: TunnelRound) async {
+        // The tunnel can have ended, and a check changed, while it waited.
+        let checks = round.checks.filter { path(for: $0) == round.path && self.checks.contains($0) }
+        guard !checks.isEmpty else { return }
+        for check in checks { running[check.id, default: 0] += 1 }
+        await lastTunnel?.value
+        var results: [(check: CheckDefinition, result: CheckResult)] = []
+        for await (check, outcome) in await runner.runAll(checks) {
+            ended(check, outcome, askedIn: round.path.period)
+            if case .finished(let result) = outcome { results.append((check, result)) }
+        }
+        count(round.counts ? results : [])
     }
 
     // MARK: Notifications
@@ -286,4 +442,17 @@ final class ChecksModel {
         guard run.result.verdict == .failed, lastRuns[run.check.id] == run else { return nil }
         return failing[run.check.id]
     }
+}
+
+extension CheckDefinition.Scope {
+    /// The VPN; nil for this Mac.
+    var profile: ProfileID? {
+        if case .profile(let profile) = self { return profile }
+        return nil
+    }
+}
+
+private extension CheckDefinition {
+    /// Between two scheduled runs.
+    var interval: Duration { .seconds((schedule?.rawValue ?? 0) * 60) }
 }

@@ -78,7 +78,7 @@ struct ProfilesView: View {
         // Here and not on the page, so that an open form outlives the page.
         .sheet(item: $checkForm) { request in
             if let checks = model.checks {
-                CheckFormView(model: checks, check: request.check)
+                CheckFormView(model: checks, request: request)
                     .modifier(QuitQuestionSheet(model: model))
             }
         }
@@ -182,7 +182,9 @@ struct ProfilesView: View {
             HelperPageView(model: model)
         case .checks:
             if let checks = model.checks {
-                ChecksPageView(model: checks) { checkForm = CheckFormRequest(check: $0) }
+                ChecksPageView(model: checks, vpns: model.profiles.map { .init(id: $0.id, name: DisplayText.sanitize($0.displayName)) }) {
+                    checkForm = $0
+                }
             }
         case .settings:
             SettingsPageView(model: model)

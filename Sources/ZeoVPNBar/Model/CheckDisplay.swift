@@ -1,4 +1,5 @@
 import Foundation
+import LocalChecks
 import ProfileStore
 import VPNCore
 
@@ -34,10 +35,13 @@ struct CheckDisplay: Equatable, Sendable {
             expectation = Self.text(expect, seconds)
             thisMacEgress = Self.tunnelEgress
         }
-        egress = check.scope == .thisMac ? thisMacEgress : Self.tunnelEgress
+        let sendsName = if case .tcpConnect = check.kind { false } else { true }
+        egress = check.scope == .thisMac ? thisMacEgress : Self.tunnelEgress + (sendsName ? Self.tunnelName : "")
     }
 
     static let tunnelEgress = "Sent only through this VPN's tunnel. Skipped when the VPN is not connected."
+
+    static let tunnelName = " The name in it is sent unencrypted, so this VPN's network can read it."
 
     private static func text(_ expect: CheckDefinition.ConnectExpectation?, _ seconds: Int) -> String {
         switch expect {
@@ -56,6 +60,18 @@ struct CheckDisplay: Equatable, Sendable {
         case .anyAddress?: return "Expect an address"
         case .addressWithin(let prefix)?: return "Expect an address in \(prefix.rawValue)"
         case nil: return noExpectation
+        }
+    }
+}
+
+extension CheckSkip {
+    var text: String {
+        switch self {
+        case .notConnected: return "Skipped: this VPN is not connected"
+        case .notReady: return "Skipped: this VPN's tunnel is not ready"
+        case .noRoutesInThisBuild: return "Skipped: this version of the app sends no traffic through a VPN"
+        case .noRoute: return "Skipped: this VPN has no route to the address"
+        case .ipv6: return "Skipped: IPv6 addresses cannot be checked through a VPN yet"
         }
     }
 }
@@ -84,15 +100,16 @@ struct CheckResultDisplay: Equatable, Sendable {
         case nil: mark = .observed
         }
         let time = " · " + Self.text(elapsed)
+        let isOwn = check.scope == .thisMac
         var detail: String?
         switch observation {
         case .connected(let address):
-            text = "Connected to \(address.rawValue)" + time
+            text = "Connected to \(address.rawValue)" + (isOwn ? "" : " through this VPN") + time
         case .refused(let candidates):
             text = (candidates == 1 ? "Refused" : "Refused by all \(candidates) addresses returned during this check") + time
         case .notConnected:
             text = "Could not connect" + time
-            detail = "The host may be unreachable, or macOS may not allow this app on the local network. The two cannot be told apart here."
+            detail = !isOwn ? "The host cannot be reached through this VPN." : "The host may be unreachable, or macOS may not allow this app on the local network. The two cannot be told apart here."
         case .incomplete:
             text = "Incomplete" + time
             detail = "Not every address of the name could be found or tried."
@@ -163,19 +180,27 @@ struct CheckRowDisplay: Equatable, Sendable {
     let expectation: String
     /// Nil while there is no result.
     let mark: CheckResultDisplay.Mark?
+    /// The check of a VPN did not run, which is no result.
+    let isSkipped: Bool
     let result: String
     let detail: String?
     /// The schedule and the last run.
     let timing: String
 
     @MainActor
-    init(_ check: CheckDefinition, last: ChecksModel.LastRun?, isRunning: Bool, now: Date) {
+    init(_ check: CheckDefinition, in model: ChecksModel, now: Date) {
+        self.init(check, last: model.lastRuns[check.id], isRunning: model.isRunning(check), skip: model.skip(of: check), now: now)
+    }
+
+    @MainActor
+    init(_ check: CheckDefinition, last: ChecksModel.LastRun?, isRunning: Bool, skip: CheckSkip? = nil, now: Date) {
         let display = CheckDisplay(check)
         (title, expectation) = (display.title, display.expectation)
         let shown = last.map { CheckResultDisplay(check, observation: $0.result.observation, elapsed: $0.result.elapsed) }
         mark = isRunning ? nil : shown?.mark
         detail = isRunning ? nil : shown?.detail
-        result = isRunning ? "Running…" : shown.map(Self.verdict) ?? "Not run yet"
+        isSkipped = !isRunning && skip != nil
+        result = isRunning ? "Running…" : skip?.text ?? shown.map(Self.verdict) ?? "Not run yet"
         timing = CheckForm.title(check.schedule) + (last.map { " · Last run " + Self.age(now.timeIntervalSince($0.result.ended)) } ?? "")
     }
 
@@ -193,6 +218,26 @@ struct CheckRowDisplay: Equatable, Sendable {
         if minutes < 1 { return "less than a minute ago" }
         if minutes < 60 { return "\(minutes) min ago" }
         return "\(minutes / 60) h ago"
+    }
+}
+
+/// The line above the lists: how many checks passed, failed and were skipped.
+struct ChecksSummary: Equatable, Sendable {
+    /// Nil while there is nothing to count.
+    let text: String?
+
+    @MainActor
+    init(_ model: ChecksModel) {
+        let verdicts = model.lastRuns.values.compactMap(\.result.verdict)
+        self.init(
+            passed: verdicts.count { $0 == .pass }, failed: verdicts.count { $0 == .failed },
+            skipped: model.checks.count { model.skip(of: $0) != nil }
+        )
+    }
+
+    init(passed: Int, failed: Int, skipped: Int) {
+        let counts = [(passed, "pass"), (failed, "failed"), (skipped, "skipped")].filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
+        text = counts.isEmpty ? nil : counts.joined(separator: ", ")
     }
 }
 

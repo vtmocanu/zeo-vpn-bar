@@ -15,6 +15,8 @@ enum UIMessage: Equatable, Sendable {
     case localPreferences(LocalPreferencesError)
     /// The profiles were not restored.
     case checksNotCleared(CheckClearingError)
+    /// The profiles were not restored, but their checks are gone.
+    indirect case checksWereCleared(UIMessage)
     /// The profile itself was saved.
     indirect case reconnectOptionNotSaved(UIMessage)
     /// The profile itself was saved; the option can be on disk or not.
@@ -54,6 +56,8 @@ enum UIMessage: Equatable, Sendable {
         case .clientIdentity(let error): return UIText.clientIdentity(error)
         case .localPreferences(let error): return UIText.localPreferences(error)
         case .checksNotCleared(let error): return UIText.checksNotCleared(error)
+        case .checksWereCleared(let reason):
+            return reason.text + " The checks of your VPNs were removed before that and do not come back."
         case .reconnectOptionNotSaved(let reason):
             return "The profile was saved, but the automatic reconnect option was not. " + reason.text
         case .reconnectOptionUnconfirmed(let reason):

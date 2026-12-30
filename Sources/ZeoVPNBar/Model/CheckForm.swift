@@ -61,6 +61,8 @@ struct CheckForm: Equatable, Sendable {
         timeout == .one ? "1 second" : "\(timeout.rawValue) seconds"
     }
 
+    /// This Mac, or the VPN whose tunnel the check uses.
+    let scope: CheckDefinition.Scope
     var subject = Subject.connection
     var host = ""
     var port = "443"
@@ -79,9 +81,20 @@ struct CheckForm: Equatable, Sendable {
         schedule != nil && (subject == .connection ? connectExpectation != nil : lookupChoice != .none)
     }
 
-    init() {}
+    /// What can be kept inside a VPN's tunnel: not a lookup by this Mac.
+    var subjects: [Subject] { scope == .thisMac ? Subject.allCases : [.resolver, .connection] }
+
+    /// A VPN's check asks for a name only at the resolver it is given.
+    var needsResolver: Bool {
+        guard scope != .thisMac, subject == .connection else { return false }
+        let host = trimmed(host)
+        return !host.isEmpty && IPAddressLiteral(rawValue: host) == nil
+    }
+
+    init(scope: CheckDefinition.Scope = .thisMac) { self.scope = scope }
 
     init(_ check: CheckDefinition) {
+        scope = check.scope
         timeout = check.timeout
         schedule = check.schedule
         notifiesWhenFailing = check.notifiesWhenFailing
@@ -93,7 +106,6 @@ struct CheckForm: Equatable, Sendable {
             connectExpectation = expectation
             return
         case .resolvedConnect(let endpoint, let address, let expectation):
-            // Only a VPN has such a check, and the form is for this Mac's.
             subject = .connection
             (host, port, resolver) = (endpoint.host, String(endpoint.port), address.rawValue)
             connectExpectation = expectation
@@ -116,7 +128,7 @@ struct CheckForm: Equatable, Sendable {
     func definition(id: CheckID = CheckID()) throws(Problem) -> CheckDefinition {
         do {
             return try CheckDefinition(
-                id: id, kind: kind(), timeout: timeout, schedule: schedule, notifiesWhenFailing: notifiesWhenFailing && canNotify
+                id: id, kind: kind(), timeout: timeout, schedule: schedule, notifiesWhenFailing: notifiesWhenFailing && canNotify, scope: scope
             )
         } catch let error as CheckValidationError {
             throw problem(error)
@@ -127,6 +139,12 @@ struct CheckForm: Equatable, Sendable {
 
     private func kind() throws -> CheckDefinition.Kind {
         switch subject {
+        case .connection where needsResolver:
+            let name = try CheckDefinition.name(trimmed(host)).rawValue
+            return .resolvedConnect(
+                try CheckDefinition.endpoint(host: name, port: trimmed(port)), resolver: try CheckDefinition.resolver(trimmed(resolver)),
+                expect: connectExpectation
+            )
         case .connection:
             return .tcpConnect(try CheckDefinition.endpoint(host: trimmed(host), port: trimmed(port)), expect: connectExpectation)
         case .resolver:
@@ -151,15 +169,15 @@ struct CheckForm: Equatable, Sendable {
 
     private func problem(_ error: CheckValidationError) -> Problem {
         switch error {
-        // The form never saves the option where it does not fit, nor a check
-        // that only a VPN can have.
+        // The form never saves the option where it does not fit, nor a kind of
+        // check that its scope cannot have.
         case .invalidHost, .cannotNotify, .notForScope: return Problem(field: .host, text: "Enter a host name or an IP address.")
         case .invalidPort: return Problem(field: .port, text: "Enter a port from 1 to 65535.")
-        case .invalidName: return Problem(field: .name, text: "Enter a host name, such as example.org.")
+        case .invalidName: return Problem(field: subject == .connection ? .host : .name, text: "Enter a host name, such as example.org.")
         case .invalidResolver: return Problem(field: .resolver, text: "Enter the resolver's IP address.")
         case .invalidPrefix: return Problem(field: .prefix, text: "Enter a network, such as 198.51.100.0/24.")
         case .destinationNotAllowed:
-            return Problem(field: subject == .resolver ? .resolver : .host, text: "A check cannot go to this address. Enter the address of one host.")
+            return Problem(field: subject == .resolver || needsResolver ? .resolver : .host, text: "A check cannot go to this address. Enter the address of one host.")
         }
     }
 }

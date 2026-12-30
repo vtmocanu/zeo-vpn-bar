@@ -1,0 +1,349 @@
+import Foundation
+@testable import LocalChecks
+import PrivilegedIPC
+@testable import ProfileStore
+import Testing
+import VPNCore
+@testable import VPNRuntime
+@testable import ZeoVPNBarUI
+
+/// A tunnel whose hosts answer as told. Nothing is sent.
+private final class FakeTunnel: CheckSockets, @unchecked Sendable {
+    let held = HeldDelays()
+    private let lock = NSLock()
+    private var outcomes: [String: ConnectOutcome] = [:]
+    private var tries: [String] = []
+    private var holds = false
+
+    var tried: [String] { lock.withLock { tries } }
+    func answer(_ outcome: ConnectOutcome, at host: String) { lock.withLock { outcomes[host] = outcome } }
+    func hold(_ value: Bool) { lock.withLock { holds = value } }
+
+    func connect(to address: IPAddressLiteral, port: UInt16) async -> ConnectOutcome {
+        let waits = lock.withLock {
+            tries.append(address.rawValue)
+            return holds
+        }
+        if waits { await held.sleep(.zero) }
+        return lock.withLock { outcomes[address.rawValue] ?? .connected }
+    }
+
+    func query(_ question: DNSQuestion, resolver: IPAddressLiteral) async -> CheckObservation { .noAddress }
+}
+
+/// PRD #53: the checks of a VPN in the app, from its tunnel's state to the pages.
+@Suite("A VPN's checks", .timeLimit(.minutes(1)))
+@MainActor
+struct VPNChecksTests {
+    private static let profile = ProfileID()
+    private static let other = ProfileID()
+
+    @MainActor
+    private final class Rig {
+        let tunnel = FakeTunnel()
+        let model: ChecksModel
+        let time = Timeline()
+        private(set) var counted = 0
+
+        init(_ checks: [CheckDefinition]) async {
+            model = ChecksModel(store: CheckStore(paths: ProfileStorePaths(baseDirectory: UIFixtures.makeBase())), runner: CheckRunner(
+                transport: SampleTransport(), tunnelSockets: { [tunnel] _ in tunnel }, clock: ContinuousClock()
+            ))
+            let time = time
+            model.now = { time.now }
+            model.sleep = { try await time.wait(until: $0) }
+            await model.start()
+            for check in checks { #expect(await model.save(check) == nil) }
+            model.failuresWereCounted = { [weak self] in self?.counted += 1 }
+        }
+
+        /// A new usable period, until its first round has been counted.
+        func connect(_ profile: ProfileID = VPNChecksTests.profile, hasRound: Bool = true) async throws {
+            let before = counted, path = try #require(TunnelPath(interfaceName: "lo0"))
+            model.use(.usable(path), for: profile)
+            #expect(await eventually { self.counted == before + (hasRound ? 2 : 1) })
+        }
+
+        func round() async {
+            let before = counted
+            time.advance(minutes: 5)
+            #expect(await eventually { self.counted == before + 1 })
+        }
+    }
+
+    private static func host(_ number: Int) -> String { "198.51.100.\(number)" }
+
+    private static func check(_ number: Int, of profile: ProfileID = profile, every schedule: CheckDefinition.Schedule? = .five) throws -> CheckDefinition {
+        try CheckDefinition(
+            kind: .tcpConnect(VPNEndpoint(host: host(number), port: 443), expect: .connects), schedule: schedule,
+            notifiesWhenFailing: schedule != nil, scope: .profile(profile)
+        )
+    }
+
+    // MARK: Periods
+
+    @Test("a VPN that is down has skipped checks, and nothing runs")
+    func down() async throws {
+        let check = try Self.check(1), rig = await Rig([check])
+        #expect(rig.model.skip(of: check) == .notConnected)
+        await rig.model.run(check)
+        await rig.model.runAll()
+        rig.time.advance(minutes: 60)
+        for _ in 0..<50 { await Task.yield() }
+        #expect(rig.tunnel.tried.isEmpty && rig.model.lastRuns.isEmpty && rig.model.running.isEmpty && rig.time.count == 0)
+        #expect(rig.model.failedChecks.isEmpty)
+    }
+
+    @Test("after connecting, the checks with a schedule run once, then on it")
+    func afterConnecting() async throws {
+        let scheduled = try Self.check(1), manual = try Self.check(2, every: nil), rig = await Rig([scheduled, manual])
+        try await rig.connect()
+        #expect(rig.tunnel.tried == [Self.host(1)])
+        #expect(rig.model.lastRuns[scheduled.id]?.result.verdict == .pass && rig.model.lastRuns[manual.id] == nil)
+        #expect(rig.model.skip(of: scheduled) == nil && rig.model.skip(of: manual) == nil)
+        await rig.round()
+        #expect(rig.tunnel.tried == [Self.host(1), Self.host(1)])
+        await rig.model.run(manual)
+        #expect(rig.model.lastRuns[manual.id]?.result.verdict == .pass)
+    }
+
+    @Test("the run after connecting shows its failure, but two scheduled ones are needed to notify")
+    func firstRun() async throws {
+        let check = try Self.check(1), rig = await Rig([check])
+        rig.tunnel.answer(.failed, at: Self.host(1))
+        try await rig.connect()
+        #expect(rig.model.failedChecks == [check.id] && rig.model.failing.isEmpty)
+        await rig.round()
+        #expect(rig.model.failing.isEmpty)
+        await rig.round()
+        #expect(rig.model.failing[check.id] != nil && rig.model.failuresToNotify.count == 1)
+    }
+
+    @Test("the end of a period takes every trace of a failure away, at once")
+    func ending() async throws {
+        let check = try Self.check(1), rig = await Rig([check])
+        rig.tunnel.answer(.failed, at: Self.host(1))
+        try await rig.connect()
+        for _ in 0..<2 { await rig.round() }
+        #expect(rig.model.failuresToNotify.count == 1)
+        let before = rig.counted
+        rig.model.use(.unavailable(.notReady), for: Self.profile)
+        // Without waiting for anything.
+        #expect(rig.model.skip(of: check) == .notReady && rig.model.lastRuns.isEmpty)
+        #expect(rig.model.failedChecks.isEmpty && rig.model.failing.isEmpty && rig.model.failuresToNotify.isEmpty)
+        #expect(rig.counted == before + 1)
+        // The count begins again.
+        try await rig.connect()
+        await rig.round()
+        #expect(rig.model.failing.isEmpty)
+    }
+
+    @Test("a run that is cut off leaves no result, also when the next period has begun")
+    func cutOff() async throws {
+        let check = try Self.check(1, every: nil), rig = await Rig([check])
+        try await rig.connect(hasRound: false)
+        rig.tunnel.hold(true)
+        rig.tunnel.answer(.failed, at: Self.host(1))
+        let run = Task { await rig.model.run(check) }
+        #expect(await eventually { rig.tunnel.held.requested.count == 1 })
+        #expect(rig.model.isRunning(check))
+        rig.model.use(.unavailable(.notConnected), for: Self.profile)
+        #expect(!rig.model.isRunning(check) && rig.model.skip(of: check) == .notConnected)
+        try await rig.connect(hasRound: false)
+        rig.tunnel.held.release()
+        await run.value
+        #expect(rig.model.lastRuns.isEmpty && rig.model.skip(of: check) == nil && rig.model.running.isEmpty)
+    }
+
+    @Test("a result shows only in the period it belongs to")
+    func otherPeriod() async throws {
+        let check = try Self.check(1, every: nil), rig = await Rig([check])
+        try await rig.connect(hasRound: false)
+        await rig.model.run(check)
+        var result = try #require(rig.model.lastRuns[check.id]?.result)
+        rig.model.use(.usable(try #require(TunnelPath(interfaceName: "lo0"))), for: Self.profile)
+        #expect(rig.model.lastRuns.isEmpty)
+        result.number += 1
+        rig.model.show(result, of: check)
+        result.period = nil
+        rig.model.show(result, of: check)
+        #expect(rig.model.lastRuns.isEmpty)
+    }
+
+    @Test("an address without a route is skipped, and ends a failure")
+    func noRoute() async throws {
+        let check = try Self.check(1), rig = await Rig([check])
+        rig.tunnel.answer(.failed, at: Self.host(1))
+        try await rig.connect()
+        for _ in 0..<2 { await rig.round() }
+        #expect(rig.model.failing.count == 1)
+        rig.tunnel.answer(.notSent, at: Self.host(1))
+        await rig.model.run(check)
+        #expect(rig.model.skip(of: check) == .noRoute && rig.model.lastRuns.isEmpty)
+        #expect(rig.model.failing.isEmpty && rig.model.failedChecks.isEmpty)
+        rig.tunnel.answer(.connected, at: Self.host(1))
+        await rig.model.run(check)
+        #expect(rig.model.skip(of: check) == nil && rig.model.lastRuns[check.id]?.result.verdict == .pass)
+    }
+
+    @Test("the checks of another VPN and of this Mac are not touched")
+    func others() async throws {
+        let own = try ChecksModelTests.check(1), first = try Self.check(1, every: nil), second = try Self.check(2, of: Self.other, every: nil)
+        let rig = await Rig([own, first, second])
+        for profile in [Self.profile, Self.other] { try await rig.connect(profile, hasRound: false) }
+        await rig.model.runAll()
+        #expect(rig.model.lastRuns.count == 3)
+        rig.model.use(.unavailable(.notConnected), for: Self.profile)
+        #expect(Set(rig.model.lastRuns.keys) == [own.id, second.id])
+    }
+
+    @Test("the rounds of two VPNs run one after the other")
+    func turns() async throws {
+        let first = try Self.check(1), second = try Self.check(2, of: Self.other), rig = await Rig([first, second])
+        rig.tunnel.hold(true)
+        for profile in [Self.profile, Self.other] {
+            rig.model.use(.usable(try #require(TunnelPath(interfaceName: "lo0"))), for: profile)
+        }
+        #expect(await eventually { rig.tunnel.held.requested.count == 1 })
+        for _ in 0..<50 { await Task.yield() }
+        #expect(rig.tunnel.tried == [Self.host(1)])
+        rig.tunnel.hold(false)
+        rig.tunnel.held.release()
+        #expect(await eventually { rig.model.lastRuns.count == 2 })
+        #expect(rig.tunnel.tried == [Self.host(1), Self.host(2)])
+    }
+
+    // MARK: The list
+
+    @Test("a VPN has room for 16 checks, all VPNs for 48, and this Mac keeps its own")
+    func limits() async throws {
+        let profiles = (0..<4).map { _ in ProfileID() }
+        let rig = await Rig(try profiles.prefix(3).flatMap { profile in try (1...16).map { try Self.check($0, of: profile, every: nil) } })
+        #expect(profiles.allSatisfy { !rig.model.canAdd(to: .profile($0)) } && rig.model.canAdd(to: .thisMac))
+        #expect(rig.model.limit(reachedBy: .profile(profiles[0]))?.contains("16") == true)
+        #expect(rig.model.limit(reachedBy: .profile(profiles[3]))?.contains("48") == true)
+        await rig.model.removeChecks(of: [profiles[0]])
+        #expect(rig.model.checks.count == 32 && rig.model.canAdd(to: .profile(profiles[3])))
+    }
+
+    // MARK: The form
+
+    @Test("the form of a VPN's check offers no system lookup, and asks for a resolver only with a name")
+    func form() throws {
+        let scope = CheckDefinition.Scope.profile(Self.profile)
+        var form = CheckForm(scope: scope)
+        #expect(form.subjects == [.resolver, .connection] && CheckForm().subjects.count == 3)
+        form.host = Self.host(1)
+        #expect(!form.needsResolver)
+        #expect(try form.definition().kind == .tcpConnect(VPNEndpoint(host: Self.host(1), port: 443), expect: .connects))
+        form.host = " Git.Work.Example.com "
+        #expect(form.needsResolver)
+        #expect(throws: CheckForm.Problem(field: .resolver, text: "Enter the resolver's IP address.")) { try form.definition() }
+        form.resolver = "198.51.100.53"
+        let check = try form.definition()
+        guard case .resolvedConnect(let endpoint, let resolver, .connects?) = check.kind else { Issue.record("\(check.kind)"); return }
+        #expect(endpoint.host.lowercased() == "git.work.example.com" && resolver.rawValue == "198.51.100.53" && check.scope == scope)
+        #expect(try CheckForm(check).definition(id: check.id).kind == check.kind)
+        form.resolver = "::1"
+        do { _ = try form.definition(); Issue.record("loopback was taken") } catch { #expect((error as CheckForm.Problem).field == .resolver) }
+    }
+
+    // MARK: In words
+
+    @Test("skipped is said with its reason, without a mark and before any result")
+    func row() throws {
+        let check = try Self.check(1)
+        let row = CheckRowDisplay(check, last: nil, isRunning: false, skip: .notConnected, now: .now)
+        #expect(row.isSkipped && row.mark == nil && row.result == "Skipped: this VPN is not connected")
+        #expect(!CheckRowDisplay(check, last: nil, isRunning: true, skip: .noRoute, now: .now).isSkipped)
+        let address = try #require(IPAddressLiteral(rawValue: Self.host(1)))
+        let result = CheckResultDisplay(check, observation: .connected(address), elapsed: .milliseconds(21))
+        #expect(result.text == "Connected to 198.51.100.1 through this VPN · 21 ms")
+        #expect(CheckDisplay(check).egress == CheckDisplay.tunnelEgress)
+    }
+
+    @Test("the summary counts what there is")
+    func summary() {
+        #expect(ChecksSummary(passed: 5, failed: 1, skipped: 1).text == "5 pass, 1 failed, 1 skipped")
+        #expect(ChecksSummary(passed: 0, failed: 0, skipped: 2).text == "2 skipped" && ChecksSummary(passed: 0, failed: 0, skipped: 0).text == nil)
+    }
+
+    // MARK: Through the app
+
+    @Test("deleting a VPN deletes its checks and keeps the others")
+    func deleted() async throws {
+        let (first, second) = (try UIFixtures.profile("Profile A"), try UIFixtures.profile("Profile B"))
+        let h = try await UIHarness.make(profiles: [first, second])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let checks = try #require(h.model.checks)
+        let kept = [try ChecksModelTests.check(1), try Self.check(2, of: second.id)]
+        for check in [try Self.check(1, of: first.id)] + kept { #expect(await checks.save(check) == nil) }
+        await h.model.deleteProfile(first.id)
+        #expect(checks.checks == kept)
+    }
+
+    @Test("checks of a VPN that does not exist go when the app starts")
+    func orphans() async throws {
+        let profile = try UIFixtures.profile("Profile A")
+        let h = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let kept = try Self.check(1, of: profile.id)
+        try await CheckStore(paths: h.paths).save([try Self.check(2, of: Self.other), kept])
+        let next = await h.restarted()
+        #expect(next.model.checks?.checks == [kept])
+    }
+
+#if ZEOVPN_ROUTE_SLICE
+    @Test("a tunnel is usable only when all of it holds, and every break begins a new period")
+    func eligibility() async throws {
+        let profile = try UIFixtures.profile("Profile A"), h = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let model = h.model, attempt = AttemptID()
+        func path() -> TunnelPath? { model.usableTunnels[profile.id]?.path }
+        func show(_ failure: EngineNetworkReport.Failure? = nil, reported: Bool = true, reconnecting: Bool = false, of shown: AttemptID? = nil,
+                  interface: String) throws {
+            var details = RuntimeConnectionDetails(attemptID: shown ?? attempt)
+            details.interfaceName = TunnelInterfaceName(rawValue: interface)
+            details.isReconnecting = reconnecting
+            details.network = !reported ? nil : try EngineNetworkReport(
+                installedRouteCount: 1, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0, skipped: [],
+                skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: failure)
+            model.connectionDetails[profile.id] = details
+            model.readTunnels()
+        }
+        // A real tunnel, if this Mac has one: loopback is not a tunnel's name.
+        guard let name = (0..<64).map({ "utun\($0)" }).first(where: { if_nametoindex($0) != 0 }) else { return }
+        model.runtimeStates[profile.id] = .connected(attempt)
+        try show(reported: false, interface: name)
+        #expect(path() == nil)
+        try show(interface: name)
+        let first = try #require(path())
+        try show(.takeoverFailed, interface: name)
+        #expect(path() == first)
+        try show(reconnecting: true, interface: name)
+        #expect(path() == nil)
+        try show(interface: name)
+        let second = try #require(path())
+        #expect(second != first && second.interfaceIndex == first.interfaceIndex)
+        try show(.routesLost, interface: name)
+        #expect(path() == nil)
+        try show(of: AttemptID(), interface: name)
+        #expect(path() == nil)
+        model.runtimeStates[profile.id] = .disconnecting(attempt)
+        try show(interface: name)
+        #expect(path() == nil)
+    }
+#else
+    @Test("a build without routes says so, connected or not")
+    func withoutRoutes() async throws {
+        let profile = try UIFixtures.profile("Profile A"), h = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let checks = try #require(h.model.checks), check = try Self.check(1, of: profile.id)
+        #expect(await checks.save(check) == nil)
+        #expect(checks.skip(of: check) == .noRoutesInThisBuild)
+        h.model.runtimeStates[profile.id] = .connected(AttemptID())
+        h.model.readTunnels()
+        #expect(checks.skip(of: check) == .noRoutesInThisBuild)
+    }
+#endif
+}

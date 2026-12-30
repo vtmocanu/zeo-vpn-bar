@@ -11,11 +11,12 @@ enum AXFixtures {
     static let controlTitle = "M9 unfiltered control"
     static let editorTitles: [ProfileEditorTab: String] = [
         .general: "PRD 43 editor general", .signInAndTrust: "PRD 43 editor sign-in and trust",
+        .checks: "PRD 53 editor checks",
     ]
     /// Names a screen reader must find on each editor tab. The tab strip and
-    /// the footer are on both; the hidden tab's controls are on neither.
+    /// the footer are on all; a hidden tab's controls are on none.
     static func editorNames(_ tab: ProfileEditorTab) -> [String] {
-        let shared = ["General", "Sign-in and trust", "Cancel", "Save", "Save and connect"]
+        let shared = ["General", "Sign-in and trust", "Checks", "Cancel", "Save", "Save and connect"]
         switch tab {
         case .general:
             return shared + ["Menu bar letter", "Server 1 host", "Server 1 port", "Remove server 1", "Move server 1 down",
@@ -30,6 +31,9 @@ enum AXFixtures {
                 certificate = UIText.clientIdentity(.importRequiresMacOS15)
             }
             return shared + [certificate, "Server pin 1", "Remove pin 1", "Add pin"]
+        case .checks:
+            // A VPN that is not saved yet.
+            return shared + ["Save this VPN first. Then you can add checks to it."]
         }
     }
     static func editorHiddenName(_ tab: ProfileEditorTab) -> String {

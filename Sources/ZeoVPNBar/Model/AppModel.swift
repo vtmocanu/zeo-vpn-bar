@@ -109,6 +109,8 @@ final class AppModel {
     /// whose line the user turned off.
     var routeOverlaps: [RouteOverlap] = []
     @ObservationIgnored var overlapReading: OverlapReading?
+    /// The tunnels that the VPNs' checks may use now.
+    @ObservationIgnored var usableTunnels: [ProfileID: UsableTunnel] = [:]
     /// The wait before a new reading counts; tests replace it.
     @ObservationIgnored var overlapSettle: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(2)) }
     #endif
@@ -370,6 +372,9 @@ final class AppModel {
     /// Loads both stores. Cleanup resumes only when the profiles and the
     /// cleanup records are both readable.
     func loadStores() async {
+        // Read before the profiles: a check is only ever added to a profile that
+        // exists, so one without a profile then is left over.
+        let withChecks = checks?.profiles ?? []
         do {
             try await profileStore.load()
         } catch let error as ProfileStoreError {
@@ -382,6 +387,7 @@ final class AppModel {
         await readStoreState()
         await resumeCleanupIfReady()
         await reloadLists()
+        await removeChecks(ofMissing: withChecks)
     }
 
     /// The checks still run and can notify, so their setting has to hold.
@@ -428,6 +434,7 @@ final class AppModel {
             detailsGeneration[id, default: 0] &+= 1
             connectionDetails[id] = details
             readRouteOverlaps()
+            readTunnels()
             notifyControlFollowers(id, details)
             return
         case .ended(let id, let report):
@@ -459,6 +466,7 @@ final class AppModel {
         if runtimeStates[profileID] != state { runtimeStateRevisions[profileID, default: 0] &+= 1 }
         runtimeStates[profileID] = state
         readRouteOverlaps()
+        readTunnels()
         reconnect.stateChanged(profileID, state)
         notifyOfState(profileID, state)
         let current = state.attemptID
@@ -488,5 +496,6 @@ final class AppModel {
             connectionDetails[profile.id] = details
         }
         readRouteOverlaps()
+        readTunnels()
     }
 }
