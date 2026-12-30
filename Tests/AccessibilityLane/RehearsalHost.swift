@@ -148,8 +148,15 @@ private final class RehearsalSession: EngineSession, Sendable {
     func stop() async { continuation.finish() }
 }
 
+/// Answers being opened again with the app's own code.
+@MainActor
+final class RehearsalDelegate: ReopeningDelegate {
+    override var shownModel: AppModel? { RehearsalApp.model }
+}
+
 @MainActor
 struct RehearsalApp: App {
+    @NSApplicationDelegateAdaptor(RehearsalDelegate.self) private var delegate
     nonisolated static let nameA = "Fixture Gateway A"
     nonisolated static let nameB = "Fixture Gateway B"
     nonisolated static let pin = "pin-sha256:" + String(repeating: "A", count: 43) + "="
@@ -265,40 +272,76 @@ extension LiveCheck {
     /// Closes the stand-in's window, opens the running app once more, as Finder
     /// does, and expects the window in front and, at the end, no second app. If it
     /// started without a window, opening it again before it ever had one is a check of
-    /// its own; after that the popover's button gets the window. Never for the
-    /// installed app: had that just ended, this would start it.
+    /// its own; after that the popover's button gets the window. Then the same with
+    /// the window in the Dock, and once in the background, where the app that was in
+    /// front stays there. Never for the installed app: had that just ended, this
+    /// would start it.
     static func reopen() -> LiveExit {
         withStandIn(bundled: true) { folder, host, lane, clock in
             guard started(folder, host: host) else { return .notReady }
             let c = LiveContext(target(folder, host: host, lane: lane), evidence: nil, clock: clock, cleanUp: LiveCleanUp())
+            // The app in front before the stand-in was; it gets that place back below.
+            let former = NSWorkspace.shared.frontmostApplication?.processIdentifier
             var firstFailed = false
             c.cleanUp.add("popover-left-open") { try PopoverDriver(c: c).leaveClosed() }
-            let step = LiveStep(id: "window-open-again", seconds: 60) {
-                _ = try c.clock.wait(5, "app-did-not-answer") { try c.windows() }
+            func closeWindow() throws {
+                let close = try c.clock.wait(8, "no-window-to-close") { try c.mainWindow().flatMap { c.value($0, kAXCloseButtonAttribute) } }
+                try c.press(close as! AXUIElement, "close-button")
+                _ = try c.clock.wait(4, "window-did-not-close") { try c.mainWindow() == nil ? true : nil }
+            }
+            /// Opens the app again and expects `shown`, and no second app: also
+            /// without a window, since a second app explains one.
+            func openAgain(inBackground: Bool = false, _ reason: StaticString, _ shown: () throws -> Bool) throws {
                 let running = try c.appProcesses()
+                try c.openAgain(inBackground: inBackground)
+                let result = Result { try c.clock.wait(8, reason) { try shown() ? true : nil } }
+                Thread.sleep(forTimeInterval: 1)
+                guard try c.appProcesses().subtracting(running).isEmpty else { throw LiveStop.failed("second-app-started") }
+                _ = try result.get()
+            }
+            let again = LiveStep(id: "window-open-again", seconds: 60) {
+                _ = try c.clock.wait(5, "app-did-not-answer") { try c.windows() }
                 // The trial starts from a window that was seen open and then
                 // seen gone. If the app started without one, get it first.
                 let atStart = Date().addingTimeInterval(3)
                 while try c.mainWindow() == nil, Date() < atStart { try c.clock.check(); Thread.sleep(forTimeInterval: 0.1) }
                 if try c.mainWindow() == nil {
-                    try c.openAgain()
                     var opened = true
-                    do { _ = try c.clock.wait(5, "no-window") { try c.mainWindow() } } catch LiveStop.failed { opened = false }
-                    guard try c.appProcesses().subtracting(running).isEmpty else { throw LiveStop.failed("second-app-started") }
+                    do { try openAgain("no-window") { try c.mainWindow() != nil } } catch LiveStop.failed(let reason) {
+                        guard "\(reason)" == "no-window" else { throw LiveStop.failed(reason) }
+                        opened = false
+                    }
                     axReport("window-open-first", opened ? "pass" : "fail", opened ? "ok" : "no-window")
                     if !opened { firstFailed = true; try PopoverDriver(c: c).openMainWindow() }
                 }
-                let close = try c.clock.wait(8, "no-window-to-close") { try c.mainWindow().flatMap { c.value($0, kAXCloseButtonAttribute) } }
-                try c.press(close as! AXUIElement, "close-button")
-                _ = try c.clock.wait(4, "window-did-not-close") { try c.mainWindow() == nil ? true : nil }
-                try c.openAgain()
-                let shown = Result { try c.clock.wait(8, "window-not-in-front") { try c.mainWindow() != nil && c.isInFront ? true : nil } }
-                // First, and also without a window: a second app explains one.
-                Thread.sleep(forTimeInterval: 1)
-                guard try c.appProcesses().subtracting(running).isEmpty else { throw LiveStop.failed("second-app-started") }
-                _ = try shown.get()
+                try closeWindow()
+                try openAgain("window-not-in-front") { try c.mainWindow() != nil && c.isInFront }
             }
-            let result = LiveRunner.run([step], clock: clock, cleanUp: c.cleanUp, secondsEach: cleanUpSecondsEach, report: { axReport("\($0)", $1, $2) })
+            let fromDock = LiveStep(id: "window-from-dock", seconds: 40) {
+                if try c.mainWindow() == nil { try PopoverDriver(c: c).openMainWindow() }
+                func isInDock() throws -> Bool? { try c.mainWindow().flatMap { c.value($0, kAXMinimizedAttribute) as? Bool } }
+                guard try isInDock() == false, let window = try c.mainWindow(),
+                      AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success else {
+                    throw LiveStop.blocked("window-cannot-go-to-the-dock")
+                }
+                _ = try c.clock.wait(5, "window-did-not-go-to-the-dock") { try isInDock() == true ? true : nil }
+                // Its way there is drawn for a moment.
+                Thread.sleep(forTimeInterval: 1)
+                try openAgain("window-stayed-in-the-dock") { try isInDock() == false && c.isInFront }
+            }
+            let inBackground = LiveStep(id: "window-open-in-background", seconds: 40) {
+                guard let former, former != c.pid else { throw LiveStop.blocked("no-other-app-was-in-front") }
+                let other = AXUIElementCreateApplication(former)
+                func otherIsInFront() -> Bool { c.value(other, kAXFrontmostAttribute) as? Bool == true && !c.isInFront }
+                if try c.mainWindow() != nil { try closeWindow() }
+                if !otherIsInFront() { AXUIElementSetAttributeValue(other, kAXFrontmostAttribute as CFString, kCFBooleanTrue) }
+                do { _ = try c.clock.wait(4, "other-app-not-in-front") { otherIsInFront() ? true : nil } } catch LiveStop.failed(let reason) { throw LiveStop.blocked(reason) }
+                try openAgain(inBackground: true, "no-window-in-background") { try c.mainWindow() != nil }
+                // Bringing the window forward waits up to a second for the app.
+                Thread.sleep(forTimeInterval: 1)
+                guard otherIsInFront() else { throw LiveStop.failed("keyboard-taken-from-the-other-app") }
+            }
+            let result = LiveRunner.run([again, fromDock, inBackground], clock: clock, cleanUp: c.cleanUp, secondsEach: cleanUpSecondsEach, report: { axReport("\($0)", $1, $2) })
             let clean = c.cleanUp.runAll(clock: clock, secondsEach: cleanUpSecondsEach) { axReport("\($0)", $1, $2) }
             PopoverDriver(c: c).noteIconPlace()
             let disturbed = clock.noticeOthers()

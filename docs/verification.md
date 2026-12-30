@@ -770,8 +770,11 @@ with that name), closes its window, sees it gone, opens the running app once mor
 with `/usr/bin/open`, and expects the window in front and no second process at
 the end. If the stand-in started without a window, it is first opened again as
 it is (`window-open-first`); if no window comes, that is a failure of its own, and
-one click on the popover's button gets the window for the rest. It is never run on the installed app: if that had just ended, the check
-would start it.
+one click on the popover's button gets the window for the rest. Then it puts the
+window in the Dock and opens the app again (`window-from-dock`), and last it opens
+the app in the background (`open -g`, `window-open-in-background`): the window has
+to come, and the app that was in front before the run has to stay in front. It is
+never run on the installed app: if that had just ended, the check would start it.
 
 Not covered on the installed app: importing a certificate, dragging a server, opening the app again, ⌘Q, ⌘O, tab order, many
 profiles, Enter, reconnecting, a credential that could not be saved, which letter the icon shows

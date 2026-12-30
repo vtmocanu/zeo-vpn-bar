@@ -285,9 +285,10 @@ final class LiveContext {
 
     /// Opens the running app once more, as Finder does. Asked right before:
     /// without this very process, macOS would start a new one.
-    func openAgain() throws {
+    /// `inBackground` asks macOS to leave the app in front where it is.
+    func openAgain(inBackground: Bool = false) throws {
         guard target.servesItsSocket else { throw LiveStop.blocked("app-not-running") }
-        guard try tool(URL(fileURLWithPath: "/usr/bin/open"), [target.bundle.path], reading: false, seconds: 8)?.exit == 0 else {
+        guard try tool(URL(fileURLWithPath: "/usr/bin/open"), (inBackground ? ["-g"] : []) + [target.bundle.path], reading: false, seconds: 8)?.exit == 0 else {
             throw LiveStop.blocked("open-command-failed")
         }
     }
