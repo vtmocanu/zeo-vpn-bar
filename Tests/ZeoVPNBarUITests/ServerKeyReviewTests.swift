@@ -1,0 +1,136 @@
+import AppKit
+import Foundation
+import OpenConnectEngine
+import ProfileStore
+import Testing
+import VPNCore
+import VPNRuntime
+@testable import ZeoVPNBarUI
+
+/// PRD #118: a changed key replaces the saved pin only after a review.
+@Suite("Server key review", .timeLimit(.minutes(1)))
+@MainActor
+struct ServerKeyReviewTests {
+    nonisolated private static func pin(_ letter: String) -> ServerPin {
+        ServerPin(rawValue: "pin-sha256:" + String(repeating: letter, count: 42) + "A=")!
+    }
+
+    private static func profile(
+        pins: [ServerPin] = [pin("B")], hosts: [String] = ["vpn.example.com"], portal: Bool = false, user: String = "user.a",
+        id: ProfileID = ProfileID()
+    ) throws -> VPNProfile {
+        try VPNProfile(
+            id: id, displayName: "Work VPN", backend: .openConnect, endpoints: hosts.map { try VPNEndpoint(host: $0, port: 443) },
+            backendExtension: .openConnect(OpenConnectSettings(
+                engineProtocol: portal ? .globalProtect : .anyConnect, gpEntry: portal ? .portal : nil, authGroup: nil,
+                username: VPNUsername(rawValue: user), serverPins: pins, clientIdentityID: nil
+            ))
+        )
+    }
+
+    private static func harness(
+        _ profile: VPNProfile, shows pin: ServerPin, _ opinion: ServerKeyReport.SystemOpinion = .trusted
+    ) async throws -> UIHarness {
+        try await UIHarness.make(profiles: [profile], lookAtServerKey: { endpoint in
+            .success(ServerKeyReport(endpoint: endpoint, pin: pin, subject: "vpn.example.com", issuer: "Example Issuing CA",
+                                     notBefore: Date(timeIntervalSince1970: 1_790_000_000),
+                                     notAfter: Date(timeIntervalSince1970: 1_820_000_000), opinion: opinion))
+        })
+    }
+
+    private static func finishedLook(_ h: UIHarness, _ profile: VPNProfile) async throws -> ServerKeyReview {
+        let review = try #require(ServerKeyReview(model: h.model, profile: profile))
+        review.start()
+        try #require(await eventually { review.phase != .looking })
+        return review
+    }
+
+    @Test("an approval replaces the pin and nothing else, once, and connects")
+    func approval() async throws {
+        let old = try Self.profile()
+        let h = try await Self.harness(old, shows: Self.pin("C"))
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let review = try await Self.finishedLook(h, old)
+        #expect(review.savedPin == Self.pin("B") && review.canApprove)
+        #expect(try await h.model.profileStore.profile(id: old.id) == old)
+        #expect(await review.approve())
+        #expect(try await h.model.profileStore.profile(id: old.id) == old.replacingServerPins([Self.pin("C")]))
+        #expect(await review.approve() == false)
+        #expect(await h.awaitState(old.id) { $0.attemptID != nil })
+        await h.model.disconnect(old.id)
+    }
+
+    @Test("a key that macOS does not trust, or could not check, cannot be approved",
+          arguments: [ServerKeyReport.SystemOpinion.notTrusted, .notChecked])
+    func untrusted(opinion: ServerKeyReport.SystemOpinion) async throws {
+        let old = try Self.profile()
+        let h = try await Self.harness(old, shows: Self.pin("C"), opinion)
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let review = try await Self.finishedLook(h, old)
+        #expect(!review.canApprove)
+        #expect(await review.approve() == false)
+        #expect(try await h.model.profileStore.profile(id: old.id) == old)
+    }
+
+    @Test("the saved key seen again changes nothing")
+    func sameKey() async throws {
+        let old = try Self.profile()
+        let h = try await Self.harness(old, shows: Self.pin("B"))
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let review = try await Self.finishedLook(h, old)
+        #expect(review.phase == .sameKey)
+        #expect(await review.approve() == false)
+        #expect(try await h.model.profileStore.profile(id: old.id) == old)
+    }
+
+    @Test("a profile that changed meanwhile is not overwritten, and nothing connects")
+    func changedMeanwhile() async throws {
+        let old = try Self.profile()
+        let h = try await Self.harness(old, shows: Self.pin("C"))
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let review = try await Self.finishedLook(h, old)
+        let newer = try Self.profile(user: "user.b", id: old.id)
+        try await h.model.profileStore.upsert(newer)
+        #expect(await review.approve() == false)
+        #expect(review.phase == .refused(.profileStore(.profileChanged)))
+        #expect(try await h.model.profileStore.profile(id: old.id) == newer)
+        #expect(h.state(old.id)?.attemptID == nil)
+    }
+
+    @Test("offered only for one server, one pin and no portal, after a refused key")
+    func offer() async throws {
+        let h = try await Self.harness(try Self.profile(), shows: Self.pin("C"))
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let profile = try #require(h.model.profiles.first)
+        try #require(await eventually { h.model.connectControl(for: profile) == .connect })
+        #expect(!h.model.offersKeyReview(profile))
+        h.model.runtimeStates[profile.id] = .failed(.gatewayUnreachable)
+        #expect(!h.model.offersKeyReview(profile))
+        h.model.runtimeStates[profile.id] = .failed(.pinMismatch)
+        #expect(h.model.offersKeyReview(profile))
+        for other in [
+            try Self.profile(pins: [Self.pin("B"), Self.pin("C")]),
+            try Self.profile(hosts: ["vpn.example.com", "backup.example.com"]), try Self.profile(portal: true),
+            try UIFixtures.profile("Lab"),
+        ] { #expect(ServerKeyReview(model: h.model, profile: other) == nil) }
+    }
+
+    @Test("the command line's text points to the app, and only for a refused key")
+    func commandLineText() {
+        #expect(AppModel.controlStateText(.failed(.pinMismatch)).hasSuffix("; review the server's trust in the app"))
+        #expect(AppModel.controlStateText(.failed(.gatewayUnreachable)) == RuntimeText.state(.failed(.gatewayUnreachable)))
+    }
+
+    @Test("pictures of the review", .enabled(if: renderDirectory != nil))
+    func pictures() async throws {
+        let old = try Self.profile()
+        for (name, shown, opinion) in [("trusted", "C", ServerKeyReport.SystemOpinion.trusted), ("not-trusted", "C", .notTrusted), ("same", "B", .trusted)] {
+            let h = try await Self.harness(old, shows: Self.pin(shown), opinion)
+            defer { try? FileManager.default.removeItem(at: h.base) }
+            let review = try await Self.finishedLook(h, old)
+            for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+                try PopoverRenderTests.write(ServerKeyReviewView(review: review) {}, "server-key-review-\(name)", appearance)
+            }
+        }
+    }
+}

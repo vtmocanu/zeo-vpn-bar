@@ -25,22 +25,7 @@ struct ServerKeyQuestionView: View {
                 Image(systemName: question.needsComparison ? "exclamationmark.triangle.fill" : "checkmark.seal")
                     .foregroundStyle(question.needsComparison ? StatusColor.warning : StatusColor.good)
             }
-            VStack(alignment: .leading, spacing: 10) {
-                row("Server", question.server)
-                row("Certificate name", question.name)
-                row("Issuer", question.issuer)
-                row("Valid", question.validity())
-                HStack(alignment: .bottom) {
-                    row("Public-key pin", question.report.pin.rawValue, monospaced: true)
-                    Button("Copy Pin") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(question.report.pin.rawValue, forType: .string)
-                    }
-                }
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .editorCard()
+            ServerKeyFacts(question: question)
             EditorNote(ServerKeyQuestion.sharedKeyNote)
             if question.needsComparison {
                 Toggle(isOn: $compared) { Text(verbatim: ServerKeyQuestion.comparedLabel) }
@@ -59,6 +44,32 @@ struct ServerKeyQuestionView: View {
         .fixedSize(horizontal: false, vertical: true)
         // Return is Cancel's, so Escape needs its own way there.
         .onExitCommand { answer(false) }
+    }
+}
+
+/// What the server showed; with `savedPin` beside the pin saved until now.
+struct ServerKeyFacts: View {
+    let question: ServerKeyQuestion
+    var savedPin: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            row("Server", question.server)
+            row("Certificate name", question.name)
+            row("Issuer", question.issuer)
+            row("Valid", question.validity())
+            if let savedPin { row("Saved pin", savedPin, monospaced: true) }
+            HStack(alignment: .bottom) {
+                row(savedPin == nil ? "Public-key pin" : "New pin", question.report.pin.rawValue, monospaced: true)
+                Button("Copy Pin") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(question.report.pin.rawValue, forType: .string)
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .editorCard()
     }
 
     private func row(_ title: String, _ value: String, monospaced: Bool = false) -> some View {

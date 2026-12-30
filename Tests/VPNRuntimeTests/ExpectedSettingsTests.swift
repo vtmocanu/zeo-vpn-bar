@@ -1,4 +1,3 @@
-import Foundation
 import ProfileStore
 import Testing
 import VPNCore
@@ -34,17 +33,18 @@ struct ExpectedSettingsTests {
         await h.coordinator.disconnect(profileID: approved.id)
     }
 
-    /// The whole profile is compared, so a field that is no server or pin
-    /// counts too.
     @Test
     func everySettingCounts() throws {
-        func profile(name: String = "Work VPN", policy: ProfileExtensionEnvelope? = nil) throws -> VPNProfile {
+        let pin = try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "B", count: 42) + "A="))
+        func profile(name: String = "Work VPN", user: String = "user.a", port: Int = 443) throws -> VPNProfile {
             try VPNProfile(id: RuntimeFixtures.idA, displayName: name, backend: .openConnect,
-                           endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443)], networkPolicyExtension: policy)
+                           endpoints: [VPNEndpoint(host: "vpn.example.com", port: port)],
+                           backendExtension: .openConnect(OpenConnectSettings(
+                               engineProtocol: .anyConnect, gpEntry: nil, authGroup: nil, username: VPNUsername(rawValue: user),
+                               serverPins: [pin], clientIdentityID: nil)))
         }
-        let policy = try ProfileExtensionEnvelope(schemaVersion: 1, payload: Data([1]))
         #expect(try profile().hasSameSettings(as: profile(name: "Lab")))
-        #expect(try !profile().hasSameSettings(as: profile(policy: policy)))
-        #expect(try !profile(policy: policy).hasSameSettings(as: profile()))
+        #expect(try !profile().hasSameSettings(as: profile(user: "user.b")))
+        #expect(try !profile().hasSameSettings(as: profile(port: 8443)))
     }
 }

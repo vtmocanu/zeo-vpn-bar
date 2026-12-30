@@ -111,6 +111,21 @@ public struct VPNProfile: Identifiable, Equatable, Sendable {
         (try? renamed(to: other.displayName)) == other
     }
 
+    /// The same profile with other pins; nil settings have none to replace.
+    public func replacingServerPins(_ pins: [ServerPin]) throws -> Self {
+        guard case .openConnect(let settings)? = backendExtension else {
+            throw VPNProfileValidationError.unsupportedExtension
+        }
+        return try Self(
+            id: id, displayName: displayName, backend: backend, endpoints: endpoints,
+            backendExtension: .openConnect(OpenConnectSettings(
+                engineProtocol: settings.engineProtocol, gpEntry: settings.gpEntry, authGroup: settings.authGroup,
+                username: settings.username, serverPins: pins, clientIdentityID: settings.clientIdentityID
+            )),
+            networkPolicyExtension: networkPolicyExtension
+        )
+    }
+
     public func renamed(to displayName: String) throws -> Self {
         try Self(
             id: id,
