@@ -27,24 +27,24 @@ extension AppModel {
     var quitQuestion: String? {
         if let question = dependencies.quitQuestion { return question() }
         var losses: [String] = []
-        let names = connectionsToConfirm.map { DisplayText.sanitize($0.displayName) }
-        if !names.isEmpty { losses.append("This disconnects " + names.joined(separator: ", ") + ".") }
+        if localPreferences?.isOn(.confirmQuitWhileConnected) ?? AppPreference.confirmQuitWhileConnected.defaultValue {
+            let names = connectedProfiles.map { DisplayText.sanitize($0.displayName) }
+            if !names.isEmpty { losses.append("This disconnects " + names.joined(separator: ", ") + ".") }
+        }
         if hasUnsavedChanges { losses.append("Any unsaved changes will be lost.") }
         return losses.isEmpty ? nil : (["Quit Zeo VPN Bar?"] + losses).joined(separator: " ")
     }
 
     /// The same about the connections alone, by number, for a place that must
-    /// not show whose they are.
+    /// not show whose they are. Whatever the setting says: the user cannot see
+    /// there that they are connected.
     var quitQuestionAboutNumber: String? {
-        let count = connectionsToConfirm.count
+        let count = connectedProfiles.count
         guard count > 0 else { return nil }
         return "Quit Zeo VPN Bar? This disconnects \(count == 1 ? "one" : "\(count)") of your own VPNs."
     }
 
-    private var connectionsToConfirm: [VPNProfile] {
-        guard localPreferences?.isOn(.confirmQuitWhileConnected) ?? AppPreference.confirmQuitWhileConnected.defaultValue else { return [] }
-        return profiles.filter { runtimeStates[$0.id]?.isConnected == true }
-    }
+    private var connectedProfiles: [VPNProfile] { profiles.filter { runtimeStates[$0.id]?.isConnected == true } }
 
     /// Quit in the app's own menu. Without a question it quits as macOS would
     /// have done. False, with nothing changed, when the question is due but a

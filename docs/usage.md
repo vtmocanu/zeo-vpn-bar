@@ -129,7 +129,7 @@ Nothing is posted while the profile's own page is in front of you in the main wi
 
 - Your own VPNs stay connected and reconnect as usual. While they are not shown, Settings says how many of them need you or disconnected, without a name.
 - Notifications that are already there are removed, and new ones wait. After you turn demo mode off, those that still matter come once.
-- Quit asks if your own VPNs are connected, and says how many.
+- Quit asks if your own VPNs are connected, and says how many, also if you turned that question off for normal use.
 - Every start of demo mode begins with the same examples, and a restart of the app shows your own VPNs.
 - It does not start while a form is open in the main window.
 

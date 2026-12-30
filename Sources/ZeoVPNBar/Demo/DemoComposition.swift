@@ -28,9 +28,6 @@ final class Demo {
         await model.stop()
         folder.remove()
     }
-
-    /// For the end of the app, which waits for nothing.
-    func removeFolder() { folder.remove() }
 }
 
 /// Builds the demo from parts that reach nothing real: no Keychain, helper,

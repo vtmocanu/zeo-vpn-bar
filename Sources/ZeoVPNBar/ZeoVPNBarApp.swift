@@ -83,7 +83,6 @@ final class AppDelegate: ReopeningDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         AppControlEndpoint.shutDown(model: model, endpoint: control)
-        shown.appWillTerminate()
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {

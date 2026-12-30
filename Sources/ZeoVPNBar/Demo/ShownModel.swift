@@ -73,14 +73,12 @@ final class ShownModel {
     }
 
     private func end(_ old: Demo) { ending = Task { await old.end() } }
-
-    /// For the end of the app. What is left behind, the next start removes.
-    func appWillTerminate() { demo?.removeFolder() }
 }
 
 extension AppModel {
     /// Asked for before the change, about VPNs that are not shown any more.
     fileprivate func dropWindowRequests() {
         (windowRequest, opensMainWindow, reopensMainWindow, asksToQuit) = (nil, false, false, false)
+        MainWindow.stopComingForward()
     }
 }

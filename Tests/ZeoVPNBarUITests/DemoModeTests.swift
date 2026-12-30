@@ -20,7 +20,10 @@ struct DemoModeTests {
         return url
     }
 
-    private static func folders(in place: URL) -> [String] { (try? FileManager.default.contentsOfDirectory(atPath: place.path)) ?? [] }
+    private static func folders(in place: URL) -> [String] {
+        let root = place.appendingPathComponent(DemoFolder.rootName)
+        return ((try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []).filter { $0.hasPrefix(DemoFolder.prefix) }
+    }
 
     private static func id(_ name: String, in model: AppModel) throws -> ProfileID {
         try #require(model.profiles.first { $0.displayName == name }).id
@@ -226,6 +229,23 @@ struct DemoModeTests {
         await w.cleanUp()
     }
 
+    @Test("a window that was still coming forward for one model does not take the keyboard for the other", arguments: [true, false])
+    func windowOnItsWay(turnsOn: Bool) async throws {
+        let w = try await World()
+        if !turnsOn { await w.shown.turnOn() }
+        let active = Counter(), pauses = Counter(), forward = Counter()
+        MainWindow.bringForward(MainWindow.Actions(
+            isActive: { active.count > 0 }, isOpen: { true }, makeKey: { forward.count += 1 }, show: { forward.count += 1 },
+            now: { ContinuousClock.now }, pause: { pauses.count += 1; try await Task.sleep(for: .milliseconds(5)) }
+        ), limit: .seconds(20))
+        #expect(await eventually { pauses.count > 0 })
+        if turnsOn { await w.shown.turnOn() } else { w.shown.turnOff() }
+        active.count = 1
+        for _ in 0..<20 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(forward.count == 0)
+        await w.cleanUp()
+    }
+
     // MARK: Quit
 
     @Test("Quit asks by the number of the user's own connections alone, and quits the user's own model")
@@ -242,32 +262,61 @@ struct DemoModeTests {
         #expect(demo.quitQuestion == "Quit Zeo VPN Bar? This disconnects one of your own VPNs.")
         own.runtimeStates[own.profiles[1].id] = .connected(AttemptID())
         #expect(demo.quitQuestion == "Quit Zeo VPN Bar? This disconnects 2 of your own VPNs.")
+        // The user cannot see them now, so this setting does not count.
+        #expect(await own.setAppPreference(.confirmQuitWhileConnected, to: false) == nil)
+        #expect(own.quitQuestion == nil && demo.quitQuestion == "Quit Zeo VPN Bar? This disconnects 2 of your own VPNs.")
         #expect(demo.quitFromAppMenu(questionIsCovered: false) && demo.asksToQuit && terminations.count == 0)
         demo.quitFromMenu()
         #expect(terminations.count == 1 && own.controlQuitRequested)
-        w.shown.appWillTerminate()
-        #expect(Self.folders(in: w.place).isEmpty)
         await w.cleanUp()
     }
 
     // MARK: Folders
 
-    @Test("a start removes a folder that a crash left, and none that is in use, unfinished or not the app's")
+    @Test("a start removes a folder that was left behind, and none that is in use, unfinished or not the app's")
     func leftOvers() throws {
+        let place = try Self.place(), files = FileManager.default
+        defer { try? files.removeItem(at: place) }
+        DemoFolder.removeLeftOvers(in: place)
+        #expect(try files.contentsOfDirectory(atPath: place.path).isEmpty, "a clean-up makes nothing")
+        let inUse = try DemoFolder(in: place), root = inUse.url.deletingLastPathComponent()
+        _ = try DemoFolder(in: place)
+        /// A folder with the right name, and this file in the marker's place.
+        func planted(_ content: Data?, permissions: Int = 0o700, name: String = DemoFolder.prefix + UUID().uuidString) throws -> URL {
+            let url = root.appendingPathComponent(name)
+            try files.createDirectory(at: url, withIntermediateDirectories: false)
+            try content?.write(to: url.appendingPathComponent(DemoFolder.markerName))
+            try files.setAttributes([.posixPermissions: permissions], ofItemAtPath: url.path)
+            return url
+        }
+        let kept = try [
+            planted(nil), planted(Data()), planted(Data("something else".utf8)), planted(DemoFolder.marker + Data([0])),
+            planted(DemoFolder.marker, permissions: 0o755), planted(DemoFolder.marker, name: "other"),
+        ]
+        let target = try planted(DemoFolder.marker, name: "target"), link = root.appendingPathComponent(DemoFolder.prefix + UUID().uuidString)
+        try files.createSymbolicLink(at: link, withDestinationURL: target)
+        // Control: this one has all that is asked for.
+        let left = try planted(DemoFolder.marker)
+        #expect(Self.folders(in: place).count == 9)
+        DemoFolder.removeLeftOvers(in: place)
+        #expect(!files.fileExists(atPath: left.path))
+        #expect(Set(Self.folders(in: place)) == Set((kept + [inUse.url, link, target]).map(\.lastPathComponent).filter { $0.hasPrefix(DemoFolder.prefix) }))
+        #expect(files.fileExists(atPath: target.appendingPathComponent(DemoFolder.markerName).path))
+        inUse.remove()
+    }
+
+    @Test("a clean-up at the same time never takes a folder that is being made")
+    func cleanUpWhileMaking() async throws {
         let place = try Self.place()
         defer { try? FileManager.default.removeItem(at: place) }
-        let inUse = try DemoFolder(in: place)
-        var left: DemoFolder? = try DemoFolder(in: place)
-        let leftURL = try #require(left).url
-        left = nil
-        let unfinished = place.appendingPathComponent(DemoFolder.prefix + UUID().uuidString), other = place.appendingPathComponent("other")
-        for url in [unfinished, other] { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false) }
-        let link = place.appendingPathComponent(DemoFolder.prefix + UUID().uuidString)
-        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: other)
-        #expect(Set(Self.folders(in: place)).contains(leftURL.lastPathComponent))
-        DemoFolder.removeLeftOvers(in: place)
-        #expect(Set(Self.folders(in: place)) == Set([inUse.url, unfinished, other, link].map(\.lastPathComponent)))
-        inUse.remove()
+        let cleaning = Task.detached {
+            while !Task.isCancelled { DemoFolder.removeLeftOvers(in: place) }
+        }
+        let made = try await Task.detached { try (0..<200).map { _ in try DemoFolder(in: place) } }.value
+        cleaning.cancel()
+        await cleaning.value
+        #expect(made.allSatisfy { FileManager.default.fileExists(atPath: $0.url.path) })
+        #expect(Self.folders(in: place).count == made.count)
     }
 
     // MARK: Settings and scenes
