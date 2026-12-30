@@ -237,8 +237,9 @@ final class SignInCheck {
 
     /// `act` closes the popover and returns once it is certain that this happened
     /// and nothing else. `mayStay`: the popover can stay on screen, emptied.
-    private func closing(_ id: StaticString, seconds: Double = 25, mayStay: Bool = false, undo: @escaping () throws -> Void = {}, _ act: @escaping () throws -> Void) -> LiveStep {
+    private func closing(_ id: StaticString, seconds: Double = 25, mayStay: Bool = false, prepare: @escaping () throws -> Void = {}, undo: @escaping () throws -> Void = {}, _ act: @escaping () throws -> Void) -> LiveStep {
         LiveStep(id: id, seconds: seconds) { [self] in
+            try prepare()
             try fill()
             host.startLog()
             other.startLog()
@@ -262,6 +263,18 @@ final class SignInCheck {
     private func setFront(_ context: LiveContext) { AXUIElementSetAttributeValue(context.app, kAXFrontmostAttribute as CFString, kCFBooleanTrue) }
 
     private func seen(_ reason: StaticString, _ condition: () throws -> Bool) throws { _ = try need(3, reason) { try condition() ? true : nil } }
+
+    /// Clicks the title bar of our main window, right of the buttons, where a
+    /// click changes nothing.
+    private func clickOwnWindow() throws {
+        guard let window = try c.mainWindow(), let frame = c.frame(window) else { throw LiveStop.blocked("window-missing") }
+        let bar = CGPoint(x: frame.midX, y: frame.minY + 10)
+        try c.click(at: bar) { c.isInside(at: bar, window) }
+        try seen("own-window-not-focused") {
+            guard let focused = c.value(c.app, kAXFocusedWindowAttribute) else { return false }
+            return CFEqual(focused, window)
+        }
+    }
 
     private func missionControl() throws {
         guard try c.tool(URL(fileURLWithPath: "/usr/bin/open"), ["-a", "Mission Control"], reading: false, seconds: 5)?.exit == 0 else {
@@ -352,18 +365,19 @@ final class SignInCheck {
                 try seen("other-app-not-active") { other.said("active").contains(1) }
             },
             closing("closed-by-own-window") { [self] in
-                guard let window = try c.mainWindow(), let frame = c.frame(window) else { throw LiveStop.blocked("window-missing") }
-                // Its title bar, right of the buttons, where a click changes nothing.
-                let bar = CGPoint(x: frame.midX, y: frame.minY + 10)
-                try c.click(at: bar) { c.isInside(at: bar, window) }
-                try seen("own-window-not-focused") {
-                    guard let focused = c.value(c.app, kAXFocusedWindowAttribute) else { return false }
-                    return CFEqual(focused, window)
-                }
+                try clickOwnWindow()
             },
-            closing("closed-by-other-app-in-front") { [self] in
-                // The step before left the keyboard with our app.
-                // Both are told a moment later, by the system and by the other app.
+            // A click on the menu bar icon alone need not make our app active, so
+            // this step takes the front from the other app itself.
+            closing("closed-by-other-app-in-front", prepare: { [self] in
+                let hasText = (host.value("typed") ?? 0) > 0
+                host.startLog()
+                try clickOwnWindow()
+                try seen("popover-still-open") { try window() == nil }
+                // What the host says about this closing must not count for the next.
+                if hasText { try seen("earlier-closing-not-over") { !host.said("still-asked").isEmpty } }
+                try seen("other-app-still-active-before") { other.value("active") != 1 }
+            }) { [self] in
                 try seen("keyboard-not-with-our-app") { appWithKeyboard() == c.pid }
                 try seen("other-app-still-active") { other.value("active") != 1 }
                 setFront(o)
