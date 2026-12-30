@@ -138,7 +138,7 @@ The warning is one sentence at import and one line on the profile's page: "This 
   - **Who closes what.** The app closes its copy of the runner's end when the helper has answered or the connection is lost. The helper closes its copy on every path: after the start, a refusal, a stop during the start, a failed launch and a lost connection. The runner inherits only its own end. So each side sees the end of the channel as soon as the other is gone.
   - **When it goes wrong.** A lost answer, a cancel before the secrets were sent, a runner that never greets, and a message cut in the middle all end in the same way: the channel is closed and exactly this attempt is torn down, within a time limit.
   - What this does and does not protect: the secrets never lie in the memory, messages or logs of a program that runs as root. A helper that was itself taken over could still read them, because root can read any process. The app therefore keeps checking the helper's signature, as today.
-  - Whether a socket sent this way works between the real app and the real helper is proven by the trial at the start of M1, before anything is built on it. If it does not, the work stops and the question of secrets through the helper goes to the user.
+  - Whether a socket sent this way works between the real app and the real helper is proven in two steps: between two ordinary programs by the trial at the start of M1, before anything is built on it, and with the signed app and the root helper in M3. If it does not, the work stops and the question of secrets through the helper goes to the user.
 - **Helper protocol, a new version.** The start of an OpenVPN runner is an operation of its own, with its own fixed keys: server address, port, transport and the left-out routes, with no secret and no certificate. Status and stop are shared with OpenConnect.
   - The new method accepts only this operation, and today's method refuses it. Both go through the same router, checks and limits.
   - **An older helper is never asked.** The app decides from the negotiated version and does not call the new method at all. A method that the helper does not know is expected to end the whole connection, and that stops every VPN that was started over it. The app says that the helper must be updated.
@@ -158,7 +158,7 @@ The warning is one sentence at import and one line on the profile's page: "This 
 - **Name lookup.** The app looks up the server's name before the start, as for a protected gateway today, and tries one address per start. A server that does not answer leads to the next address or `remote`. After a rejected sign-in no other server is tried.
 - **One-time codes.** `static-challenge`: the prompt has a field for the code before the connection starts. A challenge that the server sends after the password (`CRV1`) ends the attempt with a typed answer. Zeo shows the question and starts again with the user's response.
   - The answer holds the question, the server's opaque state and the user name that the server gave. The state is a secret in memory with a size limit; the question is untrusted text and is cleaned and shortened like gateway text.
-  - It is valid once, only for the same address, port, transport and settings, and only until the prompt closes. No other server is tried with it.
+  - It is valid once, only for the same address, port, transport and settings, and only until the prompt closes. The new start goes to exactly the address that asked, without a new name lookup and without the next server of the list, because only that server may know the state. If it does not answer any more, the sign-in begins again from the start.
   - The new start sends the state and the response, not the password and not an earlier code. A failure of any kind drops both, and the next attempt begins with a fresh sign-in.
 - **Keeping the connection.** The library reconnects by itself, within the limits that the OpenConnect runner has. A reconnect never sends an earlier one-time code or challenge response. If it comes back with another address, the attempt ends and starts again. If the server wants a new code, the attempt ends and Zeo asks.
 - **Failures** are fixed codes with one plain sentence each: server not reachable, server certificate not accepted, sign-in rejected, client certificate rejected or expired, no common cipher, server too old, invalid network settings. The library's log lines pass today's redaction before they are shown.
@@ -190,7 +190,10 @@ Every milestone is safe to merge alone, with the switch off.
 
 **Blocked by:** none
 
-- [ ] First of all, a small trial with the signed app and the real helper, because it decides the design. A socket from the app reaches a runner, and nothing but one connected Unix stream socket is accepted (tried: a file, a pipe, a network socket, a listening and an unconnected socket, none). It also shows what an unknown method does to the connection. The trial code is not merged.
+- [ ] First of all, a small trial, because it decides the design. It runs without root, without the installed app and without its helper: a test service of its own in the user's session, a second program that connects to it with `NSXPCConnection`, and a child program that gets only the socket.
+  - It answers: does a connected socket arrive as a `FileHandle`; are a file, a pipe, a network socket, a listening socket, an unconnected socket and no descriptor refused; when does each side see the end of the channel; does a copy stay open in the service; what does an unknown method do to the connection.
+  - The service has names of its own, is removed at the end also after a failure, and leaves nothing in the user's `LaunchAgents`. The trial code is not merged.
+  - It does not show the signed app with the root helper. M3 does.
 - [ ] The library, OpenSSL, Asio and LZ4 are pinned, their signatures checked once, and built by script for both processor types with macOS 14 as the oldest version. It is recorded which of the library's Asio patches are needed.
 - [ ] The descriptor from outside works in the form that a real `utun` needs, with its four-byte header before each packet. The finished program contains neither the library's macOS tunnel class nor its `route` and DNS commands; a check on the program proves it.
 - [ ] The runner connects to the fixture server with a certificate, carries packets both ways over a socket pair, and reports addresses, routes, DNS and MTU as typed data.
@@ -217,6 +220,7 @@ Every milestone is safe to merge alone, with the switch off.
 
 **Blocked by:** M1, M2
 
+- [ ] The socket from the signed app reaches the runner through the real helper, at the first normal installation of a build that has this code. Until then the switch stays off.
 - [ ] With an older helper and another VPN connected, choosing OpenVPN shows that the helper must be updated, and the other VPN stays connected.
 - [ ] The helper has as many open descriptors after each of these as before: a refusal, a stop during the start, a failed launch, a lost connection, a normal end. A wrong descriptor is refused as in the trial.
 - [ ] A helper that crashed stops a left-over runner of either kind at its next start and cleans both folders.
@@ -237,6 +241,7 @@ Every milestone is safe to merge alone, with the switch off.
 - [ ] User name and password, with the Remember choices of today; an encrypted private key asks for its passphrase.
 - [ ] A code that the file announces and a code that the server asks for after the password.
 - [ ] While Zeo asks for a password or a code, no runner, interface or route of this VPN exists, and another VPN connects and disconnects.
+- [ ] The answer to a server's question goes to the address that asked, also when the name now has another address and the file has more servers. If that server is gone, Zeo starts the sign-in again.
 - [ ] The fixture server records what it receives: after a challenge, a retry and a reconnect it never sees an earlier password or code again.
 - [ ] A rejected sign-in forgets nothing by itself, tries no other server and does not repeat.
 - [ ] No secret is in arguments, environment, files, logs, crash reports or anything that the helper receives, shown by a test that searches for marker values.
