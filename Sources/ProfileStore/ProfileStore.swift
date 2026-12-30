@@ -145,7 +145,9 @@ public actor ProfileStore {
         // From here on the catalog is the one in the file, or the store is in
         // recovery. After a read that fails, a failed write stays unconfirmed.
         defer {
-            profilesWrite = WriteTracker(needsSync: true)
+            // Without a file there is nothing to make durable, and on the first
+            // run not even a folder.
+            if case .missing = found { profilesWrite = WriteTracker() } else { profilesWrite = WriteTracker(needsSync: true) }
             unconfirmedUpdate = nil
         }
         switch found {
@@ -225,7 +227,7 @@ public actor ProfileStore {
     /// unreadable manifest sets `manifestCorrupt` (recovery) with the on-disk
     /// bytes left byte-identical; it never fails the whole store.
     private func loadManifest() {
-        manifestWrite = WriteTracker(needsSync: true)
+        manifestWrite = WriteTracker()
         let outcome: POSIXFile.ReadOutcome
         do {
             outcome = try POSIXFile.read(at: paths.manifestFile, cap: ProfileStoreLimits.maximumManifestFileBytes)
@@ -245,6 +247,7 @@ public actor ProfileStore {
             if let decoded = try? CleanupManifestCodec.decode(data) {
                 manifest = decoded
                 manifestCorrupt = false
+                manifestWrite = WriteTracker(needsSync: true)
             } else {
                 manifest = CleanupManifest()
                 manifestCorrupt = true

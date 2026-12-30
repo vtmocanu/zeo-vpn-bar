@@ -151,6 +151,16 @@ struct ProfileRenameTests {
         #expect(try await bench.onDisk() == [newer])
     }
 
+    @Test("the first run, without a folder, has nothing to confirm")
+    func firstRun() async throws {
+        let base = Fixtures.makeBase()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let store = ProfileStore(paths: StoreFiles(base: base).paths)
+        try await store.load()
+        #expect(try await store.removeUnreferencedClientIdentities().isEmpty)
+        try await store.syncCleanupRecords()
+    }
+
     @Test("a lease record whose write failed is refused, also if it is in the file, and confirmed when it is recorded again")
     func leaseRecord() async throws {
         let failing = OSAllocatedUnfairLock<AtomicFileWriter.Phase?>(initialState: nil)
