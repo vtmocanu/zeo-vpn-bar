@@ -16,6 +16,9 @@ final class FakeDelivery: NotificationDelivery {
     var presented = 0
     /// Whether the system takes what it is given.
     var accepts = true
+    /// Whether the system asks before `add` returns. It can also ask later:
+    /// then the test does it, with ``isStillNeeded``.
+    var asksWhileAdding = true
     var opened: (@MainActor (UUID?) -> Void)?
     var isStillNeeded: (@MainActor (UUID) -> Bool)?
     /// Runs while the system "takes" a notification.
@@ -38,7 +41,7 @@ final class FakeDelivery: NotificationDelivery {
         await whileAdding?()
         guard accepts else { return false }
         // As the system does while the app is active.
-        if isStillNeeded?(id) == false { return true }
+        if asksWhileAdding, isStillNeeded?(id) == false { return true }
         shown[id] = text
         presented += 1
         return true

@@ -272,6 +272,49 @@ struct CheckFailuresTests {
         #expect(delivery.shown.isEmpty)
     }
 
+    @Test("the option in Settings holds although the profiles cannot be read", arguments: [true, false])
+    func unreadableProfiles(isOn: Bool) async throws {
+        let h = try await UIHarness.make(beforeLoad: { directory in
+            try Data(#"{"app":{"notifyWhenCheckFails":\#(isOn)},"schemaVersion":1}"#.utf8)
+                .write(to: directory.appendingPathComponent("local-preferences.json"))
+            let profiles = directory.appendingPathComponent("profiles.json")
+            try Data("{}".utf8).write(to: profiles)
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: profiles.path)
+        }, start: false)
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let delivery = FakeDelivery()
+        delivery.current = .allowed
+        h.model.notifications = NotificationDispatcher(delivery: delivery, settle: {})
+        await h.model.start()
+        guard case .unreadable = h.model.storeStatus else { Issue.record("the profiles were read"); return }
+        #expect(h.model.checks?.state == .ready([]))
+        h.model.notifications.handle { planner, _ in planner.checksChanged([CheckFailure(check: CheckID(), result: 1)]) }
+        #expect(await eventually { !isOn || delivery.shown.count == 1 })
+        for _ in 0..<20 { await Task.yield() }
+        #expect(delivery.shown.count == (isOn ? 1 : 0))
+    }
+
+    @Test("a replacement stays when the system asks about it only after it took it")
+    func askedLate() async {
+        let delivery = FakeDelivery()
+        (delivery.current, delivery.asksWhileAdding) = (.allowed, false)
+        let dispatcher = NotificationDispatcher(delivery: delivery, settle: {})
+        dispatcher.activate { _ in }
+        let (first, second) = (CheckFailure(check: CheckID(), result: 1), CheckFailure(check: CheckID(), result: 2))
+        dispatcher.handle { planner, _ in planner.checksChanged([first]) }
+        #expect(await eventually { delivery.presented == 1 })
+        for _ in 0..<20 { await Task.yield() }
+        dispatcher.handle { planner, _ in planner.checksChanged([first, second]) }
+        #expect(await eventually { delivery.removals.count == 1 && delivery.shown.count == 1 })
+        dispatcher.visible = { .init(checkFailures: [second]) }
+        let id = delivery.shown.keys.first
+        #expect(id.map { delivery.isStillNeeded?($0) } == true)
+        #expect(delivery.shown.values.map(\.title) == ["2 checks are failing"])
+        // It is still the app's to withdraw.
+        dispatcher.handle { planner, _ in planner.checksChanged([]) }
+        #expect(delivery.shown.isEmpty)
+    }
+
     @Test("a replacement the system refuses, or that is seen meanwhile, leaves the earlier one", arguments: [true, false])
     func replacementGivenUp(isRefused: Bool) async {
         let delivery = FakeDelivery()

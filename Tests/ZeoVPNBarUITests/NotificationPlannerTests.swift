@@ -457,6 +457,23 @@ struct NotificationPlannerTests {
         #expect(nextIsNews)
     }
 
+    @Test("one of two failures that is in view counts as seen, also when the system refuses the notification")
+    func checksPartlyInSight() {
+        var rig = Rig()
+        let first = Self.failures(1), second = Self.failures(2)
+        rig.apply(rig.planner.checksChanged(first.union(second)))
+        let id = rig.shown[0].id
+        let isNews = rig.planner.isStillNeeded(id, visible: .init(checkFailures: first))
+        #expect(isNews)
+        rig.apply(rig.planner.wasDelivered(id, false))
+        rig.shown = []
+        // The second check recovers, and the first is out of view by now.
+        rig.apply(rig.planner.checksChanged(first))
+        #expect(rig.shown.isEmpty && rig.posts == 1)
+        rig.apply(rig.planner.checksChanged(first.union(second)))
+        #expect(rig.titles == ["2 checks are failing"] && rig.posts == 2)
+    }
+
     @Test("the earlier notification stays until the system has taken the new one")
     func checksReplaced() {
         var rig = Rig()

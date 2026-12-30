@@ -188,6 +188,8 @@ struct NotificationPlanner {
     private var toldFailures: Set<CheckFailure> = []
     /// The notification about them that the system took last.
     private var postedChecks: Notification?
+    /// It took the place of an earlier one, which is gone.
+    private var postedHasReplaced = false
     /// The one on its way, which replaces it once the system took it.
     private var pendingChecks: Notification?
     private var isShutDown = false
@@ -331,9 +333,10 @@ struct NotificationPlanner {
         if let pending = pendingChecks, pending.id == id {
             pendingChecks = nil
             guard accepted else { return [] }
-            defer { postedChecks = pending }
+            let earlier = postedChecks
+            (postedChecks, postedHasReplaced) = (pending, earlier != nil)
             toldFailures.formUnion(pending.failures)
-            return postedChecks.map { [.withdraw($0.id)] } ?? []
+            return earlier.map { [.withdraw($0.id)] } ?? []
         }
         if accepted {
             userWasTold(id)
@@ -375,14 +378,21 @@ struct NotificationPlanner {
         return [pendingChecks, postedChecks].compactMap { $0.map { .withdraw($0.id) } }
     }
 
-    /// Whether one of its failures still lasts and is not in full view. If
-    /// none does, the user has seen them and it is given up.
+    /// Whether one of its failures still lasts and the user has not seen it.
+    /// If none does, it is given up.
     private mutating func isNews(_ notification: Notification, visible: Visible) -> Bool {
         let current = notification.failures.intersection(checkFailures)
-        guard current.isSubset(of: visible.checkFailures) else { return true }
-        toldFailures.formUnion(current)
-        if pendingChecks?.id == notification.id { pendingChecks = nil }
-        if postedChecks?.id == notification.id { postedChecks = nil }
+        if postedChecks?.id == notification.id {
+            // The system asks late: without this one, nothing would be left of
+            // the notification that it replaced.
+            if postedHasReplaced || !current.isSubset(of: visible.checkFailures) { return true }
+            postedChecks = nil
+            return false
+        }
+        // Each one in view counts as seen, whatever becomes of the others.
+        toldFailures.formUnion(current.intersection(visible.checkFailures))
+        if !current.isSubset(of: toldFailures) { return true }
+        pendingChecks = nil
         return false
     }
 

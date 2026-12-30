@@ -341,15 +341,21 @@ final class AppModel {
         do {
             try await profileStore.load()
         } catch let error as ProfileStoreError {
-            storeStatus = .unreadable(.profileStore(error))
+            await profilesAreUnreadable(.profileStore(error))
             return
         } catch {
-            storeStatus = .unreadable(.unexpected)
+            await profilesAreUnreadable(.unexpected)
             return
         }
         await readStoreState()
         await resumeCleanupIfReady()
         await reloadLists()
+    }
+
+    /// The checks still run and can notify, so their setting has to hold.
+    private func profilesAreUnreadable(_ message: UIMessage) async {
+        storeStatus = .unreadable(message)
+        applyNotificationSettings(await profileStore.localPreferences)
     }
 
     /// Reads both states and the preferences before publishing either state,

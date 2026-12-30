@@ -78,8 +78,7 @@ extension AppModel {
     }
 
     /// Call whenever the preferences were read.
-    func applyNotificationSettings() {
-        guard let localPreferences else { return }
+    func applyNotificationSettings(_ localPreferences: LocalPreferences) {
         notifications.handle { planner, _ in
             planner.settingsChanged(.init(
                 needsUser: localPreferences.isOn(.notifyWhenNeeded),
