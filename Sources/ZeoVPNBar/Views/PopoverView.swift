@@ -12,15 +12,21 @@ struct PopoverView: View {
     /// the list.
     @State private var session: PromptSession
     @State private var watcher: PopoverWindowWatcher
+    private let probe: PopoverSignInProbe?
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
 
-    init(model: AppModel) {
+    init(model: AppModel, probe: PopoverSignInProbe? = nil) {
         self.model = model
+        self.probe = probe
         _actions = State(initialValue: PopoverActions(model: model))
         let watcher = PopoverWindowWatcher()
         let session = PromptSession(surface: .popover) { [weak watcher] in watcher?.emptyFields() }
-        watcher.dismissed = { [weak session] in session?.clear($0) }
+        watcher.dismissed = { [weak session, weak watcher] trigger in
+            guard let session else { return }
+            session.clear(trigger)
+            probe?.emptied(trigger, session, watcher?.window)
+        }
         watcher.attached = { [weak session] isWatched in
             session?.closingIsWatched = isWatched
             if !isWatched { session?.show(nil) }
@@ -72,7 +78,8 @@ struct PopoverView: View {
             session: session, promptKey: prompt.key,
             submit: { model.submitPopover(&$0, for: prompt.slots, remember: $1, from: prompt.key, in: session) },
             cancel: { model.cancelTyped(from: prompt.key, in: session) },
-            back: { model.leavePopoverPrompt(from: prompt.key, in: session) }
+            back: { model.leavePopoverPrompt(from: prompt.key, in: session) },
+            shown: { probe?.shown(prompt.key, $0) }
         )
         .id(prompt.key)
         .frame(width: PopoverContentView.width)

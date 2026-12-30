@@ -10,7 +10,7 @@ final class PopoverWindowWatcher {
     private let isVisible: @MainActor (NSWindow) -> Bool
     private var observers: [any NSObjectProtocol] = []
     private var watched: ObjectIdentifier?
-    private weak var window: NSWindow?
+    private(set) weak var window: NSWindow?
     /// Who said so last. A view that is taken down late must not detach the
     /// window of the one that replaced it.
     private weak var reader: AnyObject?
@@ -84,6 +84,16 @@ final class PopoverWindowWatcher {
             }
         })
     }
+}
+
+/// Lets a check on a real screen look at the prompt in the very turn in which it
+/// was emptied. The app gives none.
+@MainActor
+struct PopoverSignInProbe {
+    /// A prompt shows: what its Connect button was made with, and what it does.
+    let shown: (PromptSession.Key, @escaping () -> Void) -> Void
+    /// After the fields were emptied because the window is no longer in use.
+    let emptied: (PromptSession.Trigger, PromptSession, NSWindow?) -> Void
 }
 
 /// Tells the watcher which window the popover's content is in.

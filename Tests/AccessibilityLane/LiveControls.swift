@@ -134,6 +134,27 @@ func liveCheckControls() throws {
     time = time.advanced(by: .seconds(2))
     idle = 1
     try expect(last.noticeOthers())
+    // Input that a person was asked for does not count; any after it does.
+    idle = 1000
+    let supervised = watched()
+    try supervised.withPerson {
+        time = time.advanced(by: .seconds(5))
+        idle = 1
+        try supervised.check()
+    }
+    try expect(!supervised.noticeOthers())
+    time = time.advanced(by: .seconds(5))
+    idle = 1
+    try expect(supervised.noticeOthers())
+    idle = 1000
+    // Nor may it hide input that came before the request.
+    let early = watched()
+    time = time.advanced(by: .seconds(5))
+    idle = 1
+    var ran = false
+    do { try early.withPerson { ran = true } } catch LiveStop.interrupted {}
+    try expect(!ran && early.isUsedByOthers)
+    idle = 1000
     try expect(LiveExit.passed.ending(clean: true, disturbed: false) == .passed && LiveExit.checksFailed.ending(clean: true, disturbed: false) == .checksFailed)
     try expect(LiveExit.passed.ending(clean: true, disturbed: true) == .stopped && LiveExit.checksFailed.ending(clean: true, disturbed: true) == .stopped)
     try expect(LiveExit.passed.ending(clean: false, disturbed: true) == .notClean && LiveExit.passed.ending(clean: false, disturbed: false) == .notClean)

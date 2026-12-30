@@ -755,6 +755,22 @@ windows and needs the same permissions and an untouched Mac. Only the rehearsal
 drags a server to another place: nothing can promise where a drag ends once
 another window gets in the way.
 
+`--sign-in-check` is for sign-in inside the popover (PRD #45), which the app does
+not offer until this check has passed. It starts two programs of its own: a
+stand-in with the production popover and window, where one invented profile waits
+for two secrets, and another app with a window and a menu bar item. It types into
+the prompt and closes the popover by Escape, its own icon, another menu bar icon,
+another app's window, the app's own window, another app coming to the front and
+hiding the app; it also covers the popover and opens Mission Control, where the
+popover may stay on screen. Each time, in the same turn as the system's signal, no
+field and no text editor may hold a character, and the Connect button of the
+emptied prompt, pressed then, must be refused. The next opening must show the same
+prompt at once, empty and with the cursor. At the end Return must send both answers
+once. `--sign-in-check person` checks Command-Tab, which a person presses when the
+terminal asks for it. Both need Accessibility, an untouched Mac and a visible menu
+bar icon, and use the exit statuses above. Neither touches the installed app, the
+Keychain, the helper or a network.
+
 Not covered on the installed app: importing a certificate, dragging a server, ⌘Q, ⌘O, tab order, many
 profiles, Enter, reconnecting, a credential that could not be saved, the letters on the icon,
 and cleanup owed.

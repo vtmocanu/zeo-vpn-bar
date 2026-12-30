@@ -13,6 +13,8 @@ struct PopoverPromptView: View {
     let submit: (inout [CredentialSlotID: String], Set<CredentialSlotID>) -> Void
     let cancel: () -> Void
     let back: () -> Void
+    /// Told what Connect does once the prompt shows.
+    let shown: (@escaping () -> Void) -> Void
     /// View-local; never stored in a model.
     @State private var entries = [CredentialSlotID: String]()
     @State private var remember: Set<CredentialSlotID>
@@ -23,7 +25,7 @@ struct PopoverPromptView: View {
     init(
         name: String, slots: [CredentialSlotDescriptor], remembered: Set<CredentialSlotID>, session: PromptSession, promptKey: PromptSession.Key,
         submit: @escaping (inout [CredentialSlotID: String], Set<CredentialSlotID>) -> Void,
-        cancel: @escaping () -> Void, back: @escaping () -> Void
+        cancel: @escaping () -> Void, back: @escaping () -> Void, shown: @escaping (@escaping () -> Void) -> Void = { _ in }
     ) {
         self.name = name
         self.slots = slots
@@ -32,6 +34,7 @@ struct PopoverPromptView: View {
         self.submit = submit
         self.cancel = cancel
         self.back = back
+        self.shown = shown
         _remember = State(initialValue: remembered)
     }
 
@@ -52,7 +55,7 @@ struct PopoverPromptView: View {
                 HStack {
                     Spacer()
                     Button("Cancel connection", action: cancel)
-                    Button("Connect") { submit(&entries, remember) }
+                    Button("Connect", action: connect)
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
                         .disabled(!isFilled || session.isSubmitting)
@@ -68,13 +71,18 @@ struct PopoverPromptView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
         }
-        .onAppear { focus = slots.first?.id }
+        .onAppear {
+            focus = slots.first?.id
+            shown(connect)
+        }
         // The window can be shown again with the same view.
         .onChange(of: activity) { _, now in
             if now == .key, focus == nil { focus = slots.first?.id }
         }
         .onDisappear { entries.removeAll() }
     }
+
+    private func connect() { submit(&entries, remember) }
 
     private var isFilled: Bool { slots.allSatisfy { entries[$0.id]?.isEmpty == false } }
 

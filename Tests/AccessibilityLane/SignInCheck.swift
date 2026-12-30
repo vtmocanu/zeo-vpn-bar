@@ -1,0 +1,422 @@
+#if DEBUG
+import AppKit
+import ApplicationServices
+import Foundation
+
+/// One of the two programs the check starts, and what it said so far.
+final class SignInChild: @unchecked Sendable {
+    let process = Process()
+    private let lock = NSLock()
+    private let input = Pipe()
+    private var values: [String: Int] = [:]
+    private var log: [(String, Int)] = []
+    private var rest = ""
+
+    init(_ program: URL, _ arguments: [String]) throws {
+        let output = Pipe()
+        process.executableURL = program
+        process.arguments = arguments
+        process.standardInput = input
+        process.standardOutput = output
+        output.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            if data.isEmpty { handle.readabilityHandler = nil } else { self?.take(String(decoding: data, as: UTF8.self)) }
+        }
+        try process.run()
+    }
+
+    private func take(_ text: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        rest += text
+        while let end = rest.firstIndex(of: "\n") {
+            let parts = rest[..<end].split(separator: " ")
+            if parts.count == 2, let value = Int(parts[1]) {
+                values[String(parts[0])] = value
+                log.append((String(parts[0]), value))
+            }
+            rest.removeSubrange(...end)
+        }
+    }
+
+    /// The last value ever said.
+    func value(_ event: String) -> Int? { lock.lock(); defer { lock.unlock() }; return values[event] }
+    /// The values said since `startLog`.
+    func said(_ event: String) -> [Int] { lock.lock(); defer { lock.unlock() }; return log.filter { $0.0 == event }.map(\.1) }
+    func startLog() { lock.lock(); log = []; lock.unlock() }
+    func tell(_ line: String) { try? input.fileHandleForWriting.write(contentsOf: Data((line + "\n").utf8)) }
+
+    /// Only this run's own child is ever stopped. True when it is gone.
+    func end() -> Bool {
+        for signal in [SIGTERM, SIGKILL] where process.isRunning {
+            kill(process.processIdentifier, signal)
+            let end = Date().addingTimeInterval(2)
+            while process.isRunning, Date() < end { Thread.sleep(forTimeInterval: 0.05) }
+        }
+        return !process.isRunning
+    }
+}
+
+/// Types into the popover's password prompt, closes the popover in one way, and
+/// looks at what is left (PRD #45). Only on the stand-in.
+final class SignInCheck {
+    static let profileName = "Work VPN"
+    static let fields = ["Password", "Certificate passphrase"]
+    static let otherWindow = "Sign-in check, other app"
+    private static let letters = (first: 3, second: 4)
+
+    private let c: LiveContext
+    /// The other app, for its elements; it shares the clock.
+    private let o: LiveContext
+    private let host: SignInChild
+    private let other: SignInChild
+    private let popover: PopoverDriver
+
+    init(c: LiveContext, o: LiveContext, host: SignInChild, other: SignInChild) {
+        (self.c, self.o, self.host, self.other) = (c, o, host, other)
+        popover = PopoverDriver(c: c)
+    }
+
+    // MARK: The prompt
+
+    /// The popover's window, whatever it shows.
+    private func window() throws -> AXUIElement? {
+        try c.windows().first { try c.identity($0, kAXRoleAttribute) != kAXSheetRole && c.identity($0, kAXTitleAttribute) != LiveContext.windowTitle }
+    }
+
+    /// The two password fields, in order, or nil when the prompt is not there.
+    private func prompt() throws -> [AXUIElement]? {
+        guard let window = try window() else { return nil }
+        let found = try c.descendants(window).filter { c.string($0, kAXSubroleAttribute) == kAXSecureTextFieldSubrole }
+        return found.count == Self.fields.count ? found : nil
+    }
+
+    /// What the window server shows, apart from what the app says.
+    private func isOnScreen() throws -> Bool {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]], !list.isEmpty,
+              let number = host.value("window") else { throw LiveStop.unreadable }
+        return list.contains { $0[kCGWindowNumber as String] as? Int == number && $0[kCGWindowOwnerPID as String] as? pid_t == c.pid }
+    }
+
+    /// Something the check itself needs; without it the app is not at fault.
+    private func need<T>(_ seconds: Double, _ reason: StaticString, _ attempt: () throws -> T?) throws -> T {
+        do { return try c.clock.wait(seconds, reason, for: attempt) } catch LiveStop.failed(let why) { throw LiveStop.blocked(why) }
+    }
+
+    private func clickIcon(of driver: PopoverDriver, _ context: LiveContext) throws {
+        let icon = try need(5, "menu-bar-icon-missing") { try driver.icon() }
+        guard let frame = context.frame(icon) else { throw LiveStop.blocked("frame-unavailable") }
+        let centre = CGPoint(x: frame.midX, y: frame.midY)
+        try context.click(at: centre) { try driver.iconIsVisible() && context.isInside(at: centre, icon) }
+    }
+
+    /// Shows the popover, by a click on the icon unless it is still open, and
+    /// expects the same prompt at once: empty, with the cursor, taking a letter.
+    /// Enter is never pressed here: that could hide text that was kept.
+    private func reopen() throws {
+        let stayed = try window() != nil
+        if !stayed {
+            try clickIcon(of: popover, c)
+            _ = try need(5, "popover-did-not-open") { try window() }
+        }
+        let fields = try c.clock.wait(3, "prompt-not-there-again") { try prompt() }
+        func isFocused() -> Bool { c.focused().map { CFEqual($0, fields[0]) } == true }
+        func look(_ seconds: Double) throws { _ = try c.clock.wait(seconds, "field-without-the-cursor") { isFocused() ? true : nil } }
+        do { try look(stayed ? 1.5 : 3) } catch LiveStop.failed where stayed {
+            // It stayed on screen without the keyboard. A click gives it back.
+            guard let frame = c.frame(fields[0]) else { throw LiveStop.blocked("frame-unavailable") }
+            let centre = CGPoint(x: frame.midX, y: frame.midY)
+            try c.click(at: centre) { c.isInside(at: centre, fields[0]) }
+            try look(3)
+        }
+        // The host looks twenty times a second.
+        _ = try c.clock.wait(1, "field-not-empty-again") {
+            host.value("typed") == 0 && fields.allSatisfy { (c.string($0, kAXValueAttribute) ?? "").isEmpty } ? true : nil
+        }
+        try c.send("a")
+        _ = try c.clock.wait(3, "letter-did-not-arrive") { host.value("typed") == 1 ? true : nil }
+    }
+
+    /// Shows the prompt and fills both fields. The host must find the text with
+    /// the same look that later has to find none.
+    private func fill() throws {
+        if try prompt() == nil {
+            if try window() == nil {
+                try clickIcon(of: popover, c)
+                _ = try need(5, "popover-did-not-open") { try window() }
+            }
+            // Only the first time: later the prompt is still there.
+            if try prompt() == nil {
+                let enter = try need(3, "enter-missing") { try window().flatMap { try c.find(kAXButtonRole, "Enter, " + Self.profileName, in: $0) } }
+                try c.press(enter, "enter-not-pressable")
+            }
+        }
+        let fields = try need(3, "prompt-did-not-open") { try prompt() }
+        for (index, wanted) in [Self.letters.first, Self.letters.second].enumerated() {
+            let field = fields[index]
+            // Focusing a field again could select its text, which typing replaces.
+            if c.focused().map({ CFEqual($0, field) }) != true,
+               AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue) != .success { throw LiveStop.blocked("field-not-focusable") }
+            _ = try need(3, "field-not-focused") { c.focused().map { CFEqual($0, field) } == true ? true : nil }
+            let present = (c.string(field, kAXValueAttribute) ?? "").count
+            guard present <= wanted else { throw LiveStop.blocked("field-not-as-expected") }
+            try c.send(String(repeating: "a", count: wanted - present))
+            _ = try need(3, "text-not-typed") { (c.string(field, kAXValueAttribute) ?? "").count == wanted ? true : nil }
+        }
+        _ = try need(3, "text-not-seen") { host.value("typed") == Self.letters.first + Self.letters.second ? true : nil }
+        guard host.value("nothing-left") == 0 else { throw LiveStop.blocked("check-cannot-see-typed-text") }
+    }
+
+    // MARK: One way of closing
+
+    /// `act` closes the popover and returns once it is certain that this happened
+    /// and nothing else. `mayStay`: the popover can stay on screen, emptied.
+    private func closing(_ id: StaticString, seconds: Double = 25, mayStay: Bool = false, undo: @escaping () throws -> Void = {}, _ act: @escaping () throws -> Void) -> LiveStep {
+        LiveStep(id: id, seconds: seconds) { [self] in
+            try fill()
+            host.startLog()
+            other.startLog()
+            let back = c.cleanUp.add(id, undo)
+            try act()
+            _ = try c.clock.wait(3, "typed-text-was-not-emptied") { host.said("signal").isEmpty ? nil : true }
+            _ = try need(3, "old-press-not-tried") { host.said("still-asked").isEmpty ? nil : true }
+            guard host.said("nothing-left").first == 1 else { throw LiveStop.failed("typed-text-left") }
+            switch host.said("old-press-refused").first {
+            case 1: break
+            case 0: throw LiveStop.failed("old-press-not-refused")
+            default: throw LiveStop.blocked("old-press-not-tried")
+            }
+            guard host.said("engine-started").isEmpty, host.said("still-asked").first == Self.fields.count else { throw LiveStop.failed("old-press-sent-something") }
+            if !mayStay { _ = try c.clock.wait(3, "popover-stayed-open") { try isOnScreen() ? nil : true } }
+            try back.run()
+            try reopen()
+        }
+    }
+
+    private func setFront(_ context: LiveContext) { AXUIElementSetAttributeValue(context.app, kAXFrontmostAttribute as CFString, kCFBooleanTrue) }
+
+    private func seen(_ reason: StaticString, _ condition: () throws -> Bool) throws { _ = try need(3, reason) { try condition() ? true : nil } }
+
+    private func missionControl() throws {
+        guard try c.tool(URL(fileURLWithPath: "/usr/bin/open"), ["-a", "Mission Control"], reading: false, seconds: 5)?.exit == 0 else {
+            throw LiveStop.blocked("mission-control-did-not-start")
+        }
+    }
+
+    /// Mission Control draws with windows of the Dock.
+    private func dockWindows() throws -> Set<Int> {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]], !list.isEmpty else { throw LiveStop.unreadable }
+        return Set(list.filter { $0[kCGWindowOwnerName as String] as? String == "Dock" }.compactMap { $0[kCGWindowNumber as String] as? Int })
+    }
+
+    /// The process that has the keyboard, asked from the system.
+    private func appWithKeyboard() -> pid_t? {
+        var value: CFTypeRef?
+        var pid: pid_t = 0
+        guard AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXUIElementGetTypeID(), AXUIElementGetPid(value as! AXUIElement, &pid) == .success else { return nil }
+        return pid
+    }
+
+    private var ready: LiveStep {
+        LiveStep(id: "sign-in-ready", seconds: 30, needed: true) { [self] in
+            _ = try need(15, "icon-not-visible") { try popover.iconIsVisible() ? true : nil }
+            _ = try need(5, "other-icon-not-visible") { try PopoverDriver(c: o).iconIsVisible() ? true : nil }
+            try popover.openMainWindow()
+            // Away from the popover and from the other app's window.
+            guard let window = try c.mainWindow() else { throw LiveStop.blocked("window-missing") }
+            var origin = CGPoint(x: 40, y: 60), size = CGSize(width: 860, height: 560)
+            if let place = AXValueCreate(.cgPoint, &origin) { AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, place) }
+            if let extent = AXValueCreate(.cgSize, &size) { AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, extent) }
+        }
+    }
+
+    /// The control for the refused presses: the same prompt does send, once, when
+    /// nothing emptied it. Last, because it ends the attempt.
+    private var connects: LiveStep {
+        LiveStep(id: "sign-in-return-sends", seconds: 15) { [self] in
+            try fill()
+            host.startLog()
+            try c.key(36)
+            _ = try c.clock.wait(5, "return-sent-nothing") { host.said("engine-started").isEmpty ? nil : true }
+            Thread.sleep(forTimeInterval: 0.5)
+            guard host.said("engine-started").count == 1, host.said("engine-secret-length") == [Self.letters.first + Self.letters.second] else {
+                throw LiveStop.failed("wrong-answer-sent")
+            }
+        }
+    }
+
+    func closePopover() throws {
+        guard try window() != nil else { return }
+        try c.key(53)
+        _ = try c.clock.wait(5, "popover-did-not-close") { try window() == nil ? true : nil }
+    }
+
+    /// Everything a program can do alone.
+    var alone: [LiveStep] {
+        var dock: Set<Int> = []
+        func missionControlIsOpen() throws -> Bool { try !dockWindows().subtracting(dock).isEmpty }
+        return [
+            ready,
+            closing("closed-by-escape") { [self] in try c.key(53) },
+            closing("closed-by-own-icon") { [self] in try clickIcon(of: popover, c) },
+            closing("closed-by-other-icon", undo: { [self] in
+                guard other.value("menu") == 1 else { return }
+                if let menu = try o.children(PopoverDriver(c: o).icon()).first { AXUIElementPerformAction(menu, kAXCancelAction as CFString) }
+                _ = try c.clock.wait(3, "menu-did-not-close") { other.value("menu") == 0 ? true : nil }
+            }) { [self] in
+                try clickIcon(of: PopoverDriver(c: o), o)
+                try seen("other-menu-did-not-open") { other.said("menu").contains(1) }
+            },
+            closing("closed-by-other-window") { [self] in
+                guard let window = try o.windows().first(where: { try o.identity($0, kAXTitleAttribute) == Self.otherWindow }), let frame = o.frame(window) else {
+                    throw LiveStop.blocked("other-window-missing")
+                }
+                let centre = CGPoint(x: frame.midX, y: frame.midY)
+                try o.click(at: centre) { o.isInside(at: centre, window) }
+                try seen("other-app-not-active") { other.said("active").contains(1) }
+            },
+            closing("closed-by-own-window") { [self] in
+                guard let window = try c.mainWindow(), let frame = c.frame(window) else { throw LiveStop.blocked("window-missing") }
+                // Its title bar, right of the buttons, where a click changes nothing.
+                let bar = CGPoint(x: frame.midX, y: frame.minY + 10)
+                try c.click(at: bar) { c.isInside(at: bar, window) }
+                try seen("own-window-not-focused") {
+                    guard let focused = c.value(c.app, kAXFocusedWindowAttribute) else { return false }
+                    return CFEqual(focused, window)
+                }
+            },
+            closing("closed-by-other-app-in-front") { [self] in
+                // The other app may still be the active one from a step before.
+                setFront(o)
+                try seen("other-app-not-in-front") { appWithKeyboard() == o.pid && other.value("active") == 1 }
+            },
+            closing("closed-by-hiding", undo: { [self] in
+                AXUIElementSetAttributeValue(c.app, kAXHiddenAttribute as CFString, kCFBooleanFalse)
+                _ = try c.clock.wait(3, "app-stayed-hidden") { c.value(c.app, kAXHiddenAttribute) as? Bool == false ? true : nil }
+            }) { [self] in
+                AXUIElementSetAttributeValue(c.app, kAXHiddenAttribute as CFString, kCFBooleanTrue)
+                try seen("app-not-hidden") { c.value(c.app, kAXHiddenAttribute) as? Bool == true }
+            },
+            closing("emptied-when-covered", mayStay: true, undo: { [self] in
+                other.tell("uncover")
+                _ = try c.clock.wait(3, "cover-did-not-go") { other.value("cover") == 0 ? true : nil }
+            }) { [self] in
+                guard let window = try window(), let frame = c.frame(window) else { throw LiveStop.blocked("frame-unavailable") }
+                let cover = frame.insetBy(dx: -30, dy: -30)
+                other.tell("cover \(cover.minX) \(cover.minY) \(cover.width) \(cover.height)")
+                try seen("popover-not-covered") {
+                    other.said("cover").contains(1) && !c.isInside(at: CGPoint(x: frame.midX, y: frame.midY), window)
+                }
+            },
+            closing("emptied-by-mission-control", mayStay: true, undo: { [self] in
+                if try missionControlIsOpen() { try missionControl() }
+                _ = try c.clock.wait(5, "mission-control-stayed-open") { try missionControlIsOpen() ? nil : true }
+            }) { [self] in
+                dock = try dockWindows()
+                try missionControl()
+                try seen("mission-control-did-not-open") { try missionControlIsOpen() }
+            },
+            connects,
+        ]
+    }
+
+    /// Command-Tab, which only a person can press.
+    var withPerson: [LiveStep] {
+        [
+            ready,
+            closing("closed-by-command-tab", seconds: 50) { [self] in
+                let before = appWithKeyboard()
+                guard before != nil else { throw LiveStop.blocked("app-with-keyboard-unknown") }
+                try c.clock.withPerson {
+                    FileHandle.standardError.write(Data("\nPLEASE PRESS COMMAND-TAB ONCE, NOW (20 seconds)\n\n".utf8))
+                    let end = Date().addingTimeInterval(20)
+                    var pressed = false
+                    while true {
+                        try c.clock.check()
+                        let command = CGEventSource.flagsState(.combinedSessionState).contains(.maskCommand)
+                        if command, CGEventSource.keyState(.combinedSessionState, key: 48) { pressed = true }
+                        guard !CGEventSource.buttonState(.combinedSessionState, button: .left) else { throw LiveStop.blocked("mouse-was-used") }
+                        // Both keys up again, and another app has the keyboard.
+                        if pressed, !command, let now = appWithKeyboard(), now != before { break }
+                        guard Date() < end else { throw LiveStop.blocked(pressed ? "command-tab-changed-nothing" : "command-tab-not-pressed") }
+                        Thread.sleep(forTimeInterval: 0.005)
+                    }
+                }
+            },
+            connects,
+        ]
+    }
+}
+
+extension LiveCheck {
+    /// Runs the sign-in check against two programs of its own.
+    static func signIn(person: Bool) -> LiveExit {
+        guard AXIsProcessTrusted() else {
+            axReport("permission-accessibility", "blocked", "not-granted")
+            return .accessibilityMissing
+        }
+        watchLiveSignals()
+        // Writing to a child that has ended must not end this program.
+        signal(SIGPIPE, SIG_IGN)
+        let clock = newClock()
+        let folder = RehearsalFolder(url: FileManager.default.temporaryDirectory.appendingPathComponent("zs-" + UUID().uuidString.prefix(8)))
+        guard let lane = Bundle.main.executableURL,
+              (try? FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])) != nil
+        else { return .notReady }
+        // The end of the run and the hard stop can both come here; one does it.
+        final class Children: @unchecked Sendable {
+            private let lock = NSLock()
+            private var all: [SignInChild] = []
+            private var ended = false
+            func start(_ make: () throws -> SignInChild) -> SignInChild? {
+                lock.lock()
+                defer { lock.unlock() }
+                guard !ended, let child = try? make() else { return nil }
+                all.append(child)
+                return child
+            }
+            func end(_ folder: URL) -> Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                ended = true
+                let gone = all.map { $0.end() }.allSatisfy { $0 }
+                if gone { try? FileManager.default.removeItem(at: folder) }
+                return gone && !FileManager.default.fileExists(atPath: folder.path)
+            }
+        }
+        let children = Children()
+        atHardStop = { _ = children.end(folder.url) }
+        let result = signIn(person: person, folder, clock, start: { arguments in children.start { try SignInChild(lane, arguments) } })
+        let gone = children.end(folder.url)
+        axReport("sign-in-programs-ended", gone ? "pass" : "fail", gone ? "ok" : "left-over")
+        return gone ? result : .notClean
+    }
+
+    private static func signIn(person: Bool, _ folder: RehearsalFolder, _ clock: LiveClock, start: ([String]) -> SignInChild?) -> LiveExit {
+        guard let host = start(["--sign-in-host", folder.url.path]), let other = start(["--sign-in-other"]) else { return .notReady }
+        let end = Date().addingTimeInterval(20)
+        while host.value("ready") == nil || other.value("ready") == nil {
+            guard host.process.isRunning, other.process.isRunning, liveSignal == 0, Date() < end else {
+                axReport("ready", "fail", "sign-in-programs-did-not-start")
+                return .notReady
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        func context(_ child: SignInChild, _ cleanUp: LiveCleanUp) -> LiveContext {
+            // No `zeovpn` command is used here; the prefix marks a stand-in.
+            LiveContext(LiveTarget(pid: child.process.processIdentifier, tool: URL(fileURLWithPath: "/usr/bin/false"), toolPrefix: ["none"],
+                                   control: folder.control, store: folder.store), evidence: nil, clock: clock, cleanUp: cleanUp)
+        }
+        let cleanUp = LiveCleanUp(), c = context(host, cleanUp)
+        let check = SignInCheck(c: c, o: context(other, cleanUp), host: host, other: other)
+        cleanUp.add("popover-left-open") { try check.closePopover() }
+        let report: LiveRunner.Report = { axReport("\($0)", $1, $2) }
+        let result = LiveRunner.run(person ? check.withPerson : check.alone, clock: clock, cleanUp: cleanUp, secondsEach: cleanUpSecondsEach, report: report)
+        let clean = cleanUp.runAll(clock: clock, secondsEach: cleanUpSecondsEach, report: report)
+        let disturbed = clock.noticeOthers()
+        if disturbed { axReport("nobody-else-uses-the-mac", "blocked", "other-input-this-run-does-not-count") }
+        return result.ending(clean: clean, disturbed: disturbed)
+    }
+}
+#endif
