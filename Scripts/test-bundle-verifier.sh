@@ -449,7 +449,7 @@ for arch in arm64 x86_64; do
     lipo -thin "$arch" "$app/$helper_path" -output "$temp_dir/own-$arch"
     perl -0777 -pi -e '$n = s/(identifier ("|&quot;))io\.github\.vtmocanu\.zeo-vpn-bar(\2 and certificate leaf\[subject\.OU\] = \2)(?=\2)/$1com.example.my-zeo01$3ABCDE12345/g; END { exit($n == 1 ? 0 : 1) }' \
         "$temp_dir/own-$arch" || fail "could not name the app in the $arch helper requirement exactly once"
-    sed 's/com\.example\.my-zeo01/com.example.my-zeo02/g' "$temp_dir/own-$arch" >"$temp_dir/other-$arch"
+    LC_ALL=C sed 's/com\.example\.my-zeo01/com.example.my-zeo02/g' "$temp_dir/own-$arch" >"$temp_dir/other-$arch"
 done
 lipo -create "$temp_dir/own-arm64" "$temp_dir/own-x86_64" -output "$own_app/$helper_path"
 mkdir "$temp_dir/signed-tools"
