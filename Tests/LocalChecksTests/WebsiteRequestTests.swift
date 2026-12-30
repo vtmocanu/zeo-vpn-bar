@@ -78,10 +78,11 @@ struct WebsiteRequestTests {
             request.queue.async {
                 #expect(request.wait(continuation))
                 request.changed(to: .failed(.posix(.ENETDOWN)))
-                request.changed(to: .cancelled)
             }
         }
         #expect(outcome == .failed)
+        // A late end changes nothing: a second answer would stop the test run.
+        request.queue.sync { request.changed(to: .cancelled) }
     }
 
     @Test("a proxy that the system falls back to is not asked for the page")
@@ -95,8 +96,12 @@ struct WebsiteRequestTests {
         #expect(await WebsiteRequest.run(try WebsiteAddress("http://page.example.com:\(direct.port)"), at: host, proxies: [configuration]) == Self.answered(200))
         #expect(proxy.received.isEmpty)
         let outcome = await WebsiteRequest.run(try WebsiteAddress("http://page.example.com:\(closed.port)/secret"), at: host, proxies: [configuration])
-        #expect(outcome == .failed || outcome == .refused)
-        #expect(!proxy.received.joined().contains("GET"))
+        // The proxy was asked to connect and agreed, so only the check itself can
+        // have stopped. The second entry is what came after that: nothing.
+        #expect(outcome == .failed)
+        for _ in 0..<200 where proxy.received.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        let received = proxy.received
+        #expect(received.count == 2 && received.first?.hasPrefix("CONNECT ") == true && received.last == "", "\(received)")
         withExtendedLifetime(closed) {}
     }
 

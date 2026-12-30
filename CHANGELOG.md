@@ -8,7 +8,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 - In builds with routes: checks of a VPN, sent only through its tunnel. You add them in the profile's editor; they run after the VPN connects and on their schedule, show on the profile's page and on the Checks page, and are skipped while the VPN is down. In other builds they are always skipped, with that reason. See [Checks](docs/usage.md#checks).
 - Checks can run every minute, which is now what a new check starts with; checks you already have keep their schedule. The Checks page shows one result for each VPN and for this Mac. See [Checks](docs/usage.md#checks).
-- A check for this Mac that asks for a web page and shows the status of the answer: "Website answers". It follows no redirect, uses no proxy, and sends no cookies or sign-in. See [Website answers](docs/usage.md#website-answers).
+- A check for this Mac that asks for a web page and shows the status of the answer: "Website answers". It follows no redirect, sends no request through a proxy, and sends no cookies or sign-in. See [Website answers](docs/usage.md#website-answers).
 - A sound when a VPN drops and a softer one when a VPN connects, each with its own switch on the Settings page, both on by default. Covered by automated tests; not yet tried in a signed build. See [Settings and notifications](docs/usage.md#settings-and-notifications).
 - A guide and a setting to build and sign Zeo with your own Apple account and your own app identifier. See [Build Zeo with your own Apple account](docs/build-it-yourself.md).
 - `zeovpn status --json` says in `app.openedAtLogin` whether macOS opened the app at login. See [Usage](docs/usage.md).

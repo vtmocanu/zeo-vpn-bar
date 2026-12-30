@@ -49,8 +49,9 @@ struct CheckDisplay: Equatable, Sendable {
             }
             let isName = IPAddressLiteral(rawValue: site.endpoint.host) == nil
             thisMacEgress = (isName ? "The name is looked up with this Mac's normal resolver, then the page" : "The page")
-                + " is asked for from this Mac's current network, directly and without a proxy."
+                + " is asked for from this Mac's current network, directly."
                 + (site.isEncrypted ? "" : " The request is not encrypted.")
+                + " If that fails, macOS may contact a proxy that is set on this Mac, which then learns the server but not the page."
         }
         let sendsName = if case .tcpConnect = check.kind { false } else { true }
         let runs = check.schedule.map { " It runs \(CheckForm.title($0).lowercased()) while the app is open, also when this Mac is on another network." }

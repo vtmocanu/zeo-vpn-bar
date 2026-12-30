@@ -131,7 +131,7 @@ It passes with:
 - **Success or redirect:** a status from 200 to 399. This is what a new check starts with.
 - **Success:** a status from 200 to 299.
 
-The check sends one request, directly and without a proxy. It sends no cookies and no sign-in, follows no redirect, and reads only the header of the answer. For a redirect it shows the host that the answer names.
+The check sends one request, directly and never through a proxy. It sends no cookies and no sign-in, follows no redirect, and reads only the header of the answer. For a redirect it shows the host that the answer names.
 
 What a result does not say:
 
