@@ -80,14 +80,14 @@ Acceptance examples:
 
 - **First proof: what is shown.** In demo mode every root view gets the demo model, compared by identity, and the demo graph is made of demo parts only. The test names every scene and every root view; a scene that is not in its list fails.
 - **Second proof: what is called.** The real graph is built from recording parts, `SystemActions` included. Every action of every page is performed in demo mode; the recordings stay unchanged, apart from the real model's own scheduled work, which is stopped in this test.
-- **Safety net: markers.** A real model carries a different marker in every text it can show: profile, server, certificate, prompt, address, route, DNS, diagnostics, check, deletion and message. With demo mode on, all text, accessibility labels, help texts and window titles of every root view are collected; no marker may be in them. Control: with demo mode off, the same collection finds every marker. This cannot notice a new field without a marker, which is why it is not the first proof.
+- **Safety net: pictures.** With demo mode on, the popover, the menu bar icon, the main window and the Settings page are drawn; then every name, state and message of the real model and a setting change, and the pictures must stay the same. Control: with demo mode off, the same change alters each of them. A view without a screen has no accessibility elements, so texts cannot be collected there: pictures do not cover texts for VoiceOver, help texts, window titles or what is scrolled away. That is why this is not the first proof.
 - **Real life goes on.** With demo mode on: a real attempt connects, drops, reconnects and waits for the user; `zeovpn status` reports it; none of it changes the shown model.
 - **Notifications.** Held, withdrawn, released once per reason that is still true (needs the user; dropped and still down), none with the setting turned off, none for a VPN that came back, none for a reason that has ended, also when demo mode is turned on and off twice.
 - **Posts on their way.** One that waits for the permission and one that waits for the system, each across the start and across the end of the hold: at most one notification, and none during the hold.
 - **Turning on.** A delivery that macOS delays keeps the switch pending, and the demo model is not shown before that notification is removed. One that never returns: demo mode stays off with the message, and held reasons that are still true are posted. An open permission question does not delay the switch.
 - **Teardown.** Turned off during a connecting example, a running check and a waiting retry: everything stops before the folder goes, and no callback arrives later. A folder whose lock is held is left alone.
 - **Switching.** On, off and on again gives the first examples again; no selection, draft, typed text or pending window request survives; the temporary folder is gone.
-- **The counts in Settings.** They follow the real VPNs, singular and plural, and the group shows no marker. A VPN that was already down before demo mode, one that came back and one disconnected with `zeovpn` are not counted. With all notification settings on, each reason counted at the end is posted once.
+- **The counts in Settings.** They follow the real VPNs, singular and plural, and the group shows no name. A VPN that was already down before demo mode, one that came back and one disconnected with `zeovpn` are not counted. With all notification settings on, each reason counted at the end is posted once.
 - **Quit.** With and without real connections, from the popover, the app's menu and a system request.
 - **Pictures.** The render tests draw the examples, reusing their existing invented data where it fits.
 
@@ -107,7 +107,7 @@ A menu "State" in the Demo group that puts one example into any state, for pictu
 
 - **Replace, do not mask (user, 2026-12-30).** Masking needs a rule for every place that shows something, and each new place can miss it. A second model has nothing real to miss.
 - **A second model, not a condition.** The model already gets everything it touches through `AppDependencies`. Rejected: a flag in the views, or swapping the stores inside the running model, which holds live connections.
-- **Identity and recorded calls are the proof, markers the safety net.** A list of fields cannot notice a field nobody added to it.
+- **Identity and recorded calls are the proof, pictures the safety net.** A list of changed fields cannot notice a field nobody added to it.
 - **The switch is not stored.** A restart always shows the real VPNs, so nobody is left in demo mode by accident.
 - **Demo mode does not start while a form is open.** macOS can take seconds to clear the notifications, and a form opened meanwhile would lose what was typed. Settings then says to close it first.
 - **A notice about a certificate is stored as told only when it cannot have stayed unseen.** Otherwise a quit during demo mode could lose it. Rejected: taking the mark back at the quit, which could hold the quit up.

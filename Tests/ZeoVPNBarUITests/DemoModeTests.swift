@@ -299,6 +299,71 @@ struct DemoModeTests {
         await w.cleanUp()
     }
 
+    // MARK: Pictures
+
+    private static func picture(_ view: some View) throws -> Data {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: view.background(Color(nsColor: .windowBackgroundColor)))
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        return try #require(bitmap.tiffRepresentation)
+    }
+
+    /// Every surface as it looks now, once nothing moves any more.
+    private static func pictures(_ shown: ShownModel) async throws -> [String: Data] {
+        func draw() throws -> [String: Data] {
+            let model = shown.model
+            return [
+                "popover": try picture(PopoverView(model: model)),
+                "icon": try picture(MenuBarLabel(model: model)),
+                "window": try picture(MainWindowView(model: model).environment(shown).frame(width: 900, height: 700)),
+                "settings": try picture(SettingsPageView(model: model).environment(shown).frame(width: 600)),
+            ]
+        }
+        var last = try draw()
+        for _ in 0..<100 {
+            try await Task.sleep(for: .milliseconds(100))
+            let next = try draw()
+            if next == last { return next }
+            last = next
+        }
+        Issue.record("the pictures do not come to rest")
+        return last
+    }
+
+    /// The safety net below the tests of what is shown and called. It sees what
+    /// is drawn, not texts for VoiceOver, help texts or what is scrolled away.
+    @Test("whatever changes in the user's own VPNs, no picture changes while the examples are shown")
+    func ownVPNsInNoPicture() async throws {
+        let w = try await World()
+        let own = w.own.model
+        /// Another name, state, message and setting everywhere.
+        func change(_ name: String, connects: Bool) async throws {
+            own.profiles = try own.profiles.enumerated().map { try $1.renamed(to: "\(name) \($0)") }
+            for profile in own.profiles { own.runtimeStates[profile.id] = connects ? .connected(AttemptID()) : .disconnected }
+            own.storeMessage = connects ? .unexpected : nil
+            #expect(await own.setAppPreference(.confirmQuitWhileConnected, to: connects) == nil)
+        }
+        await w.shown.turnOn()
+        let demo = w.shown.model
+        #expect(await eventually { demo.runtimeStates.values.count { $0.isConnected } == 2 && demo.runtimeStates.values.count { $0.isWaiting } == 2 })
+        let before = try await Self.pictures(w.shown)
+        try await change("First", connects: true)
+        let after = try await Self.pictures(w.shown)
+        for (surface, picture) in before { #expect(after[surface] == picture, "\(surface)") }
+
+        w.shown.turnOff()
+        let first = try await Self.pictures(w.shown)
+        try await change("Second", connects: false)
+        let second = try await Self.pictures(w.shown)
+        for (surface, picture) in first { #expect(second[surface] != picture, "control: \(surface)") }
+        await w.cleanUp()
+    }
+
     // MARK: Quit
 
     @Test("Quit asks by the number of the user's own connections alone, and quits the user's own model")
@@ -365,7 +430,8 @@ struct DemoModeTests {
         let cleaning = Task.detached {
             while !Task.isCancelled {
                 DemoFolder.removeLeftOvers(in: place)
-                await Task.yield()
+                // Without a pause it would hold the lock nearly all the time.
+                try? await Task.sleep(for: .microseconds(Int.random(in: 0...3_000)))
             }
         }
         // A result, so that the clean-up has ended before anything is thrown.
@@ -425,5 +491,11 @@ struct DemoModeTests {
         // `zeovpn` and the end of the app belong to the user's own VPNs.
         #expect(app.contains("AppControlEndpoint.start(model: model,") && app.contains("AppControlEndpoint.shutDown(model: model,"))
         #expect(!["WindowGroup", "Settings {", "DocumentGroup"].contains(where: scenes.contains))
+    }
+}
+
+private extension ProfileRuntimeState {
+    var isWaiting: Bool {
+        if case .waitingForAuthentication = self { true } else { false }
     }
 }
