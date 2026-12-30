@@ -62,7 +62,7 @@ Only the app gets your identifier. The helper, the OpenConnect runner and the `z
 task app:renew-profile UPDATE=1
 ```
 
-Xcode asks Apple for the profile, and the task writes its number into your file. This was tried with a new identifier on an account and a Mac that already worked. **The first profile of a new account has not been tried.** The task is done when it prints `Valid app profile` with a date. The log of its test build may still end with `BUILD FAILED` and `library 'openconnect' not found`. That is expected: OpenConnect is only built in step 4.
+Xcode asks Apple for the profile, and the task writes its number into your file. This was tried with a new identifier on an account and a Mac that already worked. **The first profile of a new account has not been tried.** The task prints `Valid app profile` with a date. It is done only when it then prints `Updated ZEO_APP_PROVISIONING_PROFILE` and ends without an error; go on only after that. The log of its test build may still end with `BUILD FAILED` and `library 'openconnect' not found`. That is expected: OpenConnect is only built in step 4.
 
 If it finds no valid profile, look into `.build/profile-renewal/xcodebuild.log`. Apple may not know this Mac yet. This command asks Xcode to register it with your account (not tried). An error about a missing `.provisionprofile` file at its end is expected here; run the task above again after it.
 
