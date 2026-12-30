@@ -125,6 +125,7 @@ struct OpenConnectRuntimeStack {
                 interfaces: interfaces, addresses: LaneAddressTable(), directory: LaneIdentityDirectory(),
                 processes: processes, channels: CapturingTunnelChannels(capture: tunnelFrames), scheduler: ThreadEngineScheduler()
             )
+            environment.networkServices = IntegrationNetworkServices()
             #if ZEOVPN_ROUTE_SLICE
             // A route-slice helper proves its gateway's route and applies
             // pushed routes before it reports up.
@@ -184,7 +185,8 @@ struct OpenConnectRuntimeStack {
             answer: Data(gateway.answerSecret.utf8), usesIdentity: identity != nil)
         for slot in adapter.credentialSlots(for: profile) {
             let secret = slot.id == OpenConnectAdapter.certificatePassphrase ? gateway.certificateSecret : gateway.loginSecret
-            try await credentials.save(profileID: id, descriptor: slot, secret: SecretBytes(copying: Array(secret.utf8)))
+            try await credentials.save(profileID: id, descriptor: slot, binding: CredentialBinding(profile: profile),
+                                       secret: SecretBytes(copying: Array(secret.utf8)))
         }
         await model.reloadLists()
         await model.reloadReadiness()
@@ -314,4 +316,9 @@ struct LaneHelperStatusSource: HelperStatusSource {
     }
     func register() async -> HelperRegistrationResult { .failed }
     @MainActor func openSystemSettings() {}
+}
+
+/// No DNS servers and no routers: no tunnel address is refused.
+struct IntegrationNetworkServices: NetworkServiceReader {
+    func addresses() throws(NetworkServiceAddresses.Unreadable) -> Set<IPAddressLiteral> { [] }
 }

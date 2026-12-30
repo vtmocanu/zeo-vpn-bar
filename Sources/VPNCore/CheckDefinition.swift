@@ -24,10 +24,12 @@ public enum CheckValidationError: Error, Equatable, Sendable {
     case destinationNotAllowed
     /// Only a check with a schedule and an expected result can start failing.
     case cannotNotify
+    /// This kind of check cannot be kept inside a VPN's tunnel, or needs one.
+    case notForScope
 }
 
-/// A test the user defined for this Mac: what to try, and optionally the
-/// result to expect (PRD #48).
+/// A test the user defined, for this Mac (PRD #48) or for one VPN (PRD #53):
+/// what to try, and optionally the result to expect.
 public struct CheckDefinition: Hashable, Sendable {
     public enum Kind: Hashable, Sendable {
         case tcpConnect(VPNEndpoint, expect: ConnectExpectation?)
@@ -35,11 +37,14 @@ public struct CheckDefinition: Hashable, Sendable {
         case resolverQuery(resolver: IPAddressLiteral, name: DNSDomain, expect: LookupExpectation?)
         /// The name, asked of whichever resolver this Mac uses at that moment.
         case systemLookup(name: DNSDomain, expect: LookupExpectation?)
+        /// A connection to a name, whose addresses come from the resolver at
+        /// this address and from nowhere else. Only for a VPN's checks.
+        case resolvedConnect(VPNEndpoint, resolver: IPAddressLiteral, expect: ConnectExpectation?)
 
         /// Without an expectation no run passes or fails.
         public var hasExpectation: Bool {
             switch self {
-            case .tcpConnect(_, let expect): expect != nil
+            case .tcpConnect(_, let expect), .resolvedConnect(_, _, let expect): expect != nil
             case .resolverQuery(_, _, let expect), .systemLookup(_, let expect): expect != nil
             }
         }
@@ -69,8 +74,11 @@ public struct CheckDefinition: Hashable, Sendable {
         case sixty = 60
     }
 
-    public enum Scope: String, Hashable, Sendable {
+    public enum Scope: Hashable, Sendable {
+        /// Whatever path this Mac uses at that moment.
         case thisMac
+        /// Only this VPN's tunnel.
+        case profile(ProfileID)
     }
 
     public let id: CheckID
@@ -88,19 +96,27 @@ public struct CheckDefinition: Hashable, Sendable {
     /// known.
     public init(
         id: CheckID = CheckID(), revision: CheckRevision = CheckRevision(), kind: Kind,
-        timeout: Timeout = .three, schedule: Schedule? = nil, notifiesWhenFailing: Bool = false
+        timeout: Timeout = .three, schedule: Schedule? = nil, notifiesWhenFailing: Bool = false, scope: Scope = .thisMac
     ) throws {
         guard !notifiesWhenFailing || schedule != nil && kind.hasExpectation else { throw CheckValidationError.cannotNotify }
         switch kind {
         case .tcpConnect(let endpoint, _):
-            if let address = IPAddressLiteral(rawValue: endpoint.host), !CheckDestination.isAllowed(address) {
-                throw CheckValidationError.destinationNotAllowed
+            if let address = IPAddressLiteral(rawValue: endpoint.host) {
+                guard CheckDestination.isAllowed(address, in: scope) else { throw CheckValidationError.destinationNotAllowed }
+            } else if scope != .thisMac {
+                // The name would go to this Mac's own resolver.
+                throw CheckValidationError.notForScope
             }
         case .resolverQuery(let resolver, let name, _):
-            guard CheckDestination.isAllowed(resolver) else { throw CheckValidationError.destinationNotAllowed }
+            guard CheckDestination.isAllowed(resolver, in: scope) else { throw CheckValidationError.destinationNotAllowed }
             guard try Self.name(name.rawValue) == name else { throw CheckValidationError.invalidName }
         case .systemLookup(let name, _):
+            guard scope == .thisMac else { throw CheckValidationError.notForScope }
             guard try Self.name(name.rawValue) == name else { throw CheckValidationError.invalidName }
+        case .resolvedConnect(let endpoint, let resolver, _):
+            guard scope != .thisMac else { throw CheckValidationError.notForScope }
+            guard CheckDestination.isAllowed(resolver, in: scope) else { throw CheckValidationError.destinationNotAllowed }
+            guard try Self.name(endpoint.host).rawValue == endpoint.host else { throw CheckValidationError.invalidName }
         }
         self.id = id
         self.revision = revision
@@ -108,7 +124,7 @@ public struct CheckDefinition: Hashable, Sendable {
         self.timeout = timeout
         self.schedule = schedule
         self.notifiesWhenFailing = notifiesWhenFailing
-        scope = .thisMac
+        self.scope = scope
     }
 
     // MARK: Typed text
@@ -148,6 +164,19 @@ public struct CheckDefinition: Hashable, Sendable {
 
 /// Where a check may send traffic: typed addresses and looked-up ones alike.
 public enum CheckDestination {
+    /// As ``isAllowed(_:)``, and for a VPN's check not this Mac itself, which
+    /// is never behind a tunnel.
+    public static func isAllowed(_ address: IPAddressLiteral, in scope: CheckDefinition.Scope) -> Bool {
+        isAllowed(address) && (scope == .thisMac || !isLoopback(address))
+    }
+
+    private static func isLoopback(_ address: IPAddressLiteral) -> Bool {
+        let bytes = address.bytes
+        if address.family == .ipv4 { return bytes.first == 127 }
+        guard bytes.count == 16, bytes[..<10].allSatisfy({ $0 == 0 }) else { return false }
+        return bytes[10...] == [0, 0, 0, 0, 0, 1] || bytes[10] == 0xFF && bytes[11] == 0xFF && bytes[12] == 127
+    }
+
     /// One host, reachable without naming an interface. Loopback is allowed. An
     /// IPv4 address written as IPv6 is judged as the IPv4 address it is.
     public static func isAllowed(_ address: IPAddressLiteral) -> Bool {

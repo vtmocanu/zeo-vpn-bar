@@ -95,6 +95,12 @@ struct CheckForm: Equatable, Sendable {
             (host, port) = (endpoint.host, String(endpoint.port))
             connectExpectation = expectation
             return
+        case .resolvedConnect(let endpoint, let address, let expectation):
+            // Only a VPN has such a check, and the form is for this Mac's.
+            subject = .connection
+            (host, port, resolver) = (endpoint.host, String(endpoint.port), address.rawValue)
+            connectExpectation = expectation
+            return
         case .resolverQuery(let address, let domain, let expectation):
             subject = .resolver
             (resolver, name, expect) = (address.rawValue, domain.rawValue, expectation)
@@ -148,8 +154,9 @@ struct CheckForm: Equatable, Sendable {
 
     private func problem(_ error: CheckValidationError) -> Problem {
         switch error {
-        // The form never saves the option where it does not fit.
-        case .invalidHost, .cannotNotify: return Problem(field: .host, text: "Enter a host name or an IP address.")
+        // The form never saves the option where it does not fit, nor a check
+        // that only a VPN can have.
+        case .invalidHost, .cannotNotify, .notForScope: return Problem(field: .host, text: "Enter a host name or an IP address.")
         case .invalidPort: return Problem(field: .port, text: "Enter a port from 1 to 65535.")
         case .invalidName: return Problem(field: .name, text: "Enter a host name, such as example.org.")
         case .invalidResolver: return Problem(field: .resolver, text: "Enter the resolver's IP address.")

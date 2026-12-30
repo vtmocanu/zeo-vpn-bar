@@ -6,8 +6,8 @@ import Testing
 /// process- and app-launch APIs the rules below list. Each would be a channel
 /// for a credential or lease capability that no in-process sentinel test can
 /// observe. Routing-socket access is confined to the helper's routing client,
-/// dynamic-store writes have no production writer yet, and network setup keys
-/// are never named. The scan matches source text, so it holds for every build
+/// dynamic-store writes to one store session, and network setup keys to one
+/// reader that never writes. The scan matches source text, so it holds for every build
 /// configuration, including ones CI never compiles; it does not see an API
 /// the rules do not name. The stdio rule flags `fputs`, `fwrite` and the like
 /// to any handle, not only to stdout and stderr.
@@ -41,6 +41,7 @@ struct RepositorySourceScanTests {
     static let reflectiveRule = "reflective lookup"
     static let routeRule = "routing table access"
     static let storeWriteRule = "dynamic store write"
+    static let setupKeyRule = "network setup key"
     static let rejectRouteRule = "reject route request"
     static let fixtureActivationRule = "fixture DNS activation path"
 
@@ -83,8 +84,8 @@ struct RepositorySourceScanTests {
         // table sets it.
         Rule(name: rejectRouteRule, patterns: [#"\.(?<tok>reject)\s*=(?!=)"#, #"->(?<tok>reject)\b"#]),
         Rule(name: fixtureActivationRule, patterns: [#"(?<tok>fixture-dns)"#, #"(?<tok>activation\.json)"#]),
-        // Setup keys are never touched, read or written.
-        Rule(name: "network setup key", patterns: [#""Setup:"#]),
+        // Setup keys are never written; one file reads them (allowlist).
+        Rule(name: setupKeyRule, patterns: [#""(?<tok>Setup:)"#]),
         // Any mention: a looked-up symbol or class defeats every name rule above.
         Rule(
             name: reflectiveRule,
@@ -114,6 +115,21 @@ struct RepositorySourceScanTests {
                 "posix_spawn_file_actions_adddup2",
                 "posix_spawn_file_actions_addopen",
                 "posix_spawn_file_actions_addclose",
+                "posix_spawn_file_actions_destroy",
+            ],
+            // The app's own executable, to check one certificate file.
+            "Sources/ProfileStore/ClientIdentityCheckLauncher.swift": [
+                "posix_spawn",
+                "posix_spawnattr_t",
+                "posix_spawnattr_init",
+                "posix_spawnattr_setflags",
+                "posix_spawnattr_setsigmask",
+                "posix_spawnattr_setsigdefault",
+                "posix_spawnattr_destroy",
+                "posix_spawn_file_actions_t",
+                "posix_spawn_file_actions_init",
+                "posix_spawn_file_actions_adddup2",
+                "posix_spawn_file_actions_addopen",
                 "posix_spawn_file_actions_destroy",
             ],
             // M3 D2c-2: the fixed `/usr/sbin/scutil --dns`, for rendering evidence.
@@ -158,6 +174,12 @@ struct RepositorySourceScanTests {
             "Sources/ZeoVPNHelper/Networking/SystemResolverStoreSession.swift": [
                 "SCDynamicStoreAddTemporaryValue", "SCDynamicStoreRemoveValue",
             ],
+        ],
+        // The check of the tunnel's own address reads the DNS servers and
+        // routers of active services, which may stand in Setup only. The
+        // store-write rule still applies to this file.
+        setupKeyRule: [
+            "Sources/ZeoVPNHelper/Networking/NetworkServiceAddresses.swift": ["Setup:"],
         ],
         // PRD #4 M3 D1e: the loopback reject guard. The encoder honours the
         // field only for an unscoped IPv4 /31 add or delete on its own link,
@@ -295,6 +317,19 @@ struct RepositorySourceScanTests {
         #expect(Self.violations([path: "SCDynamicStoreSetValue(store, key, value)\n"]) == ["\(path): \(Self.storeWriteRule)"])
         #expect(Self.violations(["Sources/ZeoVPNHelper/Networking/ResolverLifecycle.swift": "SCDynamicStoreRemoveValue(s, k)\n"])
             == ["Sources/ZeoVPNHelper/Networking/ResolverLifecycle.swift: \(Self.storeWriteRule)"])
+    }
+
+    /// Setup keys are named by the one reader only, and it writes nothing.
+    @Test("the network service reader matches its setup-key allowance and cannot write")
+    func networkServiceReaderMatchesItsAllowlist() throws {
+        let path = "Sources/ZeoVPNHelper/Networking/NetworkServiceAddresses.swift"
+        let text = try #require(try Self.productionFiles()[path])
+        let rule = try #require(Self.rules.first { $0.name == Self.setupKeyRule })
+        let found = Set(rule.patterns.flatMap { Self.tokens(of: $0, in: text) })
+        #expect(found == Self.allowlist[Self.setupKeyRule]?[path])
+        #expect(Self.violations([path: "SCDynamicStoreSetValue(store, \"Setup:/a\", value)\n"]) == ["\(path): \(Self.storeWriteRule)"])
+        let other = "Sources/ZeoVPNHelper/Networking/SystemNetworkSnapshot.swift"
+        #expect(Self.violations([other: "let key = \"Setup:/a\"\n"]) == ["\(other): \(Self.setupKeyRule)"])
     }
 
     /// PRD #4 M3 D1e: the guard table and the encoder exist and name the

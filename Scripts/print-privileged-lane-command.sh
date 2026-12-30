@@ -17,15 +17,15 @@ elif [[ ($# == 1 || $# == 2) && "$1" == --route-slice-cases ]]; then
     role=--route-slice-cases
     if [[ $# == 2 ]]; then
         if [[ "$2" == dns-pilot || "$2" == dns-pilot-store-restart || "$2" == dns-pilot-sleep ]]; then pilot="$2"; else readiness="$2"; fi
-        [[ -n "$pilot" || "$readiness" =~ ^(production-readiness|invalidation-drift):(getaddrinfo|dscacheutil|multiResolver)(,(getaddrinfo|dscacheutil|multiResolver))*$ ]] \
-            || { echo 'Measurement 18 takes production-readiness: or invalidation-drift: with <getaddrinfo|dscacheutil|multiResolver>[,...]; the DNS pilot takes dns-pilot, dns-pilot-store-restart or dns-pilot-sleep.' >&2; exit 64; }
+        [[ -n "$pilot" || "$readiness" =~ ^(production-readiness|invalidation-drift):(getaddrinfo|dscacheutil|multiResolver)(,(getaddrinfo|dscacheutil|multiResolver))*$ || "$readiness" == network-bound-check ]] \
+            || { echo 'The bound-socket case takes network-bound-check. Measurement 18 takes production-readiness: or invalidation-drift: with <getaddrinfo|dscacheutil|multiResolver>[,...]; the DNS pilot takes dns-pilot, dns-pilot-store-restart or dns-pilot-sleep.' >&2; exit 64; }
     fi
 elif [[ $# -ge 1 && "$1" == --network-spike ]]; then
     role=--network-spike
     shift
     spike_args=("$@")
 elif [[ $# != 0 ]]; then
-    echo 'Usage: print-privileged-lane-command.sh [--network-spike [--batches ID,...] | --live /absolute/outside-repository/config.json [A|B|AB] | --route-slice-cases [production-readiness:API,... | invalidation-drift:API,... | dns-pilot | dns-pilot-store-restart | dns-pilot-sleep]]' >&2
+    echo 'Usage: print-privileged-lane-command.sh [--network-spike [--batches ID,...] | --live /absolute/outside-repository/config.json [A|B|AB] | --route-slice-cases [production-readiness:API,... | invalidation-drift:API,... | network-bound-check | dns-pilot | dns-pilot-store-restart | dns-pilot-sleep]]' >&2
     exit 64
 fi
 
@@ -62,7 +62,7 @@ if [[ -n "$readiness" ]]; then
     # bounded snapshot. That snapshot is validated (without root) and
     # hashed before any sudo, and exactly those bytes are piped to the lane.
     # Every later line runs only once the snapshot passed.
-    printf '%s\n' 'Measurement 18 needs other VPN clients and any local DNS forwarder stopped; the lane refuses otherwise.'
+    printf '%s\n' 'This batch needs other VPN clients and any local DNS forwarder stopped; the lane refuses otherwise.'
     # The snapshot is held as hex, so every byte (NUL included) survives.
     printf '%s' 'policy_ok=0; policy_hex="$(/usr/bin/head -c 65537 "$HOME/.config/zeo-vpn-bar/session-quiescence.json" | /usr/bin/xxd -p | /usr/bin/tr -d "\n")" && /usr/bin/xxd -r -p <<< "$policy_hex" | '
     printf '%q --route-slice-cases %q --quiescence-policy-check' "$product" "$readiness"

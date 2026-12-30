@@ -84,10 +84,12 @@ struct SeparatorAcceptanceTests {
             #expect(report.backupAvailable == !editBackup)
             await #expect(throws: ProfileStoreError.recoveryRequired) { try await rig.model.profileStore.profiles() }
             if !editBackup {
-                try await rig.model.profileStore.restoreFromValidatedBackup()
+                try await rig.model.profileStore.restoreFromValidatedBackup(clearing: CheckStore(paths: paths))
                 #expect(try await rig.model.profileStore.profiles().map(\.displayName) == ["Profile QQ"])
             } else {
-                await #expect(throws: ProfileStoreError.backupUnavailable) { try await rig.model.profileStore.restoreFromValidatedBackup() }
+                await #expect(throws: ProfileStoreError.backupUnavailable) {
+                    try await rig.model.profileStore.restoreFromValidatedBackup(clearing: CheckStore(paths: paths))
+                }
             }
             #expect(helper.calls.isEmpty)
         }
