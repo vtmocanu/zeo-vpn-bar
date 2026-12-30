@@ -75,6 +75,10 @@ private final class SignInObserver {
     /// The fields and the text editor that held typed text.
     private var typed: (fields: [NSSecureTextField], editor: NSTextView?) = ([], nil)
     private var length = -1
+    /// The sessions of the popovers that had a window, and what was last said
+    /// about the newest: one more means that the menu bar made the popover anew.
+    private var sessions: [PromptSession] = []
+    private var state: [Int] = []
     private var timer: Timer?
     private var tokens: [any NSObjectProtocol] = []
 
@@ -87,7 +91,12 @@ private final class SignInObserver {
         PopoverSignInProbe(shown: { [weak self] in
             self?.connect = ($0, $1)
             signInEvent("prompt-shown")
-        }, emptied: { [weak self] in self?.emptied($0, $1, $2) })
+        }, emptied: { [weak self] in self?.emptied($0, $1, $2) }, attached: { [weak self] isWatched, session in
+            guard let self else { return }
+            if !sessions.contains(where: { $0 === session }) { sessions.append(session) }
+            signInEvent("watched", isWatched ? 1 : 0)
+            saySession()
+        })
     }
 
     func start() {
@@ -113,8 +122,20 @@ private final class SignInObserver {
         return nil
     }
 
+    /// Whether sign-in is offered in the newest popover and a prompt is open there.
+    private func saySession() {
+        guard let session = sessions.last else { return }
+        let now = [sessions.count, model.offersPopoverSignIn(in: session) ? 1 : 0, session.identity == nil ? 0 : 1]
+        guard now != state else { return }
+        state = now
+        signInEvent("popovers", now[0])
+        signInEvent("offered", now[1])
+        signInEvent("prompt-open", now[2])
+    }
+
     /// Says how much is typed when that changed, and remembers where.
     private func look() {
+        saySession()
         guard let (window, fields) = popover() else { return }
         let now = fields.map(Self.length).reduce(0, +)
         guard now != length else { return }

@@ -43,6 +43,8 @@ final class SignInChild: @unchecked Sendable {
     func value(_ event: String) -> Int? { lock.lock(); defer { lock.unlock() }; return values[event] }
     /// The values said since `startLog`.
     func said(_ event: String) -> [Int] { lock.lock(); defer { lock.unlock() }; return log.filter { $0.0 == event }.map(\.1) }
+    /// Everything since `startLog`: fixed words and numbers.
+    var story: String { lock.lock(); defer { lock.unlock() }; return log.map { "\($0.0)=\($0.1)" }.joined(separator: " ") }
     func startLog() { lock.lock(); log = []; lock.unlock() }
     func tell(_ line: String) { try? input.fileHandleForWriting.write(contentsOf: Data((line + "\n").utf8)) }
 
@@ -182,6 +184,22 @@ final class SignInCheck {
         _ = try c.clock.wait(3, "letter-did-not-arrive") { host.value("typed") == 1 ? true : nil }
     }
 
+    /// Why the fields are not there after Enter. The app is at fault only where
+    /// it said so itself: the press may also have done nothing.
+    private func whyNoPrompt() throws -> LiveStop {
+        FileHandle.standardError.write(Data("after Enter: \(host.story); offered \(host.value("offered") ?? -1)\n".utf8))
+        let shown = try window()
+        let isListed = try shown.flatMap { try c.find(kAXButtonRole, "Enter, " + Self.profileName, in: $0) } != nil
+        if !host.said("prompt-shown").isEmpty {
+            // The app showed the prompt after this press and has the list again.
+            if isListed { return .failed("prompt-did-not-stay-open") }
+            return .blocked(shown == nil ? "popover-closed-after-the-prompt" : "prompt-fields-not-found")
+        }
+        // The host meets every other condition, so the popover's window is not watched.
+        if host.value("offered") == 0 { return .failed("sign-in-not-offered") }
+        return .blocked(shown == nil ? "popover-closed-without-a-prompt" : isListed ? "enter-did-nothing" : "prompt-did-not-open")
+    }
+
     /// Shows the prompt and fills both fields. The host must find the text with
     /// the same look that later has to find none.
     private func fill() throws {
@@ -198,12 +216,7 @@ final class SignInCheck {
             }
         }
         let fields: [AXUIElement]
-        do { fields = try need(3, "prompt-did-not-open") { try prompt() } } catch LiveStop.blocked {
-            // The app showed the prompt after this press and has the list again.
-            // Without word of the prompt, the press may have done nothing.
-            let isListed = try window().flatMap { try c.find(kAXButtonRole, "Enter, " + Self.profileName, in: $0) } != nil
-            throw isListed && !host.said("prompt-shown").isEmpty ? LiveStop.failed("prompt-did-not-stay-open") : .blocked("prompt-did-not-open")
-        }
+        do { fields = try need(3, "prompt-did-not-open") { try prompt() } } catch LiveStop.blocked { throw try whyNoPrompt() }
         for (index, wanted) in [Self.letters.first, Self.letters.second].enumerated() {
             let field = fields[index]
             // Focusing a field again could select its text, which typing replaces.

@@ -37,8 +37,8 @@ struct PopoverView: View {
     }
 
     var body: some View {
-        // Not a Group: that would give the list and the prompt a reader each, and
-        // changing between them would count as losing the window.
+        // One container, so that the list and the prompt surely share one reader:
+        // a reader that goes away counts as losing the window.
         VStack(spacing: 0) {
             if let prompt { signIn(prompt) } else { list }
         }
