@@ -213,6 +213,34 @@ struct ReconnectWiringTests {
         #expect(down.restoredConnection(of: w.id) == second.attemptID)
     }
 
+    @Test("nothing is told while the engine repairs the tunnel, and the page then does not show a connection")
+    func repairAtTheEndOfTheMinute() async throws {
+        let (w, _, hold) = try await Self.notifying()
+        defer { hold.release(); w.cleanUp() }
+        let first = try await Self.dropped(w)
+        w.delays.release()
+        let second = try await Self.bringUp(w, after: first.attemptID)
+        let state = ProfileRuntimeState.connected(second.attemptID)
+        let page = ProfilePageProbe.Content(profileID: w.id, state: state)
+        #expect(w.model.visible(onPage: page) == .init(connectedProfile: w.id))
+
+        second.emit(.reconnecting)
+        #expect(await eventually { w.model.connectionDetails[w.id]?.isReconnecting == true })
+        #expect(w.model.runtimeStates[w.id] == state)
+        // Drawn before the repair, and during it.
+        #expect(w.model.visible(onPage: page) == .init())
+        #expect(w.model.visible(onPage: .init(profileID: w.id, state: state, isRepairing: true)) == .init())
+        await w.model.connectionHeld(w.id, second.attemptID)
+        #expect(w.model.notifications.restoredConnection(of: w.id) == second.attemptID)
+
+        second.emit(.connected)
+        #expect(await eventually { w.model.connectionDetails[w.id]?.isReconnecting == false })
+        #expect(w.model.visible(onPage: .init(profileID: w.id, state: state, isRepairing: true)) == .init())
+        #expect(hold.requested.count == 1)
+        await w.model.connectionHeld(w.id, second.attemptID)
+        #expect(w.model.notifications.restoredConnection(of: w.id) == nil)
+    }
+
     @Test("owed cleanup stops automatic reconnect, although the cause alone would allow it")
     func owedCleanup() async throws {
         let w = try await Self.world()

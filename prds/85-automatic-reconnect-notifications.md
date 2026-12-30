@@ -21,9 +21,10 @@ Acceptance examples:
 4. A try connects: the drop's notification goes away. After one minute "A VPN reconnected" / "Automatic reconnect restored the connection." appears. It goes away when that connection ends.
 5. The restored connection drops after 40 seconds: no "reconnected". A new "disconnected" if automatic reconnect tries again, and "stays disconnected" if it stops there. After ten minutes of connection the count of PRD #47 starts again, so a later drop is a new one, as in example 3.
 6. The Mac sleeps during that minute: only the time awake counts.
-7. The user presses Cancel, Disconnect or Connect, turns the option of the profile off, edits it, or quits: no "stays disconnected".
-8. A try asks the user something: from there it is an ordinary attempt, with the notifications of PRD #49, and no "reconnected".
-9. With the profile's page in front and its status card in full view, neither is posted.
+7. The engine is repairing the tunnel by itself when the minute ends: no "reconnected" for that connection, also not after the repair.
+8. The user presses Cancel, Disconnect or Connect, turns the option of the profile off, edits it, or quits: no "stays disconnected".
+9. A try asks the user something: from there it is an ordinary attempt, with the notifications of PRD #49, and no "reconnected".
+10. With the profile's page in front and its status card in full view, neither is posted.
 
 ## Out of scope
 

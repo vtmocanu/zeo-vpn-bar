@@ -27,6 +27,8 @@ struct ProfilePageProbe: NSViewRepresentable {
         let state: ProfileRuntimeState
         /// Why automatic reconnect stopped, if the card says so.
         var stop: ReconnectStop?
+        /// The card says that the engine is repairing the tunnel.
+        var isRepairing = false
     }
 
     let model: AppModel

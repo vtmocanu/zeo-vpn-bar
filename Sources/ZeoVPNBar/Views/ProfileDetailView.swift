@@ -24,7 +24,10 @@ struct ProfileDetailView: View {
             statusCard
                 .background(ProfilePageProbe(
                     model: model,
-                    content: .init(profileID: profile.id, state: state, stop: model.shownReconnect(profile.id)?.stop)
+                    content: .init(
+                        profileID: profile.id, state: state, stop: model.shownReconnect(profile.id)?.stop,
+                        isRepairing: details?.isReconnecting == true
+                    )
                 ))
             if let warning = model.certificateWarning(for: profile) {
                 CertificateWarningView(warning: warning)

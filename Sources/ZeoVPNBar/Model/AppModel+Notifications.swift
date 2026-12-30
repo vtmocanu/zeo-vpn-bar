@@ -34,7 +34,9 @@ extension AppModel {
         if let stop = drawn.stop, stop == shownReconnect(profileID)?.stop { visible.stoppedProfile = profileID }
         switch state {
         case .failed, .cleanupPending: visible.endedProfile = profileID
-        case .connected, .connectedWithPersistenceWarning: visible.connectedProfile = profileID
+        case .connected, .connectedWithPersistenceWarning:
+            let details = ProfileStatusDisplay.current(connectionDetails[profileID], for: state)
+            if !drawn.isRepairing, details?.isReconnecting != true { visible.connectedProfile = profileID }
         // "Disconnected" alone does not say that something went wrong.
         default:
             if let attemptID = state.attemptID, let prompt = NotificationPlanner.Prompt(state) {
@@ -56,10 +58,14 @@ extension AppModel {
         }
     }
 
-    /// Asks the runtime too: a drop can be on its way here.
+    /// Asks the runtime too: a drop can be on its way here. Nothing is said
+    /// while the engine repairs the tunnel, nor once it has.
     func connectionHeld(_ profileID: ProfileID, _ attemptID: AttemptID) async {
+        let details = await coordinator.connectionDetails(profileID: profileID)
         let state = await coordinator.state(of: profileID)
-        guard state.isConnected, state.attemptID == attemptID else { return }
+        guard state.isConnected, state.attemptID == attemptID,
+              ProfileStatusDisplay.current(details, for: state)?.isReconnecting != true
+        else { return }
         notifications.handle { $0.connectionHeld(profileID, attemptID, visible: $1) }
     }
 
