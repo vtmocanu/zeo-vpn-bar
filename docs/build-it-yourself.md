@@ -44,10 +44,11 @@ ZEO_APP_PROVISIONING_PROFILE = 11111111-2222-3333-4444-555555555555
 ZEO_APP_BUNDLE_IDENTIFIER = com.example.my-zeo
 ```
 
-- `DEVELOPMENT_TEAM` is your team's 10 characters. This command shows them after `OU=`. The characters in brackets after your name are a different number.
+- `DEVELOPMENT_TEAM` is your team's 10 characters. The first command lists your certificates. Put the full name of the one you want to use into the second command; it shows the team after `OU=`. The characters in brackets after your name are a different number. If you are in more than one team, take the certificate of the team that shall own the app.
 
   ```bash
-  security find-certificate -c "Apple Development" -p | openssl x509 -noout -subject
+  security find-identity -v -p codesigning
+  security find-certificate -c "Apple Development: Your Name (XXXXXXXXXX)" -p | openssl x509 -noout -subject
   ```
 
 - `ZEO_APP_PROVISIONING_PROFILE` can keep the example value for now. Step 3 fills it in.
@@ -61,15 +62,17 @@ Only the app gets your identifier. The helper, the OpenConnect runner and the `z
 task app:renew-profile UPDATE=1
 ```
 
-Xcode asks Apple for the profile, and the task writes its number into your file.
+Xcode asks Apple for the profile, and the task writes its number into your file. For the project's own account this works. **The first profile of a new account or a new identifier has not been tried.**
 
-If it finds no valid profile, look into `.build/profile-renewal/xcodebuild.log`. On a new account, Apple may not know this Mac yet. This command asks Xcode to register it with your account (not tried). It may end with an error after that; then run the task above again.
+If it finds no valid profile, look into `.build/profile-renewal/xcodebuild.log`. Apple may not know this Mac yet. This command asks Xcode to register it with your account (not tried). An error about a missing `.provisionprofile` file at its end is expected here; run the task above again after it.
 
 ```bash
 xcodebuild -project ZeoVPNBar.xcodeproj -scheme ZeoVPNBar-SignedIntegration \
   -configuration Integration -destination 'platform=macOS' -derivedDataPath .build/register-mac \
   -allowProvisioningUpdates -allowProvisioningDeviceRegistration build
 ```
+
+If the task still finds no valid profile, stop here: the next step cannot work without one. Please open an issue with the error message, but without your name, team and certificate details. Do not work around the checks.
 
 ## 4. Build
 
@@ -115,7 +118,7 @@ git pull --ff-only          # only if you want the newest version
 task app:renew-profile UPDATE=1
 ```
 
-Build again as in step 4 and install as in step 5. Profiles and saved passwords stay, as long as the team and the identifier stay the same.
+Build again as in step 4 and install as in step 5. Your VPN profiles stay. Saved passwords stay too, as long as the team, the identifier and the prefix that Apple puts before the identifier in the profile stay the same. That is the normal case.
 
 Do not go back to an older version after you used a newer one: the helper's records may then be too new for it.
 

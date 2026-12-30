@@ -12,7 +12,7 @@ check_app_identifier() {
     [[ "$identifier" != "$default_app_bundle_id" ]] || return 0
     [[ "${#identifier}" -le 155 && "$identifier" =~ ^$part(\.$part)+$ ]] \
         || fail 'app identifier is invalid'
-    lowercased="$(printf '%s' "$identifier" | tr '[:upper:]' '[:lower:]')"
+    lowercased="$(printf '%s' "$identifier" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
     [[ "$lowercased" != "$default_app_bundle_id" && "$lowercased" != "$default_app_bundle_id."* ]] \
         || fail 'app identifier is reserved for this project'
 }
