@@ -18,7 +18,6 @@ struct PopoverSignInTests {
         let h = try await UIHarness.make(profiles: profiles)
         h.model.popoverSignInIsProven = true
         h.model.sleepIsReported = true
-        h.model.popoverWindowIsWatched = true
         for profile in profiles {
             await h.model.connect(profile.id)
             #expect(await h.awaitState(profile.id) { $0.promptedSlots == slots })
@@ -26,7 +25,11 @@ struct PopoverSignInTests {
         return (h, profiles.map(\.id))
     }
 
-    private static func session() -> PromptSession { PromptSession(surface: .popover) {} }
+    private static func session(watched: Bool = true) -> PromptSession {
+        let session = PromptSession(surface: .popover) {}
+        session.closingIsWatched = watched
+        return session
+    }
 
     private static func typed(_ slots: [CredentialSlotID] = slots) -> [CredentialSlotID: String] {
         Dictionary(uniqueKeysWithValues: slots.map { ($0, UIFixtures.loginSentinel) })
@@ -40,21 +43,23 @@ struct PopoverSignInTests {
         defer { try? FileManager.default.removeItem(at: h.base) }
         let fresh = try await UIHarness.make(profiles: [])
         defer { try? FileManager.default.removeItem(at: fresh.base) }
-        #expect(!fresh.model.popoverSignInIsProven && !fresh.model.offersPopoverSignIn)
+        #expect(!fresh.model.popoverSignInIsProven && !fresh.model.offersPopoverSignIn(in: Self.session()))
 
         let session = Self.session()
         #expect(h.model.openPopoverPrompt(ids[0], in: session))
         switch missing {
         case 0: h.model.popoverSignInIsProven = false
         case 1: h.model.sleepIsReported = false
-        case 2: h.model.popoverWindowIsWatched = false
+        case 2: session.closingIsWatched = false
         // Nothing missing: the control.
         default: break
         }
-        #expect(h.model.offersPopoverSignIn == (missing == 3))
+        #expect(h.model.offersPopoverSignIn(in: session) == (missing == 3))
         h.model.followPopoverPrompt(session)
         #expect((session.identity == nil) == (missing != 3))
-        #expect(h.model.openPopoverPrompt(ids[0], in: Self.session()) == (missing == 3))
+        // Another popover whose window is watched does not open this one.
+        #expect(h.model.openPopoverPrompt(ids[0], in: session) == (missing == 3))
+        #expect(h.model.openPopoverPrompt(ids[0], in: Self.session()) == (missing >= 2))
     }
 
     @Test("a profile that asks for nothing opens no prompt")
@@ -130,8 +135,15 @@ struct PopoverSignInTests {
         #expect(h.model.submitPopover(&entries, for: h.model.promptedSlots(ids[0]), remember: [], from: old, in: session) == nil)
         #expect(session.notice == .promptNoLongerActive)
         h.model.followPopoverPrompt(session)
-        #expect(session.identity == nil)
+        // The list shows it, until the popover closes or a prompt opens.
+        #expect(session.identity == nil && session.notice == .promptNoLongerActive)
         #expect(h.state(ids[0])?.promptedSlots == Self.slots)
+        let other = Self.session()
+        #expect(other.begin(old) == nil && other.notice == .promptNoLongerActive)
+        other.clear(.dismissed)
+        #expect(other.notice == nil)
+        try #require(h.model.openPopoverPrompt(ids[0], in: session))
+        #expect(session.notice == nil)
     }
 
     @Test("Back keeps the attempt waiting; another profile's prompt starts with new fields")
@@ -153,6 +165,7 @@ struct PopoverSignInTests {
     @MainActor
     private final class Watched {
         let center = NotificationCenter()
+        let reader = NSObject()
         var isVisible = true
         var told: [PromptSession.Trigger] = []
         var attached: [Bool] = []
@@ -175,7 +188,7 @@ struct PopoverSignInTests {
                       (NSApplication.didResignActiveNotification, .appInactive)])
     func signals(name: Notification.Name, trigger: PromptSession.Trigger) {
         let w = Watched(), window = Watched.window()
-        w.watcher.attach(window)
+        w.watcher.attach(window, by: w.reader)
         w.center.post(name: name, object: trigger == .appInactive ? NSApplication.shared : window)
         #expect(w.told == [trigger])
     }
@@ -183,7 +196,7 @@ struct PopoverSignInTests {
     @Test("a change of occlusion counts only when the window is no longer visible")
     func occlusion() {
         let w = Watched(), window = Watched.window()
-        w.watcher.attach(window)
+        w.watcher.attach(window, by: w.reader)
         w.center.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
         #expect(w.told.isEmpty)
         w.isVisible = false
@@ -194,17 +207,31 @@ struct PopoverSignInTests {
     @Test("losing or changing the window counts as closing it, and the old window is not heard any more")
     func lifecycle() {
         let w = Watched(), first = Watched.window(), second = Watched.window()
-        w.watcher.attach(first)
-        w.watcher.attach(first)
+        w.watcher.attach(first, by: w.reader)
+        w.watcher.attach(first, by: w.reader)
         #expect(w.told.isEmpty && w.attached == [true])
-        w.watcher.attach(second)
+        w.watcher.attach(second, by: w.reader)
         #expect(w.told == [.dismissed] && w.attached == [true, true])
         w.center.post(name: NSWindow.didResignKeyNotification, object: first)
         #expect(w.told == [.dismissed])
-        w.watcher.attach(nil)
+        w.watcher.attach(nil, by: w.reader)
         #expect(w.told == [.dismissed, .dismissed] && w.attached == [true, true, false])
         w.center.post(name: NSWindow.didResignKeyNotification, object: second)
         #expect(w.told.count == 2)
+    }
+
+    @Test("a view that is taken down late does not detach the one that replaced it", arguments: [true, false])
+    func lateDismantling(sameWindow: Bool) {
+        let w = Watched(), window = Watched.window(), next = sameWindow ? window : Watched.window(), replacement = NSObject()
+        w.watcher.attach(window, by: w.reader)
+        w.watcher.attach(next, by: replacement)
+        let told = w.told.count
+        w.watcher.attach(nil, by: w.reader)
+        #expect(w.told.count == told && w.attached.last == true)
+        w.center.post(name: NSWindow.didResignKeyNotification, object: next)
+        #expect(w.told.count == told + 1)
+        w.watcher.attach(nil, by: replacement)
+        #expect(w.attached.last == false)
     }
 
     @Test("emptying ends the editing and empties the old field at once, before anything is drawn again")
@@ -220,7 +247,7 @@ struct PopoverSignInTests {
         ))
         window.contentView = hosting
         hosting.layoutSubtreeIfNeeded()
-        w.watcher.attach(window)
+        w.watcher.attach(window, by: w.reader)
         w.watcher.dismissed = { session.clear($0) }
         let field = try #require(CredentialEntryIdentityTests.secureFields(hosting).first)
         #expect(window.makeFirstResponder(field))

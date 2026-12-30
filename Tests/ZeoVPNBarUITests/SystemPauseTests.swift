@@ -51,12 +51,13 @@ struct SystemPauseTests {
     func withoutSleepReports() async throws {
         let h = try await UIHarness.make(profiles: [])
         h.model.popoverSignInIsProven = true
-        h.model.popoverWindowIsWatched = true
-        #expect(!h.model.offersPopoverSignIn)
+        let session = PromptSession(surface: .popover) {}
+        session.closingIsWatched = true
+        #expect(!h.model.offersPopoverSignIn(in: session))
         for reported in [true, false] {
             let observer = SystemPauseObserver { _ in }
             h.model.sleepIsReported = observer.start(registerForSleep: { _ in reported })
-            #expect(h.model.offersPopoverSignIn == reported)
+            #expect(h.model.offersPopoverSignIn(in: session) == reported)
         }
     }
 

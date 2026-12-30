@@ -21,8 +21,8 @@ struct PopoverView: View {
         let watcher = PopoverWindowWatcher()
         let session = PromptSession(surface: .popover) { [weak watcher] in watcher?.emptyFields() }
         watcher.dismissed = { [weak session] in session?.clear($0) }
-        watcher.attached = { [weak session, weak model] isWatched in
-            model?.popoverWindowIsWatched = isWatched
+        watcher.attached = { [weak session] isWatched in
+            session?.closingIsWatched = isWatched
             if !isWatched { session?.show(nil) }
         }
         _session = State(initialValue: session)
@@ -55,7 +55,7 @@ struct PopoverView: View {
     /// The prompt still is the one its attempt waits for.
     private var isCurrent: Bool {
         guard case .credentials(let id, _)? = session.identity else { return false }
-        return model.offersPopoverSignIn && model.promptIdentity(id) == session.identity
+        return model.offersPopoverSignIn(in: session) && model.promptIdentity(id) == session.identity
     }
 
     private var prompt: Prompt? {
@@ -81,6 +81,7 @@ struct PopoverView: View {
     private var list: some View {
         PopoverContentView(
             display: model.popoverDisplay,
+            notice: session.notice?.text,
             refusal: actions.refusal(for:),
             perform: { action, id in Task { await actions.perform(action, on: id) } },
             open: open,
@@ -129,6 +130,8 @@ struct PopoverContentView: View {
     static let width: CGFloat = 320
 
     let display: PopoverDisplay
+    /// Above the list: why a press on a prompt that has gone sent nothing.
+    var notice: String?
     let refusal: (ProfileID) -> String?
     let perform: (PopoverActions.Action, ProfileID) -> Void
     /// Opens the main window, on what is asked for when given.
@@ -146,6 +149,15 @@ struct PopoverContentView: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
+            if let notice {
+                Text(verbatim: notice)
+                    .font(.caption)
+                    .foregroundStyle(StatusColor.bad)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                Divider()
+            }
             content
             if let pending = display.pendingDeletions {
                 Divider()

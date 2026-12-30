@@ -11,6 +11,9 @@ final class PopoverWindowWatcher {
     private var observers: [any NSObjectProtocol] = []
     private var watched: ObjectIdentifier?
     private weak var window: NSWindow?
+    /// Who said so last. A view that is taken down late must not detach the
+    /// window of the one that replaced it.
+    private weak var reader: AnyObject?
 
     /// Told in the same turn as the system's notification.
     var dismissed: @MainActor (PromptSession.Trigger) -> Void = { _ in }
@@ -22,9 +25,11 @@ final class PopoverWindowWatcher {
         self.isVisible = isVisible
     }
 
-    /// Watches `next` instead of the window before it. Losing or changing the
-    /// window counts as closing it.
-    func attach(_ next: NSWindow?) {
+    /// Watches `next`, the window `reader` is in, instead of the window before
+    /// it. Losing or changing the window counts as closing it.
+    func attach(_ next: NSWindow?, by reader: AnyObject) {
+        if next == nil, let current = self.reader, current !== reader { return }
+        self.reader = next == nil ? nil : reader
         let id = next.map(ObjectIdentifier.init)
         guard id != watched || next !== window else { return }
         if watched != nil {
@@ -48,11 +53,16 @@ final class PopoverWindowWatcher {
         attached(next != nil)
     }
 
-    /// Makes the window's text editor let go, and empties the fields that are in
-    /// the window now: SwiftUI may replace them only when they are shown again.
+    /// Empties the password fields that are in the window now, and the text
+    /// editor that one of them uses: SwiftUI may replace them only when they are
+    /// shown again. The popover's only such fields are those of the prompt.
     func emptyFields() {
         guard let window else { return }
-        if !window.makeFirstResponder(nil) { window.endEditing(for: nil) }
+        if let editor = window.firstResponder as? NSTextView, editor.isFieldEditor, editor.delegate is NSSecureTextField {
+            if !window.makeFirstResponder(nil) { window.endEditing(for: nil) }
+            // After it let go, so that the field does not take this for typing.
+            editor.string = ""
+        }
         func empty(_ view: NSView) {
             (view as? NSSecureTextField)?.stringValue = ""
             view.subviews.forEach(empty)
@@ -85,7 +95,7 @@ struct PopoverWindowReader: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            watcher?.attach(window)
+            watcher?.attach(window, by: self)
         }
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -99,5 +109,5 @@ struct PopoverWindowReader: NSViewRepresentable {
 
     func updateNSView(_ view: Reader, context: Context) {}
 
-    static func dismantleNSView(_ view: Reader, coordinator: ()) { view.watcher?.attach(nil) }
+    static func dismantleNSView(_ view: Reader, coordinator: ()) { view.watcher?.attach(nil, by: view) }
 }

@@ -7,7 +7,7 @@ extension AppModel {
     /// Shows a profile's password prompt in the popover. False when that is not
     /// offered or nothing is asked for; the main window is the place then.
     func openPopoverPrompt(_ profileID: ProfileID, in session: PromptSession) -> Bool {
-        guard offersPopoverSignIn, let identity = promptIdentity(profileID), case .credentials = identity else { return false }
+        guard offersPopoverSignIn(in: session), let identity = promptIdentity(profileID), case .credentials = identity else { return false }
         session.show(identity)
         watch(session)
         return true
@@ -17,7 +17,7 @@ extension AppModel {
     /// sign-in is no longer offered there.
     func followPopoverPrompt(_ session: PromptSession) {
         guard case .credentials(let profileID, _)? = session.identity else { return }
-        if !offersPopoverSignIn || promptIdentity(profileID) != session.identity { session.show(nil) }
+        if !offersPopoverSignIn(in: session) || promptIdentity(profileID) != session.identity { session.show(nil) }
     }
 
     /// Submits every field of the prompt in one go; all of them must be filled.
@@ -36,7 +36,7 @@ extension AppModel {
         }
         let displayed = Set(slots.map(\.id))
         let isOpen = promptIdentity(profileID) == key.identity
-        guard isOpen, offersPopoverSignIn, displayed == Set(promptedSlots(profileID, of: attemptID).map(\.id)) else {
+        guard isOpen, offersPopoverSignIn(in: session), displayed == Set(promptedSlots(profileID, of: attemptID).map(\.id)) else {
             session.refusePress(ended: !isOpen)
             return nil
         }

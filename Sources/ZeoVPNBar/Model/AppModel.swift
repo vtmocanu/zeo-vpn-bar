@@ -56,10 +56,8 @@ final class AppModel {
     @ObservationIgnored private var unlockObserver: (any NSObjectProtocol)?
     /// The open surfaces that may hold typed text; see ``watch(_:)``.
     @ObservationIgnored var promptSessions: [WeakPromptSession] = []
-    /// Whether the system tells the app about sleep; see ``offersPopoverSignIn``.
+    /// Whether the system tells the app about sleep; see ``offersPopoverSignIn(in:)``.
     var sleepIsReported = false
-    /// Whether the popover's own window reports its closing.
-    var popoverWindowIsWatched = false
     /// Off until every way of closing the popover is proven to empty its fields
     /// (PRD #45). Nothing in the app sets it.
     var popoverSignInIsProven = false
