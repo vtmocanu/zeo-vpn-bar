@@ -105,11 +105,12 @@ struct PopoverSignInTests {
         defer { try? FileManager.default.removeItem(at: h.base) }
         let session = Self.session()
         try #require(h.model.openPopoverPrompt(ids[0], in: session))
+        let key = try #require(session.key)
         var entries = Self.typed()
-        let task = try #require(h.model.submitPopover(&entries, for: h.model.promptedSlots(ids[0]), remember: [], from: try #require(session.key), in: session))
+        let press = h.model.submitPopover(&entries, for: h.model.promptedSlots(ids[0]), remember: [], from: key, in: session)
         // The task has not begun: nothing was awaited since the press.
         h.model.catalogReadFailed()
-        await task.value
+        await (try #require(press)).value
         #expect(session.result.refusal == .signInInterrupted(partlySent: false))
         #expect(h.state(ids[0])?.promptedSlots == Self.slots)
     }
@@ -269,35 +270,38 @@ struct PopoverSignInTests {
         #expect(await eventually { seen.session?.closingIsWatched == true })
         let session = try #require(seen.session), slots = h.model.promptedSlots(a.id)
         try #require(h.model.openPopoverPrompt(a.id, in: session))
+        let key = try #require(session.key)
         #expect(await eventually {
             hosting.layoutSubtreeIfNeeded()
             return CredentialEntryIdentityTests.secureFields(hosting).count == slots.count
         })
-        let shown = ShownElements(hosting), explanation = try #require(explanations[login])
-        #expect(shown.texts.contains(PopoverPromptView.serverChangedText) && shown.texts.contains(explanation))
-        #expect(shown.hints.contains(explanation))
-        let ticks = shown.ticks
-        #expect(ticks.count == slots.count { $0.persistencePolicy == .allowed } && ticks.allSatisfy { !$0 })
+        // A view without a screen has no accessibility elements, so pictures are
+        // compared: with the same prompt, and with one thing changed in it.
+        func prompt(_ texts: [CredentialSlotID: String], serverChanged: Bool = true, remembered: Set<CredentialSlotID> = []) throws -> Data {
+            let other = Watched.window()
+            defer { other.close() }
+            let view = NSHostingView(rootView: PopoverPromptView(
+                name: UIFixtures.nameA, slots: slots, explanations: texts, serverChanged: serverChanged, remembered: remembered, session: session,
+                promptKey: key, submit: { _, _ in }, cancel: {}, back: {}
+            ).frame(width: PopoverContentView.width))
+            other.contentView = view
+            return try Self.picture(view)
+        }
+        let same = try prompt(explanations)
+        #expect(await eventually(timeout: .seconds(5)) { (try? Self.picture(hosting)) == same })
+        #expect(try prompt(explanations) == same, "the same prompt always gives the same picture")
+        #expect(try prompt([:]) != same)
+        #expect(try prompt(explanations, serverChanged: false) != same)
+        #expect(try prompt(explanations, remembered: [login]) != same)
     }
 
-    /// What a view tells VoiceOver.
-    @MainActor
-    private struct ShownElements {
-        private(set) var texts: [String] = []
-        private(set) var hints: [String] = []
-        /// Whether each checkbox is ticked.
-        private(set) var ticks: [Bool] = []
-
-        init(_ view: NSView) { visit(view) }
-
-        private mutating func visit(_ element: Any) {
-            guard let element = element as? any NSAccessibilityProtocol else { return }
-            if let text = element.accessibilityValue() as? String { texts.append(text) }
-            if let label = element.accessibilityLabel() { texts.append(label) }
-            if let hint = element.accessibilityHelp() { hints.append(hint) }
-            if element.accessibilityRole() == .checkBox { ticks.append((element.accessibilityValue() as? NSNumber)?.boolValue ?? true) }
-            for child in element.accessibilityChildren() ?? [] { visit(child) }
-        }
+    /// What a view draws, at its own size.
+    private static func picture(_ view: NSView) throws -> Data {
+        view.window?.setContentSize(view.fittingSize)
+        view.layoutSubtreeIfNeeded()
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        return try #require(bitmap.tiffRepresentation)
     }
 
     @Test("with 16 long server names the text scrolls, the warning does not, and every field can be reached")
