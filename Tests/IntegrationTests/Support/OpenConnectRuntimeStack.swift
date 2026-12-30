@@ -184,7 +184,8 @@ struct OpenConnectRuntimeStack {
             answer: Data(gateway.answerSecret.utf8), usesIdentity: identity != nil)
         for slot in adapter.credentialSlots(for: profile) {
             let secret = slot.id == OpenConnectAdapter.certificatePassphrase ? gateway.certificateSecret : gateway.loginSecret
-            try await credentials.save(profileID: id, descriptor: slot, secret: SecretBytes(copying: Array(secret.utf8)))
+            try await credentials.save(profileID: id, descriptor: slot, binding: CredentialBinding(profile: profile),
+                                       secret: SecretBytes(copying: Array(secret.utf8)))
         }
         await model.reloadLists()
         await model.reloadReadiness()
