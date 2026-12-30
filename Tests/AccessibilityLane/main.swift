@@ -18,6 +18,8 @@ enum AccessibilityRole: String {
     case quitSheet = "--quit-sheet"
     case client = "--ax-client"
     case livePermissions = "--live-permissions"
+    /// "--app PATH": prints the installed app's process, popover and window.
+    case liveState = "--live-state"
     case liveCheck = "--live-check"
     case liveRehearsal = "--live-rehearsal"
     /// Opens a running stand-in app once more; with "--app PATH" the installed one,
@@ -87,6 +89,9 @@ do {
     case .livePermissions:
         guard CommandLine.arguments.count == 2 else { exit(64) }
         exit(LiveCheck.permissions().rawValue)
+    case .liveState:
+        guard CommandLine.arguments.count == 4, CommandLine.arguments[2] == "--app", CommandLine.arguments[3].hasPrefix("/") else { exit(64) }
+        exit(LiveCheck.state(of: URL(fileURLWithPath: CommandLine.arguments[3])).rawValue)
     case .liveCheck:
         guard let arguments = LiveArguments(Array(CommandLine.arguments.dropFirst(2))) else { exit(LiveExit.usage.rawValue) }
         // One line per check as it ends, also into a pipe.

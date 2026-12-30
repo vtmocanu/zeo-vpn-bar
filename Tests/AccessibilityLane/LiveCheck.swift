@@ -61,6 +61,29 @@ enum LiveCheck {
         return recording ? .passed : .screenRecordingMissing
     }
 
+    /// One line about the installed app, for the script around a run: which
+    /// process it is and when it started, whether its popover is open, and its
+    /// main window. Reads only. Nothing is printed unless all of it was read.
+    static func state(of app: URL) -> LiveExit {
+        guard AXIsProcessTrusted() else { return .accessibilityMissing }
+        do {
+            let target = try LiveTarget.installed(app)
+            guard target.servesItsSocket, let launched = NSRunningApplication(processIdentifier: target.pid)?.launchDate else { return .notReady }
+            let c = LiveContext(target, evidence: nil, clock: newClock(), cleanUp: LiveCleanUp())
+            var value: CFTypeRef?
+            // An app without a window says so with an empty list.
+            guard AXUIElementCopyAttributeValue(c.app, kAXWindowsAttribute as CFString, &value) == .success, value is [AXUIElement] else { return .notReady }
+            var window = "closed"
+            if let main = try c.mainWindow() {
+                guard let isMinimized = c.value(main, kAXMinimizedAttribute) as? Bool else { return .notReady }
+                window = isMinimized ? "minimized" : "open"
+            }
+            let menu = try PopoverDriver(c: c).hasOtherWindow() ? "open" : "closed"
+            print("app \(target.pid)-\(Int(launched.timeIntervalSince1970 * 1000)) menu \(menu) window \(window)")
+            return .passed
+        } catch { return .notReady }
+    }
+
     /// The end state the session relies on: both fixtures at rest, everything else as it was.
     static func isClean(before: LiveStatus, after: LiveStatus, fixtures: Set<String>) -> Bool {
         func others(_ status: LiveStatus) -> [LiveStatus.Profile] { status.profiles.filter { !fixtures.contains($0.id) } }

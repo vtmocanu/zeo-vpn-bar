@@ -281,7 +281,8 @@ final class LiveContext {
     func mainWindow() throws -> AXUIElement? { try windows().first { try identity($0, kAXTitleAttribute) == Self.windowTitle } }
 
     func closeMainWindow() throws {
-        guard let window = try mainWindow(), let button = value(window, kAXCloseButtonAttribute) else { return }
+        guard let window = try mainWindow() else { return }
+        guard let button = value(window, kAXCloseButtonAttribute), CFGetTypeID(button) == AXUIElementGetTypeID() else { throw LiveStop.failed("close-button-missing") }
         try press(button as! AXUIElement, "close-button")
         _ = try clock.wait(4, "window-did-not-close") { try mainWindow() == nil ? true : nil }
     }
