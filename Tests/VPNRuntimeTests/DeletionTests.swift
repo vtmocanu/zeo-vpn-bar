@@ -228,6 +228,30 @@ func aCatalogWriteFailureDuringDeleteProceedsFromTheRecordedEntry() async throws
     #expect(try await reloaded.profileStore.profiles().isEmpty)
 }
 
+/// The record's write can fail before its file is in place or after. Either
+/// way a restart must not delete a profile whose deletion was refused.
+@Test("a deletion reported as failed is not carried out by the next start", .timeLimit(.minutes(1)), arguments: [false, true])
+func aRefusedDeletionStaysRefusedAfterARestart(isInPlace: Bool) async throws {
+    let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
+    let fault = WriteFault()
+    let h = try await RuntimeHarness.make(profiles: [a], slots: [login]) { paths in
+        ProfileStore(paths: paths, migrators: [], writer: AtomicFileWriter(failureHook: { phase in
+            if phase == (isInPlace ? .afterRename : .beforeRename) { try fault.check() }
+        }))
+    }
+    try await h.saveCredential(RuntimeFixtures.secretA, profileID: a.id, slot: login)
+
+    fault.arm(failingWrite: 1)
+    var refused = false
+    do { try await h.coordinator.deleteProfile(id: a.id) } catch { refused = true }
+    #expect(try await h.profileStore.profiles().map(\.id) == (refused ? [a.id] : []))
+
+    let next = try await h.restarted()
+    try await next.coordinator.resumeCleanup()
+    #expect(try await next.profileStore.profiles().map(\.id) == (refused ? [a.id] : []))
+    #expect(next.backend.itemCount == (refused ? 1 : 0))
+}
+
 /// W1: a deletion that cannot be recorded is abandoned; the attempt it ended
 /// must still publish its final state so the profile can connect again.
 @Test(.timeLimit(.minutes(1)))

@@ -104,6 +104,21 @@ struct ProfileRenameTests {
         #expect(try await bench.onDisk().map(\.displayName) == [name, "Other"])
     }
 
+    @Test("after a failed save the store has the settings that are on disk", arguments: [true, false])
+    func failedSave(isInPlace: Bool) async throws {
+        let failing = OSAllocatedUnfairLock(initialState: false)
+        let writer = AtomicFileWriter { phase in
+            if phase == (isInPlace ? .afterRename : .beforeRename), failing.withLock({ $0 }) { throw ProfileStoreError.ioFailure(code: EIO) }
+        }
+        let bench = try await Bench(try Fixtures.profile(), writer: writer)
+        defer { bench.remove() }
+        let newer = try Fixtures.profile(endpoints: [("192.0.2.9", 8443)])
+        failing.withLock { $0 = true }
+        await #expect(throws: ProfileStoreError.ioFailure(code: EIO)) { try await bench.store.upsert(newer) }
+        failing.withLock { $0 = false }
+        #expect(try await bench.store.profiles() == bench.onDisk())
+    }
+
     enum Obstacle: CaseIterable { case unreadable, foreign, fifo }
 
     @Test("while a failed write cannot be checked nothing else is written, and once it can, the new name counts", arguments: Obstacle.allCases)
