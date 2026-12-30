@@ -79,7 +79,10 @@ struct CheckForm: Equatable, Sendable {
         schedule != nil && (subject == .connection ? connectExpectation != nil : lookupChoice != .none)
     }
 
-    init() {}
+    /// A new check.
+    init(schedule: CheckDefinition.Schedule? = nil) {
+        self.schedule = schedule
+    }
 
     init(_ check: CheckDefinition) {
         timeout = check.timeout

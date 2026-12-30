@@ -5,6 +5,12 @@ import VPNCore
 /// A check in words: what it tries, what it expects, and where it sends
 /// traffic. All of it comes from the definition.
 struct CheckDisplay: Equatable, Sendable {
+    /// The empty Checks page, with the schedule a new check starts with.
+    static func noChecks(newCheckSchedule schedule: CheckDefinition.Schedule?) -> String {
+        guard let schedule else { return "No checks yet. A new check runs only when you ask, unless you give it a schedule." }
+        return "No checks yet. A new check runs every \(schedule.rawValue) minutes, unless you choose something else."
+    }
+
     let title: String
     let expectation: String
     /// Shown before saving and before a run.

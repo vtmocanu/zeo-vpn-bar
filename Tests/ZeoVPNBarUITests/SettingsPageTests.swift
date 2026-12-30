@@ -3,6 +3,7 @@ import Foundation
 @testable import ProfileStore
 import SwiftUI
 import Testing
+import VPNCore
 @testable import ZeoVPNBarUI
 
 /// PRD #49: the Settings page.
@@ -37,6 +38,56 @@ struct SettingsPageTests {
             #expect((display.general + display.notifications).first { $0.preference == preference }?.isOn == value)
             #expect(display.canChange)
         }
+    }
+
+    /// PRD #100.
+    @Test("the schedule for new checks reaches the form of a new check, and no check that exists")
+    func newCheckSchedule() async throws {
+        let h = try await UIHarness.make()
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let checks = try #require(h.model.checks)
+        #expect(checks.newCheckSchedule == nil && CheckDisplay.noChecks(newCheckSchedule: nil).contains("only when you ask"))
+        let saved = try ChecksModelTests.check(1)
+        await checks.save(saved)
+        for schedule in CheckDefinition.Schedule.allCases {
+            #expect(await h.model.setNewCheckSchedule(schedule) == nil)
+            #expect(SettingsDisplay(preferences: h.model.localPreferences, permission: .allowed).newCheckSchedule == schedule)
+            #expect(checks.newCheckSchedule == schedule && CheckForm(schedule: checks.newCheckSchedule).schedule == schedule)
+            #expect(CheckDisplay.noChecks(newCheckSchedule: schedule).contains("every \(schedule.rawValue) minutes"))
+        }
+        #expect(checks.checks == [saved] && CheckForm(saved).schedule == nil)
+        #expect(await h.model.setNewCheckSchedule(nil) == nil)
+        #expect(checks.newCheckSchedule == nil)
+    }
+
+    private struct OpenForm: View {
+        let checks: ChecksModel
+        let made: (CheckDefinition.Schedule?) -> Void
+
+        var body: some View {
+            made(checks.newCheckSchedule)
+            return CheckFormView(model: checks, check: nil)
+        }
+    }
+
+    @Test("a setting that changes behind an open form leaves it without unsaved changes")
+    func newCheckScheduleBehindAForm() async throws {
+        let h = try await UIHarness.make()
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let checks = try #require(h.model.checks)
+        let sheet = QuitSheet()
+        sheet.hasUnsavedChanges = true
+        var made: CheckDefinition.Schedule??
+        let host = NSHostingView(rootView: OpenForm(checks: checks) { made = $0 }.environment(sheet))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 520), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        #expect(await eventually { host.layoutSubtreeIfNeeded(); return !sheet.hasUnsavedChanges })
+        checks.newCheckSchedule = .five
+        #expect(await eventually { host.layoutSubtreeIfNeeded(); return made == .some(.five) })
+        for _ in 0..<20 { host.layoutSubtreeIfNeeded(); await Task.yield() }
+        #expect(!sheet.hasUnsavedChanges)
     }
 
     @Test("a refused change was not saved; a write that failed after the rename is unconfirmed and shows the new value")
@@ -80,7 +131,7 @@ struct SettingsPageTests {
         let h = try await UIHarness.make()
         defer { try? FileManager.default.removeItem(at: h.base) }
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
-            try PopoverRenderTests.write(SettingsPageView(model: h.model).padding(), "settings", appearance, size: NSSize(width: 640, height: 700))
+            try PopoverRenderTests.write(SettingsPageView(model: h.model).padding(), "settings", appearance, size: NSSize(width: 640, height: 820))
         }
     }
 }
