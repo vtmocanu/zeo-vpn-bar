@@ -54,6 +54,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Fixed
 
+- A client certificate file that macOS cannot handle no longer ends the app and its VPNs: the file is checked in a separate process, and only that import fails, with a message. A check that takes longer than 30 seconds is stopped.
 - Quit in the popover and `zeovpn quit` end the app also while a form, a sheet or a dialog is open. Before, the app could keep running and refuse every new connection until it was restarted. A quit request from macOS is no longer ignored because of a sheet or a confirmation dialog that is already open; the panel for exporting a diagnostic file is not covered. Quit and ⌘Q now ask first if a form has unsaved changes. See [Settings and notifications](docs/usage.md#settings-and-notifications).
 
 ### Known limitations

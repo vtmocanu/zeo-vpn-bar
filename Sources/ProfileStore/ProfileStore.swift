@@ -62,8 +62,12 @@ public actor ProfileStore {
     /// discarded.
     private var pendingManifestQuarantine: URL?
 
-    public init(paths: ProfileStorePaths, migrators: [ProfileMigrator] = []) {
-        self.init(paths: paths, migrators: migrators, writer: AtomicFileWriter())
+    public init(
+        paths: ProfileStorePaths,
+        migrators: [ProfileMigrator] = [],
+        identityCheck: ClientIdentityCheck = .inProcess
+    ) {
+        self.init(paths: paths, migrators: migrators, writer: AtomicFileWriter(), identityValidator: identityCheck.validator)
     }
 
     init(

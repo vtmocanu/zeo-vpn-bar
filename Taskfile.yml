@@ -363,6 +363,7 @@ tasks:
     desc: Verify the built app bundle (run app:build first)
     cmds:
       - Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
+      - /usr/bin/python3 -I Scripts/test-certificate-check-mode.py DerivedData/Build/Products/Development/ZeoVPNBar.app
 
   scan:secrets:
     desc: Scan every commit on every ref for secrets with gitleaks, with its own controls
