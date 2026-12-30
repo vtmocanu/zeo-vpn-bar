@@ -26,6 +26,8 @@ public enum ProfileStoreError: Error, Equatable, Sendable {
     case duplicateProfileID
     /// The referenced profile is not present in the catalog.
     case profileNotFound
+    /// The stored profile is no longer the version the caller started from.
+    case profileChanged
     /// A low-level file operation failed; `code` is the captured `errno`.
     case ioFailure(code: Int32)
     /// Bytes written to disk did not decode back to the intended value.

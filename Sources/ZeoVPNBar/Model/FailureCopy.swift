@@ -11,7 +11,7 @@ struct FailureCopy: Equatable, Sendable {
 
     /// `offersReplacement` is true while the page offers to replace a saved
     /// credential that the server rejected.
-    init(_ cause: RuntimeFailureCause, offersReplacement: Bool = false) {
+    init(_ cause: RuntimeFailureCause, offersReplacement: Bool = false, offersKeyReview: Bool = false) {
         switch cause {
         case .userCancelled:
             self.init(title: "Cancelled", "The connection attempt was cancelled.")
@@ -46,7 +46,9 @@ struct FailureCopy: Equatable, Sendable {
             // the text does not say that no saved pin matches.
             self.init(
                 "The server's public key failed this profile's pin check, so this attempt was stopped.",
-                "Verify the full public-key pin with your VPN administrator before changing it."
+                offersKeyReview
+                    ? "The server may have a new key. Review it before you connect again."
+                    : "Verify the full public-key pin with your VPN administrator before changing it."
             )
         case .samlRequired:
             self.init("The gateway requires browser sign-in, which this app does not support.", Self.askAdministrator)

@@ -18,8 +18,13 @@ enum AccessibilityRole: String {
     case quitSheet = "--quit-sheet"
     case client = "--ax-client"
     case livePermissions = "--live-permissions"
+    /// "--app PATH": prints the installed app's process, popover and window.
+    case liveState = "--live-state"
     case liveCheck = "--live-check"
     case liveRehearsal = "--live-rehearsal"
+    /// Opens a running stand-in app once more; with "--app PATH" the installed one,
+    /// and only while none of its VPNs is on.
+    case liveReopen = "--live-reopen"
     /// Closes the popover in every known way while a password is typed in it, on
     /// a stand-in. With "person" only the cases that need one: Command-Tab, by which
     /// another app comes to the front, and Mission Control.
@@ -84,6 +89,9 @@ do {
     case .livePermissions:
         guard CommandLine.arguments.count == 2 else { exit(64) }
         exit(LiveCheck.permissions().rawValue)
+    case .liveState:
+        guard CommandLine.arguments.count == 4, CommandLine.arguments[2] == "--app", CommandLine.arguments[3].hasPrefix("/") else { exit(64) }
+        exit(LiveCheck.state(of: URL(fileURLWithPath: CommandLine.arguments[3])).rawValue)
     case .liveCheck:
         guard let arguments = LiveArguments(Array(CommandLine.arguments.dropFirst(2))) else { exit(LiveExit.usage.rawValue) }
         // One line per check as it ends, also into a pipe.
@@ -93,6 +101,11 @@ do {
         guard CommandLine.arguments.count == 2 || CommandLine.arguments.count == 3 && CommandLine.arguments[2].hasPrefix("/") else { exit(64) }
         setvbuf(stdout, nil, _IOLBF, 0)
         exit(LiveCheck.rehearse(evidence: CommandLine.arguments.count == 3 ? URL(fileURLWithPath: CommandLine.arguments[2]) : nil).rawValue)
+    case .liveReopen:
+        let installed = CommandLine.arguments.count == 4 && CommandLine.arguments[2] == "--app" && CommandLine.arguments[3].hasPrefix("/")
+        guard CommandLine.arguments.count == 2 || installed else { exit(64) }
+        setvbuf(stdout, nil, _IOLBF, 0)
+        exit((installed ? LiveCheck.reopenInstalled(URL(fileURLWithPath: CommandLine.arguments[3])) : LiveCheck.reopen()).rawValue)
     case .signInCheck:
         let person = CommandLine.arguments.dropFirst(2) == ["person"]
         guard CommandLine.arguments.count == 2 || person else { exit(64) }

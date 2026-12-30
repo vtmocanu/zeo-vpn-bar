@@ -11,10 +11,12 @@ import VPNCore
 // | app to auth    | authStart                | authGroup?, certificatePassphrase?, clientCertificatePath?, endpoints, gpEntry?, loginPassword, protocol, serverPins, username? | loginPassword (4,096), certificatePassphrase (1,024) |
 // | app to auth    | formResponse             | answers, promptID                                                                                           | answers[*].text (1,024)                            |
 // | app to auth    | cancel                   | (none)                                                                                                      |                                                    |
+// | app to auth    | serverKeyLook            | host, port                                                                                                  |                                                    |
 // | auth to app    | form                     | banner?, error?, fields, formID, message?, promptID                                                         |                                                    |
 // | auth to app    | diagnostic               | line                                                                                                        |                                                    |
 // | auth to app    | succeeded                | connectURL, cookie, gatewayAddress, matchedPin                                                              | cookie (4,096)                                     |
 // | auth to app    | failed                   | code                                                                                                        |                                                    |
+// | auth to app    | serverKey                | certificates, chainOmitted, pin                                                                             |                                                    |
 // | helper to tun. | tunnelStart              | certificatePassphrase?, connectURL, cookie, gatewayAddress, protocol, serverPin                             | cookie (4,096), certificatePassphrase (1,024)      |
 // | helper to tun. | stop                     | (none)                                                                                                      |                                                    |
 // | tun. to helper | tlsConnected, reconnecting | (none)                                                                                                    |                                                    |
@@ -34,7 +36,9 @@ import VPNCore
 // sends any number of `form` and `diagnostic` frames and exactly one terminal
 // `succeeded` or `failed`, and exits; each form's promptID is strictly greater
 // than the last; the app answers only the latest prompt, or sends `cancel` at
-// any time, answered by `failed(cancelled)`. Tunnel: the helper sends
+// any time, answered by `failed(cancelled)`. Look: the app sends `serverKeyLook`
+// instead of `authStart`; the runner answers with one `serverKey` or `failed`,
+// and exits. Tunnel: the helper sends
 // `tunnelStart` once, first; the runner sends `tlsConnected` once, `up` once,
 // then zero or more `reconnecting` + `metadata` cycles; `diagnostic` may come at
 // any time and one terminal `exited` ends the stream; the helper may send `stop`
@@ -164,9 +168,40 @@ public struct AuthStartRequest: ~Copyable, Sendable {
     }
 }
 
+/// What a look at a server saw: its pin and its certificates in DER, the
+/// server's own first. Nothing in it is secret, and nothing is trusted yet.
+public struct ServerKeySighting: Equatable, Sendable {
+    public static let maximumCertificates = 10
+    public static let maximumCertificateBytes = 8_192
+    public static let maximumChainBytes = 20_480
+
+    public let pin: ServerPin
+    public let certificates: [[UInt8]]
+    /// The chain was over its bound, so only the server's certificate is here.
+    public let chainOmitted: Bool
+
+    /// Throws ``RunnerProtocolError/invalidBody`` outside the bounds, and for
+    /// a pin of zeros, which can only be a hash that was never calculated.
+    public init(pin: ServerPin, certificates: [[UInt8]], chainOmitted: Bool) throws {
+        guard (1...Self.maximumCertificates).contains(certificates.count),
+              certificates.allSatisfy({ (1...Self.maximumCertificateBytes).contains($0.count) }),
+              certificates.reduce(0, { $0 + $1.count }) <= Self.maximumChainBytes,
+              !chainOmitted || certificates.count == 1,
+              pin.digest.contains(where: { $0 != 0 })
+        else {
+            throw RunnerProtocolError.invalidBody
+        }
+        self.pin = pin
+        self.certificates = certificates
+        self.chainOmitted = chainOmitted
+    }
+}
+
 /// A frame the app sends to the auth runner.
 public enum AuthRunnerRequest: ~Copyable, Sendable {
     case authStart(AuthStartRequest)
+    /// Look at this server's certificate. It carries no secret.
+    case serverKeyLook(VPNEndpoint)
     case formResponse(ChallengeResponse)
     case cancel
 }
@@ -212,6 +247,7 @@ public enum AuthRunnerEvent: ~Copyable, Sendable {
     case form(GatewayAuthForm)
     case diagnostic(EngineDiagnosticLine)
     case succeeded(AuthSuccess)
+    case serverKey(ServerKeySighting)
     case failed(AuthFailureCode)
 }
 

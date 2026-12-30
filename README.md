@@ -6,7 +6,20 @@ A native macOS menu bar app for managing multiple concurrent VPN connections. Op
 [![release](https://img.shields.io/github/v/release/vtmocanu/zeo-vpn-bar)](https://github.com/vtmocanu/zeo-vpn-bar/releases)
 [![license](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-<!-- Hero screenshot pending: docs/img/zeo-vpn-bar-menu.png should show multiple VPN profiles and their connection states. -->
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/readme-menu-dark.png">
+    <img src="docs/img/readme-menu-light.png" width="360" alt="The menu bar popup with four example VPNs: one connected, one with a question from its server, one that failed, and one connecting">
+  </picture>
+</p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/readme-window-dark.png">
+    <img src="docs/img/readme-window-light.png" width="960" alt="The main window with the example VPNs in the sidebar and the page of the connected one, with its connection details">
+  </picture>
+</p>
+
+The VPNs in these pictures are examples.
 
 ## Get Zeo
 
@@ -46,13 +59,13 @@ Routes, DNS policy and credentials are intentionally absent from this model; set
 
 ## Development
 
-SwiftPM builds and tests the reusable modules. The committed Xcode project is the canonical app and helper assembler. The tests link the OpenConnect stack, so `task deps:openconnect` builds or reuses it before `swift test`.
+SwiftPM builds and tests the reusable modules. The committed Xcode project is the canonical app and helper assembler. The tests link the OpenConnect stack, and one module needs its headers, so `task deps:openconnect` builds or reuses it before `swift build`.
 
 ```bash
 devbox install
 export PATH="$PWD/.devbox/nix/profile/default/bin:$PATH"
-swift build
 task deps:openconnect
+swift build
 swift test
 Scripts/build-unsigned-app.sh
 Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
