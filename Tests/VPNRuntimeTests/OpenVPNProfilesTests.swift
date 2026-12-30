@@ -1,0 +1,216 @@
+import CredentialStore
+import CredentialStoreTestSupport
+import Foundation
+import Synchronization
+import Testing
+import VPNCore
+@testable import ProfileStore
+@testable import VPNRuntime
+
+/// Saving, replacing and removing an imported profile, also when it is stopped
+/// after any of its writes.
+@Suite struct OpenVPNProfilesTests {
+    /// Zeo's files and Keychain, over several starts.
+    private final class Rig: Sendable {
+        let paths: ProfileStorePaths
+        let keychain = InMemoryCredentialBackend()
+
+        init() throws {
+            let base = FileManager.default.temporaryDirectory.appending(path: "openvpn-profiles-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+            paths = ProfileStorePaths(baseDirectory: base)
+        }
+
+        deinit { try? FileManager.default.removeItem(at: paths.baseDirectory) }
+
+        /// One start. From write step `stop` on, nothing works any more, as if
+        /// Zeo had ended there.
+        func start(stop: Int? = nil) async throws -> (store: ProfileStore, openVPN: OpenVPNProfiles) {
+            keychain.setWriteFailure(nil)
+            keychain.setDeleteFailure(nil)
+            let steps = Mutex(0)
+            let keychain = keychain
+            let writer = AtomicFileWriter { _ in
+                guard let stop else { return }
+                let step = steps.withLock { $0 += 1; return $0 }
+                guard step >= stop else { return }
+                keychain.setWriteFailure(-1)
+                keychain.setDeleteFailure(-1)
+                throw ProfileStoreError.ioFailure(code: EIO)
+            }
+            let store = ProfileStore(paths: paths, migrators: [], writer: writer)
+            try await store.load()
+            return (store, OpenVPNProfiles(profiles: store, credentials: CredentialStore(backend: keychain)))
+        }
+
+        var settingsFiles: [String] {
+            (try? FileManager.default.contentsOfDirectory(atPath: paths.openVPNDirectory.path)) ?? []
+        }
+    }
+
+    private static let certificate = "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n"
+
+    private func imported(_ hosts: String..., key: String = "first") throws -> ImportedOpenVPN {
+        var settings = OpenVPNSettings(
+            servers: try hosts.map { .init(endpoint: try VPNEndpoint(host: $0, port: 1_194), transport: .udp) },
+            trust: .authority(Self.certificate, mark: .extendedKeyUsage, name: nil))
+        settings.clientCertificate = Self.certificate
+        settings.controlKeyKind = .tlsCrypt
+        return ImportedOpenVPN(
+            settings: settings, certificateName: nil, certificateExpires: nil, clientKey: SecretBytes(copying: Array(key.utf8)),
+            clientKeyNeedsPassphrase: false, controlKey: SecretBytes(copying: Array("control".utf8)))
+    }
+
+    /// Either whole profiles with exactly their own keys and files, or nothing.
+    private func expectNothingLeftOver(_ rig: Rig, _ store: ProfileStore, _ openVPN: OpenVPNProfiles) async throws {
+        var accounts: [String] = []
+        var files: [String] = []
+        for profile in try await store.profiles() where profile.backend == .openVPN {
+            switch try await openVPN.status(of: profile.id) {
+            case .complete(let record), .serversDiffer(let record):
+                accounts += record.keys.map { "\(profile.id.rawValue):\($0.slot(record.importID).rawValue)" }
+                files.append(profile.id.rawValue)
+            case .incomplete(let reason): Issue.record("incomplete: \(reason)")
+            }
+        }
+        #expect(rig.keychain.storedAccounts == accounts.sorted())
+        #expect(rig.settingsFiles.sorted() == files.sorted())
+    }
+
+    @Test func anImportIsStoredAndFoundAfterARestart() async throws {
+        let rig = try Rig()
+        let id = try await rig.start().openVPN.add(imported("a.example.com", "b.example.com"), name: "Work VPN").id
+        let (store, openVPN) = try await rig.start()
+        let profile = try #require(try await store.profile(id: id))
+        #expect(profile.endpoints.map(\.host) == ["a.example.com", "b.example.com"])
+        guard case .complete(let record) = try await openVPN.status(of: id) else { Issue.record("not complete"); return }
+        #expect(record.settings.clientCertificate == Self.certificate)
+        try await expectNothingLeftOver(rig, store, openVPN)
+    }
+
+    /// The shared file holds nothing that an older Zeo would not read.
+    @Test func theSharedFileHoldsNoSettingsAndNoFileHoldsAKey() async throws {
+        let rig = try Rig()
+        let id = try await rig.start().openVPN.add(imported("a.example.com", key: "secret-key-text"), name: "Work VPN").id
+        let shared = try String(contentsOf: rig.paths.profilesFile, encoding: .utf8)
+        #expect(shared.contains(#""backendExtension":null"#))
+        #expect(!shared.contains("CERTIFICATE"))
+        #expect(!(try String(contentsOf: rig.paths.openVPNFile(id), encoding: .utf8)).contains("secret-key-text"))
+    }
+
+    @Test(arguments: 1...9)
+    func aStoppedImportLeavesAllOrNothing(stop: Int) async throws {
+        let rig = try Rig()
+        _ = try? await rig.start(stop: stop).openVPN.add(imported("a.example.com"), name: "Work VPN")
+        let (store, openVPN) = try await rig.start()
+        try await openVPN.removeLeftovers()
+        try await expectNothingLeftOver(rig, store, openVPN)
+    }
+
+    @Test(arguments: 1...9)
+    func aStoppedReplacementLeavesOneImport(stop: Int) async throws {
+        let rig = try Rig()
+        let id = try await rig.start().openVPN.add(imported("a.example.com"), name: "Work VPN").id
+        _ = try? await rig.start(stop: stop).openVPN.replace(id, with: imported("b.example.com", key: "second"))
+        let (store, openVPN) = try await rig.start()
+        try await openVPN.removeLeftovers()
+        try await expectNothingLeftOver(rig, store, openVPN)
+        if case .serversDiffer = try await openVPN.status(of: id) { try await openVPN.useImportedServers(id) }
+        guard case .complete = try await openVPN.status(of: id) else { Issue.record("not complete"); return }
+    }
+
+    @Test func aLockedKeychainSavesNothing() async throws {
+        let rig = try Rig()
+        let (store, openVPN) = try await rig.start()
+        rig.keychain.setWriteFailure(-1)
+        await #expect(throws: OpenVPNProfiles.Failure.notSaved) { try await openVPN.add(imported("a.example.com"), name: "Work VPN") }
+        #expect(try await store.profiles().isEmpty)
+        #expect(rig.settingsFiles.isEmpty)
+        #expect(rig.keychain.itemCount == 0)
+    }
+
+    @Test func aReplacementKeepsTheNameAndRemovesTheOldKey() async throws {
+        let rig = try Rig()
+        let (store, openVPN) = try await rig.start()
+        let id = try await openVPN.add(imported("a.example.com"), name: "Work VPN").id
+        guard case .complete(let record) = try await openVPN.replace(id, with: imported("b.example.com", key: "second")) else {
+            Issue.record("not complete"); return
+        }
+        #expect(try await store.profile(id: id)?.displayName == "Work VPN")
+        #expect(try await store.profile(id: id)?.endpoints.map(\.host) == ["b.example.com"])
+        #expect(rig.keychain.itemCount == 2)
+        #expect(rig.keychain.storedBytes(.init(profileID: id, slotID: OpenVPNKey.client.slot(record.importID))) == Array("second".utf8))
+    }
+
+    @Test func serversChangedByAnOlderVersionAreNoticed() async throws {
+        let rig = try Rig()
+        let (store, openVPN) = try await rig.start()
+        let id = try await openVPN.add(imported("a.example.com"), name: "Work VPN").id
+        try await store.upsert(VPNProfile(id: id, displayName: "New name", backend: .openVPN,
+                                          endpoints: [VPNEndpoint(host: "other.example.com", port: 1_194)]))
+        guard case .serversDiffer = try await openVPN.status(of: id) else { Issue.record("not noticed"); return }
+        try await openVPN.useImportedServers(id)
+        guard case .complete = try await openVPN.status(of: id) else { Issue.record("not complete"); return }
+        #expect(try await store.profile(id: id)?.displayName == "New name")
+    }
+
+    @Test func whatIsMissingIsNamed() async throws {
+        let rig = try Rig()
+        let (_, openVPN) = try await rig.start()
+        let id = try await openVPN.add(imported("a.example.com"), name: "Work VPN").id
+        let file = rig.paths.openVPNFile(id)
+        let whole = try Data(contentsOf: file)
+
+        try Data("{}".utf8).write(to: file)
+        #expect(try await openVPN.status(of: id) == .incomplete(.settingsUnreadable))
+        try Data(#"{"schemaVersion":2}"#.utf8).write(to: file)
+        #expect(try await openVPN.status(of: id) == .incomplete(.newerVersion))
+        try FileManager.default.removeItem(at: file)
+        #expect(try await openVPN.status(of: id) == .incomplete(.settingsMissing))
+        // Another server in the file: the key was not saved for it.
+        try Data(String(decoding: whole, as: UTF8.self).replacing("a.example.com", with: "b.example.com").utf8).write(to: file)
+        #expect(try await openVPN.status(of: id) == .incomplete(.keyMissing))
+        try whole.write(to: file)
+        _ = try rig.keychain.deleteAll(forProfile: id)
+        #expect(try await openVPN.status(of: id) == .incomplete(.keyMissing))
+    }
+
+    /// An older Zeo deletes the profile and its keys, and does not know of the
+    /// settings file.
+    @Test func theSettingsOfADeletedProfileAreRemovedLater() async throws {
+        let rig = try Rig()
+        let (store, openVPN) = try await rig.start()
+        let id = try await openVPN.add(imported("a.example.com"), name: "Work VPN").id
+        try await store.deleteProfile(id: id, cleanupSteps: [.credentialSweep(slot: nil, status: .pending)])
+        // The clean-up is still open: nothing is touched.
+        try await openVPN.removeLeftovers()
+        #expect(rig.settingsFiles == [id.rawValue])
+        try await store.removeCleanupEntry(profileID: id)
+        try await openVPN.removeLeftovers()
+        #expect(rig.settingsFiles.isEmpty)
+        #expect(rig.keychain.itemCount == 0)
+    }
+
+    @Test func nothingIsRemovedWhileTheBackupCannotBeRead() async throws {
+        let rig = try Rig()
+        let (store, openVPN) = try await rig.start()
+        let id = try await openVPN.add(imported("a.example.com"), name: "Work VPN").id
+        try await store.deleteProfile(id: id, cleanupSteps: [])
+        try await store.removeCleanupEntry(profileID: id)
+        try Data("damaged".utf8).write(to: rig.paths.profilesBackupFile)
+        try await openVPN.removeLeftovers()
+        #expect(rig.settingsFiles == [id.rawValue])
+    }
+
+    @Test func oneImportIsSavedAtATime() async throws {
+        let rig = try Rig()
+        let (store, openVPN) = try await rig.start()
+        await withTaskGroup(of: Void.self) { group in
+            for number in 0..<4 {
+                group.addTask { _ = try? await openVPN.add(imported("a.example.com"), name: "VPN \(number)") }
+            }
+        }
+        #expect(try await !store.profiles().isEmpty)
+        try await expectNothingLeftOver(rig, store, openVPN)
+    }
+}
