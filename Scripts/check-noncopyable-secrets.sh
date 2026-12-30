@@ -52,7 +52,11 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 temp_root="${TMPDIR:-/tmp}"
 temp_dir="$(mktemp -d "$temp_root/zeo-noncopyable.XXXXXX")"
 
+# Workers finish the job they are on and take no other; the directory goes only
+# after the last one has ended.
 cleanup() {
+    : >"$temp_dir/stop"
+    wait
     rm -rf "$temp_dir"
 }
 trap cleanup EXIT
@@ -239,6 +243,42 @@ denied_protocols=(
 
 forbidden_uses=(describing interpolation mirror json consume-twice)
 
+# How many compiler processes run at once.
+workers=4
+
+# Runs `job INDEX` for every index below `count`, `workers` at a time, waits
+# for every worker, and returns 1 when one of them ended early. A job records
+# its own result; one that never ran leaves none, and the caller must treat
+# that as a failure.
+in_parallel() {
+    local job="$1" count="$2" worker index ended_early=0
+    local pids=()
+    for (( worker = 0; worker < workers; worker++ )); do
+        (
+            for (( index = worker; index < count; index += workers )); do
+                [[ ! -e "$temp_dir/stop" ]] || exit 1
+                "$job" "$index" || exit 1
+            done
+        ) &
+        pids+=("$!")
+    done
+    for worker in "${pids[@]}"; do wait "$worker" || ended_early=1; done
+    return "$ended_early"
+}
+
+# Worker controls: a job that fails is reported, only after every worker has
+# ended, and a job that never ran has no result to read.
+mkdir "$temp_dir/workers"
+control_job() {
+    [[ "$1" != 1 ]] || return 1
+    [[ "$1" != 2 ]] || sleep 1
+    : >"$temp_dir/workers/$1"
+}
+if in_parallel control_job 8; then fail 'control: a worker that ended early was not reported'; fi
+[[ -z "$(jobs -rp)" ]] || fail 'control: a worker outlived the wait'
+[[ -e "$temp_dir/workers/2" && -e "$temp_dir/workers/6" ]] || fail 'control: the wait did not cover a slow worker'
+[[ ! -e "$temp_dir/workers/5" ]] || fail 'control: a worker went on after its job failed'
+
 (cd "$root" && swift build >/dev/null) || fail 'swift build failed'
 bin="$(cd "$root" && swift build --show-bin-path)"
 modules="$bin/Modules"
@@ -296,27 +336,40 @@ expected_diagnostic() {
     esac
 }
 
-# Writes the fixture and compiles it to SIL. Exit status is the compiler's;
-# the log is left at "$temp_dir/$name.log".
+# Writes the fixture and compiles it to SIL. The log is left at
+# "$temp_dir/$name.log" and the compiler's exit status at
+# "$temp_dir/$name.status".
 compile_fixture() {
     local name="$1" module="$2" type="$3" use="$4"
     local source="$temp_dir/$name.swift"
+    local status=0
     {
         printf 'import Foundation\nimport %s\n\n' "$module"
         fixture_body "$use" "$type"
     } >"$source"
     xcrun swiftc -emit-sil -o /dev/null -diagnostic-style=llvm -I "$modules" "$source" \
-        >"$temp_dir/$name.log" 2>&1
+        >"$temp_dir/$name.log" 2>&1 || status=$?
+    printf '%s\n' "$status" >"$temp_dir/$name.status"
 }
 
-# Returns 0 when the fixture failed to compile with the expected diagnostic,
-# otherwise prints why and returns 1.
+# The recorded exit status of a fixture's compile. A missing or malformed one
+# means that it was never compiled, which fails the whole check.
+compiled() {
+    local name="$1" status
+    [[ -f "$temp_dir/$name.status" ]] || fail "$name was not compiled"
+    status="$(<"$temp_dir/$name.status")"
+    [[ "$status" =~ ^[0-9]+$ ]] || fail "$name has no compile status"
+    [[ "$status" == 0 ]]
+}
+
+# Returns 0 when the compiled fixture was rejected with the expected
+# diagnostic, otherwise prints why and returns 1.
 rejected_as_expected() {
     local module="$1" type="$2" use="$3"
     local name="reject-$module-$type-$use"
     local expected
     expected="$(expected_diagnostic "$use" "$type")"
-    if compile_fixture "$name" "$module" "$type" "$use"; then
+    if compiled "$name"; then
         printf '%s.%s: %s compiled\n' "$module" "$type" "$use"
         return 1
     fi
@@ -345,11 +398,28 @@ denied_conformances() {
     ' "$directory"/*.symbols.json | sort -u
 }
 
+# Every fixture is compiled first, several at once; the results are read in
+# order below. LeaseID is the fixture control's type.
+fixture_jobs=()
+for entry in "${secret_types[@]}"; do
+    module="${entry%%:*}"
+    type="${entry##*:}"
+    fixture_jobs+=("allow-$module-$type $module $type allowed")
+    for use in "${forbidden_uses[@]}"; do fixture_jobs+=("reject-$module-$type-$use $module $type $use"); done
+done
+for use in "${forbidden_uses[@]}"; do fixture_jobs+=("reject-PrivilegedIPC-LeaseID-$use PrivilegedIPC LeaseID $use"); done
+compile_job() {
+    local name module type use
+    read -r name module type use <<<"${fixture_jobs[$1]}"
+    compile_fixture "$name" "$module" "$type" "$use"
+}
+in_parallel compile_job "${#fixture_jobs[@]}" || fail 'a fixture worker ended early'
+
 # Fixtures.
 for entry in "${secret_types[@]}"; do
     module="${entry%%:*}"
     type="${entry##*:}"
-    compile_fixture "allow-$module-$type" "$module" "$type" allowed \
+    compiled "allow-$module-$type" \
         || fail "positive fixture for $module.$type did not compile: $(grep -F 'error:' "$temp_dir/allow-$module-$type.log" | head -3)"
     for use in "${forbidden_uses[@]}"; do
         reason="$(rejected_as_expected "$module" "$type" "$use")" || fail "$reason"
@@ -366,15 +436,45 @@ for use in "${forbidden_uses[@]}"; do
 done
 
 # Symbol-graph denylist.
-mkdir -p "$temp_dir/graphs"
+# Each extractor writes into a directory of its own; `graphs` then holds all of
+# them, since the queries read every module together.
+mkdir -p "$temp_dir/graphs" "$temp_dir/extracted"
 sdk="$(xcrun --show-sdk-path)"
 target="$(uname -m)-apple-macosx14.0"
-for module in "${production_modules[@]}"; do
+graph_job() {
+    local module="${production_modules[$1]}" status=0
+    mkdir "$temp_dir/extracted/$module"
     xcrun swift-symbolgraph-extract \
         -module-name "$module" -I "$modules" -sdk "$sdk" -target "$target" \
-        -minimum-access-level private -output-dir "$temp_dir/graphs" "${c_module_flags[@]}" \
-        >"$temp_dir/graph-$module.log" 2>&1 \
+        -minimum-access-level private -output-dir "$temp_dir/extracted/$module" "${c_module_flags[@]}" \
+        >"$temp_dir/graph-$module.log" 2>&1 || status=$?
+    printf '%s\n' "$status" >"$temp_dir/graph-$module.status"
+}
+# Moves one module's graphs from directory $2 to $3. Returns 1 without the
+# module's own graph, whatever the extractor's exit status, or when a file of
+# that name is already there.
+collect_graphs() {
+    local module="$1" from="$2" to="$3" file
+    [[ -s "$from/$module.symbols.json" ]] || return 1
+    for file in "$from"/*.symbols.json; do
+        [[ ! -e "$to/${file##*/}" ]] || return 1
+        mv "$file" "$to/" || return 1
+    done
+}
+mkdir "$temp_dir/no-graph" "$temp_dir/no-graph/from" "$temp_dir/no-graph/to"
+if collect_graphs VPNCore "$temp_dir/no-graph/from" "$temp_dir/no-graph/to"; then
+    fail 'control: an extraction that wrote no graph was accepted'
+fi
+printf '{}\n' >"$temp_dir/no-graph/from/Other@VPNCore.symbols.json"
+if collect_graphs VPNCore "$temp_dir/no-graph/from" "$temp_dir/no-graph/to"; then
+    fail "control: an extraction without the module's own graph was accepted"
+fi
+in_parallel graph_job "${#production_modules[@]}" || fail 'a symbol graph worker ended early'
+for module in "${production_modules[@]}"; do
+    compiled "graph-$module" \
         || fail "symbol graph extraction failed for $module: $(head -3 "$temp_dir/graph-$module.log")"
+    collect_graphs "$module" "$temp_dir/extracted/$module" "$temp_dir/graphs" \
+        || fail "no symbol graph was written for $module"
 done
 for entry in "${secret_types[@]}"; do
     type="${entry##*:}"
