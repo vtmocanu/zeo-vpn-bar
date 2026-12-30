@@ -16,7 +16,7 @@ struct WindowPromptTests {
         let session: PromptSession
         let slots: [CredentialSlotDescriptor]
         var displayed: Set<CredentialSlotID> { Set(slots.map(\.id)) }
-        var key: PromptSession.Key { get throws { try #require(session.key) } }
+        @MainActor var key: PromptSession.Key { get throws { try #require(session.key) } }
     }
 
     private static func prompt() async throws -> Prompt {
