@@ -341,7 +341,7 @@ struct HonestyAndHygieneTests {
                 Issue.record("entry refused")
                 return
             }
-            await h.model.submitCredential(profileID: a.id, slotID: slot, secret: secret, remember: remember)?.value
+            await h.model.answer(a.id, slot: slot, secret: secret, remember: remember)
         }
         let attemptID = try #require(h.state(a.id)?.attemptID)
         #expect(await eventually { h.engine.session(attemptID) != nil })

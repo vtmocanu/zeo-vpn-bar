@@ -241,18 +241,67 @@ public actor RuntimeCoordinator {
         )
     }
 
+    /// Holds the attempt's credential prompt while `submit` answers it, and
+    /// gives it back however that ends, also when the caller is cancelled.
+    /// `displayed` names every slot the user was shown. Meanwhile no other
+    /// submission is accepted. Throws without calling `submit` when the prompt
+    /// is another one by now or already being answered, or the caller is
+    /// already cancelled.
+    public func answeringPrompt<Value: Sendable>(
+        profileID: ProfileID,
+        attemptID: AttemptID,
+        displayed: Set<CredentialSlotID>,
+        submit: @Sendable (PromptClaim) async throws -> Value
+    ) async throws -> Value {
+        let claim = try await claimPrompt(profileID: profileID, attemptID: attemptID, displayed: displayed)
+        do {
+            // The caller may have been cancelled while it waited for the claim.
+            try Task.checkCancellation()
+            let result = try await submit(claim)
+            await releasePrompt(profileID: profileID, attemptID: attemptID, claim: claim)
+            return result
+        } catch {
+            await releasePrompt(profileID: profileID, attemptID: attemptID, claim: claim)
+            throw error
+        }
+    }
+
+    /// Only for ``answeringPrompt(profileID:attemptID:displayed:submit:)`` and
+    /// tests: a claim nobody gives back blocks the prompt.
+    func claimPrompt(
+        profileID: ProfileID,
+        attemptID: AttemptID,
+        displayed: Set<CredentialSlotID>
+    ) async throws -> PromptClaim {
+        guard let runtime = runtimes[profileID] else { throw RuntimeError.staleAttempt }
+        return try await runtime.claimPrompt(attemptID: attemptID, displayed: displayed)
+    }
+
+    func releasePrompt(profileID: ProfileID, attemptID: AttemptID, claim: PromptClaim) async {
+        await runtimes[profileID]?.releasePrompt(attemptID: attemptID, claim: claim)
+    }
+
+    /// Ends the attempt (`failed(.userCancelled)`) only while it waits for the
+    /// user's credentials; otherwise throws and leaves it alone.
+    public func cancelCredentialPrompt(profileID: ProfileID, attemptID: AttemptID) async throws {
+        guard let runtime = runtimes[profileID] else { throw RuntimeError.staleAttempt }
+        try await runtime.cancelCredentialPrompt(attemptID: attemptID)
+    }
+
     /// Supplies a secret for a prompted slot of the current attempt. With
     /// `remember` on, the value is staged as a replacement candidate that only
-    /// this attempt's authentication success may commit.
+    /// this attempt's authentication success may commit. While the prompt is
+    /// claimed, only the holder's `claim` is accepted.
     public func submitCredential(
         profileID: ProfileID,
         attemptID: AttemptID,
         slotID: CredentialSlotID,
         secret: consuming SecretBytes,
-        remember: Bool
+        remember: Bool,
+        claim: PromptClaim? = nil
     ) async throws {
         guard let runtime = runtimes[profileID] else { throw RuntimeError.staleAttempt }
-        try await runtime.submitCredential(attemptID: attemptID, slotID: slotID, secret: secret, remember: remember)
+        try await runtime.submitCredential(attemptID: attemptID, slotID: slotID, secret: secret, remember: remember, claim: claim)
     }
 
     /// Delivers the user's answers to the named prompt of the current attempt.

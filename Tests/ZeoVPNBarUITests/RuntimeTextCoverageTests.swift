@@ -21,7 +21,7 @@ struct RuntimeTextCoverageTests {
         let errors: [RuntimeError] = [.backendNotInstalled(.openConnect), .backendNotInstalled(.openVPN),
             .profileNotFound, .profileDeletionInProgress, .attemptInProgress, .helperRemovalInProgress, .appQuitting,
             .startWithdrawn, .cleanupOwed,
-            .staleAttempt, .invalidPhase, .profileIncomplete, .stalePrompt, .unexpectedSlot,
+            .staleAttempt, .invalidPhase, .profileIncomplete, .stalePrompt, .promptBeingAnswered, .unexpectedSlot,
             .persistenceForbidden, .cleanupUnavailable(.manifestRecovery), .cleanupUnavailable(.profileStoreUnavailable),
             .profileStore(.profileNotFound), .credentialStore(status: -25_308)]
         #expect(failures.allSatisfy { !RuntimeText.failure($0).isEmpty })

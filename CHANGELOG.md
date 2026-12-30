@@ -6,6 +6,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Added
 
+- A password or passphrase that is half typed in the main window is emptied when the screen locks or the Mac goes to sleep, and a refused entry shows its reason next to its field. See [Typed text](docs/credentials.md#typed-text).
 - A badge on the menu bar shield, and a line in the popover, while the last result of a check is failed. See [Usage](docs/usage.md).
 - In builds with routes: the popover says when two connected VPNs have routes for the same addresses, and which of them is used. See [Usage](docs/usage.md).
 - A switch on each profile's page, "Show in menu bar popup", hides a VPN from the popover while it is idle. See [Usage](docs/usage.md).

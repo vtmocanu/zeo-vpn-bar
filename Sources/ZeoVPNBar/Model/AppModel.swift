@@ -54,6 +54,8 @@ final class AppModel {
     @ObservationIgnored let checks: ChecksModel?
     @ObservationIgnored private var drain: Task<Void, Never>?
     @ObservationIgnored private var unlockObserver: (any NSObjectProtocol)?
+    /// The open surfaces that may hold typed text; see ``watch(_:)``.
+    @ObservationIgnored var promptSessions: [WeakPromptSession] = []
     @ObservationIgnored private var started = false
 
     // MARK: Store
@@ -126,6 +128,8 @@ final class AppModel {
     @ObservationIgnored var readinessWaiters: [CheckedContinuation<Void, Never>] = []
     /// Covers a connect call before its runtime state reaches the mirror.
     var connectionStarts: [ProfileID: Int] = [:]
+    /// How many attempts have been started so far; it never goes down.
+    @ObservationIgnored var attemptsStarted: [ProfileID: UInt64] = [:]
     /// Held through identity persistence and cleanup, independently of queries.
     var identitySaves: Set<ProfileID> = []
     var identityCleanupFailures: [ClientIdentityID: UIMessage] = [:]
