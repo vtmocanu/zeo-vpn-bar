@@ -1,6 +1,6 @@
 # Build Zeo with your own Apple account
 
-There is no ready download of Zeo VPN Bar yet. To use it for real connections, you build it on your own Mac and sign it with your own Apple account. A free account is enough by design.
+There is no ready download of Zeo VPN Bar yet. To use it for real connections, you build it on your own Mac and sign it with your own Apple account. A free account should be enough (not tried).
 
 The project's own builds are made this way with the project's account. **The steps with another account and another app identifier have not been tried yet.** Steps that rest on Apple's documentation or on our reading of the code are marked "not tried". If one of them fails, please open an issue.
 
@@ -102,7 +102,7 @@ Do this before you replace the app, change its identifier or team, or delete it.
 4. Turn off "Open Zeo VPN Bar when I log in" if it is on, and quit the app.
 5. Only now replace or delete the app.
 
-If the old app is deleted first, its helper can stay registered with macOS and keep running. An app with another team or identifier cannot use that helper, and that helper does not accept the app. This is safe, but you only see a helper that does not answer. Put the old app back and remove its helper there. If the old app no longer starts because its 7 days are over, build it again with the same identifier first.
+If the old app is deleted first, its helper can stay registered with macOS and keep running. An app with another team or another identifier cannot work with that helper. That is so even if only the identifier is different and the team is the same: the helper then refuses the app. This is safe, but you only see a helper that does not answer. Put the old app back and remove its helper there. If the old app no longer starts because its 7 days are over, build it again with the same identifier first.
 
 Removing the helper keeps its records in `/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar.helper`.
 
