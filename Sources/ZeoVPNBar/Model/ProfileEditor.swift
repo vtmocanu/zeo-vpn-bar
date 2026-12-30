@@ -622,10 +622,15 @@ final class ProfileEditor {
     /// Like ``saveReconnectOption(_:)``.
     private func saveMenuBarLabel(_ id: ProfileID) async -> UIMessage? {
         let label = ProfileLabel.normalized(menuBarLabelText)
-        guard menuBarLabelUnconfirmed || label != model.storedMenuBarLabels[id] else { return nil }
+        let typed = menuBarLabelText
+        guard menuBarLabelUnconfirmed || label != model.storedMenuBarLabels[id] else {
+            baseline?.menuBarLabel = typed
+            return nil
+        }
         switch await model.setMenuBarLabel(label, for: id) {
         case nil:
             menuBarLabelUnconfirmed = false
+            baseline?.menuBarLabel = typed
             return nil
         case .localPreferences(let error)?:
             if error == .newerVersion { menuBarLabelUnconfirmed = false }
@@ -645,10 +650,15 @@ final class ProfileEditor {
     /// Returns what to tell the user when that did not succeed.
     private func saveReconnectOption(_ id: ProfileID) async -> UIMessage? {
         let shown = model.localPreferences?.reconnectAutomatically(id) ?? false
-        guard reconnectOptionUnconfirmed || reconnectAutomatically != shown else { return nil }
-        switch await model.setReconnectAutomatically(reconnectAutomatically, for: id) {
+        let chosen = reconnectAutomatically
+        guard reconnectOptionUnconfirmed || chosen != shown else {
+            baseline?.reconnectAutomatically = chosen
+            return nil
+        }
+        switch await model.setReconnectAutomatically(chosen, for: id) {
         case nil:
             reconnectOptionUnconfirmed = false
+            baseline?.reconnectAutomatically = chosen
             return nil
         case .localPreferences(let error)?:
             // Refused before anything was written. A newer file has also

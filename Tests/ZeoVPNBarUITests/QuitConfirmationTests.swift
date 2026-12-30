@@ -126,6 +126,43 @@ struct QuitConfirmationTests {
         }
     }
 
+    @Test("Return keeps the app running until the question is gone, also when a save ends meanwhile")
+    func returnStaysSafe() async throws {
+        struct Question: View {
+            let state: QuitSheet
+            let confirm: () -> Void, cancel: () -> Void
+            var body: some View {
+                QuitQuestionView(question: "Quit Zeo VPN Bar?", returnQuits: true, keepsEditing: state.hasUnsavedChanges, confirm: confirm, cancel: cancel)
+            }
+        }
+        func press(_ key: String, _ code: UInt16, in window: NSWindow) throws {
+            let event = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code
+            ))
+            _ = window.performKeyEquivalent(with: event)
+        }
+        for startsUnsaved in [true, false] {
+            let state = QuitSheet()
+            state.hasUnsavedChanges = startsUnsaved
+            let quits = Counter(), keeps = Counter()
+            let host = NSHostingView(rootView: Question(state: state, confirm: { quits.count += 1 }, cancel: { keeps.count += 1 }))
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 372, height: 120), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.close() }
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(50))
+            state.hasUnsavedChanges = false
+            try await Task.sleep(for: .milliseconds(50))
+            host.layoutSubtreeIfNeeded()
+            try press("\r", 36, in: window)
+            #expect(await eventually { quits.count == (startsUnsaved ? 0 : 1) && keeps.count == (startsUnsaved ? 1 : 0) })
+            try press("\u{1b}", 53, in: window)
+            #expect(await eventually { keeps.count == (startsUnsaved ? 2 : 1) })
+        }
+    }
+
     @Test("the question shows under the form, which stays as it is, and goes with the form")
     func formKeepsItsText() async throws {
         let h = try await UIHarness.make(profiles: [try UIFixtures.profile("Work VPN")])

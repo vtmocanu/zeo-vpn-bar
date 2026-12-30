@@ -12,6 +12,9 @@ struct QuitQuestionView: View {
     var keepsEditing = false
     let confirm: () -> Void
     let cancel: () -> Void
+    /// Once they were at stake, Return stays safe until the question is gone:
+    /// a save may end just before the key is pressed.
+    @State private var keptEditing = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -24,7 +27,7 @@ struct QuitQuestionView: View {
             }
             HStack {
                 Spacer()
-                if keepsEditing {
+                if keepsEditing || keptEditing {
                     Button("Quit", action: confirm)
                     Button("Keep Editing", action: cancel)
                         .buttonStyle(.borderedProminent)
@@ -54,6 +57,7 @@ struct QuitQuestionView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+        .onChange(of: keepsEditing, initial: true) { _, keeps in if keeps { keptEditing = true } }
     }
 
     private var text: some View {

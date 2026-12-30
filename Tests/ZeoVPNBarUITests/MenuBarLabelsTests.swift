@@ -294,10 +294,19 @@ struct MenuBarLabelsTests {
         let web = try #require(h.model.profiles.last)
         #expect(editor.mode == .edit(web.id))
         #expect(h.model.localPreferences?.reconnectAutomatically(web.id) == true)
+        // What is saved is no unsaved change any more; what was refused is.
+        #expect(editor.hasUnsavedChanges)
+        editor.typedMenuBarLabel = ""
+        #expect(!editor.hasUnsavedChanges)
+        editor.reconnectAutomatically = false
+        #expect(editor.hasUnsavedChanges)
+        editor.reconnectAutomatically = true
+        #expect(!editor.hasUnsavedChanges)
         editor.typedMenuBarLabel = "E"
         #expect(await editor.save())
         #expect(h.model.profiles.count == 2)
         #expect(h.model.storedMenuBarLabels[web.id] == "E")
+        #expect(!editor.hasUnsavedChanges)
     }
 
     @Test("a settings file of a newer app refuses both the option and the letter, and says so for each")

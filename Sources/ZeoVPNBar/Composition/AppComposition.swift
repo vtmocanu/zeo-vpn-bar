@@ -166,7 +166,8 @@ extension NSApplication {
 
     /// Does the same for every sheet and dialog as it opens: a logout, a
     /// restart or a shutdown asks the app to quit without coming through the
-    /// app's own Quit. Lasts as long as the app.
+    /// app's own Quit. It does not reach a request in the turn in which a sheet
+    /// opens, nor a panel that runs without a sheet. Lasts as long as the app.
     func letEverySheetEnd() {
         NotificationCenter.default.addObserver(forName: NSWindow.willBeginSheetNotification, object: nil, queue: nil) { _ in
             // The sheet is attached only after this notification.
