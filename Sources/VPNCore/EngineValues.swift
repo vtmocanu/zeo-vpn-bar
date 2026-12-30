@@ -66,6 +66,11 @@ public struct IPPrefix: RawRepresentable, Hashable, Sendable {
         self.address = address
         self.length = UInt8(length)
     }
+
+    /// Different address families never contain or overlap each other.
+    public func contains(_ other: IPPrefix) -> Bool { length <= other.length && contains(other.address) }
+
+    public func overlaps(_ other: IPPrefix) -> Bool { contains(other) || other.contains(self) }
 }
 
 /// A DNS domain: lowercase LDH labels of 1...63 bytes, 1...253 bytes in all,

@@ -1,0 +1,50 @@
+# Tests and suites that may be skipped, read by Scripts/run-checked-tests.py:
+# TARGET[,TARGET] and the name as Swift Testing prints it. They are image
+# renders and long stress runs that are started by hand, exit tests, which
+# abort under Thread Sanitizer, and two live reads of the connection list. Those
+# two need a checked macOS build and a list below a size limit. No saved gate
+# log shows them run; the network measurement checks the same decoder itself.
+# Add a line only for a test that should not run in that target.
+test,test:route-slice,test:tsan Suite "Checks images"
+test,test:route-slice,test:tsan Suite "Main window images"
+test,test:route-slice,test:tsan Suite "Popover images"
+test,test:route-slice,test:tsan Test "Helper page in every state, the notice on a profile's page, and the recovery pages"
+test,test:route-slice,test:tsan Test "automatic reconnect: popover rows, the profile page while a retry waits, and the editor option"
+test,test:route-slice,test:tsan Test "client certificate card, warning and row in each expiry state"
+test,test:route-slice,test:tsan Test "demo mode images"
+test,test:route-slice,test:tsan Test "main window image"
+test,test:route-slice,test:tsan Test "menu bar icon kinds"
+test,test:route-slice,test:tsan Test "menu bar letters, plain and tinted, and the editor's field"
+test,test:route-slice,test:tsan Test "pending deletion page"
+test,test:route-slice,test:tsan Test "plain sidebar list, for comparison"
+test,test:route-slice,test:tsan Test "popover contents and row states"
+test,test:route-slice,test:tsan Test "profile page with a password prompt, a question from the server and an owed cleanup"
+test:route-slice Test "route card images"
+test,test:route-slice,test:tsan Test "settings page images"
+test,test:route-slice,test:tsan Test "setup page for the helper states, in the default and the smallest window"
+test,test:route-slice,test:tsan Test "sidebar rows, normal and selected"
+test,test:route-slice,test:tsan Test "smallest window with many profiles and long names"
+test,test:route-slice,test:tsan Test "status card in every state, at a normal and at a narrow width"
+test,test:route-slice,test:tsan Test "the editor and the profile page with a certificate that expires soon, and Show details"
+test,test:route-slice,test:tsan Test "the form for each kind of check"
+test,test:route-slice,test:tsan Test "the longest texts at the popover's width"
+test,test:route-slice,test:tsan Test "the page with results, empty and damaged"
+test,test:route-slice,test:tsan Test "the password prompt, next to the mock; with a refusal, and with more fields than fit"
+test,test:route-slice,test:tsan Test "the popover over real models with temporary stores: profiles, none, and damaged storage"
+test,test:route-slice,test:tsan Test "window with a connected and a failed profile"
+test,test:route-slice,test:tsan Test noInterruptDuplicatesRemainAfterCandidateAndConnectionChurn()
+test,test:route-slice,test:tsan Test stressEligibleFailoverWithFixedTraces()
+test,test:route-slice,test:tsan Test stressImmediateIdentityPreflightAndWatcherJoin()
+test,test:route-slice,test:tsan Test stressResponseCancelRacesInBoundedBatches()
+test,test:route-slice,test:tsan Test stressWrongCertificatePassphraseWithPhaseEvidence()
+test,test:route-slice,test:tsan Test wakePipesReturnDescriptorCountToBaseline()
+test,test:tsan Test "Live decoder check on a checked build: a loopback socket bound with IP_BOUND_IF reads bound, an unbound one reads clear"
+test,test:tsan Test "Unprivileged live read on a checked build: the test's own loopback connection appears with its tuple, owner and established state"
+test:tsan Test aDescriptorAboveALoweredSoftLimitIsClosed()
+test:tsan Test aSecondDifferentInstallTraps()
+test:tsan Test failedCommandPipeCreationDoesNotCloseDescriptorZero()
+test:tsan Test repeatedShimLifecyclesPreserveTheOwnedDescriptorZeroPipe()
+test:tsan Test targetsAtTheLowestFreeNumbersArePlaced()
+test:tsan Test theActualProcessEntryUsesUnreservedUsageStatus()
+test:tsan Test thePinnedLibraryRequiresCommandPipeSetupBeforeFree()
+test:tsan Test theRegistryIsWriteOnce()

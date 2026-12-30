@@ -1,0 +1,46 @@
+name: Set up a Mac job
+description: Puts the pinned task and the native build system on PATH, records the toolchain and restores the OpenConnect stack
+
+inputs:
+  stack-key:
+    description: Key of the OpenConnect stack; empty restores nothing
+    default: ''
+  stack-entry:
+    description: Name of the cache entry that holds the stack
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Install pinned task
+      shell: bash
+      run: Scripts/ci-install-task.sh
+    - name: Use the native build system
+      shell: bash
+      run: printf '%s\n' "$GITHUB_WORKSPACE/Scripts/native-swift" >> "$GITHUB_PATH"
+    # Fails when the image no longer has the Xcode that DEVELOPER_DIR names, or
+    # when that path leads to another build.
+    - name: Record and check the toolchain
+      shell: bash
+      run: |
+        task toolchain:version
+        found="$(xcodebuild -version | awk '/^Build version / { print $3 }')"
+        if [ "$found" != "$XCODE_BUILD" ]; then
+          echo "::error::Xcode build is '$found', expected '$XCODE_BUILD'"
+          exit 1
+        fi
+    - name: Restore the OpenConnect stack
+      id: stack
+      if: inputs.stack-key != ''
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ inputs.stack-key }}
+        key: ${{ inputs.stack-entry }}
+        fail-on-cache-miss: true
+    # GitHub also finds an entry whose name only begins with the key.
+    - name: Require exactly that entry
+      if: inputs.stack-key != '' && steps.stack.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        echo "::error::The restored OpenConnect stack is not the one this run asked for"
+        exit 1

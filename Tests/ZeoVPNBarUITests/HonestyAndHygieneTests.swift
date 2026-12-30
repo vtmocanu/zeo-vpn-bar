@@ -138,6 +138,11 @@ struct HonestyAndHygieneTests {
         pattern: #"(class|struct|enum|actor|extension)\s+\w+[^{\n]*:[^{\n]*\bEngineAdapter\b"#
     )
 
+    /// Everything that leaves the app's own windows goes through `SystemActions`.
+    private static let leavesTheApp = regex(
+        #"(\bNS(?:Open|Save)Panel\b|\bfile(?:Importer|Exporter|Mover)\b|\bopenURL\b|\bNSWorkspace\b|\bLink\()"#
+    )
+
     private static let rules: [Rule] = [
         token("InMemoryCredentialBackend"),
         token("InProcessTransport"),
@@ -157,8 +162,8 @@ struct HonestyAndHygieneTests {
         token("clearLeaseIntent"),
         token("SMAppService", allowedIn: ["Helper/LiveHelperStatusSource.swift", "Composition/SystemLoginItem.swift"]),
         token("ServiceManagement", allowedIn: ["Helper/LiveHelperStatusSource.swift", "Composition/SystemLoginItem.swift"]),
-        token(".utf8", allowedIn: ["Credentials/SecretEntry.swift"]),
-        token("withUnsafeBytes", allowedIn: ["Credentials/SecretEntry.swift"]),
+        token(".utf8", allowedIn: ["Credentials/SecretEntry.swift", "Demo/DemoComposition.swift", "Demo/DemoFolder.swift"]),
+        token("withUnsafeBytes", allowedIn: ["Credentials/SecretEntry.swift", "Demo/DemoFolder.swift"]),
         token(".textContentType("),
         Rule(name: "unsanitized stored text in a view", matches: { rendersUnsanitizedText($0, $1) }, allowedIn: []),
         Rule(name: "SecureField not bound to @State", matches: { bindsSecureFieldOutsideState($0, $1) }, allowedIn: []),
@@ -167,7 +172,11 @@ struct HonestyAndHygieneTests {
             matches: { _, text in
                 engineConformance.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
             },
-            allowedIn: []
+            allowedIn: ["Demo/DemoEngine.swift"]
+        ),
+        Rule(
+            name: "dialog or link outside SystemActions", matches: { !captures(leavesTheApp, in: $1).isEmpty },
+            allowedIn: ["Composition/SystemActions.swift"]
         ),
     ]
 
@@ -204,6 +213,22 @@ struct HonestyAndHygieneTests {
         #expect(Self.violations(files) == [])
     }
 
+    /// The parts that reach the user's own data, the system or a network.
+    private static let liveParts = regex(
+        #"(\bSystemKeychainBackend\b|\bCredentialStore\(\)|\bPrivilegedHelperClient\b|\bOpenConnectAdapter\b|\bCheckRunner\(\)|\bAppComposition\b|\bSystemLoginItem\b|\bSystemNotificationDelivery\b|\bLiveSystemActions\b|\bLiveHelperStatusSource\b|\.production\b|\bprofileStorePaths\b)"#
+    )
+
+    @Test("the demo names no live part, and only it may conform to an engine")
+    func demoSources() throws {
+        let demo = try Self.uiSources().filter { $0.key.hasPrefix("Demo/") }
+        #expect(demo.count >= 6)
+        for (path, text) in demo { #expect(Self.captures(Self.liveParts, in: text) == [], "\(path)") }
+        // Control: the live composition is made of them.
+        let live = Self.captures(Self.liveParts, in: try #require(Self.uiSources()["Composition/AppComposition.swift"]))
+        #expect(Set(live).isSuperset(of: ["PrivilegedHelperClient", "CheckRunner()", ".production", "CredentialStore()", "SystemNotificationDelivery"]))
+        #expect(Self.violations(["Demo/Planted.swift": "extension Planted: EngineAdapter {}"]) == ["Demo/Planted.swift: EngineAdapter conformance"])
+    }
+
     @Test("positive control: every rule flags a planted token outside its allowlist")
     func sourceScanPositiveControl() {
         let planted: [String] = [
@@ -231,6 +256,7 @@ struct HonestyAndHygieneTests {
             "Text(verbatim: profile.displayName)",
             "SecureField(text: $model.secret) { Text(\"x\") }",
             "struct Planted: Sendable, EngineAdapter {",
+            "@Environment(\\.openURL) private var openURL",
         ]
         #expect(planted.count == Self.rules.count)
         for (index, text) in planted.enumerated() {
@@ -238,6 +264,9 @@ struct HonestyAndHygieneTests {
             #expect(found.contains("Views/Planted.swift: \(Self.rules[index].name)"), "rule did not fire: \(Self.rules[index].name)")
         }
         #expect(Self.violations(["Credentials/SecretEntry.swift": "Array(entry.utf8)"]) == [])
+        for text in ["NSOpenPanel()", "NSSavePanel()", ".fileImporter(isPresented: $x)", "NSWorkspace.shared.open(url)", "Link(\"x\", destination: url)"] {
+            #expect(Self.violations(["Views/Planted.swift": text]).count == 1, "\(text)")
+        }
         for file in ["Helper/LiveHelperStatusSource.swift", "Composition/SystemLoginItem.swift"] {
             #expect(Self.violations([file: "import ServiceManagement\nSMAppService.mainApp"]) == [])
         }

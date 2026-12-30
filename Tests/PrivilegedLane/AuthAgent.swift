@@ -99,6 +99,8 @@ struct AuthAgentSetup: Codable {
     var statusSampling: Bool? = nil
     /// Only `true`: stay connected for up to ten minutes instead of two.
     var longHold: Bool? = nil
+    /// The ranges the profile leaves out, stored as the app stores them.
+    var leftOut: [String]? = nil
 
     /// The fixed lane profiles by slot: ID and display name.
     static let profiles: [Int: (id: ProfileID, name: String)] = [
@@ -110,7 +112,7 @@ struct AuthAgentSetup: Codable {
     static func decode(_ bytes: Data) throws -> Self {
         guard let fields = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
               Set(fields.keys).isSubset(of: ["directory", "runner", "arm64Hash", "x86Hash", "host", "port", "pin", "identityFile",
-                                             "certificateMode", "profileSlot", "statusSampling", "longHold"])
+                                             "certificateMode", "profileSlot", "statusSampling", "longHold", "leftOut"])
         else { throw LaneMessageError.malformedHeader }
         let setup = try JSONDecoder().decode(Self.self, from: bytes)
         var info = stat()
@@ -126,9 +128,18 @@ struct AuthAgentSetup: Codable {
               setup.certificateMode == nil || setup.identityFile != nil,
               setup.profileSlot.map({ profiles[$0] != nil && setup.certificateMode == nil }) ?? true,
               setup.longHold != false,
+              setup.leftOut.map({ isLeftOut($0) && setup.certificateMode == nil }) ?? true,
               setup.statusSampling.map({ $0 && setup.certificateMode == nil && (setup.profileSlot ?? 1) == 1 }) ?? true
         else { throw LaneMessageError.malformedHeader }
         return setup
+    }
+
+    /// A non-empty list the profile may store, of documentation ranges only.
+    private static func isLeftOut(_ list: [String]) -> Bool {
+        let ranges = list.compactMap(IPPrefix.init(rawValue:))
+        let documentation = ["198.51.100.0/24", "203.0.113.0/24"].compactMap(IPPrefix.init(rawValue:))
+        return ranges.count == list.count && (try? NetworkPolicy(excludedRoutes: ranges)) != nil
+            && ranges.allSatisfy { range in documentation.contains { $0.contains(range) } }
     }
 
     private static func isFixtureHost(_ host: String) -> Bool {
@@ -167,6 +178,15 @@ struct AuthAgentSetup: Codable {
         slotted["profileSlot"] = 2
         guard try decode(JSONSerialization.data(withJSONObject: slotted)).profile.id == profiles[2]!.id,
               try decode(bytes).profile.id == profiles[1]!.id else { throw LaneMessageError.ioFailure }
+        // Left-out ranges: at least one, once each, documentation only.
+        for (list, isValid) in [(["198.51.100.0/24", "203.0.113.0/26"], true), ([], false), (["198.51.100.0/24", "198.51.100.0/24"], false),
+                                (["192.0.2.0/24"], false), (["198.51.0.0/16"], false), (["198.51.100.1/24"], false), (["fixture"], false)] {
+            var leaving = fields
+            leaving["leftOut"] = list
+            let decoded: Self?
+            do { decoded = try decode(JSONSerialization.data(withJSONObject: leaving)) } catch LaneMessageError.malformedHeader { decoded = nil }
+            guard decoded?.leftOut == (isValid ? list : nil) else { throw LaneMessageError.ioFailure }
+        }
         // Status sampling: only true, only for slot A, never with a certificate mode.
         var sampled = fields
         sampled["statusSampling"] = true
@@ -258,7 +278,8 @@ func runAuthAgent() async throws {
     let settings = try OpenConnectSettings(engineProtocol: .anyConnect, gpEntry: nil, authGroup: nil,
         username: VPNUsername(rawValue: "fixture-user"), serverPins: [pin], clientIdentityID: identity)
     let profile = try VPNProfile(id: id, displayName: setup.profile.name, backend: .openConnect,
-        endpoints: [endpoint], backendExtension: .openConnect(settings))
+        endpoints: [endpoint], backendExtension: .openConnect(settings),
+        networkPolicyExtension: NetworkPolicy.leavingOut((setup.leftOut ?? []).compactMap(IPPrefix.init(rawValue:))))
     try await store.upsert(profile)
     let credentials = CredentialStore(backend: InMemoryCredentialBackend())
     let adapter = OpenConnectAdapter(profileStore: store, paths: paths,

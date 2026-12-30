@@ -12,13 +12,15 @@ public enum PrivilegedIPCWireContract {
     /// skipped domains and the `notApplied` state (M3 D5), from 0x7F04 when
     /// it gained `diagnosis` (M3 D3c), from 0x7F05 when it gained `hold`
     /// and the `routeLost` failure (the DNS pilot), and from 0x7F06 when it
-    /// gained the `routesLost` and `routesUnverified` failures, so mismatched slice builds refuse at
+    /// gained the `routesLost` and `routesUnverified` failures, and from
+    /// 0x7F07 when `engine.start` gained `excludedRoutes` and the report
+    /// `leftOutRoutes` (M4), so mismatched slice builds refuse at
     /// negotiation instead of at a status decode. Only the current value is
     /// offered, so an app and helper from different slice builds negotiate
     /// v2. The helper then serves an ordinary v2 session (no `network`, a
     /// slice engine's status is a conflict, v2 stop still cleans up), and a
     /// slice app does not fall back: it starts no engine on that session.
-    public static let routeSliceProtocolVersion: UInt16 = 0x7F07
+    public static let routeSliceProtocolVersion: UInt16 = 0x7F08
     #if ZEOVPN_ROUTE_SLICE
     public static let supportedProtocolVersions: [UInt16] = [1, 2, routeSliceProtocolVersion]
     #else
@@ -118,6 +120,13 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
         case .error:
             nil
         }
+    }
+
+    /// The payload keys on a session negotiated at `protocolVersion`: a
+    /// route-slice session's `engine.start` adds `excludedRoutes`.
+    public func requestPayloadKeys(protocolVersion: UInt16) -> [String]? {
+        guard self == .engineStart, PrivilegedIPCWireContract.isRouteSlice(protocolVersion) else { return requestPayloadKeys }
+        return requestPayloadKeys.map { ($0 + ["excludedRoutes"]).sorted() }
     }
 
     /// The success keys on a session negotiated at `protocolVersion`: a

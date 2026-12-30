@@ -1002,8 +1002,15 @@ struct FilteredQuiescence: QuiescenceChecking {
             }
         }
         #expect(results == [true, true])
-        // The real store is root-owned and world-readable, so it is readable unprivileged.
-        let store = await offPool { try? SystemQuiescenceSources.readRootFile(NetworkExtensionStore.path, limit: BinaryPlist.maximumBytes) }
-        if let store { #expect(throws: Never.self) { try KeyedArchive(try BinaryPlist.parse(store)) } }
+    }
+
+    /// The real store is root-owned and world-readable, so a store that exists
+    /// but cannot be read unprivileged is a failure, not a skip.
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: NetworkExtensionStore.path), "this Mac has a network extension store"))
+    func readsAndParsesTheRealStore() async throws {
+        let store = try await offPool {
+            Result { try SystemQuiescenceSources.readRootFile(NetworkExtensionStore.path, limit: BinaryPlist.maximumBytes) }
+        }.get()
+        _ = try KeyedArchive(try BinaryPlist.parse(store))
     }
 }

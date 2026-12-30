@@ -410,6 +410,7 @@ struct ProfileEditorTabsTests {
         let trust: [ProfileField] = [.authGroup, .serverPinCount, .serverPin(0), .clientIdentity]
         #expect(general.allSatisfy { ProfileEditorTab(showing: $0) == .general })
         #expect(trust.allSatisfy { ProfileEditorTab(showing: $0) == .signInAndTrust })
+        #expect(ProfileEditorTab(showing: .leftOutRoutes) == .routes)
 
         let profile = try UIFixtures.profile(UIFixtures.nameA)
         let h = try await UIHarness.make(profiles: [profile])

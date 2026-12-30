@@ -20,7 +20,7 @@ private func skip(_ prefix: String, _ reason: Report.SkipReason) -> Report.Skipp
 private func vpn(
     _ id: ProfileID, _ includes: [String], excludes: [String] = [], skipped: [Report.Skipped] = [], overflow: Int = 0,
     installed: Int? = nil, failure: Report.Failure? = nil, dns: Report.DNSState? = nil, servers: [String] = [],
-    truncated: EngineNetworkOverflow = []
+    truncated: EngineNetworkOverflow = [], leftOut: [String] = []
 ) throws -> RouteOverlap.VPN {
     func family(_ list: [String], v6: Bool) -> [IPPrefix] { list.map(net).filter { ($0.address.family == .ipv6) == v6 } }
     let metadata = try EngineNetworkMetadata(
@@ -31,10 +31,11 @@ private func vpn(
         ipv6SplitInclude: family(includes, v6: true), ipv6SplitExclude: family(excludes, v6: true),
         gatewayAddress: ip("203.0.113.10"), overflow: truncated)
     let plan = servers.isEmpty ? nil : try Report.DNSPlan(servers: servers.map(ip), matchDomainCount: 1, skippedServers: [])
-    let count = installed ?? RouteOverlap.routes(metadata, excludes: excludes.map(net), skipped: skipped).count
+    let count = installed ?? RouteOverlap.routes(metadata, excludes: (excludes + leftOut).map(net), skipped: skipped).count
     return .init(id: id, metadata: metadata, report: try Report(
         installedRouteCount: count, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0, skipped: skipped,
-        skippedOverflow: overflow, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: failure, dns: dns, dnsPlan: plan))
+        skippedOverflow: overflow, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: failure, dns: dns, dnsPlan: plan,
+        leftOutRoutes: leftOut.map(net)))
 }
 
 private func text(_ overlap: RouteOverlap?) -> [String] {
@@ -112,6 +113,17 @@ struct RouteOverlapTests {
         let overlap = RouteOverlap.find([first, try vpn(b, ["198.51.100.0/24"])]).first
         #expect(Set((overlap?.parts ?? []).map(\.used)) == [a])
         #expect(overlap?.parts.last?.prefix == net("198.51.100.254/32"))
+    }
+
+    @Test("a range the user leaves out of one VPN is not shared, whichever VPN it is")
+    func leftOut() throws {
+        let whole = try vpn(a, ["198.51.100.0/24"], leftOut: ["198.51.100.0/24"])
+        #expect(RouteOverlap.find([whole, try vpn(b, ["198.51.100.0/24"])]).isEmpty)
+        #expect(RouteOverlap.find([try vpn(b, ["198.51.100.0/24"]), whole]).isEmpty)
+        let half = RouteOverlap.find([
+            try vpn(a, ["198.51.100.0/24"], leftOut: ["198.51.100.0/25"]), try vpn(b, ["198.51.0.0/16"]),
+        ]).first
+        #expect(text(half) == ["198.51.100.128/25 a"] && half?.isComplete == true)
     }
 
     @Test("a skipped include is dropped whole, before the excludes would cut it into routes")

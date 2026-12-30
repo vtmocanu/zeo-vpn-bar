@@ -16,15 +16,17 @@ private let a = F.Lease.number(1), b = F.Lease.number(2)
 private let owners = [a.id: ProfileID(), b.id: ProfileID()]
 
 private func wire(_ metadata: EngineNetworkMetadata, _ plan: RouteSlicePlan.Plan, foreign: [RouteRequest] = [], dnsRoutes: [RouteRequest] = [],
-                  dnsPlan: EngineNetworkReport.DNSPlan? = nil) throws -> EngineNetworkReport {
+                  dnsPlan: EngineNetworkReport.DNSPlan? = nil, leftOut: [String] = []) throws -> EngineNetworkReport {
     var report = RouteSliceApplier.Report(plan: plan, installed: plan.tunnelRoutes.filter { !foreign.contains($0) }, foreignRoutes: foreign)
     report.dnsServerRoutes = dnsRoutes
     return try #require(EngineSupervisor.networkReport(report, failure: nil, metadata: metadata, retained: 0, owners: owners,
-                                                       dnsLabel: dnsPlan == nil ? nil : .dnsConfigured, dnsPlan: dnsPlan))
+                                                       dnsLabel: dnsPlan == nil ? nil : .dnsConfigured, dnsPlan: dnsPlan,
+                                                       leftOutRoutes: leftOut.map(F.prefix)))
 }
 
 private func appRoutes(_ metadata: EngineNetworkMetadata, _ report: EngineNetworkReport) -> Set<IPPrefix> {
-    Set(RouteOverlap.routes(metadata, excludes: metadata.ipv4SplitExclude + metadata.ipv6SplitExclude, skipped: report.skipped).compactMap(\.prefix))
+    Set(RouteOverlap.routes(metadata, excludes: metadata.ipv4SplitExclude + metadata.ipv6SplitExclude + report.leftOutRoutes,
+                            skipped: report.skipped).compactMap(\.prefix))
 }
 
 struct RouteOverlapPlanCase: CustomTestStringConvertible, Sendable {
@@ -39,6 +41,9 @@ private let cases: [RouteOverlapPlanCase] = [
     .init(testDescription: "excludes in both families",
           push: Push(v4: ["198.51.100.0/24"], v4Exclude: ["0.0.0.0/32", "198.51.100.64/26", "198.51.100.7/32"],
                      v6: ["2001:db8:7::/48"], v6Exclude: ["2001:db8:7:1::/64"])),
+    .init(testDescription: "ranges the user leaves out, in both families and beside an exclude",
+          push: Push(v4: ["198.51.100.0/24", "203.0.113.0/24"], v4Exclude: ["198.51.100.64/26"], v6: ["2001:db8:7::/48"],
+                     leftOut: ["198.51.100.0/28", "203.0.113.0/24", "2001:db8:7:1::/64"])),
     .init(testDescription: "an include the excludes remove", push: Push(v4: ["198.51.100.0/25", "203.0.113.0/24"], v4Exclude: ["198.51.100.0/24"])),
     .init(testDescription: "includes that leave the same pieces", push: Push(v4: ["198.51.100.0/24", "198.51.100.0/25"], v4Exclude: ["198.51.100.128/25"])),
     .init(testDescription: "too wide, with excludes", push: Push(v4: ["0.0.0.0/0", "198.51.100.0/24"], v4Exclude: ["203.0.113.0/24"], v6: ["::/0"])),
@@ -56,7 +61,7 @@ struct RouteOverlapPlanTests {
         network.lans = item.lans.map(F.prefix)
         let plan = try network.connect(a, item.push, cap: item.cap)
         let metadata = try F.metadata(a, item.push)
-        let report = try wire(metadata, plan)
+        let report = try wire(metadata, plan, leftOut: item.push.leftOut)
         #expect(report.skippedOverflow == 0)
         #expect(appRoutes(metadata, report) == Set(plan.tunnelRoutes.map(\.prefix)))
         #expect(Int(report.installedRouteCount) == appRoutes(metadata, report).count)
@@ -76,6 +81,20 @@ struct RouteOverlapPlanTests {
                                                       .init(id: idB, metadata: metadataB, report: reportB)]).first)
         #expect(overlap.parts.first == .init(prefix: F.prefix("198.51.100.0/28"), used: idB))
         #expect(overlap.parts.dropFirst().allSatisfy { $0.used == idA } && overlap.parts.count == 5)
+    }
+
+    @Test("what one VPN leaves out goes to the other one, and is no shared address")
+    func leftOut() throws {
+        var network = F.Network()
+        let pushA = Push(v4: ["198.51.100.0/24"], leftOut: ["198.51.100.0/25"]), pushB = Push(v4: ["198.51.100.0/24"])
+        let planA = try network.connect(a, pushA), planB = try network.connect(b, pushB)
+        let (idA, idB) = (try #require(owners[a.id]), try #require(owners[b.id]))
+        let overlaps = RouteOverlap.find([
+            .init(id: idA, metadata: try F.metadata(a, pushA), report: try wire(F.metadata(a, pushA), planA, leftOut: pushA.leftOut)),
+            .init(id: idB, metadata: try F.metadata(b, pushB), report: try wire(F.metadata(b, pushB), planB)),
+        ])
+        #expect(overlaps.count == 1)
+        #expect(overlaps.first?.parts == [.init(prefix: F.prefix("198.51.100.128/25"), used: idA)])
     }
 
     @Test("a cut list of skips leaves the app with more routes than are installed, never fewer")
@@ -109,7 +128,7 @@ struct RouteOverlapPlanTests {
             splitDNSDomains: [DNSDomain(rawValue: "corp.test")!], ipv4SplitInclude: base.ipv4SplitInclude, ipv4SplitExclude: [],
             ipv6SplitInclude: [], ipv6SplitExclude: [], gatewayAddress: base.gatewayAddress, overflow: [])
         let dnsPlan = try RouteSliceDNSPlan.make(.init(
-            metadata: metadata, tunnelIndex: lease.tunnel, tunnelRoutes: plan.tunnelRoutes, protectedAddresses: [],
+            metadata: metadata, leftOutRoutes: [], tunnelIndex: lease.tunnel, tunnelRoutes: plan.tunnelRoutes, protectedAddresses: [],
             helperTunnelHosts: [lease.hostV4, lease.hostV6], systemResolvers: [], localNetworks: [], kernelRoutes: network.baseRows,
             helperTunnelInterfaces: [lease.tunnel], remainingRouteCapacity: 10))
         #expect(dnsPlan.servers == servers.map(F.address))

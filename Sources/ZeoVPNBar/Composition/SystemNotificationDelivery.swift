@@ -55,6 +55,16 @@ final class SystemNotificationDelivery: NSObject, NotificationDelivery, UNUserNo
         center.removeAllDeliveredNotifications()
     }
 
+    func isWaiting(_ id: UUID) async -> Bool {
+        await center.pendingNotificationRequests().contains { $0.identifier == id.uuidString }
+    }
+
+    func present() async -> Set<UUID> {
+        let waiting = await center.pendingNotificationRequests().map(\.identifier)
+        let shown = await center.deliveredNotifications().map(\.request.identifier)
+        return Set((waiting + shown).compactMap(UUID.init))
+    }
+
     /// Shown while the app is active too, unless its reason ended or came on
     /// screen while the system took it.
     nonisolated func userNotificationCenter(

@@ -33,11 +33,18 @@ enum MainWindow {
     /// Brings the main window forward after it was opened. A later request
     /// replaces an earlier one that is still waiting.
     @MainActor
-    static func bringForward() {
+    static func bringForward(_ actions: Actions = Actions(), limit: Duration = .seconds(1)) {
         pending?.cancel()
         // A window in the Dock is open but not visible.
-        if let window = NSApp.windows.first(where: { $0.title == title && $0.isMiniaturized }) { window.deminiaturize(nil) }
-        pending = Task { await comeForward() }
+        if let window = NSApplication.shared.windows.first(where: { $0.title == title && $0.isMiniaturized }) { window.deminiaturize(nil) }
+        pending = Task { await comeForward(actions, limit: limit) }
+    }
+
+    /// Gives up a request that is still waiting.
+    @MainActor
+    static func stopComingForward() {
+        pending?.cancel()
+        pending = nil
     }
 
     /// macOS may take a moment to make a menu bar app active, or may not do it

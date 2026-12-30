@@ -56,6 +56,7 @@ final class ChecksModel {
     @ObservationIgnored private var due: [CheckDefinition: ContinuousClock.Instant] = [:]
     /// The last operation on the list; they run one after the other.
     @ObservationIgnored private var lastOperation: Task<Void, Never>?
+    @ObservationIgnored private var isStopped = false
     @ObservationIgnored private var lastTrial: UInt64 = 0
     @ObservationIgnored private var timer: Task<Void, Never>?
     /// The scheduled rounds are handed to the runner, and counted, one after
@@ -95,6 +96,15 @@ final class ChecksModel {
         await serially { await self.take(self.store.load()) }
     }
 
+    /// Ends the schedule and every run, for good, and returns when none is left.
+    func stop() async {
+        isStopped = true
+        timer?.cancel()
+        await lastOperation?.value
+        await runner.stop()
+        await lastRound?.value
+    }
+
     /// Adds a check, or puts it in the place of `original` if that is still
     /// what the file holds. Returns what went wrong with this change.
     @discardableResult
@@ -116,6 +126,7 @@ final class ChecksModel {
 
     /// Puts an unreadable file aside and begins with no checks.
     func startOver() async {
+        guard !isStopped else { return }
         await serially {
             do {
                 try await self.store.startOver()
@@ -140,7 +151,8 @@ final class ChecksModel {
     }
 
     private func change(_ edit: @escaping @Sendable (inout [CheckDefinition]) throws -> Void) async -> Problem? {
-        await serially {
+        guard !isStopped else { return .notSaved }
+        return await serially {
             var problem: Problem?
             do {
                 try await self.store.update(edit)
@@ -167,6 +179,7 @@ final class ChecksModel {
 
     /// Shows and runs only what the file holds.
     private func take(_ new: CheckStore.State) async {
+        guard !isStopped else { return }
         state = new
         let checks = checks
         lastRuns = lastRuns.filter { checks.contains($0.value.check) }
@@ -180,7 +193,7 @@ final class ChecksModel {
         }
         due = next
         await runner.use(checks)
-        setTimer()
+        if !isStopped { setTimer() }
     }
 
     // MARK: Runs
@@ -245,6 +258,7 @@ final class ChecksModel {
             due[check] = now.advanced(by: .seconds(schedule.rawValue * 60))
             round.append(check)
         }
+        guard !isStopped else { return }
         if !round.isEmpty { run(round: round) }
         setTimer()
     }

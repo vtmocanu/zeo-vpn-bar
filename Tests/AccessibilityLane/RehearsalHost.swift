@@ -157,7 +157,9 @@ private func prepareRehearsal(_ folder: RehearsalFolder) async throws -> (AppMod
         profileStore: ProfileStore(paths: paths), credentialStore: CredentialStore(backend: InMemoryCredentialBackend()),
         helperLeaseService: helper, helperStatusSource: helper,
         adapters: EngineAdapterRegistry(adapters: [RehearsalEngine(gatewaysStopped: folder.gatewaysStopped)]),
-        clock: ContinuousClock(), timeouts: .default
+        clock: ContinuousClock(), timeouts: .default,
+        // The check chooses a certificate in the real file dialog.
+        systemActions: LiveSystemActions()
     ))
     await model.start()
     guard let control = AppControlEndpoint.start(model: model, location: folder.control) else { throw AXObservationFailure.unavailable }

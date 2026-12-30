@@ -96,6 +96,7 @@ final class EngineSupervisor: @unchecked Sendable {
         // Read before the handoff consumes the request.
         let dnsSubject = (try? VPNEndpoint(host: request.connectURL.host, port: Int(request.connectURL.port)))
             .map { SupervisedEngine.DNSSubject(endpoint: $0, pin: request.serverPin) }
+        let leftOutRoutes = request.excludedRoutes
         let engine = SupervisedEngine(
             leaseID: leaseID,
             profileID: profileID,
@@ -104,7 +105,8 @@ final class EngineSupervisor: @unchecked Sendable {
             gatewayAddress: request.gatewayAddress,
             handoff: EngineStartHandoff(request),
             routeSlice: routeSlice,
-            dnsSubject: dnsSubject
+            dnsSubject: dnsSubject,
+            leftOutRoutes: leftOutRoutes
         )
         #if ZEOVPN_ROUTE_SLICE
         // Read before the lock (a ledger call); an engine journaled after
@@ -180,7 +182,7 @@ final class EngineSupervisor: @unchecked Sendable {
                                                       takeoverFailedPrefixes: facts.takeoverFailedPrefixes,
                                                       dnsLabel: snapshot?.label ?? (engine.dnsFailedAtStart ? .dnsFailed : nil),
                                                       dnsPlan: driver?.reportedPlan, dnsDiagnosis: snapshot?.diagnosis,
-                                                      dnsHold: engine.dnsHold),
+                                                      dnsHold: engine.dnsHold, leftOutRoutes: engine.leftOutRoutes),
                       let withReport = try? EngineStatusResult(engineState: status.engineState, interfaceName: status.interfaceName,
                                                                metadata: status.metadata, exitReason: status.exitReason,
                                                                diagnostics: status.diagnostics, network: report)
@@ -832,14 +834,23 @@ final class EngineSupervisor: @unchecked Sendable {
                     // serialized with every takeover's refresh, never writing
                     // an older report back over one.
                     let deadline = environment.now().advanced(by: environment.networkApplyTimeout)
-                    guard let up = network.withSection(until: deadline, now: environment.now, { _ in
-                        engine.markRoutedUp(metadata: metadata, report: nil)
-                    }) else {
+                    // First, no range the user leaves out may be on the tunnel.
+                    let up: Result<Bool, RouteSliceApplier.Failure>? = network.withSection(until: deadline, now: environment.now) { _ in
+                        if let failure = leftOutFailure(engine, metadata: metadata) { return .failure(failure) }
+                        return .success(engine.markRoutedUp(metadata: metadata, report: nil))
+                    }
+                    switch up {
+                    case .success(true)?: break
+                    case .success(false)?: return
+                    case .failure(let failure)?:
+                        engine.recordNetworkFailure(failure)
+                        end(engine, .networkApplyFailed)
+                        return
+                    case nil:
                         engine.recordNetworkFailure(.deadline)
                         end(engine, .networkApplyFailed)
                         return
                     }
-                    guard up else { return }
                     // The DNS the attempt was authorized for must still be what the gateway pushed.
                     dnsDriver(leaseID: engine.leaseID, attemptID: engine.attemptID)?.control
                         .reconnected(dnsChanged: !Self.sameDNSPolicy(previous, metadata))
@@ -894,7 +905,7 @@ final class EngineSupervisor: @unchecked Sendable {
                 let lans = snapshot.localNetworks(), resolvers = snapshot.systemResolvers(), journaled = ledger.allProtectionRoutes()
                 let v4 = try? routes.routes(of: .ipv4), v6 = try? routes.routes(of: .ipv6)
                 return RouteSlicePlan.Input(
-                    leaseID: leaseID, metadata: metadata, tunnelIndex: tunnelIndex, helperTunnelInterfaces: tunnels,
+                    leaseID: leaseID, metadata: metadata, leftOutRoutes: engine.leftOutRoutes, tunnelIndex: tunnelIndex, helperTunnelInterfaces: tunnels,
                     helperTunnelHosts: helperHosts, localNetworks: lans, systemResolvers: resolvers,
                     kernelRoutes: v4.flatMap { a in v6.map { a + $0 } }, journaledProtections: journaled)
             }
@@ -935,16 +946,20 @@ final class EngineSupervisor: @unchecked Sendable {
                 }
                 // Takeover-eligible (connected) only once published; a refused
                 // publication keeps what it verified tracked for teardown.
-                guard engine.markRoutedUp(metadata: metadata, report: report, deadline: deadline, now: now) else {
+                // The ranges the user leaves out are proven off the tunnel
+                // first, with every route this attempt writes in place.
+                let leftOut = leftOutFailure(engine, metadata: metadata, tunnelIndex: tunnelIndex)
+                guard leftOut == nil, engine.markRoutedUp(metadata: metadata, report: report, deadline: deadline, now: now) else {
                     // Never started: teardown claims the driver's lifecycle.
                     dnsDriver?.control.requestStop()
                     _ = dnsDriver?.control.finish()
                     table.trackUnpublished(leaseID: leaseID, attemptID: attemptID, tunnelIndex: tunnelIndex,
                                            gateway: metadata.gatewayAddress, report: report)
-                    engine.recordNetworkFailure(engine.shouldAbandon ? .stopped : .deadline, report: report)
+                    engine.recordNetworkFailure(leftOut ?? (engine.shouldAbandon ? .stopped : .deadline), report: report)
                     return .success(false)
                 }
-                table.commitConnect(leaseID: leaseID, attemptID: attemptID, tunnelIndex: tunnelIndex, metadata: metadata, report: report)
+                table.commitConnect(leaseID: leaseID, attemptID: attemptID, tunnelIndex: tunnelIndex, metadata: metadata,
+                                    leftOutRoutes: engine.leftOutRoutes, report: report)
                 if let dnsDriver { launch(dnsDriver, for: engine, ledger: ledger) }
                 return .success(true)
             } catch {
@@ -967,6 +982,16 @@ final class EngineSupervisor: @unchecked Sendable {
             engine.recordNetworkFailure(.deadline)
             return false
         }
+    }
+
+    /// Why `engine` may not be published up: a range its user leaves out is
+    /// on the tunnel, or that could not be ruled out. Inside the network section.
+    private func leftOutFailure(_ engine: SupervisedEngine, metadata: EngineNetworkMetadata, tunnelIndex: UInt32? = nil) -> RouteSliceApplier.Failure? {
+        guard !engine.leftOutRoutes.isEmpty else { return nil }
+        guard let index = tunnelIndex ?? engine.interfaceName.flatMap({ environment.interfacePresence.index(of: $0.rawValue) })
+        else { return .unreadable }
+        return LeftOutRoutes(ranges: engine.leftOutRoutes, tunnelIndex: index,
+                             hosts: [metadata.ipv4?.address, metadata.ipv6?.address].compactMap { $0 }).failure(table: environment.routes)
     }
 
     /// Reads the connected attempt's split routes back every
@@ -992,7 +1017,9 @@ final class EngineSupervisor: @unchecked Sendable {
             // Asked again: the wait for the section can be long.
             guard engine.routeCheck == .due,
                   let owned = table.splitRoutes(leaseID: engine.leaseID, attemptID: engine.attemptID),
-                  engine.claimEnd(after: RouteStanding.check(owned, table: routes)) else { return }
+                  let lease = table.lease(engine.leaseID) else { return }
+            let leftOut = LeftOutRoutes(ranges: lease.leftOutRoutes, tunnelIndex: lease.tunnelIndex, hosts: lease.hosts)
+            guard engine.claimEnd(after: RouteStanding.check(owned, leftOut: leftOut, table: routes)) else { return }
             engine.killChild(processes)
         }
     }
@@ -1089,7 +1116,7 @@ final class EngineSupervisor: @unchecked Sendable {
                               takeoverFailed: Bool = false, takeoverFailedPrefixes: Set<IPPrefix> = [],
                               dnsLabel: ResolverLifecycle.Label? = nil, dnsPlan: EngineNetworkReport.DNSPlan? = nil,
                               dnsDiagnosis: EngineNetworkReport.DNSDiagnosis? = nil,
-                              dnsHold: EngineNetworkReport.DNSHold? = nil) -> EngineNetworkReport? {
+                              dnsHold: EngineNetworkReport.DNSHold? = nil, leftOutRoutes: [IPPrefix] = []) -> EngineNetworkReport? {
         guard let metadata, report != nil || failure != nil else { return nil }
         let dns = RouteSlicePlan.dnsNotApplied(metadata)
         let (accepted, skippedDomains) = RouteSliceDNSPlan.domains(metadata)
@@ -1144,7 +1171,7 @@ final class EngineSupervisor: @unchecked Sendable {
             // Only beside a lifecycle state: the apply-derived states and a
             // driver still proving readiness carry none.
             dnsDiagnosis: dnsLabel.flatMap(Self.dnsState) == nil ? nil : dnsDiagnosis,
-            dnsHold: dnsState == .publicationHeld ? dnsHold : nil)
+            dnsHold: dnsState == .publicationHeld ? dnsHold : nil, leftOutRoutes: leftOutRoutes)
     }
 
     /// M3 D5: the published plan as the status reports it. Nil only if it
@@ -1225,6 +1252,7 @@ final class EngineSupervisor: @unchecked Sendable {
         case .unreadable: .unreadable
         case .routesLost: .routesLost
         case .routesUnverified: .routesUnverified
+        case .leftOutRouted: .leftOutRouted
         }
     }
 
@@ -1487,7 +1515,7 @@ final class EngineSupervisor: @unchecked Sendable {
         else { return .skipped(nil) }
         let ownProtected = report.plan.protections.compactMap { IPAddressLiteral(rawValue: $0.destination) } + report.plan.reusedHostRoutes
         guard let pushedPlan = try? RouteSliceDNSPlan.make(.init(
-                  metadata: metadata, tunnelIndex: tunnelIndex, tunnelRoutes: report.installed, protectedAddresses: ownProtected,
+                  metadata: metadata, leftOutRoutes: engine.leftOutRoutes, tunnelIndex: tunnelIndex, tunnelRoutes: report.installed, protectedAddresses: ownProtected,
                   helperTunnelHosts: helperHosts, systemResolvers: resolvers, localNetworks: lans, kernelRoutes: v4 + v6,
                   helperTunnelInterfaces: helperTunnels,
                   remainingRouteCapacity: Self.dnsRouteCapacity(report))),
@@ -1518,6 +1546,11 @@ final class EngineSupervisor: @unchecked Sendable {
                   other.authorization.publishedDomains.contains { theirs in plan.matchDomains.contains { DNSDomainOverlap.overlaps($0, theirs) } }
               })
         else { return .skipped(.namesHeld) }
+        // Asked of the user's list itself, before any pin or guard, whichever
+        // way a server or a partner would otherwise be admitted.
+        func isLeftOut(_ address: IPAddressLiteral) -> Bool { engine.leftOutRoutes.contains { $0.contains(address) } }
+        guard !plan.servers.contains(where: isLeftOut) else { return .skipped(nil) }
+        guard !plan.servers.compactMap(ResolverGuardPlan.partner(of:)).contains(where: isLeftOut) else { return .skipped(.neighbourNotRouted) }
         // Only a pilot grant lets a partner be pinned; a fixture declares its own.
         func carrier(installed installedPins: [RouteRequest]) -> ResolverGuardPlan.Carrier? {
             mayPin ? .init(tunnelIndex: tunnelIndex, tunnelRoutes: report.installed, installedPins: installedPins,
@@ -1804,6 +1837,9 @@ final class EngineSupervisor: @unchecked Sendable {
         for report in reports {
             guard let engine = live.first(where: { $0.leaseID == report.leaseID }) else { continue }
             engine.refreshNetworkReport(report, owners: report.plan.map(owners(in:)) ?? [:], released: released)
+            #if ZEOVPN_ROUTE_SLICE
+            if let failure = report.leftOut, engine.claimEnd(unproven: failure) { engine.killChild(environment.processes) }
+            #endif
         }
         let refreshed = Set(reports.map(\.leaseID))
         for engine in live where !refreshed.contains(engine.leaseID) && engine.reportNames(owner: released) {
