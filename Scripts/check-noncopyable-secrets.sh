@@ -150,6 +150,9 @@ permitted_types=(
     CredentialSlotID
     # The key of CredentialStore.candidates; containers may store it.
     CredentialItemKey
+    # Only a fingerprint of a profile's servers and pins; a candidate keeps it
+    # until it is saved.
+    CredentialBinding
     ServerPin EngineConnectURL IPAddressLiteral OpenConnectProtocol GlobalProtectEntry
     OpenConnectAuthGroup VPNUsername VPNEndpoint RunnerFilePath GatewayAuthForm GatewayAuthFieldName
     EngineDiagnosticLine AuthFailureCode PrivilegedIPCTransportErrorCode PrivilegedIPCErrorCode
