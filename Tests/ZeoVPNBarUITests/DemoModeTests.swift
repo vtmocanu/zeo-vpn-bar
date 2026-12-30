@@ -176,6 +176,56 @@ struct DemoModeTests {
         await w.cleanUp()
     }
 
+    @Test("what is done to the examples calls nothing of the user's")
+    func actionsStayInTheDemo() async throws {
+        let w = try await World()
+        let own = w.own
+        try await own.saveCredential(UIFixtures.loginSentinel, profileID: own.model.profiles[0].id, slot: FakeEngineAdapter.loginPassword)
+        await w.shown.turnOn()
+        let demo = w.shown.model
+        /// Every file of the user's store.
+        func files() throws -> [String: Data] {
+            var found: [String: Data] = [:]
+            for case let url as URL in try #require(FileManager.default.enumerator(at: own.base, includingPropertiesForKeys: nil)) {
+                if let data = try? Data(contentsOf: url) { found[url.path] = data }
+            }
+            return found
+        }
+        let before = try (files(), own.backend.operations, own.helper.calls.count, own.status.registerCount, own.status.observeCount)
+        #expect(!before.0.isEmpty)
+
+        let work = try Self.id("Work VPN", in: demo), backup = try Self.id("Backup Site", in: demo), dataCentre = try Self.id("Data Centre", in: demo)
+        await demo.connect(backup)
+        await demo.disconnect(work)
+        await demo.forget(dataCentre, DemoEngine.loginPassword)
+        await demo.connect(dataCentre)
+        #expect(await eventually { demo.promptedSlots(dataCentre) == [DemoEngine.loginPassword] })
+        await demo.disconnect(dataCentre)
+        let editor = ProfileEditor(model: demo, mode: .create)
+        editor.draft = ProfileDraft(displayName: "New example", backend: .openConnect, endpoints: [.init(host: "vpn.example.com", port: "443")])
+        #expect(await editor.save())
+        await demo.deleteProfile(dataCentre)
+        #expect(await eventually { !demo.profiles.contains { $0.id == dataCentre } })
+        #expect(await demo.setAppPreference(.showMenuBarLetters, to: false) == nil)
+        #expect(await demo.setReconnectAutomatically(true, for: work) == nil)
+        let checks = try #require(demo.checks)
+        await checks.run(try #require(checks.checks.first))
+        #expect(await checks.delete(try #require(checks.checks.first)) == nil)
+        _ = await demo.removeHelper(ledgerPolicy: .proceedWithOutstanding)
+        _ = await demo.installHelper()
+        await demo.refreshHelperStatus()
+        guard case .file(let certificate) = demo.dependencies.systemActions.certificateFile() else {
+            Issue.record("the demo offers no example certificate")
+            return
+        }
+        #expect(certificate.path.hasPrefix(w.place.path))
+        #expect(demo.dependencies.systemActions.reportDestination(suggestedName: "report") == nil)
+
+        let after = try (files(), own.backend.operations, own.helper.calls.count, own.status.registerCount, own.status.observeCount)
+        #expect(after.0 == before.0 && after.1 == before.1 && after.2 == before.2 && after.3 == before.3 && after.4 == before.4)
+        await w.cleanUp()
+    }
+
     // MARK: Quit
 
     @Test("Quit asks by the number of the user's own connections alone, and quits the user's own model")
