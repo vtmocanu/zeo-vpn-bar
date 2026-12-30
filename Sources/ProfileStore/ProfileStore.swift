@@ -536,6 +536,8 @@ public actor ProfileStore {
     public func restoreManifestFromBackup() throws {
         try requireLoaded()
         guard manifestCorrupt else { throw ProfileStoreError.notInRecovery }
+        try readCorruptManifestAgain()
+        guard manifestCorrupt else { return }
         guard case .data(let backupData) = try POSIXFile.read(
             at: paths.manifestBackupFile,
             cap: ProfileStoreLimits.maximumManifestFileBytes
@@ -562,10 +564,23 @@ public actor ProfileStore {
             break
         }
 
-        try writeManifest(restored)
+        do {
+            try writeManifest(restored)
+        } catch {
+            // It can fail after the good file is in place.
+            try? readCorruptManifestAgain()
+            guard manifestCorrupt else { return }
+            throw error
+        }
         manifestWrite.wrote()
         manifest = restored
         manifestCorrupt = false
+    }
+
+    /// The file may be good by now. Throws while it cannot be read.
+    private func readCorruptManifestAgain() throws {
+        _ = try POSIXFile.read(at: paths.manifestFile, cap: ProfileStoreLimits.maximumManifestFileBytes)
+        loadManifest()
     }
 
     /// Removes the corrupt manifest copy retained by a restore in this
@@ -582,11 +597,14 @@ public actor ProfileStore {
     /// Discards a corrupt cleanup manifest, resetting it to empty. This is
     /// destructive: every pending deletion's remaining cleanup steps (including
     /// credential sweeps) and every live-lease intent recorded in it are lost.
+    /// The file is read again first: a good one is used and never removed.
     public func discardCorruptManifest() throws {
         try requireLoaded()
         guard manifestCorrupt else { throw ProfileStoreError.notInRecovery }
+        try readCorruptManifestAgain()
+        guard manifestCorrupt else { throw ProfileStoreError.notInRecovery }
         try POSIXFile.removeIfPresent(paths.manifestFile)
-        manifestWrite.wrote()
+        manifestWrite = WriteTracker(needsSync: true)
         manifest = CleanupManifest()
         manifestCorrupt = false
     }
@@ -599,6 +617,11 @@ public actor ProfileStore {
     /// after that, the VPNs' checks stay cleared.
     public func restoreFromValidatedBackup(clearing checks: CheckStore) async throws {
         try requireLoaded()
+        if recovery != nil {
+            // The file may be good by now.
+            try loadProfiles()
+            guard recovery != nil else { return }
+        }
         _ = try validatedBackup()
         try await checks.beginRestore(of: paths)
         do {
@@ -655,7 +678,14 @@ public actor ProfileStore {
         }
 
         pendingMigrationBackup = false
-        try writeProfiles(restored)
+        do {
+            try writeProfiles(restored)
+        } catch {
+            // It can fail after the good file is in place.
+            try? loadProfiles()
+            guard recovery != nil else { return }
+            throw error
+        }
         profilesWrite.wrote()
         catalog = restored
         recovery = nil
@@ -672,8 +702,9 @@ public actor ProfileStore {
 
     /// Discards a retained corrupt original: the quarantine from a prior restore
     /// if present, otherwise the corrupt primary itself (transitioning to an
-    /// empty ready store as an explicit, user-driven data loss). A failed
-    /// unlink throws `ioFailure` and changes no state.
+    /// empty ready store as an explicit, user-driven data loss). The primary is
+    /// read again first: a good one is used and never removed. A failed read or
+    /// unlink throws `ioFailure` and removes nothing.
     public func discardCorruptOriginal() throws {
         try requireLoaded()
         if let quarantine = pendingQuarantine {
@@ -682,8 +713,10 @@ public actor ProfileStore {
             return
         }
         guard recovery != nil else { throw ProfileStoreError.notInRecovery }
+        try loadProfiles()
+        guard recovery != nil else { throw ProfileStoreError.notInRecovery }
         try POSIXFile.removeIfPresent(paths.profilesFile)
-        profilesWrite.wrote()
+        profilesWrite = WriteTracker(needsSync: true)
         catalog = ProfileCatalog()
         recovery = nil
     }

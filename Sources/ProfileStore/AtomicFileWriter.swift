@@ -77,7 +77,8 @@ struct AtomicFileWriter: Sendable {
         }
     }
 
-    /// Makes a rename in `directory` durable.
+    /// Makes a rename in `directory` durable, as far as `fsync` promises it: the
+    /// drive may still hold it in its own cache for a moment.
     func syncDirectory(_ directory: URL) throws {
         try failureHook?(.directorySync)
         try POSIXFile.fsyncDirectory(directory)
