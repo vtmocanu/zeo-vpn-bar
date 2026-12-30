@@ -149,7 +149,7 @@ struct ReconnectWiringTests {
     }
 
     enum Stop: CaseIterable {
-        case disconnect, toolDisconnect, optionOff, edit, delete, helperRemoval, quit, terminate
+        case disconnect, toolDisconnect, optionOff, edit, toolRename, delete, helperRemoval, quit, terminate
     }
 
     @Test("everything that stops the profile also cancels a waiting retry", arguments: Stop.allCases)
@@ -166,6 +166,7 @@ struct ReconnectWiringTests {
             var draft = ProfileDraft(w.profile)
             draft.displayName = "Profile C"
             #expect(await w.model.save(draft, mode: .edit(w.id)) == .saved(w.id))
+        case .toolRename: _ = await w.model.controlRenameProfile(w.id.rawValue, to: "Profile C")
         case .delete: await w.model.deleteProfile(w.id)
         case .helperRemoval: _ = await w.model.removeHelper(ledgerPolicy: .requireEmpty)
         case .quit: w.model.acceptQuit()

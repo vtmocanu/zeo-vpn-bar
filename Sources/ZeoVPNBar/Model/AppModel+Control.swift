@@ -53,6 +53,9 @@ extension AppModel {
             // Answered by ``controlCreateProfile(_:stillWanted:)``, which
             // awaits the store; the handler routes it there.
             return .refusal(ControlError(.malformedRequest))
+        case .renameProfile:
+            // Answered by ``controlRenameProfile(_:to:stillWanted:)``, as above.
+            return .refusal(ControlError(.malformedRequest))
         case .helperRemove:
             return controlHelperRemove()
         case .helperInstall:
@@ -348,6 +351,12 @@ struct AppControlHandler: ControlRequestHandling {
         if request.operation == .createProfile {
             guard let spec = request.profileSpec else { return .refusal(ControlError(.malformedRequest)) }
             return await model.controlCreateProfile(spec, stillWanted: stillWanted)
+        }
+        if request.operation == .renameProfile {
+            guard let selector = request.profile, let newName = request.newName else {
+                return .refusal(ControlError(.malformedRequest))
+            }
+            return await model.controlRenameProfile(selector, to: newName, stillWanted: stillWanted)
         }
         if request.operation == .quitGuarded {
             guard let attempt = request.attempt else { return .refusal(ControlError(.malformedRequest)) }

@@ -262,6 +262,27 @@ public actor ProfileStore {
         }
     }
 
+    /// Changes only the name of a profile, on what is stored now. Both stores
+    /// must be ready, so a pending deletion is always known. `isWanted` is
+    /// asked right before the write; if it says no, nothing is written and the
+    /// result is nil.
+    public func rename(
+        _ id: ProfileID, to displayName: String, ifStill isWanted: @Sendable () -> Bool
+    ) throws -> VPNProfile? {
+        try requireLoaded()
+        try requireReady()
+        try requireManifestReady()
+        guard !manifest.isTombstoned(id) else { throw ProfileStoreError.profileDeletionPending }
+        guard let stored = catalog.profiles.first(where: { $0.id == id }) else { throw ProfileStoreError.profileNotFound }
+        let renamed = try stored.renamed(to: displayName)
+        var next = catalog
+        try next.upsert(renamed)
+        guard isWanted() else { return nil }
+        try persistProfiles(next)
+        catalog = next
+        return renamed
+    }
+
     /// Deletes a profile tombstone-first: the cleanup entry is persisted (and
     /// fsynced) before the profile is removed from the catalog, so a crash
     /// between the two leaves the profile present-but-hidden and resumable.

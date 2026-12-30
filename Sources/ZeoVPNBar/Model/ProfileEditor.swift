@@ -37,6 +37,11 @@ enum ProfileEditorReturnAction: Equatable, Sendable {
 
 /// The editor for one create or edit. The draft is kept exactly as typed
 /// until a save succeeds.
+/// An editor the model knows about without keeping it.
+struct OpenEditor {
+    weak var editor: ProfileEditor?
+}
+
 @MainActor @Observable
 final class ProfileEditor {
     /// Becomes an edit once a new profile was saved while the editor stays open.
@@ -103,6 +108,15 @@ final class ProfileEditor {
         }
         savedIdentity = draft.openConnect?.clientIdentityID
         baseline = Fields(draft: draft, reconnectAutomatically: reconnectAutomatically, menuBarLabel: menuBarLabelText)
+        model.openEditors.removeAll { $0.editor == nil }
+        model.openEditors.append(OpenEditor(editor: self))
+    }
+
+    /// Whether a save from here could still write this profile. A new profile
+    /// that is being saved has no ID here yet, so it counts as any.
+    func mayWrite(_ id: ProfileID) -> Bool {
+        guard !discarded || saving else { return false }
+        return mode == .edit(id) || mode == .create && saving
     }
 
     private struct Fields: Equatable {

@@ -1,0 +1,108 @@
+import Foundation
+import Testing
+import VPNCore
+@testable import ProfileStore
+
+/// Issue #86: a rename changes the stored name and nothing else.
+@Suite("ProfileStore: rename")
+struct ProfileRenameTests {
+    private struct Bench {
+        let base: URL
+        let files: StoreFiles
+        let store: ProfileStore
+
+        init(_ profiles: VPNProfile...) async throws {
+            base = FileManager.default.temporaryDirectory.appendingPathComponent("zeovpnbar-rename-\(UUID().uuidString)", isDirectory: true)
+            files = StoreFiles(base: base)
+            store = ProfileStore(paths: files.paths)
+            try await store.load()
+            for profile in profiles { try await store.upsert(profile) }
+        }
+
+        func onDisk() async throws -> [VPNProfile] {
+            let other = ProfileStore(paths: files.paths)
+            try await other.load()
+            return try await other.profiles()
+        }
+
+        func remove() { try? FileManager.default.removeItem(at: base) }
+    }
+
+    private static func configured() throws -> VPNProfile {
+        let settings = try OpenConnectSettings(
+            engineProtocol: .globalProtect, gpEntry: .gateway, authGroup: nil, username: VPNUsername(rawValue: "user.a"),
+            serverPins: [#require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "="))], clientIdentityID: nil
+        )
+        return try VPNProfile(
+            id: #require(ProfileID(rawValue: Fixtures.idA)), displayName: "Work VPN", backend: .openConnect,
+            endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443), VPNEndpoint(host: "192.0.2.1", port: 8443)],
+            backendExtension: .openConnect(settings)
+        )
+    }
+
+    @Test("only the name differs afterwards, on disk and in place", arguments: [true, false])
+    func onlyTheName(isConfigured: Bool) async throws {
+        let profile = try isConfigured ? Self.configured() : Fixtures.profile()
+        let other = try VPNProfile(displayName: "Other", backend: .openConnect, endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443)])
+        let bench = try await Bench(profile, other)
+        defer { bench.remove() }
+        let renamed = try await bench.store.rename(profile.id, to: "  Cafe\u{301}  ") { true }
+        #expect(renamed?.displayName == "Caf\u{E9}")
+        #expect(renamed == (try profile.renamed(to: "Caf\u{E9}")))
+        #expect(try await bench.store.profiles() == [try profile.renamed(to: "Caf\u{E9}"), other])
+        #expect(try await bench.onDisk() == [try profile.renamed(to: "Caf\u{E9}"), other])
+    }
+
+    @Test("a setting that changed right before is kept")
+    func keepsNewerSettings() async throws {
+        let bench = try await Bench(try Fixtures.profile())
+        defer { bench.remove() }
+        let newer = try Fixtures.profile(endpoints: [("192.0.2.9", 8443)])
+        try await bench.store.upsert(newer)
+        let renamed = try await bench.store.rename(newer.id, to: "New") { true }
+        #expect(renamed?.endpoints == newer.endpoints)
+    }
+
+    @Test("a request nobody waits for any more writes nothing")
+    func abandoned() async throws {
+        let bench = try await Bench(try Fixtures.profile())
+        defer { bench.remove() }
+        let before = try bench.files.readProfiles()
+        let id = try Fixtures.profile().id
+        #expect(try await bench.store.rename(id, to: "New") { false } == nil)
+        #expect(try bench.files.readProfiles() == before)
+        #expect(try await bench.store.profiles().map(\.displayName) == ["Work VPN"])
+    }
+
+    @Test("an invalid name, an unknown profile and one being deleted are refused, and the wait is not asked about")
+    func refusals() async throws {
+        let profile = try Fixtures.profile()
+        let bench = try await Bench(profile)
+        defer { bench.remove() }
+        let before = try bench.files.readProfiles()
+        for name in ["", "   ", "a\nb", String(repeating: "a", count: 81), String(repeating: "\u{1F600}", count: 65)] {
+            await #expect(throws: VPNProfileValidationError.invalidDisplayName) {
+                try await bench.store.rename(profile.id, to: name) { Issue.record("asked"); return true }
+            }
+        }
+        await #expect(throws: ProfileStoreError.profileNotFound) { try await bench.store.rename(ProfileID(), to: "New") { true } }
+        #expect(try bench.files.readProfiles() == before)
+        try await bench.store.deleteProfile(id: profile.id, cleanupSteps: [.credentialSweep(slot: nil, status: .pending)])
+        await #expect(throws: ProfileStoreError.profileDeletionPending) { try await bench.store.rename(profile.id, to: "New") { true } }
+    }
+
+    @Test("a store that is not loaded, or whose profiles or cleanup records are damaged, refuses")
+    func notReady() async throws {
+        let profile = try Fixtures.profile()
+        let bench = try await Bench(profile)
+        defer { bench.remove() }
+        let fresh = ProfileStore(paths: bench.files.paths)
+        await #expect(throws: ProfileStoreError.notLoaded) { try await fresh.rename(profile.id, to: "New") { true } }
+        try bench.files.writeManifest(Data("{".utf8))
+        try await fresh.load()
+        await #expect(throws: ProfileStoreError.manifestRecoveryRequired) { try await fresh.rename(profile.id, to: "New") { true } }
+        try bench.files.writeProfiles("{")
+        try await fresh.load()
+        await #expect(throws: ProfileStoreError.recoveryRequired) { try await fresh.rename(profile.id, to: "New") { true } }
+    }
+}

@@ -156,7 +156,9 @@ struct ProfilesView: View {
             if let profile = model.profiles.first(where: { $0.id == id }) {
                 // A question about one profile, such as Delete, must close with
                 // it and never carry over to the next one selected.
-                ProfileDetailView(model: model, profile: profile) { editor = ProfileEditor(model: model, mode: .edit(id)) }
+                ProfileDetailView(model: model, profile: profile) {
+                    if let opened = model.editor(for: id) { editor = opened }
+                }
                     .id(id)
             } else {
                 Text("Select a profile.")

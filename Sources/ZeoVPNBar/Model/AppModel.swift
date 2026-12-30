@@ -120,6 +120,12 @@ final class AppModel {
     var identitySaves: Set<ProfileID> = []
     var identityCleanupFailures: [ClientIdentityID: UIMessage] = [:]
 
+    /// Every editor made and not yet gone; see ``isBeingEdited(_:)``.
+    @ObservationIgnored var openEditors: [OpenEditor] = []
+    /// Profiles whose new name is being saved for `zeovpn profile rename`. No
+    /// editor opens for them: it would show, and later save, the old name.
+    var renaming: Set<ProfileID> = []
+
     // MARK: Client certificates
 
     /// What the certificates of saved profiles show about themselves. One

@@ -122,6 +122,18 @@ extension AppModel {
             settleReadiness()
             return
         }
+        await reloadCatalog()
+        await reloadCertificateDetails()
+        await reloadCleanupLists()
+        await reloadCredentialSlots()
+        await reloadReadiness()
+        await seedRuntimeStates()
+        connectionDetails = connectionDetails.filter { id, _ in profiles.contains { $0.id == id } }
+        await seedConnectionDetails()
+    }
+
+    /// Reads the profiles again, and nothing else about them.
+    func reloadCatalog() async {
         do {
             profiles = try await profileStore.profiles()
             catalogIsCurrent = true
@@ -137,13 +149,6 @@ extension AppModel {
         for profile in profiles {
             namesSeen[profile.id] = profile.displayName
         }
-        await reloadCertificateDetails()
-        await reloadCleanupLists()
-        await reloadCredentialSlots()
-        await reloadReadiness()
-        await seedRuntimeStates()
-        connectionDetails = connectionDetails.filter { id, _ in profiles.contains { $0.id == id } }
-        await seedConnectionDetails()
     }
 
     /// Reloads pending deletions and outstanding lease records. Nothing is
