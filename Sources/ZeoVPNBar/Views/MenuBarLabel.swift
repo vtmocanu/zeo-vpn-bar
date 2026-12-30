@@ -20,6 +20,13 @@ struct MenuBarLabel: View {
                 openWindow(id: MainWindow.id)
                 MainWindow.bringForward()
             }
+            .onChange(of: model.reopensMainWindow, initial: true) {
+                guard model.reopensMainWindow else { return }
+                model.reopensMainWindow = false
+                openWindow(id: MainWindow.id)
+                // Gives the window the keyboard only if the app becomes active.
+                MainWindow.bringForward()
+            }
     }
 }
 

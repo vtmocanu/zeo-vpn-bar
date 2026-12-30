@@ -13,6 +13,8 @@ A round badge with a cross on the lower corner of the shield means that the last
 
 Next to the shield, each connected profile adds its letter, in the order of the profile list. A solid letter means that the tunnel is up; a dashed one means that the profile is connecting or reconnecting, also while it waits for a sign-in or for the next automatic try. The icon shows at most three letters and then a count, such as `+2`, for the other profiles that are connected or on their way. The letter is the first one of the profile's name, or the first two if another profile already has it. You can choose another letter in the profile editor. VoiceOver reads the names of the connected profiles instead of the letters. To keep the icon narrow, turn the letters off in [Settings](#settings-and-notifications).
 
+Opening the app again while it runs, from Finder or Spotlight, shows its main window.
+
 Clicking the icon opens a popover:
 
 - The header counts the connected profiles and those that need you ("1 of 2 connected · 1 needs you"). The + button creates a profile.
