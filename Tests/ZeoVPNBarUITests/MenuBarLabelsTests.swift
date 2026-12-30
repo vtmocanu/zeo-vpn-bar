@@ -128,6 +128,27 @@ struct MenuBarLabelsTests {
         #expect(MenuBarIcon.badge("W").size == NSSize(width: 16, height: 16))
     }
 
+    /// PRD #83.
+    @Test("turned off in Settings, the letters go at once and come back unchanged; the shield and its sentence stay")
+    func turnedOff() async throws {
+        let profiles = try [UIFixtures.profile("Work VPN"), UIFixtures.profile("Lab")]
+        let h = try await UIHarness.make(profiles: profiles)
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        #expect(await h.model.setMenuBarLabel("X", for: profiles[0].id) == nil)
+        for profile in profiles { h.model.runtimeStates[profile.id] = .connected(AttemptID()) }
+        let shown = h.model.menuBarIcon
+        #expect(shown.labels.labels.map(\.text) == ["X", "L"])
+
+        #expect(await h.model.setAppPreference(.showMenuBarLetters, to: false) == nil)
+        let hidden = h.model.menuBarIcon
+        #expect(hidden.labels.isEmpty)
+        #expect(hidden.kind == .connected && hidden.summary == shown.summary && hidden.header == shown.header)
+        #expect(MenuBarIcon.image(hidden).size == MenuBarIcon.image(MenuBarIconDisplay.Kind.connected).size)
+
+        #expect(await h.model.setAppPreference(.showMenuBarLetters, to: true) == nil)
+        #expect(h.model.menuBarIcon == shown)
+    }
+
     @Test("the widest letters and count stay within 130 points")
     func widthLimit() {
         func width(_ labels: [String], more: Int = 0) -> CGFloat {

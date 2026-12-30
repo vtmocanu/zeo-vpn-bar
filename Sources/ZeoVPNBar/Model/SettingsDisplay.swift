@@ -29,12 +29,17 @@ struct SettingsDisplay: Equatable {
             Row(preference: preference, title: title, note: note, isOn: preferences?.isOn(preference) ?? preference.defaultValue)
         }
         general = [
+            row(.showMenuBarLetters, "Show a letter for each connected VPN in the menu bar",
+                "Off shows the shield alone."),
             row(.confirmQuitWhileConnected, "Ask before quitting while a VPN is connected",
                 "Quitting disconnects every VPN."),
         ]
         notifications = [
             row(.notifyWhenNeeded, "A VPN needs me to sign in"),
             row(.notifyWhenEnded, "A VPN drops or fails to connect"),
+            row(.notifyWhenReconnected, "A VPN reconnects by itself"),
+            row(.notifyBeforeCertificateExpires, "A client certificate expires soon"),
+            row(.notifyWhenCheckFails, "A check starts failing", "Only for checks that have this option."),
             row(.showProfileNamesInNotifications, "Show profile names in notifications",
                 "Notifications can show on the lock screen and while you share your screen."),
         ]

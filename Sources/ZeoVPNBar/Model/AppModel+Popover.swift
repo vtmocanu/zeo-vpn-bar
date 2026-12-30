@@ -1,3 +1,4 @@
+import ProfileStore
 import VPNCore
 import VPNRuntime
 
@@ -5,6 +6,7 @@ import VPNRuntime
 enum WindowRequest: Equatable, Sendable {
     case profile(ProfileID)
     case newProfile
+    case checks
 }
 
 /// Everything the popover shows, as values.
@@ -48,7 +50,10 @@ extension AppModel {
     }
 
     var menuBarIcon: MenuBarIconDisplay {
-        MenuBarIconDisplay(storeStatus: storeStatus, rows: popoverRows, storedLabels: storedMenuBarLabels)
+        MenuBarIconDisplay(
+            storeStatus: storeStatus, rows: popoverRows, storedLabels: storedMenuBarLabels,
+            showsLetters: localPreferences?.isOn(.showMenuBarLetters) ?? AppPreference.showMenuBarLetters.defaultValue
+        )
     }
 
     var popoverDisplay: PopoverDisplay {
@@ -70,17 +75,18 @@ extension AppModel {
         )
     }
 
-    /// Asks the main window to show something. A profile still waiting for an
-    /// open editor is kept over a new-profile request, which that editor would
-    /// refuse anyway.
+    /// Asks the main window to show something. A profile or the
+    /// checks still waiting for an open editor are kept over a new-profile
+    /// request, which that editor would refuse anyway.
     func requestWindow(_ request: WindowRequest) {
-        if request == .newProfile, case .profile? = windowRequest { return }
+        if request == .newProfile, windowRequest != nil { return }
         windowRequest = request
     }
 
     /// Takes the pending window request, once, when the window can act on it.
-    /// With an editor open, a profile request waits until it closes, and a
-    /// new-profile request is dropped so the open draft is never replaced.
+    /// With an editor open, a request for a profile or the checks waits until it
+    /// closes, and a new-profile request is dropped so the open draft is never
+    /// replaced.
     func takeWindowRequest(editorIsOpen: Bool) -> WindowRequest? {
         switch windowRequest {
         case nil:
@@ -92,6 +98,16 @@ extension AppModel {
         case .newProfile?:
             windowRequest = nil
             return editorIsOpen || profileEditingBlock != nil ? nil : .newProfile
+        case .checks?:
+            return !editorIsOpen && takeChecksRequest() ? .checks : nil
         }
+    }
+
+    /// Takes the request only if it is for the checks, which are there in
+    /// every state of the profiles.
+    func takeChecksRequest() -> Bool {
+        guard windowRequest == .checks else { return false }
+        windowRequest = nil
+        return checks != nil
     }
 }

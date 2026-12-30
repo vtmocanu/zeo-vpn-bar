@@ -6,15 +6,15 @@ import UserNotifications
 @MainActor
 final class SystemNotificationDelivery: NSObject, NotificationDelivery, UNUserNotificationCenterDelegate {
     private var opened: (@MainActor (UUID?) -> Void)?
-    private var isStillNeeded: (@MainActor (UUID) -> Bool)?
+    private var presentation: (@MainActor (UUID) -> NotificationPresentation)?
 
     override nonisolated init() { super.init() }
 
     private var center: UNUserNotificationCenter { .current() }
 
-    func activate(opened: @escaping @MainActor (UUID?) -> Void, isStillNeeded: @escaping @MainActor (UUID) -> Bool) {
+    func activate(opened: @escaping @MainActor (UUID?) -> Void, presentation: @escaping @MainActor (UUID) -> NotificationPresentation) {
         self.opened = opened
-        self.isStillNeeded = isStillNeeded
+        self.presentation = presentation
         center.delegate = self
     }
 
@@ -33,12 +33,16 @@ final class SystemNotificationDelivery: NSObject, NotificationDelivery, UNUserNo
         return await permission()
     }
 
-    func add(_ id: UUID, _ text: NotificationText) async {
+    func add(_ id: UUID, _ text: NotificationText) async -> Bool {
         let content = UNMutableNotificationContent()
         content.title = text.title
         content.body = text.body
-        // Refused by the system: nothing else depends on it.
-        try? await center.add(UNNotificationRequest(identifier: id.uuidString, content: content, trigger: nil))
+        do {
+            try await center.add(UNNotificationRequest(identifier: id.uuidString, content: content, trigger: nil))
+            return true
+        } catch {
+            return false
+        }
     }
 
     func remove(_ id: UUID) {
@@ -56,8 +60,12 @@ final class SystemNotificationDelivery: NSObject, NotificationDelivery, UNUserNo
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        guard let id = UUID(uuidString: notification.request.identifier), await isStillNeeded?(id) == true else { return [] }
-        return [.banner, .list]
+        guard let id = UUID(uuidString: notification.request.identifier) else { return [] }
+        return switch await presentation?(id) ?? .nothing {
+        case .alert: [.banner, .list]
+        case .listOnly: [.list]
+        case .nothing: []
+        }
     }
 
     nonisolated func userNotificationCenter(

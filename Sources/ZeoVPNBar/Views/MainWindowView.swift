@@ -31,6 +31,9 @@ struct MainWindowView: View {
     private func aboveChecks(_ page: some View) -> some View {
         page.frame(minHeight: 0, idealHeight: 380, maxHeight: .infinity)
         ChecksBar(model: model.checks, isOpen: $showsChecks)
+            .onChange(of: model.windowRequest, initial: true) {
+                if model.takeChecksRequest() { showsChecks = true }
+            }
     }
 }
 
@@ -84,8 +87,13 @@ struct ProfilesView: View {
             switch request {
             case .profile(let id): selection = .profile(id)
             case .newProfile: editor = ProfileEditor(model: model, mode: .create)
+            case .checks: if model.showsSetup { showsChecks = true } else { selection = .checks }
             }
         })
+        // The sheet is the page that was asked for.
+        .onChange(of: model.windowRequest) {
+            if showsChecks { _ = model.takeChecksRequest() }
+        }
     }
 
     private var profileList: some View {

@@ -14,11 +14,11 @@ struct MenuBarIconDisplay: Equatable, Sendable {
     let header: String?
     /// The status item's accessibility label.
     let summary: String
-    /// The letters beside the shield.
+    /// The letters beside the shield; none when the user turned them off.
     let labels: MenuBarLabels
 
-    init(storeStatus: StoreStatus, rows: [PopoverRowDisplay], storedLabels: [ProfileID: String] = [:]) {
-        labels = storeStatus == .ready ? MenuBarLabels(rows.map {
+    init(storeStatus: StoreStatus, rows: [PopoverRowDisplay], storedLabels: [ProfileID: String] = [:], showsLetters: Bool = true) {
+        labels = storeStatus == .ready && showsLetters ? MenuBarLabels(rows.map {
             .init(id: $0.id, name: $0.name, stored: storedLabels[$0.id], phase: $0.phase)
         }) : .none
         let app = "Zeo VPN Bar: "
