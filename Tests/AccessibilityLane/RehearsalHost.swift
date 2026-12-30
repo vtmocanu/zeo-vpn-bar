@@ -26,6 +26,9 @@ struct RehearsalFolder {
     var bundle: URL { root.appendingPathComponent(Self.bundleName, isDirectory: true) }
     static let bundleName = "Stand-in.app"
     static let rootPrefix = "zr-"
+    /// Names the process that made the root. Only that run may remove it.
+    private var maker: URL { root.appendingPathComponent("maker") }
+    func wasMade(by process: pid_t) -> Bool { (try? String(contentsOf: maker, encoding: .utf8)) == "\(process)" }
 
     static func new() -> RehearsalFolder {
         RehearsalFolder(url: FileManager.default.temporaryDirectory.appendingPathComponent(rootPrefix + UUID().uuidString.prefix(8) + "/h"))
@@ -53,6 +56,7 @@ struct RehearsalFolder {
         let files = FileManager.default, mode: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
         try files.createDirectory(at: root, withIntermediateDirectories: false, attributes: mode)
         do {
+            try Data("\(getpid())".utf8).write(to: maker, options: .withoutOverwriting)
             try files.createDirectory(at: url, withIntermediateDirectories: false, attributes: mode)
             guard bundled else {
                 let copy = root.appendingPathComponent(program.lastPathComponent)
@@ -173,8 +177,10 @@ func runRehearsalHost(_ given: RehearsalFolder) throws {
     guard let folder = RehearsalFolder.ofThisProgram(), given.url.resolvingSymlinksInPath().path == folder.url.path,
           LiveCheck.isPrivateFolder(folder.root), LiveCheck.isPrivateFolder(folder.url),
           try FileManager.default.contentsOfDirectory(atPath: folder.url.path).isEmpty else { throw AXObservationFailure.identity }
-    // However the run ends, killed included, its stand-in goes with it.
+    // However the run ends, killed included, its stand-in goes with it. Only
+    // the run that made the folder may start this, so it is never another's.
     let parent = getppid()
+    guard folder.wasMade(by: parent) else { throw AXObservationFailure.identity }
     let gone = DispatchSource.makeProcessSource(identifier: parent, eventMask: .exit, queue: .global())
     gone.setEventHandler { folder.remove(); exit(0) }
     gone.resume()
@@ -257,17 +263,23 @@ extension LiveCheck {
     }
 
     /// Closes the stand-in's window, opens the running app once more, as Finder
-    /// does, and expects the window in front and no second app. It clicks
+    /// does, and expects the window in front and, at the end, no second app. It clicks
     /// nothing. Never for the installed app: had that just ended, this would
     /// start it.
     static func reopen() -> LiveExit {
         withStandIn(bundled: true) { folder, host, lane, clock in
             guard started(folder, host: host) else { return .notReady }
             let c = LiveContext(target(folder, host: host, lane: lane), evidence: nil, clock: clock, cleanUp: LiveCleanUp())
-            let step = LiveStep(id: "window-open-again", seconds: 30) {
+            let step = LiveStep(id: "window-open-again", seconds: 45) {
                 _ = try c.clock.wait(5, "app-did-not-answer") { try c.windows() }
                 let running = try c.appProcesses()
-                try c.closeMainWindow()
+                // The trial starts from a window that was seen open and then
+                // seen gone. If the app started without one, get it first.
+                let atStart = Date().addingTimeInterval(3)
+                while try c.mainWindow() == nil, Date() < atStart { try c.clock.check(); Thread.sleep(forTimeInterval: 0.1) }
+                if try c.mainWindow() == nil { try c.openAgain() }
+                let close = try c.clock.wait(8, "no-window-to-close") { try c.mainWindow().flatMap { c.value($0, kAXCloseButtonAttribute) } }
+                try c.press(close as! AXUIElement, "close-button")
                 _ = try c.clock.wait(4, "window-did-not-close") { try c.mainWindow() == nil ? true : nil }
                 try c.openAgain()
                 let shown = Result { try c.clock.wait(8, "window-not-in-front") { try c.mainWindow() != nil && c.isInFront ? true : nil } }

@@ -177,7 +177,9 @@ final class PopoverDriver {
     /// Where the icon is, for a person who asks why it could not be clicked.
     /// On standard error: the answers on standard output stay as they are.
     func noteIconPlace() {
-        func text(_ r: CGRect) -> String { "\(Int(r.minX)),\(Int(r.minY)) \(Int(r.width))x\(Int(r.height))" }
+        // Another process gives these numbers; not every one fits an Int.
+        func n(_ v: CGFloat) -> String { Int(exactly: v.rounded()).map(String.init) ?? "?" }
+        func text(_ r: CGRect) -> String { "\(n(r.origin.x)),\(n(r.origin.y)) \(n(r.width))x\(n(r.height))" }
         let item = try? icon(), frame = item.flatMap(c.frame)
         let onTop = item.map { item in frame.map { c.isInside(at: CGPoint(x: $0.midX, y: $0.midY), item) } == true } ?? false
         let line = "icon-place: " + (item == nil ? "no-icon" : frame.map(text) ?? "no-frame") + " on-top=\(onTop) screens: "
