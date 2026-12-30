@@ -728,7 +728,7 @@ private func receivePrompt(from runner: RunnerFixture) throws -> GatewayAuthForm
     case .failed(let code): throw NSError(domain: "fixture-auth", code: 1, userInfo: [NSLocalizedDescriptionKey: code.rawValue])
     case .succeeded: throw NSError(domain: "fixture-auth", code: 2)
     case .diagnostic: throw NSError(domain: "fixture-auth", code: 3)
-    case .serverKey: Issue.record("unexpected server key")
+    case .serverKey: throw NSError(domain: "fixture-auth", code: 4)
     }
 }
 

@@ -143,7 +143,10 @@ final class AuthControl: @unchecked Sendable {
                         self.responseReady = true
                         self.condition.broadcast()
                         self.condition.unlock()
-                    case .authStart, .serverKeyLook:
+                    case .authStart:
+                        self.endInput(protocolViolation: true)
+                        return
+                    case .serverKeyLook:
                         self.endInput(protocolViolation: true)
                         return
                     }

@@ -70,7 +70,7 @@ struct ProfileRenameTests {
         let bench = try await Bench(profile)
         defer { bench.remove() }
         try await bench.store.upsert(profile.renamed(to: "New name"))
-        func shorter(_ stored: VPNProfile) throws -> VPNProfile {
+        @Sendable func shorter(_ stored: VPNProfile) throws -> VPNProfile {
             try VPNProfile(id: stored.id, displayName: stored.displayName, backend: stored.backend,
                            endpoints: [stored.endpoints[0]], backendExtension: stored.backendExtension)
         }

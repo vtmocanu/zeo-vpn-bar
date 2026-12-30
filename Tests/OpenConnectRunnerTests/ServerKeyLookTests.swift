@@ -22,7 +22,8 @@ private final class LookGateway: @unchecked Sendable {
 
     init(_ configure: (OpaquePointer) -> Int32 = { _ in 0 }) throws {
         var error: Int32 = 0
-        pointer = try #require(fake_gateway_new(&error), "gateway creation failed with code \(error)")
+        let created = fake_gateway_new(&error)
+        pointer = try #require(created, "gateway creation failed with code \(error)")
         endpoint = try VPNEndpoint(host: String(cString: fake_gateway_host(pointer)), port: Int(fake_gateway_port(pointer)))
         pin = try #require(ServerPin(rawValue: String(cString: fake_gateway_pin(pointer))))
         try #require(configure(pointer) >= 0)
@@ -69,6 +70,7 @@ struct ServerKeyLookTests {
     func seesTheKeyAndSendsNothing(tlsMinor: Int32) throws {
         let gateway = try LookGateway {
             fake_gateway_request_client_certificate($0)
+            guard fake_gateway_use_intermediate($0) == 0 else { return -1 }
             return fake_gateway_only_tls($0, tlsMinor)
         }
         gateway.start()
@@ -132,8 +134,8 @@ struct ServerKeyLookTests {
         let frame = try RunnerFrameIO.readFrame(from: pair[0], stream: .authToApp, budget: &budget)
         var decoded: AuthRunnerEvent?
         try frame.withUnsafeBytes { decoded = try RunnerFrameCodec.decodeAuthEvent($0) }
-        let event = try #require(decoded.take().map { LookResult($0) })
-        #expect(sighting(event)?.pin == gateway.pin)
+        guard let event = decoded.take() else { throw RunnerProtocolError.invalidBody }
+        #expect(sighting(LookResult(event))?.pin == gateway.pin)
         #expect(throws: RunnerProtocolError.endOfStream) {
             _ = try RunnerFrameIO.readFrame(from: pair[0], stream: .authToApp, budget: &budget)
         }
@@ -151,7 +153,8 @@ struct ServerKeyLookTests {
     @Test
     func aRefusedConnectionAsksTheRouteProbe() throws {
         var error: Int32 = 0
-        let pointer = try #require(fake_gateway_new_with_refusal_lease(&error))
+        let created = fake_gateway_new_with_refusal_lease(&error)
+        let pointer = try #require(created)
         defer { fake_gateway_free(pointer) }
         let endpoint = try VPNEndpoint(host: String(cString: fake_gateway_host(pointer)), port: Int(fake_gateway_port(pointer)))
         try #require(fake_gateway_stop_listening(pointer) == 0)

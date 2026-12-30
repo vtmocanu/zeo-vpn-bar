@@ -312,7 +312,8 @@ struct DemoModeTests {
         // The example whose key changed.
         let office = try Self.id("Office", in: model)
         #expect(await eventually { model.runtimeStates[office] == .failed(.pinMismatch) })
-        let review = try #require(ServerKeyReview(model: model, profile: try #require(model.profiles.first { $0.id == office })))
+        let example = try #require(model.profiles.first { $0.id == office })
+        let review = try #require(ServerKeyReview(model: model, profile: example))
         review.start()
         #expect(await eventually { review.canApprove })
         #expect(await review.approve())

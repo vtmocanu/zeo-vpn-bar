@@ -15,13 +15,14 @@ struct ExpectedSettingsTests {
         try await h.saveCredential(RuntimeFixtures.secretA, profileID: approved.id, slot: login)
         let operationsBefore = h.backend.operations
         let route = try #require(IPPrefix(rawValue: "198.51.100.0/24"))
-        try await h.profileStore.upsert(switch edit {
+        let edited: VPNProfile = switch edit {
         case .server: try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA, host: "other.example.com")
         case .routes: try VPNProfile(
             id: approved.id, displayName: approved.displayName, backend: approved.backend, endpoints: approved.endpoints,
             backendExtension: approved.backendExtension, networkPolicyExtension: NetworkPolicy(excludedRoutes: [route])
         )
-        })
+        }
+        try await h.profileStore.upsert(edited)
         await #expect(throws: RuntimeError.settingsChanged) {
             try await h.coordinator.connect(profileID: approved.id, expecting: approved)
         }

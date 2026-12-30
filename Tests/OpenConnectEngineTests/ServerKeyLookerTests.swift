@@ -15,11 +15,21 @@ struct ServerKeyLookerTests {
         let pin: ServerPin
         private let done = DispatchSemaphore(value: 0)
 
-        init() throws {
+        /// `sendsIntermediate` makes the server's chain two certificates long.
+        init(sendsIntermediate: Bool = false) throws {
             var error: Int32 = 0
-            pointer = try #require(fake_gateway_new(&error), "gateway error \(error)")
+            let created = fake_gateway_new(&error)
+            pointer = try #require(created, "gateway error \(error)")
             endpoint = try VPNEndpoint(host: String(cString: fake_gateway_host(pointer)), port: Int(fake_gateway_port(pointer)))
             pin = try #require(ServerPin(rawValue: String(cString: fake_gateway_pin(pointer))))
+            if sendsIntermediate { try #require(fake_gateway_use_intermediate(pointer) == 0) }
+        }
+
+        func root() throws -> SecCertificate {
+            var der = [UInt8](repeating: 0, count: 4_096)
+            let count = Int(fake_gateway_copy_ca(pointer, &der, UInt32(der.count)))
+            try #require(count > 0)
+            return try #require(SecCertificateCreateWithData(nil, Data(der.prefix(count)) as CFData))
         }
 
         deinit { fake_gateway_free(pointer) }
@@ -41,7 +51,7 @@ struct ServerKeyLookerTests {
         gateway.start()
         let runner = try await DriverFixture.shared.get().real.launch()
         try await runner.send(try RunnerFrameCodec.encode(AuthRunnerRequest.serverKeyLook(gateway.endpoint)))
-        let frame = try #require(try await runner.receive().take())
+        guard let frame = try await runner.receive().take() else { throw RunnerProtocolError.endOfStream }
         var decoded: AuthRunnerEvent?
         try frame.withUnsafeBytes { decoded = try RunnerFrameCodec.decodeAuthEvent($0) }
         await runner.finish()
@@ -66,15 +76,18 @@ struct ServerKeyLookerTests {
 
     @Test(.timeLimit(.minutes(1)))
     func theOpinionIsAboutTheHostAndTheIssuer() async throws {
-        let gateway = try Gateway()
+        let gateway = try Gateway(sendsIntermediate: true)
         let seen = try await sighting(of: gateway)
-        let issuer = try #require(SecCertificateCreateWithData(nil, Data(try #require(seen.certificates.last)) as CFData))
+        try #require(seen.certificates.count == 2)
+        let issuer = try gateway.root()
         func opinion(_ sighting: ServerKeySighting, host: String) throws -> ServerKeyReport.SystemOpinion? {
             ServerKeyReport(endpoint: try VPNEndpoint(host: host, port: 443), sighting: sighting, anchors: [issuer])?.opinion
         }
         #expect(try opinion(seen, host: "localhost") == .trusted)
         #expect(try opinion(seen, host: "vpn.example.com") == .notTrusted)
         #expect(ServerKeyReport(endpoint: gateway.endpoint, sighting: seen, anchors: [])?.opinion == .notTrusted)
+        let withoutIssuer = try ServerKeySighting(pin: seen.pin, certificates: [seen.certificates[0]], chainOmitted: false)
+        #expect(try opinion(withoutIssuer, host: "localhost") == .notTrusted)
         let leafOnly = try ServerKeySighting(pin: seen.pin, certificates: [seen.certificates[0]], chainOmitted: true)
         #expect(try opinion(leafOnly, host: "localhost") == .notChecked)
     }
@@ -82,9 +95,10 @@ struct ServerKeyLookerTests {
     /// What is shown must be what gets trusted, also for a trusted certificate.
     @Test(.timeLimit(.minutes(1)))
     func anotherPinOrAnUnreadableCertificateIsNoReport() async throws {
-        let gateway = try Gateway()
+        let gateway = try Gateway(sendsIntermediate: true)
         let seen = try await sighting(of: gateway)
-        let issuer = try #require(SecCertificateCreateWithData(nil, Data(seen.certificates[1]) as CFData))
+        try #require(seen.certificates.count == 2)
+        let issuer = try gateway.root()
         let host = try VPNEndpoint(host: "localhost", port: 443)
         let otherPin = try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "B", count: 42) + "A="))
         let wrongPin = try ServerKeySighting(pin: otherPin, certificates: seen.certificates, chainOmitted: false)

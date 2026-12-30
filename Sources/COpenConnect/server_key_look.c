@@ -78,6 +78,8 @@ static int is_host_name(const char *host)
     return !inet_aton(host, &address) && !strchr(host, ':');
 }
 
+const unsigned char *server_key_look_chain(const struct server_key_look *look) { return look->chain; }
+
 int server_key_look(int socket, const char *host, unsigned int timeout_ms,
                     int accept_certificate, struct server_key_look *look)
 {

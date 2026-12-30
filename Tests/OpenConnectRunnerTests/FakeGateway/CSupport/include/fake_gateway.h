@@ -45,6 +45,11 @@ void fake_gateway_request_client_certificate(fake_gateway *gateway);
 int fake_gateway_only_tls(fake_gateway *gateway, int minor);
 /* A second certificate with an RSA key, beside the ECDSA one. */
 int fake_gateway_add_rsa_certificate(fake_gateway *gateway);
+/* The same key with a certificate from an intermediate, which is sent too.
+ * Without this the server sends only its own certificate. */
+int fake_gateway_use_intermediate(fake_gateway *gateway);
+/* The root's DER bytes; returns their number, or an error below zero. */
+int fake_gateway_copy_ca(const fake_gateway *gateway, unsigned char *buffer, unsigned int capacity);
 int fake_gateway_respond(fake_gateway *gateway, const char *xml);
 int fake_gateway_respond_status(fake_gateway *gateway, int status, const char *body);
 /* In-tunnel phase: nonblocking client; each wait also watches stop_fd.

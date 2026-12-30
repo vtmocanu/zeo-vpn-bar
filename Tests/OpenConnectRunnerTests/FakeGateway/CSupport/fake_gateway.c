@@ -99,6 +99,17 @@ static int make_certificate(gnutls_x509_crt_t *cert, gnutls_x509_privkey_t key,
 #undef CERT_CHECK
 }
 
+/* The names and the purpose of a server certificate, signed again. */
+static int finish_server_certificate(gnutls_x509_crt_t cert, gnutls_x509_crt_t issuer, gnutls_x509_privkey_t issuer_key)
+{
+    uint32_t loopback = htonl(INADDR_LOOPBACK);
+    int result = gnutls_x509_crt_set_subject_alt_name(cert, GNUTLS_SAN_DNSNAME, "localhost", 9, 0);
+    if (result >= 0) result = gnutls_x509_crt_set_subject_alt_name(cert, GNUTLS_SAN_IPADDRESS, &loopback, sizeof(loopback), GNUTLS_FSAN_APPEND);
+    if (result >= 0) result = gnutls_x509_crt_set_key_purpose_oid(cert, GNUTLS_KP_TLS_WWW_SERVER, 0);
+    if (result >= 0) result = gnutls_x509_crt_sign2(cert, issuer, issuer_key, GNUTLS_DIG_SHA256, 0);
+    return result;
+}
+
 static fake_gateway *create_gateway(int *error, int refusal_lease, int rsa)
 {
     fake_gateway *g = calloc(1, sizeof(*g));
@@ -124,11 +135,7 @@ static fake_gateway *create_gateway(int *error, int refusal_lease, int rsa)
     g->keygen_microseconds = (uint64_t)(keygen_ns / 1000);
     CHECK(make_certificate(&g->ca, g->ca_key, "CN=Fixture CA", NULL, NULL, 1));
     CHECK(make_certificate(&g->cert, g->key, "CN=localhost", g->ca, g->ca_key, 0));
-    CHECK(gnutls_x509_crt_set_subject_alt_name(g->cert, GNUTLS_SAN_DNSNAME, "localhost", 9, 0));
-    uint32_t loopback = htonl(INADDR_LOOPBACK);
-    CHECK(gnutls_x509_crt_set_subject_alt_name(g->cert, GNUTLS_SAN_IPADDRESS, &loopback, sizeof(loopback), GNUTLS_FSAN_APPEND));
-    CHECK(gnutls_x509_crt_set_key_purpose_oid(g->cert, GNUTLS_KP_TLS_WWW_SERVER, 0));
-    CHECK(gnutls_x509_crt_sign2(g->cert, g->ca, g->ca_key, GNUTLS_DIG_SHA256, 0));
+    CHECK(finish_server_certificate(g->cert, g->ca, g->ca_key));
     CHECK(gnutls_pubkey_init(&public_key));
     CHECK(gnutls_pubkey_import_x509(public_key, g->cert, 0));
     CHECK(gnutls_pubkey_export2(public_key, GNUTLS_X509_FMT_DER, &spki));
@@ -632,6 +639,63 @@ int fake_gateway_add_rsa_certificate(fake_gateway *g)
     if ((result = make_certificate(&g->second_cert, g->second_key, "CN=localhost", g->ca, g->ca_key, 0)) < 0) return result;
     gnutls_x509_crt_t chain[] = {g->second_cert, g->ca};
     return gnutls_certificate_set_x509_key(g->credentials, chain, 2, g->second_key);
+}
+
+/* GnuTLS sends an issuer only if the names match, and knows the names only of
+ * a certificate that it has read, not of one that it has just made. */
+static int read_again(gnutls_x509_crt_t *cert)
+{
+    gnutls_datum_t der = {0};
+    gnutls_x509_crt_t copy = NULL;
+    int result = gnutls_x509_crt_export2(*cert, GNUTLS_X509_FMT_DER, &der);
+    if (result >= 0) result = gnutls_x509_crt_init(&copy);
+    if (result >= 0) result = gnutls_x509_crt_import(copy, &der, GNUTLS_X509_FMT_DER);
+    gnutls_free(der.data);
+    if (result < 0) {
+        if (copy) gnutls_x509_crt_deinit(copy);
+        return result;
+    }
+    gnutls_x509_crt_deinit(*cert);
+    *cert = copy;
+    return 0;
+}
+
+int fake_gateway_use_intermediate(fake_gateway *g)
+{
+    gnutls_x509_privkey_t key = NULL;
+    gnutls_x509_crt_t issuer = NULL, cert = NULL;
+    gnutls_certificate_credentials_t credentials = NULL;
+    int result = gnutls_x509_privkey_init(&key);
+    if (result >= 0) result = gnutls_x509_privkey_generate(key, g->key_algorithm, g->key_bits, 0);
+    if (result >= 0) result = make_certificate(&issuer, key, "CN=Fixture Issuer", g->ca, g->ca_key, 1);
+    if (result >= 0) result = make_certificate(&cert, g->key, "CN=localhost", issuer, key, 0);
+    if (result >= 0) result = finish_server_certificate(cert, issuer, key);
+    if (result >= 0) result = read_again(&cert);
+    if (result >= 0) result = read_again(&issuer);
+    if (result >= 0) result = gnutls_certificate_allocate_credentials(&credentials);
+    if (result >= 0) result = gnutls_certificate_set_x509_trust(credentials, &g->ca, 1);
+    if (result >= 0) {
+        gnutls_x509_crt_t chain[] = {cert, issuer};
+        result = gnutls_certificate_set_x509_key(credentials, chain, 2, g->key);
+    }
+    if (result >= 0) {
+        gnutls_certificate_free_credentials(g->credentials);
+        g->credentials = credentials;
+        credentials = NULL;
+        result = 0;
+    }
+    if (credentials) gnutls_certificate_free_credentials(credentials);
+    if (cert) gnutls_x509_crt_deinit(cert);
+    if (issuer) gnutls_x509_crt_deinit(issuer);
+    if (key) gnutls_x509_privkey_deinit(key);
+    return result;
+}
+
+int fake_gateway_copy_ca(const fake_gateway *g, unsigned char *buffer, unsigned int capacity)
+{
+    size_t size = capacity;
+    int result = gnutls_x509_crt_export(g->ca, GNUTLS_X509_FMT_DER, buffer, &size);
+    return result < 0 ? result : (int)size;
 }
 
 int fake_gateway_rotate_server_key(fake_gateway *g)

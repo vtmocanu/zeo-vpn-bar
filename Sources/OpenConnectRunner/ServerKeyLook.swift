@@ -40,12 +40,13 @@ enum ServerKeyLook {
         let digest = withUnsafeBytes(of: &look.pointee.digest) { Data($0) }
         guard let pin = ServerPin(rawValue: ServerPin.prefix + digest.base64EncodedString()) else { return nil }
         let lengths = withUnsafeBytes(of: &look.pointee.lengths) { Array($0.bindMemory(to: Int.self)) }
-        let certificates = withUnsafeBytes(of: &look.pointee.chain) { bytes -> [[UInt8]] in
-            var offset = 0
-            return lengths.prefix(Int(look.pointee.count)).map { length in
-                defer { offset += length }
-                return Array(bytes[offset..<(offset + length)])
-            }
+        let used = lengths.prefix(Int(look.pointee.count))
+        guard used.reduce(0, +) <= Int(SERVER_KEY_LOOK_CHAIN_BYTES), let chain = server_key_look_chain(look) else { return nil }
+        let bytes = UnsafeBufferPointer(start: chain, count: Int(SERVER_KEY_LOOK_CHAIN_BYTES))
+        var offset = 0
+        let certificates = used.map { length in
+            defer { offset += length }
+            return Array(bytes[offset..<(offset + length)])
         }
         return try? ServerKeySighting(pin: pin, certificates: certificates, chainOmitted: look.pointee.chain_omitted != 0)
     }

@@ -40,4 +40,7 @@ struct server_key_look {
 int server_key_look(int socket, const char *host, unsigned int timeout_ms,
                     int accept_certificate, struct server_key_look *look);
 
+/* `look->chain`, which Swift cannot see: it leaves out large C arrays. */
+const unsigned char *server_key_look_chain(const struct server_key_look *look);
+
 #endif

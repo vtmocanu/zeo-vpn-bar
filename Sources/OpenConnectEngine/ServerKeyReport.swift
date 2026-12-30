@@ -147,7 +147,9 @@ public actor ServerKeyLooker {
             case .failed(.gatewayRouteUnusable): return .failure(.noUsableRoute)
             case .failed(.cancelled): return .failure(.cancelled)
             case .failed: return .failure(.unusableCertificate)
-            case .form, .diagnostic, .succeeded: return .failure(.runnerFailed)
+            case .form: return .failure(.runnerFailed)
+            case .diagnostic: return .failure(.runnerFailed)
+            case .succeeded: return .failure(.runnerFailed)
             }
         } catch {
             return .failure(.runnerFailed)
