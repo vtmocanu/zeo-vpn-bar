@@ -29,6 +29,10 @@
 #   suites have finite readiness waits (30 s) that host CPU contention
 #   stretches (see the thread-sanitizer note in the workflow), so running them concurrently would
 #   trade a trustworthy verdict for speed.
+# - One scratch path per build variant: .build (default flags), .build/live-xpc,
+#   .build/route-slice and .build/tsan. SwiftPM recompiles everything when the
+#   flags of a scratch path change, so variants that share one path make each
+#   gate rebuild what the last one had built.
 # - output: prefixed streams each target's output as it runs, labelled by
 #   target.
 # - task exits 201 when a target fails, not with the command's own status;
@@ -132,8 +136,8 @@ tasks:
     # run. A toolchain without this setting ignores it.
     cmds:
       - task: test:engine-driver
-      - swift test --sanitize=thread --no-parallel --filter {{.TSAN_FORK_SELECTOR | shellQuote}}
-      - SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8 swift test --skip-build --sanitize=thread --skip {{.TSAN_FORK_SELECTOR | shellQuote}}
+      - swift test --scratch-path .build/tsan --sanitize=thread --no-parallel --filter {{.TSAN_FORK_SELECTOR | shellQuote}}
+      - SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8 swift test --scratch-path .build/tsan --skip-build --sanitize=thread --skip {{.TSAN_FORK_SELECTOR | shellQuote}}
 
   test:engine-driver:
     desc: Build the unprivileged auth runner fixture for tests
@@ -148,10 +152,10 @@ tasks:
       - swift test --scratch-path .build/route-slice -Xswiftc -DZEOVPN_ROUTE_SLICE --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenConnectEngineTests|ZeoVPNBarUITests|AppControlTests|OpenConnectEndToEndTests|OpenConnectRunnerTests'
 
   build:live-xpc:
-    desc: Build modules and tests with the live XPC lane compiled in
+    desc: Build modules and tests with the live XPC lane compiled in, in the scratch path check:forged-removal uses
     cmds:
       - task: deps:openconnect
-      - swift build --build-tests -Xswiftc -DZEOVPN_LIVE_XPC
+      - swift build --build-tests --scratch-path .build/live-xpc -Xswiftc -DZEOVPN_LIVE_XPC
 
   check:move-only-secrets:
     desc: Prove the move-only secret wrappers stay unprintable and single-use
@@ -225,7 +229,7 @@ tasks:
       - Scripts/run-live-session
 
   test:live-session-runner:
-    desc: Self-test the live session runner with a stub broker, stub fixture and fake host (hermetic, about 100 seconds; part of test)
+    desc: Self-test the live session runner with a stub broker, stub fixture and fake host (hermetic, in four processes; part of test)
     cmds:
       - /usr/bin/python3 -I Scripts/test-run-live-session.py
 
