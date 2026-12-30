@@ -46,10 +46,10 @@ extension AppModel {
         while reconnect.loginPlan != nil {
             await refreshHelperStatus()
             if !profilesWithLeaseRecords.isEmpty || !pendingDeletions.isEmpty { await reloadCleanupLists() }
-            askForOwedCleanup()
             let hasNetwork = await dependencies.networkPath.isUsable()
             // The last read: it ends the plan unless the login item is on.
             await refreshLoginItem()
+            askForOwedCleanup()
             let now = loginNow()
             // Nothing suspends between this look and the request of the start.
             let step = reconnect.loginPlan?.step(
@@ -78,12 +78,12 @@ extension AppModel {
     }
 
     /// Asks the helper again for cleanup that is owed, one request at a time and
-    /// only until the plan's deadline. The first answer can be a failure from a
+    /// only while a profile waits, until the plan's deadline. The first answer can be a failure from a
     /// healthy helper, because it only begins the work then. Deleted profiles
     /// are waited for, not asked for.
     private func askForOwedCleanup() {
         let now = loginNow()
-        guard let plan = reconnect.loginPlan, now < plan.deadline, helperStatus.allowsPrivilegedActions,
+        guard loginPlanWaits(at: now), helperStatus.allowsPrivilegedActions,
               !loginCleanup.isAsking, loginCleanup.askedAt.map({ now >= $0.advanced(by: loginCleanupInterval) }) != false
         else { return }
         let owing = profilesOwingCleanup.filter { !loginCleanup.hopeless.contains($0) }
@@ -94,16 +94,20 @@ extension AppModel {
             defer { loginCleanup.isAsking = false }
             for id in owing {
                 // Looked at again for each: the one before can have taken long.
-                guard let plan = reconnect.loginPlan, loginNow() < plan.deadline else { return }
+                guard loginPlanWaits(at: loginNow()) else { return }
                 guard profilesOwingCleanup.contains(id) else { continue }
                 // Not through retryCleanup(_:), which writes the profile's message.
                 // A refusal by the store changes nothing, so it is asked again.
-                try? await coordinator.retryCleanup(profileID: id)
+                try? await coordinator.recoverOwedLeases(profileID: id)
                 if case .cleanupPending(let summary) = await coordinator.state(of: id), !summary.retryable {
                     loginCleanup.hopeless.insert(id)
                 }
             }
         }
+    }
+
+    private func loginPlanWaits(at now: ContinuousClock.Instant) -> Bool {
+        reconnect.loginPlan.map { !$0.waiting.isEmpty && now < $0.deadline } ?? false
     }
 
     private func loginReadiness(_ profileID: ProfileID, hasNetwork: Bool) -> LoginConnectPlan.Readiness {

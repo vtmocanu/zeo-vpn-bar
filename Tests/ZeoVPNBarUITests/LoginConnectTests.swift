@@ -260,6 +260,82 @@ struct LoginConnectTests {
         #expect(w.attempts(w.a) == 1 && w.attempts(w.b) == 0)
     }
 
+    enum ByHand: CaseIterable { case connect, retryCleanup }
+
+    @Test("Connect and Retry Cleanup by hand work while the app itself asks for the same cleanup", arguments: ByHand.allCases)
+    func byHandDuringTheAsking(_ action: ByHand) async throws {
+        let w = try await Self.world()
+        defer { w.cleanUp() }
+        await w.model.setConnectAtLogin(false, for: w.b)
+        try await Self.owing(w)
+        let before = Self.recovers(w), hold = HeldDelays()
+        defer { hold.release() }
+        // The held one answers late, with the failure from before.
+        w.h.rig.helper.holdNextRecover { await hold.sleep(.zero) }
+        w.login()
+        #expect(await eventually { Self.recovers(w) == before + 1 })
+        w.h.rig.helper.setReleaseReply(.removed)
+        switch action {
+        case .connect:
+            let attempt = AttemptID()
+            #expect(await w.model.connect(w.a, attemptID: attempt) == .started(attempt))
+            let session = try await Self.session(w, w.a)
+            session.emit(.authenticated)
+            session.emit(.connected)
+            #expect(await w.h.wait(w.a, for: .connected(attempt)))
+            hold.release()
+            #expect(await eventually { !w.model.loginCleanup.isAsking })
+            await Self.settle()
+            #expect(w.model.runtimeStates[w.a] == .connected(attempt), "the late answer changes nothing")
+            #expect(w.attempts(w.a) == 2)
+        case .retryCleanup:
+            #expect(await w.model.retryCleanup(w.a) == nil)
+            #expect(await eventually { w.model.leaseReleaseCleanup(w.a) == nil })
+            hold.release()
+            #expect(await eventually { !w.model.loginCleanup.isAsking })
+            // The late failure can show for one more round; the start follows.
+            for _ in 0..<7 where w.attempts(w.a) == 1 {
+                await w.pass(2)
+                await Self.settle()
+            }
+            #expect(w.attempts(w.a) == 2)
+        }
+    }
+
+    @Test("no cleanup is asked for once nothing waits, or the login item is off", arguments: [true, false])
+    func noAskingWithoutNeed(itemOff: Bool) async throws {
+        let w = try await Self.world()
+        defer { w.cleanUp() }
+        try await Self.owing(w)
+        let before = Self.recovers(w)
+        if itemOff { w.item.set(.off) }
+        w.login()
+        if itemOff {
+            #expect(await eventually { w.model.reconnect.loginPlan == nil })
+        } else {
+            #expect(await eventually { Self.recovers(w) == before + 1 && !w.model.loginCleanup.isAsking })
+            await w.model.disconnect(w.a)
+            await w.model.disconnect(w.b)
+            await w.pass(10)
+        }
+        await Self.settle()
+        #expect(Self.recovers(w) == before + (itemOff ? 0 : 1))
+    }
+
+    @Test("asking for a profile that is being deleted meanwhile leaves the deletion alone")
+    func deletionIsNotDriven() async throws {
+        let w = try await Self.world()
+        defer { w.cleanUp() }
+        try await Self.owing(w)
+        await w.model.deleteProfile(w.a)
+        #expect(w.model.pendingDeletions.map(\.id) == [w.a])
+        let before = Self.recovers(w)
+        try await w.model.coordinator.recoverOwedLeases(profileID: w.a)
+        #expect(Self.recovers(w) == before)
+        try await w.model.coordinator.retryCleanup(profileID: w.a)
+        #expect(Self.recovers(w) == before + 1, "the user's retry still drives it")
+    }
+
     @Test("a cleanup failure that a retry cannot fix is asked for once")
     func hopelessCleanup() async throws {
         let w = try await Self.world()

@@ -426,6 +426,14 @@ public actor RuntimeCoordinator {
                 includingPermanentFailures: includingPermanentFailures
             )
         }
+        try await recoverOwedLeases(profileID: profileID)
+    }
+
+    /// Asks the helper once more to release this profile's leases of earlier
+    /// attempts. It never drives a deletion: a lease that a cleanup entry
+    /// names is left to that entry, also when the entry is new. Never loops.
+    public func recoverOwedLeases(profileID: ProfileID) async throws {
+        try await requireManifestReady()
         let intents = try await unreferencedIntents().filter { $0.profileID == profileID }
         guard !intents.isEmpty || runtimes[profileID] != nil else { return }
         _ = await runtime(for: profileID).recoverOrphanedIntents(intents)

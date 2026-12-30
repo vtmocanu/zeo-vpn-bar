@@ -65,6 +65,7 @@ final class AccHelper: HelperLeaseService, @unchecked Sendable {
     private let lock = NSLock()
     private var log: [Call] = []
     private var createsSucceed = false
+    private var recoverHold: (@Sendable () async -> Void)?
     private var releaseReply: LeaseReleaseOutcome = .failed(.unavailable)
 
     init(createsSucceed: Bool = false, releaseReply: LeaseReleaseOutcome = .failed(.unavailable)) {
@@ -100,10 +101,18 @@ final class AccHelper: HelperLeaseService, @unchecked Sendable {
     }
 
     func leaseRecover(profileID: ProfileID, operationID: OperationID) async -> LeaseReleaseOutcome {
-        lock.withLock {
+        let (reply, hold) = lock.withLock {
             log.append(.recover(profileID))
-            return releaseReply
+            defer { recoverHold = nil }
+            return (releaseReply, recoverHold)
         }
+        await hold?()
+        return reply
+    }
+
+    /// The next recover waits for this before it answers with the reply of now.
+    func holdNextRecover(_ hold: @escaping @Sendable () async -> Void) {
+        lock.withLock { recoverHold = hold }
     }
 }
 
