@@ -105,6 +105,12 @@ public struct VPNProfile: Identifiable, Equatable, Sendable {
         self.networkPolicyExtension = networkPolicyExtension
     }
 
+    /// Whether two versions of one profile differ at most in the name. It
+    /// compares the whole profile, so a later field counts without a change.
+    public func hasSameSettings(as other: Self) -> Bool {
+        (try? renamed(to: other.displayName)) == other
+    }
+
     public func renamed(to displayName: String) throws -> Self {
         try Self(
             id: id,

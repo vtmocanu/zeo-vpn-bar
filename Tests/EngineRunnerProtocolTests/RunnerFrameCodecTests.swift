@@ -25,6 +25,8 @@ private func bytes(_ secret: borrowing SecretBytes) -> [UInt8] {
 }
 
 private func pin() throws -> ServerPin { try #require(ServerPin(rawValue: pinString)) }
+/// A look refuses a digest of zeros, so it needs another pin.
+private func seenPin() throws -> ServerPin { try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "B", count: 42) + "A=")) }
 private func url() throws -> EngineConnectURL { try #require(EngineConnectURL(rawValue: "https://vpn.example.com/gw")) }
 private func gateway() throws -> IPAddressLiteral { try #require(IPAddressLiteral(rawValue: "203.0.113.1")) }
 private func field(_ name: String) throws -> GatewayAuthFieldName { try #require(GatewayAuthFieldName(rawValue: name)) }
@@ -241,7 +243,7 @@ struct RunnerFrameCodecGoldenTests {
         let sizes = [8_192, 8_192] + Array(repeating: 512, count: 8)
         #expect(sizes.reduce(0, +) == ServerKeySighting.maximumChainBytes)
         let certificates = sizes.enumerated().map { index, size in [UInt8](repeating: UInt8(index + 1), count: size) }
-        let sighting = try ServerKeySighting(pin: pin(), certificates: certificates, chainOmitted: false)
+        let sighting = try ServerKeySighting(pin: seenPin(), certificates: certificates, chainOmitted: false)
         let frame = try RunnerFrameCodec.encode(AuthRunnerEvent.serverKey(sighting))
         #expect(frame.count <= RunnerStream.authToApp.maximumFrameBytes)
         guard case .serverKey(let decoded) = try decodeAuthEvent(frame) else {
@@ -255,7 +257,7 @@ struct RunnerFrameCodecGoldenTests {
     func serverKeyOutsideItsBoundsIsRefused() throws {
         let good = [UInt8](repeating: 1, count: 100)
         func make(_ certificates: [[UInt8]], omitted: Bool = false, pin value: ServerPin? = nil) throws {
-            _ = try ServerKeySighting(pin: value ?? pin(), certificates: certificates, chainOmitted: omitted)
+            _ = try ServerKeySighting(pin: value ?? seenPin(), certificates: certificates, chainOmitted: omitted)
         }
         try make([good])
         try make([good], omitted: true)
@@ -269,7 +271,7 @@ struct RunnerFrameCodecGoldenTests {
         #expect(throws: RunnerProtocolError.invalidBody) { try make([good], pin: zeros) }
         // A chunk that is not the last must be full, and none may be empty.
         for chunks in ["[]", "[\"\"]", "[\"AQE\",\"AQE\"]", "\"AQE\""] {
-            let body = "{\"certificates\":[\(chunks)],\"chainOmitted\":false,\"pin\":\"\(try pin().rawValue)\"}"
+            let body = "{\"certificates\":[\(chunks)],\"chainOmitted\":false,\"pin\":\"\(try seenPin().rawValue)\"}"
             #expect(throws: RunnerProtocolError.invalidBody) { _ = try decodeAuthEvent(envelope("serverKey", body)) }
         }
     }

@@ -209,6 +209,8 @@ enum UIText {
             return "That action does not apply right now."
         case .profileIncomplete:
             return "The profile is missing settings required by its engine."
+        case .settingsChanged:
+            return "The profile was changed before the connection started. Check it, then connect again."
         case .stalePrompt:
             return "That sign-in prompt has already been answered or replaced."
         case .promptBeingAnswered:
@@ -240,6 +242,7 @@ enum UIText {
         case .profileLimitExceeded: return "The maximum number of profiles is reached."
         case .duplicateProfileID: return "A profile with this identity already exists."
         case .profileNotFound: return "The profile no longer exists."
+        case .profileChanged: return "The profile was changed meanwhile, so nothing was saved."
         case .ioFailure(let code): return "A file operation failed (error \(code))."
         case .writeVerificationFailed: return "The saved file could not be verified."
         case .manifestCorrupt: return "Cleanup records are damaged."

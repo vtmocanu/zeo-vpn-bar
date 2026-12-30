@@ -157,7 +157,7 @@ extension AppModel {
     /// Whether two versions of one profile differ at most in the name, which
     /// neither a settings check nor a connection depends on.
     nonisolated static func sameSettings(_ a: VPNProfile, _ b: VPNProfile) -> Bool {
-        (try? a.renamed(to: b.displayName)) == b
+        a.hasSameSettings(as: b)
     }
 
     /// Reloads pending deletions and outstanding lease records. Nothing is
@@ -414,7 +414,7 @@ extension AppModel {
                 // finishes, and a new check can start during this read.
                 guard let stored = try? await profileStore.profile(id: saved.id), Self.sameSettings(stored, saved) else { break }
                 if storeStatus == .ready, isListed, profileReadiness[saved.id] != nil {
-                    return await connect(saved.id, attemptID: attemptID, begun: begun)
+                    return await connect(saved.id, attemptID: attemptID, begun: begun, expecting: saved)
                 }
             } else if settledReadinessGeneration == readinessGeneration {
                 // The last check ended without reaching this profile.

@@ -64,6 +64,28 @@ struct ProfileRenameTests {
         #expect(renamed?.endpoints == newer.endpoints)
     }
 
+    @Test("a change is written only if the stored settings are the expected ones; another name does not matter")
+    func updateOfTheExpectedVersion() async throws {
+        let profile = try Self.configured()
+        let bench = try await Bench(profile)
+        defer { bench.remove() }
+        try await bench.store.upsert(profile.renamed(to: "New name"))
+        func shorter(_ stored: VPNProfile) throws -> VPNProfile {
+            try VPNProfile(id: stored.id, displayName: stored.displayName, backend: stored.backend,
+                           endpoints: [stored.endpoints[0]], backendExtension: stored.backendExtension)
+        }
+        let changed = try await bench.store.update(profile) { try shorter($0) }
+        #expect(changed.displayName == "New name")
+        #expect(changed.endpoints == [profile.endpoints[0]])
+        #expect(try await bench.onDisk() == [changed])
+        await #expect(throws: ProfileStoreError.profileChanged) {
+            _ = try await bench.store.update(profile) { try shorter($0) }
+        }
+        #expect(try await bench.onDisk() == [changed])
+        let unknown = try Fixtures.profile(id: Fixtures.idB)
+        await #expect(throws: ProfileStoreError.profileNotFound) { _ = try await bench.store.update(unknown) { $0 } }
+    }
+
     @Test("after a failed write the store has the name that is on disk, and a later save keeps it", arguments: [true, false])
     func failedWrite(isInPlace: Bool) async throws {
         let failing = OSAllocatedUnfairLock(initialState: false)

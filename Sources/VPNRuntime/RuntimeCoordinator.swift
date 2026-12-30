@@ -216,10 +216,14 @@ public actor RuntimeCoordinator {
     /// current; false throws `startWithdrawn` and no attempt exists. With
     /// `refusingOwedCleanup` that step also throws `cleanupOwed` while an
     /// earlier lease is still to be cleaned up.
+    ///
+    /// With `expecting`, a stored profile that differs from it in more than
+    /// the name throws `settingsChanged`, and no attempt exists. The profile
+    /// compared is the one the attempt would use.
     @discardableResult
     public func connect(
         profileID: ProfileID, promptingFor: Set<CredentialSlotID> = [], attemptID: AttemptID = AttemptID(),
-        refusingOwedCleanup: Bool = false,
+        refusingOwedCleanup: Bool = false, expecting expected: VPNProfile? = nil,
         stillWanted: @escaping @Sendable () -> Bool = { true }
     ) async throws -> AttemptID {
         // Defence in depth that returns the typed error before any store read.
@@ -229,6 +233,7 @@ public actor RuntimeCoordinator {
             throw RuntimeError.profileDeletionInProgress
         }
         let profile = try await liveProfile(profileID)
+        if let expected, !profile.hasSameSettings(as: expected) { throw RuntimeError.settingsChanged }
         guard let adapter = adapters.adapter(for: profile.backend) else {
             throw RuntimeError.backendNotInstalled(profile.backend)
         }
@@ -559,6 +564,8 @@ public actor RuntimeCoordinator {
             return .profileNotFound
         case .profileDeletionPending:
             return .profileDeletionInProgress
+        case .profileChanged:
+            return .settingsChanged
         case .notInRecovery, .backupUnavailable, .corruptOriginalUnretainable, .profileLimitExceeded,
              .duplicateProfileID, .ioFailure, .writeVerificationFailed, .leaseIntentLimitExceeded,
              .leaseIntentConflict:
