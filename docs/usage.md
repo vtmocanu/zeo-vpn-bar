@@ -125,7 +125,7 @@ A VPN can have checks of its own, at most 16, and 48 for all VPNs together. This
 
 Such a check uses only this VPN's tunnel, and never another way. It can ask a resolver, or open a connection. A connection to a name needs the address of the resolver to ask, because this Mac's own resolver could send the name outside the VPN. The name is sent unencrypted, so the VPN's network can read it.
 
-A check with a schedule runs once after the VPN connects, and then on its schedule while it stays connected. The run after connecting shows its result, but does not count towards the two failed runs of a notification. A check without a schedule runs only when you ask.
+A check with a schedule runs once after the VPN connects, and then on its schedule while it stays connected. The run after connecting shows its result, but does not count towards the two failed runs of a notification. A check without a schedule runs only when you ask. With many checks that time out, a round can take longer than a minute; a check that is due meanwhile runs once, later than its schedule says.
 
 **Skipped** is not a failure. It never marks the icon and never notifies. When the VPN disconnects or its tunnel breaks, its checks are skipped at once, and a failure they had is forgotten. A check is skipped while:
 
@@ -138,6 +138,7 @@ What a result does not say:
 
 - A pass means that the host was reached through this VPN. Another program can use another way to the same address, for example a second VPN with a more exact route.
 - A network filter of another program can take over a connection before the way is chosen.
+- After sleep, or when this Mac loses its network, a VPN can look connected for a while although nothing gets through. Its checks then fail and are not skipped, and two scheduled failures in a row can notify you.
 
 Deleting a VPN deletes its checks. Restoring the profiles from a backup removes the checks of every VPN and keeps those of this Mac. While a VPN has a check, a version of the app from before these checks runs no checks at all, and leaves the file alone.
 
