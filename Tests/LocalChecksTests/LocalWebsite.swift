@@ -6,6 +6,14 @@ import Security
 /// A server on the loopback address that takes any number of connections and
 /// answers each with the same bytes, whatever is asked.
 final class LocalServer: @unchecked Sendable {
+    enum Step: Equatable {
+        case request, wrote, notWritten
+        /// The other side ended the connection before the end of a header.
+        case left
+        /// The read failed for another reason, or nothing came in time.
+        case noEnd
+    }
+
     enum After {
         case close, wait
         /// Reads one more request and answers it as a page.
@@ -16,10 +24,13 @@ final class LocalServer: @unchecked Sendable {
     private let lock = NSLock()
     private var peers: [Int32] = []
     private var requests: [String] = []
+    private var steps: [Step] = []
     private var isOver = false
 
     var port: UInt16 { socket.port }
     var connections: Int { lock.withLock { peers.count } }
+    /// What happened, in order.
+    var happened: [Step] { lock.withLock { steps } }
     /// What each connection sent, up to the end of its header.
     var received: [String] { lock.withLock { requests } }
 
@@ -48,7 +59,8 @@ final class LocalServer: @unchecked Sendable {
         setsockopt(peer, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
         readRequest(peer)
         for part in parts {
-            _ = send(peer, part, part.utf8.count, 0)
+            let isWhole = send(peer, part, part.utf8.count, 0) == part.utf8.count
+            lock.withLock { steps.append(isWhole ? .wrote : .notWritten) }
             usleep(20_000)
         }
         if after == .follow {
@@ -61,12 +73,19 @@ final class LocalServer: @unchecked Sendable {
 
     private func readRequest(_ peer: Int32) {
         var text = "", buffer = [UInt8](repeating: 0, count: 4096)
+        var step = Step.request
         while !text.hasSuffix("\r\n\r\n") {
             let count = recv(peer, &buffer, buffer.count, 0)
-            guard count > 0 else { break }
+            guard count > 0 else {
+                step = count == 0 || errno == ECONNRESET ? .left : .noEnd
+                break
+            }
             text += String(decoding: buffer.prefix(count), as: UTF8.self)
         }
-        lock.withLock { requests.append(text) }
+        lock.withLock {
+            requests.append(text)
+            steps.append(step)
+        }
     }
 
     deinit {
@@ -83,6 +102,7 @@ final class LocalProxy: @unchecked Sendable {
     private let server: LocalServer
     var port: UInt16 { server.port }
     var received: [String] { server.received }
+    var happened: [LocalServer.Step] { server.happened }
     init() throws { server = try LocalServer(["HTTP/1.1 200 Connection established\r\n\r\n"], then: .follow) }
 }
 

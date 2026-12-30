@@ -102,6 +102,7 @@ struct WebsiteRequestTests {
         for _ in 0..<200 where proxy.received.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
         let received = proxy.received
         #expect(received.count == 2 && received.first?.hasPrefix("CONNECT ") == true && received.last == "", "\(received)")
+        #expect(proxy.happened == [.request, .wrote, .left])
         withExtendedLifetime(closed) {}
     }
 
