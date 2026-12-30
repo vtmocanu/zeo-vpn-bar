@@ -446,10 +446,10 @@ func anAppSettingKeepsUnknownKeysAndAWrongTypeReadsAsTheDefault() async throws {
 
 /// PRD #100.
 @Test
-func theScheduleForNewChecksIsKeptAndAnUnknownOneReadsAsNone() async throws {
+func theScheduleForNewChecksIsEveryMinuteUntilChosenAndAnUnknownOneReadsAsNone() async throws {
     let h = try await PreferencesHarness()
     var store = try await h.open()
-    #expect(await store.localPreferences.newCheckSchedule == nil)
+    #expect(await store.localPreferences.newCheckSchedule == .one)
     for schedule in CheckDefinition.Schedule.allCases {
         try await store.setNewCheckSchedule(schedule)
         store = try await h.open()
@@ -457,7 +457,13 @@ func theScheduleForNewChecksIsKeptAndAnUnknownOneReadsAsNone() async throws {
     }
     #expect(try h.text() == #"{"app":{"newCheckSchedule":60},"profiles":{},"schemaVersion":1}"#)
     try await store.setNewCheckSchedule(nil)
-    #expect(try h.text() == #"{"app":{},"profiles":{},"schemaVersion":1}"#)
+    #expect(try h.text() == #"{"app":{"newCheckSchedule":0},"profiles":{},"schemaVersion":1}"#)
+    store = try await h.open()
+    #expect(await store.localPreferences.newCheckSchedule == nil)
+    try h.write("{")
+    store = try await h.open()
+    #expect(await store.localPreferences.condition == .unreadable)
+    #expect(await store.localPreferences.newCheckSchedule == nil)
 
     for unknown in ["30", "5.5", "-5", #""5""#, "true", "null"] {
         try h.write(#"{"app":{"later":[1],"newCheckSchedule":\#(unknown)},"profiles":{},"schemaVersion":1}"#)

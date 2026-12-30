@@ -42,7 +42,8 @@ struct CheckDisplay: Equatable, Sendable {
             thisMacEgress = Self.tunnelEgress
         }
         let sendsName = if case .tcpConnect = check.kind { false } else { true }
-        egress = check.scope == .thisMac ? thisMacEgress : Self.tunnelEgress + (sendsName ? Self.tunnelName : "")
+        let runs = check.schedule.map { " It runs \(CheckForm.title($0).lowercased()) while the app is open, also when this Mac is on another network." }
+        egress = check.scope == .thisMac ? thisMacEgress + (runs ?? "") : Self.tunnelEgress + (sendsName ? Self.tunnelName : "")
     }
 
     static let tunnelEgress = "Sent only through this VPN's tunnel. Skipped when the VPN is not connected."

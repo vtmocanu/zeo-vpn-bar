@@ -49,7 +49,7 @@ struct SettingsPageTests {
         let h = try await UIHarness.make()
         defer { try? FileManager.default.removeItem(at: h.base) }
         let checks = try #require(h.model.checks)
-        #expect(checks.newCheckSchedule == nil && CheckDisplay.noChecks(newCheckSchedule: nil).contains("only when you ask"))
+        #expect(checks.newCheckSchedule == .one && CheckDisplay.noChecks(newCheckSchedule: nil).contains("only when you ask"))
         let saved = try ChecksModelTests.check(1)
         await checks.save(saved)
         for schedule in CheckDefinition.Schedule.allCases {

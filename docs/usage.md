@@ -105,7 +105,7 @@ Both empty their fields when the screen locks or the Mac goes to sleep. If the a
 
 The expected result is optional. Without one, the check shows what it saw, without pass or fail. The form says where the check sends traffic, and **Try It Now** runs what you typed without saving it.
 
-A new check runs only when you ask, unless you choose another "Schedule for new checks" in [Settings](#settings-and-notifications). It can also run every minute, or every 5, 15 or 60 minutes, while the app is open; the first run comes after one interval, and after sleep a check that missed several times runs once. At most four checks run at a time, the others wait for their turn, and a check never runs twice at once. While a check runs every minute, a version of the app from before that schedule runs no checks, and leaves the file alone.
+A new check runs every minute while the app is open, also when this Mac is on another network, unless you choose something else in its form: every 5, 15 or 60 minutes, or "Only when I ask". "Schedule for new checks" in [Settings](#settings-and-notifications) changes what the form starts with. For a check with a schedule, the first run comes after one interval, and after sleep a check that missed several times runs once. At most four checks run at a time, the others wait for their turn, and a check never runs twice at once. While a check runs every minute, a version of the app from before that schedule runs no checks, and leaves the file alone.
 
 A check with a schedule and an expected result can have "Notify me when this starts failing". You get a notification when two scheduled runs in a row failed. The check counts as failing until two scheduled runs in a row passed, and only then can it notify again; runs you start yourself do not count. While a check has this option, a version of the app from before the option runs no checks: it says that they were saved by a newer version, and leaves the file alone.
 
@@ -171,7 +171,7 @@ Settings, under This Mac in the main window's sidebar, has the app's own options
 - "Show profile names in notifications" is off by default, because notifications can show on the lock screen and while you share your screen. The app never puts a gateway's host, an address or text from the server into a notification. A profile's name is shown as you wrote it, so a profile named after a host shows that host once this option is on.
 - "Play a sound when a VPN drops" is on by default. The sound comes when a connection has ended without your doing and is still gone 5 seconds later, and when automatic reconnect gives up. The notification comes at once, as before.
 - "Play a sound when a VPN connects" is on by default. After a drop that automatic reconnect repaired within those 5 seconds, both sounds stay silent. The sound leaves no banner and no entry in Notification Center.
-- "Schedule for new checks" is "Only when I ask" by default. The form of a new check starts with it, and you can choose another there. The checks you already have keep theirs.
+- "Schedule for new checks" is "Every minute" by default. The form of a new check starts with it, and you can choose another there. The checks you already have keep theirs.
 
 macOS plays the sounds, so they follow your notification and Focus settings: without the permission there are none. Several VPNs at almost the same moment make one sound. There is none when you disconnect or quit, for a VPN that could not connect, or in demo mode. If sounds are turned off for the app in System Settings, the page says so and opens System Settings.
 

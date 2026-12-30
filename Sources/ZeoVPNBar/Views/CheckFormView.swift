@@ -52,6 +52,12 @@ struct CheckFormView: View {
                     .padding(.vertical, 20)
             }
             Divider()
+            // In sight before saving, wherever the fields are scrolled to.
+            if let typed = try? form.definition() {
+                EditorNote(CheckDisplay(typed).egress)
+                    .padding(.horizontal, 28)
+                    .padding(.top, 12)
+            }
             footer
         }
         .frame(minWidth: 520, idealWidth: 560, minHeight: 420, idealHeight: 520)
@@ -129,7 +135,6 @@ struct CheckFormView: View {
                     EditorNote("After two scheduled runs in a row failed.")
                 }
             }
-            if let typed = try? form.definition() { EditorNote(CheckDisplay(typed).egress) }
             trialResult
         }
     }
