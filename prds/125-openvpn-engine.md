@@ -211,13 +211,13 @@ Every milestone is safe to merge alone, with the switch off.
 **Blocked by:** none
 
 - [ ] "OpenVPN file" in the first-run window and "New VPN" opens a file dialog, then a window with the servers, the certificate, the networks and names of the file, the warnings, what is not needed and what is not applied.
-- [ ] Save stores the settings, and the keys only in the Keychain. Deleting the profile deletes them. A failed save leaves neither.
-- [ ] A refused file saves nothing and names each option with its line.
+- [x] Save stores the settings, and the keys only in the Keychain. Deleting the profile deletes them. A failed save leaves neither.
+- [x] A refused file saves nothing and names each option with its line.
 - [ ] The profile's page and the editor show the server, the user name, the certificate's expiry and the old-settings line. Connect says that the engine is not included yet.
 - [ ] The last version without this PRD, and a build without the switch, open a profile file with an OpenVPN profile: all profiles are there, it can be renamed and deleted, and nothing goes into recovery. This is tested before the app can write such a profile. A delete there also removes the keys, and the new version later removes the settings file.
 - [ ] Tested with an older version in between: changed servers, a new name, a delete. Tested with a restore: a deleted profile that comes back, a profile that is newer than the backup, and a profile imported again since the backup with another certificate but the same servers (the latest import stays in use).
 - [ ] An import that is stopped after each of its writes, and a save that fails after the profile was published, leave either a complete profile or nothing that stays. The same for a new import of an existing profile: afterwards exactly one import is active, the old or the new one, and the other key is gone, also if the switch reports a failure but took place. If the new import has other servers and Zeo stops between the settings file and the shared file, the new key is still there, Connect is blocked, and "Use the imported servers" makes the profile work without another import.
-- [ ] The same host and port with UDP and TCP in one file works.
+- [x] The same host and port with UDP and TCP in one file works.
 - [ ] `pkcs12`: the user chooses the file and enters its passphrase, and the check runs in a process of its own. Until then the file is refused with its line. Open: whether macOS hands out the private key of an identity that is only in memory; to be measured before the design.
 - [ ] A build without the switch offers neither import nor Connect.
 
