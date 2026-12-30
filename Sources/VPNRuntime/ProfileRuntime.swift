@@ -1060,17 +1060,16 @@ actor ProfileRuntime {
         } catch {
             return nil
         }
-        var firstFailure: HelperFailure?
+        var failed: [(operation: OperationID, failure: HelperFailure)] = []
         for intent in intents where intent.profileID == profileID {
             guard let operationID = intent.operation.operationID, !activeOperations.contains(operationID) else {
                 continue
             }
             activeOperations.insert(operationID)
-            if case .failed(let failure) = await recover(operationID), firstFailure == nil {
-                firstFailure = failure
-            }
+            if case .failed(let failure) = await recover(operationID) { failed.append((operationID, failure)) }
         }
-        return firstFailure
+        // An overlapping retry can have released one of them meanwhile.
+        return failed.first { !releasedOperations.contains($0.operation) }?.failure
     }
 
     private func clearIntent(_ operationID: OperationID) async {

@@ -68,6 +68,27 @@ struct OverlappingRecoverTests {
         #expect(await h.coordinator.state(of: id) == .failed(.userCancelled))
     }
 
+    @Test("a Connect goes on when its own recover fails after another one released the lease")
+    func lateFailureOfConnect() async throws {
+        let (h, id, operation) = try await Self.owing()
+        let automatic = AsyncGate(), connect = AsyncGate()
+        h.helper.scriptRecover(
+            .gated(automatic, then: .removed), .gated(connect, then: .failed(.protocolError(.conflict)))
+        )
+        // The automatic one is first: Connect claims the operation, which would
+        // keep a later one from asking.
+        let asking = Task { try await h.coordinator.recoverOwedLeases(profileID: id) }
+        #expect(await eventually { automatic.arrivedCount == 1 })
+        let connecting = Task { try await h.coordinator.connect(profileID: id) }
+        #expect(await eventually { connect.arrivedCount == 1 })
+        automatic.open()
+        try await asking.value
+        connect.open()
+        let attempt = try await connecting.value
+        #expect(Self.recovers(h, id, operation) == 2)
+        #expect(await h.coordinator.state(of: id) == .connecting(attempt))
+    }
+
     @Test("once a deletion began, only the deletion asks for the leases that are left")
     func deletionMeanwhile() async throws {
         let (h, id, first) = try await Self.owing()
