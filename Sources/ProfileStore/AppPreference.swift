@@ -6,10 +6,12 @@ public enum AppPreference: String, CaseIterable, Sendable {
     case notifyBeforeCertificateExpires
     case showProfileNamesInNotifications
     case confirmQuitWhileConnected
+    case showMenuBarLetters
 
     public var defaultValue: Bool {
         switch self {
-        case .notifyWhenNeeded, .notifyWhenEnded, .notifyBeforeCertificateExpires, .confirmQuitWhileConnected: return true
+        case .notifyWhenNeeded, .notifyWhenEnded, .notifyBeforeCertificateExpires, .confirmQuitWhileConnected, .showMenuBarLetters:
+            return true
         // Notifications show on the lock screen and in screen shares.
         case .showProfileNamesInNotifications: return false
         }

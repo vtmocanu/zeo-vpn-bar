@@ -29,6 +29,8 @@ struct SettingsDisplay: Equatable {
             Row(preference: preference, title: title, note: note, isOn: preferences?.isOn(preference) ?? preference.defaultValue)
         }
         general = [
+            row(.showMenuBarLetters, "Show a letter for each connected VPN in the menu bar",
+                "Off shows the shield alone."),
             row(.confirmQuitWhileConnected, "Ask before quitting while a VPN is connected",
                 "Quitting disconnects every VPN."),
         ]
