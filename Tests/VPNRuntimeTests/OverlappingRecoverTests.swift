@@ -1,4 +1,3 @@
-import Foundation
 import PrivilegedIPC
 import ProfileStore
 import Testing
@@ -45,27 +44,28 @@ struct OverlappingRecoverTests {
         #expect(await h.coordinator.state(of: id) == .disconnected)
     }
 
-    @Test("a failure whose record still exists stays owed")
-    func recordKept() async throws {
+    @Test("a failure of a lease that nobody released stays owed")
+    func stillOwed() async throws {
         let (h, id, _) = try await Self.owing()
         h.helper.scriptRecover(.failed(.protocolError(.internalFailure)))
         try await h.coordinator.recoverOwedLeases(profileID: id)
         #expect(await h.coordinator.state(of: id) == Self.pending(.internalFailure))
     }
 
-    @Test("a failure stays owed when the records cannot be read")
-    func recordsUnreadable() async throws {
-        let (h, id, _) = try await Self.owing()
+    @Test("a failure that arrives after a Connect released the lease and has ended again owes nothing")
+    func lateFailureAfterConnect() async throws {
+        let (h, id, operation) = try await Self.owing()
         let gate = AsyncGate()
-        h.helper.scriptRecover(.gated(gate, then: .failed(.protocolError(.internalFailure))))
-        let retry = Task { try await h.coordinator.recoverOwedLeases(profileID: id) }
+        h.helper.scriptRecover(.gated(gate, then: .failed(.protocolError(.conflict))), .removed)
+        let automatic = Task { try await h.coordinator.recoverOwedLeases(profileID: id) }
         #expect(await eventually { gate.arrivedCount == 1 })
-        try Data("{not a manifest".utf8).write(to: h.paths.manifestFile)
-        try await h.profileStore.load()
-        await #expect(throws: (any Error).self) { try await h.profileStore.leaseIntents() }
+        try await h.coordinator.connect(profileID: id)
+        #expect(Self.recovers(h, id, operation) == 2)
+        await h.coordinator.disconnect(profileID: id)
+        #expect(await h.coordinator.state(of: id) == .failed(.userCancelled))
         gate.open()
-        try await retry.value
-        #expect(await h.coordinator.state(of: id) == Self.pending(.internalFailure))
+        try await automatic.value
+        #expect(await h.coordinator.state(of: id) == .failed(.userCancelled))
     }
 
     @Test("once a deletion began, only the deletion asks for the leases that are left")
