@@ -76,7 +76,7 @@ final class AppModel {
     /// failed; see `showPendingDeletions`.
     var settledSidebar: SettledSidebar?
     /// The last read of the profiles succeeded.
-    @ObservationIgnored var catalogIsCurrent = false
+    var catalogIsCurrent = false
     /// The store's revision of the last answer about the profiles that counted.
     @ObservationIgnored var catalogRevision: UInt64 = 0
     /// Reads of the pending deletions: begun, and the latest one shown.

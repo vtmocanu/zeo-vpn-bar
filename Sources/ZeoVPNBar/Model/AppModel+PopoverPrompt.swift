@@ -5,9 +5,10 @@ import VPNRuntime
 /// was shown with; a press from before the fields were emptied does nothing.
 extension AppModel {
     /// The password prompt the popover may show for a profile. None while the
-    /// profiles cannot be read: the popover then says that instead.
+    /// profiles cannot be read, also if the last read failed and the earlier
+    /// list is still shown: Enter then opens the main window.
     func popoverPromptIdentity(_ profileID: ProfileID) -> PromptIdentity? {
-        guard storeStatus == .ready, profiles.contains(where: { $0.id == profileID }),
+        guard storeStatus == .ready, catalogIsCurrent, profiles.contains(where: { $0.id == profileID }),
               let identity = promptIdentity(profileID), case .credentials = identity else { return nil }
         return identity
     }
@@ -15,6 +16,12 @@ extension AppModel {
     /// What to say above each field, for the slots that have something to say.
     func promptExplanations(_ profileID: ProfileID, of attemptID: AttemptID) -> [CredentialSlotID: String] {
         promptedSlots(profileID, of: attemptID).reduce(into: [:]) { $0[$1.id] = promptExplanation(profileID, of: attemptID, $1) }
+    }
+
+    /// Whether a saved entry was not used because the server or its pin changed.
+    func promptFollowsServerChange(_ profileID: ProfileID, of attemptID: AttemptID) -> Bool {
+        guard let details = connectionDetails[profileID], details.attemptID == attemptID, let context = details.credentialPrompt else { return false }
+        return promptedSlots(profileID, of: attemptID).contains { context.reasons[$0.id] == .savedForOtherServer }
     }
 
     /// Shows a profile's password prompt in the popover. False when that is not
@@ -65,7 +72,7 @@ extension AppModel {
         return Task {
             let result = await self.answerCredentialPrompt(
                 profileID: profileID, attemptID: attemptID, displayed: displayed, answers: answers,
-                maySend: { session.maySend(submission) }
+                maySend: { session.maySend(submission) && self.popoverPromptIdentity(profileID) == key.identity }
             )
             session.finish(submission, result)
             self.reportTyped(result, for: profileID, startedAt: starts)

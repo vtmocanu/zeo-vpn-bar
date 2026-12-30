@@ -63,6 +63,7 @@ struct PopoverView: View {
         let profile: VPNProfile
         let slots: [CredentialSlotDescriptor]
         let explanations: [CredentialSlotID: String]
+        let serverChanged: Bool
         let remembered: Set<CredentialSlotID>
     }
 
@@ -77,13 +78,14 @@ struct PopoverView: View {
               let profile = model.profiles.first(where: { $0.id == id }) else { return nil }
         let slots = model.promptedSlots(id, of: attempt)
         return Prompt(key: key, profile: profile, slots: slots, explanations: model.promptExplanations(id, of: attempt),
+                      serverChanged: model.promptFollowsServerChange(id, of: attempt),
                       remembered: Set(slots.filter { model.remembersByDefault(attempt, $0) }.map(\.id)))
     }
 
     private func signIn(_ prompt: Prompt) -> some View {
         PopoverPromptView(
             name: DisplayText.sanitize(prompt.profile.displayName), slots: prompt.slots, explanations: prompt.explanations,
-            remembered: prompt.remembered, session: session, promptKey: prompt.key,
+            serverChanged: prompt.serverChanged, remembered: prompt.remembered, session: session, promptKey: prompt.key,
             submit: { model.submitPopover(&$0, for: prompt.slots, remember: $1, from: prompt.key, in: session) },
             cancel: { model.cancelTyped(from: prompt.key, in: session) },
             back: { model.leavePopoverPrompt(from: prompt.key, in: session) },

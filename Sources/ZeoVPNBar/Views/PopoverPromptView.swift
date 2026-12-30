@@ -10,6 +10,7 @@ struct PopoverPromptView: View {
     let slots: [CredentialSlotDescriptor]
     /// Above a field: why it is asked for, and which servers it is for.
     let explanations: [CredentialSlotID: String]
+    let serverChanged: Bool
     let session: PromptSession
     let promptKey: PromptSession.Key
     let submit: (inout [CredentialSlotID: String], Set<CredentialSlotID>) -> Void
@@ -25,7 +26,7 @@ struct PopoverPromptView: View {
     @Environment(\.controlActiveState) private var activity
 
     init(
-        name: String, slots: [CredentialSlotDescriptor], explanations: [CredentialSlotID: String], remembered: Set<CredentialSlotID>,
+        name: String, slots: [CredentialSlotDescriptor], explanations: [CredentialSlotID: String], serverChanged: Bool, remembered: Set<CredentialSlotID>,
         session: PromptSession, promptKey: PromptSession.Key,
         submit: @escaping (inout [CredentialSlotID: String], Set<CredentialSlotID>) -> Void,
         cancel: @escaping () -> Void, back: @escaping () -> Void, shown: @escaping (@escaping () -> Void) -> Void = { _ in }
@@ -33,6 +34,7 @@ struct PopoverPromptView: View {
         self.name = name
         self.slots = slots
         self.explanations = explanations
+        self.serverChanged = serverChanged
         self.session = session
         self.promptKey = promptKey
         self.submit = submit
@@ -50,6 +52,14 @@ struct PopoverPromptView: View {
                 Label("Asked by Zeo VPN Bar on this Mac", systemImage: "lock")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
+                // Outside the part that scrolls: a long list of servers could
+                // move the same words above a field out of sight.
+                if serverChanged {
+                    Text(verbatim: Self.serverChangedText)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(StatusColor.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 // One copy of the fields only, so no ViewThatFits here.
                 CappedHeight(maximum: 300) {
                     ScrollView { fields }
@@ -85,6 +95,8 @@ struct PopoverPromptView: View {
         }
         .onDisappear { entries.removeAll() }
     }
+
+    static let serverChangedText = "The server or its pin changed. If you did not change it, cancel."
 
     private func connect() { submit(&entries, remember) }
 

@@ -1,4 +1,5 @@
 import AppKit
+@testable import ProfileStore
 import SwiftUI
 import Testing
 import VPNCore
@@ -72,25 +73,45 @@ struct PopoverSignInTests {
         #expect(!h.model.openPopoverPrompt(ids[0], in: session) && session.identity == nil)
     }
 
-    @Test("the prompt closes when the profiles can no longer be read, sends nothing, and does not come back by itself", arguments: [true, false])
-    func unreadableProfiles(isListed: Bool) async throws {
+    @Test("the prompt closes when the profiles can no longer be read, sends nothing, and does not come back by itself", arguments: 0..<3)
+    func unreadableProfiles(way: Int) async throws {
         let (h, ids) = try await Self.harness()
         defer { try? FileManager.default.removeItem(at: h.base) }
         let session = Self.session(), profiles = h.model.profiles
         try #require(h.model.openPopoverPrompt(ids[0], in: session))
         let key = try #require(session.key)
-        // Either is enough on its own.
-        if isListed { h.model.storeStatus = .unreadable(.unexpected) } else { h.model.profiles = [] }
+        // Each is enough on its own. In the last one the earlier list stays.
+        switch way {
+        case 0: h.model.storeStatus = .unreadable(.unexpected)
+        case 1: h.model.profiles = []
+        default: h.model.showCatalog(ProfileListing(revision: h.model.catalogRevision, result: .failure(.ioFailure(code: 5))))
+        }
+        #expect(h.model.profiles.isEmpty == (way == 1))
         var entries = Self.typed()
         #expect(h.model.submitPopover(&entries, for: h.model.promptedSlots(ids[0]), remember: [], from: key, in: session) == nil)
         #expect(h.state(ids[0])?.promptedSlots == Self.slots)
         h.model.followPopoverPrompt(session)
         #expect(session.identity == nil)
         #expect(!h.model.openPopoverPrompt(ids[0], in: session))
-        (h.model.storeStatus, h.model.profiles) = (.ready, profiles)
+        (h.model.storeStatus, h.model.profiles, h.model.catalogIsCurrent) = (.ready, profiles, true)
         h.model.followPopoverPrompt(session)
         #expect(session.identity == nil)
         #expect(h.model.openPopoverPrompt(ids[0], in: session))
+    }
+
+    @Test("a press that waits to be sent is withdrawn when the profiles can no longer be read")
+    func unreadableBeforeSending() async throws {
+        let (h, ids) = try await Self.harness()
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let session = Self.session()
+        try #require(h.model.openPopoverPrompt(ids[0], in: session))
+        var entries = Self.typed()
+        let task = try #require(h.model.submitPopover(&entries, for: h.model.promptedSlots(ids[0]), remember: [], from: try #require(session.key), in: session))
+        // The task has not begun: nothing was awaited since the press.
+        h.model.catalogReadFailed()
+        await task.value
+        #expect(session.result.refusal == .signInInterrupted(partlySent: false))
+        #expect(h.state(ids[0])?.promptedSlots == Self.slots)
     }
 
     // MARK: What a press sends
@@ -238,8 +259,6 @@ struct PopoverSignInTests {
             + "If you did not change it, cancel. You sign in at: vpn.example.net:443.")
         #expect(h.model.promptExplanations(a.id, of: AttemptID()).isEmpty)
 
-        // The live popover is as high as a prompt with exactly these texts and
-        // no tick, and higher than one without them.
         final class Seen { var session: PromptSession? }
         let seen = Seen(), window = Watched.window()
         defer { window.close() }
@@ -250,22 +269,38 @@ struct PopoverSignInTests {
         #expect(await eventually { seen.session?.closingIsWatched == true })
         let session = try #require(seen.session), slots = h.model.promptedSlots(a.id)
         try #require(h.model.openPopoverPrompt(a.id, in: session))
-        let key = try #require(session.key)
-        func height(_ texts: [CredentialSlotID: String]) -> CGFloat {
-            NSHostingView(rootView: PopoverPromptView(
-                name: UIFixtures.nameA, slots: slots, explanations: texts, remembered: [], session: session, promptKey: key,
-                submit: { _, _ in }, cancel: {}, back: {}
-            ).frame(width: PopoverContentView.width)).fittingSize.height
-        }
-        #expect(height(explanations) > height([:]))
         #expect(await eventually {
             hosting.layoutSubtreeIfNeeded()
-            return CredentialEntryIdentityTests.secureFields(hosting).count == slots.count && hosting.fittingSize.height == height(explanations)
+            return CredentialEntryIdentityTests.secureFields(hosting).count == slots.count
         })
-        #expect(slots.allSatisfy { !h.model.remembersByDefault(attempt, $0) })
+        let shown = ShownElements(hosting), explanation = try #require(explanations[login])
+        #expect(shown.texts.contains(PopoverPromptView.serverChangedText) && shown.texts.contains(explanation))
+        #expect(shown.hints.contains(explanation))
+        let ticks = shown.ticks
+        #expect(ticks.count == slots.count { $0.persistencePolicy == .allowed } && ticks.allSatisfy { !$0 })
     }
 
-    @Test("with 16 long server names the text scrolls: the popover stays small and every field can be reached")
+    /// What a view tells VoiceOver.
+    @MainActor
+    private struct ShownElements {
+        private(set) var texts: [String] = []
+        private(set) var hints: [String] = []
+        /// Whether each checkbox is ticked.
+        private(set) var ticks: [Bool] = []
+
+        init(_ view: NSView) { visit(view) }
+
+        private mutating func visit(_ element: Any) {
+            guard let element = element as? any NSAccessibilityProtocol else { return }
+            if let text = element.accessibilityValue() as? String { texts.append(text) }
+            if let label = element.accessibilityLabel() { texts.append(label) }
+            if let hint = element.accessibilityHelp() { hints.append(hint) }
+            if element.accessibilityRole() == .checkBox { ticks.append((element.accessibilityValue() as? NSNumber)?.boolValue ?? true) }
+            for child in element.accessibilityChildren() ?? [] { visit(child) }
+        }
+    }
+
+    @Test("with 16 long server names the text scrolls, the warning does not, and every field can be reached")
     func manyServers() throws {
         let endpoints = try (1...16).map { try VPNEndpoint(host: "gateway-\($0).a-rather-long-name-for-a-region.example.com", port: 8443) }
         let slot = try CredentialSlotDescriptor(id: Self.slots[0], kind: .password, persistencePolicy: .allowed, label: "Password")
@@ -273,10 +308,16 @@ struct PopoverSignInTests {
         let session = PromptSession(surface: .popover) {}, window = Watched.window()
         defer { window.close() }
         session.show(.credentials(ProfileID(), AttemptID()))
-        let hosting = NSHostingView(rootView: PopoverPromptView(
-            name: "Profile A", slots: [slot], explanations: [slot.id: text], remembered: [], session: session,
-            promptKey: try #require(session.key), submit: { _, _ in }, cancel: {}, back: {}
-        ).frame(width: PopoverContentView.width))
+        let key = try #require(session.key)
+        func prompt(serverChanged: Bool) -> NSHostingView<some View> {
+            NSHostingView(rootView: PopoverPromptView(
+                name: "Profile A", slots: [slot], explanations: [slot.id: text], serverChanged: serverChanged, remembered: [], session: session,
+                promptKey: key, submit: { _, _ in }, cancel: {}, back: {}
+            ).frame(width: PopoverContentView.width))
+        }
+        let hosting = prompt(serverChanged: true)
+        // The scrolling part is at its limit, so the warning has a place of its own.
+        #expect(hosting.fittingSize.height > prompt(serverChanged: false).fittingSize.height)
         window.contentView = hosting
         window.setContentSize(hosting.fittingSize)
         hosting.layoutSubtreeIfNeeded()
@@ -370,7 +411,7 @@ struct PopoverSignInTests {
         session.show(.credentials(ProfileID(), AttemptID()))
         let slot = try CredentialSlotDescriptor(id: Self.slots[0], kind: .password, persistencePolicy: .allowed, label: "Password")
         let hosting = NSHostingView(rootView: PopoverPromptView(
-            name: "Profile A", slots: [slot], explanations: [:], remembered: [], session: session, promptKey: try #require(session.key),
+            name: "Profile A", slots: [slot], explanations: [:], serverChanged: false, remembered: [], session: session, promptKey: try #require(session.key),
             submit: { _, _ in }, cancel: {}, back: {}
         ))
         window.contentView = hosting
