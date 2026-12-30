@@ -1,0 +1,224 @@
+import COpenVPN
+import Darwin
+import Foundation
+import VPNCore
+
+public enum OpenVPNConnectionEnd: Equatable, Sendable {
+    case stopped, invalidConfiguration, unreachable
+    /// Nothing came back. A wrong TLS key looks the same from here.
+    case noAnswer
+    case serverCertificate, clientCertificate, signInRejected, challenge, noCommonCipher, compression
+    case serverTooOld, invalidNetworkSettings, endedByServer, handshake, other
+
+    init(_ end: copenvpn_end) {
+        self = switch end {
+        case COPENVPN_END_STOPPED: .stopped
+        case COPENVPN_END_INVALID_CONFIGURATION: .invalidConfiguration
+        case COPENVPN_END_UNREACHABLE: .unreachable
+        case COPENVPN_END_NO_ANSWER: .noAnswer
+        case COPENVPN_END_SERVER_CERTIFICATE: .serverCertificate
+        case COPENVPN_END_CLIENT_CERTIFICATE: .clientCertificate
+        case COPENVPN_END_SIGN_IN: .signInRejected
+        case COPENVPN_END_CHALLENGE: .challenge
+        case COPENVPN_END_CIPHER: .noCommonCipher
+        case COPENVPN_END_COMPRESSION: .compression
+        case COPENVPN_END_SERVER_TOO_OLD: .serverTooOld
+        case COPENVPN_END_NETWORK_SETTINGS: .invalidNetworkSettings
+        case COPENVPN_END_SERVER_ENDED: .endedByServer
+        case COPENVPN_END_HANDSHAKE: .handshake
+        default: .other
+        }
+    }
+}
+
+public struct OpenVPNProtection: Equatable, Sendable {
+    public let cipher: OpenVPNStart.Cipher
+    /// Nil when the cipher needs no digest.
+    public let digest: OpenVPNStart.Digest?
+    /// The server may send compressed packets.
+    public let unpacksCompression: Bool
+}
+
+public enum OpenVPNConnectionEvent: Equatable, Sendable {
+    case waiting, answered, reconnecting
+    case network(OpenVPNNetworkReport, OpenVPNProtection)
+    case connected
+}
+
+/// One connection. `run` blocks its thread until the end; `stop` may come from
+/// any other thread, also before `run`.
+public final class OpenVPNConnection: @unchecked Sendable {
+    // The library's thread owns everything but `session`, which never changes.
+    private var session: OpaquePointer!
+    private let start: Limits
+    private let tunnel: Int32
+    private let onEvent: (OpenVPNConnectionEvent) -> Void
+    private var collector: NetworkCollector
+    private var protection: OpenVPNProtection?
+    private var accepted: OpenVPNNetworkReport?
+
+    private struct Limits {
+        let gateway: IPAddressLiteral
+        let allowsCBC: Bool
+        let allowsCompression: Bool
+    }
+
+    /// `tunnel` stays the caller's: the library gets a copy for each use.
+    /// Every packet on it has the four-byte header of a macOS utun. `onEvent`
+    /// is called on the thread of `run`.
+    public init?(gateway: IPAddressLiteral, allowsCBC: Bool, allowsCompression: Bool, tunnel: Int32,
+                 onEvent: @escaping (OpenVPNConnectionEvent) -> Void) {
+        start = Limits(gateway: gateway, allowsCBC: allowsCBC, allowsCompression: allowsCompression)
+        self.tunnel = tunnel
+        self.onEvent = onEvent
+        collector = NetworkCollector(gateway: gateway)
+        var callbacks = Self.callbacks
+        callbacks.context = Unmanaged.passUnretained(self).toOpaque()
+        guard let created = copenvpn_create(&callbacks) else { return nil }
+        session = created
+    }
+
+    deinit { if let session { copenvpn_free(session) } }
+
+    public func stop() { copenvpn_stop(session) }
+
+    public func run(_ request: consuming OpenVPNStart) -> OpenVPNConnectionEnd {
+        guard request.address == start.gateway, request.allowsCBC == start.allowsCBC,
+              (request.compression != nil) == start.allowsCompression,
+              let configuration = try? ConfigurationWriter.write(request)
+        else { return .invalidConfiguration }
+        var username = request.username ?? ""
+        let timeout = request.connectTimeoutSeconds
+        let end = configuration.withUnsafeBytes { configuration in
+            username.withUTF8 { username in
+                request.password.withOptionalBytes { password in
+                    request.clientKeyPassphrase.withOptionalBytes { passphrase in
+                        var options = copenvpn_options()
+                        options.configuration = Self.view(configuration)
+                        options.username = Self.view(UnsafeRawBufferPointer(username))
+                        options.password = Self.view(password)
+                        options.key_passphrase = Self.view(passphrase)
+                        options.allow_cbc = start.allowsCBC
+                        options.allow_compression = start.allowsCompression
+                        options.connect_timeout_seconds = timeout
+                        return copenvpn_run(session, &options)
+                    }
+                }
+            }
+        }
+        return OpenVPNConnectionEnd(end)
+    }
+
+    private static func view(_ bytes: UnsafeRawBufferPointer) -> copenvpn_bytes {
+        copenvpn_bytes(bytes: bytes.baseAddress?.assumingMemoryBound(to: CChar.self), count: bytes.count)
+    }
+
+    // MARK: Calls from the library
+
+    private static func connection(_ context: UnsafeMutableRawPointer?) -> OpenVPNConnection {
+        Unmanaged<OpenVPNConnection>.fromOpaque(context!).takeUnretainedValue()
+    }
+
+    private static let callbacks = copenvpn_callbacks(
+        context: nil,
+        state: { context, state in
+            let connection = connection(context)
+            switch state {
+            case COPENVPN_STATE_WAITING: connection.onEvent(.waiting)
+            case COPENVPN_STATE_ANSWERED: connection.onEvent(.answered)
+            case COPENVPN_STATE_CONNECTED: connection.onEvent(.connected)
+            case COPENVPN_STATE_RECONNECTING: connection.onEvent(.reconnecting)
+            default: break
+            }
+        },
+        begin: { context in
+            let connection = connection(context)
+            connection.collector = NetworkCollector(gateway: connection.start.gateway)
+            connection.protection = nil
+            return true
+        },
+        server: { context, address, isIPv6 in
+            !isIPv6 && connection(context).collector.isServer(String(cString: address!))
+        },
+        address: { context, address, prefix, isIPv6 in
+            connection(context).collector.address(String(cString: address!), prefix: Int(prefix), isIPv6: isIPv6)
+        },
+        route: { context, address, prefix, isIPv6, isExcluded in
+            connection(context).collector.route(
+                String(cString: address!), prefix: Int(prefix), isIPv6: isIPv6, isExcluded: isExcluded)
+        },
+        default_route: { context, _, _ in connection(context).collector.defaultRoute() },
+        dns_server: { context, address in connection(context).collector.dnsServer(String(cString: address!)) },
+        dns_domain: { context, domain in
+            connection(context).collector.dnsDomain(String(cString: domain!))
+            return true
+        },
+        mtu: { context, mtu in connection(context).collector.setMTU(Int(mtu)) },
+        omitted: { context, what in
+            let connection = connection(context)
+            switch what {
+            case COPENVPN_OMITTED_ROUTE: connection.collector.omittedRoute()
+            case COPENVPN_OMITTED_DNS: connection.collector.omittedDNS()
+            default: connection.collector.omittedOther()
+            }
+        },
+        protection: { context, cipher, digest, compression in
+            connection(context).accept(
+                cipher: String(cString: cipher!), digest: String(cString: digest!), compression: String(cString: compression!))
+        },
+        establish: { context in connection(context).establish() }
+    )
+
+    /// The push limits should have refused all of this before. Looked at once
+    /// more, because a server without negotiation pushes no cipher at all.
+    static func protection(
+        cipher: String, digest: String, compression: String, allowsCBC: Bool, allowsCompression: Bool
+    ) -> OpenVPNProtection? {
+        guard let cipher = OpenVPNStart.Cipher(rawValue: cipher), allowsCBC || !cipher.isCBC else { return nil }
+        let knownDigest = OpenVPNStart.Digest(rawValue: digest)
+        guard cipher.isCBC ? knownDigest != nil : digest.isEmpty else { return nil }
+        let unpacks: Bool
+        switch compression {
+        case "", "COMP_STUBv2": unpacks = false
+        case "LZO_STUB", "COMP_STUB":
+            guard allowsCompression else { return nil }
+            unpacks = false
+        case "LZO", "LZO_SWAP", "LZ4", "LZ4v2", "ANY", "ANY_LZO":
+            guard allowsCompression else { return nil }
+            unpacks = true
+        default: return nil
+        }
+        return OpenVPNProtection(cipher: cipher, digest: knownDigest, unpacksCompression: unpacks)
+    }
+
+    private func accept(cipher: String, digest: String, compression: String) -> Bool {
+        protection = Self.protection(
+            cipher: cipher, digest: digest, compression: compression,
+            allowsCBC: start.allowsCBC, allowsCompression: start.allowsCompression)
+        return protection != nil
+    }
+
+    /// The settings of a connection are fixed when it is first established. If
+    /// a reconnect or a later message of the server brings others, the attempt
+    /// ends, and a new start gets them through all checks again.
+    private func establish() -> Int32 {
+        guard let protection, let report = try? collector.report() else { return -1 }
+        if let accepted {
+            guard accepted == report else { return -1 }
+        } else {
+            accepted = report
+            onEvent(.network(report, protection))
+        }
+        return fcntl(tunnel, F_DUPFD_CLOEXEC, 3)
+    }
+}
+
+extension Optional where Wrapped == SecretBytes {
+    /// An empty view when there is no secret.
+    borrowing func withOptionalBytes<Result>(_ body: (UnsafeRawBufferPointer) -> Result) -> Result {
+        switch self {
+        case .none: body(UnsafeRawBufferPointer(start: nil, count: 0))
+        case .some(let bytes): bytes.withUnsafeBytes(body)
+        }
+    }
+}
