@@ -107,7 +107,7 @@ struct RoundTwoTests {
             #expect(await h.awaitState(a.id) { $0.promptedSlots.first == slot })
             var entry = UIFixtures.certificateSentinel
             guard let secret = SecretEntry.take(&entry) else { return }
-            await h.model.submitCredential(profileID: a.id, slotID: slot, secret: secret, remember: false)?.value
+            await h.model.answer(a.id, slot: slot, secret: secret, remember: false)
         }
         #expect(await eventually { h.engine.session(attempt) != nil })
         h.engine.send(.authenticationRejected, to: attempt)

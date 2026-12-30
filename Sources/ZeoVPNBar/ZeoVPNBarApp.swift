@@ -30,16 +30,36 @@ public struct ZeoVPNBarApplication: App {
     }
 }
 
+/// Shows the main window when the running app is opened again, as from Finder,
+/// Spotlight or the Dock. The system's own answer opens no window for an app
+/// whose first scene is a menu bar item.
+@MainActor
+class ReopeningDelegate: NSObject, NSApplicationDelegate {
+    /// The model whose window is shown.
+    var shownModel: AppModel? { nil }
+
+    /// Also with a visible window: that can be the popover, or a main window
+    /// behind those of another app. False: nothing is left for the system to do.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        shownModel?.reopensMainWindow = true
+        return false
+    }
+}
+
 /// Owns the app model and starts it after launch.
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: ReopeningDelegate {
     let model = AppModel(dependencies: AppComposition.production())
+    override var shownModel: AppModel? { model }
     private var control: AppControlEndpoint?
+    private lazy var pauses = SystemPauseObserver { [model] in model.emptyTypedText(for: $0) }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.letEverySheetEnd()
         model.notifications.activate { [model] in model.openFromNotification($0) }
         control = AppControlEndpoint.start(model: model, location: ControlEndpointLocation.standard())
+        // Without word of sleep, typed text is still emptied on a screen lock.
+        _ = pauses.start()
         Task { await model.start() }
     }
 

@@ -22,9 +22,7 @@ struct CredentialTests {
             Issue.record("entry refused")
             return
         }
-        let task = h.model.submitCredential(profileID: id, slotID: slot, secret: secret, remember: remember)
-        #expect(task != nil)
-        await task?.value
+        #expect(await h.model.answer(id, slot: slot, secret: secret, remember: remember) == CredentialAnswerResult())
     }
 
     private static func copyCount(_ h: UIHarness) -> Int {
@@ -306,7 +304,7 @@ struct CredentialEntryIdentityTests {
         }
     }
 
-    private static func secureFields(_ view: NSView) -> [NSSecureTextField] {
+    static func secureFields(_ view: NSView) -> [NSSecureTextField] {
         (view as? NSSecureTextField).map { [$0] } ?? view.subviews.flatMap(secureFields)
     }
 
@@ -362,8 +360,7 @@ struct CredentialEntryIdentityTests {
 
         var entry = UIFixtures.loginSentinel
         guard let secret = SecretEntry.take(&entry) else { Issue.record("entry refused"); return }
-        #expect(h.model.submitCredential(profileID: a.id, attemptID: first, slotID: slot, secret: secret, remember: false) == nil)
-        #expect(h.model.profileMessages[a.id] == .promptNoLongerActive)
+        #expect(await h.model.answer(a.id, attempt: first, slot: slot, secret: secret, remember: false).refusal == .promptNoLongerActive)
         #expect(h.state(a.id)?.attemptID == second)
         #expect(h.state(a.id)?.promptedSlots.contains(slot) == true)
     }

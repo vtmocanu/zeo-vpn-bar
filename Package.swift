@@ -256,6 +256,8 @@ let package = Package(
             dependencies: [
                 "ZeoVPNHelperCore", "EngineRunnerProtocol", "RunnerTrust", "PrivilegedIPC", "PrivilegedIPCCodec",
                 "VPNCore", "FixtureDNSRecord", "FixtureRecordFileCases",
+                // The app's reading of the helper's route report, held against the helper's own plan.
+                "VPNRuntime",
             ]
         ),
         .testTarget(

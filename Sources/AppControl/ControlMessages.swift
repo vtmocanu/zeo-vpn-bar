@@ -11,9 +11,11 @@ public struct ControlRequest: Equatable, Sendable {
         /// state until it is final.
         case disconnect
         /// Creates one profile exactly as the editor's Save does (PRD #14).
-        /// The only operation that changes persistent data; it carries no
-        /// secret.
+        /// It carries no secret.
         case createProfile
+        /// Gives one profile another name and changes nothing else of it
+        /// (issue #86).
+        case renameProfile
         /// Registers the helper exactly as the Helper page's Install
         /// Helper does, then streams helper states until it is ready, needs
         /// approval, or fails (PRD #17).
@@ -66,6 +68,8 @@ public struct ControlRequest: Equatable, Sendable {
     public let follow: Bool
     /// For `createProfile`, and only for it: the profile to create.
     public let profileSpec: ControlProfileSpec?
+    /// For `renameProfile`, and only for it: the new name as typed.
+    public let newName: String?
     /// For `status`, and only for it: read the helper afresh before
     /// answering, instead of answering the app's last published reading. It
     /// only reads: nothing is registered, installed or removed.
@@ -81,8 +85,9 @@ public struct ControlRequest: Equatable, Sendable {
 
     public init(
         operation: Operation, profile: String? = nil, follow: Bool = false, profileSpec: ControlProfileSpec? = nil,
-        refresh: Bool = false, attempt: String? = nil
+        refresh: Bool = false, attempt: String? = nil, newName: String? = nil
     ) {
+        self.newName = newName
         self.operation = operation
         self.profile = profile
         self.follow = follow
@@ -192,7 +197,22 @@ public struct ControlProfileCreated: Codable, Equatable, Sendable {
     }
 }
 
-/// One field the app refused when creating a profile, in the editor's
+/// A renamed profile.
+public struct ControlProfileRenamed: Codable, Equatable, Sendable {
+    public let id: String
+    /// The name as saved, after the editor's normalization.
+    public let name: String
+    /// As in ``ControlProfileCreated/nameShared``.
+    public let nameShared: Bool
+
+    public init(id: String, name: String, nameShared: Bool) {
+        self.id = id
+        self.name = name
+        self.nameShared = nameShared
+    }
+}
+
+/// One field the app refused when creating or renaming a profile, in the editor's
 /// wording. The rejected value is never echoed.
 public struct ControlFieldError: Codable, Equatable, Sendable {
     /// `name`, `endpoints`, `host`, `port`, `duplicateEndpoint`, `username`,
@@ -230,16 +250,19 @@ public enum ControlErrorCode: String, CaseIterable, Codable, Sendable {
     case notReady
     /// The request timed out before it was complete.
     case timedOut
-    /// Create: one or more values failed the editor's validation; see
+    /// Create, rename: one or more values failed the editor's validation; see
     /// ``ControlError/fieldErrors``. Nothing was written.
     case invalidProfile
     /// Create: the app will not create a profile now (editing is blocked or
     /// the profile limit is reached); ``ControlError/message`` says why.
     /// Nothing was written.
     case profileCreationRefused
-    /// Create: saving failed after it may have started, so the profile may or
-    /// may not exist.
+    /// Create, rename: saving failed after it may have started, so the
+    /// profile may or may not exist, or have the new name.
     case profileSaveFailed
+    /// Rename: the app will not rename the profile now;
+    /// ``ControlError/message`` says why. Nothing was written.
+    case profileRenameRefused
 }
 
 /// One profile's runtime state as an action reports it.
@@ -732,6 +755,8 @@ public enum ControlResponse: Equatable, Sendable {
     case followEnd
     /// The whole answer to a `createProfile`.
     case profileCreated(ControlProfileCreated)
+    /// The whole answer to a `renameProfile`.
+    case profileRenamed(ControlProfileRenamed)
     /// Opens a helper operation's answer with the helper's status when it
     /// was taken. Sent before the operation awaits anything.
     case helperBegin(ControlHelperState)

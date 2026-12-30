@@ -90,9 +90,7 @@ struct CompositionTests {
                 return
             }
             #expect(entry.isEmpty)
-            let task = h.model.submitCredential(profileID: profile.id, slotID: slot, secret: secret, remember: false)
-            #expect(task != nil)
-            await task?.value
+            #expect(await h.model.answer(profile.id, slot: slot, secret: secret, remember: false) == CredentialAnswerResult())
         }
 
         #expect(await eventually { h.engine.session(attemptID)?.matches.count == 3 })
@@ -177,8 +175,7 @@ struct CompositionTests {
             return
         }
 
-        let task = h.model.submitCredential(profileID: profile.id, slotID: FakeEngineAdapter.loginPassword, secret: secret, remember: false)
-        #expect(task == nil)
-        #expect(h.model.profileMessages[profile.id] == .promptNoLongerActive)
+        let result = await h.model.answer(profile.id, slot: FakeEngineAdapter.loginPassword, secret: secret, remember: false)
+        #expect(result.refusal == .promptNoLongerActive)
     }
 }

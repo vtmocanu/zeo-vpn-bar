@@ -53,6 +53,9 @@ extension AppModel {
             // Answered by ``controlCreateProfile(_:stillWanted:)``, which
             // awaits the store; the handler routes it there.
             return .refusal(ControlError(.malformedRequest))
+        case .renameProfile:
+            // Answered by ``controlRenameProfile(_:to:stillWanted:)``, as above.
+            return .refusal(ControlError(.malformedRequest))
         case .helperRemove:
             return controlHelperRemove()
         case .helperInstall:
@@ -78,7 +81,9 @@ extension AppModel {
 
     /// An exact profile ID, else an exact display name that only one
     /// profile has.
-    func resolveControlProfile(_ selector: String) -> ControlProfileResolution {
+    func resolveControlProfile(_ selector: String) -> ControlProfileResolution { Self.resolve(selector, in: profiles) }
+
+    nonisolated static func resolve(_ selector: String, in profiles: [VPNProfile]) -> ControlProfileResolution {
         if let id = ProfileID(rawValue: selector), let profile = profiles.first(where: { $0.id == id }) {
             return .found(profile)
         }
@@ -348,6 +353,12 @@ struct AppControlHandler: ControlRequestHandling {
         if request.operation == .createProfile {
             guard let spec = request.profileSpec else { return .refusal(ControlError(.malformedRequest)) }
             return await model.controlCreateProfile(spec, stillWanted: stillWanted)
+        }
+        if request.operation == .renameProfile {
+            guard let selector = request.profile, let newName = request.newName else {
+                return .refusal(ControlError(.malformedRequest))
+            }
+            return await model.controlRenameProfile(selector, to: newName, stillWanted: stillWanted)
         }
         if request.operation == .quitGuarded {
             guard let attempt = request.attempt else { return .refusal(ControlError(.malformedRequest)) }
