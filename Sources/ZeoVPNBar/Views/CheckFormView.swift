@@ -17,7 +17,8 @@ struct CheckFormView: View {
     @State private var failure: ChecksModel.Problem?
     @Environment(\.dismiss) private var dismiss
     @Environment(QuitSheet.self) private var quitSheet: QuitSheet?
-    private let opened: CheckForm
+    /// Kept with `form`: a new value of this view must not move what it is compared with.
+    @State private var opened: CheckForm
 
     private enum Trial: Equatable {
         case none
@@ -28,7 +29,8 @@ struct CheckFormView: View {
     init(model: ChecksModel, check: CheckDefinition?) {
         self.model = model
         self.check = check
-        opened = check.map(CheckForm.init) ?? CheckForm()
+        let opened = check.map { CheckForm($0) } ?? CheckForm(schedule: model.newCheckSchedule)
+        _opened = State(initialValue: opened)
         _form = State(initialValue: opened)
     }
 
@@ -107,8 +109,7 @@ struct CheckFormView: View {
                 }
                 EditorGroup(title: "Run") {
                     Picker("Run", selection: $form.schedule) {
-                        Text(verbatim: CheckForm.title(nil as CheckDefinition.Schedule?)).tag(nil as CheckDefinition.Schedule?)
-                        ForEach(CheckDefinition.Schedule.allCases, id: \.self) { Text(verbatim: CheckForm.title($0)).tag(Optional($0)) }
+                        CheckScheduleChoices()
                     }
                     .labelsHidden()
                     .fixedSize()
@@ -219,5 +220,13 @@ struct CheckFormView: View {
             saving = false
             if failure == nil { dismiss() }
         }
+    }
+}
+
+/// The choices of a picker for a schedule.
+struct CheckScheduleChoices: View {
+    var body: some View {
+        Text(verbatim: CheckForm.title(nil as CheckDefinition.Schedule?)).tag(nil as CheckDefinition.Schedule?)
+        ForEach(CheckDefinition.Schedule.allCases, id: \.self) { Text(verbatim: CheckForm.title($0)).tag(Optional($0)) }
     }
 }

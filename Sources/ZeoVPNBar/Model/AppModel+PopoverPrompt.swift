@@ -1,0 +1,88 @@
+import VPNCore
+import VPNRuntime
+
+/// Sign-in in the popover. Each function gets the key that the pressed button
+/// was shown with; a press from before the fields were emptied does nothing.
+extension AppModel {
+    /// The password prompt the popover may show for a profile. None while the
+    /// profiles cannot be read, also if the last read failed and the earlier
+    /// list is still shown: Enter then opens the main window.
+    func popoverPromptIdentity(_ profileID: ProfileID) -> PromptIdentity? {
+        guard storeStatus == .ready, catalogIsCurrent, profiles.contains(where: { $0.id == profileID }),
+              let identity = promptIdentity(profileID), case .credentials = identity else { return nil }
+        return identity
+    }
+
+    /// What to say above each field, for the slots that have something to say.
+    func promptExplanations(_ profileID: ProfileID, of attemptID: AttemptID) -> [CredentialSlotID: String] {
+        promptedSlots(profileID, of: attemptID).reduce(into: [:]) { $0[$1.id] = promptExplanation(profileID, of: attemptID, $1) }
+    }
+
+    /// Whether a saved entry was not used because the server or its pin changed.
+    func promptFollowsServerChange(_ profileID: ProfileID, of attemptID: AttemptID) -> Bool {
+        guard let details = connectionDetails[profileID], details.attemptID == attemptID, let context = details.credentialPrompt else { return false }
+        return promptedSlots(profileID, of: attemptID).contains { context.reasons[$0.id] == .savedForOtherServer }
+    }
+
+    /// Shows a profile's password prompt in the popover. False when that is not
+    /// offered or nothing is asked for; the main window is the place then.
+    func openPopoverPrompt(_ profileID: ProfileID, in session: PromptSession) -> Bool {
+        guard offersPopoverSignIn(in: session), let identity = popoverPromptIdentity(profileID) else { return false }
+        session.show(identity)
+        watch(session)
+        return true
+    }
+
+    /// Closes the popover's prompt when its attempt no longer asks for it, the
+    /// profiles can no longer be read, or sign-in is no longer offered there.
+    func followPopoverPrompt(_ session: PromptSession) {
+        guard case .credentials(let profileID, _)? = session.identity else { return }
+        if !offersPopoverSignIn(in: session) || popoverPromptIdentity(profileID) != session.identity { session.show(nil) }
+    }
+
+    /// Submits every field of the prompt in one go; all of them must be filled.
+    @discardableResult
+    func submitPopover(
+        _ entries: inout [CredentialSlotID: String],
+        for slots: [CredentialSlotDescriptor],
+        remember: Set<CredentialSlotID>,
+        from key: PromptSession.Key,
+        in session: PromptSession
+    ) -> Task<Void, Never>? {
+        guard session.accepts(key), case .credentials(let profileID, let attemptID) = key.identity else {
+            // Only for its notice.
+            _ = session.begin(key)
+            return nil
+        }
+        let displayed = Set(slots.map(\.id))
+        let isOpen = popoverPromptIdentity(profileID) == key.identity
+        guard isOpen, offersPopoverSignIn(in: session), displayed == Set(promptedSlots(profileID, of: attemptID).map(\.id)) else {
+            session.refusePress(ended: !isOpen)
+            return nil
+        }
+        guard slots.allSatisfy({ entries[$0.id]?.isEmpty == false }) else { return nil }
+        // Before `begin`, which replaces the fields.
+        let (answers, tooLong) = SecretEntry.takeAll(&entries, for: slots, remember: remember)
+        guard tooLong.isEmpty else {
+            for slot in tooLong { session.refuse(slot, .secretTooLong) }
+            return nil
+        }
+        guard let submission = session.begin(key) else { return nil }
+        let starts = attemptsStarted[profileID, default: 0]
+        return Task {
+            let result = await self.answerCredentialPrompt(
+                profileID: profileID, attemptID: attemptID, displayed: displayed, answers: answers,
+                maySend: { session.maySend(submission) && self.popoverPromptIdentity(profileID) == key.identity }
+            )
+            session.finish(submission, result)
+            self.reportTyped(result, for: profileID, startedAt: starts)
+        }
+    }
+
+    /// Goes back to the list; the attempt keeps waiting.
+    func leavePopoverPrompt(from key: PromptSession.Key, in session: PromptSession) {
+        guard session.key == key else { return }
+        session.clear(.otherRow)
+        session.show(nil)
+    }
+}

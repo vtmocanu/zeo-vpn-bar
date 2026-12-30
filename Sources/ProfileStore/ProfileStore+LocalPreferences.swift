@@ -41,6 +41,14 @@ extension ProfileStore {
 
     /// A failure can still leave the new value on disk, as with
     /// ``setReconnectAutomatically(_:for:)``.
+    public func setNewCheckSchedule(_ schedule: CheckDefinition.Schedule?) throws {
+        var tree = pruned(try editableLocalPreferences())
+        tree.newCheckSchedule = schedule
+        try persistLocalPreferences(tree)
+    }
+
+    /// A failure can still leave the new value on disk, as with
+    /// ``setReconnectAutomatically(_:for:)``.
     public func setHiddenInPopup(_ value: Bool, for profileID: ProfileID) throws {
         guard try profile(id: profileID) != nil else { throw ProfileStoreError.profileNotFound }
         var tree = pruned(try editableLocalPreferences())

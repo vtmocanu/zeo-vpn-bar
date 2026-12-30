@@ -20,6 +20,12 @@ enum AccessibilityRole: String {
     case livePermissions = "--live-permissions"
     case liveCheck = "--live-check"
     case liveRehearsal = "--live-rehearsal"
+    /// Closes the popover in every known way while a password is typed in it, on
+    /// a stand-in. With "person" only the cases that need one: Command-Tab, by which
+    /// another app comes to the front, and Mission Control.
+    case signInCheck = "--sign-in-check"
+    case signInHost = "--sign-in-host"
+    case signInOther = "--sign-in-other"
     case rehearsalHost = "--rehearsal-host"
     case rehearsalTool = "--rehearsal-tool"
 }
@@ -82,6 +88,17 @@ do {
         guard CommandLine.arguments.count == 2 || CommandLine.arguments.count == 3 && CommandLine.arguments[2].hasPrefix("/") else { exit(64) }
         setvbuf(stdout, nil, _IOLBF, 0)
         exit(LiveCheck.rehearse(evidence: CommandLine.arguments.count == 3 ? URL(fileURLWithPath: CommandLine.arguments[2]) : nil).rawValue)
+    case .signInCheck:
+        let person = CommandLine.arguments.dropFirst(2) == ["person"]
+        guard CommandLine.arguments.count == 2 || person else { exit(64) }
+        setvbuf(stdout, nil, _IOLBF, 0)
+        exit(LiveCheck.signIn(person: person).rawValue)
+    case .signInHost:
+        guard CommandLine.arguments.count == 3, CommandLine.arguments[2].hasPrefix("/") else { exit(64) }
+        try runSignInHost(RehearsalFolder(url: URL(fileURLWithPath: CommandLine.arguments[2])))
+    case .signInOther:
+        guard CommandLine.arguments.count == 2 else { exit(64) }
+        try runSignInOther()
     case .rehearsalHost:
         guard CommandLine.arguments.count == 3, CommandLine.arguments[2].hasPrefix("/") else { exit(64) }
         try runRehearsalHost(RehearsalFolder(url: URL(fileURLWithPath: CommandLine.arguments[2])))

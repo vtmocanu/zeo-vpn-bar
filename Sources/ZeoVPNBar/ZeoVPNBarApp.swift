@@ -70,14 +70,24 @@ final class AppDelegate: ReopeningDelegate {
         super.init()
     }
 
+    /// macOS can deliver the open event before or after this.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        noteLaunchMark()
+    }
+
+    private func noteLaunchMark() {
+        guard model.openedAtLogin == nil else { return }
+        model.openedAtLogin = LaunchMark.openedAtLogin(NSAppleEventManager.shared().currentAppleEvent)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        noteLaunchMark()
         NSApplication.shared.letEverySheetEnd()
         Task.detached { DemoFolder.removeLeftOvers() }
         // Of a notification that still arrives during the demo, this gets nil.
         model.notifications.activate { [shown] in shown.model.openFromNotification($0) }
         control = AppControlEndpoint.start(model: model, location: ControlEndpointLocation.standard())
-        // Without word of sleep, typed text is still emptied on a screen lock.
-        _ = pauses.start()
+        model.sleepIsReported = pauses.start()
         Task { await model.start() }
     }
 

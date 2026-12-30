@@ -64,6 +64,11 @@ final class AppModel {
     var isStopped: Bool { stopping != nil }
     /// The open surfaces that may hold typed text; see ``watch(_:)``.
     @ObservationIgnored var promptSessions: [WeakPromptSession] = []
+    /// Whether the system tells the app about sleep; see ``offersPopoverSignIn(in:)``.
+    var sleepIsReported = false
+    /// Off until every way of closing the popover is proven to empty its fields
+    /// (PRD #45). Nothing in the app sets it.
+    var popoverSignInIsProven = false
     @ObservationIgnored private var started = false
 
     // MARK: Store
@@ -79,7 +84,7 @@ final class AppModel {
     /// failed; see `showPendingDeletions`.
     var settledSidebar: SettledSidebar?
     /// The last read of the profiles succeeded.
-    @ObservationIgnored var catalogIsCurrent = false
+    var catalogIsCurrent = false
     /// The store's revision of the last answer about the profiles that counted.
     @ObservationIgnored var catalogRevision: UInt64 = 0
     /// Reads of the pending deletions: begun, and the latest one shown.
@@ -217,6 +222,8 @@ final class AppModel {
 
     // MARK: Open at login
 
+    /// See ``LaunchMark``.
+    @ObservationIgnored var openedAtLogin: Bool?
     /// What macOS reported last; nil before the first read.
     var loginItemStatus: LoginItemStatus?
     var loginItemIsChanging = false
@@ -442,10 +449,12 @@ final class AppModel {
         await reloadLists()
     }
 
-    /// The checks still run and can notify, so their setting has to hold.
+    /// The checks still run and can notify, so their settings have to hold.
     private func profilesAreUnreadable(_ message: UIMessage) async {
         storeStatus = .unreadable(message)
-        applyNotificationSettings(await profileStore.localPreferences)
+        let read = await profileStore.localPreferences
+        checks?.newCheckSchedule = read.newCheckSchedule
+        applyNotificationSettings(read)
     }
 
     /// Reads both states and the preferences before publishing either state,

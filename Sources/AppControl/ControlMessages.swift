@@ -376,15 +376,20 @@ public struct ControlAppStatus: Codable, Equatable, Sendable {
     /// request's fresh read. Sent only on a `status --refresh` answer whose
     /// read ended with the helper ready; absent means unknown, never zero.
     public let helperLeases: Int?
+    /// Whether macOS marked this launch of the app as one by the login item.
+    /// Absent when the app did not see how it was opened.
+    public let openedAtLogin: Bool?
 
     public init(
-        store: String, helperText: String, helper: String? = nil, helperFresh: Bool? = nil, helperLeases: Int? = nil
+        store: String, helperText: String, helper: String? = nil, helperFresh: Bool? = nil, helperLeases: Int? = nil,
+        openedAtLogin: Bool? = nil
     ) {
         self.store = store
         self.helperText = helperText
         self.helper = helper
         self.helperFresh = helperFresh
         self.helperLeases = helperLeases
+        self.openedAtLogin = openedAtLogin
     }
 }
 

@@ -48,6 +48,7 @@ final class LiveClock {
     private var lastOwnInput: ContinuousClock.Instant
     /// Somebody typed, clicked or moved the pointer. It stays so.
     private(set) var isUsedByOthers = false
+    private var personIsAsked = false
 
     init(runSeconds: Double, cleanUpSeconds: Double, now: @escaping () -> ContinuousClock.Instant = { .now },
          pause: @escaping (Double) -> Void = { Thread.sleep(forTimeInterval: $0) },
@@ -75,12 +76,25 @@ final class LiveClock {
     /// Looks now, and remembers it.
     @discardableResult
     func noticeOthers() -> Bool {
-        if !isUsedByOthers {
+        if !isUsedByOthers, !personIsAsked {
             let seconds = idle(), own = lastOwnInput.duration(to: now()) / .seconds(1)
             isUsedByOthers = seconds.isNaN || seconds < 0 || seconds + 0.3 < own
         }
         return isUsedByOthers
     }
+
+    /// While `body` runs, input does not end the run: a person was asked for it.
+    /// `body` must find out that it was what they were asked for.
+    func withPerson<T>(_ body: () throws -> T) throws -> T {
+        try check()
+        personIsAsked = true
+        defer {
+            personIsAsked = false
+            lastOwnInput = now()
+        }
+        return try body()
+    }
+
     /// The earlier of this many seconds from now and the current limit.
     func limit(_ seconds: Double) -> ContinuousClock.Instant { min(stepEnd, now().advanced(by: .seconds(seconds))) }
     /// Whether the current step has this much left, for work it can do without.

@@ -38,6 +38,8 @@ final class ChecksModel {
     /// Checks with a run that was asked for here or by the schedule.
     private(set) var running: [CheckID: Int] = [:]
     private(set) var problem: Problem?
+    /// What the form of a new check starts with, from the Settings page.
+    var newCheckSchedule: CheckDefinition.Schedule?
     private var failures = CheckFailures()
     /// The checks that are failing by their scheduled runs, with or without
     /// the option to notify. Other than the last result, a run that the user

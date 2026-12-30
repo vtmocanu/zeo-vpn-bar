@@ -60,12 +60,13 @@ struct PromptSessionTests {
         // An old button says that its prompt has ended, and not in the new one.
         #expect(session.begin(key) == nil && session.notice == .promptNoLongerActive)
         #expect(session.result == CredentialAnswerResult())
+        // Still worth saying when that one ends too; the next prompt ends it.
         session.show(nil)
-        #expect(session.notice == nil)
+        #expect(session.notice == .promptNoLongerActive)
         #expect(session.key == nil && edits.ended == before + 2)
         // Back to an identity seen before: still not the old fields.
         session.show(first)
-        #expect(session.key != key)
+        #expect(session.key != key && session.notice == nil)
     }
 
     @Test("submitting empties the popover's fields, and only one submission runs at a time")
