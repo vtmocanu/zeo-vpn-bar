@@ -411,7 +411,7 @@ struct HelperRemovalRetryCapTests {
         #expect(await removal.attention == .retryLimitReached)
     }
 
-    @Test("error envelopes count toward the cap", arguments: [PrivilegedIPCErrorCode.internalFailure, .quiescing, .conflict])
+    @Test("error envelopes count toward the cap", arguments: [PrivilegedIPCErrorCode.internalFailure, .quiescing])
     func envelopesCount(code: PrivilegedIPCErrorCode) async {
         let script = RemovalScript()
         script.scriptBegin(.error(envelope(code)))
@@ -419,6 +419,31 @@ struct HelperRemovalRetryCapTests {
         #expect(await remove(removal, script) == .helperRefused(code, attemptsRemaining: 2))
         #expect(await remove(removal, script) == .helperRefused(code, attemptsRemaining: 1))
         #expect(await remove(removal, script) == .needsAttention(.retryLimitReached))
+    }
+
+    @Test("a refusal because another copy is using the helper never counts")
+    func inUseElsewhereDoesNotCount() async {
+        let script = RemovalScript()
+        script.scriptBegin(.error(envelope(.conflict)))
+        let removal = script.removal()
+        for _ in 0..<(HelperRemoval.retryCap * 2) {
+            #expect(await remove(removal, script) == .inUseElsewhere)
+        }
+        #expect(await removal.attention == nil)
+        #expect(!script.calls.contains("service"))
+        script.scriptBegin(.value(partialBegin(.cleanupFailed)))
+        #expect(await remove(removal, script) == .cleanupIncomplete(failedLeaseCount: 1, attemptsRemaining: 2))
+    }
+
+    @Test("a resume refused because another copy is removing the helper says so and keeps the count")
+    func resumeOwnedElsewhere() async {
+        let script = RemovalScript()
+        script.scriptBegin(.value(partialBegin(.cleanupFailed)))
+        script.scriptCancel(.error(envelope(.conflict)))
+        let removal = script.removal()
+        #expect(await remove(removal, script) == .cleanupIncomplete(failedLeaseCount: 1, attemptsRemaining: 2))
+        #expect(await removal.resume() == .removalOwnedElsewhere)
+        #expect(await remove(removal, script) == .cleanupIncomplete(failedLeaseCount: 1, attemptsRemaining: 1))
     }
 
     @Test("transport, malformed, and mismatched replies never count", arguments: [

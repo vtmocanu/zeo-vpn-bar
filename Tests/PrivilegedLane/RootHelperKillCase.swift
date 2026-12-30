@@ -267,7 +267,7 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
               try orphanGone(value) else { throw HelperKillFailure.recovery }
         let removal = restarted.handle(operation: .leaseRecover,
             payload: PayloadEncoders.leaseRecoverRequestPayload(LeaseRecoverRequest(profileID: lease.profileID, operationID: lease.createOperationID)),
-            requestID: RequestID(), negotiatedVersion: 2)
+            requestID: RequestID(), negotiatedVersion: 2, connection: EngineConnectionToken())
         guard case .success = removal, try readOwnedLaneJournal(files.path).leases.isEmpty else { throw HelperKillFailure.recovery }
         try LaneMessage(kind: .stop).write(to: gatewayFD)
         guard shutdown(gatewayFD, SHUT_WR) == 0 else { throw LaneMessageError.ioFailure }

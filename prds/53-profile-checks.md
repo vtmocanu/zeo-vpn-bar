@@ -3,8 +3,8 @@
 - **Issue:** [#53](https://github.com/vtmocanu/zeo-vpn-bar/issues/53)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Medium
-- **Status:** Blocked. Not startable until PRD #4 (split routing and scoped DNS), PRD #48 (checks) and PRD #43 (editor tabs) are merged. Reviewed against what #4 shipped before work starts.
-- **Depends on:** PRD #4 (unfinished), PRD #48, PRD #43.
+- **Status:** In progress. Reviewed on 2026-12-30 against what #4 merged: its routes exist only in builds made for tests, so in a normal build every profile check is skipped with that reason. First the engine, which nothing in the app can start, then a root test that proves the binding, then the interface.
+- **Depends on:** PRD #4 (routes, switched off in normal builds), PRD #48 and PRD #43 (both merged).
 - **Design mock:** `prds/mockups/40-ux-redesign/editor-checks.html`, and the profile groups of `window-health.html` (static HTML; open in a browser, or start at `index.html`).
 
 Mock contract:
@@ -37,12 +37,12 @@ Acceptance examples:
 
 ## Modules and seams
 
-- **Profile scope on `CheckDefinition`.** A profile ID beside "this Mac". At most 16 checks per profile.
+- **Profile scope on `CheckDefinition`.** A profile ID beside "this Mac". At most 16 checks per profile and 48 for all profiles together; this Mac keeps its own 16. The checks file is version 3 only while a profile check exists.
 - **Path binding in `CheckRunner`.** For a profile check, every socket (the DNS query and the connection) is bound to the profile's tunnel interface, which an unprivileged process may do. If the interface named by the current attempt's connection details is absent, the check is skipped; it never falls back to another interface.
 - **Eligibility, rechecked, fail closed.** A profile can stay `connected` while its details report that the engine is reconnecting. Before every socket operation (the lookup, and each connection) the runner requires a current, usable tunnel for the same attempt: connected, not reconnecting, not tearing down, the same interface as when the run began, and a bind that succeeded. Otherwise the check is skipped. Loss of eligibility cancels and closes in-flight work, and a result from a previous tunnel is discarded.
 - **Scheduling.** Profile checks run once after the profile reaches connected and then on their schedule while it stays connected.
 - **Cleanup.** No cleanup step kind is added. Checks whose profile no longer exists are dropped when the checks file is loaded and whenever a profile is deleted in this session.
-- **Restore.** Pruning by absent ID is not enough: a restore can bring a deleted profile's ID back before any pruning. So restoring profiles from a backup clears all profile-scoped checks, with the same ordering as PRD #47's flag clearing: the clearing write is confirmed before the restored catalog is written or shown, and a failed clearing write refuses the restore. This-Mac checks are kept.
+- **Restore.** Pruning by absent ID is not enough: a restore can bring a deleted profile's ID back before any pruning. So restoring profiles from a backup clears all profile-scoped checks, with the same ordering as PRD #47's flag clearing: the clearing write is confirmed before the restored catalog is written or shown, and a failed clearing write refuses the restore. This-Mac checks are kept. A checks file that cannot be read, is blocked or is from a newer version also refuses the restore: it could become readable later and bring old checks back. A second copy of the app that writes checks during the restore is not covered.
 - **Egress text.** "Sent only through this VPN's tunnel. Skipped when the VPN is not connected."
 
 ## Testing decisions
@@ -75,4 +75,9 @@ Blocked by: M1.
 - **Bound to the tunnel interface, skip instead of fall back.** A profile check that silently used another path would report on the wrong network and could leak a private name.
 - **Blocked by PRD #4.** Before it, the tunnel carries no traffic.
 - **Orphans pruned at load, no new cleanup step.** Cleanup step kinds are a closed, versioned set; a lost checks entry costs nothing to drop.
-- **No system lookup in profile scope.** It cannot be kept inside the tunnel.
+- **No system lookup in profile scope.** It cannot be kept inside the tunnel. A connection to a name is a kind of its own that carries its resolver, and the sockets of a profile check come without a system lookup.
+- **Every break of the tunnel ends a period.** Runs and results belong to one period, also when the engine repairs the tunnel under the same attempt, so a late result cannot bring a failure back.
+- **Skipped is not a result.** It has no verdict and never counts as failing for the menu bar, the popover or a notification.
+- **The run after connecting shows its result, but does not count towards the two failed runs of a notification.** Names and routes can need a moment. A check that runs only when asked does not run after connecting.
+- **IPv4 only for now.** That a bound IPv6 socket stays in the tunnel is not measured, so an IPv6 address in a profile check is skipped.
+- **Results say "reachable through" the profile.** Other programs can use another VPN's narrower route for the same address.

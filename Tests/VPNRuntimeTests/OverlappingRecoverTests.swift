@@ -4,8 +4,9 @@ import Testing
 import VPNCore
 import VPNRuntime
 
-/// PRD #54: the app can ask for owed cleanup by itself while the user retries,
-/// connects or deletes.
+/// While one Retry Cleanup waits for the helper, a second one or a Connect can
+/// ask for the same lease. The app itself does so at login, and stops when a
+/// deletion begins.
 @Suite("Overlapping lease recovers", .timeLimit(.minutes(1)))
 struct OverlappingRecoverTests {
     private static let login = CredentialSlotID(rawValue: "login-password")!
@@ -35,21 +36,23 @@ struct OverlappingRecoverTests {
         let (h, id, operation) = try await Self.owing()
         let gate = AsyncGate()
         h.helper.scriptRecover(.gated(gate, then: .failed(.protocolError(.conflict))), .removed)
-        let automatic = Task { try await h.coordinator.recoverOwedLeases(profileID: id) }
+        let first = Task { try await h.coordinator.retryCleanup(profileID: id) }
         #expect(await eventually { gate.arrivedCount == 1 })
         try await h.coordinator.retryCleanup(profileID: id)
         #expect(await h.coordinator.state(of: id) == .disconnected)
         gate.open()
-        try await automatic.value
+        try await first.value
         #expect(Self.recovers(h, id, operation) == 2)
-        #expect(await h.coordinator.state(of: id) == .disconnected)
+        // What the app shows. The coordinator has let go of the runtime by now
+        // and would answer "disconnected" in any case.
+        #expect(h.recorder.states(for: id).last == .disconnected)
     }
 
     @Test("a failure of a lease that nobody released stays owed")
     func stillOwed() async throws {
         let (h, id, _) = try await Self.owing()
         h.helper.scriptRecover(.failed(.protocolError(.internalFailure)))
-        try await h.coordinator.recoverOwedLeases(profileID: id)
+        try await h.coordinator.retryCleanup(profileID: id)
         #expect(await h.coordinator.state(of: id) == Self.pending(.internalFailure))
     }
 
@@ -58,32 +61,32 @@ struct OverlappingRecoverTests {
         let (h, id, operation) = try await Self.owing()
         let gate = AsyncGate()
         h.helper.scriptRecover(.gated(gate, then: .failed(.protocolError(.conflict))), .removed)
-        let automatic = Task { try await h.coordinator.recoverOwedLeases(profileID: id) }
+        let first = Task { try await h.coordinator.retryCleanup(profileID: id) }
         #expect(await eventually { gate.arrivedCount == 1 })
         try await h.coordinator.connect(profileID: id)
         #expect(Self.recovers(h, id, operation) == 2)
         await h.coordinator.disconnect(profileID: id)
         #expect(await h.coordinator.state(of: id) == .failed(.userCancelled))
         gate.open()
-        try await automatic.value
+        try await first.value
         #expect(await h.coordinator.state(of: id) == .failed(.userCancelled))
     }
 
     @Test("a Connect goes on when its own recover fails after another one released the lease")
     func lateFailureOfConnect() async throws {
         let (h, id, operation) = try await Self.owing()
-        let automatic = AsyncGate(), connect = AsyncGate()
+        let retry = AsyncGate(), connect = AsyncGate()
         h.helper.scriptRecover(
-            .gated(automatic, then: .removed), .gated(connect, then: .failed(.protocolError(.conflict)))
+            .gated(retry, then: .removed), .gated(connect, then: .failed(.protocolError(.conflict)))
         )
-        // The automatic one is first: Connect claims the operation, which would
-        // keep a later one from asking.
-        let asking = Task { try await h.coordinator.recoverOwedLeases(profileID: id) }
-        #expect(await eventually { automatic.arrivedCount == 1 })
+        // The retry is first: Connect claims the operation, which would keep a
+        // later retry from asking.
+        let retrying = Task { try await h.coordinator.retryCleanup(profileID: id) }
+        #expect(await eventually { retry.arrivedCount == 1 })
         let connecting = Task { try await h.coordinator.connect(profileID: id) }
         #expect(await eventually { connect.arrivedCount == 1 })
-        automatic.open()
-        try await asking.value
+        retry.open()
+        try await retrying.value
         connect.open()
         let attempt = try await connecting.value
         #expect(Self.recovers(h, id, operation) == 2)

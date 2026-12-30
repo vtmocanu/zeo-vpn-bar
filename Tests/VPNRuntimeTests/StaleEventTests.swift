@@ -21,7 +21,7 @@ private func startWithStagedReplacement(
         remember: true
     )
     let session = try #require(h.adapter.session(for: attempt))
-    #expect(try await h.credentialStore.currentState(profileID: id, slotID: login) == .pendingReplacement)
+    #expect(try await h.credentialStore.currentState(profileID: id, slotID: login, binding: h.binding(id)) == .pendingReplacement)
     return (attempt, session)
 }
 
@@ -124,7 +124,7 @@ func cancelDiscardsTheStagedCandidate() async throws {
     _ = try await startWithStagedReplacement(h, a.id, secret: RuntimeFixtures.replacementA)
     await h.coordinator.disconnect(profileID: a.id)
 
-    #expect(try await h.credentialStore.currentState(profileID: a.id, slotID: login) == .saved)
+    #expect(try await h.credentialStore.currentState(profileID: a.id, slotID: login, binding: h.binding(a.id)) == .saved)
     #expect(try await h.savedValueEquals(RuntimeFixtures.secretA, profileID: a.id, slot: login))
 }
 

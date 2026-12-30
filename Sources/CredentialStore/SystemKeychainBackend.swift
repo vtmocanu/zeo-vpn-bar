@@ -14,6 +14,9 @@ import VPNCore
 /// - `kSecAttrSynchronizable: false`
 /// - `kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly`
 ///
+/// `kSecAttrGeneric` holds the fingerprint of the servers and pins the value
+/// was saved for (``VPNCore/CredentialBinding``).
+///
 /// This type is intentionally not exercised in CI: the real Keychain prompts or
 /// hangs on headless machines (PRD Risks: "Keychain integration prompts or hangs
 /// CI"). Behaviour is validated in CI through `InMemoryCredentialBackend` (in the
@@ -35,18 +38,18 @@ public struct SystemKeychainBackend: CredentialBackend {
         }
     }
 
-    public func copy(_ key: CredentialItemKey) throws -> SecretBytes? {
+    public func match(_ key: CredentialItemKey, _ binding: CredentialBinding) throws -> CredentialBindingMatch? {
         var query = baseQuery(key)
         query[kSecMatchLimit] = kSecMatchLimitOne
-        query[kSecReturnData] = true
+        query[kSecReturnAttributes] = true
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         switch status {
         case errSecSuccess:
-            guard let data = item as? Data else {
+            guard let attributes = item as? [CFString: Any] else {
                 throw CredentialStoreError.keychainFailure(status: errSecInternalError)
             }
-            return SecretBytes(copying: [UInt8](data))
+            return CredentialBindingMatch(stored: attributes[kSecAttrGeneric] as? Data, wanted: binding)
         case errSecItemNotFound:
             return nil
         default:
@@ -54,18 +57,46 @@ public struct SystemKeychainBackend: CredentialBackend {
         }
     }
 
-    public func add(_ key: CredentialItemKey, secret: borrowing SecretBytes) throws {
+    public func copy(_ key: CredentialItemKey, for binding: CredentialBinding) throws -> CredentialReadOutcome {
+        var query = baseQuery(key)
+        query[kSecMatchLimit] = kSecMatchLimitOne
+        query[kSecReturnData] = true
+        query[kSecReturnAttributes] = true
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        switch status {
+        case errSecSuccess:
+            guard let found = item as? [CFString: Any], let data = found[kSecValueData] as? Data else {
+                throw CredentialStoreError.keychainFailure(status: errSecInternalError)
+            }
+            switch CredentialBindingMatch(stored: found[kSecAttrGeneric] as? Data, wanted: binding) {
+            case .same: return .found(SecretBytes(copying: [UInt8](data)))
+            case .otherServer: return .savedForOtherServer
+            case .withoutServer: return .savedWithoutServer
+            }
+        case errSecItemNotFound:
+            return .absent
+        default:
+            throw mapStatus(status)
+        }
+    }
+
+    public func add(_ key: CredentialItemKey, secret: borrowing SecretBytes, binding: CredentialBinding) throws {
         var attributes = baseQuery(key)
         attributes[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         attributes[kSecValueData] = Data(secret.withUnsafeBytes { Array($0) })
+        attributes[kSecAttrGeneric] = binding.fingerprint
         let status = SecItemAdd(attributes as CFDictionary, nil)
         guard status == errSecSuccess else { throw mapStatus(status) }
     }
 
-    public func update(_ key: CredentialItemKey, secret: borrowing SecretBytes) throws {
+    public func update(_ key: CredentialItemKey, secret: borrowing SecretBytes, binding: CredentialBinding) throws {
         let query = baseQuery(key)
-        let attributes = [kSecValueData: Data(secret.withUnsafeBytes { Array($0) })] as CFDictionary
-        let status = SecItemUpdate(query as CFDictionary, attributes)
+        let attributes: [CFString: Any] = [
+            kSecValueData: Data(secret.withUnsafeBytes { Array($0) }),
+            kSecAttrGeneric: binding.fingerprint,
+        ]
+        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         guard status == errSecSuccess else { throw mapStatus(status) }
     }
 

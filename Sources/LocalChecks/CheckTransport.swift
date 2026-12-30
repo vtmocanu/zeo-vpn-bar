@@ -6,6 +6,8 @@ enum ConnectOutcome: Equatable, Sendable {
     /// The other side, or something on the way, refused explicitly.
     case refused
     case failed
+    /// The system took no connection attempt, so nothing was sent.
+    case notSent
     /// Cancelled before it was decided.
     case interrupted
 }
@@ -37,10 +39,15 @@ protocol HostLookup: Sendable {
     func finish() async -> LookupProgress
 }
 
-/// How a run reaches the network. Every call returns soon after its task is
+/// What a run does with addresses. Every call returns soon after its task is
 /// cancelled, with its sockets closed.
-protocol CheckTransport: Sendable {
+protocol CheckSockets: Sendable {
     func connect(to address: IPAddressLiteral, port: UInt16) async -> ConnectOutcome
     func query(_ question: DNSQuestion, resolver: IPAddressLiteral) async -> CheckObservation
+}
+
+/// How a check of this Mac reaches the network. The system lookup is only
+/// here, so a VPN's check has no way to use it.
+protocol CheckTransport: CheckSockets {
     func lookUp(_ name: String) -> any HostLookup
 }

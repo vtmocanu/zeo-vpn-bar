@@ -1,6 +1,7 @@
 import CredentialStore
 import CredentialStoreTestSupport
 import Foundation
+import LocalChecks
 import PrivilegedIPC
 import ProfileStore
 import Testing
@@ -265,7 +266,9 @@ struct AccRig {
             helperStatusSource: status,
             adapters: adapters ?? EngineAdapterRegistry(adapters: [engine]),
             clock: ContinuousClock(),
-            timeouts: .default
+            timeouts: .default,
+            // No test here saves a check, so none runs.
+            checks: { ChecksModel(store: CheckStore(paths: paths), runner: CheckRunner()) }
         )
         return AccRig(paths: paths, backend: backend, helper: helper, engine: engine, status: status, dependencies: dependencies, model: AppModel(dependencies: dependencies).ignoringUnresponsiveHelper())
     }

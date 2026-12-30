@@ -18,11 +18,17 @@ import PrivilegedIPCCodec
 public protocol PrivilegedOperationCoordinating: Sendable {
     /// Produces the semantic response body for a lease/lifecycle operation. The
     /// `operation` is guaranteed to be one of the six lease/lifecycle request
-    /// operations; `payload` is the bounded payload object from the request.
+    /// operations; `payload` is the bounded payload object from the request;
+    /// `connection` identifies the connection that sent it.
     func handle(
         operation: PrivilegedIPCOperation,
         payload: JSONValue,
         requestID: RequestID,
-        negotiatedVersion: UInt16
+        negotiatedVersion: UInt16,
+        connection: EngineConnectionToken
     ) -> ResponseBody
+
+    /// The connection ended and sends nothing more: whatever it owned is open
+    /// to every other connection. Never waits; may be called again.
+    func connectionEnded(_ connection: EngineConnectionToken)
 }

@@ -14,7 +14,7 @@ func directSaveIsRefusedForAForbiddenSlot() async throws {
     let forbidden = try Fixtures.descriptor(slot: "one-time-code", persistence: .forbidden, label: "One-time code")
 
     await #expect(throws: CredentialStoreError.persistenceForbidden) {
-        try await store.save(profileID: try Fixtures.profileID(), descriptor: forbidden, secret: SentinelSecret.make())
+        try await store.save(profileID: try Fixtures.profileID(), descriptor: forbidden, binding: try Fixtures.binding(), secret: SentinelSecret.make())
     }
     #expect(backend.itemCount == 0)
 }
@@ -29,6 +29,7 @@ func stagingWithRememberIsRefusedForAForbiddenSlot() async throws {
             profileID: try Fixtures.profileID(),
             descriptor: forbidden,
             attemptID: try Fixtures.attemptID(),
+            binding: try Fixtures.binding(),
             secret: SentinelSecret.make(),
             remember: true
         )
@@ -46,7 +47,7 @@ func memoryOnlyStagingIsAllowedForAForbiddenSlotButNeverPersists() async throws 
     // Memory-only is fine even for a forbidden slot (it is never written).
     let state = try await store.stageCandidate(
         profileID: profile, descriptor: forbidden,
-        attemptID: try Fixtures.attemptID(), secret: SentinelSecret.make(), remember: false
+        attemptID: try Fixtures.attemptID(), binding: try Fixtures.binding(), secret: SentinelSecret.make(), remember: false
     )
     #expect(state == .memoryOnly)
 
@@ -59,7 +60,7 @@ func memoryOnlyStagingIsAllowedForAForbiddenSlotButNeverPersists() async throws 
     let allowed = try Fixtures.descriptor()
     try await store.stageCandidate(
         profileID: profile, descriptor: allowed,
-        attemptID: try Fixtures.attemptID(Fixtures.attempt2), secret: SentinelSecret.make(), remember: true
+        attemptID: try Fixtures.attemptID(Fixtures.attempt2), binding: try Fixtures.binding(), secret: SentinelSecret.make(), remember: true
     )
     #expect(await store.commitOnAuthenticationSuccess(profileID: profile, slotID: allowed.id, attemptID: try Fixtures.attemptID(Fixtures.attempt2)) == .saved)
     #expect(backend.itemCount == 1)

@@ -44,6 +44,9 @@ public enum ClientIdentityError: Error, Equatable, Sendable {
     /// password-protected items, as in a file exporting several identities;
     /// or public-key integrity or envelope protection.
     case unsupportedProtection
+    /// The separate check process crashed, took too long or gave no usable
+    /// answer.
+    case checkDidNotFinish
     /// Validation failed with another Security framework status.
     case validationFailed(status: Int32)
 }
