@@ -78,6 +78,20 @@ struct OpenVPNImportModelTests {
         #expect(review(model) != nil)
     }
 
+    @Test("a second file for the same part comes too late and changes nothing")
+    func latePart() async throws {
+        let harness = try await UIHarness.make(openVPN: true)
+        let model = OpenVPNImportModel(app: harness.model)
+        await model.open(try write(Self.text("tls-crypt shared.key", "key client.key", "cert client.crt"), in: harness))
+        guard case .parts(let parts) = model.stage, let part = parts.first else { Issue.record("no parts"); return }
+        #expect(parts.count == 3)
+        await model.add(try write(Self.staticKey, "shared.key", in: harness), for: part)
+        #expect(model.stage == .parts(Array(parts.dropFirst())))
+        await model.add(try write("not a key\n", "wrong.key", in: harness), for: part)
+        #expect(model.partMessage == nil)
+        #expect(model.stage == .parts(Array(parts.dropFirst())))
+    }
+
     @Test("a link, a folder, an empty and a too large file are refused")
     func files() async throws {
         let harness = try await UIHarness.make(openVPN: true)

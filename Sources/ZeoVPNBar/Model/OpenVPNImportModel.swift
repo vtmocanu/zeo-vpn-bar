@@ -69,7 +69,8 @@ final class OpenVPNImportModel: Identifiable {
         partMessage = nil
         do {
             let contents = try await Self.read(url)
-            guard !isClosed, case .parts = stage else { return }
+            // Another file can have filled this part in the meantime.
+            guard !isClosed, case .parts(let parts) = stage, parts.contains(part) else { return }
             try file?.add(contents, for: part)
             goOn()
         } catch let refusal as OpenVPNRefusal {
@@ -125,6 +126,10 @@ final class OpenVPNImportModel: Identifiable {
             stage = .saved(id)
         } catch OpenVPNProfiles.Failure.unknown {
             stage = .failed("Zeo cannot tell whether the profile was saved. Quit and reopen Zeo, then look for it in the list.")
+        } catch OpenVPNProfiles.Failure.leftBehind {
+            stage = .failed(replacing == nil
+                ? "The profile could not be saved. A part of it, such as its key, may still be on this Mac. Zeo tries to remove it later."
+                : "The new import could not be saved. The profile is unchanged. The new key may still be in your Keychain. Zeo tries to remove it later.")
         } catch {
             stage = .failed(replacing == nil
                 ? "The profile could not be saved. Nothing was kept. Choose the file again."

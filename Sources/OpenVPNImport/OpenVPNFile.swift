@@ -57,12 +57,13 @@ public struct OpenVPNFile: ~Copyable {
                 certificate = own
             case .key:
                 let key = try OpenVPNFile.secretBlock(contents, labels: PEMText.privateKeyLabels)
-                needsPassphrase = key.withUnsafeBytes { bytes in
+                let isLocked = key.withUnsafeBytes { bytes in
                     bytes.starts(with: "-----BEGIN ENCRYPTED".utf8)
                         || bytes.split(separator: 0x0A, maxSplits: 2).dropFirst().first?.starts(with: "Proc-Type".utf8) == true
                 }
                 guard OpenVPNFile.isWholeKey(key) else { throw .invalidKey }
                 clientKey = consume key
+                needsPassphrase = isLocked
             case .tlsAuth, .tlsCrypt:
                 let key = try OpenVPNFile.secretBlock(contents, labels: PEMText.staticKeyLabels)
                 // 2048 bits as hex digits.
@@ -140,11 +141,12 @@ public struct OpenVPNFile: ~Copyable {
         }
     }
 
-    /// Adds a file that the user chose for a missing part.
+    /// Adds a file that the user chose for a part that is still missing.
     public mutating func add(_ contents: borrowing SecretBytes, for missing: MissingPart) throws(OpenVPNRefusal) {
         guard let part = OptionReader.Part(rawValue: missing.option), sources[part]?.block == nil, sources[part] != nil else {
             throw OpenVPNRefusal(.unknownOption, option: missing.option)
         }
+        guard !has(part) else { throw OpenVPNRefusal(.repeated, option: missing.option, line: missing.line) }
         do throws(OpenVPNRefusal.Reason) { try parts.take(part, contents) } catch {
             throw OpenVPNRefusal(error, option: missing.option, line: missing.line)
         }

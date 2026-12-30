@@ -26,6 +26,9 @@ public actor OpenVPNProfiles {
         case busy
         /// Nothing was saved.
         case notSaved
+        /// The import was not saved, but a key or its settings may still be
+        /// there. ``OpenVPNProfiles/removeLeftovers()`` tries again.
+        case leftBehind
         /// It is not known what was saved. The next start finds out.
         case unknown
     }
@@ -54,22 +57,21 @@ public actor OpenVPNProfiles {
             try await profiles.saveOpenVPNRecord(record, for: id)
             try await saveKeys(imported, record, for: id)
         } catch {
-            await remove(id)
-            throw Failure.notSaved
+            throw await remove(id) ? Failure.notSaved : .leftBehind
         }
         do {
             return try await profiles.publishOpenVPNProfile(id, newName: name, endpoints: record.settings.endpoints)
         } catch ProfileStoreError.writeVerificationFailed {
             throw Failure.unknown
         } catch {
-            await remove(id)
-            throw Failure.notSaved
+            throw await remove(id) ? Failure.notSaved : .leftBehind
         }
     }
 
     /// Replaces the import of a stored profile. Until the settings file is
     /// replaced the old one is in use, afterwards the new one. An error other
-    /// than ``Failure/unknown`` means that the old one stays in use.
+    /// than ``Failure/unknown`` means that the old one stays in use. A key is
+    /// removed only when it is certain which import the file names from now on.
     public func replace(_ id: ProfileID, with imported: consuming ImportedOpenVPN) async throws {
         guard !isSaving else { throw Failure.busy }
         isSaving = true
@@ -79,19 +81,18 @@ public actor OpenVPNProfiles {
         do {
             try await saveKeys(imported, record, for: id)
         } catch {
-            await removeKeys(of: record.importID, for: id)
-            throw Failure.notSaved
+            throw await removeKeys(of: record.importID, for: id) ? Failure.notSaved : .leftBehind
         }
         do {
             try await profiles.saveOpenVPNRecord(record, for: id)
         } catch {
-            // The file decides, not the error.
-            guard let state = try? await profiles.openVPNRecord(for: id) else { throw Failure.unknown }
-            if case .ready(let found) = state, found.importID == record.importID {
-                // It was replaced all the same.
-            } else {
-                await removeKeys(of: record.importID, for: id)
-                throw Failure.notSaved
+            // The file decides, not the error. Until it is certain that the
+            // file stays as it is, both imports keep their keys.
+            switch try? await profiles.durableOpenVPNRecord(for: id) {
+            case .ready(let found)? where found.importID == record.importID: break
+            case .ready?, .missing?:
+                throw await removeKeys(of: record.importID, for: id) ? Failure.notSaved : .leftBehind
+            case .unreadable?, .newerVersion?, nil: throw Failure.unknown
             }
         }
         await removeOtherKeys(than: record.importID, for: id)
@@ -137,21 +138,26 @@ public actor OpenVPNProfiles {
         defer { isSaving = false }
         for id in try await profiles.leftoverOpenVPNProfiles() { await remove(id) }
         for profile in try await profiles.profiles() where profile.backend == .openVPN {
-            guard case .ready(let record) = try await profiles.openVPNRecord(for: profile.id) else { continue }
+            guard case .ready(let record) = try await profiles.durableOpenVPNRecord(for: profile.id) else { continue }
             await removeOtherKeys(than: record.importID, for: profile.id)
         }
     }
 
     /// Keys first: without the settings nothing would lead to them any more.
-    private func remove(_ id: ProfileID) async {
-        switch await credentials.purge(profileID: id) {
-        case .removed, .alreadyAbsent: try? await profiles.removeOpenVPNRecord(for: id)
-        case .failed: break
-        }
+    /// False when something may still be there.
+    @discardableResult
+    private func remove(_ id: ProfileID) async -> Bool {
+        if case .failed = await credentials.purge(profileID: id) { return false }
+        return (try? await profiles.removeOpenVPNRecord(for: id)) != nil
     }
 
-    private func removeKeys(of importID: OpenVPNImportID, for id: ProfileID) async {
-        for key in OpenVPNKey.allCases { _ = await credentials.forget(profileID: id, slotID: key.slot(importID)) }
+    /// False when one may still be there.
+    private func removeKeys(of importID: OpenVPNImportID, for id: ProfileID) async -> Bool {
+        var isGone = true
+        for key in OpenVPNKey.allCases {
+            if case .failed = await credentials.forget(profileID: id, slotID: key.slot(importID)) { isGone = false }
+        }
+        return isGone
     }
 
     private func removeOtherKeys(than importID: OpenVPNImportID, for id: ProfileID) async {

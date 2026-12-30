@@ -232,6 +232,15 @@ extension ProfileStore {
         try POSIXFile.fsyncDirectory(paths.storeDirectory)
     }
 
+    /// The settings now in the file, once it is certain that they stay there
+    /// after a crash. Throws when that is not certain.
+    public func durableOpenVPNRecord(for profile: ProfileID) throws -> OpenVPNRecordState {
+        try requireLoaded()
+        try writer.sync(paths.openVPNDirectory)
+        try writer.sync(paths.storeDirectory)
+        return try readOpenVPNRecord(profile)
+    }
+
     /// Makes an imported profile visible, or gives it the servers of its
     /// import. The name and the user's own routes of a stored one stay.
     /// `writeVerificationFailed` means that it is not known what is stored.

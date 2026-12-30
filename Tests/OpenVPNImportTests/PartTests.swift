@@ -131,6 +131,28 @@ import VPNCore
         #expect(reasons(try file("ca ca.crt", without: ["ca"])) == [.missing])
     }
 
+    /// Two files can be read at the same time for one part.
+    @Test func aPartIsTakenOnce() throws {
+        let keys = try ImportKeys.shared.get()
+        let whole = try file(blocks: ["ca": keys["ca.crt"], "cert": keys["client.crt"]])
+        var draft = try OpenVPNFile(SecretBytes(copying: Array((whole + "key client.key\ntls-crypt shared.key\n").utf8)))
+        let part = try #require(draft.missingParts.first)
+        #expect(draft.missingParts.map(\.option) == ["key", "tls-crypt"])
+        // A locked key that is refused leaves no trace.
+        let broken = keys["client-locked.key"].replacing("\nMII", with: "\nMIA")
+        #expect(broken != keys["client-locked.key"])
+        #expect(throws: OpenVPNRefusal.self) { try draft.add(SecretBytes(copying: Array(broken.utf8)), for: part) }
+        try draft.add(SecretBytes(copying: Array(keys["client.key"].utf8)), for: part)
+        for late in ["client-locked.key", "client.key"] {
+            #expect(throws: OpenVPNRefusal.self) { try draft.add(SecretBytes(copying: Array(keys[late].utf8)), for: part) }
+        }
+        let shared = try #require(draft.missingParts.first)
+        try draft.add(SecretBytes(copying: Array(ImportKeys.staticKey.utf8)), for: shared)
+        let result = try draft.finish()
+        let isLocked = result.clientKeyNeedsPassphrase
+        #expect(!isLocked)
+    }
+
     // MARK: Damaged files
 
     /// Any damage gives settings or a refusal, never a crash.

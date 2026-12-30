@@ -155,6 +155,46 @@ import VPNCore
         #expect(rig.keychain.itemCount == 0)
     }
 
+    /// The keys of both imports stay until it is certain which one the file
+    /// names after a crash.
+    @Test(arguments: [nil, "{}", #"{"schemaVersion":2}"#])
+    func anUncertainReplacementKeepsBothKeys(damage: String?) async throws {
+        let rig = try Rig()
+        let id = try await rig.start().openVPN.add(imported("a.example.com"), name: "Work VPN").id
+        let file = rig.paths.openVPNFile(id)
+        let store = ProfileStore(paths: rig.paths, migrators: [], writer: AtomicFileWriter { phase in
+            guard phase == .afterRename || (phase == .beforeSync && damage == nil) else { return }
+            if let damage { try Data(damage.utf8).write(to: file) }
+            throw ProfileStoreError.ioFailure(code: EIO)
+        })
+        try await store.load()
+        let openVPN = OpenVPNProfiles(profiles: store, credentials: CredentialStore(backend: rig.keychain))
+        await #expect(throws: OpenVPNProfiles.Failure.unknown) {
+            try await openVPN.replace(id, with: imported("b.example.com", key: "second"))
+        }
+        // Nor does a clean-up in the same run remove one.
+        try? await openVPN.removeLeftovers()
+        #expect(rig.keychain.itemCount == 4)
+        guard damage == nil else { return }
+        let (after, again) = try await rig.start()
+        try await again.removeLeftovers()
+        try await expectNothingLeftOver(rig, after, again)
+    }
+
+    @Test func whatStaysBehindIsSaid() async throws {
+        let rig = try Rig()
+        let (_, openVPN) = try await rig.start()
+        let id = try await openVPN.add(imported("a.example.com"), name: "Work VPN").id
+        rig.keychain.setWriteFailure(-1)
+        rig.keychain.setDeleteFailure(-1)
+        await #expect(throws: OpenVPNProfiles.Failure.leftBehind) { try await openVPN.add(imported("b.example.com"), name: "Other VPN") }
+        await #expect(throws: OpenVPNProfiles.Failure.leftBehind) { try await openVPN.replace(id, with: imported("b.example.com")) }
+        guard case .complete = try await openVPN.status(of: id) else { Issue.record("not complete"); return }
+        let (store, again) = try await rig.start()
+        try await again.removeLeftovers()
+        try await expectNothingLeftOver(rig, store, again)
+    }
+
     @Test func aReplacementKeepsTheNameAndRemovesTheOldKey() async throws {
         let rig = try Rig()
         let (store, openVPN) = try await rig.start()
