@@ -10,8 +10,6 @@
 
 ## Build from source
 
-If the repository is private, cloning requires GitHub access to it.
-
 The committed Xcode project is the canonical app and helper assembler. Build the unsigned universal Development product with:
 
 ```bash

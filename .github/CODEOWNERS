@@ -1,0 +1,26 @@
+# Changes to these paths need the owner's review: they run as root, decide what
+# runs as root, or change the checks themselves. This file is covered by /.github/.
+/.github/ @vtmocanu
+/Scripts/ @vtmocanu
+/Taskfile.yml @vtmocanu
+
+# Privileged helper and everything that crosses into it
+/Sources/ZeoVPNHelper/ @vtmocanu
+/Sources/ZeoVPNHelperLaunch/ @vtmocanu
+/Sources/PrivilegedIPC/ @vtmocanu
+/Sources/PrivilegedIPCCodec/ @vtmocanu
+/Sources/StrictJSON/ @vtmocanu
+/Sources/HelperClient/ @vtmocanu
+
+# The VPN runner that the helper starts, and the libraries it links
+/Sources/RunnerTrust/ @vtmocanu
+/Sources/EngineRunnerProtocol/ @vtmocanu
+/Sources/OpenConnectRunner/ @vtmocanu
+/Sources/COpenConnect/ @vtmocanu
+/ThirdParty/ @vtmocanu
+
+# Signing, entitlements, bundle layout and build settings
+/Configurations/ @vtmocanu
+/Resources/ @vtmocanu
+/Package.swift @vtmocanu
+/ZeoVPNBar.xcodeproj/ @vtmocanu
