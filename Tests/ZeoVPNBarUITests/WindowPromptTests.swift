@@ -85,16 +85,18 @@ struct WindowPromptTests {
         #expect(p.h.state(p.id)?.isPrompting == true)
     }
 
-    @Test("a press on a prompt that has ended sends nothing, and the profile says so")
+    @Test("a press on a prompt that has ended sends nothing, says so there, and leaves the profile's message alone")
     func endedMeanwhile() async throws {
         let p = try await Self.prompt()
         defer { try? FileManager.default.removeItem(at: p.h.base) }
         let key = try p.key
         await p.h.model.disconnect(p.id)
         #expect(await p.h.awaitState(p.id) { $0.attemptID == nil })
+        p.h.model.profileMessages[p.id] = .unexpected
         var entry = UIFixtures.loginSentinel
         #expect(p.h.model.submitTyped(&entry, for: p.slots[0], remember: false, displayed: p.displayed, from: key, in: p.session) == nil)
-        #expect(p.h.model.profileMessages[p.id] == .promptNoLongerActive)
+        #expect(p.session.notice == .promptNoLongerActive)
+        #expect(p.h.model.profileMessages[p.id] == .unexpected)
     }
 
     @Test("a press on a button that was shown with other slots sends nothing and keeps the field")
@@ -163,11 +165,11 @@ struct WindowPromptTests {
             return CredentialEntryIdentityTests.secureFields(hosting).map(\.stringValue)
         }
         for (index, text) in ["first", "second"].enumerated() {
-            let field = CredentialEntryIdentityTests.secureFields(hosting)[index]
+            let field = try #require(CredentialEntryIdentityTests.secureFields(hosting).dropFirst(index).first)
             #expect(window.makeFirstResponder(field))
             let editor = try #require(field.currentEditor() as? NSTextView)
             editor.insertText(text, replacementRange: NSRange(location: 0, length: 0))
-            #expect(await eventually { shown()[index] == text })
+            #expect(await eventually { shown().dropFirst(index).first == text })
         }
         let session = try #require(h.model.promptSessions.compactMap(\.session).first)
         let slots = FakeEngineAdapter.allSlots.count

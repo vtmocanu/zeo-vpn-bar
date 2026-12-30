@@ -20,12 +20,9 @@ extension AppModel {
             _ = session.begin(key)
             return nil
         }
-        guard promptIdentity(profileID) == key.identity else {
-            if promptIdentity(profileID) == nil { profileMessages[profileID] = .promptNoLongerActive }
-            return nil
-        }
-        guard displayed.contains(slot.id), displayed == Set(promptedSlots(profileID, of: attemptID).map(\.id)) else {
-            session.refusePress()
+        let isOpen = promptIdentity(profileID) == key.identity
+        guard isOpen, displayed.contains(slot.id), displayed == Set(promptedSlots(profileID, of: attemptID).map(\.id)) else {
+            session.refusePress(ended: !isOpen)
             return nil
         }
         guard let secret = SecretEntry.take(&entry, maximumBytes: SecretEntry.maximumBytes(for: slot)) else {
