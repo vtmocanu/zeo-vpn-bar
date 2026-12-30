@@ -285,6 +285,9 @@ struct EngineLeaseOwnershipTests {
                 #expect(errorCode(answer) == .internalFailure)
             }
         }
+        // Reached only by an engine nobody stopped: it would end with
+        // `runnerUntrusted` instead.
+        fixture.harness.staging.lock.withLock { fixture.harness.staging.failure = true }
         #if ZEOVPN_ROUTE_SLICE
         let slice = true
         #else
@@ -309,6 +312,7 @@ struct EngineLeaseOwnershipTests {
         // The lease still belongs to its creator.
         #expect(errorCode(recover(fixture.coordinator, profileA, 1, second)) == .internalFailure)
 
+        fixture.harness.staging.lock.withLock { fixture.harness.staging.failure = false }
         // No registration is left that would refuse an ordinary start.
         _ = try successResult(cancel(fixture.coordinator, fixtureConnection))
         guard case .success = try fixture.start(lease, profileA, attempt(2), connection: fixtureConnection) else {
