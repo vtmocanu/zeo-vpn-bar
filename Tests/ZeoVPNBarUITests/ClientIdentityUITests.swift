@@ -211,7 +211,8 @@ struct ClientIdentityUITests {
         editor.configureOpenConnect()
         let source = base.appendingPathComponent("source.p12")
         try M8IdentityFixture.data.write(to: source)
-        let task = try #require(editor.importClientIdentity(from: source, passphrase: SecretBytes(copying: [1])))
+        let started = editor.importClientIdentity(from: source, passphrase: SecretBytes(copying: [1]))
+        let task = try #require(started)
         #expect(await eventually { validator.entered })
         task.cancel()
         await task.value
