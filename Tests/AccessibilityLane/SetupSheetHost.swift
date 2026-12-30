@@ -17,15 +17,19 @@ import VPNRuntime
 final class SetupSheetHost: NSObject, FixtureHost {
     private(set) var failed = false
     private let directory: URL
+    private let dataOnly: Bool
     private var window: NSWindow?
 
-    init(directory: URL) { self.directory = directory }
+    init(directory: URL, dataOnly: Bool) {
+        self.directory = directory
+        self.dataOnly = dataOnly
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Task {
             do {
                 try await check()
-                axReport("setup-sheet", "pass", "same-sheet-kept-its-error-and-saved-as-an-edit")
+                axReport("setup-sheet", "pass", dataOnly ? "data-prepared-no-window-shown" : "same-sheet-kept-its-error-and-saved-as-an-edit")
             } catch {
                 failed = true
                 axReport("setup-sheet", "fail", (error as? Failure)?.reason ?? "fixture-construction-failed")
@@ -54,6 +58,7 @@ final class SetupSheetHost: NSObject, FixtureHost {
         editor.draft.endpoints = [.init(host: "vpn.example.com", port: "443")]
         editor.draft.openConnect?.serverPins = [RehearsalApp.pin]
         editor.reconnectAutomatically = true
+        if dataOnly { return }
 
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
         window.title = "Setup sheet check"
@@ -65,6 +70,9 @@ final class SetupSheetHost: NSObject, FixtureHost {
         self.window = window
         for _ in 0..<50 where window.attachedSheet == nil { try await Task.sleep(for: .milliseconds(100)) }
         guard let sheet = window.attachedSheet else { throw Failure(reason: "sheet-did-not-open") }
+
+        // A pass counts only if the window was really on screen.
+        try require(window.occlusionState.contains(.visible), "window-not-on-screen")
 
         // The preferences file is a newer app's, so only the option is refused.
         try require(await !editor.save(passphrase: { nil }), "option-was-not-refused")
@@ -81,9 +89,10 @@ final class SetupSheetHost: NSObject, FixtureHost {
 
     private func model() async throws -> AppModel {
         let paths = ProfileStorePaths(baseDirectory: directory)
-        try await ProfileStore(paths: paths).load()
-        try Data(#"{"schemaVersion":2}"#.utf8)
-            .write(to: directory.appendingPathComponent("ProfileStore/local-preferences.json"))
+        // The store makes its folder only with its first write.
+        let folder = directory.appendingPathComponent("ProfileStore", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        try Data(#"{"schemaVersion":2}"#.utf8).write(to: folder.appendingPathComponent("local-preferences.json"))
         let helper = RehearsalHelper()
         let model = AppModel(dependencies: AppDependencies(
             profileStore: ProfileStore(paths: paths), credentialStore: CredentialStore(backend: InMemoryCredentialBackend()),

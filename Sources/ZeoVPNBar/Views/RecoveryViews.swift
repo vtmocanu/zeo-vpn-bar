@@ -9,37 +9,26 @@ struct RecoveryView: View {
     let report: RecoveryReport
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let version = model.newerStoreVersion {
-                Text(verbatim: "Your profiles were saved by a newer version of Zeo VPN Bar (format \(version)). Update the app to use them. The file has not been changed.")
-            } else {
-                Text("Profile storage could not be read. The file has not been changed, and profiles cannot be edited meanwhile.")
-                Text(verbatim: UIText.recoveryReason(report.reason))
-                    .foregroundStyle(.secondary)
-                if !report.backupAvailable {
-                    Text("No valid backup is available to restore. Export a diagnostic to get help.")
-                        .foregroundStyle(.secondary)
+        RecoveryPage(introduction: "Profiles cannot be edited or connected until this is resolved.") {
+            RecoveryBlockView(block: .profiles(
+                reason: UIText.recoveryReason(report.reason), newerVersion: model.newerStoreVersion,
+                backupAvailable: report.backupAvailable, canRestore: model.canRestoreProfiles,
+                cleanupInRecovery: model.manifestInRecovery
+            )) { action in
+                switch action {
+                case .restoreProfiles: Task { await model.restoreProfilesFromBackup() }
+                case .exportDiagnostic: export()
+                default: break
                 }
             }
             if model.manifestInRecovery {
                 CleanupRecordsBanner(model: model)
-            }
-            HStack {
-                if model.canRestoreProfiles {
-                    Button("Restore from Backup") { Task { await model.restoreProfilesFromBackup() } }
-                }
-                Button("Export Diagnostic…") { export() }
-            }
-            if report.backupAvailable, model.newerStoreVersion == nil, model.manifestInRecovery {
-                Text("Restoring from backup is available once the cleanup records are recovered.")
-                    .foregroundStyle(.secondary)
             }
             if let message = model.storeMessage {
                 Text(verbatim: message.text)
                     .foregroundStyle(.red)
             }
         }
-        .padding()
     }
 
     private func export() {

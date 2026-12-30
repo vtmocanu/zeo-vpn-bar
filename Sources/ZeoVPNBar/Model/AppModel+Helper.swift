@@ -396,7 +396,7 @@ enum HelperRemovalResult: Equatable, Sendable {
     case refused(String)
     /// The helper finished its cleanup but lease records remain for these
     /// profiles (nil: the records could not be read); it stays paused.
-    /// `text` is the helper section's wording for those records.
+    /// `text` is the Helper page's wording for those records.
     case incomplete(profiles: [String]?, text: String)
     case failed(String)
 }

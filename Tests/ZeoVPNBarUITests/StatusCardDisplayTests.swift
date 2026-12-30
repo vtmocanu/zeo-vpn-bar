@@ -194,6 +194,8 @@ struct StatusCardDisplayTests {
         #expect(SidebarItem.settled(.profile(b), profiles: [b], pending: [a]) == .profile(b))
         #expect(SidebarItem.settled(.pendingDeletion(a), profiles: [b], pending: [a]) == .pendingDeletion(a))
         #expect(SidebarItem.settled(nil, profiles: [b], pending: [a]) == nil)
+        #expect(SidebarItem.settled(.helper, profiles: [], pending: []) == .helper)
+        #expect(SidebarItem.chosen(.helper, over: .profile(a), profiles: [a]) == .helper)
         // The list clearing a row that went away is not the user's choice.
         #expect(SidebarItem.chosen(nil, over: .profile(a), profiles: [b]) == .profile(a))
         #expect(SidebarItem.chosen(nil, over: .profile(b), profiles: [b]) == nil)

@@ -1,8 +1,7 @@
 import SwiftUI
 import VPNCore
 
-/// The first-run page. It has the helper's controls in its first step, so the
-/// banners above it leave them out.
+/// The first-run page, with the helper's controls in its first step.
 struct SetupView: View {
     let model: AppModel
     /// Opens the editor with the chosen protocol.
@@ -12,7 +11,7 @@ struct SetupView: View {
         let display = SetupDisplay(helperStatus: model.helperStatus)
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                StatusBanners(model: model, includesHelper: false)
+                StatusBanners(model: model)
                 VStack(alignment: .leading, spacing: 8) {
                     Image(systemName: "checkmark.shield")
                         .font(.largeTitle)

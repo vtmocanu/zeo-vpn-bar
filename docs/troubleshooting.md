@@ -57,7 +57,7 @@ The embedded helper binary exits immediately unless it was built with `ZEOVPN_LI
 
 ## The helper is not responding
 
-The helper section shows "Helper: not responding", `zeovpn status --json` reports `notResponding`, and `zeovpn helper install` ends refused (exit 5) when the helper was already registered as it started. The helper is registered and enabled, but it has not answered for 60 seconds: at least two failed reads, at least 5 seconds apart, the last one a fresh read at or after the 60 seconds. An install that registers the helper itself keeps waiting instead, up to its own timeout (exit 75), since a freshly registered helper can be slow to start.
+The Helper page in the main window shows "Not responding", the popover shows "Helper: not responding", `zeovpn status --json` reports `notResponding`, and `zeovpn helper install` ends refused (exit 5) when the helper was already registered as it started. The helper is registered and enabled, but it has not answered for 60 seconds: at least two failed reads, at least 5 seconds apart, the last one a fresh read at or after the 60 seconds. An install that registers the helper itself keeps waiting instead, up to its own timeout (exit 75), since a freshly registered helper can be slow to start.
 
 One possible cause is an app update. macOS does not restart the helper daemon when the app bundle is replaced, so the replaced build's helper keeps running. When that bundle has also been deleted, as a drag-to-replace update does, the app cannot verify the running helper and never reaches it; `codesign --verify <helper pid>` then fails for that process. Other causes, such as a helper that is running but not serving requests, look the same to the app.
 
@@ -71,7 +71,18 @@ Then choose Check Again. On start, the new helper attempts to tear down the VPN 
 
 ## The helper is paused after it was installed again
 
-The helper section shows "Helper: paused", `zeovpn status --json` reports `paused`, and `zeovpn helper install` ends refused (exit 5). Removing the helper pauses it first, and the paused mode is kept on disk with the helper's records, which removal does not delete. A helper registered again later starts in that mode, so it refuses new connections until someone resumes it: resuming is always an explicit step. Choose Resume Helper in the app, or run `zeovpn helper resume`; either one leaves the paused mode, and the helper then reads as ready. If the helper refuses because its records need manual recovery, the app says so and offers Check Again; see the helper section's message.
+The Helper page in the main window shows "Paused", the popover shows "Helper: paused", `zeovpn status --json` reports `paused`, and `zeovpn helper install` ends refused (exit 5). Removing the helper pauses it first, and the paused mode is kept on disk with the helper's records, which removal does not delete. A helper registered again later starts in that mode, so it refuses new connections until someone resumes it: resuming is always an explicit step. Choose Resume Helper in the app, or run `zeovpn helper resume`; either one leaves the paused mode, and the helper then reads as ready. If the helper refuses because its records need manual recovery, the app says so and offers Check Again; see the message on the Helper page.
+
+## The window says "Your profiles need attention"
+
+A file that the app keeps on this Mac could not be used. The app does not replace a damaged file by itself. Each problem has its own block, and more than one can show at the same time:
+
+- **Profiles could not be read.** The app could not open the profile list, for example because of its permissions. Fix the cause named in the block, then choose Try Again.
+- **The profile list is damaged.** With a valid backup, Restore from Backup brings the profiles back and keeps a copy of the damaged file. Without one, only Export Diagnostic… is offered; the exported report has no secrets.
+- **Your profiles were saved by a newer version.** Update the app. Restore is not offered, and the file stays as it is.
+- **Cleanup records are damaged.** Until they are restored or discarded, profiles cannot be changed, deleted or connected, and Restore from Backup is not offered for a damaged profile list. Try Restore Cleanup Records first. Discard… loses pending deletions and helper lease records: saved credentials of deleted profiles may stay in the Keychain, and helper leases may stay until the helper is removed. If only the cleanup records are damaged, this block shows above the profile's page instead.
+
+A restore keeps a copy of the damaged file. Once the normal window with your profiles is back, "A copy of the damaged file is kept" offers to remove it. This works only until you quit the app.
 
 ## VPN connections
 

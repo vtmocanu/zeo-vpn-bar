@@ -83,18 +83,37 @@ struct ProfilesView: View {
                         }
                     }
                 }
+                Section("This Mac") {
+                    HelperSidebarRow(display: HelperPageDisplay(model: model))
+                        .tag(SidebarItem.helper)
+                }
             }
             // Below the list, so it stays in view with any number of profiles.
             .safeAreaInset(edge: .bottom, spacing: 0) { newProfile }
             .navigationSplitViewColumnWidth(min: 190, ideal: 230, max: 340)
         } detail: {
+            page
+        }
+    }
+
+    /// One scroll area for the blocks and the page below them, so that every
+    /// warning and button can be reached in the smallest window. It also keeps
+    /// the full-height texts from setting the window's height.
+    private var page: some View {
+        ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 StatusBanners(model: model)
+                if case .profile? = selection, let notice = HelperPageDisplay(model: model).profileNotice {
+                    HelperNotice(text: notice) { selection = .helper }
+                }
                 detail
-                Spacer(minLength: 0)
             }
             .padding()
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        // Another page starts at its top, and an open question closes with
+        // the page it was asked on.
+        .id(selection)
     }
 
     @ViewBuilder
@@ -116,6 +135,8 @@ struct ProfilesView: View {
             } else {
                 Text("Select a profile.")
             }
+        case .helper:
+            HelperPageView(model: model)
         case nil:
             Text(model.profiles.isEmpty ? "Create a profile to get started." : "Select a profile.")
         }
@@ -147,14 +168,11 @@ struct ProfilesView: View {
     }
 }
 
-/// Helper status, cleanup-record recovery, retained copies, and notices.
+/// Cleanup-record recovery, retained copies, and notices.
 struct StatusBanners: View {
     let model: AppModel
-    /// The setup page shows the helper in its first step instead.
-    var includesHelper = true
 
     var body: some View {
-        if includesHelper { HelperBanner(model: model) }
         if model.manifestInRecovery {
             CleanupRecordsBanner(model: model)
         }
@@ -187,22 +205,15 @@ struct StatusBanners: View {
     }
 }
 
-struct HelperBanner: View {
-    let model: AppModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: model.helperStatus.summary)
-            HelperControls(model: model, actions: model.helperStatus.actions)
-        }
-    }
-}
-
 /// What the helper's status offers, with the questions that come first, the
 /// notice on leases that remain, and the last action's error.
 struct HelperControls: View {
     let model: AppModel
     let actions: [HelperAction]
+    /// The next step, drawn as the main button.
+    var leading: HelperAction?
+    /// Draws the removal actions in red.
+    var marksRemoval = false
     @State private var explainingInstall = false
     @State private var confirmingRemoval = false
     @State private var confirmingRemoveAnyway = false
@@ -215,9 +226,7 @@ struct HelperControls: View {
             }
             if !actions.isEmpty {
                 HStack {
-                    ForEach(actions, id: \.title) { action in
-                        Button(action.title) { choose(action) }
-                    }
+                    ForEach(actions, id: \.title) { button($0) }
                 }
             }
             if let message = model.helperMessage {
@@ -245,6 +254,20 @@ struct HelperControls: View {
         }
     }
 
+    @ViewBuilder
+    private func button(_ action: HelperAction) -> some View {
+        if action == leading {
+            Button(action.title) { choose(action) }
+                .buttonStyle(.borderedProminent)
+        } else if marksRemoval, action == .removeHelper || action == .removeAnyway {
+            Button(role: .destructive) { choose(action) } label: {
+                Text(verbatim: action.title).foregroundStyle(StatusColor.bad)
+            }
+        } else {
+            Button(action.title) { choose(action) }
+        }
+    }
+
     private func choose(_ action: HelperAction) {
         switch action {
         case .installHelper:
@@ -262,58 +285,5 @@ struct HelperControls: View {
         case .openSystemSettings, .checkAgain, .resumeHelper, .retryRemoval:
             Task { await model.performHelperAction(action) }
         }
-    }
-}
-
-struct CleanupRecordsBanner: View {
-    let model: AppModel
-    @State private var confirmingDiscard = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Cleanup records are damaged. Profiles cannot be changed, deleted, or connected until they are restored or discarded. The damaged file has not been changed.")
-            HStack {
-                Button("Restore Cleanup Records") { Task { await model.restoreCleanupRecords() } }
-                Button("Discard…", role: .destructive) { confirmingDiscard = true }
-            }
-        }
-        .confirmationDialog("Discard the cleanup records?", isPresented: $confirmingDiscard) {
-            Button("Discard Cleanup Records", role: .destructive) { Task { await model.discardCleanupRecords() } }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Pending profile deletions and helper lease records in them are lost. Saved credentials of deleted profiles may stay in the Keychain, and helper leases may stay until the helper is removed.")
-        }
-    }
-}
-
-struct RetainedCopyBanner: View {
-    let model: AppModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("A copy of the damaged file was kept when it was restored.")
-            HStack {
-                if model.retainedProfilesCopy {
-                    Button("Remove Retained Profiles Copy") { Task { await model.removeRetainedProfilesCopy() } }
-                }
-                if model.retainedManifestCopy {
-                    Button("Remove Retained Cleanup Records Copy") { Task { await model.removeRetainedManifestCopy() } }
-                }
-            }
-        }
-    }
-}
-
-struct UnreadableStoreView: View {
-    let model: AppModel
-    let message: UIMessage
-
-    var body: some View {
-        VStack(spacing: 12) {
-            Text("Profiles could not be read. Nothing was changed.")
-            Text(verbatim: message.text)
-            Button("Try Again") { Task { await model.loadStores() } }
-        }
-        .padding()
     }
 }

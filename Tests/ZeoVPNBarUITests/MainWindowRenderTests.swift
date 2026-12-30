@@ -20,7 +20,7 @@ struct MainWindowRenderTests {
     private static let longName = "Client portal for the northern region, second data centre and test systems"
 
     /// Draws the window's content after SwiftUI has applied `select`.
-    private static func writeWindow(
+    static func writeWindow(
         _ model: AppModel, _ name: String, size: NSSize, select: ProfileID? = nil
     ) async throws {
         try await writeWindow(MainWindowView(model: model), name, size: size) {
@@ -28,7 +28,7 @@ struct MainWindowRenderTests {
         } until: { model.windowRequest == nil }
     }
 
-    private static func writeWindow(
+    static func writeWindow(
         _ view: some View, _ name: String, size: NSSize,
         prepare: () -> Void = {}, until ready: @escaping @MainActor () -> Bool = { true }
     ) async throws {
@@ -145,6 +145,47 @@ struct MainWindowRenderTests {
         // Narrower than the window allows, so that the choices wrap.
         let narrow = SetupView(model: try await UIHarness.make().model) { _ in }
         try await Self.writeWindow(narrow, "setup-narrow", size: NSSize(width: 460, height: 900))
+    }
+
+    @Test("Helper page in every state, the notice on a profile's page, and the recovery pages")
+    func helperAndRecovery() async throws {
+        let profile = try UIFixtures.profile("Work VPN")
+        let model = try await UIHarness.make(profiles: [profile]).model
+        let states: [(String, HelperStatus)] = [
+            ("ready", .ready(activeLeaseCount: 1)), ("not-installed", .notInstalled), ("approval", .approvalRequired),
+            ("paused", .paused), ("not-responding", .notResponding), ("incompatible", .incompatible),
+            ("untrusted", .unreachableOrUntrusted), ("unavailable", .unavailable), ("not-included", .notIncludedInThisBuild),
+            ("removing", .removing), ("removal-incomplete", .removalIncomplete(profiles: [profile.id])),
+            ("removal-attention", .removalNeedsAttention(.retryLimitReached)),
+        ]
+        for (name, status) in states {
+            model.helperStatus = status
+            try await Self.writeWindow(ScrollView { HelperPageView(model: model).padding() }, "helper-" + name, size: NSSize(width: 620, height: 340))
+        }
+        model.helperStatus = .approvalRequired
+        try await Self.writeWindow(model, "helper-notice", size: NSSize(width: 960, height: 560), select: profile.id)
+        try await Self.writeWindow(model, "helper-notice-small", size: NSSize(width: 680, height: 440), select: profile.id)
+
+        let damaged: [(String, [String])] = [("profiles", ["profiles.json"]), ("both", ["profiles.json", "cleanup-manifest.json"]),
+                                             ("cleanup", ["cleanup-manifest.json"])]
+        for (name, files) in damaged {
+            let h = try await UIHarness.make(beforeLoad: { directory in
+                for file in files { try Data("{".utf8).write(to: directory.appendingPathComponent(file)) }
+            })
+            try await Self.writeWindow(h.model, "recovery-" + name, size: NSSize(width: 960, height: 760))
+            try await Self.writeWindow(h.model, "recovery-" + name + "-small", size: NSSize(width: 680, height: 440))
+        }
+        let blocks = VStack(alignment: .leading, spacing: 16) {
+            RecoveryBlockView(block: .profiles(reason: "The file is not valid.", newerVersion: nil, backupAvailable: true,
+                                               canRestore: true, cleanupInRecovery: false)) { _ in }
+            RecoveryBlockView(block: .profiles(reason: "", newerVersion: 9, backupAvailable: false,
+                                               canRestore: false, cleanupInRecovery: false)) { _ in }
+            RecoveryBlockView(block: .unreadable("The file could not be opened.")) { _ in }
+            if let copy = RecoveryBlock.retainedCopy(profiles: true, cleanupRecords: true) { RecoveryBlockView(block: copy) { _ in } }
+        }
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            try PopoverRenderTests.write(blocks.padding().frame(width: 640), "recovery-blocks", appearance)
+        }
     }
 
     /// The sidebar list does not draw its text and selection colours offscreen,
