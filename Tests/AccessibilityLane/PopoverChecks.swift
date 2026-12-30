@@ -469,7 +469,7 @@ func popoverSteps(_ c: LiveContext, fixtures: LiveFixtureProfiles, gateways: Liv
         // Ends with A disconnected, so the failure in the next step is a new one.
         LiveStep(id: "popover-connect", seconds: 35) {
             let bare = LiveExpectation.iconIsBare(try c.status().profiles)
-            let width = try c.clock.wait(3, "icon-frame-unavailable") { try iconWidth() }
+            let width = bare ? try c.clock.wait(3, "icon-frame-unavailable") { try iconWidth() } : 0
             let attempt = try start(a, "fixture-a-settle", "fixture-a-switch")
             let up = try c.waitForState(a.id, ["connected"], seconds: 20, "fixture-a-did-not-connect")
             guard let interface = up.connection?.interface else { throw LiveStop.failed("no-interface-reported") }
@@ -478,7 +478,6 @@ func popoverSteps(_ c: LiveContext, fixtures: LiveFixtureProfiles, gateways: Liv
             try waitIcon("icon-label-connected")
             // The letter cannot be read, only that something stands beside the shield.
             if bare { _ = try c.clock.wait(3, "icon-not-wider") { try iconWidth() >= width + 10 ? true : nil } }
-            axReport("icon-wider-while-connected", bare ? "pass" : "blocked", bare ? "ok" : "another-profile-is-active")
             try picture("popover-connected") { try c.capture(window: popover.open(), as: "popover-connected") }
             try picture("icon-connected") { try c.capture(area: popover.icon(), as: "icon-connected") }
             attempt.asked = try c.press(toggle, "fixture-a-switch-off")
@@ -487,6 +486,7 @@ func popoverSteps(_ c: LiveContext, fixtures: LiveFixtureProfiles, gateways: Liv
             try popover.waitSwitch(a, on: false, "switch-not-off")
             // The shield's own variants may differ by a point or two.
             if bare { _ = try c.clock.wait(3, "icon-stayed-wider") { try abs(iconWidth() - width) <= 3 ? true : nil } }
+            axReport("icon-wider-while-connected", bare ? "pass" : "blocked", bare ? "ok" : "another-profile-is-active")
         },
         LiveStep(id: "popover-failed-details", seconds: 40, required: gateways.control != nil) {
             guard let control = gateways.control else { throw LiveStop.blocked("no-gateway-commands") }

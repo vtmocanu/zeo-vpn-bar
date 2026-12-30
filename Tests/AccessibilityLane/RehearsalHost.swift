@@ -147,10 +147,12 @@ struct RehearsalApp: App {
 /// Seeds the two profiles, writes the setup record the check reads, serves the
 /// control socket in the folder, and runs until it is terminated.
 @MainActor
-func runRehearsalHost(_ folder: RehearsalFolder) throws {
-    // Only the folder this program was put in for this run: with nothing in
-    // the state yet, so no link leads elsewhere.
-    guard Bundle.main.bundleURL.resolvingSymlinksInPath().path == folder.bundle.resolvingSymlinksInPath().path,
+func runRehearsalHost(_ given: RehearsalFolder) throws {
+    // Only the folder this program really is in, whatever the argument says,
+    // and with nothing in the state yet, so no link leads elsewhere.
+    let bundle = Bundle.main.bundleURL.resolvingSymlinksInPath()
+    let folder = RehearsalFolder(url: bundle.deletingLastPathComponent().appendingPathComponent("h", isDirectory: true))
+    guard bundle.path == folder.bundle.path, given.url.resolvingSymlinksInPath().path == folder.url.path,
           LiveCheck.isPrivateFolder(folder.root), LiveCheck.isPrivateFolder(folder.url),
           try FileManager.default.contentsOfDirectory(atPath: folder.url.path).isEmpty else { throw AXObservationFailure.identity }
     // However the run ends, killed included, its stand-in goes with it.
