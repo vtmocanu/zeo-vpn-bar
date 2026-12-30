@@ -59,8 +59,7 @@ enum ConfigurationWriter {
             lines.append("tun-mtu \(mtu)")
         }
         if let mssfix = start.mssfix {
-            guard mssfix == 0 || (576...9_000).contains(mssfix) else { throw OpenVPNConfigurationError.packetSize }
-            lines.append("mssfix \(mssfix)")
+            lines.append("mssfix \(mssfix.size)" + (mssfix.measure == .packet ? "" : " \(mssfix.measure.rawValue)"))
         }
         lines += start.routes.map { routeLine($0, target: "vpn_gateway") }
         lines += start.excludedRoutes.map { routeLine($0, target: "net_gateway") }
@@ -104,7 +103,7 @@ enum ConfigurationWriter {
             case .namePrefix(let value): lines.append("verify-x509-name \"\(try quoted(value))\" name-prefix")
             }
             return lines
-        case .fingerprints(let values):
+        case .fingerprints(let values, let mark):
             guard (1...8).contains(values.count) else { throw OpenVPNConfigurationError.fingerprint }
             return try values.map { value in
                 let pairs = value.split(separator: ":", omittingEmptySubsequences: false)
@@ -112,7 +111,7 @@ enum ConfigurationWriter {
                     throw OpenVPNConfigurationError.fingerprint
                 }
                 return "peer-fingerprint \(value)"
-            }
+            } + (mark.map { [$0.rawValue] } ?? [])
         }
     }
 
@@ -138,12 +137,7 @@ enum ConfigurationWriter {
     }
 
     private static func quoted(_ value: String) throws -> String {
-        guard (1...256).contains(value.utf8.count),
-              !value.unicodeScalars.contains(where: {
-                  $0 == "\"" || $0 == "\\" || $0.value < 0x20 || (0x7F...0x9F).contains($0.value)
-                      || $0.value == 0x2028 || $0.value == 0x2029
-              })
-        else { throw OpenVPNConfigurationError.serverName }
+        guard OpenVPN.NameCheck.isAllowed(value) else { throw OpenVPNConfigurationError.serverName }
         return value
     }
 
