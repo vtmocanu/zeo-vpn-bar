@@ -29,6 +29,15 @@ final class NetworkOwnership: @unchecked Sendable {
         let leftOutRoutes: [IPPrefix]
         /// Connection order, assigned at commit; earlier leases rank first.
         let order: UInt64
+        /// Routes taken out of this attempt because a local network holds
+        /// their range: no takeover adds them again. Exact routes only: a
+        /// wider one may still come, except while the local network inside
+        /// it lacks its own route (`apply`).
+        var withheld: Set<IPPrefix> = []
+        /// Routes whose delete could not be read back yet.
+        var withdrawing: Set<RouteRequest> = []
+        /// Routes a local network held at the last look, with the networks.
+        var sighted: [RouteRequest: Set<LocalNetwork>] = [:]
 
         var hosts: [IPAddressLiteral] { [metadata.ipv4?.address, metadata.ipv6?.address].compactMap { $0 } }
         var live: RouteSlicePlan.LiveLease { .init(leaseID: leaseID, gatewayAddress: metadata.gatewayAddress) }
@@ -164,6 +173,25 @@ final class NetworkOwnership: @unchecked Sendable {
                 view.protections[index] = .init(holder: installed.holder, record: installed.record,
                                                 references: installed.references.filter { $0 != leaseID })
             }
+        }
+
+        /// A connected lease's route that is proven off its tunnel, for a
+        /// range the attempt no longer routes.
+        mutating func withhold(_ route: RouteRequest, of leaseID: LeaseID) {
+            guard let index = leases.firstIndex(where: { $0.leaseID == leaseID }) else { return }
+            leases[index].withheld.insert(route.prefix)
+            leases[index].withdrawing.remove(route)
+            view.tunnelRoutes.removeAll { $0.owner == leaseID && $0.route == route }
+        }
+
+        mutating func setWithdrawing(_ route: RouteRequest, _ open: Bool, of leaseID: LeaseID) {
+            guard let index = leases.firstIndex(where: { $0.leaseID == leaseID }) else { return }
+            if open { leases[index].withdrawing.insert(route) } else { leases[index].withdrawing.remove(route) }
+        }
+
+        mutating func setSighted(_ routes: [RouteRequest: Set<LocalNetwork>], of leaseID: LeaseID) {
+            guard let index = leases.firstIndex(where: { $0.leaseID == leaseID }) else { return }
+            leases[index].sighted = routes
         }
 
         /// Records an admitted route-slice lease as connecting.
@@ -638,7 +666,7 @@ extension NetworkOwnership.Table {
         let input = RouteReleasePlan.Input(
             releasing: leaseID, releasedTunnelIndex: connected?.tunnelIndex ?? admitted?.tunnelIndex ?? 0, leases: live, ownership: before,
             remaining: others.map {
-                .init(leaseID: $0.leaseID, metadata: $0.metadata, leftOutRoutes: $0.leftOutRoutes, tunnelIndex: $0.tunnelIndex)
+                .init(leaseID: $0.leaseID, metadata: $0.metadata, leftOutRoutes: $0.leftOutRoutes, withheld: $0.withheld, tunnelIndex: $0.tunnelIndex)
             },
             helperTunnelInterfaces: otherTunnels, helperTunnelHosts: others.flatMap(\.hosts),
             localNetworks: facts.snapshot.localNetworks(), systemResolvers: facts.snapshot.systemResolvers(),
@@ -797,7 +825,7 @@ extension NetworkOwnership.Table {
     private func replan(_ lease: NetworkOwnership.Lease, facts: NetworkOwnership.ReleaseFacts) -> RouteSlicePlan.Plan? {
         guard let v4 = try? facts.routes.routes(of: .ipv4), let v6 = try? facts.routes.routes(of: .ipv6) else { return nil }
         let input = RouteSlicePlan.Input(
-            leaseID: lease.leaseID, metadata: lease.metadata, leftOutRoutes: lease.leftOutRoutes, tunnelIndex: lease.tunnelIndex,
+            leaseID: lease.leaseID, metadata: lease.metadata, leftOutRoutes: lease.leftOutRoutes, withheld: lease.withheld, tunnelIndex: lease.tunnelIndex,
             helperTunnelInterfaces: tunnelIndices, helperTunnelHosts: leases.flatMap(\.hosts),
             localNetworks: facts.snapshot.localNetworks(), systemResolvers: facts.snapshot.systemResolvers(),
             kernelRoutes: v4 + v6, journaledProtections: facts.ledger.allProtectionRoutes(),
@@ -820,7 +848,7 @@ extension NetworkOwnership.Table {
     /// the attempt left with a failed or unverified write (the protection's
     /// holder, or the lease for a tunnel addition): what was verified is
     /// published, the rest is left as written, and the caller stops.
-    private mutating func apply(_ plan: RouteSlicePlan.Plan, for lease: NetworkOwnership.Lease, replanned: Bool,
+    private mutating func apply(_ plan: RouteSlicePlan.Plan, for lease: NetworkOwnership.Lease, replanned: Bool, narrowed: Bool = false,
                                 facts: NetworkOwnership.ReleaseFacts) -> Applied {
         let owned = view.tunnelRoutes.filter { $0.owner == lease.leaseID }
         let installed = Set(owned.map(\.route))
@@ -829,6 +857,24 @@ extension NetworkOwnership.Table {
             return (.refused(lease.leaseID), nil, .notRun(lease.leaseID))
         }
         let additions = plan.tunnelRoutes.filter { !installed.contains($0) }
+        if !additions.isEmpty {
+            // Read again: a local network can have come since the plan. Its
+            // ranges stay out, and so does a wider route that would capture
+            // a range whose local network has no route of its own yet.
+            guard let networks = facts.snapshot.attachedNetworks() else { return (.refused(lease.leaseID), nil, .notRun(lease.leaseID)) }
+            let exposed = lease.withheld.filter { !LocalNetworkCollision.isLocal($0, localNetworks: networks, table: facts.routes) }
+            let blocked = additions.filter { route in
+                networks.contains { $0.prefix.contains(route.prefix) } || exposed.contains(where: route.prefix.contains)
+            }
+            // Planned again without them, once: a protection that only they
+            // need must not be written either.
+            if !blocked.isEmpty {
+                for route in blocked { withhold(route, of: lease.leaseID) }
+                guard !narrowed, let current = self.lease(lease.leaseID), let fresh = replan(current, facts: facts)
+                else { return (.refused(lease.leaseID), nil, .notRun(lease.leaseID)) }
+                return apply(fresh, for: current, replanned: true, narrowed: true, facts: facts)
+            }
+        }
         let new = cross?.newProtections ?? []
         guard !additions.isEmpty || !new.isEmpty else {
             return (.unchanged(lease.leaseID), nil, .init(leaseID: lease.leaseID, plan: plan, added: [], foreign: [], protections: 0, failed: false))

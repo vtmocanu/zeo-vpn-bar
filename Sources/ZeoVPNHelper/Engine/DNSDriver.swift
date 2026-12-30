@@ -121,6 +121,8 @@ final class DNSDriverControl: @unchecked Sendable {
     private var reconnectingValue = false
     /// A finished reconnect not yet handled: whether its DNS metadata changed.
     private var pendingReconnect: Bool?
+    /// A local network holds the range of a route the DNS needs: to withdraw.
+    private var pendingRouteLoss = false
     /// The fenced driver finished its own cleanup attempt.
     private var driverDone = false
     /// A supervisor-side claim is in progress.
@@ -133,12 +135,12 @@ final class DNSDriverControl: @unchecked Sendable {
         return state == .running
     }
 
-    /// Sleeps until `deadline`, a finished reconnect or a stop request;
+    /// Sleeps until `deadline`, a finished reconnect, a route to give up or a stop request;
     /// false once stopped. Relative waits, re-armed from the monotonic
     /// clock: a wall-clock change never delays the wakeup.
     func wait(until deadline: ContinuousClock.Instant?, now: () -> ContinuousClock.Instant) -> Bool {
         condition.lock(); defer { condition.unlock() }
-        while state == .running, pendingReconnect == nil {
+        while state == .running, pendingReconnect == nil, !pendingRouteLoss {
             guard let deadline else {
                 condition.wait()
                 continue
@@ -181,6 +183,23 @@ final class DNSDriverControl: @unchecked Sendable {
         condition.withLock {
             defer { pendingReconnect = nil }
             return pendingReconnect
+        }
+    }
+
+    /// Asks the driver to withdraw its resolver, then its guards, because a
+    /// route they need has to go. Never waits: the caller holds the network
+    /// section, which the driver needs for it, and looks again later.
+    func giveUpRoutes() {
+        condition.withLock {
+            pendingRouteLoss = true
+            condition.broadcast()
+        }
+    }
+
+    func takeRouteLoss() -> Bool {
+        condition.withLock {
+            defer { pendingRouteLoss = false }
+            return pendingRouteLoss
         }
     }
 
@@ -305,6 +324,7 @@ final class DNSDriver: @unchecked Sendable {
     private let labelLock = NSLock()
     private var labelValue: ResolverLifecycle.Label
     private var diagnosisValue: EngineNetworkReport.DNSDiagnosis?
+    private var releasedValue = false
     /// Polls whose evidence could not be collected; the driver's thread only.
     private var evidenceMisses = 0
     /// Polls whose collected evidence was not graded; the driver's thread only.
@@ -343,6 +363,11 @@ final class DNSDriver: @unchecked Sendable {
 
     /// The lifecycle's status label, as of the last completed step.
     var label: ResolverLifecycle.Label { labelLock.withLock { labelValue } }
+
+    /// Whether the last step proved the resolver and every guard gone, with
+    /// nothing recorded and nothing that publishes again: only then may a
+    /// route they needed go. A failed label alone does not say that.
+    var isReleased: Bool { labelLock.withLock { releasedValue } }
 
     /// The label and its diagnosis from the same completed step, so a status
     /// never mixes observations of different steps (M3 D3c).
@@ -404,7 +429,9 @@ final class DNSDriver: @unchecked Sendable {
     private func publishLabel() {
         let label = pendingFailure == nil ? lifecycle.label : .dnsFailedCleanupPending
         let diagnosis = label == .none ? nil : diagnosis()
-        labelLock.withLock { labelValue = label; diagnosisValue = diagnosis }
+        var released = false
+        if pendingFailure == nil, lifecycle.record == nil, case .dnsFailed = lifecycle.state { released = true }
+        labelLock.withLock { labelValue = label; diagnosisValue = diagnosis; releasedValue = released }
         onLabel?(label)
     }
 
@@ -524,6 +551,7 @@ final class DNSDriver: @unchecked Sendable {
             }
             nextRevalidation = now()
         }
+        if control.takeRouteLoss() { routeLossPending = true }
         if revokePending {
             revoke()
             return

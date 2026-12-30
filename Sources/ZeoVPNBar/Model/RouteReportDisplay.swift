@@ -129,6 +129,7 @@ struct RouteReportDisplay: Equatable, Sendable {
         case .foreignRoute: "another route already holds it"
         case .ownedByOtherProfile: "used by another profile"
         case .takeoverFailed: "could not take over"
+        case .localNetworkUnreachable: "also your local network, which may not be reachable: turn Wi-Fi off and on or reconnect the cable, and if that does not help, disconnect this VPN"
         }
     }
 

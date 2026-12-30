@@ -1102,6 +1102,33 @@ withdrawal a sufficient recovery, while a LAN equal to one half reproduced
 the suppression. Splitting was rejected on 2026-12-13, also for a LAN that
 appears after installation (decision log).
 
+**M5, a local network that appears under an installed route (written
+2026-12-30, on a branch; not proven on a real interface).** The helper's
+periodic route check does it; there is no network monitor yet. It reads the
+attached networks with their interfaces. A collision is acted on at the
+second look that finds the same network on the same interface:
+
+- Only the exact owned route goes, matched right before the delete. The
+  VPN stays up. The route stays out until the next connect, also when
+  another VPN leaves the range; a wider route may still come, except while
+  the local network inside it has no route of its own.
+- If published DNS needs the route, the resolver and its guards go first.
+  The route follows only once they are proven gone.
+- **LAN recovery incomplete** is the skip reason `localNetworkUnreachable`
+  (protocol 0x7F09). It is reported until the network's own on-link route
+  is back on its interface, one host of the range selects it, and no
+  protection route inside the range leads to a router. No packet is sent.
+- With an equal key this state is expected, not an exception: in
+  measurement 7b the withdrawal alone did not bring the connected route back
+  within 10 s. The text asks the user to reconnect the interface; whether
+  that helps on a real interface is open.
+- Open: the delete is by key, as in every release, so a system route that
+  takes the key between the match and the delete would go with it. In 7b the
+  system did not replace the tunnel route. A root case with this code has to
+  confirm that before the equal key is used daily.
+- Not done: restoring the route when the local network goes, re-pointing
+  protection routes, new system resolvers, IPv6 on a real interface.
+
 **Run C rerun (2026-12-02, `daa2ece`): passed** with lane exit 0, every case
 passing (pass record `s7-and-m2-cases-and-owned-resource-cleanup`), including
 the live shared-protection re-point case `network-protection-repoint` (IPv4

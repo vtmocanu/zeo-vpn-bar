@@ -644,6 +644,386 @@ struct RouteSliceMultiLeaseTests {
     }
 }
 
+@Suite("Route slice M5: a local network that appears while VPNs are up", .timeLimit(.minutes(1)))
+struct LocalNetworkArrivalTests {
+    private let lan = "198.51.100.0/24"
+
+    /// The local network's own connected route, on another interface.
+    private func connected(_ text: String) -> KernelRoute {
+        KernelRoute(prefix: prefix(text), gateway: .link(index: 5), interfaceIndex: 5, flags: UInt32(RTF_UP))
+    }
+
+    private func rig() throws -> MultiLeaseRig {
+        let rig = try MultiLeaseRig(routeCheckInterval: .milliseconds(40))
+        rig.routes.longestPrefixWith = { [] }
+        return rig
+    }
+
+    private func set(_ rig: MultiLeaseRig, lans: [String]?) {
+        let snapshot = rig.fixture.harness.snapshot
+        snapshot.lock.withLock { snapshot.lans = lans?.map(prefix) }
+    }
+
+    private func reasons(_ rig: MultiLeaseRig, _ member: Member) -> [String: EngineNetworkReport.SkipReason] {
+        Dictionary((rig.status(member)?.network?.skipped ?? []).map { ($0.prefix.rawValue, $0.reason) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Waits until `count` more dumps ran, so checks certainly happened.
+    private func checks(_ rig: MultiLeaseRig, _ count: Int = 8) async -> Bool {
+        let before = rig.routes.operations.filter { $0 == .routes }.count
+        return await eventually { rig.routes.operations.filter { $0 == .routes }.count >= before + count }
+    }
+
+    @Test("only the colliding route goes: its VPN and the other one stay up, and the report says why")
+    func onlyThatRoute() async throws {
+        let rig = try rig()
+        let a = try rig.member(1, profileA), b = try rig.member(2, profileB)
+        try await rig.connect(a, v4: ["198.51.100.0/25", "203.0.113.128/25"])
+        try await rig.connect(b, v4: ["198.18.0.0/16"])
+        rig.routes.place(connected(lan))
+        set(rig, lans: [lan])
+        #expect(await eventually { reasons(rig, a)["198.51.100.0/25"] == .localNetwork })
+        #expect(await checks(rig))
+        #expect(rig.deletes == [try rig.link("198.51.100.0/25", a)])
+        #expect(rig.status(a)?.engineState == .up && rig.status(a)?.network?.failure == nil && rig.status(a)?.network?.installedRouteCount == 1)
+        #expect(rig.status(b)?.engineState == .up && rig.status(b)?.network?.skipped == [])
+        #expect(rig.routes.rows.contains(RouteTableDouble.row(for: try rig.link("203.0.113.128/25", a))))
+        await rig.disconnect(a)
+        await rig.disconnect(b)
+        #expect(rig.health == .active && rig.routes.rows == [RouteTableDouble.row(for: defaultRoute), connected(lan)])
+    }
+
+    @Test("a VPN's wider route stays: the smaller local network wins by itself")
+    func widerRouteStays() async throws {
+        let rig = try rig(), a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: ["198.51.0.0/16"])
+        rig.routes.place(connected(lan))
+        set(rig, lans: [lan])
+        #expect(await checks(rig))
+        #expect(rig.deletes.isEmpty && rig.status(a)?.engineState == .up && reasons(rig, a).isEmpty)
+    }
+
+    @Test("while the system has not put its own route back, the report says that the local network may not be reachable")
+    func notBackYet() async throws {
+        let rig = try rig(), a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: [lan])
+        set(rig, lans: [lan])
+        #expect(await eventually { reasons(rig, a)[lan] == .localNetworkUnreachable })
+        #expect(rig.status(a)?.engineState == .up && rig.status(a)?.network?.installedRouteCount == 0)
+        rig.routes.place(connected(lan))
+        #expect(await eventually { reasons(rig, a)[lan] == .localNetwork })
+        #expect(rig.deletes.count == 1)
+    }
+
+    @Test("the system's own route already took the key: it is left alone and the VPN stays up")
+    func alreadyReplaced() async throws {
+        let rig = try rig(), a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: [lan])
+        // The table changes between two checks, inside the section, as one step.
+        let row = RouteTableDouble.row(for: try rig.link(lan, a))
+        _ = rig.network.withSection { _ in
+            rig.routes.replace(row, with: connected(lan))
+            set(rig, lans: [lan])
+        }
+        #expect(await eventually { reasons(rig, a)[lan] == .localNetwork })
+        #expect(await checks(rig))
+        #expect(rig.deletes.isEmpty && rig.routes.rows.contains(connected(lan)) && rig.status(a)?.engineState == .up)
+    }
+
+    @Test("a local network that takes the key between the two reads of a check is no loss; a route that is just gone is one", arguments: [true, false])
+    func arrivesBetweenTheReads(networkComes: Bool) async throws {
+        let rig = try rig(), a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: [lan, "203.0.113.128/25"])
+        let row = RouteTableDouble.row(for: try rig.link(lan, a)), routes = rig.routes, snapshot = rig.fixture.harness.snapshot
+        let route = connected(lan), network = prefix(lan)
+        snapshot.lock.withLock {
+            snapshot.afterAttachedRead = {
+                routes.replace(row, with: route)
+                if networkComes { snapshot.lock.withLock { snapshot.lans = [network] } }
+            }
+        }
+        if networkComes {
+            #expect(await eventually { reasons(rig, a)[lan] == .localNetwork })
+            #expect(await checks(rig))
+            #expect(rig.status(a)?.engineState == .up && rig.deletes.isEmpty && rig.status(a)?.network?.failure == nil)
+        } else {
+            #expect(await eventually { rig.status(a)?.engineState == .exited })
+            #expect(rig.status(a)?.network?.failure == .routesLost)
+        }
+    }
+
+    @Test("the second look after a loss deletes nothing, also when the first one saw the same collision")
+    func secondLookOnlyReads() async throws {
+        let rig = try rig(), a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: [lan, "203.0.113.128/25"])
+        let other = RouteTableDouble.row(for: try rig.link("203.0.113.128/25", a)), routes = rig.routes, snapshot = rig.fixture.harness.snapshot
+        let first = [prefix(lan)], second = [prefix("198.18.7.0/24"), prefix(lan)]
+        snapshot.lock.withLock {
+            snapshot.lans = first
+            snapshot.afterAttachedRead = {
+                routes.drop(other)
+                snapshot.lock.withLock { snapshot.lans = second }
+            }
+        }
+        #expect(await eventually { rig.status(a)?.engineState == .exited })
+        #expect(rig.status(a)?.network?.failure == .routesLost && rig.deletes.isEmpty)
+    }
+
+    @Test("a takeover that a late local network narrows writes no protection for the range it leaves out")
+    func narrowedTakeoverProtection() async throws {
+        let rig = try MultiLeaseRig(resolvers: ["198.51.100.53"], routeCheckInterval: .milliseconds(40))
+        rig.routes.longestPrefixWith = { [] }
+        let a = try rig.member(1, profileA), b = try rig.member(2, profileB), host = prefix("198.51.100.53/32")
+        try await rig.connect(b, v4: ["198.51.100.0/25", "198.18.0.0/16"])
+        #expect(rig.adds.contains { $0.prefix == host })
+        try await rig.connect(a, v4: ["198.51.100.0/25", "198.18.0.0/16"])
+        let snapshot = rig.fixture.harness.snapshot, late = LocalNetwork(prefix: prefix(lan), interfaceIndex: 5)
+        let before = rig.adds.filter { $0.prefix == host }.count
+        rig.routes.place(connected(lan))
+        snapshot.lock.withLock { snapshot.attached = [late] }
+        await rig.disconnect(b)
+        #expect(await eventually { rig.adds.contains((try? rig.link("198.18.0.0/16", a)) ?? defaultRoute) })
+        #expect(!rig.adds.contains(try rig.link("198.51.100.0/25", a)) && rig.status(a)?.engineState == .up)
+        #expect(rig.adds.filter { $0.prefix == host }.count == before)
+        #expect(try rig.journaled(a).allSatisfy { $0.request?.prefix != host })
+        #expect(!rig.routes.rows.contains { $0.prefix == host })
+    }
+
+    @Test("another VPN does not take the range over while the local network has it")
+    func noTakeover() async throws {
+        let rig = try rig()
+        let a = try rig.member(1, profileA), b = try rig.member(2, profileB)
+        try await rig.connect(a, v4: [lan])
+        try await rig.connect(b, v4: [lan, "203.0.113.128/25"])
+        #expect(reasons(rig, b)[lan] == .ownedByOtherProfile)
+        rig.routes.place(connected("198.51.0.0/16"))
+        set(rig, lans: ["198.51.0.0/16"])
+        #expect(await eventually { reasons(rig, a)[lan] == .localNetwork })
+        await rig.disconnect(a)
+        #expect(await checks(rig))
+        #expect(try rig.status(b)?.engineState == .up && !rig.adds.contains(rig.link(lan, b)))
+    }
+
+    @Test("a range taken out stays out for that attempt when the local network and another VPN are gone")
+    func staysOut() async throws {
+        let rig = try rig()
+        let a = try rig.member(1, profileA), b = try rig.member(2, profileB)
+        try await rig.connect(b, v4: ["198.18.0.0/16"])
+        try await rig.connect(a, v4: ["198.51.100.0/25", "198.18.0.0/16"])
+        rig.routes.place(connected(lan))
+        set(rig, lans: [lan])
+        #expect(await eventually { reasons(rig, a)["198.51.100.0/25"] == .localNetwork })
+        rig.routes.drop(connected(lan))
+        set(rig, lans: [])
+        await rig.disconnect(b)
+        let taken = try rig.link("198.18.0.0/16", a), out = try rig.link("198.51.100.0/25", a)
+        #expect(await eventually { rig.routes.rows.contains(RouteTableDouble.row(for: taken)) })
+        #expect(await checks(rig))
+        #expect(rig.adds.filter { $0 == out }.count == 1 && !rig.routes.rows.contains(RouteTableDouble.row(for: out)))
+        #expect(rig.status(a)?.engineState == .up && reasons(rig, a)["198.51.100.0/25"] == .localNetwork)
+    }
+
+    @Test("a wider route of the same VPN stays its own, and a takeover beside a route taken out still works")
+    func takeoverBesideWiderRoute() async throws {
+        let rig = try rig()
+        let a = try rig.member(1, profileA), b = try rig.member(2, profileB)
+        try await rig.connect(b, v4: ["198.18.0.0/16"])
+        try await rig.connect(a, v4: ["198.51.0.0/16", "198.51.100.0/25", "198.18.0.0/16"])
+        rig.routes.place(connected(lan))
+        set(rig, lans: [lan])
+        #expect(await eventually { reasons(rig, a)["198.51.100.0/25"] == .localNetwork })
+        rig.routes.drop(connected(lan))
+        set(rig, lans: [])
+        await rig.disconnect(b)
+        let taken = try rig.link("198.18.0.0/16", a), wider = try rig.link("198.51.0.0/16", a)
+        #expect(await eventually { rig.routes.rows.contains(RouteTableDouble.row(for: taken)) })
+        #expect(rig.routes.rows.contains(RouteTableDouble.row(for: wider)) && rig.status(a)?.network?.failure == nil)
+        #expect(rig.adds.filter { $0.prefix == prefix("198.51.100.0/25") }.count == 1)
+    }
+
+    @Test("a delete that cannot be read back is not taken for a lost route: the next check settles it, also when the local network is gone", arguments: [false, true])
+    func openDelete(gone: Bool) async throws {
+        let rig = try rig(), a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: [lan, "203.0.113.128/25"])
+        let table = rig.routes, snapshot = rig.fixture.harness.snapshot
+        table.onDelete = { _ in
+            table.failNextDumps(1)
+            if gone { snapshot.lock.withLock { snapshot.lans = [] } }
+        }
+        set(rig, lans: [lan])
+        #expect(await eventually { rig.network.snapshot.leases.first?.withheld == [prefix(lan)] })
+        #expect(await checks(rig))
+        #expect(rig.status(a)?.engineState == .up && rig.status(a)?.network?.failure == nil && rig.deletes.count == 1)
+    }
+
+    @Test("another route lost in the same check as an unread delete is still a proven loss")
+    func openDeleteHidesNoLoss() async throws {
+        let rig = try rig(), a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: [lan, "203.0.113.128/25"])
+        let table = rig.routes, other = RouteTableDouble.row(for: try rig.link("203.0.113.128/25", a))
+        table.onDelete = { _ in
+            table.failNextDumps(1)
+            table.drop(other)
+        }
+        set(rig, lans: [lan])
+        #expect(await eventually { rig.status(a)?.exitReason == .networkApplyFailed })
+        #expect(rig.status(a)?.network?.failure == .routesLost && rig.deletes.count == 1)
+    }
+
+    @Test("a row that is not exactly ours is never deleted, whatever differs")
+    func onlyTheExactRow() throws {
+        let route = RouteRequest(prefix: prefix(lan), gateway: .link(index: 9), interfaceIndex: 9, scoped: false), own = RouteTableDouble.row(for: route)
+        let others: [(KernelRoute, LocalNetworkCollision.Withdrawal)] = [
+            (KernelRoute(prefix: own.prefix, gateway: .address(address("192.0.2.1"), scope: 0), interfaceIndex: 9, flags: own.flags | UInt32(RTF_GATEWAY)), .foreign),
+            (KernelRoute(prefix: own.prefix, gateway: own.gateway, interfaceIndex: 9, flags: own.flags | UInt32(RTF_REJECT)), .foreign),
+            (KernelRoute(prefix: own.prefix, gateway: own.gateway, interfaceIndex: 9, flags: own.flags | UInt32(RTF_IFSCOPE)), .foreign),
+            (connected(lan), .gone),
+        ]
+        for (row, expected) in others {
+            let table = RouteTableDouble(rows: [row])
+            #expect(LocalNetworkCollision.withdraw(route, table: table) == expected)
+            #expect(table.rows == [row] && !table.operations.contains(.delete(route)))
+        }
+        let table = RouteTableDouble(rows: [own])
+        #expect(LocalNetworkCollision.withdraw(route, table: table) == .gone && table.rows.isEmpty)
+    }
+
+    @Test("the first look at a collision only reads: a system route that comes before the second one is never deleted")
+    func secondLook() throws {
+        let rig = try MultiLeaseRig(), a = try rig.member(1, profileA)
+        let route = RouteRequest(prefix: prefix(lan), gateway: .link(index: 9), interfaceIndex: 9, scoped: false), own = RouteTableDouble.row(for: route)
+        let networks = [LocalNetwork(prefix: prefix(lan), interfaceIndex: 5)]
+        for replaced in [true, false] {
+            var table = NetworkOwnership.Table()
+            table.register(leaseID: a.lease.leaseID, attemptID: a.attempt, tunnelIndex: 9, metadata: try rig.metadata(a, v4: [lan]))
+            table.view.tunnelRoutes = [.init(owner: a.lease.leaseID, route: route)]
+            let kernel = RouteTableDouble(rows: [own])
+            func look(_ networks: [LocalNetwork]) -> LocalNetworkSettlement? {
+                table.settleLocalNetworks(leaseID: a.lease.leaseID, attemptID: a.attempt, publishedDNS: false, localNetworks: networks, table: kernel)
+            }
+            #expect(look(networks)?.ranges == [prefix(lan): false] && kernel.rows == [own])
+            // A network that was gone in between is new again.
+            #expect(look([])?.ranges == [:] && look(networks)?.withdrawn == [] && kernel.rows == [own])
+            // So is the same range on another interface, or another network.
+            #expect(look([.init(prefix: prefix(lan), interfaceIndex: 6)])?.withdrawn == [] && kernel.rows == [own])
+            #expect(look([.init(prefix: prefix("198.51.0.0/16"), interfaceIndex: 6)])?.withdrawn == [] && look(networks)?.withdrawn == [])
+            #expect(kernel.rows == [own])
+            if replaced { kernel.replace(own, with: connected(lan)) }
+            #expect(look(networks)?.withdrawn == [route])
+            #expect(kernel.operations.contains(.delete(route)) == !replaced && kernel.rows == (replaced ? [connected(lan)] : []))
+        }
+    }
+
+    @Test("a local network that comes between a takeover's plan and its writes keeps its range")
+    func arrivesDuringTakeover() async throws {
+        let rig = try rig()
+        let a = try rig.member(1, profileA), b = try rig.member(2, profileB)
+        try await rig.connect(b, v4: ["198.51.100.0/25", "198.18.0.0/16"])
+        try await rig.connect(a, v4: ["198.51.100.0/25", "198.18.0.0/16"])
+        // The plan reads no local network; every later read has the interface.
+        let snapshot = rig.fixture.harness.snapshot, late = LocalNetwork(prefix: prefix(lan), interfaceIndex: 5)
+        rig.routes.place(connected(lan))
+        snapshot.lock.withLock { snapshot.attached = [late] }
+        await rig.disconnect(b)
+        #expect(await eventually { rig.adds.contains((try? rig.link("198.18.0.0/16", a)) ?? defaultRoute) })
+        #expect(await eventually { reasons(rig, a)["198.51.100.0/25"] == .localNetwork })
+        #expect(!rig.adds.contains(try rig.link("198.51.100.0/25", a)) && rig.status(a)?.engineState == .up)
+    }
+
+    @Test("a wider route left by another VPN stays out while the local network lacks its own route, and comes once it has it", arguments: [false, true])
+    func widerTakeover(hasRoute: Bool) async throws {
+        let rig = try rig(), wide = "198.51.0.0/16"
+        let a = try rig.member(1, profileA), b = try rig.member(2, profileB)
+        try await rig.connect(b, v4: [wide])
+        try await rig.connect(a, v4: [lan, wide])
+        #expect(reasons(rig, a)[wide] == .ownedByOtherProfile)
+        // The system has one row for a range: its own comes after the delete.
+        if hasRoute {
+            let table = rig.routes, route = connected(lan)
+            table.onDelete = { _ in table.onDelete = nil; table.place(route) }
+        }
+        set(rig, lans: [lan])
+        #expect(await eventually { reasons(rig, a)[lan] == (hasRoute ? .localNetwork : .localNetworkUnreachable) && !rig.deletes.isEmpty })
+        await rig.disconnect(b)
+        #expect(await checks(rig))
+        #expect(rig.adds.contains(try rig.link(wide, a)) == hasRoute && rig.status(a)?.engineState == .up)
+        #expect(reasons(rig, a)[wide] == (hasRoute ? nil : .localNetwork))
+    }
+
+    @Test("a table that stays unreadable after the delete ends the attempt as routesUnverified, never as lost")
+    func openDeleteStaysUnreadable() async throws {
+        let rig = try rig(), a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: [lan])
+        let table = rig.routes
+        table.onDelete = { _ in table.fail(.routes, with: .timedOut) }
+        set(rig, lans: [lan])
+        #expect(await eventually { rig.status(a)?.exitReason == .networkApplyFailed })
+        #expect(rig.status(a)?.network?.failure == .routesUnverified)
+    }
+
+    @Test("the system takes the key between the read and the delete: the missing route is reported, never called reachable")
+    func replacedBeforeDelete() async throws {
+        let rig = try rig(), a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: [lan])
+        let table = rig.routes, row = RouteTableDouble.row(for: try rig.link(lan, a)), system = connected(lan)
+        table.onDelete = { _ in table.replace(row, with: system) }
+        set(rig, lans: [lan])
+        #expect(await eventually { reasons(rig, a)[lan] == .localNetworkUnreachable })
+        #expect(await checks(rig))
+        #expect(rig.status(a)?.engineState == .up && rig.deletes.count == 1)
+    }
+
+    @Test("a range is local only by the network's own on-link route, on its interface, with no protection route inside it")
+    func isLocal() {
+        func judge(_ rows: [KernelRoute]) -> Bool {
+            let table = RouteTableDouble(rows: rows + [RouteTableDouble.row(for: defaultRoute)])
+            table.longestPrefixWith = { [] }
+            return LocalNetworkCollision.isLocal(prefix("198.51.100.0/25"), localNetworks: [.init(prefix: prefix(lan), interfaceIndex: 5)], table: table)
+        }
+        func row(_ text: String, _ gateway: KernelRoute.Gateway, on index: UInt32, flags: Int32 = RTF_UP) -> KernelRoute {
+            KernelRoute(prefix: prefix(text), gateway: gateway, interfaceIndex: index, flags: UInt32(flags))
+        }
+        let own = connected(lan), router = KernelRoute.Gateway.address(address("192.0.2.1"), scope: 0)
+        #expect(judge([own]))
+        #expect(!judge([]), "only the default route")
+        #expect(!judge([row(lan, .link(index: 6), on: 6)]), "another interface")
+        #expect(!judge([row(lan, router, on: 5)]), "through a router")
+        #expect(!judge([row(lan, .link(index: 5), on: 5, flags: RTF_UP | RTF_REJECT)]))
+        #expect(!judge([own, row("198.51.100.0/26", .link(index: 9), on: 9)]), "the host still selects another tunnel")
+        #expect(!judge([own, row("198.51.100.77/32", router, on: 4, flags: RTF_UP | RTF_HOST | RTF_PROTO1)]), "a protection route inside")
+    }
+
+    @Test("local networks that cannot be read change nothing; a delete that fails is tried again and the route stays reported")
+    func unreadableAndFailed() async throws {
+        let rig = try rig(), a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: ["198.51.100.0/25"])
+        set(rig, lans: nil)
+        #expect(await checks(rig))
+        #expect(rig.deletes.isEmpty && rig.status(a)?.engineState == .up && reasons(rig, a).isEmpty)
+        let route = try rig.link("198.51.100.0/25", a)
+        rig.routes.fail(.delete(route), with: .timedOut)
+        rig.routes.place(connected(lan))
+        set(rig, lans: [lan])
+        #expect(await eventually { reasons(rig, a)["198.51.100.0/25"] == .localNetworkUnreachable && rig.deletes.count >= 2 })
+        #expect(rig.status(a)?.engineState == .up && rig.status(a)?.network?.installedRouteCount == 1)
+        rig.routes.fail(.delete(route), with: nil)
+        #expect(await eventually { reasons(rig, a)["198.51.100.0/25"] == .localNetwork })
+        #expect(rig.status(a)?.network?.installedRouteCount == 0)
+    }
+
+    @Test("which routes published DNS needs: for a server, its neighbour, or its own host route")
+    func carriesDNS() {
+        func owned(_ text: String, dns: Bool = false) -> NetworkOwnershipRoute {
+            .init(owner: LeaseID(), route: .init(prefix: prefix(text), gateway: .link(index: 9), interfaceIndex: 9, scoped: false), dnsServer: dns)
+        }
+        let servers = [address("198.51.100.53")]
+        #expect(LocalNetworkCollision.carriesDNS(owned(lan), servers: servers))
+        #expect(LocalNetworkCollision.carriesDNS(owned("198.51.100.52/32"), servers: servers))
+        #expect(LocalNetworkCollision.carriesDNS(owned("203.0.113.5/32", dns: true), servers: []))
+        #expect(!LocalNetworkCollision.carriesDNS(owned("198.51.100.128/25"), servers: servers))
+    }
+}
+
 @Suite("Route slice: a connected attempt's split routes are read back", .timeLimit(.minutes(1)))
 struct RouteStandingTests {
     private let interval = Duration.milliseconds(40)

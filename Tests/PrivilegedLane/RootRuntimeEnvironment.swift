@@ -117,6 +117,7 @@ struct LaneResolverSnapshot: NetworkSnapshotReader {
     let extra: [IPAddressLiteral]
     private let system = SystemNetworkSnapshotReader()
     func localNetworks() -> [IPPrefix]? { system.localNetworks() }
+    func attachedNetworks() -> [LocalNetwork]? { system.attachedNetworks() }
     func systemResolvers() -> [IPAddressLiteral]? { system.systemResolvers().map { extra + $0.filter { !extra.contains($0) } } }
 }
 #endif

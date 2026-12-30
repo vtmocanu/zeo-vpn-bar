@@ -182,7 +182,8 @@ final class EngineSupervisor: @unchecked Sendable {
                                                       takeoverFailedPrefixes: facts.takeoverFailedPrefixes,
                                                       dnsLabel: snapshot?.label ?? (engine.dnsFailedAtStart ? .dnsFailed : nil),
                                                       dnsPlan: driver?.reportedPlan, dnsDiagnosis: snapshot?.diagnosis,
-                                                      dnsHold: engine.dnsHold, leftOutRoutes: engine.leftOutRoutes),
+                                                      dnsHold: engine.dnsHold, leftOutRoutes: engine.leftOutRoutes,
+                                                      localRanges: engine.localRanges),
                       let withReport = try? EngineStatusResult(engineState: status.engineState, interfaceName: status.interfaceName,
                                                                metadata: status.metadata, exitReason: status.exitReason,
                                                                diagnostics: status.diagnostics, network: report)
@@ -996,7 +997,8 @@ final class EngineSupervisor: @unchecked Sendable {
 
     /// Reads the connected attempt's split routes back every
     /// `routeCheckInterval` until it ends, inside the network section, so no
-    /// takeover, release or reconnect overlaps a read. A loss is never
+    /// takeover, release or reconnect overlaps a read. A route that a new
+    /// local network holds is taken out first. A loss is never
     /// repaired: the attempt ends as after a changed route policy, and its
     /// teardown removes the resolver, guards and protections as always.
     private func watchRoutes(of engine: SupervisedEngine) {
@@ -1012,14 +1014,33 @@ final class EngineSupervisor: @unchecked Sendable {
     }
 
     private func checkRoutes(of engine: SupervisedEngine) {
-        let routes = environment.routes, processes = environment.processes
+        let routes = environment.routes, processes = environment.processes, snapshot = environment.networkSnapshot
         _ = network.withSection { table in
             // Asked again: the wait for the section can be long.
-            guard engine.routeCheck == .due,
-                  let owned = table.splitRoutes(leaseID: engine.leaseID, attemptID: engine.attemptID),
-                  let lease = table.lease(engine.leaseID) else { return }
-            let leftOut = LeftOutRoutes(ranges: lease.leftOutRoutes, tunnelIndex: lease.tunnelIndex, hosts: lease.hosts)
-            guard engine.claimEnd(after: RouteStanding.check(owned, leftOut: leftOut, table: routes)) else { return }
+            guard engine.routeCheck == .due else { return }
+            let dns = dnsDriver(leaseID: engine.leaseID, attemptID: engine.attemptID)
+            func look(_ localNetworks: [LocalNetwork]?, deletes: Bool = true) -> RouteStanding? {
+                let settlement = table.settleLocalNetworks(
+                    leaseID: engine.leaseID, attemptID: engine.attemptID, publishedDNS: dns.map { !$0.isReleased } ?? false,
+                    localNetworks: localNetworks, deletes: deletes, table: routes)
+                if let settlement { engine.recordLocalNetworks(settlement) }
+                // The DNS goes first; a later check then takes the route out.
+                if settlement?.waitsForDNS == true { dns?.control.giveUpRoutes() }
+                guard let owned = table.splitRoutes(leaseID: engine.leaseID, attemptID: engine.attemptID),
+                      let lease = table.lease(engine.leaseID) else { return nil }
+                let leftOut = LeftOutRoutes(ranges: lease.leftOutRoutes, tunnelIndex: lease.tunnelIndex, hosts: lease.hosts)
+                return (settlement ?? .init()).standing(owned, leftOut: leftOut, table: routes)
+            }
+            let localNetworks = snapshot.attachedNetworks()
+            guard var standing = look(localNetworks) else { return }
+            // A local network that arrives between the two reads takes its
+            // range as if the route were lost: one more look with it known,
+            // which deletes nothing.
+            if standing == .lost, let now = snapshot.attachedNetworks(), localNetworks.map(Set.init) != Set(now) {
+                guard let again = look(now, deletes: false) else { return }
+                standing = again
+            }
+            guard engine.claimEnd(after: standing) else { return }
             engine.killChild(processes)
         }
     }
@@ -1116,7 +1137,8 @@ final class EngineSupervisor: @unchecked Sendable {
                               takeoverFailed: Bool = false, takeoverFailedPrefixes: Set<IPPrefix> = [],
                               dnsLabel: ResolverLifecycle.Label? = nil, dnsPlan: EngineNetworkReport.DNSPlan? = nil,
                               dnsDiagnosis: EngineNetworkReport.DNSDiagnosis? = nil,
-                              dnsHold: EngineNetworkReport.DNSHold? = nil, leftOutRoutes: [IPPrefix] = []) -> EngineNetworkReport? {
+                              dnsHold: EngineNetworkReport.DNSHold? = nil, leftOutRoutes: [IPPrefix] = [],
+                              localRanges: [IPPrefix: Bool] = [:]) -> EngineNetworkReport? {
         guard let metadata, report != nil || failure != nil else { return nil }
         let dns = RouteSlicePlan.dnsNotApplied(metadata)
         let (accepted, skippedDomains) = RouteSliceDNSPlan.domains(metadata)
@@ -1154,7 +1176,11 @@ final class EngineSupervisor: @unchecked Sendable {
             }
             all += report.foreignRoutes.map { .init(prefix: $0.prefix, reason: .foreignRoute) }
             let installed = Set(report.installed.map(\.prefix))
-            all.removeAll { installed.contains($0.prefix) }
+            all.removeAll { installed.contains($0.prefix) || localRanges[$0.prefix] != nil }
+            // First, so a full list never hides them. One that is still
+            // installed is listed too: the local network cannot be reached.
+            all = localRanges.sorted { $0.key.rawValue < $1.key.rawValue }
+                .map { .init(prefix: $0.key, reason: $0.value ? .localNetwork : .localNetworkUnreachable) } + all
         }
         let shown = Array(all.prefix(EngineNetworkReport.maximumSkipped))
         return try? EngineNetworkReport(

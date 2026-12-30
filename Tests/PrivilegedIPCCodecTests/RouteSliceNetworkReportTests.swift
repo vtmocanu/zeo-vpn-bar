@@ -121,6 +121,23 @@ struct RouteSliceNetworkReportTests {
         #expect(network.skipped.map(\.owner) == [ownerProfile, nil, nil])
     }
 
+    @Test("golden bytes: a local network that may not be reachable is its own reason, and every reason round-trips without an owner")
+    func localNetworkGolden() throws {
+        let network = try EngineNetworkReport(
+            installedRouteCount: 0, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0,
+            skipped: [.init(prefix: prefix("198.51.100.0/24"), reason: .localNetworkUnreachable), .init(prefix: prefix("203.0.113.0/24"), reason: .localNetwork)],
+            skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: nil)
+        let bytes = String(decoding: CanonicalJSONWriter.data(from: EngineNetworkReportCodec.payload(network)), as: UTF8.self)
+        #expect(bytes.contains(#""skipped":[{"prefix":"198.51.100.0/24","reason":"localNetworkUnreachable"},{"prefix":"203.0.113.0/24","reason":"localNetwork"}],"#))
+        for reason in EngineNetworkReport.SkipReason.allCases where reason != .ownedByOtherProfile {
+            let one = try EngineNetworkReport(
+                installedRouteCount: 0, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0,
+                skipped: [.init(prefix: prefix("198.51.100.0/24"), reason: reason)],
+                skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: nil)
+            #expect(EngineNetworkReportCodec.decode(EngineNetworkReportCodec.payload(one)) == one, "\(reason)")
+        }
+    }
+
     @Test("dns is null or exactly {state, plan, skippedDomains, diagnosis}; every state round-trips, with a plan where it is allowed")
     func dnsMember() throws {
         let base = try report(skipped: 0)

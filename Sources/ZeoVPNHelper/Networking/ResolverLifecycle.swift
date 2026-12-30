@@ -485,9 +485,14 @@ final class ResolverLifecycle {
 
     /// A host route the guards depend on is gone or changed while published
     /// or configured: the bounded withdrawal starts, with deletion authority.
+    /// Ready to re-add, only the guards are left, and they go.
     func routeLost(now instant: ContinuousClock.Instant) -> Step {
         switch state {
         case .published, .configured: break
+        case .republishReady:
+            routeGone = true
+            if let hold = releaseGuards() { return failPending(.routeLost, hold) }
+            return finish(.dnsFailed(.routeLost))
         default: return .invalidInput
         }
         routeGone = true
