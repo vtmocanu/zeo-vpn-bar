@@ -19,20 +19,25 @@ struct StatusColorTests {
         for color in [NSColor.systemRed, .systemOrange] { #expect(try Self.ratio(color, .windowBackgroundColor, .aqua) < 4.5) }
     }
 
-    @Test("no view gives a text one of the system's bright colours")
+    /// Text and icons alike, in one line of the source: directly, or as one
+    /// side of a condition. A colour that comes from a variable is not seen.
+    @Test("no view uses one of the system's bright colours as a foreground")
     func sources() throws {
         let views = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/ZeoVPNBar/Views", isDirectory: true)
         let files = try FileManager.default.contentsOfDirectory(at: views, includingPropertiesForKeys: nil).filter { $0.pathExtension == "swift" }
         #expect(files.count > 20)
-        let pale = try NSRegularExpression(pattern: #"foregroundStyle\((Color)?\.(red|orange|yellow|green|blue)\)"#)
+        let pale = try NSRegularExpression(pattern: #"foreground(Style|Color)\s*\([^\n]*\.\s*(system)?(red|orange|yellow|green|blue)\b"#, options: .caseInsensitive)
+        func isFound(_ text: String) -> Bool { pale.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil }
         for file in files {
             let text = try String(contentsOf: file, encoding: .utf8)
-            #expect(pale.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) == nil, "\(file.lastPathComponent)")
+            #expect(!isFound(text), "\(file.lastPathComponent)")
         }
-        for planted in ["Text(x).foregroundStyle(.red)", ".foregroundStyle(Color.orange)"] {
-            #expect(pale.firstMatch(in: planted, range: NSRange(planted.startIndex..., in: planted)) != nil)
+        for planted in ["Text(x).foregroundStyle(.red)", ".foregroundStyle( Color.orange )", ".foregroundColor(.red)",
+                        ".foregroundStyle(failed ? .red : .primary)", ".foregroundStyle(ok ? .primary : Color(nsColor: .systemRed))"] {
+            #expect(isFound(planted), "\(planted)")
         }
+        for allowed in [".foregroundStyle(StatusColor.bad)", ".foregroundStyle(.secondary)", "Circle().fill(.red)"] { #expect(!isFound(allowed), "\(allowed)") }
     }
 
     private static func ratio(_ text: NSColor, _ background: NSColor, _ appearance: NSAppearance.Name) throws -> Double {

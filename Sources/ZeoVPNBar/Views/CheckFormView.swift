@@ -182,6 +182,7 @@ struct CheckFormView: View {
             if let failure {
                 Text(verbatim: failure.text)
                     .foregroundStyle(StatusColor.bad)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
             Button("Cancel", role: .cancel) { dismiss() }
