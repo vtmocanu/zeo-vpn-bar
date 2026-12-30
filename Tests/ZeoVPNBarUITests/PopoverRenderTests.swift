@@ -33,13 +33,16 @@ struct PopoverRenderTests {
         try data.write(to: URL(fileURLWithPath: try #require(renderDirectory)).appendingPathComponent("\(name)-\(suffix).png"))
     }
 
-    private static func popover(_ content: PopoverDisplay.Content, rows: [PopoverRowDisplay] = [], question: String? = nil) -> some View {
+    private static func popover(
+        _ content: PopoverDisplay.Content, rows: [PopoverRowDisplay] = [], question: String? = nil, keepsEditing: Bool = false,
+        pending: String? = nil, helper: HelperStatus = .ready(activeLeaseCount: 0), refusal: String? = nil
+    ) -> some View {
         PopoverContentView(
             display: PopoverDisplay(
-                header: MenuBarIconDisplay(storeStatus: .ready, rows: rows).header, content: content, pendingDeletions: nil,
-                helper: HelperStatus.ready(activeLeaseCount: 0).title, version: AppVersion.current, canAddProfile: true
+                header: MenuBarIconDisplay(storeStatus: .ready, rows: rows).header, content: content, pendingDeletions: pending,
+                helper: helper.title, version: AppVersion.current, canAddProfile: true
             ),
-            refusal: { _ in nil }, perform: { _, _ in }, open: { _ in }, quit: {}, quitQuestion: question
+            refusal: { _ in refusal }, perform: { _, _ in }, open: { _ in }, quit: {}, quitQuestion: question, keepsEditing: keepsEditing
         )
     }
 
@@ -74,6 +77,46 @@ struct PopoverRenderTests {
             try Self.write(Self.popover(.rows(live), rows: live), "popover-states-1", appearance)
             try Self.write(Self.popover(.rows(ended), rows: ended), "popover-states-2", appearance)
             try Self.write(Self.popover(.rows(mock + live + ended), rows: mock + live + ended), "popover-scrolling", appearance)
+        }
+    }
+
+    /// The longest text of every kind, to look for anything cut off.
+    @Test("the longest texts at the popover's width")
+    func longest() throws {
+        typealias T = PopoverDisplayTests
+        let form = try GatewayChallengeUITests.form()
+        let name = "Work VPN for the northern region, second site"
+        let warning = ClientIdentityExpiry.expires(inDays: 45, on: Date(timeIntervalSince1970: 1_790_000_000)).warning(in: .gmt)
+        let address = try T.details(interface: "utun1023", address: "198.51.100.200")
+        let connected: [PopoverRowDisplay] = [
+            T.row(.connected(T.attempt), .disconnect, details: address, name: name, warning: warning),
+            T.row(.connected(T.attempt), .disconnect, details: try T.details(reconnecting: true), name: name),
+            T.row(.connectedWithPersistenceWarning(T.attempt, slots: [T.slot: -25308]), .disconnect, details: address, name: name, warning: warning),
+        ]
+        let waiting: [PopoverRowDisplay] = [
+            T.row(.waitingForAuthentication(T.attempt, .credentials([T.slot])), .cancel, name: name),
+            T.row(.waitingForAuthentication(T.attempt, .engineChallenge(form)), .cancel, name: name),
+            T.row(.waitingForCredentialAccess(T.attempt), .cancel, name: name, warning: warning),
+            T.row(.cleanupPending(T.lease), .connect, name: name),
+        ]
+        let failed: [PopoverRowDisplay] = [
+            T.row(.failed(.samlRequired), .connect, name: name),
+            T.row(.failed(.gatewayUnreachable), .connect, name: name, reconnect: .waiting(number: 2, next: .now)),
+            T.row(.failed(.gatewayUnreachable), .connect, name: name, reconnect: .stopped(.policy(.hourlyLimit(.signInAttempts)))),
+            T.row(.disconnected, .unavailable(.settingsUnavailable), name: name),
+            T.row(.disconnected, .unavailable(.cleanupRecordsNeedRecovery), name: name),
+        ]
+        let question = "Quit Zeo VPN Bar? This disconnects \(name), Lab."
+        let unsaved = " Any unsaved changes will be lost."
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            try Self.write(Self.popover(.rows(connected), rows: connected, question: question), "width-connected", appearance)
+            try Self.write(Self.popover(.rows(waiting), rows: waiting, question: question + unsaved, keepsEditing: true), "width-waiting", appearance)
+            try Self.write(Self.popover(.rows(failed), rows: failed, pending: "2 deletions pending", helper: .paused), "width-failed", appearance)
+            try Self.write(Self.popover(.rows(Array(failed.prefix(1))), rows: failed, helper: .notIncludedInThisBuild,
+                                        refusal: "Cleanup records need recovery before cleanup can run."), "width-refused", appearance)
+            try Self.write(Self.popover(.empty, helper: .unreachableOrUntrusted), "width-empty", appearance)
+            try Self.write(Self.popover(.storageNeedsAttention, helper: .paused), "width-storage", appearance)
+            try Self.write(Self.popover(.loading), "width-loading", appearance)
         }
     }
 

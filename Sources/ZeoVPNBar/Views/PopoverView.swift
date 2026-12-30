@@ -67,6 +67,8 @@ struct CappedHeight: Layout {
 /// The popover's content. It reads values only, so it can be shown without a
 /// running model.
 struct PopoverContentView: View {
+    static let width: CGFloat = 320
+
     let display: PopoverDisplay
     let refusal: (ProfileID) -> String?
     let perform: (PopoverActions.Action, ProfileID) -> Void
@@ -109,7 +111,7 @@ struct PopoverContentView: View {
                 footer
             }
         }
-        .frame(width: 372)
+        .frame(width: Self.width)
     }
 
     private var header: some View {
@@ -213,25 +215,36 @@ struct PopoverRowView: View {
     let open: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
-            StatusMarkView(mark: row.mark)
-            VStack(alignment: .leading, spacing: 3) {
-                text
-                if row.secondary == .details {
-                    Button("Details") { run(.details) }
-                        .buttonStyle(.link)
-                        .font(.caption)
-                        .accessibilityLabel(Text(verbatim: "Details for " + row.name))
+        VStack(alignment: .trailing, spacing: 8) {
+            HStack(spacing: 12) {
+                StatusMarkView(mark: row.mark)
+                VStack(alignment: .leading, spacing: 3) {
+                    text
+                    if row.secondary == .details {
+                        Button("Details") { run(.details) }
+                            .buttonStyle(.link)
+                            .font(.caption)
+                            .accessibilityLabel(Text(verbatim: "Details for " + row.name))
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if !hasTwoControls { primary }
+            }
+            // Beside the text, two controls would leave it too little width.
+            if hasTwoControls {
+                HStack(spacing: 12) {
+                    secondary
+                    primary
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            secondary
-            primary
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
         .background(row.mark == .needsUser ? StatusColor.warning.opacity(0.1) : .clear)
     }
+
+    /// Details is a link under the text, not a control of its own.
+    private var hasTwoControls: Bool { row.secondary != nil && row.secondary != .details }
 
     private var text: some View {
         VStack(alignment: .leading, spacing: 3) {
