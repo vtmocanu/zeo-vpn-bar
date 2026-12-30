@@ -26,6 +26,11 @@ enum AccessibilityRole: String {
     case signInCheck = "--sign-in-check"
     case signInHost = "--sign-in-host"
     case signInOther = "--sign-in-other"
+    /// Quitting from a check form, the mark of a failed check, hiding a VPN and
+    /// the line about shared addresses, on stand-ins with the demo's examples.
+    /// The argument is a private folder for pictures.
+    case examplesCheck = "--examples-check"
+    case examplesHost = "--examples-host"
     case rehearsalHost = "--rehearsal-host"
     case rehearsalTool = "--rehearsal-tool"
 }
@@ -99,6 +104,13 @@ do {
     case .signInOther:
         guard CommandLine.arguments.count == 2 else { exit(64) }
         try runSignInOther()
+    case .examplesCheck:
+        guard CommandLine.arguments.count == 2 || CommandLine.arguments.count == 3 && CommandLine.arguments[2].hasPrefix("/") else { exit(64) }
+        setvbuf(stdout, nil, _IOLBF, 0)
+        exit(LiveCheck.examples(evidence: CommandLine.arguments.count == 3 ? URL(fileURLWithPath: CommandLine.arguments[2]) : nil).rawValue)
+    case .examplesHost:
+        guard CommandLine.arguments.count == 4, CommandLine.arguments[2].hasPrefix("/"), ["empty", "examples"].contains(CommandLine.arguments[3]) else { exit(64) }
+        try runExamplesHost(RehearsalFolder(url: URL(fileURLWithPath: CommandLine.arguments[2])), isEmpty: CommandLine.arguments[3] == "empty")
     case .rehearsalHost:
         guard CommandLine.arguments.count == 3, CommandLine.arguments[2].hasPrefix("/") else { exit(64) }
         try runRehearsalHost(RehearsalFolder(url: URL(fileURLWithPath: CommandLine.arguments[2])))

@@ -337,11 +337,11 @@ struct DemoModeTests {
 
     /// The safety net below the tests of what is shown and called. It sees what
     /// is drawn, not texts for VoiceOver, help texts or what is scrolled away.
-    @Test("whatever changes in the user's own VPNs, no picture changes while the examples are shown")
+    @Test("names, states, the store message and a setting of the user's own model change nothing in newly drawn pictures of the examples")
     func ownVPNsInNoPicture() async throws {
         let w = try await World()
         let own = w.own.model
-        /// Another name, state, message and setting everywhere.
+        /// Other display names and connection states, another store message, and one setting.
         func change(_ name: String, connects: Bool) async throws {
             own.profiles = try own.profiles.enumerated().map { try $1.renamed(to: "\(name) \($0)") }
             for profile in own.profiles { own.runtimeStates[profile.id] = connects ? .connected(AttemptID()) : .disconnected }

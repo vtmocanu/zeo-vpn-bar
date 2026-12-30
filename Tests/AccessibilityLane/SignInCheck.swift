@@ -472,8 +472,15 @@ final class SignInCheck {
 }
 
 extension LiveCheck {
-    /// Runs the sign-in check against two programs of its own.
-    static func signIn(person: Bool) -> LiveExit {
+    /// Makes a private folder that names this process, for a child to use.
+    static func makeOwnFolder(_ url: URL) throws {
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        try Data("\(getpid())".utf8).write(to: url.appendingPathComponent(SignInCheck.makerFile), options: .withoutOverwriting)
+    }
+
+    /// Runs `body` with a private folder and a way to start programs of its own,
+    /// and ends all of them however the run ends.
+    static func withStandIns(_ body: (RehearsalFolder, LiveClock, ([String]) -> SignInChild?) -> LiveExit) -> LiveExit {
         guard AXIsProcessTrusted() else {
             axReport("permission-accessibility", "blocked", "not-granted")
             return .accessibilityMissing
@@ -483,10 +490,8 @@ extension LiveCheck {
         signal(SIGPIPE, SIG_IGN)
         let clock = newClock()
         let folder = RehearsalFolder(url: FileManager.default.temporaryDirectory.appendingPathComponent(SignInCheck.folderPrefix + UUID().uuidString.prefix(8)))
-        guard let lane = Bundle.main.executableURL,
-              (try? FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])) != nil
-        else { return .notReady }
-        guard (try? Data("\(getpid())".utf8).write(to: folder.url.appendingPathComponent(SignInCheck.makerFile), options: .withoutOverwriting)) != nil else {
+        guard let lane = Bundle.main.executableURL else { return .notReady }
+        guard (try? makeOwnFolder(folder.url)) != nil else {
             try? FileManager.default.removeItem(at: folder.url)
             return .notReady
         }
@@ -513,32 +518,45 @@ extension LiveCheck {
         }
         let children = Children()
         atHardStop = { _ = children.end(folder.url) }
-        let result = signIn(person: person, folder, clock, start: { arguments in children.start { try SignInChild(lane, arguments) } })
+        let result = body(folder, clock) { arguments in children.start { try SignInChild(lane, arguments) } }
         let gone = children.end(folder.url)
-        axReport("sign-in-programs-ended", gone ? "pass" : "fail", gone ? "ok" : "left-over")
+        axReport("own-programs-ended", gone ? "pass" : "fail", gone ? "ok" : "left-over")
         return gone ? result : .notClean
     }
 
-    private static func signIn(person: Bool, _ folder: RehearsalFolder, _ clock: LiveClock, start: ([String]) -> SignInChild?) -> LiveExit {
-        guard let host = start(["--sign-in-host", folder.url.path]), let other = start(["--sign-in-other"]) else { return .notReady }
+    static func areReady(_ children: [SignInChild]) -> Bool {
         let end = Date().addingTimeInterval(20)
-        while host.value("ready") == nil || other.value("ready") == nil {
-            guard host.process.isRunning, other.process.isRunning, liveSignal == 0, Date() < end else {
-                axReport("ready", "fail", "sign-in-programs-did-not-start")
-                return .notReady
+        while children.contains(where: { $0.value("ready") == nil }) {
+            guard children.allSatisfy(\.process.isRunning), liveSignal == 0, Date() < end else {
+                axReport("ready", "fail", "own-programs-did-not-start")
+                return false
             }
             Thread.sleep(forTimeInterval: 0.1)
         }
-        func context(_ child: SignInChild, _ cleanUp: LiveCleanUp) -> LiveContext {
-            // No `zeovpn` command is used here; the prefix marks a stand-in.
-            LiveContext(LiveTarget(pid: child.process.processIdentifier, tool: URL(fileURLWithPath: "/usr/bin/false"), toolPrefix: ["none"],
-                                   control: folder.control, store: folder.store), evidence: nil, clock: clock, cleanUp: cleanUp)
+        return true
+    }
+
+    static func standIn(_ child: SignInChild, _ folder: RehearsalFolder, _ clock: LiveClock, _ cleanUp: LiveCleanUp, evidence: URL? = nil) -> LiveContext {
+        // No `zeovpn` command is used here; the prefix marks a stand-in.
+        LiveContext(LiveTarget(pid: child.process.processIdentifier, tool: URL(fileURLWithPath: "/usr/bin/false"), toolPrefix: ["none"],
+                               control: folder.control, store: folder.store), evidence: evidence, clock: clock, cleanUp: cleanUp)
+    }
+
+    /// Runs the sign-in check against two programs of its own.
+    static func signIn(person: Bool) -> LiveExit {
+        withStandIns { folder, clock, start in
+            guard let host = start(["--sign-in-host", folder.url.path]), let other = start(["--sign-in-other"]), areReady([host, other]) else { return .notReady }
+            let cleanUp = LiveCleanUp()
+            let check = SignInCheck(c: standIn(host, folder, clock, cleanUp), o: standIn(other, folder, clock, cleanUp), host: host, other: other)
+            cleanUp.add("popover-left-open") { try check.closePopover() }
+            let report: LiveRunner.Report = { axReport("\($0)", $1, $2) }
+            return finish(LiveRunner.run(person ? check.withPerson : check.alone, clock: clock, cleanUp: cleanUp, secondsEach: cleanUpSecondsEach, report: report),
+                          clock, cleanUp, report)
         }
-        let cleanUp = LiveCleanUp(), c = context(host, cleanUp)
-        let check = SignInCheck(c: c, o: context(other, cleanUp), host: host, other: other)
-        cleanUp.add("popover-left-open") { try check.closePopover() }
-        let report: LiveRunner.Report = { axReport("\($0)", $1, $2) }
-        let result = LiveRunner.run(person ? check.withPerson : check.alone, clock: clock, cleanUp: cleanUp, secondsEach: cleanUpSecondsEach, report: report)
+    }
+
+    /// Puts back what is owed and says what the run is worth.
+    static func finish(_ result: LiveExit, _ clock: LiveClock, _ cleanUp: LiveCleanUp, _ report: LiveRunner.Report) -> LiveExit {
         let clean = cleanUp.runAll(clock: clock, secondsEach: cleanUpSecondsEach, report: report)
         let disturbed = clock.noticeOthers()
         if disturbed { axReport("nobody-else-uses-the-mac", "blocked", "other-input-this-run-does-not-count") }

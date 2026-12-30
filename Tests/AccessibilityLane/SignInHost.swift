@@ -16,13 +16,24 @@ func signInEvent(_ name: StaticString, _ value: Int = 1) {
 }
 
 /// Ends this program with the run that started it, killed included.
-private func endWithParent(_ last: @escaping @Sendable () -> Void = {}) throws -> any DispatchSourceProcess {
+func endWithParent(_ last: @escaping @Sendable () -> Void = {}) throws -> any DispatchSourceProcess {
     let parent = getppid()
     let gone = DispatchSource.makeProcessSource(identifier: parent, eventMask: .exit, queue: .global())
     gone.setEventHandler { last(); _exit(0) }
     gone.resume()
     guard parent > 1, getppid() == parent else { throw AXObservationFailure.identity }
     return gone
+}
+
+/// The same for a stand-in with a folder, which goes too. Checked before anything
+/// can remove it: only the run that made the folder, which is this program's
+/// parent, may name it, and it holds nothing else yet.
+func endWithParent(owning folder: RehearsalFolder) throws -> any DispatchSourceProcess {
+    guard LiveCheck.isPrivateFolder(folder.url), folder.url.lastPathComponent.hasPrefix(SignInCheck.folderPrefix),
+          try FileManager.default.contentsOfDirectory(atPath: folder.url.path) == [SignInCheck.makerFile],
+          try String(contentsOf: folder.url.appendingPathComponent(SignInCheck.makerFile), encoding: .utf8) == "\(getppid())"
+    else { throw AXObservationFailure.identity }
+    return try endWithParent { try? FileManager.default.removeItem(at: folder.url) }
 }
 
 /// Asks for two secrets, says how long the ones it gets are, and then fails: it
@@ -201,13 +212,7 @@ private struct SignInApp: App {
 /// two secrets. The only program that switches sign-in in the popover on.
 @MainActor
 func runSignInHost(_ folder: RehearsalFolder) throws {
-    // Checked before anything can remove the folder: only the run that made it,
-    // which is this program's parent, may name it, and it holds nothing else.
-    guard LiveCheck.isPrivateFolder(folder.url), folder.url.lastPathComponent.hasPrefix(SignInCheck.folderPrefix),
-          try FileManager.default.contentsOfDirectory(atPath: folder.url.path) == [SignInCheck.makerFile],
-          try String(contentsOf: folder.url.appendingPathComponent(SignInCheck.makerFile), encoding: .utf8) == "\(getppid())"
-    else { throw AXObservationFailure.identity }
-    let gone = try endWithParent { try? FileManager.default.removeItem(at: folder.url) }
+    let gone = try endWithParent(owning: folder)
     final class Prepared { var result: Result<SignInObserver, any Error>? }
     let prepared = Prepared()
     Task { @MainActor in
