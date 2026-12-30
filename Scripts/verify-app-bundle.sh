@@ -262,6 +262,12 @@ if [[ "$signature_mode" == 'signed' ]]; then
         [[ "$(signature_field "$details" Identifier)" == "$app_id" ]] || fail "app $arch slice has an unexpected identifier"
         details="$(codesign -d --verbose=4 --arch "$arch" "$helper" 2>&1)" || fail "helper $arch slice is not signed"
         [[ "$(signature_field "$details" Identifier)" == "$helper_id" ]] || fail "helper $arch slice has an unexpected identifier"
+        # The system's own evaluation: each real product must satisfy the
+        # requirement that the other one embeds.
+        codesign --verify --strict --arch "$arch" -R="$helper_requirement" "$app" 2>/dev/null \
+            || fail "app $arch slice does not satisfy the helper's requirement"
+        codesign --verify --strict --arch "$arch" -R="$app_requirement" "$helper" 2>/dev/null \
+            || fail "helper $arch slice does not satisfy the app's requirement"
     done
 fi
 

@@ -47,6 +47,21 @@ cp -R "$app" "$other_app"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier com.example.my-zeo' "$other_app/Contents/Info.plist"
 expect_rejected "$other_app" 'app bundle identifier is incorrect' 'an unconfigured app identifier'
 
+# One helper slice whose requirement names another app of the same length.
+helper_path='Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper'
+for changed_arch in arm64 x86_64; do
+    slice_app="$temp_dir/OtherClient-$changed_arch.app"
+    cp -R "$app" "$slice_app"
+    for arch in arm64 x86_64; do
+        lipo -thin "$arch" "$app/$helper_path" -output "$temp_dir/client-$arch"
+    done
+    perl -0777 -pi -e '$n = s/(identifier (?:"|&quot;)io\.github\.vtmocanu\.zeo-vpn-ba)r(?="|&quot;)/${1}z/g; END { exit($n == 1 ? 0 : 1) }' \
+        "$temp_dir/client-$changed_arch" || fail "could not change the $changed_arch helper requirement exactly once"
+    lipo -create "$temp_dir/client-arm64" "$temp_dir/client-x86_64" -output "$slice_app/$helper_path"
+    expect_rejected "$slice_app" "$changed_arch helper client requirement does not match the exact requirement template" \
+        "another app identifier in the $changed_arch helper slice"
+done
+
 daemon_plist_path='Contents/Library/LaunchDaemons/io.github.vtmocanu.zeo-vpn-bar.helper.plist'
 environment_app="$temp_dir/Environment.app"
 cp -R "$app" "$environment_app"
