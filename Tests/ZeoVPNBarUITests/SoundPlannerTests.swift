@@ -11,7 +11,8 @@ struct SoundPlannerTests {
     /// One profile's events, and what the planner makes of them.
     private struct World {
         var planner = SoundPlanner()
-        let (a, b) = (ProfileID(), ProfileID())
+        let a = ProfileID()
+        let b = ProfileID()
 
         init(_ settings: SoundPlanner.Settings? = .init()) {
             planner.settings = settings
