@@ -343,6 +343,30 @@ struct DemoModeTests {
         await w.cleanUp()
     }
 
+    #if ZEOVPN_ROUTE_SLICE
+    @Test("DNS: one example uses its own DNS server, the others do not, and without the route to it neither does that one")
+    func exampleDNS() async throws {
+        let w = try await World()
+        await w.shown.turnOn()
+        let model = w.shown.model, work = try Self.id("Work VPN", in: model), lab = try Self.id("Lab", in: model)
+        #expect(await eventually { [work, lab].allSatisfy { model.runtimeStates[$0]?.isConnected == true && model.connectionDetails[$0]?.network != nil } })
+        let used = RouteReportDisplay(try #require(model.connectionDetails[work]?.network), ended: false)
+        #expect(used.dnsState == "DNS configured: 198.51.100.53 · 1 domain" && used.dnsNotApplied == nil)
+        let unused = RouteReportDisplay(try #require(model.connectionDetails[lab]?.network), ended: false)
+        #expect(unused.dnsState == nil && unused.dnsNotApplied == "DNS not applied: 1 server, 0 domains")
+
+        let editor = ProfileEditor(model: model, mode: .edit(work))
+        editor.setCarried(false, try #require(IPPrefix(rawValue: "198.51.100.0/24")))
+        #expect(await editor.save())
+        await model.disconnect(work)
+        #expect(await eventually { model.runtimeStates[work] == .disconnected })
+        await model.connect(work)
+        #expect(await eventually { model.runtimeStates[work]?.isConnected == true && model.connectionDetails[work]?.network != nil })
+        #expect(model.connectionDetails[work]?.network?.dns == nil)
+        await w.cleanUp()
+    }
+    #endif
+
     @Test("routes: an example offers only its own, a route that is off is left out, and the user's profiles keep theirs")
     func leftOutRoutes() async throws {
         let real = try #require(IPPrefix(rawValue: "203.0.113.0/24"))
