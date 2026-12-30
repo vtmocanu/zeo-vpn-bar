@@ -5,6 +5,7 @@
 #include <signal.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/select.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
 
@@ -16,6 +17,19 @@
  * child's dup2 onto 0-2 can never clobber another source. */
 static int lifted(int descriptor) {
     return descriptor < 0 ? -1 : fcntl(descriptor, F_DUPFD_CLOEXEC, 3);
+}
+
+/* Puts the calling child into its own group. macOS can refuse this with EPERM
+ * while the parent does the same for this child, so it is tried again for up
+ * to a tenth of a second. Async-signal-safe. */
+static int own_group(void) {
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        if (setpgid(0, 0) == 0) return 0;
+        if (errno != EPERM) return -1;
+        struct timeval pause = { .tv_sec = 0, .tv_usec = 1000 };
+        (void)select(0, 0, 0, 0, &pause);
+    }
+    return -1;
 }
 
 pid_t zeovpn_broker_spawn_fixture(const char *path, const char *state_directory, uid_t uid, gid_t gid,
@@ -62,7 +76,7 @@ pid_t zeovpn_broker_spawn_fixture(const char *path, const char *state_directory,
         return child;
     }
     /* Only async-signal-safe calls from here to exec. */
-    if (setpgid(0, 0) != 0) _exit(200);
+    if (own_group() != 0) _exit(200);
     struct sigaction action = { .sa_handler = SIG_DFL, .sa_flags = 0 };
     sigemptyset(&action.sa_mask);
     for (int number = 1; number < NSIG; ++number) {
