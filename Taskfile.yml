@@ -116,10 +116,16 @@ tasks:
       - task: test:live-session-runner
 
   test:tsan:
-    desc: Run the unit tests under Thread Sanitizer (about two minutes)
+    desc: Run the forking suite and the remaining unit tests in separate Thread Sanitizer processes
+    vars:
+      TSAN_FORK_SELECTOR: '^ZeoVPNHelperCoreTests[.]LaunchShimTests/'
+    # Fork under TSan can deadlock against a thread holding a libSystem
+    # at-fork lock, so the suite that forks runs serially, apart from the
+    # parallel rest. One selector for both, so every test runs exactly once.
     cmds:
       - task: test:engine-driver
-      - swift test --sanitize=thread
+      - swift test --sanitize=thread --no-parallel --filter {{.TSAN_FORK_SELECTOR | shellQuote}}
+      - swift test --skip-build --sanitize=thread --skip {{.TSAN_FORK_SELECTOR | shellQuote}}
 
   test:engine-driver:
     desc: Build the unprivileged auth runner fixture for tests
