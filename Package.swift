@@ -88,6 +88,9 @@ let package = Package(
         // A strict, bounded JSON scanner that rejects duplicate keys: the
         // profile store and the control channel's create request. Foundation only.
         .target(name: "StrictJSON"),
+        // Reads an OpenVPN file into typed settings (PRD #125). It opens no
+        // path. Nothing in the app uses it while the engine is switched off.
+        .target(name: "OpenVPNImport", dependencies: ["VPNCore"]),
         // The fixture DNS activation record (PRD #4 M3): pure decoding, shared
         // by the helper that reads it and the session broker that writes it.
         .target(name: "FixtureDNSRecord", dependencies: ["VPNCore", "StrictJSON"]),
@@ -207,6 +210,7 @@ let package = Package(
             name: "VPNCoreTests",
             dependencies: ["VPNCore"]
         ),
+        .testTarget(name: "OpenVPNImportTests", dependencies: ["OpenVPNImport", "VPNCore"]),
         .testTarget(name: "LocalChecksTests", dependencies: ["LocalChecks", "VPNCore"]),
         .testTarget(
             name: "PrivilegedIPCTests",

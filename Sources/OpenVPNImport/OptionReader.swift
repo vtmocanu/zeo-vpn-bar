@@ -293,13 +293,14 @@ struct OptionReader {
         let mask = arguments.count > 1 && arguments[1] != "default" ? arguments[1] : "255.255.255.255"
         guard let network = IPAddressLiteral(rawValue: arguments[0]), network.family == .ipv4,
               let length = Self.maskLength(mask) else { throw .unsupportedValue }
-        guard length > 0 else { return note(.notApplied("route")) }
         guard let prefix = IPPrefix(rawValue: "\(arguments[0])/\(length)") else { throw .unsupportedValue }
         try addRoute(prefix, gateway: arguments.count > 2 ? arguments[2] : nil)
     }
 
     private mutating func addRoute(_ prefix: IPPrefix, gateway: String?) throws(OpenVPNRefusal.Reason) {
-        guard prefix.length > 0 else { return note(.notApplied("route")) }
+        // As in the runner: a route to most of the internet is the wish for all
+        // traffic, and the helper takes none that wide.
+        guard prefix.length >= (prefix.address.family == .ipv4 ? 8 : 16) else { return note(.notApplied("route")) }
         let isExcluded: Bool
         switch gateway {
         case nil, "default", "vpn_gateway": isExcluded = false

@@ -14,6 +14,10 @@ public struct OpenVPNRefusal: Error, Equatable, Sendable {
         /// The option is there twice with different values.
         case repeated
         case weakCipher, weakDigest
+        /// The certificate's RSA key is under 2048 bits.
+        case certificateKeyTooShort
+        /// The certificate is signed with MD5 or SHA-1.
+        case certificateSignatureTooOld
         case ipv6Server
         /// Zeo cannot read this kind of file yet.
         case notSupportedYet
