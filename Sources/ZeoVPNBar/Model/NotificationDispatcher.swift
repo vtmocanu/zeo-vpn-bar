@@ -65,6 +65,14 @@ final class NotificationDispatcher {
     @ObservationIgnored var refreshCertificates: @MainActor () -> Void = {}
     /// Stores that the user got a notice about a certificate.
     @ObservationIgnored var certificateWasTold: @MainActor (NotificationPlanner.ToldCertificate) -> Void = { _ in }
+    /// While true, nothing is shown: the app shows examples instead of the
+    /// user's VPNs, and a notification can carry a real name.
+    private(set) var isHolding = false
+    /// The user's VPNs in trouble during a hold.
+    private(set) var trouble = NotificationPlanner.Trouble()
+    /// Notifications handed to the system that it has not answered yet.
+    @ObservationIgnored private var adding = 0
+    @ObservationIgnored private var addingEnded: [UUID: CheckedContinuation<Void, Never>] = [:]
     /// The one question to the user in flight; every post waits for it.
     @ObservationIgnored private var asking: Task<NotificationPermission, Never>?
 
@@ -80,12 +88,14 @@ final class NotificationDispatcher {
     /// navigates.
     func activate(open: @escaping @MainActor (WindowRequest?) -> Void) {
         delivery.activate(
-            opened: { [weak self] id in open(id.flatMap { self?.planner.destination(of: $0) }) },
+            opened: { [weak self] id in open(id.flatMap { self?.destination(of: $0) }) },
             presentation: { [weak self] id in self?.presentation(of: id) ?? .nothing }
         )
         // What an earlier run left behind is about prompts that are gone.
         delivery.removeAll()
     }
+
+    private func destination(of id: UUID) -> WindowRequest? { isHolding ? nil : planner.destination(of: id) }
 
     /// Reads the permission again; the user can change it at any time.
     func refreshPermission() async { permission = await delivery.permission() }
@@ -94,12 +104,71 @@ final class NotificationDispatcher {
     /// out the changes.
     func handle(_ event: (inout NotificationPlanner, NotificationPlanner.Visible) -> [NotificationPlanner.Change]) {
         carryOut(event(&planner, visible()))
+        updateTrouble()
+    }
+
+    private func updateTrouble() {
+        if planner.trouble != trouble { trouble = planner.trouble }
+    }
+
+    // MARK: Holding back
+
+    /// Shows nothing from now on, and returns once nothing is left on screen or
+    /// on its way there. False, with everything as before, if the system did not
+    /// answer within `limit`, or another hold is on.
+    func hold(limit: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(5)) }) async -> Bool {
+        guard !isHolding else { return false }
+        isHolding = true
+        planner.holdBegan()
+        updateTrouble()
+        guard await everythingIsTaken(limit) else {
+            release()
+            return false
+        }
+        delivery.removeAll()
+        planner.shownWereRemoved()
+        return true
+    }
+
+    /// Ends a hold and posts what is still true.
+    func release() {
+        guard isHolding else { return }
+        isHolding = false
+        let changes = planner.holdEnded()
+        updateTrouble()
+        carryOut(changes)
+    }
+
+    private func everythingIsTaken(_ limit: @escaping @Sendable () async throws -> Void) async -> Bool {
+        guard adding > 0 else { return true }
+        let waiting = UUID()
+        let timer = Task {
+            // Cancelled: the answer came first.
+            guard (try? await limit()) != nil else { return }
+            addingEnded.removeValue(forKey: waiting)?.resume()
+        }
+        await withCheckedContinuation { addingEnded[waiting] = $0 }
+        timer.cancel()
+        return adding == 0
+    }
+
+    private func add(_ notification: NotificationPlanner.Notification) async -> Bool {
+        adding += 1
+        let accepted = await delivery.add(notification.id, notification.text)
+        adding -= 1
+        if adding == 0 {
+            for waiting in addingEnded.values { waiting.resume() }
+            addingEnded = [:]
+        }
+        return accepted
     }
 
     private func carryOut(_ changes: [NotificationPlanner.Change]) {
         for change in changes {
             switch change {
             case .withdraw(let id): delivery.remove(id)
+            // The planner keeps it for the end of the hold.
+            case .post where isHolding: break
             case .post(let notification): Task { await post(notification) }
             }
         }
@@ -119,12 +188,16 @@ final class NotificationDispatcher {
         await settle()
         // Before asking too: no question for a reason that has ended.
         guard isStillNeeded(notification.id) else { return }
-        guard await isAllowed() else { return carryOut(planner.wasDelivered(notification.id, false)) }
+        guard await isAllowed() else {
+            if !isHolding { carryOut(planner.wasDelivered(notification.id, false)) }
+            return
+        }
         if notification.kind == .certificate { refreshCertificates() }
         guard isStillNeeded(notification.id) else { return }
-        let accepted = await delivery.add(notification.id, notification.text)
-        // Withdrawn while the system took it: that removal came too early.
-        guard planner.isWanted(notification.id) else { return delivery.remove(notification.id) }
+        let accepted = await add(notification)
+        // Withdrawn while the system took it: that removal came too early. A
+        // hold began meanwhile, or came and went: the end of it posts again.
+        guard !isHolding, planner.isWanted(notification.id) else { return delivery.remove(notification.id) }
         carryOut(planner.wasDelivered(notification.id, accepted))
         storeToldCertificates()
     }
@@ -135,6 +208,8 @@ final class NotificationDispatcher {
     }
 
     private func isStillNeeded(_ id: UUID) -> Bool {
+        // The planner is not asked: it would give up one that is on screen.
+        guard !isHolding else { return false }
         defer { storeToldCertificates() }
         return planner.isStillNeeded(id, visible: visible())
     }

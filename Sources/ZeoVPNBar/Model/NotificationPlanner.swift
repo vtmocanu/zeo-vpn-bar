@@ -166,6 +166,10 @@ struct NotificationPlanner {
         var isGivingUp = false
         /// Only for ``Kind/checks``: the failures that are news.
         var failures: Set<CheckFailure> = []
+
+        fileprivate func with(id: UUID) -> Notification {
+            Notification(id: id, profileID: profileID, kind: kind, text: text, certificate: certificate, isGivingUp: isGivingUp, failures: failures)
+        }
     }
 
     enum Change: Equatable, Sendable {
@@ -195,6 +199,15 @@ struct NotificationPlanner {
         var restored: AttemptID?
         /// The prompt that was handled last, posted or not.
         var prompt: Prompt?
+        /// Dropped, or was given up by automatic reconnect, during the hold,
+        /// and is still down. Counted whatever the settings say.
+        var isDownSinceHold = false
+    }
+
+    /// How many of the user's VPNs are in trouble during a hold. Numbers only.
+    struct Trouble: Equatable, Sendable {
+        var needUser = 0
+        var disconnected = 0
     }
 
     private(set) var settings: Settings
@@ -217,6 +230,10 @@ struct NotificationPlanner {
     /// The one on its way, which replaces it once the system took it.
     private var pendingChecks: Notification?
     private var isShutDown = false
+    /// See ``holdBegan()``.
+    private var isHolding = false
+    /// The live ones that the system took.
+    private var delivered: Set<UUID> = []
     private var live: [Key: Notification] = [:]
     private let makeID: @Sendable () -> UUID
 
@@ -247,7 +264,10 @@ struct NotificationPlanner {
             record.isQuietRetry = attemptID == record.automaticAttempt
             record.prompt = nil
             changes += withdraw(profileID, .needsUser)
-            if !record.isQuietRetry { changes += withdraw(profileID, .ended) }
+            if !record.isQuietRetry {
+                changes += withdraw(profileID, .ended)
+                record.isDownSinceHold = false
+            }
         }
         if !state.isConnected {
             record.restored = nil
@@ -258,6 +278,7 @@ struct NotificationPlanner {
         let prompt = Prompt(state)
         if prompt != nil || state.isConnected {
             record.isQuietRetry = false
+            record.isDownSinceHold = false
             changes += withdraw(profileID, .ended)
         }
         guard prompt != record.prompt else { return changes }
@@ -272,10 +293,10 @@ struct NotificationPlanner {
     /// Call with every end report. Only the newest attempt's counts.
     mutating func attemptEnded(_ profileID: ProfileID, _ report: AttemptEndReport, visible: Visible) -> [Change] {
         guard isKnown(profileID), let record = records[profileID], record.newestAttempt == report.attemptID,
-              let cause = report.cause, !Self.followsUserRequest(cause),
-              // One notification for the first drop, none for each failed retry.
-              !record.isQuietRetry, record.gaveUpAfter != report.attemptID
-        else { return [] }
+              let cause = report.cause, !Self.followsUserRequest(cause) else { return [] }
+        if isHolding, report.reachedConnected { records[profileID]?.isDownSinceHold = true }
+        // One notification for the first drop, none for each failed retry.
+        guard !record.isQuietRetry, record.gaveUpAfter != report.attemptID else { return [] }
         let withdrawn = withdraw(profileID, .ended)
         if visible.endedProfile == profileID { return withdrawn }
         return withdrawn + post(profileID, .ended, report.reachedConnected ? .disconnected : .couldNotConnect)
@@ -287,6 +308,7 @@ struct NotificationPlanner {
     mutating func reconnectGaveUp(_ profileID: ProfileID, visible: Visible) -> [Change] {
         guard isKnown(profileID), let record = records[profileID] else { return [] }
         records[profileID]?.gaveUpAfter = record.newestAttempt
+        if isHolding { records[profileID]?.isDownSinceHold = true }
         let withdrawn = withdraw(profileID, .ended)
         if visible.stoppedProfile == profileID { return withdrawn }
         return withdrawn + post(profileID, .ended, .staysDisconnected)
@@ -351,6 +373,55 @@ struct NotificationPlanner {
         return withdrawAll { _ in true } + withdrawChecks()
     }
 
+    // MARK: Holding back
+
+    /// From now on the caller posts nothing. All events still count, so that
+    /// ``holdEnded()`` knows what is true by then.
+    mutating func holdBegan() {
+        isHolding = true
+        for profileID in records.keys { records[profileID]?.isDownSinceHold = false }
+    }
+
+    /// Call when the caller has removed all that was shown. The user had these.
+    /// Only a prompt that is still open is told again.
+    mutating func shownWereRemoved() {
+        live = live.filter { !delivered.contains($0.value.id) }
+        (postedChecks, postedHasReplaced) = (nil, false)
+    }
+
+    /// Posts each reason that still holds and is not shown, once, with an
+    /// identifier of its own: a post from before the hold can still arrive late.
+    mutating func holdEnded() -> [Change] {
+        guard isHolding else { return [] }
+        isHolding = false
+        guard !isShutDown else { return [] }
+        var changes: [Change] = []
+        for (key, notification) in live where !delivered.contains(notification.id) {
+            live[key] = nil
+            // A connection that came back is no news any more; prompts follow.
+            guard key.kind != .reconnected, key.kind != .needsUser else { continue }
+            live[key] = notification.with(id: makeID())
+            changes += live[key].map { [.post($0)] } ?? []
+        }
+        // Also a prompt that was on screen when the hold began.
+        for (profileID, record) in records where isKnown(profileID) && live[Key(profileID: profileID, kind: .needsUser)] == nil {
+            guard let prompt = record.prompt else { continue }
+            changes += post(profileID, .needsUser, prompt == .lockedKeychain ? .lockedKeychain : .signIn)
+        }
+        if let checks = pendingChecks?.with(id: makeID()) {
+            pendingChecks = checks
+            changes.append(.post(checks))
+        }
+        return changes
+    }
+
+    /// The VPNs that need the user now, and those that went down during the hold.
+    var trouble: Trouble {
+        guard isHolding else { return Trouble() }
+        let known = records.filter { names[$0.key] != nil }.values
+        return Trouble(needUser: known.count { $0.prompt != nil }, disconnected: known.count(where: \.isDownSinceHold))
+    }
+
     // MARK: Questions
 
     /// Whether the reason for this notification still holds. Posting takes
@@ -399,6 +470,7 @@ struct NotificationPlanner {
             return earlier.map { [.withdraw($0.id)] } ?? []
         }
         if accepted {
+            delivered = delivered.intersection(live.values.map(\.id)).union([id])
             userWasTold(id)
         } else if let key = live.first(where: { $0.value.id == id })?.key {
             live[key] = nil
