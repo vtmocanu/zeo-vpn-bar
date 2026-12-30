@@ -286,7 +286,7 @@ final class ChecksModel {
             let start = now()
             let scheduled = checks.filter { $0.schedule != nil }
             for check in scheduled { due[check] = start.advanced(by: check.interval) }
-            if !scheduled.isEmpty { add(TunnelRound(path: path, checks: scheduled, counts: false)) }
+            if !scheduled.isEmpty { add(TunnelRound(path: path, checks: scheduled, counted: [])) }
         }
         setTimer()
     }
@@ -415,7 +415,7 @@ final class ChecksModel {
         let own = round.filter { $0.scope == .thisMac }
         if !own.isEmpty { run(round: own) }
         for (path, checks) in Dictionary(grouping: round, by: path(for:)) {
-            if let path { add(TunnelRound(path: path, checks: checks, counts: true)) }
+            if let path { add(TunnelRound(path: path, checks: checks, counted: Set(checks))) }
         }
         setTimer()
     }
@@ -452,17 +452,23 @@ final class ChecksModel {
     private struct TunnelRound {
         let path: TunnelPath
         let checks: [CheckDefinition]
-        /// Whether the results count towards a failure to notify about.
-        let counts: Bool
+        /// Those whose results count towards a failure to notify about.
+        var counted: Set<CheckDefinition>
     }
 
     /// The VPNs take turns in the order in which they were due. Slow rounds can
-    /// last longer than an interval: a check that still waits is not added again.
+    /// last longer than an interval: a check that still waits is not added again,
+    /// but its one run then counts if either of the two would have.
     private func add(_ round: TunnelRound) {
-        let waiting = tunnelRounds.filter { $0.path == round.path }.flatMap(\.checks)
-        let checks = round.checks.filter { !waiting.contains($0) }
-        guard !isStopped, !checks.isEmpty else { return }
-        tunnelRounds.append(TunnelRound(path: round.path, checks: checks, counts: round.counts))
+        guard !isStopped else { return }
+        var new = round.checks
+        for index in tunnelRounds.indices where tunnelRounds[index].path == round.path {
+            let waiting = tunnelRounds[index].checks
+            tunnelRounds[index].counted.formUnion(round.counted.intersection(waiting))
+            new.removeAll(where: waiting.contains)
+        }
+        guard !new.isEmpty else { return }
+        tunnelRounds.append(TunnelRound(path: round.path, checks: new, counted: round.counted.intersection(new)))
         guard tunnelRound == nil else { return }
         tunnelRound = Task {
             while !tunnelRounds.isEmpty {
@@ -470,6 +476,8 @@ final class ChecksModel {
                 // also when the timer did not get to it yet.
                 runDue()
                 _ = await lastRequest?.value
+                // ``stop()`` can have emptied the list meanwhile.
+                guard !tunnelRounds.isEmpty else { break }
                 await run(tunnelRounds.removeFirst())
             }
             tunnelRound = nil
@@ -482,13 +490,17 @@ final class ChecksModel {
         guard !checks.isEmpty else { return }
         for check in checks { running[check.id, default: 0] += 1 }
         await lastTunnel?.value
+        guard !isStopped else {
+            for check in checks { ended(check, .cancelled) }
+            return
+        }
         let periods = Dictionary(uniqueKeysWithValues: Set(checks.compactMap(\.scope.profile)).map { ($0, round.path.period) })
         var results: [(check: CheckDefinition, result: CheckResult)] = []
         for await (check, outcome) in await runner.runAll(checks, in: periods) {
             ended(check, outcome, askedIn: round.path.period)
             if case .finished(let result) = outcome { results.append((check, result)) }
         }
-        count(round.counts ? results : [])
+        count(results.filter { round.counted.contains($0.check) })
     }
 
     // MARK: Notifications

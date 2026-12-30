@@ -233,6 +233,47 @@ struct VPNChecksTests {
         #expect(rig.tunnel.tried.count == 3)
     }
 
+    @Test("a scheduled run counts although it is the one that waits since the VPN connected")
+    func waitingRoundCounts() async throws {
+        let first = try Self.check(1, every: .sixty), second = try Self.check(2, of: Self.other, every: .one)
+        let rig = await Rig([first, second])
+        rig.tunnel.answer(.failed, at: Self.host(2))
+        rig.tunnel.hold(true)
+        for profile in [Self.profile, Self.other] {
+            rig.model.use(.usable(try #require(TunnelPath(interfaceName: "lo0"))), for: profile)
+        }
+        #expect(await eventually { rig.tunnel.held.requested.count == 1 })
+        let waits = rig.time.count
+        rig.time.advance(minutes: 1)
+        #expect(await eventually { rig.time.count > waits })
+        let before = rig.counted
+        rig.tunnel.hold(false)
+        rig.tunnel.held.release()
+        #expect(await eventually { rig.counted == before + 2 })
+        #expect(rig.tunnel.tried == [Self.host(1), Self.host(2)] && rig.model.failing.isEmpty)
+        rig.time.advance(minutes: 1)
+        #expect(await eventually { rig.model.failing[second.id] != nil })
+        #expect(rig.tunnel.tried == [Self.host(1), Self.host(2), Self.host(2)])
+    }
+
+    @Test("stopping while one VPN's round runs and another's waits ends both")
+    func stoppedWhileWaiting() async throws {
+        let rig = await Rig([try Self.check(1), try Self.check(2, of: Self.other)])
+        rig.tunnel.hold(true)
+        for profile in [Self.profile, Self.other] {
+            rig.model.use(.usable(try #require(TunnelPath(interfaceName: "lo0"))), for: profile)
+        }
+        #expect(await eventually { rig.tunnel.held.requested.count == 1 })
+        var hasStopped = false
+        let stop = Task { await rig.model.stop(); hasStopped = true }
+        for _ in 0..<50 { await Task.yield() }
+        #expect(!hasStopped)
+        rig.tunnel.hold(false)
+        rig.tunnel.held.release()
+        await stop.value
+        #expect(rig.tunnel.tried == [Self.host(1)] && rig.model.lastRuns.isEmpty)
+    }
+
     @Test("nothing runs once the model has stopped, also for a VPN that connects then")
     func stopped() async throws {
         let check = try Self.check(1), rig = await Rig([check])
