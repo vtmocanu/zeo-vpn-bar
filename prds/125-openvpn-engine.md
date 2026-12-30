@@ -197,12 +197,12 @@ Every milestone is safe to merge alone, with the switch off.
   - Result: after a method that the service does not know, the service sees that connection end. A second connection beside it stays.
   - Found on the way: macOS does not answer `SO_ACCEPTCONN` for these sockets. `getpeername` refuses both a listening and an unconnected one.
   - It does not show the signed app with the root helper. M3 does.
-- [ ] The library, OpenSSL, Asio and LZ4 are pinned, their signatures checked once, and built by script for both processor types with macOS 14 as the oldest version. It is recorded which of the library's Asio patches are needed.
-- [ ] The descriptor from outside works in the form that a real `utun` needs, with its four-byte header before each packet. The finished program contains neither the library's macOS tunnel class nor its `route` and DNS commands; a check on the program proves it.
-- [ ] The runner connects to the fixture server with a certificate, carries packets both ways over a socket pair, and reports addresses, routes, DNS and MTU as typed data.
-- [ ] The old server works with exactly the settings of "Old options", and `BF-CBC` is refused.
-- [ ] A server that pushes a cipher, `auth` or compression outside the profile's limits is refused.
-- [ ] A wrong server certificate, a client certificate used as a server, and a wrong TLS key each end with a fixed code. A server drops packets with a wrong TLS key and never answers, so that case shares the code "no answer" with a silent server, and the text for the user names both causes.
+- [ ] The library, OpenSSL, Asio and LZ4 are pinned, their signatures checked once, and built by script for both processor types with macOS 14 as the oldest version. It is recorded which of the library's Asio patches are needed. Done: pins, both processor types, and the patches: none is needed to build and to pass the tests. The one for NAT64 addresses is left out, so such networks are untested. Open: only the library and OpenSSL are checked by signature, Asio and LZ4 by published sums.
+- [ ] The descriptor from outside works in the form that a real `utun` needs, with its four-byte header before each packet. The finished program contains neither the library's macOS tunnel class nor its `route` and DNS commands; a check on the program proves it. Done for the library: the descriptor carries packets with that header, and the build script checks a program that it links with the library. Open: the same check on the finished runner, which M3 makes.
+- [x] The runner connects to the fixture server with a certificate, carries packets both ways over a socket pair, and reports addresses, routes, DNS and MTU as typed data.
+- [x] The old server works with exactly the settings of "Old options", and `BF-CBC` is refused.
+- [x] A server that pushes a cipher, `auth` or compression outside the profile's limits is refused.
+- [x] A wrong server certificate, a client certificate used as a server, and a wrong TLS key each end with a fixed code. A server drops packets with a wrong TLS key and never answers, so that case shares the code "no answer" with a silent server, and the text for the user names both causes.
 - [ ] The pull request that brings in the library also brings every notice that must ship with it, and lists them.
 - [ ] License files, bill of materials and dependency scan include the new parts. The app bundle does not contain the runner while the switch is off.
 
@@ -302,7 +302,7 @@ M1 and M2 share no files except `Package.swift` and can run side by side. M4 and
   | Asio | 1.24.0 | `cbcaaba0f66722787b1a7c33afe1befb3a012b5af3ad7da7ff0f6b8c9b7a8a5b` | The SHA-512 that the OpenVPN library itself names for it |
   | LZ4 | 1.12.0 | `90da509d3f0e5d4c6457ab1046a32c986a8e0785ab899086df1cffbcc2220954` | The project's published sum only; its Sigstore signature is not checked |
 
-- The library brings seven patches for Asio 1.24.0. From reading, one matters for Apple systems (NAT64 addresses), one for a socket class that only its web code uses, and one for the kernel offload of another system. M1 finds out by building with none of them. JsonCpp and xxHash are optional and left out, if the build confirms it.
+- The library brings seven patches for Asio 1.24.0. From reading, one matters for Apple systems (NAT64 addresses), one for a socket class that only its web code uses, and one for the kernel offload of another system. M1 built with none of them, and its tests pass. JsonCpp and xxHash are optional and left out, if the build confirms it.
 
 ## Decision log
 

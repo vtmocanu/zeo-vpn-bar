@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TASK = r"[a-z][a-z0-9:-]*"
-CHECKED = {"test", "test:route-slice", "test:tsan"}
+CHECKED = {"test", "test:route-slice", "test:tsan", "test:openvpn-runner"}
 REQUIRE = """jq -e 'length > 0 and all(.[]; .result == "success")' <<<"$RESULTS" >/dev/null"""
 
 
