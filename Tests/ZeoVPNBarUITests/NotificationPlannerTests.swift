@@ -200,6 +200,120 @@ struct NotificationPlannerTests {
         #expect(rig.shown.isEmpty)
     }
 
+    /// A drop, and as many failed retries.
+    private static func failing(_ rig: inout Rig, retries: Int) {
+        var attempt = AttemptID()
+        rig.state(.connected(attempt))
+        rig.end(attempt)
+        for _ in 0..<retries {
+            attempt = AttemptID()
+            rig.state(.connecting(attempt), automatic: true)
+            rig.state(.failed(.gatewayUnreachable))
+            rig.end(attempt, .gatewayUnreachable, connected: false)
+        }
+    }
+
+    @Test("when the retries stop, one notification takes the place of the drop's and alerts again")
+    func gaveUp() {
+        var rig = Rig()
+        Self.failing(&rig, retries: 1)
+        let attempt = AttemptID()
+        rig.state(.connecting(attempt), automatic: true)
+        rig.state(.failed(.sessionRejected))
+        // The supervisor hears of the end first.
+        rig.apply(rig.planner.reconnectGaveUp(rig.id, visible: .init()))
+        rig.end(attempt, .sessionRejected, connected: false)
+        #expect(rig.titles == ["A VPN stays disconnected"] && rig.posts == 2)
+        #expect(rig.shown.first?.text.body == "Automatic reconnect has stopped. Open Zeo VPN Bar for details.")
+        rig.state(.connecting(AttemptID()))
+        #expect(rig.shown.isEmpty)
+    }
+
+    @Test("giving up when a restored connection drops gives one notification, also without a report")
+    func gaveUpAfterConnection() {
+        var rig = Rig(), attempt = Self.restored(&rig)
+        rig.state(.failed(.sessionRejected))
+        rig.apply(rig.planner.reconnectGaveUp(rig.id, visible: .init()))
+        rig.end(attempt, .sessionRejected)
+        #expect(rig.titles == ["A VPN stays disconnected"] && rig.posts == 2)
+
+        // Another drop, reported first; the stop comes at the next check.
+        attempt = AttemptID()
+        rig.state(.connected(attempt))
+        rig.end(attempt)
+        #expect(rig.titles == ["A VPN disconnected"] && rig.posts == 3)
+        rig.apply(rig.planner.reconnectGaveUp(rig.id, visible: .init()))
+        #expect(rig.titles == ["A VPN stays disconnected"] && rig.posts == 4)
+    }
+
+    @Test("giving up posts nothing on the profile's page, with the option off, or for an unknown profile")
+    func gaveUpQuietly() {
+        var rig = Rig()
+        Self.failing(&rig, retries: 1)
+        rig.apply(rig.planner.reconnectGaveUp(rig.id, visible: .init(endedProfile: rig.id)))
+        #expect(rig.shown.isEmpty && rig.posts == 1)
+        rig.apply(rig.planner.settingsChanged(.init(ended: false)))
+        rig.apply(rig.planner.reconnectGaveUp(rig.id, visible: .init()))
+        rig.apply(rig.planner.reconnectGaveUp(ProfileID(), visible: .init()))
+        #expect(rig.posts == 1)
+    }
+
+    /// A drop, and the retry that connects.
+    private static func restored(_ rig: inout Rig) -> AttemptID {
+        failing(&rig, retries: 0)
+        let attempt = AttemptID()
+        rig.state(.connecting(attempt), automatic: true)
+        rig.state(.connected(attempt))
+        return attempt
+    }
+
+    @Test("a restored connection that holds is told once, until it ends")
+    func reconnected() {
+        var rig = Rig()
+        let attempt = Self.restored(&rig)
+        #expect(rig.shown.isEmpty && rig.planner.restoredConnection(of: rig.id) == attempt)
+        rig.apply(rig.planner.connectionHeld(rig.id, attempt, visible: .init()))
+        #expect(rig.titles == ["A VPN reconnected"] && rig.posts == 2)
+        rig.apply(rig.planner.connectionHeld(rig.id, attempt, visible: .init()))
+        rig.state(.connected(attempt))
+        #expect(rig.posts == 2 && rig.planner.restoredConnection(of: rig.id) == nil)
+        rig.state(.disconnecting(attempt))
+        #expect(rig.shown.isEmpty)
+    }
+
+    @Test("no word about a connection that dropped, was made by the user or with their help, or is in view")
+    func notReconnected() {
+        var rig = Rig(), attempt = Self.restored(&rig)
+        rig.state(.failed(.engineExited))
+        rig.end(attempt)
+        rig.apply(rig.planner.connectionHeld(rig.id, attempt, visible: .init()))
+        #expect(rig.titles == ["A VPN disconnected"])
+
+        rig = Rig()
+        attempt = AttemptID()
+        rig.state(.connecting(attempt))
+        rig.state(.connected(attempt))
+        #expect(rig.planner.restoredConnection(of: rig.id) == nil)
+
+        rig = Rig()
+        Self.failing(&rig, retries: 0)
+        attempt = AttemptID()
+        rig.state(.connecting(attempt), automatic: true)
+        rig.state(.waitingForAuthentication(attempt, Self.password))
+        rig.state(.connected(attempt))
+        #expect(rig.planner.restoredConnection(of: rig.id) == nil)
+
+        rig = Rig()
+        attempt = Self.restored(&rig)
+        rig.apply(rig.planner.connectionHeld(rig.id, attempt, visible: .init(connectedProfile: rig.id)))
+        #expect(rig.posts == 1)
+
+        rig = Rig(settings: .init(reconnected: false))
+        attempt = Self.restored(&rig)
+        rig.apply(rig.planner.connectionHeld(rig.id, attempt, visible: .init()))
+        #expect(rig.posts == 1)
+    }
+
     @Test("a retry that needs the user becomes an ordinary attempt")
     func retryNeedsUser() {
         var rig = Rig(), attempt = AttemptID()
@@ -559,6 +673,8 @@ struct NotificationPlannerTests {
             "A VPN needs you | Unlock your Keychain to continue connecting.",
             "A VPN disconnected | Open Zeo VPN Bar for details.",
             "A VPN could not connect | Open Zeo VPN Bar for details.",
+            "A VPN stays disconnected | Automatic reconnect has stopped. Open Zeo VPN Bar for details.",
+            "A VPN reconnected | Automatic reconnect restored the connection.",
             "A VPN's client certificate expires soon | Open Zeo VPN Bar for details.",
             "A VPN's client certificate expires within 7 days | Open Zeo VPN Bar for details.",
         ])

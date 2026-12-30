@@ -31,11 +31,24 @@ extension AppModel {
         guard drawn == runtimeStates[profileID] ?? .disconnected else { return .init() }
         switch drawn {
         case .failed, .cleanupPending: return .init(endedProfile: profileID)
+        case .connected, .connectedWithPersistenceWarning: return .init(connectedProfile: profileID)
         // "Disconnected" alone does not say that something went wrong.
         default: break
         }
         guard let attemptID = drawn.attemptID, let prompt = NotificationPlanner.Prompt(drawn) else { return .init() }
         return .init(prompt: .init(profileID: profileID, attemptID: attemptID, prompt: prompt))
+    }
+
+    /// Call for every runtime state. A connection that automatic reconnect
+    /// restored is looked at again when it has held for a while.
+    func notifyOfState(_ profileID: ProfileID, _ state: ProfileRuntimeState) {
+        let earlier = notifications.restoredConnection(of: profileID)
+        notifications.handle { $0.stateChanged(profileID, state, visible: $1) }
+        guard let attemptID = notifications.restoredConnection(of: profileID), attemptID != earlier else { return }
+        Task { [weak self, reconnectionHold] in
+            guard (try? await reconnectionHold()) != nil else { return }
+            self?.notifications.handle { $0.connectionHeld(profileID, attemptID, visible: $1) }
+        }
     }
 
     /// The profile, if its page has drawn the current warning about the
@@ -83,6 +96,7 @@ extension AppModel {
             planner.settingsChanged(.init(
                 needsUser: localPreferences.isOn(.notifyWhenNeeded),
                 ended: localPreferences.isOn(.notifyWhenEnded),
+                reconnected: localPreferences.isOn(.notifyWhenReconnected),
                 certificate: localPreferences.isOn(.notifyBeforeCertificateExpires),
                 checks: localPreferences.isOn(.notifyWhenCheckFails),
                 showsNames: localPreferences.isOn(.showProfileNamesInNotifications)

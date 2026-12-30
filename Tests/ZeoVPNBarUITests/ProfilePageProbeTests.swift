@@ -78,7 +78,7 @@ struct ProfilePageProbeTests {
         let (up, asks, ended) = (ProfileRuntimeState.connected(attempt), ProfileRuntimeState.waitingForCredentialAccess(attempt),
                                  ProfileRuntimeState.failed(.engineExited))
         h.model.runtimeStates[id] = up
-        #expect(h.model.visible(onPageOf: id, drawn: up) == .init())
+        #expect(h.model.visible(onPageOf: id, drawn: up) == .init(connectedProfile: id))
         h.model.runtimeStates[id] = asks
         #expect(h.model.visible(onPageOf: id, drawn: up) == .init())
         #expect(h.model.visible(onPageOf: id, drawn: asks)

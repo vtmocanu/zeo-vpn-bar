@@ -109,6 +109,9 @@ final class NotificationDispatcher {
         planner.automaticTryWillStart(profileID, attemptID)
     }
 
+    /// See ``NotificationPlanner/restoredConnection(of:)``.
+    func restoredConnection(of profileID: ProfileID) -> AttemptID? { planner.restoredConnection(of: profileID) }
+
     /// For an accepted quit.
     func shutDown() { handle { planner, _ in planner.shutDown() } }
 
