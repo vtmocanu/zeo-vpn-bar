@@ -46,6 +46,11 @@ enum EngineReservation: Equatable, Sendable {
 /// its lock except to start a stop, which does not wait.
 protocol EngineLeaseLedger: AnyObject, Sendable {
     func checkLease(profileID: ProfileID, leaseID: LeaseID, capability: UnsafeRawBufferPointer) -> EngineLeaseCheck
+    /// Makes `connection` the lease's owner, for a start whose capability was
+    /// checked and whose engine is registered. `false`, with the owner
+    /// unchanged, when the lease is gone or being removed, or new engines may
+    /// not start: an unregister that began after the check wins.
+    func claimLease(profileID: ProfileID, leaseID: LeaseID, for connection: EngineConnectionToken) -> Bool
     /// Units and identities held by journaled engines, and quarantined UIDs.
     func occupiedEngineResources() -> (units: Set<Int>, identities: Set<UInt32>)
     /// Journals the intent, replacing the same attempt's earlier intent (a

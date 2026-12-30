@@ -242,12 +242,12 @@ struct TunnelCheckTests {
     func revocation() async throws {
         let states = TunnelStates()
         let path = try Self.path()
-        states[Self.profile] = .usable(path)
+        states.set(.usable(path), for: Self.profile)
         let isEnded = OSAllocatedUnfairLock(initialState: false)
         let ender = AsyncStream.makeStream(of: Void.self)
         let isUsed = states.whileCurrent(path, of: Self.profile) {
             Thread.detachNewThread {
-                states[Self.profile] = .unavailable(.notConnected)
+                states.set(.unavailable(.notConnected), for: Self.profile)
                 isEnded.withLock { $0 = true }
                 ender.continuation.yield()
             }

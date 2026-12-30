@@ -69,11 +69,14 @@ struct RunnerStagingTests {
         #expect(RunnerStager.isGenerationName(name))
         #expect(stager.isStagedRunnerPath(staged))
         #expect(FileManager.default.contents(atPath: staged) == Data(bytes))
-        #expect(mode(staged) == 0o555)
+        // Nobody has verified it yet, so only its owner can read it.
+        #expect(mode(staged) == 0o400)
         #expect(mode(sandbox.directory) == 0o755)
         #expect(sandbox.entries == [name])
-        // Every component from the anchor down, and the file, passes the walk.
-        try stager.checkComponents(of: staged, leafIsFile: true)
+        // Every component from the anchor down, and the file, passes the walk
+        // once the file is allowed to be unverified, and only then.
+        try stager.checkComponents(of: staged, leafIsFile: true, fileModes: [RunnerStager.unverifiedMode])
+        #expect(throws: RunnerStagingError.stagedFileUnsafe) { try stager.checkComponents(of: staged, leafIsFile: true) }
     }
 
     @Test
@@ -121,6 +124,66 @@ struct RunnerStagingTests {
         #expect(throws: RunnerStagingError.sourceNotRegularFile) { try sandbox.stager().stagedRunnerPath() }
     }
 
+    /// A second link means that the source may be a file from elsewhere,
+    /// which the helper could read and the user could not.
+    @Test
+    func aSourceWithASecondLinkIsRefusedAndNothingIsStaged() throws {
+        let sandbox = try StagingSandbox()
+        let elsewhere = sandbox.base + "/elsewhere"
+        try Data([1, 2, 3]).write(to: URL(fileURLWithPath: elsewhere))
+        #expect(link(elsewhere, sandbox.source) == 0)
+        #expect(throws: RunnerStagingError.sourceHasOtherLinks) { try sandbox.stager().stagedRunnerPath() }
+        #expect(sandbox.entries == [])
+
+        // The same file with its single link is staged.
+        #expect(unlink(elsewhere) == 0)
+        _ = try sandbox.stager().stagedRunnerPath()
+        #expect(sandbox.entries.count == 1)
+    }
+
+    /// The mode bits say 0755 and 0400, and a list still lets others in.
+    @Test
+    func anAccessControlListThatWidensTheModeIsRefused() throws {
+        let sandbox = try StagingSandbox()
+        try sandbox.writeSource([1])
+        let stager = sandbox.stager()
+        let staged = try stager.stagedRunnerPath()
+        let modes: Set<mode_t> = [RunnerStager.unverifiedMode]
+        func check() throws { try stager.checkComponents(of: staged, leafIsFile: true, fileModes: modes) }
+
+        try editList("+a", "everyone allow read", staged)
+        #expect(throws: RunnerStagingError.stagedFileUnsafe) { try check() }
+        try editList("-N", nil, staged)
+        try check()
+
+        try editList("+a", "everyone allow read,file_inherit", sandbox.directory)
+        #expect(throws: RunnerStagingError.unsafeDirectory) { try check() }
+        // A new generation is not even written into such a directory.
+        #expect(throws: RunnerStagingError.unsafeDirectory) { try sandbox.stager().stagedRunnerPath() }
+        #expect(sandbox.entries.count == 1)
+        try editList("-N", nil, sandbox.directory)
+        try check()
+
+        // Above the staging directory a list may exist, as macOS puts one on
+        // some folders, but it must not allow a change.
+        try editList("+a", "everyone deny delete", sandbox.base)
+        try editList("+a", "everyone allow list,search", sandbox.base)
+        try check()
+        try editList("+a", "everyone allow delete_child", sandbox.base)
+        #expect(throws: RunnerStagingError.unsafeDirectory) { try check() }
+        try editList("-N", nil, sandbox.base)
+        try check()
+    }
+
+    private func editList(_ option: String, _ entry: String?, _ path: String) throws {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/chmod")
+        task.arguments = [option] + [entry].compactMap { $0 } + [path]
+        try task.run()
+        task.waitUntilExit()
+        try #require(task.terminationStatus == 0)
+    }
+
     @Test
     func aSourceOverTheCapIsRefusedAndNothingIsStaged() throws {
         let sandbox = try StagingSandbox()
@@ -139,6 +202,7 @@ struct RunnerStagingTests {
         let stager = sandbox.stager()
         let staged = try stager.stagedRunnerPath()
 
+        // The walk alone: a verified copy has this mode.
         #expect(chmod(staged, 0o755) == 0)
         #expect(throws: RunnerStagingError.stagedFileUnsafe) { try stager.checkComponents(of: staged, leafIsFile: true) }
         #expect(chmod(staged, 0o555) == 0)
@@ -173,6 +237,7 @@ struct RunnerStagingTests {
         try sandbox.writeSource([1])
         let stager = sandbox.stager()
         let staged = try stager.stagedRunnerPath()
+        #expect(chmod(staged, RunnerStager.fileMode) == 0)
         try stager.checkComponents(of: staged, leafIsFile: true)
 
         for (path, bad) in [(sandbox.base, mode_t(0o775)), (sandbox.base, 0o750), (sandbox.directory, 0o711)] {

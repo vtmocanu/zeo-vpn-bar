@@ -38,6 +38,11 @@ struct CredentialPromptView: View {
                 let slots = model.promptedSlots(profileID, of: attemptID)
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(slots, id: \.id.rawValue) { slot in
+                        if let explanation = model.promptExplanation(profileID, of: attemptID, slot) {
+                            Text(verbatim: explanation)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         SecretSlotEntryView(model: model, session: session, promptKey: key, slot: slot,
                                             displayed: Set(slots.map(\.id)), remembers: model.remembersByDefault(attemptID, slot))
                     }

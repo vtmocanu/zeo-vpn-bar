@@ -184,10 +184,16 @@ extension Acceptance {
             CredentialItemKey(profileID: id, slotID: slot)
         }
 
+        /// The binding of the stored profile, or of a fixture once it is gone.
+        func binding(_ id: ProfileID) async throws -> CredentialBinding {
+            CredentialBinding(profile: try await store.profile(id: id) ?? Acceptance.profileA)
+        }
+
         func seed(_ bytes: [UInt8], _ id: ProfileID, _ slot: CredentialSlotID = Acceptance.loginPassword) async throws {
             try await credentials.save(
                 profileID: id,
                 descriptor: Acceptance.descriptor(slot),
+                binding: binding(id),
                 secret: SecretBytes(copying: bytes)
             )
         }

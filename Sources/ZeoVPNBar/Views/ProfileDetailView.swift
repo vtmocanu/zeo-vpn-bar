@@ -234,7 +234,7 @@ struct CredentialsSection: View {
                             .foregroundStyle(.secondary)
                         Spacer(minLength: 0)
                         if display.offersForget {
-                            Button(display == .state(.saved) ? "Forget" : "Retry Forget") {
+                            Button(display.forgetTitle) {
                                 Task { await model.forget(profileID, slot.id) }
                             }
                         }

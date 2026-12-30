@@ -1,6 +1,6 @@
 import Darwin
+import Dispatch
 import struct Foundation.UUID
-import os
 import VPNCore
 
 /// One VPN's tunnel for as long as it can be used without a break. After any
@@ -49,40 +49,41 @@ public enum TunnelState: Hashable, Sendable {
 
 /// The tunnels as they are now, for the runner and for the moment before each
 /// socket is used.
-final class TunnelStates: Sendable {
+final class TunnelStates: @unchecked Sendable {
     private struct Entry {
         var state = TunnelState.unavailable(.notConnected)
         /// How often the tunnel broke, as seen where that is known first.
         var breaks: UInt64 = 0
     }
 
-    private let states = OSAllocatedUnfairLock(initialState: [ProfileID: Entry]())
+    /// Only on `queue`, which is the lock. Nothing else runs there.
+    private var entries: [ProfileID: Entry] = [:]
+    private let queue = DispatchQueue(label: "zeo.checks.tunnels")
 
     subscript(profile: ProfileID) -> TunnelState {
-        get { states.withLock { $0[profile]?.state ?? .unavailable(.notConnected) } }
-        set { states.withLock { $0[profile, default: Entry()].state = newValue } }
+        queue.sync { entries[profile]?.state ?? .unavailable(.notConnected) }
     }
 
     /// A usable state holds only if it was read after the last break.
-    func set(_ state: TunnelState, for profile: ProfileID, breaks: UInt64) {
-        states.withLock {
-            var entry = $0[profile] ?? Entry()
+    func set(_ state: TunnelState, for profile: ProfileID, breaks: UInt64 = 0) {
+        queue.sync {
+            var entry = entries[profile] ?? Entry()
             entry.state = state
             if case .usable = state, breaks != entry.breaks { entry.state = .unavailable(.notReady) }
-            $0[profile] = entry
+            entries[profile] = entry
         }
     }
 
-    func breaks(of profile: ProfileID) -> UInt64 { states.withLock { $0[profile]?.breaks ?? 0 } }
+    func breaks(of profile: ProfileID) -> UInt64 { queue.sync { entries[profile]?.breaks ?? 0 } }
 
     /// Returns the new number of breaks, and whether a period ended.
     func endPeriod(of profile: ProfileID) -> (breaks: UInt64, wasUsable: Bool) {
-        states.withLock {
-            var entry = $0[profile] ?? Entry()
+        queue.sync {
+            var entry = entries[profile] ?? Entry()
             entry.breaks += 1
             var wasUsable = false
             if case .usable = entry.state { (wasUsable, entry.state) = (true, .unavailable(.notReady)) }
-            $0[profile] = entry
+            entries[profile] = entry
             return (entry.breaks, wasUsable)
         }
     }
@@ -95,8 +96,8 @@ final class TunnelStates: Sendable {
     /// Does `use` if the period of `path` still lasts. The period cannot end
     /// before `use` has returned, so `use` must not wait for anything.
     func whileCurrent(_ path: TunnelPath, of profile: ProfileID, _ use: () -> Void) -> Bool {
-        states.withLockUnchecked {
-            guard $0[profile]?.state == .usable(path) else { return false }
+        queue.sync {
+            guard entries[profile]?.state == .usable(path) else { return false }
             use()
             return true
         }
