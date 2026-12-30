@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import OpenConnectEngine
 import os
-import ProfileStore
+@testable import ProfileStore
 import SwiftUI
 import Testing
 import VPNCore
@@ -179,6 +179,53 @@ struct ServerKeyQuestionTests {
             #expect(editor.fieldErrors[.serverPin(0)] == .invalidServerPin)
         }
         #expect(server.looks.count == 1)
+    }
+
+    @Test("a stored profile that the editor could not read needs a typed pin")
+    func unreadProfile() async throws {
+        let server = Server()
+        let h = try await Self.harness(server)
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = ProfileEditor(model: h.model, mode: .edit(ProfileID()))
+        editor.draft = Self.newEditor(h).draft
+        #expect(editor.pinSource == .typed(.hadPins))
+        #expect(await editor.save() == false)
+        #expect(editor.fieldErrors[.serverPin(0)] == .invalidServerPin)
+        #expect(server.looks.isEmpty)
+    }
+
+    /// The form is locked meanwhile; this checks the model behind it.
+    @Test("an approved pin is saved only with the server it was approved for")
+    func changedDuringTheImport() async throws {
+        let base = UIFixtures.makeBase()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let paths = ProfileStorePaths(baseDirectory: base)
+        let gate = M8IdentityGate()
+        defer { gate.open() }
+        let store = ProfileStore(paths: paths, migrators: [], writer: AtomicFileWriter(),
+                                 identityValidator: GatedIdentityValidator(gate: gate))
+        let endpoint = try VPNEndpoint(host: "vpn.example.com", port: 443)
+        let (_, model) = ClientIdentityUITests.observedModel(paths: paths, store: store, server: Self.report(endpoint, .trusted))
+        await model.start()
+        let editor = ProfileEditor(model: model, mode: .create)
+        editor.draft = ProfileDraft(displayName: "Work VPN", endpoints: [.init(host: "vpn.example.com", port: "443")])
+        editor.draft.openConnect = OpenConnectDraft()
+        let source = base.appendingPathComponent("source.p12")
+        try M8IdentityFixture.data.write(to: source)
+        editor.chooseCertificateFile(source)
+        let field = ClientCertificateSaveTests.Field(M8IdentityFixture.passphrase)
+        let save = Task { await editor.save(passphrase: field.take) }
+        try #require(await eventually { editor.serverKeyQuestion != nil })
+        #expect(field.taken == 0)
+        editor.answerServerKeyQuestion(true)
+        try #require(await eventually { gate.arrived })
+        editor.draft.endpoints[0].host = "other.example.com"
+        gate.open()
+        #expect(await save.value)
+        let stored = try #require(try await store.profiles().first)
+        #expect(stored.endpoints == [endpoint])
+        #expect(stored.openConnectPins == [Self.pin])
+        #expect(stored.clientIdentityID != nil)
     }
 
     /// A stored profile without OpenConnect settings never had a pin.

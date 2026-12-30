@@ -42,13 +42,13 @@ Routes, DNS policy and credentials are intentionally absent from this model; set
 
 ## Development
 
-SwiftPM builds and tests the reusable modules. The committed Xcode project is the canonical app and helper assembler. The tests link the OpenConnect stack, so `task deps:openconnect` builds or reuses it before `swift test`.
+SwiftPM builds and tests the reusable modules. The committed Xcode project is the canonical app and helper assembler. The tests link the OpenConnect stack, and one module needs its headers, so `task deps:openconnect` builds or reuses it before `swift build`.
 
 ```bash
 devbox install
 export PATH="$PWD/.devbox/nix/profile/default/bin:$PATH"
-swift build
 task deps:openconnect
+swift build
 swift test
 Scripts/build-unsigned-app.sh
 Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app

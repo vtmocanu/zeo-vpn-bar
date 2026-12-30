@@ -112,6 +112,47 @@ struct ServerKeyLookerTests {
         for end in stride(from: 0, to: leaf.count, by: 7) { #expect(ServerCertificate(der: Array(leaf[..<end])) == nil) }
     }
 
+    /// Without the signature the names, dates and key are all still there.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func aCertificateThatMacOSCannotReadIsNoReport(chainOmitted: Bool) async throws {
+        let gateway = try Gateway()
+        let seen = try await sighting(of: gateway)
+        let leaf = seen.certificates[0]
+        try #require(leaf[4] == 0x30 && leaf[5] == 0x82)
+        let body = leaf[4..<(8 + Int(leaf[6]) << 8 + Int(leaf[7]))]
+        let unsigned = [0x30, 0x82, UInt8(body.count >> 8), UInt8(body.count & 0xFF)] + body
+        #expect(ServerCertificate(der: unsigned)?.pin == seen.pin)
+        let host = try VPNEndpoint(host: "localhost", port: 443)
+        let sound = try ServerKeySighting(pin: seen.pin, certificates: [leaf], chainOmitted: chainOmitted)
+        #expect(ServerKeyReport(endpoint: host, sighting: sound) != nil)
+        let damaged = try ServerKeySighting(pin: seen.pin, certificates: [unsigned], chainOmitted: chainOmitted)
+        #expect(ServerKeyReport(endpoint: host, sighting: damaged) == nil)
+    }
+
+    /// The evaluation never answers here, and nobody waits for it.
+    @Test(.timeLimit(.minutes(1)))
+    func theTimeLimitCoversTheOpinionOfMacOS() async throws {
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let looker = ServerKeyLooker(launcher: AuthRunnerLauncher(), timeLimit: .seconds(20)) { _, _ in
+            release.wait()
+            return nil
+        }
+        let pin = try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "B", count: 42) + "A="))
+        let sighting = try ServerKeySighting(pin: pin, certificates: [[0x30]], chainOmitted: false)
+        let deadline = ContinuousClock.now + .milliseconds(200)
+        #expect(await looker.report(try VPNEndpoint(host: "localhost", port: 443), sighting, until: deadline) == .failure(.timedOut))
+        #expect(ContinuousClock.now >= deadline)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func anAnswerAfterTheTimeLimitDoesNotCount() async throws {
+        let gateway = try Gateway()
+        gateway.start()
+        let looker = ServerKeyLooker(launcher: try DriverFixture.shared.get().real, timeLimit: .zero)
+        #expect(await looker.look(at: gateway.endpoint) == .failure(.timedOut))
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func aSilentServerEndsAtTheTimeLimit() async throws {
         // The gateway listens, but nothing answers the handshake.

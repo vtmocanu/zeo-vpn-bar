@@ -95,6 +95,7 @@ tasks:
   build:
     desc: Build the Swift package modules
     cmds:
+      - task: deps:openconnect
       - swift build
 
   toolchain:version:
@@ -106,6 +107,7 @@ tasks:
   build:release:
     desc: Build the Swift package modules in the release configuration, then check they carry no ad hoc verifier
     cmds:
+      - task: deps:openconnect
       - swift build -c release
       - Scripts/verify-app-bundle.sh --release-package .build
 
@@ -161,11 +163,13 @@ tasks:
   check:move-only-secrets:
     desc: Prove the move-only secret wrappers stay unprintable and single-use
     cmds:
+      - task: deps:openconnect
       - Scripts/check-noncopyable-secrets.sh
 
   check:forged-removal:
     desc: Prove the internal unregister and live seam are unreachable from another module
     cmds:
+      - task: deps:openconnect
       - Scripts/check-forged-removal-evidence.sh
 
   check:ci-covers-gate:
@@ -330,6 +334,7 @@ tasks:
     desc: Test network measurement records, packet fixtures and read-only route controls without root
     cmds:
       - task: privileged:network-spike:route-controls
+      - task: deps:openconnect
       - swift test --filter NetworkSpike
 
   privileged:network-spike:route-controls:
