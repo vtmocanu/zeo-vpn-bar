@@ -51,6 +51,7 @@ actor OpenConnectSession: EngineSession {
     private static let invalidPassphraseLine = rejectionLine("invalidCertificatePassphrase")
     private static let invalidPKCS12Line = rejectionLine("invalidPKCS12")
     private static let disallowedIdentityLine = rejectionLine("clientIdentityNotAllowed")
+    private static let invalidExcludedRoutesLine = rejectionLine("invalidExcludedRoutes")
 
     private static func rejectionLine(_ caseName: String) -> EngineDiagnosticLine? {
         EngineDiagnosticLine(rawValue: "auth result rejected: " + caseName)
@@ -62,6 +63,7 @@ actor OpenConnectSession: EngineSession {
         case .invalidCertificatePassphrase: invalidPassphraseLine
         case .invalidPKCS12: invalidPKCS12Line
         case .clientIdentityNotAllowed: disallowedIdentityLine
+        case .invalidExcludedRoutes: invalidExcludedRoutesLine
         }
     }
 
@@ -167,9 +169,16 @@ actor OpenConnectSession: EngineSession {
                         let passphrase = try Self.copyCredential(credentials, slot: OpenConnectAdapter.certificatePassphrase, maximum: 1_024)
                         identity = try EngineClientIdentity(passphrase: passphrase, pkcs12: pkcs12)
                     } else { identity = nil }
+                    // Only a route-slice helper applies routes, so only it
+                    // is told which ones the user leaves out.
+                    #if ZEOVPN_ROUTE_SLICE
+                    let excludedRoutes = profile.networkPolicyExtension?.excludedRoutes ?? []
+                    #else
+                    let excludedRoutes: [IPPrefix] = []
+                    #endif
                     let parameters = try EngineStartParameters(
                         engineProtocol: settings.engineProtocol, connectURL: connectURL, gatewayAddress: gateway,
-                        serverPin: pin, cookie: cookie, clientIdentity: identity
+                        serverPin: pin, cookie: cookie, clientIdentity: identity, excludedRoutes: excludedRoutes
                     )
                     guard !stopping else { return }
                     #if ZEOVPN_ROUTE_SLICE

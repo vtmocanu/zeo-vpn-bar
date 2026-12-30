@@ -196,15 +196,6 @@ func rejectsNonIntegerSchemaVersion() {
 }
 
 @Test
-func rejectsNonNullNetworkPolicyExtensionInV1() {
-    let json = rootJSON(profiles: [profileObjectJSON(
-        id: Fixtures.idA,
-        networkPolicyExtension: #"{"payload":"AA","schemaVersion":1}"#
-    )])
-    #expect(ProfilesCodec.decodeStrict(Data(json.utf8)).failureReason == .validationFailed(.unsupportedExtension))
-}
-
-@Test
 func scannerRejectsNestingBeyondDepthCap() {
     let depth = ProfileStoreLimits.maximumNestingDepth + 1
     let json = String(repeating: "[", count: depth) + String(repeating: "]", count: depth)

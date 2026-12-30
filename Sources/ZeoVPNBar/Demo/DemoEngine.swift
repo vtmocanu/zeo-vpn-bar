@@ -40,7 +40,7 @@ struct DemoEngine: EngineAdapter {
     func readiness(for profile: VPNProfile) -> EngineProfileReadiness { profile.backendExtension == nil ? .incomplete : .ready }
 
     func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession {
-        DemoSession(attemptID: attemptID, script: scripts[profile.id] ?? other, pause: pause)
+        DemoSession(attemptID: attemptID, script: scripts[profile.id] ?? other, leftOut: profile.networkPolicyExtension?.excludedRoutes ?? [], pause: pause)
     }
 }
 
@@ -49,14 +49,17 @@ private actor DemoSession: EngineSession {
     private let continuation: AsyncStream<EngineEvent>.Continuation
     private let attemptID: AttemptID
     private let script: DemoScript
+    /// The routes that the user switched off in the example.
+    private let leftOut: [IPPrefix]
     private let pause: Duration
     private var openPrompt: ChallengePromptID?
     private var work: Task<Void, Never>?
     private var isStopped = false
 
-    init(attemptID: AttemptID, script: DemoScript, pause: Duration) {
+    init(attemptID: AttemptID, script: DemoScript, leftOut: [IPPrefix], pause: Duration) {
         self.attemptID = attemptID
         self.script = script
+        self.leftOut = leftOut
         self.pause = pause
         (events, continuation) = AsyncStream.makeStream()
     }
@@ -100,7 +103,7 @@ private actor DemoSession: EngineSession {
             $0.emit(.authenticated)
             $0.emit(.metadataReceived($0.script.metadata))
             #if ZEOVPN_ROUTE_SLICE
-            if let report = $0.script.report { $0.emit(.networkReported(report)) }
+            if let report = $0.script.report(leavingOut: $0.leftOut) { $0.emit(.networkReported(report)) }
             #endif
             $0.emit(.tunnelUp(interfaceName: $0.script.interface))
         }
@@ -119,11 +122,14 @@ private actor DemoSession: EngineSession {
 
 #if ZEOVPN_ROUTE_SLICE
 extension DemoScript {
-    /// All of the example's own routes, and no DNS.
-    var report: EngineNetworkReport? {
-        try? EngineNetworkReport(
-            installedRouteCount: metadata.ipv4SplitInclude.count, protectionRouteCount: 1, reusedHostRouteCount: 0, retainedProtectionCount: 0,
-            skipped: [], skippedOverflow: 0, dnsServersNotApplied: metadata.dnsServers.count, dnsDomainsNotApplied: 0, failure: nil
+    /// The example's own routes without those that are off, and no DNS. An
+    /// example reports no route inside another, so each is off as a whole or not at all.
+    func report(leavingOut leftOut: [IPPrefix]) -> EngineNetworkReport? {
+        let installed = metadata.ipv4SplitInclude.filter { route in !leftOut.contains { $0.contains(route) } }
+        return try? EngineNetworkReport(
+            installedRouteCount: installed.count, protectionRouteCount: 1, reusedHostRouteCount: 0, retainedProtectionCount: 0,
+            skipped: [], skippedOverflow: 0, dnsServersNotApplied: metadata.dnsServers.count, dnsDomainsNotApplied: 0, failure: nil,
+            leftOutRoutes: leftOut
         )
     }
 }

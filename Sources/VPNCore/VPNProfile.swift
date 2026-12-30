@@ -28,14 +28,6 @@ public enum VPNProfileValidationError: Error, Equatable, Sendable {
     case unsupportedExtension
 }
 
-public struct ProfileExtensionEnvelope: Equatable, Sendable {
-    init() {}
-
-    public init(schemaVersion: UInt16, payload: Data) throws {
-        throw VPNProfileValidationError.unsupportedExtension
-    }
-}
-
 /// A profile's typed backend extension. Only OpenConnect defines one; on disk
 /// it keeps the `{"payload": …, "schemaVersion": …}` envelope.
 public enum BackendExtension: Equatable, Sendable {
@@ -56,7 +48,9 @@ public struct VPNProfile: Identifiable, Equatable, Sendable {
     /// OpenConnect settings, or nil. An OpenConnect profile with nil loads and
     /// is incomplete; its adapter reports that at connect.
     public let backendExtension: BackendExtension?
-    public let networkPolicyExtension: ProfileExtensionEnvelope?
+    /// What the user changed about the reported networks, or nil. It does not
+    /// depend on the backend.
+    public let networkPolicyExtension: NetworkPolicy?
 
     public init(
         id: ProfileID = ProfileID(),
@@ -64,15 +58,12 @@ public struct VPNProfile: Identifiable, Equatable, Sendable {
         backend: VPNBackend,
         endpoints: [VPNEndpoint],
         backendExtension: BackendExtension? = nil,
-        networkPolicyExtension: ProfileExtensionEnvelope? = nil
+        networkPolicyExtension: NetworkPolicy? = nil
     ) throws {
         switch (backend, backendExtension) {
         case (_, nil), (.openConnect, .openConnect?):
             break
         case (.openVPN, _?):
-            throw VPNProfileValidationError.unsupportedExtension
-        }
-        guard networkPolicyExtension == nil else {
             throw VPNProfileValidationError.unsupportedExtension
         }
 

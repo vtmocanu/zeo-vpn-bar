@@ -7,23 +7,15 @@ enum RoutePrefixArithmetic {
     enum Failure: Error, Equatable { case invalidPrefix, invalidWorkLimit, workLimitExceeded }
 
     static func contains(_ container: IPPrefix, prefix: IPPrefix) -> Bool {
-        container.length <= prefix.length && contains(container, address: prefix.address)
+        container.contains(prefix)
     }
 
     static func contains(_ container: IPPrefix, address: IPAddressLiteral) -> Bool {
-        guard container.address.family == address.family else { return false }
-        let network = container.address.bytes
-        let candidate = address.bytes
-        let wholeBytes = Int(container.length) / 8
-        guard network.prefix(wholeBytes).elementsEqual(candidate.prefix(wholeBytes)) else { return false }
-        let remainder = Int(container.length) % 8
-        guard remainder != 0 else { return true }
-        let mask = UInt8.max << (8 - remainder)
-        return network[wholeBytes] & mask == candidate[wholeBytes] & mask
+        container.contains(address)
     }
 
     static func overlaps(_ first: IPPrefix, _ second: IPPrefix) -> Bool {
-        contains(first, prefix: second) || contains(second, prefix: first)
+        first.overlaps(second)
     }
 
     /// Subtracts one prefix, returning disjoint canonical fragments in numeric

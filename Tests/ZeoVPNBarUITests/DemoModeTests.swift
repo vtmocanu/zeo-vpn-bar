@@ -202,7 +202,7 @@ struct DemoModeTests {
         private(set) var calls = 0
         func certificateFile() -> CertificateFileSource { calls += 1; return .none }
         func reportDestination(suggestedName: String) -> URL? { calls += 1; return nil }
-        func openNotificationSettings() { calls += 1 }
+        func notificationSettingsPage() -> URL? { calls += 1; return nil }
     }
 
     @Test("every action on the examples works, and calls nothing of the user's")
@@ -273,7 +273,7 @@ struct DemoModeTests {
         let identity = try #require(change.draft.openConnect?.clientIdentityID)
         #expect(await change.save())
         #expect(await eventually { demo.certificateDetails[identity]?.name == "Alex Example" })
-        demo.dependencies.systemActions.openNotificationSettings()
+        #expect(demo.dependencies.systemActions.notificationSettingsPage() == nil)
         #expect(demo.dependencies.systemActions.reportDestination(suggestedName: "report") == nil)
 
         let after = try (files(), own.backend.operations, own.helper.calls.count, own.status.registerCount, own.status.observeCount)
@@ -299,7 +299,85 @@ struct DemoModeTests {
         await w.cleanUp()
     }
 
+    @Test("routes: an example offers only its own, a route that is off is left out, and the user's profiles keep theirs")
+    func leftOutRoutes() async throws {
+        let real = try #require(IPPrefix(rawValue: "203.0.113.0/24"))
+        let w = try await World()
+        let own = w.own.model, id = try #require(own.profiles.first).id
+        let mine = ProfileEditor(model: own, mode: .edit(id))
+        mine.setCarried(false, real)
+        #expect(await mine.save())
+        let before = own.profiles
+        await w.shown.turnOn()
+        let model = w.shown.model, lab = try Self.id("Lab", in: model)
+        #expect(await eventually { model.runtimeStates[lab]?.isConnected == true && model.reportedNetworks[lab] != nil })
+        #expect(model.profiles.allSatisfy { $0.networkPolicyExtension == nil })
+        let editor = ProfileEditor(model: model, mode: .edit(lab))
+        #expect(editor.routesDisplay.rows.map(\.id) == ["198.51.100.128/25"])
+        editor.setCarried(false, try #require(IPPrefix(rawValue: "198.51.100.128/25")))
+        #expect(await editor.save())
+        #if ZEOVPN_ROUTE_SLICE
+        #expect(await eventually { model.routeOverlaps.count == 1 })
+        await model.disconnect(lab)
+        #expect(await eventually { model.runtimeStates[lab] == .disconnected })
+        await model.connect(lab)
+        #expect(await eventually { model.runtimeStates[lab]?.isConnected == true && model.connectionDetails[lab]?.network != nil })
+        let report = try #require(model.connectionDetails[lab]?.network)
+        #expect(report.installedRouteCount == 0 && report.leftOutRoutes.map(\.rawValue) == ["198.51.100.128/25"])
+        #expect(await eventually { model.routeOverlaps.isEmpty })
+        #endif
+        #expect(own.profiles == before && own.reportedNetworks.isEmpty)
+        await w.cleanUp()
+    }
+
     // MARK: Pictures
+
+    /// Runs only when asked, like ``PopoverRenderTests``: `demo-menu`,
+    /// `demo-window`, `demo-checks` and `demo-settings`.
+    @Test("demo mode images", .enabled(if: renderDirectory != nil))
+    func images() async throws {
+        let w = try await World()
+        do { try await Self.drawImages(w) } catch {
+            await w.cleanUp()
+            throw error
+        }
+        await w.cleanUp()
+    }
+
+    private static func drawImages(_ w: World) async throws {
+        await w.shown.turnOn()
+        let model = w.shown.model, work = try Self.id("Work VPN", in: model), client = try Self.id("Client Portal", in: model)
+        #expect(await eventually {
+            if case .waitingForAuthentication(_, .engineChallenge)? = model.runtimeStates[client] { true } else { false }
+        })
+        for name in ["Work VPN", "Lab"] {
+            let id = try Self.id(name, in: model)
+            #expect(await eventually { model.runtimeStates[id]?.isConnected == true })
+        }
+        let staging = try Self.id("Staging", in: model), office = try Self.id("Office", in: model)
+        #expect(await eventually { !model.promptedSlots(staging).isEmpty })
+        #expect(await eventually { if case .failed? = model.runtimeStates[office] { true } else { false } })
+        let menu = VStack(alignment: .leading, spacing: 8) {
+            Image(nsImage: MenuBarIcon.image(model.menuBarIcon)).padding(.leading, 16)
+            PopoverView(model: model)
+                .background(Color(nsColor: .controlBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.separator))
+        }.padding(20)
+        try await PictureWindow.write(menu, "demo-menu")
+        // The window pictures cannot show the ring of a profile that is off, so
+        // the two that are off at the start connect first.
+        for name in ["Data Centre", "Backup Site"] {
+            let id = try Self.id(name, in: model)
+            await model.connect(id)
+            #expect(await eventually { model.runtimeStates[id]?.isConnected == true })
+        }
+        let window = MainWindowView(model: model).environment(w.shown).frame(width: 960, height: 640)
+        for (name, request) in [("demo-window", WindowRequest.profile(work)), ("demo-checks", .checks)] {
+            try await PictureWindow.write(window, name, prepare: { model.requestWindow(request) }, until: { model.windowRequest == nil })
+        }
+        try await PictureWindow.write(SettingsPageView(model: model).environment(w.shown).frame(width: 720).padding(20), "demo-settings")
+    }
 
     private static func picture(_ view: some View) throws -> Data {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)

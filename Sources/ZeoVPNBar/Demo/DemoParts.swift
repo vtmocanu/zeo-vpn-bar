@@ -109,5 +109,5 @@ struct DemoSystemActions: SystemActions {
     let certificate: URL?
     func certificateFile() -> CertificateFileSource { certificate.map { .file($0) } ?? .none }
     func reportDestination(suggestedName: String) -> URL? { nil }
-    func openNotificationSettings() {}
+    func notificationSettingsPage() -> URL? { nil }
 }

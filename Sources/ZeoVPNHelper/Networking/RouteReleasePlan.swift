@@ -22,6 +22,7 @@ enum RouteReleasePlan {
     struct LeaseContext: Sendable {
         let leaseID: LeaseID
         let metadata: EngineNetworkMetadata
+        let leftOutRoutes: [IPPrefix]
         let tunnelIndex: UInt32
     }
 
@@ -340,7 +341,7 @@ enum RouteReleasePlan {
             let owned = view.tunnelRoutes.filter { $0.owner == lease.leaseID }
             let before = owned.map(\.route)
             let planInput = RouteSlicePlan.Input(
-                leaseID: lease.leaseID, metadata: lease.metadata, tunnelIndex: lease.tunnelIndex,
+                leaseID: lease.leaseID, metadata: lease.metadata, leftOutRoutes: lease.leftOutRoutes, tunnelIndex: lease.tunnelIndex,
                 helperTunnelInterfaces: input.helperTunnelInterfaces, helperTunnelHosts: input.helperTunnelHosts,
                 localNetworks: localNetworks, systemResolvers: resolvers, kernelRoutes: simulatedRows,
                 journaledProtections: simulatedJournal,

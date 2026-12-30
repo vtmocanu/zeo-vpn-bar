@@ -50,6 +50,9 @@ struct RouteSliceApplier {
         /// After connect (`RouteStanding`), never from an apply.
         case routesLost
         case routesUnverified
+        /// A range the user leaves out is on the tunnel: seen before the
+        /// attempt is published up, or by a later check.
+        case leftOutRouted
     }
 
     /// The attempt's current routes: its connect apply, then each takeover.

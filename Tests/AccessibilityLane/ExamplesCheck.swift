@@ -68,7 +68,7 @@ final class ExamplesCheck {
     /// ⌘Q, and the question where it belongs: once, in the form, which waits.
     private func ask() throws {
         if try !isAsked() {
-            _ = try need(e, 3, "keyboard-not-in-the-form") {
+            _ = try need(e, 3, "keyboard-not-in-the-form") { () -> Bool? in
                 guard let form = try form(), let focused = e.focused() else { return nil }
                 return e.isInside(focused, form) ? true : nil
             }
@@ -87,7 +87,7 @@ final class ExamplesCheck {
         _ = try e.clock.wait(3, "question-stayed") { try isAsked() ? nil : true }
         guard let field = try hostField() else { throw LiveStop.failed("form-gone") }
         guard e.string(field, kAXValueAttribute) == Self.host else { throw LiveStop.failed("typed-text-lost") }
-        _ = try e.clock.wait(3, "field-without-the-cursor") {
+        _ = try e.clock.wait(3, "field-without-the-cursor") { () -> Bool? in
             guard let focused = e.focused(), let field = try hostField() else { return nil }
             return CFEqual(focused, field) ? true : nil
         }
