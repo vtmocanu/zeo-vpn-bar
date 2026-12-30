@@ -255,7 +255,8 @@ private func prepareSignIn(_ folder: RehearsalFolder) async throws -> SignInObse
 }
 
 /// Another app: one plain window, one menu bar item with a menu, and a window
-/// that covers a given place when told to on standard input.
+/// that covers a given place. Standard input tells it when to cover that place
+/// and when to bring the plain window forward.
 @MainActor
 func runSignInOther() throws {
     final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -286,7 +287,8 @@ func runSignInOther() throws {
     menu.addItem(withTitle: "Check item", action: nil, keyEquivalent: "")
     menu.delegate = delegate
     item.menu = menu
-    // "cover x y width height" from the top left of the first screen, or "uncover".
+    // "cover x y width height" from the top left of the first screen, "uncover",
+    // or "front", which leaves the keyboard where it is.
     let input = FileHandle.standardInput
     input.readabilityHandler = { handle in
         let data = handle.availableData
@@ -302,6 +304,9 @@ func runSignInOther() throws {
                     } else if parts.first == "uncover" {
                         cover.orderOut(nil)
                         signInEvent("cover", 0)
+                    } else if parts.first == "front" {
+                        plain.orderFrontRegardless()
+                        signInEvent("front", 1)
                     }
                 }
             }

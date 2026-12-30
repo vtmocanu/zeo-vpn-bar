@@ -260,7 +260,18 @@ final class SignInCheck {
         }
     }
 
-    private func setFront(_ context: LiveContext) { AXUIElementSetAttributeValue(context.app, kAXFrontmostAttribute as CFString, kCFBooleanTrue) }
+    /// Says which app's window is on top at a point: the name of the app, never
+    /// a title or what the window shows.
+    private func noteCover(at point: CGPoint) {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        let top = list.first { info in
+            guard let bounds = info[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds) else { return false }
+            return info[kCGWindowAlpha as String] as? Double != 0 && frame.contains(point)
+        }
+        say("covered by: \(top?[kCGWindowOwnerName as String] as? String ?? "unknown")")
+    }
+
+    private func say(_ line: String) { FileHandle.standardError.write(Data((line + "\n").utf8)) }
 
     private func seen(_ reason: StaticString, _ condition: () throws -> Bool) throws { _ = try need(3, reason) { try condition() ? true : nil } }
 
@@ -342,7 +353,9 @@ final class SignInCheck {
         _ = try c.clock.wait(5, "popover-did-not-close") { try window() == nil ? true : nil }
     }
 
-    /// Everything a program can do alone.
+    /// Everything a program can do alone. Another app that comes to the front is
+    /// not here: a program cannot make macOS do that reliably, so it is the
+    /// Command-Tab step of the person.
     var alone: [LiveStep] {
         return [
             ready,
@@ -356,34 +369,25 @@ final class SignInCheck {
                 try clickIcon(of: PopoverDriver(c: o), o)
                 try seen("other-menu-did-not-open") { other.said("menu").contains(1) }
             },
-            closing("closed-by-other-window") { [self] in
+            closing("closed-by-other-window", prepare: { [self] in
+                // Windows of other apps may have come over it since the start.
+                other.startLog()
+                other.tell("front")
+                try seen("other-window-not-brought-forward") { other.said("front").contains(1) }
+            }) { [self] in
                 guard let window = try o.windows().first(where: { try o.identity($0, kAXTitleAttribute) == Self.otherWindow }), let frame = o.frame(window) else {
                     throw LiveStop.blocked("other-window-missing")
                 }
                 let centre = CGPoint(x: frame.midX, y: frame.midY)
-                try o.click(at: centre) { o.isInside(at: centre, window) }
+                try o.click(at: centre) {
+                    if o.isInside(at: centre, window) { return true }
+                    noteCover(at: centre)
+                    return false
+                }
                 try seen("other-app-not-active") { other.said("active").contains(1) }
             },
             closing("closed-by-own-window") { [self] in
                 try clickOwnWindow()
-            },
-            // A click on the menu bar icon alone need not make our app active, so
-            // this step takes the front from the other app itself.
-            closing("closed-by-other-app-in-front", prepare: { [self] in
-                let hasText = (host.value("typed") ?? 0) > 0
-                host.startLog()
-                try clickOwnWindow()
-                try seen("popover-still-open") { try window() == nil }
-                // What the host says about this closing must not count for the next.
-                if hasText { try seen("earlier-closing-not-over") { !host.said("still-asked").isEmpty } }
-                try seen("other-app-still-active-before") { other.value("active") == 0 }
-            }) { [self] in
-                try seen("keyboard-not-with-our-app") { appWithKeyboard() == c.pid }
-                try seen("other-app-still-active") { other.value("active") == 0 }
-                // Both at once, right before the act.
-                guard appWithKeyboard() == c.pid, other.value("active") == 0 else { throw LiveStop.blocked("front-changed-meanwhile") }
-                setFront(o)
-                try seen("other-app-not-in-front") { appWithKeyboard() == o.pid && other.said("active").contains(1) }
             },
             closing("closed-by-hiding", undo: { [self] in
                 AXUIElementSetAttributeValue(c.app, kAXHiddenAttribute as CFString, kCFBooleanFalse)
@@ -423,7 +427,7 @@ final class SignInCheck {
                 guard held() == (false, false) else { throw LiveStop.blocked("keys-already-held") }
                 try c.clock.withPerson {
                     let keysBefore = Self.count(Self.keys), pointerBefore = Self.count(Self.pointer)
-                    FileHandle.standardError.write(Data("\nPLEASE PRESS COMMAND-TAB ONCE, NOW (20 seconds). Do not touch the mouse.\n\n".utf8))
+                    say("YOU: press Command-Tab once, now (20 seconds). Do not touch the mouse.")
                     let end = Date().addingTimeInterval(20)
                     var pressed = false
                     while true {
@@ -448,7 +452,7 @@ final class SignInCheck {
                 // it, and from then on this run never touches it again.
                 guard (try? missionControlIsOpen()) == true else {
                     handedOver = true
-                    FileHandle.standardError.write(Data("\nIf Mission Control is open, please close it with Escape.\n\n".utf8))
+                    say("YOU: if Mission Control is open, close it with Escape.")
                     throw LiveStop.failed("mission-control-left-to-the-person")
                 }
                 // Not twice, also if it stays open.
