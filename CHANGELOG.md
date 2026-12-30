@@ -6,6 +6,10 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Added
 
+- A password or passphrase that is half typed in the main window is emptied when the screen locks or the Mac goes to sleep, and a refused entry shows its reason next to its field. See [Typed text](docs/credentials.md#typed-text).
+- A badge on the menu bar shield, and a line in the popover, while the last result of a check is failed. See [Usage](docs/usage.md).
+- In builds with routes: the popover says when two connected VPNs have routes for the same addresses, and which of them is used. See [Usage](docs/usage.md).
+- A switch on each profile's page, "Show in menu bar popup", hides a VPN from the popover while it is idle. See [Usage](docs/usage.md).
 - Notifications when automatic reconnect gives up, and when it has restored a connection that then held for one minute, the second with its own option on the Settings page. See [Settings and notifications](docs/usage.md#settings-and-notifications).
 - A notification when a check starts failing: an option for each check with a schedule and an expected result, off by default, and one for all of them on the Settings page. See [Checks](docs/usage.md#checks).
 - Notifications 45 and 7 days before a client certificate expires, with their own option on the Settings page. See [Settings and notifications](docs/usage.md#settings-and-notifications).
@@ -40,6 +44,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 - First-run setup: without profiles, the main window shows three steps with their real state: install the helper, add your first VPN (GlobalProtect or AnyConnect compatible), and connect from the menu bar. See [Usage](docs/usage.md#first-run).
 - Helper page and storage recovery: Helper in the sidebar opens a page with the privileged helper's state, what it means and the next step; it replaces the lines above every profile. A profile's page mentions the helper only while it prevents connecting. Damaged or unreadable storage is shown as one block per problem, with the same actions as before. See [Usage](docs/usage.md).
 - Checks that you define for this Mac: look a name up, ask a resolver, or open a connection, with an optional expected result and an optional schedule. They run without privileges and change nothing. See [Usage](docs/usage.md#checks).
+- `zeovpn profile rename [--json] PROFILE NEW-NAME` changes a profile's name and nothing else, also while it is connected. It is refused while the profile is open in the editor. See [Usage](docs/usage.md#command-line).
 
 ### Changed
 

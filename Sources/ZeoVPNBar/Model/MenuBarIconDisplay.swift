@@ -12,12 +12,29 @@ struct MenuBarIconDisplay: Equatable, Sendable {
     let kind: Kind
     /// The counts under the popover's title; nil when there is nothing to count.
     let header: String?
+    /// The checks whose last result is failed. The icon has a mark for them of
+    /// its own: `kind` and `header` are about the profiles alone.
+    let failedChecks: Int
+    private let profilesSummary: String
+
     /// The status item's accessibility label.
-    let summary: String
+    var summary: String { ([profilesSummary] + [Self.failedChecks(failedChecks)].compactMap(\.self)).joined(separator: "; ") }
+
+    /// Nil when no check failed.
+    static func failedChecks(_ count: Int) -> String? {
+        count == 0 ? nil : count == 1 ? "1 check failed" : "\(count) checks failed"
+    }
+
     /// The letters beside the shield; none when the user turned them off.
     let labels: MenuBarLabels
 
-    init(storeStatus: StoreStatus, rows: [PopoverRowDisplay], storedLabels: [ProfileID: String] = [:], showsLetters: Bool = true) {
+    /// `rows` are all profiles. The ones in `hidden` are idle and only the
+    /// counts leave them out: a letter must not move to another profile.
+    init(
+        storeStatus: StoreStatus, rows: [PopoverRowDisplay], hidden: Set<ProfileID> = [],
+        storedLabels: [ProfileID: String] = [:], showsLetters: Bool = true, failedChecks: Int = 0
+    ) {
+        self.failedChecks = failedChecks
         labels = storeStatus == .ready && showsLetters ? MenuBarLabels(rows.map {
             .init(id: $0.id, name: $0.name, stored: storedLabels[$0.id], phase: $0.phase)
         }) : .none
@@ -26,12 +43,12 @@ struct MenuBarIconDisplay: Equatable, Sendable {
         case .loading:
             kind = .idle
             header = nil
-            summary = app + "loading profiles"
+            profilesSummary = app + "loading profiles"
             return
         case .recovery, .unreadable:
             kind = .needsAttention
             header = nil
-            summary = app + "profile storage needs attention"
+            profilesSummary = app + "profile storage needs attention"
             return
         case .ready:
             break
@@ -39,7 +56,14 @@ struct MenuBarIconDisplay: Equatable, Sendable {
         guard !rows.isEmpty else {
             kind = .idle
             header = nil
-            summary = app + "no profiles"
+            profilesSummary = app + "no profiles"
+            return
+        }
+        let shown = rows.count - hidden.count
+        guard shown > 0 else {
+            kind = .idle
+            header = nil
+            profilesSummary = app + "nothing connected"
             return
         }
         func count(_ mark: ProfileStatusDisplay.Mark) -> Int { rows.count { $0.mark == mark } }
@@ -59,19 +83,19 @@ struct MenuBarIconDisplay: Equatable, Sendable {
             kind = connected > 0 ? .connected : .idle
         }
 
-        var parts = ["\(connected) of \(rows.count) connected"]
+        var parts = ["\(connected) of \(shown) connected"]
         if waiting > 0 { parts.append(waiting == 1 ? "1 needs you" : "\(waiting) need you") }
         header = parts.joined(separator: " · ")
         if failed > 0 { parts.append("\(failed) failed") }
         if connecting > 0 { parts.append("\(connecting) connecting") }
         if reconnecting > 0 { parts.append("\(reconnecting) reconnecting") }
         guard connected > 0 else {
-            summary = app + parts.joined(separator: ", ")
+            profilesSummary = app + parts.joined(separator: ", ")
             return
         }
         // Every name, also of those the icon only counts.
         let names = rows.filter { $0.mark == .connected }.map(\.name).joined(separator: ", ")
         parts[0] = "Zeo VPN Bar, \(connected) connected: \(names)"
-        summary = parts.joined(separator: "; ")
+        profilesSummary = parts.joined(separator: "; ")
     }
 }

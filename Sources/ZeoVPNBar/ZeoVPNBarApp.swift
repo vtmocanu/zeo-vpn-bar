@@ -52,11 +52,14 @@ final class AppDelegate: ReopeningDelegate {
     let model = AppModel(dependencies: AppComposition.production())
     override var shownModel: AppModel? { model }
     private var control: AppControlEndpoint?
+    private lazy var pauses = SystemPauseObserver { [model] in model.emptyTypedText(for: $0) }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.letEverySheetEnd()
         model.notifications.activate { [model] in model.openFromNotification($0) }
         control = AppControlEndpoint.start(model: model, location: ControlEndpointLocation.standard())
+        // Without word of sleep, typed text is still emptied on a screen lock.
+        _ = pauses.start()
         Task { await model.start() }
     }
 
