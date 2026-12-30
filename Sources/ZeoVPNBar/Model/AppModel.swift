@@ -56,6 +56,11 @@ final class AppModel {
     @ObservationIgnored private var endEvents: () -> Void = {}
     /// See ``stop()``.
     @ObservationIgnored private var stopping: Task<Void, Never>?
+    /// Actions on the helper or the login item that are under way.
+    @ObservationIgnored private var actionsUnderWay = 0
+    @ObservationIgnored private var actionsEnded: [CheckedContinuation<Void, Never>] = []
+    /// The last write of a certificate's mark.
+    @ObservationIgnored var certificateMark: Task<Void, Never>?
     var isStopped: Bool { stopping != nil }
     /// The open surfaces that may hold typed text; see ``watch(_:)``.
     @ObservationIgnored var promptSessions: [WeakPromptSession] = []
@@ -374,6 +379,20 @@ final class AppModel {
         await stopping?.value
     }
 
+    /// Does work that reaches a service outside this model. After ``stop()`` it
+    /// does nothing and returns nil; what began before is waited for.
+    func unlessStopped<T>(_ work: () async -> T) async -> T? {
+        guard !isStopped else { return nil }
+        actionsUnderWay += 1
+        let result = await work()
+        actionsUnderWay -= 1
+        if actionsUnderWay == 0 {
+            for waiting in actionsEnded { waiting.resume() }
+            actionsEnded = []
+        }
+        return result
+    }
+
     private func end() async {
         coordinator.markQuitting()
         reconnect.disarmAll()
@@ -389,6 +408,7 @@ final class AppModel {
         }
         endEvents()
         await drain?.value
+        if actionsUnderWay > 0 { await withCheckedContinuation { actionsEnded.append($0) } }
         _ = await helperRegistration?.value
         await helperRefresh?.task.value
         // After the final states, which can have set these.
@@ -396,6 +416,7 @@ final class AppModel {
         for wait in waits { wait.cancel() }
         advanceHelperPhase()
         for wait in waits { await wait.value }
+        await certificateMark?.value
         await profileStore.close()
     }
 

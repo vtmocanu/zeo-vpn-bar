@@ -237,6 +237,12 @@ struct LocalPreferencesTree: Equatable, Sendable {
         profiles[profileID.rawValue] = .object(entry)
     }
 
+    mutating func removeCertificateNotice(of profileID: ProfileID) {
+        var entry = Self.object(profiles[profileID.rawValue])
+        entry[Key.certificateNotice] = nil
+        profiles[profileID.rawValue] = entry.isEmpty ? nil : .object(entry)
+    }
+
     mutating func removeAutomaticActions() {
         profiles = profiles.mapValues { value in
             guard case .object(var entry) = value else { return value }

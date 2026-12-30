@@ -292,6 +292,45 @@ struct ClientCertificateDetailsTests {
         }
     }
 
+    @Test("a notice that a hold kept from being seen is due again after a quit during the hold, one that was seen is not", arguments: [true, false])
+    func notificationSuppressedThenQuit(isSuppressed: Bool) async throws {
+        let delivery = FakeDelivery()
+        delivery.asksWhileAdding = false
+        let w = try await Self.world(stored: details("2027-02-08T12:00:00Z"), now: "2026-12-29T12:00:00Z", delivery: delivery)
+        defer { w.cleanUp() }
+        #expect(await eventually { delivery.shown.count == 1 })
+        #expect(try await Self.isStored(w, .soon))
+        let id = try #require(delivery.shown.keys.first)
+        w.model.notifications.activate { _ in }
+        #expect(await w.model.notifications.hold())
+        if isSuppressed { #expect(delivery.presentation?(id) == .nothing) }
+        // Read again meanwhile, from what was loaded before.
+        w.model.refreshCertificateExpiry()
+        w.model.notifications.shutDown()
+        await w.model.certificateMark?.value
+        #expect(try await Self.stored(w)?.stage == (isSuppressed ? nil : .soon))
+        #expect(delivery.presented == 1)
+    }
+
+    @Test("after the hold, that notice comes once and is stored")
+    func notificationSuppressedThenReleased() async throws {
+        let delivery = FakeDelivery()
+        delivery.asksWhileAdding = false
+        let w = try await Self.world(stored: details("2027-02-08T12:00:00Z"), now: "2026-12-29T12:00:00Z", delivery: delivery)
+        defer { w.cleanUp() }
+        #expect(await eventually { delivery.shown.count == 1 })
+        let id = try #require(delivery.shown.keys.first)
+        w.model.notifications.activate { _ in }
+        #expect(await w.model.notifications.hold())
+        #expect(delivery.presentation?(id) == .nothing)
+        w.model.notifications.release()
+        #expect(await eventually { delivery.shown.values.map(\.title) == [Self.soon] })
+        #expect(try await Self.isStored(w, .soon))
+        w.model.refreshCertificateExpiry()
+        for _ in 0..<50 { await Task.yield() }
+        #expect(delivery.presented == 2)
+    }
+
     @Test("a notice that waits for the permission when the last day begins is neither shown nor stored, whether the timer noticed or not", arguments: [true, false])
     func notificationAcrossMidnight(timerIsFirst: Bool) async throws {
         let delivery = FakeDelivery()

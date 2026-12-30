@@ -21,6 +21,7 @@ extension AppModel {
     /// starts only after the previous one is published or discarded, so an
     /// older lease count is never published over a newer one.
     func refreshHelperStatus(startingNewRead: Bool = false) async {
+        guard !isStopped else { return }
         let generation = helperPhaseGeneration
         if !startingNewRead, let running = helperRefresh, running.generation == generation {
             helperReadJoins += 1
@@ -41,7 +42,7 @@ extension AppModel {
     /// published, for a caller that decides on it: a read discarded by a
     /// phase change leaves `helperStatus` describing the helper before it.
     func readFreshHelperStatus() async {
-        while true {
+        while !isStopped {
             let generation = helperPhaseGeneration
             await refreshHelperStatus()
             if helperPublishedGeneration == generation, helperPhaseGeneration == generation { return }
@@ -89,7 +90,7 @@ extension AppModel {
     }
 
     func performHelperAction(_ action: HelperAction) async {
-        guard helperStatus.actions.contains(action) else { return }
+        guard !isStopped, helperStatus.actions.contains(action) else { return }
         switch action {
         case .installHelper:
             _ = await installHelper()
@@ -113,6 +114,7 @@ extension AppModel {
     /// a healthy helper clears a registration error.
     @discardableResult
     func installHelper() async -> HelperRegistrationResult {
+        guard !isStopped else { return .failed }
         if let running = helperRegistration { return await running.value }
         // A read that started before the submit describes the helper before
         // it, and one that overlaps it may too. The shared task owns the
@@ -177,7 +179,7 @@ extension AppModel {
             helperUnresponsive = episode
             return
         }
-        guard episode != helperUnresponsive else { return }
+        guard !isStopped, episode != helperUnresponsive else { return }
         helperUnresponsiveCheck?.cancel()
         helperUnresponsiveCheck = nil
         helperUnresponsive = episode
@@ -222,6 +224,10 @@ extension AppModel {
     /// Runs one removal and returns its own result, so a caller reporting it
     /// never reads shared UI state that another action may have changed.
     func removeHelper(ledgerPolicy: HelperRemovalLedgerPolicy) async -> HelperRemovalResult {
+        await unlessStopped { await removeHelperNow(ledgerPolicy: ledgerPolicy) } ?? .refused(UIMessage.helperRemovalBusy.text)
+    }
+
+    private func removeHelperNow(ledgerPolicy: HelperRemovalLedgerPolicy) async -> HelperRemovalResult {
         guard helperRemovalPhase != .removing else {
             helperMessage = .helperRemovalBusy
             return .refused(UIMessage.helperRemovalBusy.text)
@@ -344,6 +350,10 @@ extension AppModel {
     /// and reads the status afresh. The result is in the window's words.
     @discardableResult
     func resumeHelper() async -> HelperResumeResult {
+        await unlessStopped { await resumeHelperNow() } ?? .busy(UIMessage.helperRemovalBusy.text)
+    }
+
+    private func resumeHelperNow() async -> HelperResumeResult {
         guard helperRemovalPhase != .removing else {
             helperMessage = .helperRemovalBusy
             return .busy(UIMessage.helperRemovalBusy.text)

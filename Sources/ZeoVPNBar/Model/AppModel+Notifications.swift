@@ -17,11 +17,21 @@ extension AppModel {
         }
         dispatcher.refreshCertificates = { [weak self] in self?.refreshCertificateExpiry() }
         dispatcher.certificateWasTold = { [weak self] told in
-            guard let self else { return }
             // Not stored: the notice can come once more after a restart.
-            Task { [profileStore] in try? await profileStore.recordCertificateNotice(told.notice, for: told.profileID) }
+            self?.markCertificate { try? await $0.recordCertificateNotice(told.notice, for: told.profileID) }
+        }
+        dispatcher.certificateWasNotTold = { [weak self] untold in
+            self?.markCertificate { try? await $0.forgetCertificateNotice(untold.notice, for: untold.profileID) }
         }
         return dispatcher
+    }
+
+    /// One after the other, so that a mark is never taken back before it is made.
+    private func markCertificate(_ change: @escaping @Sendable (ProfileStore) async -> Void) {
+        certificateMark = Task { [profileStore, previous = certificateMark] in
+            await previous?.value
+            await change(profileStore)
+        }
     }
 
     /// What a page in sight says to the user. It counts only when it has

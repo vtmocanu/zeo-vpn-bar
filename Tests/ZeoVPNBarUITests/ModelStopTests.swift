@@ -77,6 +77,55 @@ struct ModelStopTests {
         #expect(!FileManager.default.fileExists(atPath: h.base.path))
     }
 
+    @Test("no late action reaches the helper or the login item")
+    func lateActions() async throws {
+        let rig = try await RemovalRig.make(), item = FakeLoginItem(.off)
+        var dependencies = rig.model.dependencies
+        dependencies.loginItem = item
+        let model = AppModel(dependencies: dependencies).ignoringUnresponsiveHelper()
+        await model.start()
+        #expect(model.helperStatus.actions.contains(.removeHelper))
+        await model.stop()
+        let (reads, calls) = (rig.harness.status.observeCount, rig.helper.calls)
+        for action in [HelperAction.installHelper, .removeHelper, .removeAnyway, .resumeHelper, .checkAgain, .openSystemSettings] {
+            await model.performHelperAction(action)
+        }
+        #expect(await model.installHelper() == .failed)
+        _ = await model.removeHelper(ledgerPolicy: .proceedWithOutstanding)
+        _ = await model.resumeHelper()
+        await model.refreshHelperStatus()
+        await model.readFreshHelperStatus()
+        await model.setOpensAtLogin(true)
+        model.openLoginItemSettings()
+        #expect(rig.harness.status.observeCount == reads && rig.harness.status.registerCount == 0)
+        #expect(rig.harness.status.openSettingsCount == 0 && rig.helper.calls == calls && item.log.isEmpty)
+        #expect(model.helperRefresh == nil && model.helperUnresponsiveCheck == nil && model.helperRegistration == nil)
+    }
+
+    @Test("a removal of the helper that is under way is waited for")
+    func removalUnderWay() async throws {
+        let rig = try await RemovalRig.make()
+        let (answers, answer) = AsyncStream.makeStream(of: Void.self)
+        var isInService = false, hasEnded = false
+        rig.helper.duringService = {
+            isInService = true
+            for await _ in answers { return }
+        }
+        let removal = Task { await rig.model.removeHelper(ledgerPolicy: .requireEmpty) }
+        #expect(await eventually { isInService })
+        let stop = Task {
+            await rig.model.stop()
+            hasEnded = true
+        }
+        #expect(await eventually { rig.model.isStopped })
+        for _ in 0..<200 { await Task.yield() }
+        #expect(!hasEnded)
+        answer.yield()
+        await stop.value
+        #expect(await removal.value == .removed)
+        #expect(rig.model.helperRefresh == nil && rig.model.helperUnresponsiveCheck == nil)
+    }
+
     @Test("a check that runs is cancelled and has ended, and the schedule is over")
     func checks() async throws {
         let transport = SilentTransport(), time = Timeline()

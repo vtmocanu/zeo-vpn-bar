@@ -68,6 +68,8 @@ final class NotificationDispatcher {
     @ObservationIgnored var refreshCertificates: @MainActor () -> Void = {}
     /// Stores that the user got a notice about a certificate.
     @ObservationIgnored var certificateWasTold: @MainActor (NotificationPlanner.ToldCertificate) -> Void = { _ in }
+    /// Takes that back: the notice was not shown after all.
+    @ObservationIgnored var certificateWasNotTold: @MainActor (NotificationPlanner.ToldCertificate) -> Void = { _ in }
     /// While true, nothing new is posted: the app shows examples instead of
     /// the user's VPNs, or is about to, and a notification can carry a real name.
     private(set) var isHolding = false
@@ -219,7 +221,7 @@ final class NotificationDispatcher {
 
     private func presentation(of id: UUID) -> NotificationPresentation {
         if isCleared {
-            planner.wasSuppressed(id)
+            if let untold = planner.wasSuppressed(id) { certificateWasNotTold(untold) }
             return .nothing
         }
         guard isStillNeeded(id) else { return .nothing }
