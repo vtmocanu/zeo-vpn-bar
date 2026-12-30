@@ -31,6 +31,25 @@ enum SecretEntry {
         return secret
     }
 
+    /// Takes the filled entries of one submission, all or none: with one over
+    /// its slot's limit nothing is taken, and the slots to shorten are named.
+    static func takeAll(
+        _ entries: inout [CredentialSlotID: String],
+        for slots: [CredentialSlotDescriptor],
+        remember: Set<CredentialSlotID>
+    ) -> (answers: [CredentialAnswer], tooLong: Set<CredentialSlotID>) {
+        let filled = slots.filter { entries[$0.id]?.isEmpty == false }
+        let tooLong = filled.filter { !fits(entries[$0.id, default: ""], maximumBytes: maximumBytes(for: $0)) }
+        guard tooLong.isEmpty else { return ([], Set(tooLong.map(\.id))) }
+        var answers: [CredentialAnswer] = []
+        for slot in filled {
+            guard let secret = take(&entries[slot.id, default: ""], maximumBytes: maximumBytes(for: slot)) else { continue }
+            answers.append(CredentialAnswer(slotID: slot.id, secret: SecretHandoff(secret),
+                                            remember: slot.persistencePolicy == .allowed && remember.contains(slot.id)))
+        }
+        return (answers, [])
+    }
+
     static func fits(_ entry: String, maximumBytes: Int) -> Bool {
         entry.utf8.count <= maximumBytes
     }

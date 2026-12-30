@@ -21,6 +21,8 @@ private final class Bench {
     var duringConnect: (@MainActor () async -> Void)?
     private(set) var tries: [(id: AttemptID, permit: ReconnectPermit)] = []
     private(set) var ended: [AttemptID] = []
+    /// How often the supervisor reported that it gave up.
+    private(set) var gaveUp = 0
     private(set) var sleepers: [UUID: Sleeper] = [:]
     private var clock = ReconnectClockReading.current()
     private(set) var supervisor: ReconnectSupervisor!
@@ -38,6 +40,7 @@ private final class Bench {
             },
             endAttempt: { [weak self] (_: ProfileID, attempt: AttemptID) in self?.ended.append(attempt) }
         )
+        dependencies.gaveUp = { [weak self] _ in self?.gaveUp += 1 }
         dependencies.now = { [weak self] in self?.clock ?? .current() }
         dependencies.sleep = { [weak self] (duration: Duration) in
             guard let self else { throw CancellationError() }
@@ -130,6 +133,12 @@ private final class Bench {
         report(attempt, cause, connected: connected, lasting: lasting, cleanup: cleanup)
     }
 
+    func manualConnectAndUp() -> AttemptID {
+        let attempt = manualConnect()
+        connected(attempt)
+        return attempt
+    }
+
     /// A manual connection that dropped, so try 1 waits.
     @discardableResult
     func drop() -> AttemptID {
@@ -189,8 +198,48 @@ struct ReconnectSupervisorTests {
             bench.end(try await bench.admitTry(), connected: false)
         }
         #expect(delays == [2, 5, 15, 30, 60].map { .seconds($0) })
-        #expect(bench.status == .stopped(.policy(.triesUsed)))
+        #expect(bench.status == .stopped(.policy(.triesUsed)) && bench.gaveUp == 1)
         #expect(await bench.pendingDelay() == nil)
+    }
+
+    @Test
+    func givingUpIsReportedAfterATryButNotForADropThatHadNone() async throws {
+        bench.outcome = .refused
+        bench.drop()
+        await bench.passDelay()
+        #expect(bench.status == .stopped(.refused) && bench.gaveUp == 0)
+        bench.end(bench.manualConnectAndUp(), .sessionRejected, connected: true)
+        #expect(bench.status == .stopped(.policy(.causeNotEligible(.sessionRejected))) && bench.gaveUp == 0)
+
+        bench.outcome = .started
+        bench.drop()
+        bench.end(try await bench.admitTry(), connected: false)
+        #expect(bench.gaveUp == 0)
+        // Found at the check before the second try, so without a report.
+        bench.control = .unavailable(.helperNotReady)
+        await bench.passDelay()
+        #expect(bench.status == .stopped(.connectUnavailable(.unavailable(.helperNotReady))) && bench.gaveUp == 1)
+    }
+
+    @Test(arguments: [Duration.seconds(60), ReconnectPolicy.stableConnection])
+    func aRestoredConnectionThatDropsGivesUpOnlyWithinTheSameSequence(lasting: Duration) async throws {
+        bench.drop()
+        let attempt = try await bench.admitTry()
+        bench.connected(attempt)
+        bench.end(attempt, .sessionRejected, connected: true, lasting: lasting)
+        #expect(bench.status == .stopped(.policy(.causeNotEligible(.sessionRejected))))
+        #expect(bench.gaveUp == (lasting < ReconnectPolicy.stableConnection ? 1 : 0))
+    }
+
+    @Test
+    func endingASequenceOrAPromptIsNotReportedAsGivingUp() async throws {
+        bench.drop()
+        bench.supervisor.disarm(bench.id)
+        bench.drop()
+        bench.supervisor.endSequence(bench.id)
+        bench.drop()
+        bench.state(.waitingForCredentialAccess(try await bench.admitTry()))
+        #expect(bench.status == .stopped(.needsUser) && bench.gaveUp == 0)
     }
 
     @Test

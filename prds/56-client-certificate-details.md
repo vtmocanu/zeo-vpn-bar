@@ -34,7 +34,7 @@ Acceptance examples:
 ## Out of scope
 
 - Blocking Connect because of the date. The gateway decides, and this Mac's clock can be wrong.
-- Notifications about expiry. They need PRD #49 and are tracked in #55.
+- Notifications about expiry. They are PRD #82.
 - Expiry in the command line's output, and expiry of the gateway's own certificate.
 - Renewing or requesting certificates.
 - The message for a certificate that cannot be unlocked when connecting. It is handled with PRD #4.

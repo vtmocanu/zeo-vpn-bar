@@ -148,8 +148,11 @@ extension ProfileStorePaths {
 
 /// The checks file: strict in both directions, so what cannot be understood
 /// completely is not run at all.
+///
+/// Version 2 added the option to notify. A file without it is still written as
+/// version 1, which older versions of the app can use.
 enum CheckFile {
-    static let schemaVersion = 1
+    private static let versions = 1...2
 
     private struct Entry: Encodable {
         var id: String
@@ -163,6 +166,8 @@ enum CheckFile {
         var within: String?
         var timeoutSeconds: Int
         var everyMinutes: Int?
+        /// Only ever true.
+        var notifyWhenFailing: Bool?
     }
 
     private struct Root: Encodable {
@@ -181,13 +186,14 @@ enum CheckFile {
     static func encode(_ checks: [CheckDefinition]) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes]
-        return try encoder.encode(Root(schemaVersion: schemaVersion, checks: checks.map(entry)))
+        return try encoder.encode(Root(schemaVersion: checks.contains(where: \.notifiesWhenFailing) ? 2 : 1, checks: checks.map(entry)))
     }
 
     private static func entry(_ check: CheckDefinition) -> Entry {
         var entry = Entry(
             id: check.id.rawValue.uuidString, revision: check.revision.rawValue.uuidString, type: "",
-            timeoutSeconds: check.timeout.rawValue, everyMinutes: check.schedule?.rawValue
+            timeoutSeconds: check.timeout.rawValue, everyMinutes: check.schedule?.rawValue,
+            notifyWhenFailing: check.notifiesWhenFailing ? true : nil
         )
         switch check.kind {
         case .tcpConnect(let endpoint, let expect):
@@ -218,16 +224,16 @@ enum CheckFile {
         guard case .object(let root)? = try? JSONScanner.parse(data, maxDepth: 4),
               let version = integer(root["schemaVersion"]), version >= 1
         else { return .unreadable }
-        guard version == schemaVersion else { return .newerVersion }
+        guard versions.contains(version) else { return .newerVersion }
         guard Set(root.keys) == ["schemaVersion", "checks"], case .array(let entries)? = root["checks"],
               entries.count <= CheckStore.maximumChecks
         else { return .unreadable }
-        let checks = entries.compactMap(check)
+        let checks = entries.compactMap { check($0, version: version) }
         guard checks.count == entries.count, Set(checks.map(\.id)).count == checks.count else { return .unreadable }
         return .ready(checks)
     }
 
-    private static func check(_ value: JSONValue) -> CheckDefinition? {
+    private static func check(_ value: JSONValue, version: Int) -> CheckDefinition? {
         guard case .object(var fields) = value,
               let id = take("id", &fields).flatMap(uuid), let revision = take("revision", &fields).flatMap(uuid),
               let seconds = integer(fields.removeValue(forKey: "timeoutSeconds")), let timeout = CheckDefinition.Timeout(rawValue: seconds)
@@ -237,10 +243,16 @@ enum CheckFile {
             guard let known = integer(minutes).flatMap(CheckDefinition.Schedule.init) else { return nil }
             schedule = known
         }
+        var notifies = false
+        if version >= 2, let value = fields.removeValue(forKey: "notifyWhenFailing") {
+            guard value == .bool(true) else { return nil }
+            notifies = true
+        }
         // Whatever is left over is something this version does not understand.
         guard let kind = kind(&fields), fields.isEmpty else { return nil }
         return try? CheckDefinition(
-            id: CheckID(rawValue: id), revision: CheckRevision(rawValue: revision), kind: kind, timeout: timeout, schedule: schedule
+            id: CheckID(rawValue: id), revision: CheckRevision(rawValue: revision), kind: kind, timeout: timeout, schedule: schedule,
+            notifiesWhenFailing: notifies
         )
     }
 

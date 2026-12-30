@@ -235,7 +235,8 @@ struct ProfileEditorTabsTests {
         let h = try await UIHarness.make(profiles: [saved])
         defer { try? FileManager.default.removeItem(at: h.base) }
         // The store already holds a newer version; the list still has the old.
-        let newer = try VPNProfile(id: saved.id, displayName: UIFixtures.nameB, backend: saved.backend, endpoints: saved.endpoints)
+        let newer = try VPNProfile(id: saved.id, displayName: saved.displayName, backend: saved.backend,
+                                   endpoints: [VPNEndpoint(host: "192.0.2.1", port: 443)])
         try await h.model.profileStore.upsert(newer)
         #expect(h.model.profiles == [saved])
         #expect(await h.model.connectOnceChecked(saved) == nil)

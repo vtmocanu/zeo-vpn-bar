@@ -45,6 +45,9 @@ extension AppModel {
                 // Throws when that attempt never started or already ended.
                 try? await self?.coordinator.disconnect(profileID: profileID, expectedAttempt: attemptID)
             },
+            gaveUp: { [weak self] profileID in
+                self?.notifications.handle { $0.reconnectGaveUp(profileID, visible: $1) }
+            },
             now: { [weak self] in self?.reconnectNow() ?? .current() },
             sleep: reconnectSleep
         ))
@@ -94,7 +97,8 @@ extension AppModel {
     }
 
     func readLocalPreferences() async {
-        localPreferences = await profileStore.localPreferences
-        applyNotificationSettings()
+        let read = await profileStore.localPreferences
+        localPreferences = read
+        applyNotificationSettings(read)
     }
 }

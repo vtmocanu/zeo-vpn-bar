@@ -160,6 +160,10 @@ extension CLIRender {
         CLIText.clean(created.name) + ": created\n  id: " + CLIText.clean(created.id) + "\n"
     }
 
+    public static func text(_ renamed: ControlProfileRenamed) -> String {
+        CLIText.clean(renamed.name) + ": renamed\n  id: " + CLIText.clean(renamed.id) + "\n"
+    }
+
     /// `profile add`'s fields, one per line, in its option names.
     public static func text(_ settings: ControlProfileSettings) -> String {
         var out = CLIText.clean(settings.name) + "\n  id: " + CLIText.clean(settings.id) + "\n"
@@ -183,14 +187,14 @@ extension CLIRender {
     }
 
     /// To the error stream, so a script reading the ID is not confused by it.
-    public static func sharedNameNotice(_ created: ControlProfileCreated) -> String {
-        "zeovpn: another profile is also named " + CLIText.clean(created.name)
-            + "; select this one by its ID, " + CLIText.clean(created.id) + ".\n"
+    public static func sharedNameNotice(name: String, id: String) -> String {
+        "zeovpn: another profile is also named " + CLIText.clean(name)
+            + "; select this one by its ID, " + CLIText.clean(id) + ".\n"
     }
 
     /// Every refused field, in the editor's wording; values are never echoed.
-    public static func text(fieldErrors: [ControlFieldError]) -> String {
-        var out = "zeovpn: the profile was not created:\n"
+    public static func text(fieldErrors: [ControlFieldError], heading: String = "the profile was not created") -> String {
+        var out = "zeovpn: " + heading + ":\n"
         for error in fieldErrors {
             out += "  " + label(error) + ": " + CLIText.clean(error.message) + "\n"
         }

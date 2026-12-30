@@ -93,11 +93,11 @@ struct ControlAttemptTests {
         "showProfile",
     ]
 
-    @Test("the frozen legacy operation list excludes the three tracked operations")
+    @Test("the frozen legacy operation list excludes every operation added since")
     func frozenLegacyList() {
-        let tracked: Set = ["connectTracked", "disconnectAttempt", "quitGuarded"]
-        #expect(Set(ControlRequest.Operation.allCases.map(\.rawValue)) == Self.legacyOperations.union(tracked))
-        #expect(Self.legacyOperations.isDisjoint(with: tracked))
+        let added: Set = ["connectTracked", "disconnectAttempt", "quitGuarded", "renameProfile"]
+        #expect(Set(ControlRequest.Operation.allCases.map(\.rawValue)) == Self.legacyOperations.union(added))
+        #expect(Self.legacyOperations.isDisjoint(with: added))
     }
 
     @Test("over the socket: an operation outside the decoder's set is refused and never reaches the handler", arguments: [

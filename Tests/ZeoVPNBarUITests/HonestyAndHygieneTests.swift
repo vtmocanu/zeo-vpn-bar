@@ -341,7 +341,7 @@ struct HonestyAndHygieneTests {
                 Issue.record("entry refused")
                 return
             }
-            await h.model.submitCredential(profileID: a.id, slotID: slot, secret: secret, remember: remember)?.value
+            await h.model.answer(a.id, slot: slot, secret: secret, remember: remember)
         }
         let attemptID = try #require(h.state(a.id)?.attemptID)
         #expect(await eventually { h.engine.session(attemptID) != nil })
@@ -368,6 +368,10 @@ struct HonestyAndHygieneTests {
         for child in Mirror(reflecting: object).children {
             let label = child.label.map { $0.hasPrefix("_") ? String($0.dropFirst()) : $0 } ?? ""
             guard !skipped.contains(label) else { continue }
+            if label == "openEditors", let model = object as? AppModel {
+                for editor in model.openEditors.compactMap(\.editor) { output += uiOwnedDump(editor) }
+                continue
+            }
             dump(child.value, to: &output, name: label)
         }
         return output
@@ -387,6 +391,16 @@ struct HonestyAndHygieneTests {
         return (0...(haystack.count - needle.count)).contains { start in
             haystack[start..<(start + needle.count)].elementsEqual(needle)
         }
+    }
+
+    @Test("positive control: the dump scan finds a sentinel in an editor that only the model leads to")
+    func sentinelScanReachesOpenEditors() async throws {
+        let h = try await UIHarness.make()
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = ProfileEditor(model: h.model, mode: .create)
+        #expect(!Self.uiOwnedDump(h.model).contains(UIFixtures.loginSentinel))
+        editor.typedName = UIFixtures.loginSentinel
+        #expect(Self.uiOwnedDump(h.model).contains(UIFixtures.loginSentinel))
     }
 
     @Test("positive control: the dump scan finds a sentinel kept as bytes")

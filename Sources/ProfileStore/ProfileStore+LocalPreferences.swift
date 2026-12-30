@@ -39,6 +39,27 @@ extension ProfileStore {
         try persistLocalPreferences(tree)
     }
 
+    /// A failure can still leave the new value on disk, as with
+    /// ``setReconnectAutomatically(_:for:)``.
+    public func setHiddenInPopup(_ value: Bool, for profileID: ProfileID) throws {
+        guard try profile(id: profileID) != nil else { throw ProfileStoreError.profileNotFound }
+        var tree = pruned(try editableLocalPreferences())
+        tree.setHiddenInPopup(value, of: profileID)
+        try persistLocalPreferences(tree)
+    }
+
+    /// Keeps that the user turned off the line about these two profiles, for
+    /// the shared addresses that the digest names. A failure can still leave
+    /// the new value on disk, as with ``setReconnectAutomatically(_:for:)``.
+    public func setDismissedOverlap(_ digest: String, _ a: ProfileID, _ b: ProfileID) throws {
+        for id in [a, b] {
+            guard try profile(id: id) != nil else { throw ProfileStoreError.profileNotFound }
+        }
+        var tree = pruned(try editableLocalPreferences())
+        tree.setDismissedOverlap(digest, a, b)
+        try persistLocalPreferences(tree)
+    }
+
     /// Stores the profile's menu bar label, normalized; nil removes it. No two
     /// profiles can have the same one. A failure can still leave the new value
     /// on disk, as with ``setReconnectAutomatically(_:for:)``.
@@ -61,22 +82,46 @@ extension ProfileStore {
         try persistLocalPreferences(tree)
     }
 
+    /// Keeps that the user got this notice, so it is not repeated after a
+    /// restart. Does nothing when the profile has another certificate by now,
+    /// or got a later notice.
+    ///
+    /// The app does this by itself, so unlike a change by the user it never
+    /// replaces a preferences file that could not be read, also when the file
+    /// changes meanwhile.
+    public func recordCertificateNotice(_ notice: CertificateNotice, for profileID: ProfileID) throws {
+        guard try profile(id: profileID)?.clientIdentityID == notice.certificate else { return }
+        loadLocalPreferences()
+        let current = localPreferencesFile
+        var tree: LocalPreferencesTree
+        switch current {
+        case .missing: tree = LocalPreferencesTree()
+        case .tree(let read): tree = pruned(read)
+        case .newerVersion, .unreadable: return
+        }
+        if tree.certificateNotice(of: profileID)?.covers(notice) == true { return }
+        tree.setCertificateNotice(notice, of: profileID)
+        try persistLocalPreferences(tree, replacing: current)
+    }
+
     /// Reads the file without ever writing it.
-    func loadLocalPreferences() {
+    func loadLocalPreferences() { localPreferencesFile = readLocalPreferencesFile() }
+
+    private func readLocalPreferencesFile() -> LocalPreferencesFile {
         let outcome = try? POSIXFile.read(
             at: paths.localPreferencesFile, cap: LocalPreferencesTree.maximumFileBytes
         )
         switch outcome {
         case .missing?:
-            localPreferencesFile = .missing
+            return .missing
         case .data(let data)?:
             switch LocalPreferencesTree.decode(data) {
-            case .tree(let tree): localPreferencesFile = .tree(tree)
-            case .newerVersion: localPreferencesFile = .newerVersion
-            case .invalid: localPreferencesFile = .unreadable
+            case .tree(let tree): return .tree(tree)
+            case .newerVersion: return .newerVersion
+            case .invalid: return .unreadable
             }
         case .oversize?, .notRegularFile?, nil:
-            localPreferencesFile = .unreadable
+            return .unreadable
         }
     }
 
@@ -113,7 +158,9 @@ extension ProfileStore {
         }
     }
 
-    private func persistLocalPreferences(_ tree: LocalPreferencesTree) throws {
+    /// With `current`, fails if the file holds something else just before it is
+    /// replaced.
+    private func persistLocalPreferences(_ tree: LocalPreferencesTree, replacing current: LocalPreferencesFile? = nil) throws {
         let data = tree.encoded()
         guard data.count <= LocalPreferencesTree.maximumFileBytes else { throw LocalPreferencesError.tooLarge }
         do {
@@ -126,7 +173,9 @@ extension ProfileStore {
                 preserveExistingPrimaryAsBackup: false,
                 readCap: LocalPreferencesTree.maximumFileBytes,
                 verify: { written in
-                    guard LocalPreferencesTree.decode(written) == .tree(tree) else {
+                    guard LocalPreferencesTree.decode(written) == .tree(tree),
+                          current == nil || readLocalPreferencesFile() == current
+                    else {
                         throw ProfileStoreError.writeVerificationFailed
                     }
                 }

@@ -31,6 +31,9 @@ struct MainWindowView: View {
     private func aboveChecks(_ page: some View) -> some View {
         page.frame(minHeight: 0, idealHeight: 380, maxHeight: .infinity)
         ChecksBar(model: model.checks, isOpen: $showsChecks)
+            .onChange(of: model.windowRequest, initial: true) {
+                if model.takeChecksRequest() { showsChecks = true }
+            }
     }
 }
 
@@ -84,8 +87,13 @@ struct ProfilesView: View {
             switch request {
             case .profile(let id): selection = .profile(id)
             case .newProfile: editor = ProfileEditor(model: model, mode: .create)
+            case .checks: if model.showsSetup { showsChecks = true } else { selection = .checks }
             }
         })
+        // The sheet is the page that was asked for.
+        .onChange(of: model.windowRequest) {
+            if showsChecks { _ = model.takeChecksRequest() }
+        }
     }
 
     private var profileList: some View {
@@ -156,7 +164,9 @@ struct ProfilesView: View {
             if let profile = model.profiles.first(where: { $0.id == id }) {
                 // A question about one profile, such as Delete, must close with
                 // it and never carry over to the next one selected.
-                ProfileDetailView(model: model, profile: profile) { editor = ProfileEditor(model: model, mode: .edit(id)) }
+                ProfileDetailView(model: model, profile: profile) {
+                    if let opened = model.editor(for: id) { editor = opened }
+                }
                     .id(id)
             } else {
                 Text("Select a profile.")
