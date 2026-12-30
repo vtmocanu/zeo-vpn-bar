@@ -90,10 +90,11 @@ struct ProfileCheckRestoreTests {
     @Test("a file that was repaired while the restore prepared its own is used, not replaced")
     func repairedMeanwhile() async throws {
         _ = try await damaged([])
-        let repaired = ProfileStore(paths: StoreFiles(base: Fixtures.makeBase()).paths)
+        let other = StoreFiles(base: Fixtures.makeBase())
+        let repaired = ProfileStore(paths: other.paths)
         try await repaired.load()
         try await repaired.upsert(Fixtures.profile(id: Fixtures.idB, name: "Repaired"))
-        let good = try Data(contentsOf: repaired.paths.profilesFile)
+        let good = try other.readProfiles()
         let file = files.paths.profilesFile
         let store = ProfileStore(paths: files.paths, migrators: [], writer: AtomicFileWriter { if $0 == .afterTempWrite { try good.write(to: file) } })
         try await store.load()
