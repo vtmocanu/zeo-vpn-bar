@@ -25,6 +25,7 @@ Acceptance examples:
 
 - **All traffic through the VPN.** A server that sends `redirect-gateway` gets only its own narrower routes, and Zeo says so. PRD #5 adds the rest.
 - Sign-in in a browser, a push that the server announces with `AUTH_PENDING`, smart cards, and codes that the server asks for inside a running session.
+- Servers that can be reached only over IPv6. See "One address for each start".
 - Bridged networks (`dev tap`), static-key mode, `fragment`, and connecting through an HTTP or SOCKS proxy.
 - Export of a profile back to an `.ovpn` file, and import from the command line.
 - Data channel offload. macOS has none that this library uses.
@@ -69,13 +70,13 @@ An option is matched by its exact name and number of arguments. An unknown one r
 
 | Group | Options | What Zeo does |
 |---|---|---|
-| Used | `client`, `tls-client`, `pull`, `dev tun`, `proto` (udp, tcp, also 4 and 6), `remote`, `port`, `<connection>` (only with the options of this group), `remote-random`, `cipher`, `data-ciphers`, `data-ciphers-fallback`, `ncp-ciphers`, `auth`, `tun-mtu`, `mssfix`, `reneg-sec`, `ping`, `ping-restart`, `keepalive`, `tls-version-min`, `key-direction`, `remote-cert-tls server`, `remote-cert-eku`, `verify-x509-name`, `peer-fingerprint`, `static-challenge`, `route`, `route-ipv6`, `dhcp-option DNS`, `DOMAIN` and `DOMAIN-SEARCH`, `auth-nocache` | Becomes a typed setting with its own limits. The library ignores `keepalive` and the cipher lists in a file: Zeo turns `keepalive` into `ping` and `ping-restart`, and reads the lists only to see whether AES-CBC is needed |
+| Used | `client`, `tls-client`, `pull`, `dev tun`, `proto` (udp, tcp, also with 4), `remote`, `port`, `<connection>` (only with the options of this group), `remote-random`, `cipher`, `data-ciphers`, `data-ciphers-fallback`, `ncp-ciphers`, `auth`, `tun-mtu`, `mssfix`, `reneg-sec`, `ping`, `ping-restart`, `keepalive`, `tls-version-min`, `key-direction`, `remote-cert-tls server`, `remote-cert-eku`, `verify-x509-name`, `peer-fingerprint`, `static-challenge`, `route`, `route-ipv6`, `dhcp-option DNS`, `DOMAIN` and `DOMAIN-SEARCH`, `auth-nocache` | Becomes a typed setting with its own limits. The library ignores `keepalive` and the cipher lists in a file: Zeo turns `keepalive` into `ping` and `ping-restart`, and reads the lists only to see whether AES-CBC is needed |
 | Certificates and keys | `ca`, `cert`, `key`, `pkcs12`, `tls-auth`, `tls-crypt`, `tls-crypt-v2`, embedded or as a file name | Embedded: read. A file name: Zeo asks the user to choose that file and never opens a path by itself |
 | Sign-in | `auth-user-pass` | Zeo asks. A file named there is not opened, and an embedded user name and password are not taken over |
 | Old | `ns-cert-type server`, `comp-lzo`, `compress` | See below |
 | Without effect here | `nobind`, `persist-key`, `persist-tun`, `resolv-retry`, `verb`, `mute`, `disable-dco`, `explicit-exit-notify`, `user`, `group`, `connect-retry`, `connect-timeout`, `replay-window`, `float` | Left out. Import lists them under "Not needed" |
 | Shown, not applied | `redirect-gateway`, `block-outside-dns`, `register-dns` | Import says that Zeo does not do it |
-| Always refused | `up`, `down`, `route-up`, `route-pre-down`, `ipchange`, `tls-verify`, `auth-user-pass-verify`, `client-connect`, `learn-address`, `script-security`, `plugin`, `setenv`, `config`, `cd`, `chroot`, `daemon`, `log`, `log-append`, `status`, `writepid`, `management` and its variants, `dev-node`, `engine`, `providers`, `iproute`, `http-proxy`, `socks-proxy`, `secret`, `dev tap`, `fragment`, and everything not in this table | The file is refused |
+| Always refused | `up`, `down`, `route-up`, `route-pre-down`, `ipchange`, `tls-verify`, `auth-user-pass-verify`, `client-connect`, `learn-address`, `script-security`, `plugin`, `setenv`, `config`, `cd`, `chroot`, `daemon`, `log`, `log-append`, `status`, `writepid`, `management` and its variants, `dev-node`, `engine`, `providers`, `iproute`, `http-proxy`, `socks-proxy`, `secret`, `dev tap`, `fragment`, `proto` with 6, and everything not in this table | The file is refused |
 
 ### What the server may push
 
@@ -126,24 +127,40 @@ The warning is one sentence at import and one line on the profile's page: "This 
   - Its `TunBuilderBase` collects addresses, routes, exclusions, DNS and MTU into today's `EngineNetworkMetadata`, with the same limits. It returns a copy of the helper's descriptor and changes nothing on the Mac.
   - A pushed default route is reported and not applied. Proxy settings, WINS, DNS over TLS or HTTPS and DNS servers on another port are left out and counted.
   - The library copies the password into ordinary C++ strings. Zeo wipes its own buffers; it cannot promise that for the library's. The runner disables core dumps and ends with the connection.
-- **The private channel.** The app makes a pair of connected sockets, keeps one end, and sends the other with `engine.start`. The connection to the helper (`NSXPCConnection`) can carry an open descriptor as a `FileHandle`, so this is one new method beside today's `exchange`. The launch of a runner already has a third place for a descriptor, used today for a client certificate.
+- **The private channel.** The app makes a pair of connected sockets, keeps one end, and sends the other with the start (see "Helper protocol"). The connection to the helper (`NSXPCConnection`) can carry an open descriptor as a `FileHandle`, so this is one new method beside today's `exchange`. In the launch of a runner the descriptor gets a field and a number of its own. Number 5 stays with the certificate file of OpenConnect and its checks.
   - The new method goes through the same request, ownership and admission checks as every engine operation.
-  - The helper checks that it got exactly one connected Unix stream socket, not a listening or unconnected one, gives it to the runner that it has staged and verified, and closes its own copy. It never reads from it, writes to it or waits for it. A source check forbids any other use of that value.
+  - The helper makes one copy of its own that no other program inherits, and closes the received `FileHandle` at once, so the channel does not stay open for as long as the message lives. It checks the copy: exactly one connected Unix stream socket, not a listening or unconnected one. It gives the copy to the runner that it has staged and verified, and closes it.
+  - Copying, checking and closing never happen under a lock of the router, the coordinator or the network section. A caller may send a file on a dead network drive, and there even these calls can wait.
+  - The helper never reads from it, writes to it or waits for it. A source check forbids any other use of that value.
   - **When the app may send.** Two things must have arrived: the helper's answer that the verified runner is started under its own user ID, and the runner's greeting on the channel. The helper gives the runner a random number for this start and puts the same number in its answer; the greeting must carry it, with the lease and the attempt. A greeting on its own proves only that somebody holds the other end.
   - The helper answers right after the start of the process. It never waits for a state that needs the secrets, so neither side waits for the other.
   - The app then sends one start message with the settings, the certificates and the secrets, with the frame format, limits and wiping of today's runner protocol and its own limit for the encoded size. The runner accepts one.
-  - **Who closes what.** The app closes its copy of the runner's end when the helper has answered or the connection is lost. The helper closes its copy after the start, after a refusal and after a failed start. The runner inherits only its own end. So each side sees the end of the channel as soon as the other is gone.
+  - **Who closes what.** The app closes its copy of the runner's end when the helper has answered or the connection is lost. The helper closes its copy on every path: after the start, a refusal, a stop during the start, a failed launch and a lost connection. The runner inherits only its own end. So each side sees the end of the channel as soon as the other is gone.
   - **When it goes wrong.** A lost answer, a cancel before the secrets were sent, a runner that never greets, and a message cut in the middle all end in the same way: the channel is closed and exactly this attempt is torn down, within a time limit.
   - What this does and does not protect: the secrets never lie in the memory, messages or logs of a program that runs as root. A helper that was itself taken over could still read them, because root can read any process. The app therefore keeps checking the helper's signature, as today.
-  - Whether a socket sent this way works between the real app and the real helper is proven in M3 before anything is built on it. If it does not, the work stops and the question of secrets through the helper goes to the user.
-- **Helper protocol, a new version.** `engine.start` gets a second form for OpenVPN: server address, port, transport and the left-out routes, with no secret and no certificate. The helper gives this address, port and transport to the runner on its own control channel, and they are the only ones that the runner uses, also when it reconnects. The server's name comes with the app's settings and serves only for the check of the certificate. The runner has no list of servers, looks up no names and does not follow a server to another address: `float` has no effect. Another address always needs a new start, so that the helper can protect the route to it first. An older helper refuses the request, and the app then says that the helper must be updated.
-- **Two runner programs.** Staging, code check, launch and clean-up take the kind of runner as a parameter from a fixed list of two. The app cannot name a program.
+  - Whether a socket sent this way works between the real app and the real helper is proven by the trial at the start of M1, before anything is built on it. If it does not, the work stops and the question of secrets through the helper goes to the user.
+- **Helper protocol, a new version.** The start of an OpenVPN runner is an operation of its own, with its own fixed keys: server address, port, transport and the left-out routes, with no secret and no certificate. Status and stop are shared with OpenConnect.
+  - The new method accepts only this operation, and today's method refuses it. Both go through the same router, checks and limits.
+  - **An older helper is never asked.** The app decides from the negotiated version and does not call the new method at all. A method that the helper does not know is expected to end the whole connection, and that stops every VPN that was started over it. The app says that the helper must be updated.
+- **One address for each start.** The helper gives address, port and transport to the runner on its own control channel, and they are the only ones that the runner uses, also when it reconnects. The server's name comes with the app's settings and serves only for the check of the certificate. The runner has no list of servers, looks up no names and does not follow a server to another address: `float` has no effect. Another address always needs a new start.
+  - The helper compares the gateway in the runner's report with the one of the start, as today, also after a reconnect. The protection of the route goes by address alone; transport and port do not matter.
+  - This is a promise of our own runner, not a barrier. A runner that was taken over could connect elsewhere, as with OpenConnect today.
+  - **IPv4 addresses of servers only, for now.** The helper protects an IPv6 gateway at the start with the same code as IPv4, but that has been tested only without a real network. When the Mac changes its network, a protection route for IPv6 is not moved to the new router (`NetworkOwnership`, `Repoint.executable`). So Zeo uses only the IPv4 addresses of a server's name, and a file with an IPv6 address or with `udp6` or `tcp6` is refused with that reason. IPv6 inside the tunnel is not affected.
+- **Nobody is waited for while a runner runs.** Zeo asks for user name, password, key passphrase and an announced code before the start. A question from the server ends the attempt, so the runner, its user ID, the interface and the protection route are gone while the user looks for a code. The helper has its own time limit from the start of the runner to "connected", not only the app. So no state "waiting for a person" is needed, and other VPNs can connect and disconnect meanwhile.
+- **Two runner programs.** The helper has a fixed list of two kinds. The app cannot name a program or a path. Each kind has its own source, staging folder, generations and code identity. These places know only one runner today and need the kind:
+  - `BundledRunnerLocation` and `EngineEnvironment.production`: a source and a stager for each kind.
+  - `RunnerStager`: the current generation and the names of its files.
+  - `RunnerVerifier.installed()`: one identity for each kind.
+  - `POSIXEngineProcesses.launchTunnel`: the program's name and mode.
+  - `EngineSupervisor.signalJournaledProcess`: after a crash of the helper it stops only a process from a known staging folder. It must ask both, or an OpenVPN runner would be left running.
+  - `removeUnreferencedGenerations` and the start of the helper: clean both folders.
+  - `EngineStartHandoff.makeTunnelStart` builds a command with a cookie, so OpenVPN gets a hand-over of its own, without secrets.
 - **Name lookup.** The app looks up the server's name before the start, as for a protected gateway today, and tries one address per start. A server that does not answer leads to the next address or `remote`. After a rejected sign-in no other server is tried.
 - **One-time codes.** `static-challenge`: the prompt has a field for the code before the connection starts. A challenge that the server sends after the password (`CRV1`) ends the attempt with a typed answer. Zeo shows the question and starts again with the user's response.
   - The answer holds the question, the server's opaque state and the user name that the server gave. The state is a secret in memory with a size limit; the question is untrusted text and is cleaned and shortened like gateway text.
   - It is valid once, only for the same address, port, transport and settings, and only until the prompt closes. No other server is tried with it.
   - The new start sends the state and the response, not the password and not an earlier code. A failure of any kind drops both, and the next attempt begins with a fresh sign-in.
-- **Keeping the connection.** The library reconnects by itself, within the limits that the OpenConnect runner has. A reconnect never sends an earlier one-time code or challenge response. If it comes back with another address, the attempt ends and starts again. If the server wants a new code, Zeo asks.
+- **Keeping the connection.** The library reconnects by itself, within the limits that the OpenConnect runner has. A reconnect never sends an earlier one-time code or challenge response. If it comes back with another address, the attempt ends and starts again. If the server wants a new code, the attempt ends and Zeo asks.
 - **Failures** are fixed codes with one plain sentence each: server not reachable, server certificate not accepted, sign-in rejected, client certificate rejected or expired, no common cipher, server too old, invalid network settings. The library's log lines pass today's redaction before they are shown.
 
 ## Testing decisions
@@ -173,6 +190,7 @@ Every milestone is safe to merge alone, with the switch off.
 
 **Blocked by:** none
 
+- [ ] First of all, a small trial with the signed app and the real helper, because it decides the design. A socket from the app reaches a runner, and nothing but one connected Unix stream socket is accepted (tried: a file, a pipe, a network socket, a listening and an unconnected socket, none). It also shows what an unknown method does to the connection. The trial code is not merged.
 - [ ] The library, OpenSSL, Asio and LZ4 are pinned, their signatures checked once, and built by script for both processor types with macOS 14 as the oldest version. It is recorded which of the library's Asio patches are needed.
 - [ ] The descriptor from outside works in the form that a real `utun` needs, with its four-byte header before each packet. The finished program contains neither the library's macOS tunnel class nor its `route` and DNS commands; a check on the program proves it.
 - [ ] The runner connects to the fixture server with a certificate, carries packets both ways over a socket pair, and reports addresses, routes, DNS and MTU as typed data.
@@ -199,7 +217,10 @@ Every milestone is safe to merge alone, with the switch off.
 
 **Blocked by:** M1, M2
 
-- [ ] First, by a small trial with the signed app and the real helper: a socket reaches the runner, and nothing but one connected Unix stream socket is accepted (tried: a file, a pipe, a network socket, a listening and an unconnected socket, none).
+- [ ] With an older helper and another VPN connected, choosing OpenVPN shows that the helper must be updated, and the other VPN stays connected.
+- [ ] The helper has as many open descriptors after each of these as before: a refusal, a stop during the start, a failed launch, a lost connection, a normal end. A wrong descriptor is refused as in the trial.
+- [ ] A helper that crashed stops a left-over runner of either kind at its next start and cleans both folders.
+- [ ] The helper itself ends a runner that does not connect in time.
 - [ ] Two starts at once with swapped greetings, and an old greeting after a cancel, get no secret.
 - [ ] A lost answer, a cancel before the secrets, a silent runner and a cut message leave no process, no open channel and no route. When the app or the runner ends, the other side notices at once.
 - [ ] The runner connects only to the address of its start, also after a reconnect and with a server that answers from another address.
@@ -215,6 +236,7 @@ Every milestone is safe to merge alone, with the switch off.
 
 - [ ] User name and password, with the Remember choices of today; an encrypted private key asks for its passphrase.
 - [ ] A code that the file announces and a code that the server asks for after the password.
+- [ ] While Zeo asks for a password or a code, no runner, interface or route of this VPN exists, and another VPN connects and disconnects.
 - [ ] The fixture server records what it receives: after a challenge, a retry and a reconnect it never sees an earlier password or code again.
 - [ ] A rejected sign-in forgets nothing by itself, tries no other server and does not repeat.
 - [ ] No secret is in arguments, environment, files, logs, crash reports or anything that the helper receives, shown by a test that searches for marker values.
@@ -259,6 +281,10 @@ M1 and M2 share no files except `Package.swift` and can run side by side. M4 and
 | 2026-12-30 | OpenVPN 3 Core under MPL-2.0 instead of the classic program | Root is not needed for the engine, routes and DNS stay with the helper, and no GPL code is shipped | Lead; waits for the user's page |
 | 2026-12-30 | One runner, started by the helper | Sign-in and traffic are one session | Lead; the helper reads no secret |
 | 2026-12-30 | Secrets go from the app to the runner over their own channel | Keeps passwords, codes and private keys out of the helper, needs no larger helper message, and the user has one decision less | Lead, asked for by the coordinator |
+| 2026-12-30 | An operation of its own for the start, never tried on an older helper | One fixed set of keys for each operation; an unknown method could end the connection and with it other VPNs | vpn1's review |
+| 2026-12-30 | No runner while a person is asked | No limit or state for waiting in the helper, and nothing blocks another VPN | Lead, from vpn1's review |
+| 2026-12-30 | Servers over IPv4 only at first | The protection route for IPv6 is not moved when the network changes | Lead, from vpn1's review |
+| 2026-12-30 | The socket trial comes first, in M1 | It costs little and decides the design | vpn1's review |
 | 2026-12-30 | OpenVPN settings in files of their own, not in the shared profile file | An older version keeps working with all its profiles. The settings file owns the servers; the shared file has a copy | Lead, from the buddy's review |
 | 2026-12-30 | A list of allowed options, unknown ones refuse the file | A file is instructions from someone else; scripts and paths must have no way in | Lead, from the user's order |
 | 2026-12-30 | `ns-cert-type server` stays as it is | Same check in the library; translating it could refuse a working old server | Lead |
