@@ -11,6 +11,15 @@ func liveCheckControls() throws {
     }
     func status(_ profiles: [LiveStatus.Profile]) -> LiveStatus { LiveStatus(app: .init(helper: "ready", store: "ready"), profiles: profiles) }
 
+    // A folder for a stand-in is never taken from somebody else.
+    let there = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-controls-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: there) }
+    try LiveCheck.makeOwnFolder(there)
+    try expect(LiveCheck.isPrivateFolder(there))
+    try Data("kept".utf8).write(to: there.appendingPathComponent("file"))
+    try expect((try? LiveCheck.makeOwnFolder(there)) == nil)
+    try expect((try? String(contentsOf: there.appendingPathComponent("file"), encoding: .utf8)) == "kept")
+
     // The runner, on a clock that only moves when something waits.
     var time = ContinuousClock.now
     var signalled = false

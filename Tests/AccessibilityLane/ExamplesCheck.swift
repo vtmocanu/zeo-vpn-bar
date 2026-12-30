@@ -42,11 +42,20 @@ final class ExamplesCheck {
 
     // MARK: ⌘Q while a check form is open above the sheet with the checks
 
-    /// The front one of the two sheets.
+    /// The sheets below an element, at any depth.
+    private func sheets(_ c: LiveContext, in root: AXUIElement) throws -> [AXUIElement] {
+        try c.descendants(root).filter { try c.identity($0, kAXRoleAttribute) == kAXSheetRole }
+    }
+
+    /// The one sheet with the form's own field and button and no sheet of its
+    /// own. The sheet with the checks can count the form as a part of itself.
     private func form() throws -> AXUIElement? {
         guard let window = try e.mainWindow() else { return nil }
-        let sheets = try e.descendants(window).filter { try e.identity($0, kAXRoleAttribute) == kAXSheetRole }
-        return sheets.count == 2 ? sheets[1] : nil
+        let found = try sheets(e, in: window).filter { sheet in
+            try e.find(kAXTextFieldRole, "Host", in: sheet) != nil && e.find(kAXButtonRole, "Add Check", in: sheet) != nil
+                && sheets(e, in: sheet).isEmpty
+        }
+        return found.count == 1 ? found[0] : nil
     }
 
     private func hostField() throws -> AXUIElement? { try form().flatMap { try e.find(kAXTextFieldRole, "Host", in: $0) } }
@@ -58,7 +67,13 @@ final class ExamplesCheck {
 
     /// ⌘Q, and the question where it belongs: once, in the form, which waits.
     private func ask() throws {
-        if try !isAsked() { try e.key(Self.q, .maskCommand) }
+        if try !isAsked() {
+            _ = try need(e, 3, "keyboard-not-in-the-form") {
+                guard let form = try form(), let focused = e.focused() else { return nil }
+                return e.isInside(focused, form) ? true : nil
+            }
+            try e.key(Self.q, .maskCommand)
+        }
         _ = try e.clock.wait(3, "no-question-in-the-form") { try isAsked() ? true : nil }
         guard let window = try e.mainWindow(), let field = try hostField() else { throw LiveStop.failed("form-gone") }
         let answers = try e.descendants(window).filter { e.role($0) == kAXButtonRole && e.names($0).contains("Keep Editing") }
@@ -227,14 +242,26 @@ final class ExamplesCheck {
                 // The mark goes with the check that failed.
                 let delete = try x.clock.wait(3, "failed-check-row-missing") { () -> AXUIElement? in
                     guard let window = try x.mainWindow() else { return nil }
-                    // The innermost element that has the host's text and the button.
-                    return try x.descendants(window, skipping: Self.sidebar).reversed().lazy.compactMap { row -> AXUIElement? in
+                    // Known by the host, and with one check's buttons only.
+                    let buttons = try x.descendants(window, skipping: Self.sidebar).compactMap { row -> AXUIElement? in
                         guard x.names(row).contains(where: { $0.contains(Self.failedHost) }) else { return nil }
-                        return try x.find(kAXButtonRole, "Delete…", in: row)
-                    }.first
+                        let found = try x.descendants(row).filter { x.role($0) == kAXButtonRole && x.names($0).contains("Delete…") }
+                        return found.count == 1 ? found[0] : nil
+                    }
+                    guard let first = buttons.first, buttons.allSatisfy({ CFEqual($0, first) }) else { return nil }
+                    return first
                 }
                 try x.press(delete, "delete-not-pressable")
-                let confirm = try x.clock.wait(3, "delete-question-missing") { try x.mainWindow().flatMap { try x.find(kAXButtonRole, "Delete Check", in: $0) } }
+                let confirm = try x.clock.wait(3, "delete-question-missing") { () -> AXUIElement? in
+                    guard let window = try x.mainWindow() else { return nil }
+                    let questions = try sheets(x, in: window).filter { try x.find(kAXButtonRole, "Delete Check", in: $0) != nil }
+                    guard questions.count == 1 else { return nil }
+                    // It must name the check that failed, and no other.
+                    guard try x.descendants(questions[0]).contains(where: { x.names($0).contains { $0.contains(Self.failedHost) } }) else {
+                        throw LiveStop.failed("delete-question-about-another-check")
+                    }
+                    return try x.find(kAXButtonRole, "Delete Check", in: questions[0])
+                }
                 try x.press(confirm, "delete-check-not-pressable")
                 _ = try x.clock.wait(3, "icon-still-says-it") { try iconSays("check failed") ? nil : true }
                 try picture("icon-without-badge") { try x.capture(area: popover.icon(), as: "icon-without-badge") }

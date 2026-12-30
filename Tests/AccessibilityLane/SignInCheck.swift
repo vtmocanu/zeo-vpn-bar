@@ -472,10 +472,14 @@ final class SignInCheck {
 }
 
 extension LiveCheck {
-    /// Makes a private folder that names this process, for a child to use.
+    /// Makes a private folder that names this process, for a child to use. After
+    /// an error nothing of it is left, and what was there before is untouched.
     static func makeOwnFolder(_ url: URL) throws {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        try Data("\(getpid())".utf8).write(to: url.appendingPathComponent(SignInCheck.makerFile), options: .withoutOverwriting)
+        do { try Data("\(getpid())".utf8).write(to: url.appendingPathComponent(SignInCheck.makerFile), options: .withoutOverwriting) } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw error
+        }
     }
 
     /// Runs `body` with a private folder and a way to start programs of its own,
@@ -490,11 +494,7 @@ extension LiveCheck {
         signal(SIGPIPE, SIG_IGN)
         let clock = newClock()
         let folder = RehearsalFolder(url: FileManager.default.temporaryDirectory.appendingPathComponent(SignInCheck.folderPrefix + UUID().uuidString.prefix(8)))
-        guard let lane = Bundle.main.executableURL else { return .notReady }
-        guard (try? makeOwnFolder(folder.url)) != nil else {
-            try? FileManager.default.removeItem(at: folder.url)
-            return .notReady
-        }
+        guard let lane = Bundle.main.executableURL, (try? makeOwnFolder(folder.url)) != nil else { return .notReady }
         // The end of the run and the hard stop can both come here; one does it.
         final class Children: @unchecked Sendable {
             private let lock = NSLock()
