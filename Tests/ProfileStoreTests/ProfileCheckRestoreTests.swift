@@ -87,6 +87,27 @@ struct ProfileCheckRestoreTests {
         #expect(try await store.leaseIntents().map(\.operation) == [operation])
     }
 
+    @Test("a damaged file that is gone by now is restored, not taken for an empty list")
+    func missingFile() async throws {
+        let (store, _) = try await damaged([])
+        try FileManager.default.removeItem(at: files.paths.profilesFile)
+        try await store.restoreFromValidatedBackup(clearing: CheckStore(paths: files.paths))
+        #expect(try await store.profiles().map(\.displayName) == ["Keep me"])
+        #expect(!(await store.hasRetainedCorruptProfiles))
+    }
+
+    @Test("after a discard the next run of the app still confirms it before it removes a certificate copy")
+    func discardAndRestart() async throws {
+        let (store, _) = try await damaged([])
+        try await store.discardCorruptOriginal()
+        let failing = OSAllocatedUnfairLock(initialState: true)
+        let next = ProfileStore(paths: files.paths, migrators: [], writer: Self.failing(.directorySync, failing))
+        try await next.load()
+        await #expect(throws: ProfileStoreError.savedNotSynced) { try await next.removeUnreferencedClientIdentities() }
+        failing.withLock { $0 = false }
+        #expect(try await next.removeUnreferencedClientIdentities().isEmpty)
+    }
+
     @Test("Discard reads the file again: one that is good by now is used, and one that cannot be read is kept", arguments: [true, false])
     func discardReadsAgain(isReadable: Bool) async throws {
         let (store, _) = try await damaged([])

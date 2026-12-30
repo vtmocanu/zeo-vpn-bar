@@ -141,13 +141,25 @@ public actor ProfileStore {
     }
 
     private func loadProfiles() throws {
-        let found = try POSIXFile.read(at: paths.profilesFile, cap: ProfileStoreLimits.maximumProfilesFileBytes)
+        applyProfiles(try readProfilesFile())
+    }
+
+    private func readProfilesFile() throws -> POSIXFile.ReadOutcome {
+        try POSIXFile.read(at: paths.profilesFile, cap: ProfileStoreLimits.maximumProfilesFileBytes)
+    }
+
+    /// Nothing is known about whether the files are durable: an earlier run may
+    /// have written or removed one right before it ended. On the first run there
+    /// is not even a folder.
+    private func unconfirmed<Value>() -> WriteTracker<Value> {
+        WriteTracker(needsSync: FileManager.default.fileExists(atPath: paths.storeDirectory.path))
+    }
+
+    private func applyProfiles(_ found: POSIXFile.ReadOutcome) {
         // From here on the catalog is the one in the file, or the store is in
         // recovery. After a read that fails, a failed write stays unconfirmed.
         defer {
-            // Without a file there is nothing to make durable, and on the first
-            // run not even a folder.
-            if case .missing = found { profilesWrite = WriteTracker() } else { profilesWrite = WriteTracker(needsSync: true) }
+            profilesWrite = unconfirmed()
             unconfirmedUpdate = nil
         }
         switch found {
@@ -227,10 +239,10 @@ public actor ProfileStore {
     /// unreadable manifest sets `manifestCorrupt` (recovery) with the on-disk
     /// bytes left byte-identical; it never fails the whole store.
     private func loadManifest() {
-        manifestWrite = WriteTracker()
         do {
             applyManifest(try readManifestFile())
         } catch {
+            manifestWrite = WriteTracker()
             manifest = CleanupManifest()
             manifestCorrupt = true
         }
@@ -241,6 +253,7 @@ public actor ProfileStore {
     }
 
     private func applyManifest(_ outcome: POSIXFile.ReadOutcome) {
+        manifestWrite = unconfirmed()
         switch outcome {
         case .missing:
             manifest = CleanupManifest()
@@ -252,7 +265,6 @@ public actor ProfileStore {
             if let decoded = try? CleanupManifestCodec.decode(data) {
                 manifest = decoded
                 manifestCorrupt = false
-                manifestWrite = WriteTracker(needsSync: true)
             } else {
                 manifest = CleanupManifest()
                 manifestCorrupt = true
@@ -582,11 +594,19 @@ public actor ProfileStore {
         manifestCorrupt = false
     }
 
-    /// The file may be good by now. Throws while it cannot be read.
+    /// The file may be good by now. Throws while it cannot be read. One that is
+    /// gone is not a good one, so recovery goes on.
     private func readCorruptManifestAgain() throws {
         let outcome = try readManifestFile()
-        manifestWrite = WriteTracker()
+        if case .missing = outcome { return }
         applyManifest(outcome)
+    }
+
+    /// The same for the profiles.
+    private func readCorruptProfilesAgain() throws {
+        let found = try readProfilesFile()
+        if case .missing = found { return }
+        applyProfiles(found)
     }
 
     /// Removes the corrupt manifest copy retained by a restore in this
@@ -624,8 +644,7 @@ public actor ProfileStore {
     public func restoreFromValidatedBackup(clearing checks: CheckStore) async throws {
         try requireLoaded()
         if recovery != nil {
-            // The file may be good by now.
-            try loadProfiles()
+            try readCorruptProfilesAgain()
             guard recovery != nil else { return }
         }
         _ = try validatedBackup()
@@ -657,6 +676,10 @@ public actor ProfileStore {
     /// cleared and confirmed, the profile files are not touched.
     private func installValidatedBackup() throws {
         try requireLoaded()
+        if recovery != nil {
+            try readCorruptProfilesAgain()
+            guard recovery != nil else { return }
+        }
         let restored = try validatedBackup()
         try clearAutomaticActionsForRestore()
 
@@ -688,7 +711,7 @@ public actor ProfileStore {
             try writeProfiles(restored)
         } catch {
             // It can fail after the good file is in place.
-            try? loadProfiles()
+            try? readCorruptProfilesAgain()
             guard recovery != nil else { return }
             throw error
         }
@@ -719,9 +742,10 @@ public actor ProfileStore {
             return
         }
         guard recovery != nil else { throw ProfileStoreError.notInRecovery }
-        try loadProfiles()
+        try readCorruptProfilesAgain()
         guard recovery != nil else { throw ProfileStoreError.notInRecovery }
         try POSIXFile.removeIfPresent(paths.profilesFile)
+        pendingMigrationBackup = false
         profilesWrite = WriteTracker(needsSync: true)
         catalog = ProfileCatalog()
         recovery = nil
