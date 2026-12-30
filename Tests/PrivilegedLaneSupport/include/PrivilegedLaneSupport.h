@@ -232,8 +232,9 @@ struct zeovpn_lane_capture *zeovpn_lane_capture_open_lan_probe_peer(const char *
  * name resolves to `index`, point-to-point included. Root only. */
 struct zeovpn_lane_capture *zeovpn_lane_capture_open_lan_probe_egress(const char *name, unsigned index);
 /* PRD #53's bound sockets: everything outbound, whatever the protocol, to
- * 198.51.100.0/24, 203.0.113.0/24, 192.0.2.200 and 192.0.2.201, on any up
- * interface except loopback whose name resolves to `index`. Root only. */
+ * 198.51.100.0/24, 203.0.113.0/24, 192.0.2.200 and 192.0.2.201, and
+ * everything to port 53, which the caller drops in memory unless it carries
+ * the case's own name, on any up interface except loopback whose name resolves to `index`. Root only. */
 struct zeovpn_lane_capture *zeovpn_lane_capture_open_bound_check(const char *name, unsigned index);
 /* *microseconds receives the pcap header timestamp (host wall clock). */
 int zeovpn_lane_capture_next(struct zeovpn_lane_capture *capture, unsigned char *bytes, size_t capacity, size_t *count, int *link,

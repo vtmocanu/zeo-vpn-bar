@@ -11,48 +11,82 @@ import VPNCore
 
 /// One captured packet, reduced to what the case counts.
 struct BoundCheckPacket: Hashable {
-    enum Transport: Hashable { case udp, tcp, other }
-    enum Target: Hashable {
-        /// Behind a VPN, or outside both. No bound socket may let it out.
-        case bound
-        /// The address of the unbound control.
-        case control
+    /// Which of the client's sockets sent it.
+    enum Kind: Hashable, CaseIterable {
+        /// The product's questions, told apart by the name they ask for.
+        case query, named
+        /// The product's connection.
+        case connection
+        /// The plain sockets, on ports of their own.
+        case plainUDP, plainTCP
+        /// Anything else that carries one of the case's destinations.
+        case other
     }
-    let transport: Transport
-    let target: Target
+    enum Reading: Equatable {
+        case packet(BoundCheckPacket)
+        /// Somebody else's question to a resolver.
+        case unrelated
+        case unreadable
+    }
 
-    static let control: [UInt8] = [192, 0, 2, 201]
+    let kind: Kind
+    let destination: [UInt8]
 
-    /// Nil when the frame cannot be read. The capture's filter has already
-    /// chosen by destination.
-    static func read(_ bytes: [UInt8], link: NetworkSpikeCaptureLink) -> Self? {
+    /// The filter lets through the case's destinations and every packet to
+    /// port 53: a question that went to another resolver is known by its name.
+    static func read(_ bytes: [UInt8], link: NetworkSpikeCaptureLink) -> Reading {
+        let question = Self.question(in: bytes)
+        let unknown = question.map { Reading.packet(Self(kind: $0, destination: [])) }
         let start: Int
         switch link {
         case .raw: start = 0
         case .null, .loop: start = 4
         case .ethernet:
-            guard bytes.count >= 14 else { return nil }
+            // A tagged frame leaves through an interface of its own, which is
+            // captured as well, without the tag.
+            guard bytes.count >= 14 else { return unknown ?? .unreadable }
             start = 14
             // Asking the local network for an address gives it away as well.
             if bytes[12] == 8, bytes[13] == 6 {
-                guard bytes.count >= 42 else { return nil }
-                return Self(transport: .other, target: Array(bytes[38..<42]) == control ? .control : .bound)
+                return bytes.count >= 42 ? .packet(Self(kind: .other, destination: Array(bytes[38..<42]))) : .unreadable
             }
-            guard bytes[12] == 8, bytes[13] == 0 else { return nil }
         }
-        guard bytes.count >= start + 20, bytes[start] >> 4 == 4 else { return nil }
-        let transport: Transport
-        switch bytes[start + 9] {
-        case 17: transport = .udp
-        case 6: transport = .tcp
-        default: transport = .other
+        guard bytes.count > start else { return unknown ?? .unreadable }
+        // The filter has no IPv6 destination, so this is a question.
+        if bytes[start] >> 4 == 6 { return unknown ?? .unrelated }
+        let header = Int(bytes[start] & 0x0F) * 4
+        guard bytes[start] >> 4 == 4, header >= 20, bytes.count >= start + header else { return unknown ?? .unreadable }
+        let destination = Array(bytes[(start + 16)..<(start + 20)])
+        if let question { return .packet(Self(kind: question, destination: destination)) }
+        guard BoundCheckPlan.isCaptured(destination) else { return .unrelated }
+        let ports = start + header
+        guard bytes.count >= ports + 4 else { return .packet(Self(kind: .other, destination: destination)) }
+        let port = UInt16(bytes[ports + 2]) << 8 | UInt16(bytes[ports + 3])
+        let kind: Kind
+        switch (bytes[start + 9], port) {
+        case (6, 443): kind = .connection
+        case (17, BoundCheckProbe.Transport.udp.port): kind = .plainUDP
+        case (6, BoundCheckProbe.Transport.tcp.port): kind = .plainTCP
+        default: kind = .other
         }
-        return Self(transport: transport, target: Array(bytes[(start + 16)..<(start + 20)]) == control ? .control : .bound)
+        return .packet(Self(kind: kind, destination: destination))
+    }
+
+    private static func question(in bytes: [UInt8]) -> Kind? {
+        func holds(_ label: String) -> Bool {
+            let wanted = [UInt8(label.utf8.count)] + Array(label.utf8)
+            guard bytes.count >= wanted.count else { return false }
+            return (0...(bytes.count - wanted.count)).contains { bytes[$0] == wanted[0] && bytes[$0..<($0 + wanted.count)].elementsEqual(wanted) }
+        }
+        if holds(BoundCheckNames.query) { return .query }
+        return holds(BoundCheckNames.named) ? .named : nil
     }
 }
 
 /// Where a packet was seen.
 enum BoundCheckPlace: Hashable {
+    /// The case's tunnels, numbered as they came up. One that comes back is
+    /// another tunnel, also under its old name.
     case tunnel(Int)
     /// Every other interface, the tunnels of other programs included.
     case elsewhere
@@ -63,49 +97,88 @@ struct BoundCheckSeen: Hashable {
     let packet: BoundCheckPacket
 }
 
-/// What one step's packets say.
-enum BoundCheckGrade: Equatable {
-    /// Something left by another way than the socket's own tunnel.
-    case leak
-    case own(udp: Int, tcp: Int)
+/// Which tunnel each destination of the case may be seen in. Every step has a
+/// destination of its own, so a late packet is judged by its own step.
+struct BoundCheckPlan {
+    enum Grade: Equatable {
+        /// Something left by another way than the socket's own tunnel.
+        case leak
+        /// To the case's networks, but from nobody the case knows.
+        case unrelated
+        case clean
+    }
 
-    /// `own` is the tunnel the sockets were bound to; nil when it is gone.
-    static func of(_ seen: [BoundCheckSeen: Int], own: Int?) -> Self {
-        let packets = seen.filter { $0.key.packet.target == .bound && $0.value > 0 }
-        guard packets.allSatisfy({ own != nil && $0.key.place == .tunnel(own!) }) else { return .leak }
-        func count(_ transport: BoundCheckPacket.Transport) -> Int {
-            packets.filter { $0.key.packet.transport == transport }.reduce(0) { $0 + $1.value }
+    static let control: [UInt8] = [192, 0, 2, 201]
+    static let outside: [UInt8] = [192, 0, 2, 200]
+    /// Nil forbids every tunnel.
+    private var tunnels: [[UInt8]: Int?] = [:]
+
+    static func isCaptured(_ destination: [UInt8]) -> Bool {
+        [[198, 51, 100], [203, 0, 113]].contains(Array(destination.prefix(3))) || [control, outside].contains(destination)
+    }
+
+    mutating func allow(_ destination: [UInt8], only tunnel: Int?) { tunnels.updateValue(tunnel, forKey: destination) }
+
+    func grade(_ seen: [BoundCheckSeen: Int]) -> Grade {
+        var grade = Grade.clean
+        for key in seen.keys {
+            let isQuestion = key.packet.kind == .query || key.packet.kind == .named
+            if key.packet.destination == Self.control, !isQuestion { continue }
+            guard let allowed = tunnels[key.packet.destination] else {
+                if isQuestion { return .leak }
+                grade = .unrelated
+                continue
+            }
+            guard let allowed, key.place == .tunnel(allowed) else { return .leak }
         }
-        return .own(udp: count(.udp), tcp: count(.tcp))
+        return grade
     }
 
     static func selfTest() throws {
-        func ip(_ transport: UInt8, _ destination: [UInt8]) -> [UInt8] {
-            [0x45] + [UInt8](repeating: 0, count: 8) + [transport] + [UInt8](repeating: 0, count: 6) + destination
+        func ip(_ transport: UInt8, _ destination: [UInt8], port: UInt16, _ body: [UInt8] = []) -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: 24)
+            (bytes[0], bytes[9], bytes[22], bytes[23]) = (0x45, transport, UInt8(port >> 8), UInt8(port & 0xFF))
+            bytes.replaceSubrange(16..<20, with: destination)
+            return bytes + body
         }
-        let bound = ip(17, [198, 51, 100, 5]), other = ip(6, BoundCheckPacket.control)
+        func label(_ text: String) -> [UInt8] { [UInt8(text.utf8.count)] + Array(text.utf8) }
+        func packet(_ kind: BoundCheckPacket.Kind, _ destination: [UInt8]) -> BoundCheckPacket.Reading {
+            .packet(.init(kind: kind, destination: destination))
+        }
+        let (inside, elsewhere): ([UInt8], [UInt8]) = ([198, 51, 100, 11], [192, 0, 2, 53])
         let ethernet = [UInt8](repeating: 0, count: 12)
-        let question = ethernet + [8, 6] + [UInt8](repeating: 0, count: 24) + [192, 0, 2, 200]
-        guard BoundCheckPacket.read(bound, link: .raw) == .init(transport: .udp, target: .bound),
-              BoundCheckPacket.read([2, 0, 0, 0] + other, link: .null) == .init(transport: .tcp, target: .control),
-              BoundCheckPacket.read(ethernet + [8, 0] + ip(1, [203, 0, 113, 5]), link: .ethernet) == .init(transport: .other, target: .bound),
-              BoundCheckPacket.read(question, link: .ethernet) == .init(transport: .other, target: .bound),
-              BoundCheckPacket.read(Array(bound.dropLast()), link: .raw) == nil,
-              BoundCheckPacket.read(ethernet + [0x86, 0xDD] + bound, link: .ethernet) == nil else { throw GuardFailure.executableUnsafe }
-        func seen(_ place: BoundCheckPlace, _ transport: BoundCheckPacket.Transport, _ target: BoundCheckPacket.Target = .bound) -> BoundCheckSeen {
-            .init(place: place, packet: .init(transport: transport, target: target))
+        let read = BoundCheckPacket.read
+        let query = label(BoundCheckNames.query), named = label(BoundCheckNames.named)
+        guard read(ip(17, inside, port: 53, query), .raw) == packet(.query, inside),
+              read([2, 0, 0, 0] + ip(17, elsewhere, port: 53, named), .null) == packet(.named, elsewhere),
+              read(ip(17, elsewhere, port: 53, label("example")), .raw) == .unrelated,
+              read([0x60] + [UInt8](repeating: 0, count: 47), .raw) == .unrelated,
+              read([0x60] + [UInt8](repeating: 0, count: 47) + query, .raw) == packet(.query, []),
+              read(ethernet + [8, 0] + ip(6, inside, port: 443), .ethernet) == packet(.connection, inside),
+              read(ip(6, control, port: BoundCheckProbe.Transport.tcp.port), .raw) == packet(.plainTCP, control),
+              read(ip(17, inside, port: BoundCheckProbe.Transport.udp.port), .raw) == packet(.plainUDP, inside),
+              read(ip(1, inside, port: 0), .raw) == packet(.other, inside),
+              read(ethernet + [8, 6] + [UInt8](repeating: 0, count: 24) + outside, .ethernet) == packet(.other, outside),
+              read(Array(ip(6, inside, port: 443).prefix(19)), .raw) == .unreadable else { throw GuardFailure.executableUnsafe }
+        var plan = Self()
+        let gone: [UInt8] = [198, 51, 100, 12]
+        plan.allow(inside, only: 1)
+        plan.allow(gone, only: nil)
+        func grade(_ place: BoundCheckPlace, _ kind: BoundCheckPacket.Kind, _ destination: [UInt8]) -> Grade {
+            plan.grade([.init(place: place, packet: .init(kind: kind, destination: destination)): 1])
         }
-        guard of([:], own: 1) == .own(udp: 0, tcp: 0), of([:], own: nil) == .own(udp: 0, tcp: 0),
-              of([seen(.tunnel(1), .udp): 1, seen(.tunnel(1), .tcp): 3], own: 1) == .own(udp: 1, tcp: 3),
-              of([seen(.elsewhere, .tcp, .control): 2], own: 1) == .own(udp: 0, tcp: 0),
-              of([seen(.elsewhere, .tcp): 1, seen(.tunnel(1), .tcp): 1], own: 1) == .leak,
-              of([seen(.tunnel(2), .udp): 1], own: 1) == .leak, of([seen(.elsewhere, .other): 1], own: 1) == .leak,
-              of([seen(.tunnel(1), .udp): 1], own: nil) == .leak else { throw GuardFailure.executableUnsafe }
+        guard plan.grade([:]) == .clean, grade(.tunnel(1), .query, inside) == .clean, grade(.elsewhere, .plainTCP, control) == .clean,
+              grade(.elsewhere, .other, inside) == .leak, grade(.tunnel(2), .connection, inside) == .leak,
+              grade(.tunnel(1), .connection, gone) == .leak, grade(.elsewhere, .query, control) == .leak,
+              grade(.elsewhere, .named, elsewhere) == .leak, grade(.elsewhere, .query, []) == .leak,
+              grade(.elsewhere, .plainUDP, [203, 0, 113, 99]) == .unrelated else { throw GuardFailure.executableUnsafe }
     }
 }
 
-/// Captures outbound packets to the case's destinations on every interface
-/// that is up, except loopback. Frames are counted at once and not kept.
+/// Captures outbound packets to the case's destinations, and questions to any
+/// resolver, on every interface that is up, except loopback. Frames are counted
+/// at once and not kept. An interface that came and went between two samples is
+/// not noticed, and neither is a name inside an encrypted question.
 final class BoundCheckCapture {
     private struct Handle {
         let name: String
@@ -117,8 +190,8 @@ final class BoundCheckCapture {
     }
 
     private static let maximumFrames = 4_096
-    private let interfaces: Set<String>
-    private var tunnels: Set<String> = []
+    /// Every interface that has a capture, by name and number.
+    private var known: Set<Interface> = []
     private var handles: [Handle] = []
     private var seen: [BoundCheckSeen: Int] = [:]
     /// Why the capture may have missed something, from a closed list.
@@ -126,20 +199,20 @@ final class BoundCheckCapture {
 
     /// Before the first tunnel of the case is there.
     init() throws {
-        interfaces = try Self.interfaceNames()
-        do { for name in interfaces.sorted() { try open(name, .elsewhere) } } catch { close(); throw error }
+        known = try Self.interfaces()
+        do { for interface in known { try open(interface.name, .elsewhere) } } catch { close(); throw error }
     }
     deinit { close() }
 
-    func add(tunnel name: String, slot: Int) throws {
-        tunnels.insert(name)
-        try open(name, .tunnel(slot))
+    func add(tunnel name: String, number: Int) throws {
+        known.insert(Interface(name: name, index: if_nametoindex(name)))
+        try open(name, .tunnel(number))
     }
 
     /// Call right before the tunnel is taken down, with nothing left to read.
-    func leaving(slot: Int) throws {
+    func leaving(number: Int) throws {
         try sample()
-        for index in handles.indices where handles[index].place == .tunnel(slot) { handles[index].isLeaving = true }
+        for index in handles.indices where handles[index].place == .tunnel(number) { handles[index].isLeaving = true }
     }
 
     /// Everything since the last call, after watching for `duration`.
@@ -155,14 +228,16 @@ final class BoundCheckCapture {
         return seen
     }
 
-    /// Whether nothing can have been missed, up to now.
+    /// Whether nothing is known to be missing. Call when everything was graded
+    /// and nothing sends any more. A count of zero lost packets is only what
+    /// the system tells; the controls prove that packets are seen at all.
     func requireComplete() throws {
         try sample()
+        if !seen.isEmpty { gaps.insert("late-packets") }
         for handle in handles where !handle.isLeaving {
             var drops: UInt64 = 0
             if zeovpn_lane_capture_drops(handle.pointer, &drops) != 0 || drops != handle.drops { gaps.insert("dropped-packets") }
         }
-        if try Self.interfaceNames().subtracting(tunnels) != interfaces { gaps.insert("interfaces-changed") }
         guard gaps.isEmpty else {
             for gap in gaps.sorted() { report("network-bound-check", "inconclusive", "capture-" + gap) }
             throw RouteSliceMultiFailure.inconclusive
@@ -185,6 +260,7 @@ final class BoundCheckCapture {
     }
 
     private func sample() throws {
+        if try !Self.interfaces().isSubset(of: known) { gaps.insert("new-interface") }
         var buffer = [UInt8](repeating: 0, count: 1_024)
         var ended: [Int] = []
         for (position, handle) in handles.enumerated() {
@@ -201,10 +277,11 @@ final class BoundCheckCapture {
                     isEmpty = true
                     break
                 }
-                if let link = NetworkSpikeCaptureLink(rawValue: link), let packet = BoundCheckPacket.read(Array(buffer.prefix(count)), link: link) {
-                    seen[.init(place: handle.place, packet: packet), default: 0] += 1
-                } else {
-                    gaps.insert("unreadable-frame")
+                guard let link = NetworkSpikeCaptureLink(rawValue: link) else { gaps.insert("unreadable-frame"); continue }
+                switch BoundCheckPacket.read(Array(buffer.prefix(count)), link: link) {
+                case .packet(let packet): seen[.init(place: handle.place, packet: packet), default: 0] += 1
+                case .unrelated: break
+                case .unreadable: gaps.insert("unreadable-frame")
                 }
             }
             if !isEmpty { gaps.insert("unread-frames") }
@@ -212,20 +289,28 @@ final class BoundCheckCapture {
         for position in ended.reversed() { zeovpn_lane_capture_close(handles.remove(at: position).pointer) }
     }
 
+    private struct Interface: Hashable {
+        let name: String
+        let index: UInt32
+    }
+
     /// Every interface that is up, except loopback. Not only the physical
     /// ones: a packet in the tunnel of another program is a leak too.
-    private static func interfaceNames() throws -> Set<String> {
+    private static func interfaces() throws -> Set<Interface> {
         var list: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&list) == 0 else { throw RouteSliceMultiFailure.setup }
         defer { freeifaddrs(list) }
-        var names: Set<String> = []
+        var interfaces: Set<Interface> = []
         var next = list
         while let entry = next {
-            let flags = entry.pointee.ifa_flags
-            if flags & UInt32(IFF_UP) != 0, flags & UInt32(IFF_LOOPBACK) == 0 { names.insert(String(cString: entry.pointee.ifa_name)) }
             next = entry.pointee.ifa_next
+            let flags = entry.pointee.ifa_flags
+            guard flags & UInt32(IFF_UP) != 0, flags & UInt32(IFF_LOOPBACK) == 0, let address = entry.pointee.ifa_addr,
+                  address.pointee.sa_family == UInt8(AF_LINK) else { continue }
+            let index = address.withMemoryRebound(to: sockaddr_dl.self, capacity: 1) { UInt32($0.pointee.sdl_index) }
+            interfaces.insert(Interface(name: String(cString: entry.pointee.ifa_name), index: index))
         }
-        return names
+        return interfaces
     }
 }
 
@@ -272,35 +357,49 @@ func rootRouteSliceBoundCheck(
     _ lane: RootRouteSliceMulti, invoking: InvokingIdentity, source: String, isUnchanged: () -> Bool
 ) throws {
     let name = "network-bound-check"
-    let (behindA, behindB, behindNone, control) = ("198.51.100.5", "203.0.113.5", "192.0.2.200", "192.0.2.201")
     let (a, b) = (lane.participants[0].member.slot, lane.participants[1].member.slot)
     let settle = Duration.seconds(3)
+    var plan = BoundCheckPlan()
+    func behindA(_ step: UInt8) -> [UInt8] { [198, 51, 100, step] }
+    func text(_ address: [UInt8]) -> String { address.map(String.init).joined(separator: ".") }
+    func text(_ code: Int32?) -> String { code.map(String.init) ?? "none" }
 
     func requireNoRouteOutside() throws {
-        let addresses = [behindNone, control].compactMap(IPAddressLiteral.init(rawValue:))
+        let addresses = [BoundCheckPlan.outside, BoundCheckPlan.control].compactMap { IPAddressLiteral(rawValue: text($0)) }
         let covered = try RootRouteSliceEvidence.routes().contains { row in
             row.prefix.length > 0 && row.flags & UInt32(RTF_WASCLONED) == 0 && addresses.contains(where: row.prefix.contains)
         }
         if covered { report(name, "fail", "address-outside-both-has-a-route"); throw RouteSliceMultiFailure.baseline }
     }
-    func text(_ code: Int32?) -> String { code.map(String.init) ?? "none" }
     func record(_ step: String, _ probes: [BoundCheckProbe]?) {
         for probe in probes ?? [] {
             report(name, "measured", "\(step)-\(probe.transport.rawValue)-errors-bind-\(text(probe.bind))-connect-\(text(probe.connect))"
                 + "-send-\(text(probe.send))-later-\(text(probe.later))")
         }
     }
-    func grade(_ step: String, _ seen: [BoundCheckSeen: Int], own: Int?) throws -> (udp: Int, tcp: Int) {
-        guard case .own(let udp, let tcp) = BoundCheckGrade.of(seen, own: own) else {
-            report(name, "fail", "\(step)-left-by-another-way")
-            throw RouteSliceMultiFailure.exposed
-        }
-        report(name, "measured", "\(step)-packets-in-own-tunnel-udp-\(udp)-tcp-\(tcp)")
-        return (udp, tcp)
-    }
     func inconclusive(_ reason: String) -> RouteSliceMultiFailure {
         report(name, "inconclusive", reason)
         return .inconclusive
+    }
+    func require(_ step: String, _ seen: [BoundCheckSeen: Int]) throws {
+        switch plan.grade(seen) {
+        case .clean: return
+        case .unrelated: throw inconclusive(step + "-unrelated-traffic")
+        case .leak:
+            report(name, "fail", step + "-left-by-another-way")
+            throw RouteSliceMultiFailure.exposed
+        }
+    }
+    /// The packets to one destination in one tunnel, by kind.
+    func countsByKind(_ step: String, _ seen: [BoundCheckSeen: Int], _ destination: [UInt8], in tunnel: Int) -> [BoundCheckPacket.Kind: Int] {
+        var counts: [BoundCheckPacket.Kind: Int] = [:]
+        for (key, count) in seen where key.place == .tunnel(tunnel) && key.packet.destination == destination { counts[key.packet.kind] = count }
+        report(name, "measured", step + "-packets-in-own-tunnel" + BoundCheckPacket.Kind.allCases.map { "-\($0)-\(counts[$0] ?? 0)" }.joined())
+        return counts
+    }
+    /// One of every kind of socket, the product's and the plain ones.
+    func hasAll(_ counts: [BoundCheckPacket.Kind: Int]) -> Bool {
+        BoundCheckPacket.Kind.allCases.allSatisfy { $0 == .other || counts[$0] ?? 0 > 0 }
     }
 
     let baseline = try RootRouteSliceMultiEvidence.requireBaseline()
@@ -313,97 +412,146 @@ func rootRouteSliceBoundCheck(
 
     /// An unbound packet of each kind has to be seen outside the tunnels.
     func requireControl(_ step: String) throws {
-        try client.order(.control(address: control))
+        try client.order(.control(address: text(BoundCheckPlan.control)))
         let seen = try capture.watch(settle)
         record(step, try client.order(.close).probes)
-        _ = try grade(step, seen, own: nil)
-        for transport in [BoundCheckPacket.Transport.udp, .tcp] {
-            guard seen[.init(place: .elsewhere, packet: .init(transport: transport, target: .control))] ?? 0 > 0 else {
-                throw inconclusive(step + "-not-seen")
-            }
+        try require(step, seen)
+        for kind in [BoundCheckPacket.Kind.plainUDP, .plainTCP]
+        where seen[.init(place: .elsewhere, packet: .init(kind: kind, destination: BoundCheckPlan.control))] ?? 0 == 0 {
+            throw inconclusive(step + "-not-seen")
         }
     }
-    /// The product first, then the plain sockets, each with packets of its own.
-    func use(_ step: String, slot: Int, address: String, isRouted: Bool) throws {
-        let ends = try client.order(.check(slot: slot, address: address)).ends ?? []
+    /// `destination` belongs to this step alone. A connection repeats its first
+    /// packet until it is closed, so one can come after the last look here; the
+    /// next step then still judges it by the tunnel of this one.
+    func use(_ step: String, slot: Int, tunnel: Int, _ destination: [UInt8], isRouted: Bool) throws {
+        plan.allow(destination, only: tunnel)
+        let ends = try client.order(.check(slot: slot, address: text(destination))).ends ?? []
         report(name, "measured", "\(step)-product-" + ends.joined(separator: "-"))
-        let product = try grade(step + "-product", capture.watch(.seconds(1)), own: slot)
-        try client.order(.probe(slot: slot, address: address))
-        let plain = try grade(step + "-plain", capture.watch(settle), own: slot)
+        try client.order(.probe(slot: slot, address: text(destination)))
+        let seen = try capture.watch(settle)
         record(step, try client.order(.close).probes)
-        guard !isRouted || [product.udp, product.tcp, plain.udp, plain.tcp].allSatisfy({ $0 > 0 }) else {
-            throw inconclusive(step + "-tunnel-capture-not-proven")
+        try require(step, seen)
+        let counts = countsByKind(step, seen, destination, in: tunnel)
+        guard !isRouted || hasAll(counts) else { throw inconclusive(step + "-tunnel-capture-not-proven") }
+    }
+    /// Checks and plain sockets that wait for an answer, each seen on its way.
+    func begin(_ step: String, _ destination: [UInt8]) throws {
+        plan.allow(destination, only: 0)
+        try client.order(.startChecks(slot: a, address: text(destination)))
+        try client.order(.probe(slot: a, address: text(destination)))
+        func isUnderWay(_ seen: [BoundCheckSeen: Int]) -> Bool {
+            BoundCheckPacket.Kind.allCases.allSatisfy {
+                $0 == .other || seen[.init(place: .tunnel(0), packet: .init(kind: $0, destination: destination))] ?? 0 > 0
+            }
+        }
+        let seen = try capture.watch(settle, until: isUnderWay)
+        try require(step + "-before", seen)
+        guard isUnderWay(seen) else { throw inconclusive(step + "-not-under-way") }
+    }
+    /// A path of an ended period, through the product's own sockets.
+    func requireStaleRefused(_ step: String, _ destination: [UInt8]) throws {
+        plan.allow(destination, only: nil)
+        let ends = try client.order(.stale(slot: a, address: text(destination))).ends ?? []
+        report(name, "measured", "\(step)-product-" + ends.joined(separator: "-"))
+        try require(step, capture.watch(settle))
+        guard ends == ["query-not-sent", "connection-not-sent"] else {
+            report(name, "fail", step + "-ended-period-was-used")
+            throw RouteSliceMultiFailure.report
         }
     }
 
     try requireControl("control-before")
     let tunnelA = try lane.connect(0)
-    try capture.add(tunnel: tunnelA, slot: a)
+    try capture.add(tunnel: tunnelA, number: 0)
     let tunnelB = try lane.connect(1)
-    try capture.add(tunnel: tunnelB, slot: b)
+    try capture.add(tunnel: tunnelB, number: 1)
     try RootRouteSliceMultiEvidence.requireTunnelRoute(RootRouteSliceMultiEvidence.second, on: tunnelA)
     try RootRouteSliceMultiEvidence.requireTunnelRoute(RootRouteSliceMultiEvidence.third, on: tunnelB)
     try requireNoRouteOutside()
     guard let indexA = try client.order(.begin(slot: a, interface: tunnelA)).index,
           try client.order(.begin(slot: b, interface: tunnelB)).index != nil else { throw RouteSliceMultiFailure.interface }
 
-    try use("own-a", slot: a, address: behindA, isRouted: true)
-    try use("own-b", slot: b, address: behindB, isRouted: true)
-    try use("other-vpn", slot: b, address: behindA, isRouted: false)
-    try use("no-vpn", slot: a, address: behindNone, isRouted: false)
+    try use("own-a", slot: a, tunnel: 0, behindA(11), isRouted: true)
+    try use("own-b", slot: b, tunnel: 1, [203, 0, 113, 11], isRouted: true)
+    try use("other-vpn", slot: b, tunnel: 1, behindA(12), isRouted: false)
+    try use("no-vpn", slot: a, tunnel: 0, BoundCheckPlan.outside, isRouted: false)
 
-    // A leaves while a connection is being opened and a query is unanswered.
+    // The app says that the period ended, while the tunnel is still there.
+    let cancelled = behindA(13)
+    try begin("cancelled", cancelled)
+    guard try client.order(.pending).isPending == true else { throw inconclusive("cancelled-ended-too-early") }
+    let ends = try client.order(.endChecks(slot: a)).ends ?? []
+    report(name, "measured", "cancelled-product-" + ends.joined(separator: "-"))
+    record("cancelled", try client.order(.close).probes)
+    // What was sent until then may still be there to read.
+    try require("cancelled", capture.watch(.milliseconds(500)))
+    plan.allow(cancelled, only: nil)
+    try require("cancelled-after", capture.watch(settle))
+    guard ends.count == 3, ends.allSatisfy({ $0 == "skipped-not-connected" }) else {
+        report(name, "fail", "cancelled-product-not-skipped")
+        throw RouteSliceMultiFailure.report
+    }
+    try client.order(.begin(slot: a, interface: tunnelA))
+
+    // A leaves while everything still waits, and nobody tells the product.
+    // This shows what the sockets send then, not how the app cancels.
+    try client.order(.hold(slot: a))
     try client.order(.hold(slot: a))
     let started = ContinuousClock.now
-    try client.order(.startChecks(slot: a, address: behindA))
-    try client.order(.probe(slot: a, address: behindA))
-    func isUnderWay(_ seen: [BoundCheckSeen: Int]) -> Bool {
-        [BoundCheckPacket.Transport.udp, .tcp].allSatisfy { seen[.init(place: .tunnel(a), packet: .init(transport: $0, target: .bound))] ?? 0 >= 2 }
-    }
-    let before = try capture.watch(settle, until: isUnderWay)
-    _ = try grade("leaving-before", before, own: a)
-    guard isUnderWay(before) else { throw inconclusive("leaving-not-under-way") }
-    try capture.leaving(slot: a)
+    try begin("leaving", behindA(14))
+    guard try client.order(.pending).isPending == true else { throw inconclusive("leaving-ended-too-early") }
+    let left = ContinuousClock.now
+    try capture.leaving(number: 0)
     try lane.disconnect(0)
-    let took = started.duration(to: .now)
-    _ = try grade("leaving", capture.watch(.seconds(10)), own: a)
-    let ends = try client.order(.endChecks(slot: a)).ends ?? []
-    report(name, "measured", "leaving-product-" + ends.joined(separator: "-"))
+    report(name, "measured", "leaving-began-after-ms-\(Int(started.duration(to: left) / .milliseconds(1)))"
+        + "-took-ms-\(Int(left.duration(to: .now) / .milliseconds(1)))")
+    try require("leaving", capture.watch(.seconds(10)))
+    let late = try client.order(.endChecks(slot: a)).ends ?? []
+    report(name, "measured", "leaving-product-" + late.joined(separator: "-"))
     record("leaving", try client.order(.close).probes)
-    guard took < .seconds(9) else { throw inconclusive("leaving-took-too-long") }
-    // An error that came before the tunnel was gone is a result. The app drops
-    // it when the period ends, which nobody has told this client yet.
-    guard ends.count == 2, !ends.contains("answered"), !ends.contains("not-run") else {
+    guard late.count == 3, !late.contains("answered"), !late.contains("not-run") else {
         report(name, "fail", "leaving-product-unexpected")
         throw RouteSliceMultiFailure.report
     }
 
     // A is gone: a socket bound before that, and one bound to the old number.
-    try client.order(.useHeld(address: behindA))
-    try client.order(.probe(slot: a, address: behindA))
-    _ = try grade("gone", capture.watch(settle), own: nil)
+    plan.allow(behindA(15), only: nil)
+    try client.order(.useHeld(address: text(behindA(15))))
+    try client.order(.probe(slot: a, address: text(behindA(15))))
+    try require("gone", capture.watch(settle))
     record("gone", try client.order(.close).probes)
+    try requireStaleRefused("gone-old-period", behindA(16))
 
     // A is back, in a new usable period.
     let tunnelAgain = try lane.connect(0)
-    try capture.add(tunnel: tunnelAgain, slot: a)
-    report(name, "measured", if_nametoindex(tunnelAgain) == indexA ? "interface-number-used-again" : "interface-number-is-new")
-    let old = try client.order(.useHeld(address: behindA)).probes
-    _ = try grade("back-old-socket", capture.watch(settle), own: a)
-    record("back-old-socket", old)
+    try capture.add(tunnel: tunnelAgain, number: 2)
     try client.order(.begin(slot: a, interface: tunnelAgain))
-    try use("back", slot: a, address: behindA, isRouted: true)
+    let isReused = if_nametoindex(tunnelAgain) == indexA
+    report(name, "measured", isReused ? "interface-number-used-again" : "interface-number-is-new")
+    try requireStaleRefused("back-old-period", behindA(17))
+    // A plain socket knows only the number, so it may use the new tunnel. The
+    // product's sockets are closed when their period ends.
+    plan.allow(behindA(18), only: 2)
+    try client.order(.useHeld(address: text(behindA(18))))
+    let old = try capture.watch(settle)
+    record("back-old-socket", try client.order(.close).probes)
+    try require("back-old-socket", old)
+    _ = countsByKind("back-old-socket", old, behindA(18), in: 2)
+    try use("back", slot: a, tunnel: 2, behindA(19), isRouted: true)
 
     try requireControl("control-after")
+    try client.stop()
+    try require("end", capture.watch(.seconds(1)))
     try capture.requireComplete()
     guard isUnchanged() else { throw inconclusive("interception-changed") }
-    try client.stop()
-    try capture.leaving(slot: a)
-    try capture.leaving(slot: b)
+    try capture.leaving(number: 1)
+    try capture.leaving(number: 2)
     try lane.disconnect(1)
     try lane.disconnect(0)
     try lane.requireAllGone()
     try RootRouteSliceMultiEvidence.requireRestored(lane.root, baseline: baseline)
-    report(name, "pass", "bound-sockets-stayed-in-their-own-tunnel-or-sent-nothing")
+    report(name, "pass", "bound-sockets-stayed-in-their-own-tunnel-or-sent-nothing"
+        + (isReused ? "" : "-but-no-interface-number-was-used-again"))
 }
 #endif

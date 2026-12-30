@@ -1,7 +1,7 @@
 #if DEBUG
 import Darwin
 import Foundation
-import LocalChecks
+@testable import LocalChecks
 import PrivilegedLaneProtocol
 import PrivilegedLaneSupport
 import VPNCore
@@ -14,17 +14,21 @@ import VPNCore
 enum BoundCheckOrder: Codable, Equatable {
     /// The tunnel of this profile slot is `interface` from now on.
     case begin(slot: Int, interface: String)
-    /// Both product checks of the slot, waiting for how they end.
+    /// The product's three checks of the slot, waiting for how they end.
     case check(slot: Int, address: String)
     /// The same, with ten seconds each and without waiting for the end.
     case startChecks(slot: Int, address: String)
+    /// Whether every check and every connection of a plain socket still waits.
+    case pending
+    /// Uses the product's sockets with the slot's path of the period before.
+    case stale(slot: Int, address: String)
     /// Tells the product that the slot's tunnel is gone and waits for the checks.
     case endChecks(slot: Int)
     /// Opens bound sockets and uses them. They stay open.
     case probe(slot: Int, address: String)
-    /// Opens bound sockets and leaves them unused.
+    /// Opens bound sockets and leaves them unused, beside those held already.
     case hold(slot: Int)
-    /// Uses the held sockets.
+    /// Uses the sockets held longest; `close` closes them.
     case useHeld(address: String)
     /// Unbound sockets: the proof that the capture sees a packet.
     case control(address: String)
@@ -35,7 +39,11 @@ enum BoundCheckOrder: Codable, Equatable {
 /// What one call on a socket returned: 0, or the error number. Nil for a call
 /// that was not made.
 struct BoundCheckProbe: Codable, Equatable {
-    enum Transport: String, Codable, CaseIterable { case udp, tcp }
+    enum Transport: String, Codable, CaseIterable {
+        case udp, tcp
+        /// Ports that no product check of the case uses.
+        var port: UInt16 { self == .udp ? 4053 : 4443 }
+    }
     let transport: Transport
     var bind: Int32?
     var connect: Int32?
@@ -44,11 +52,18 @@ struct BoundCheckProbe: Codable, Equatable {
     var later: Int32?
 }
 
+/// First labels of the names the product asks for.
+enum BoundCheckNames {
+    static let query = "zeo-bound-check-query"
+    static let named = "zeo-bound-check-named"
+}
+
 struct BoundCheckReply: Codable, Equatable {
     /// The system's number of the interface, after `begin`.
     var index: UInt32?
     /// How the product's checks ended, from a closed list.
     var ends: [String]?
+    var isPending: Bool?
     var probes: [BoundCheckProbe]?
 }
 
@@ -78,15 +93,21 @@ private actor BoundCheckClient {
 
     private let runner = CheckRunner()
     private var paths: [Int: TunnelPath] = [:]
+    /// The path before the current one, and what the product's sockets ask.
+    private var stale: [Int: TunnelPath] = [:]
+    private let states = TunnelStates()
     private var running: [Task<CheckRunOutcome, Never>] = []
+    private var finished = 0
     private var open: [Socket] = []
-    private var held: [Socket] = []
+    private var held: [[Socket]] = []
 
     func follow(_ order: BoundCheckOrder) async throws -> BoundCheckReply {
         switch order {
         case .begin(let slot, let interface):
             guard let path = TunnelPath(interfaceName: interface) else { throw LaneMessageError.malformedHeader }
+            stale[slot] = paths[slot]
             paths[slot] = path
+            states[try profile(slot)] = .usable(path)
             await runner.use(.usable(path), for: try profile(slot))
             return BoundCheckReply(index: path.interfaceIndex)
         case .check(let slot, let address):
@@ -95,7 +116,12 @@ private actor BoundCheckClient {
         case .startChecks(let slot, let address):
             try await start(slot, address, .ten)
             return BoundCheckReply()
+        case .pending:
+            return BoundCheckReply(isPending: !running.isEmpty && finished == 0 && open.allSatisfy(isPending))
+        case .stale(let slot, let address):
+            return BoundCheckReply(ends: try await useStale(slot, address))
         case .endChecks(let slot):
+            states[try profile(slot)] = .unavailable(.notConnected)
             await runner.use(.unavailable(.notConnected), for: try profile(slot))
             return BoundCheckReply(ends: await ends())
         case .probe(let slot, let address):
@@ -103,12 +129,14 @@ private actor BoundCheckClient {
             open += sockets
             return BoundCheckReply(probes: sockets.map(\.probe))
         case .hold(let slot):
-            guard held.isEmpty else { throw LaneMessageError.malformedHeader }
-            held = try BoundCheckProbe.Transport.allCases.map { try make($0, index: index(slot)) }
-            return BoundCheckReply(probes: held.map(\.probe))
+            let sockets = try BoundCheckProbe.Transport.allCases.map { try make($0, index: index(slot)) }
+            held.append(sockets)
+            return BoundCheckReply(probes: sockets.map(\.probe))
         case .useHeld(let address):
-            held = try held.map { try use($0, address) }
-            return BoundCheckReply(probes: held.map(\.probe))
+            guard !held.isEmpty else { throw LaneMessageError.malformedHeader }
+            let sockets = try held.removeFirst().map { try use($0, address) }
+            open += sockets
+            return BoundCheckReply(probes: sockets.map(\.probe))
         case .control(let address):
             let sockets = try BoundCheckProbe.Transport.allCases.map { try use(make($0, index: nil), address) }
             open += sockets
@@ -122,15 +150,40 @@ private actor BoundCheckClient {
     // MARK: The product
 
     private func start(_ slot: Int, _ address: String, _ timeout: CheckDefinition.Timeout) async throws {
-        guard running.isEmpty, let resolver = IPAddressLiteral(rawValue: address), let name = DNSDomain(rawValue: "check.example.test")
+        guard running.isEmpty, let resolver = IPAddressLiteral(rawValue: address),
+              let name = DNSDomain(rawValue: BoundCheckNames.query + ".example.test")
         else { throw LaneMessageError.malformedHeader }
         let scope = CheckDefinition.Scope.profile(try profile(slot))
         let checks = [
             try CheckDefinition(kind: .resolverQuery(resolver: resolver, name: name, expect: nil), timeout: timeout, scope: scope),
             try CheckDefinition(kind: .tcpConnect(VPNEndpoint(host: address, port: 443), expect: nil), timeout: timeout, scope: scope),
+            try CheckDefinition(kind: .resolvedConnect(
+                VPNEndpoint(host: BoundCheckNames.named + ".example.test", port: 443), resolver: resolver, expect: nil
+            ), timeout: timeout, scope: scope),
         ]
         await runner.use(checks)
-        running = checks.map { check in Task { [runner] in await runner.run(check) } }
+        finished = 0
+        running = checks.map { check in
+            Task {
+                let outcome = await runner.run(check)
+                finished += 1
+                return outcome
+            }
+        }
+    }
+
+    /// The period of this path is over, whatever the number now belongs to.
+    private func useStale(_ slot: Int, _ address: String) async throws -> [String] {
+        let profile = try profile(slot)
+        // While the VPN is gone, its last path is the one that ended.
+        var path = paths[slot]
+        if case .usable = states[profile] { path = stale[slot] }
+        guard let path, let resolver = IPAddressLiteral(rawValue: address),
+              let name = DNSDomain(rawValue: BoundCheckNames.query + ".example.test") else { throw LaneMessageError.malformedHeader }
+        let sockets = TunnelSockets(binding: TunnelBinding(path: path) { [states] in states.whileCurrent(path, of: profile, $0) })
+        let answer = await sockets.query(DNSQuestion(name: name, type: .a), resolver: resolver)
+        let connection = await sockets.connect(to: resolver, port: 443)
+        return [answer == .notSent ? "query-not-sent" : "query-used", connection == .notSent ? "connection-not-sent" : "connection-used"]
     }
 
     private func ends() async -> [String] {
@@ -195,7 +248,7 @@ private actor BoundCheckClient {
         var address = sockaddr_in()
         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         address.sin_family = sa_family_t(AF_INET)
-        address.sin_port = UInt16(socket.probe.transport == .udp ? 53 : 443).bigEndian
+        address.sin_port = socket.probe.transport.port.bigEndian
         guard inet_pton(AF_INET, text, &address.sin_addr) == 1 else { throw LaneMessageError.malformedHeader }
         let result = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
@@ -208,6 +261,13 @@ private actor BoundCheckClient {
             socket.probe.send = send(socket.descriptor, bytes, bytes.count, 0) == bytes.count ? 0 : errno
         }
         return socket
+    }
+
+    /// A connection that is still being opened; a datagram socket always is.
+    private func isPending(_ socket: Socket) -> Bool {
+        guard socket.probe.transport == .tcp else { return socket.probe.send == 0 }
+        var state = pollfd(fd: socket.descriptor, events: Int16(POLLOUT), revents: 0)
+        return socket.probe.connect == EINPROGRESS && poll(&state, 1, 0) == 0
     }
 
     private func closed(_ socket: Socket) -> BoundCheckProbe {

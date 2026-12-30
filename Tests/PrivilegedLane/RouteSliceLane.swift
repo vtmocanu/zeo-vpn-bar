@@ -92,7 +92,7 @@ enum RouteSliceLaneGate {
         try RouteSliceReadinessEgress.selfTest()
         try RouteSliceDriftFault.selfTest()
         try RouteSlicePilotBatch.selfTest()
-        try BoundCheckGrade.selfTest()
+        try BoundCheckPlan.selfTest()
 #endif
         // Only the typed inconclusive outcome escapes the fail records.
         guard routeSliceCaseEnding(RouteSliceMultiFailure.inconclusive) == .inconclusive,
