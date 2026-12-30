@@ -1,0 +1,119 @@
+#ifndef COPENVPN_H
+#define COPENVPN_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* One connection through the OpenVPN library.
+ *
+ * The library's log lines and event texts never cross this interface: they can
+ * hold server text, addresses and account names. Only the fixed codes below and
+ * the network settings do. Every callback runs on the thread that called
+ * copenvpn_run, and every pointer is valid only during its call. */
+
+/* Why a run ended. */
+enum copenvpn_end {
+    COPENVPN_END_STOPPED = 0,
+    COPENVPN_END_INVALID_CONFIGURATION = 1,
+    /* The address refused the connection or cannot be reached. */
+    COPENVPN_END_UNREACHABLE = 2,
+    /* Nothing came back. A server with another TLS key looks the same, because
+     * it drops what it cannot check and never says so. */
+    COPENVPN_END_NO_ANSWER = 3,
+    COPENVPN_END_SERVER_CERTIFICATE = 4,
+    COPENVPN_END_CLIENT_CERTIFICATE = 5,
+    COPENVPN_END_SIGN_IN = 6,
+    COPENVPN_END_CHALLENGE = 7,
+    COPENVPN_END_CIPHER = 8,
+    COPENVPN_END_COMPRESSION = 9,
+    COPENVPN_END_SERVER_TOO_OLD = 10,
+    COPENVPN_END_NETWORK_SETTINGS = 11,
+    COPENVPN_END_SERVER_ENDED = 12,
+    COPENVPN_END_HANDSHAKE = 13,
+    COPENVPN_END_OTHER = 14
+};
+
+enum copenvpn_state {
+    COPENVPN_STATE_WAITING = 0,
+    COPENVPN_STATE_ANSWERED = 1,
+    COPENVPN_STATE_CONNECTED = 2,
+    COPENVPN_STATE_RECONNECTING = 3
+};
+
+/* What the server sent and the library or this interface left out. */
+enum copenvpn_omission {
+    COPENVPN_OMITTED_ROUTE = 0,
+    COPENVPN_OMITTED_DNS = 1,
+    COPENVPN_OMITTED_PROXY = 2,
+    COPENVPN_OMITTED_WINS = 3
+};
+
+/* A callback that returns bool ends the attempt with
+ * COPENVPN_END_NETWORK_SETTINGS when it returns false. */
+struct copenvpn_callbacks {
+    void *context;
+    void (*state)(void *context, enum copenvpn_state state);
+    /* The start of one set of network settings. The calls up to `establish`
+     * belong to it. */
+    bool (*begin)(void *context);
+    bool (*server)(void *context, const char *address, bool ipv6);
+    bool (*address)(void *context, const char *address, int prefix, bool ipv6);
+    bool (*route)(void *context, const char *address, int prefix, bool ipv6, bool exclude);
+    void (*default_route)(void *context, bool ipv4, bool ipv6);
+    bool (*dns_server)(void *context, const char *address);
+    bool (*dns_domain)(void *context, const char *domain);
+    bool (*mtu)(void *context, int mtu);
+    void (*omitted)(void *context, enum copenvpn_omission what);
+    /* The cipher, digest and compression in use, as the library names them. An
+     * empty digest means that the cipher needs none, and an empty compression
+     * that there is no compression frame. */
+    bool (*protection)(void *context, const char *cipher, const char *digest, const char *compression);
+    /* Returns a descriptor that the library then owns and closes, or -1. Each
+     * packet on it has the four-byte header of a macOS utun. */
+    int (*establish)(void *context);
+};
+
+struct copenvpn_bytes {
+    const char *bytes;
+    size_t count;
+};
+
+struct copenvpn_options {
+    struct copenvpn_bytes configuration;
+    struct copenvpn_bytes username;
+    struct copenvpn_bytes password;
+    struct copenvpn_bytes response;
+    struct copenvpn_bytes key_passphrase;
+    /* AES-CBC, for this connection only. BF-CBC and DES cannot be allowed. */
+    bool allow_cbc;
+    /* Unpacks what the server compressed. Nothing is ever compressed here. */
+    bool allow_compression;
+    int connect_timeout_seconds;
+};
+
+typedef struct copenvpn_session copenvpn_session;
+
+/* NULL when memory or the library's setup fails. */
+copenvpn_session *copenvpn_create(const struct copenvpn_callbacks *callbacks);
+
+/* Blocks until the connection ended. Call it once for each session. */
+enum copenvpn_end copenvpn_run(copenvpn_session *session, const struct copenvpn_options *options);
+
+/* From any thread, before or during the run, any number of times. */
+void copenvpn_stop(copenvpn_session *session);
+
+/* After copenvpn_run has returned, and when no copenvpn_stop can follow. */
+void copenvpn_free(copenvpn_session *session);
+
+const char *copenvpn_library_version(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
