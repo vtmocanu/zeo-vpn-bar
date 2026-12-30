@@ -213,6 +213,75 @@ struct VPNChecksTests {
         #expect(rig.tunnel.tried == [Self.host(1), Self.host(2)])
     }
 
+    @Test("a round of this Mac that is due goes before the next VPN's")
+    func thisMacFirst() async throws {
+        let own = try ChecksModelTests.check(1, every: .five), first = try Self.check(1), second = try Self.check(2, of: Self.other)
+        let rig = await Rig([own, first, second])
+        rig.tunnel.hold(true)
+        for profile in [Self.profile, Self.other] {
+            rig.model.use(.usable(try #require(TunnelPath(interfaceName: "lo0"))), for: profile)
+        }
+        #expect(await eventually { rig.tunnel.held.requested.count == 1 })
+        rig.time.advance(minutes: 5)
+        // While the first VPN's round still runs.
+        #expect(await eventually { rig.model.lastRuns[own.id] != nil })
+        #expect(rig.tunnel.tried == [Self.host(1)])
+        rig.tunnel.hold(false)
+        rig.tunnel.held.release()
+        #expect(await eventually { rig.model.lastRuns.count == 3 })
+        let (mine, next) = (try #require(rig.model.lastRuns[own.id]), try #require(rig.model.lastRuns[second.id]))
+        #expect(mine.result.number < next.result.number)
+    }
+
+    @Test("a result from before a skip neither shows nor counts")
+    func skippedLater() throws {
+        let check = try Self.check(1)
+        func failed(_ number: UInt64) -> CheckResult {
+            var result = CheckResult(id: check.id, revision: check.revision, observation: .notConnected, verdict: .failed, elapsed: .zero)
+            result.number = number
+            return result
+        }
+        var failures = CheckFailures()
+        for number in [1, 2] as [UInt64] { failures.count(failed(number), of: check) }
+        #expect(failures.failing.count == 1)
+        failures.skip(check, number: 4)
+        #expect(failures.failing.isEmpty)
+        for number in [3, 5] as [UInt64] { failures.count(failed(number), of: check) }
+        #expect(failures.failing.isEmpty)
+        failures.count(failed(6), of: check)
+        #expect(failures.failing.count == 1)
+    }
+
+    @Test("a break that is known before the app shows it stops every use of the tunnel")
+    func brokenEarly() async throws {
+        let check = try Self.check(1, every: nil), rig = await Rig([check])
+        try await rig.connect(hasRound: false)
+        #expect(rig.model.noteTunnel(Self.profile, false) == 0 && rig.model.noteTunnel(Self.profile, true) == 1)
+        await rig.model.run(check)
+        #expect(rig.tunnel.tried.isEmpty && rig.model.lastRuns.isEmpty)
+        // An event from before the break is received only now.
+        rig.model.use(.usable(try #require(TunnelPath(interfaceName: "lo0"))), for: Self.profile, breaks: 0)
+        await rig.model.run(check)
+        #expect(rig.tunnel.tried.isEmpty)
+        rig.model.use(.usable(try #require(TunnelPath(interfaceName: "lo0"))), for: Self.profile, breaks: 1)
+        await rig.model.run(check)
+        #expect(rig.tunnel.tried == [Self.host(1)] && rig.model.lastRuns.count == 1)
+    }
+
+    @Test("a test run that outlives its period is skipped")
+    func trial() async throws {
+        let check = try Self.check(1, every: nil), rig = await Rig([])
+        #expect(await rig.model.tryOut(check, trial: rig.model.newTrial()).skip == .notConnected)
+        try await rig.connect(hasRound: false)
+        guard case .finished = await rig.model.tryOut(check, trial: rig.model.newTrial()) else { Issue.record("no result"); return }
+        rig.tunnel.hold(true)
+        let run = Task { await rig.model.tryOut(check, trial: rig.model.newTrial()) }
+        #expect(await eventually { rig.tunnel.held.requested.count == 1 })
+        rig.model.use(.unavailable(.notReady), for: Self.profile)
+        #expect(await run.value.skip == .notReady)
+        rig.tunnel.held.release()
+    }
+
     // MARK: The list
 
     @Test("a VPN has room for 16 checks, all VPNs for 48, and this Mac keeps its own")

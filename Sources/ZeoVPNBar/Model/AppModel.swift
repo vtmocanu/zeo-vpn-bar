@@ -9,8 +9,9 @@ import VPNRuntime
 
 /// All callbacks enqueue into this stream, preserving each runtime's order.
 enum RuntimeEvent: Sendable {
-    case state(ProfileID, ProfileRuntimeState)
-    case details(ProfileID, RuntimeConnectionDetails)
+    /// `breaks`: how often the tunnel broke until then, for the checks.
+    case state(ProfileID, ProfileRuntimeState, breaks: UInt64)
+    case details(ProfileID, RuntimeConnectionDetails, breaks: UInt64)
     case ended(ProfileID, AttemptEndReport)
 }
 
@@ -104,13 +105,15 @@ final class AppModel {
     var runtimeStateRevisions: [ProfileID: UInt64] = [:]
     var connectionDetails: [ProfileID: RuntimeConnectionDetails] = [:]
     @ObservationIgnored var detailsGeneration: [ProfileID: UInt64] = [:]
+    /// The tunnels that the VPNs' checks may use now.
+    @ObservationIgnored var usableTunnels: [ProfileID: UsableTunnel] = [:]
+    /// The number of breaks that came with the last event of each profile.
+    @ObservationIgnored var tunnelBreaks: [ProfileID: UInt64] = [:]
     #if ZEOVPN_ROUTE_SLICE
     /// The connected VPNs that have routes for the same addresses, also those
     /// whose line the user turned off.
     var routeOverlaps: [RouteOverlap] = []
     @ObservationIgnored var overlapReading: OverlapReading?
-    /// The tunnels that the VPNs' checks may use now.
-    @ObservationIgnored var usableTunnels: [ProfileID: UsableTunnel] = [:]
     /// The wait before a new reading counts; tests replace it.
     @ObservationIgnored var overlapSettle: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(2)) }
     #endif
@@ -316,6 +319,9 @@ final class AppModel {
         terminateApp = dependencies.terminate
         checks = dependencies.checks?()
         let (events, continuation) = AsyncStream.makeStream(of: RuntimeEvent.self, bufferingPolicy: .unbounded)
+        // Said here and not when the event is received: a check must not use a
+        // tunnel that broke while an earlier event is still worked on.
+        let noteTunnel = checks?.noteTunnel ?? { _, _ in 0 }
         coordinator = RuntimeCoordinator(
             profileStore: dependencies.profileStore,
             credentialStore: dependencies.credentialStore,
@@ -326,10 +332,10 @@ final class AppModel {
             timeouts: dependencies.timeouts,
             // Runs inside a profile runtime: it only enqueues.
             observer: { profileID, state in
-                continuation.yield(.state(profileID, state))
+                continuation.yield(.state(profileID, state, breaks: noteTunnel(profileID, !Self.isConnected(state))))
             },
             detailsObserver: { profileID, details in
-                continuation.yield(.details(profileID, details))
+                continuation.yield(.details(profileID, details, breaks: noteTunnel(profileID, Self.usableInterface(details) == nil)))
             },
             attemptEndObserver: { profileID, report in
                 continuation.yield(.ended(profileID, report))
@@ -430,7 +436,8 @@ final class AppModel {
         let profileID: ProfileID
         let state: ProfileRuntimeState
         switch event {
-        case .details(let id, let details):
+        case .details(let id, let details, let breaks):
+            tunnelBreaks[id] = breaks
             detailsGeneration[id, default: 0] &+= 1
             connectionDetails[id] = details
             readRouteOverlaps()
@@ -441,7 +448,8 @@ final class AppModel {
             reconnect.attemptEnded(id, report)
             notifications.handle { $0.attemptEnded(id, report, visible: $1) }
             return
-        case .state(let id, let value):
+        case .state(let id, let value, let breaks):
+            tunnelBreaks[id] = breaks
             profileID = id
             state = value
         }

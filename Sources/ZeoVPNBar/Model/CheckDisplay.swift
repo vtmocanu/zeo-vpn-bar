@@ -109,7 +109,7 @@ struct CheckResultDisplay: Equatable, Sendable {
             text = (candidates == 1 ? "Refused" : "Refused by all \(candidates) addresses returned during this check") + time
         case .notConnected:
             text = "Could not connect" + time
-            detail = !isOwn ? "The host cannot be reached through this VPN." : "The host may be unreachable, or macOS may not allow this app on the local network. The two cannot be told apart here."
+            detail = !isOwn ? "This check could not connect through this VPN." : "The host may be unreachable, or macOS may not allow this app on the local network. The two cannot be told apart here."
         case .incomplete:
             text = "Incomplete" + time
             detail = "Not every address of the name could be found or tried."

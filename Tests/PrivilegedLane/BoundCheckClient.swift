@@ -211,7 +211,7 @@ private actor BoundCheckClient {
             case .lookupFailed: return "lookup-failed"
             default: return "answered"
             }
-        case .skipped(let reason):
+        case .skipped(let reason, _):
             switch reason {
             case .notConnected: return "skipped-not-connected"
             case .notReady: return "skipped-not-ready"

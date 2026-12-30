@@ -59,6 +59,8 @@ struct CheckFormView: View {
             endTrial()
         }
         .onChange(of: saving || form != opened, initial: true) { _, unsaved in quitSheet?.hasUnsavedChanges = unsaved }
+        // What a test run saw holds only while the VPN's tunnel lasts.
+        .onChange(of: model.period(of: form.scope)) { endTrial() }
         .onDisappear { endTrial() }
     }
 
@@ -209,7 +211,7 @@ struct CheckFormView: View {
             guard number == trialNumber else { return }
             switch outcome {
             case .finished(let result): trial = .ended(CheckResultDisplay(draft, observation: result.observation, elapsed: result.elapsed))
-            case .skipped(let reason): trial = .skipped(reason)
+            case .skipped(let reason, _): trial = .skipped(reason)
             case .busy, .cancelled: trial = .none
             }
         }

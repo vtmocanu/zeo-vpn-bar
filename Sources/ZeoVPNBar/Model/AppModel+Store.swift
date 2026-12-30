@@ -549,7 +549,7 @@ extension AppModel {
             failure = .unexpected
         }
         // The VPNs' checks go first and do not come back.
-        if let reason = failure, hadChecks, checks.profiles.isEmpty { failure = .checksWereCleared(reason) }
+        if let reason = failure, hadChecks, case .ready? = checks.state, checks.profiles.isEmpty { failure = .checksWereCleared(reason) }
         // The restore clears the automatic options first, so they can be
         // cleared although it then failed.
         await readLocalPreferences()

@@ -26,7 +26,13 @@ public enum CheckRunOutcome: Equatable, Sendable {
     /// The check was changed or removed; there is no result.
     case cancelled
     /// A VPN's check that could not use its tunnel, or not until the end.
-    case skipped(CheckSkip)
+    /// The number is its place among the results; see ``CheckResult/number``.
+    case skipped(CheckSkip, number: UInt64)
+
+    public var skip: CheckSkip? {
+        if case .skipped(let reason, _) = self { return reason }
+        return nil
+    }
 }
 
 /// Runs the saved checks, a bounded number at a time. It knows which version of
@@ -104,29 +110,58 @@ public actor CheckRunner {
 
     /// Takes the state of a VPN's tunnel. Whoever waits for a run of an earlier
     /// period hears at once that it was skipped, and its sockets are closed.
-    public func use(_ state: TunnelState, for profile: ProfileID) {
-        let earlier = tunnels.path(for: profile)
-        tunnels[profile] = state
-        guard let earlier, tunnels.path(for: profile) != earlier else { return }
-        var reason = CheckSkip.notReady
-        if case .unavailable(let known) = state { reason = known }
-        cancel(.skipped(reason)) { $0.check.scope == .profile(profile) }
+    /// `breaks` is the number that went with what the state was read from; a
+    /// usable state from before the last break is not taken.
+    public func use(_ state: TunnelState, for profile: ProfileID, breaks: UInt64 = 0) {
+        tunnels.set(state, for: profile, breaks: breaks)
+        cancelEnded(of: profile)
+    }
+
+    /// Ends the current period from wherever a break is known first, without
+    /// waiting: no socket is used after this returns. ``use(_:for:breaks:)``
+    /// begins the next one. Returns the number of breaks so far.
+    public nonisolated func endPeriod(of profile: ProfileID) -> UInt64 {
+        let end = tunnels.endPeriod(of: profile)
+        if end.wasUsable { Task { await cancelEnded(of: profile) } }
+        return end.breaks
+    }
+
+    public nonisolated func breaks(of profile: ProfileID) -> UInt64 { tunnels.breaks(of: profile) }
+
+    private func cancelEnded(of profile: ProfileID) {
+        let state = tunnels[profile]
+        var (reason, current) = (CheckSkip.notReady, TunnelPath?.none)
+        switch state {
+        case .usable(let path): current = path
+        case .unavailable(let known): reason = known
+        }
+        let isEnded = { (run: Run) in run.check.scope == .profile(profile) && run.path != current && !run.isCancelled }
+        guard (active + queued).contains(where: isEnded) else { return }
+        cancel(skipped(reason), where: isEnded)
         startNext()
     }
 
+    private func skipped(_ reason: CheckSkip) -> CheckRunOutcome {
+        lastEnded += 1
+        return .skipped(reason, number: lastEnded)
+    }
+
     /// Runs a saved check, or joins its run. A request for anything but the
-    /// saved version, such as one that was delayed, changes nothing.
-    public func run(_ check: CheckDefinition) async -> CheckRunOutcome {
+    /// saved version, such as one that was delayed, changes nothing. With a
+    /// `period`, a VPN's check runs in that one or is skipped.
+    public func run(_ check: CheckDefinition, in period: TunnelPath.Period? = nil) async -> CheckRunOutcome {
         await withCheckedContinuation { continuation in
             guard saved.contains(check) else { return continuation.resume(returning: .cancelled) }
-            request(check) { continuation.resume(returning: $0) }
+            request(check, in: period) { continuation.resume(returning: $0) }
         }
     }
 
     /// Runs these checks, or joins their runs, in this order as places become
-    /// free. Each outcome comes as soon as it is there. As in ``run(_:)``, one
+    /// free. Each outcome comes as soon as it is there. As in ``run(_:in:)``, one
     /// that is not the saved version is only answered.
-    public func runAll(_ checks: [CheckDefinition]) -> AsyncStream<(check: CheckDefinition, outcome: CheckRunOutcome)> {
+    public func runAll(
+        _ checks: [CheckDefinition], in periods: [ProfileID: TunnelPath.Period] = [:]
+    ) -> AsyncStream<(check: CheckDefinition, outcome: CheckRunOutcome)> {
         let (stream, continuation) = AsyncStream.makeStream(of: (check: CheckDefinition, outcome: CheckRunOutcome).self)
         let group = DispatchGroup()
         for check in checks {
@@ -135,7 +170,9 @@ public actor CheckRunner {
                 continue
             }
             group.enter()
-            request(check) { outcome in
+            var period: TunnelPath.Period?
+            if case .profile(let profile) = check.scope { period = periods[profile] }
+            request(check, in: period) { outcome in
                 continuation.yield((check, outcome))
                 group.leave()
             }
@@ -148,14 +185,14 @@ public actor CheckRunner {
     /// at a time: a later trial, or the end of this one, cancels it. Trials are
     /// numbered upwards by the caller, so a request or an end that was delayed
     /// cannot touch a later trial, and none starts after its own end.
-    public func tryOut(_ check: CheckDefinition, trial: UInt64) async -> CheckRunOutcome {
+    public func tryOut(_ check: CheckDefinition, trial: UInt64, in period: TunnelPath.Period? = nil) async -> CheckRunOutcome {
         // An ID that no saved check has, so neither run can be the other's.
         guard trial > lastTrial, let copy = try? CheckDefinition(kind: check.kind, timeout: check.timeout, scope: check.scope) else { return .cancelled }
         lastTrial = trial
         draft = copy
         cancelOutdated()
         return await withCheckedContinuation { continuation in
-            request(copy, isDraft: true) { continuation.resume(returning: $0) }
+            request(copy, isDraft: true, in: period) { continuation.resume(returning: $0) }
         }
     }
 
@@ -177,12 +214,14 @@ public actor CheckRunner {
         (active + queued).filter { $0.check.id == id }.reduce(0) { $0 + $1.waiters.count }
     }
 
-    private func request(_ check: CheckDefinition, isDraft: Bool = false, waiter: @escaping Waiter) {
+    private func request(_ check: CheckDefinition, isDraft: Bool = false, in period: TunnelPath.Period? = nil, waiter: @escaping Waiter) {
         var path: TunnelPath?
         if case .profile(let profile) = check.scope {
             switch tunnels[profile] {
-            case .usable(let current): path = current
-            case .unavailable(let reason): return waiter(.skipped(reason))
+            case .usable(let current):
+                guard period == nil || period == current.period else { return waiter(skipped(.notReady)) }
+                path = current
+            case .unavailable(let reason): return waiter(skipped(reason))
             }
         }
         if let index = active.firstIndex(where: { $0.check == check && !$0.isCancelled }) {
@@ -208,7 +247,7 @@ public actor CheckRunner {
             let (token, check, clock) = (run.token, run.check, clock)
             if case .profile(let profile) = check.scope {
                 guard let path = run.path else {
-                    run.answer(.skipped(.notReady))
+                    run.answer(skipped(.notReady))
                     continue
                 }
                 let sockets = tunnelSockets(TunnelBinding(path: path) { [tunnels] in tunnels.whileCurrent(path, of: profile, $0) })
@@ -236,14 +275,14 @@ public actor CheckRunner {
             case .result(var result):
                 // The interface can be gone before the caller says so.
                 guard run.path?.isPresent != false else {
-                    run.answer(.skipped(.notReady))
+                    run.answer(skipped(.notReady))
                     break
                 }
                 lastEnded += 1
                 (result.ended, result.number, result.period) = (date(), lastEnded, run.path?.period)
                 run.answer(.finished(result))
             case .skipped(let reason):
-                run.answer(.skipped(run.path?.isPresent != false ? reason : .notReady))
+                run.answer(skipped(run.path?.isPresent != false ? reason : .notReady))
             }
         }
         startNext()
