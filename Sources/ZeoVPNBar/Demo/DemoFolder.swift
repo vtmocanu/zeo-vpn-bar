@@ -14,7 +14,19 @@ final class DemoFolder: Sendable {
     let url: URL
     private let lock: Int32
 
-    /// Makes a new private folder below `place`.
+    /// Makes one as soon as no clean-up or other app is busy there. Waits for
+    /// that for `limit`, without blocking a thread.
+    static func make(in place: URL, limit: Duration = .seconds(2)) async throws -> DemoFolder {
+        let end = ContinuousClock.now.advanced(by: limit)
+        while true {
+            do { return try DemoFolder(in: place) } catch let error as POSIXError where error.code == .EWOULDBLOCK && ContinuousClock.now < end {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+    }
+
+    /// Makes a new private folder below `place`. Fails at once with
+    /// `EWOULDBLOCK` while another holds the lock of all demos.
     init(in place: URL = FileManager.default.temporaryDirectory) throws {
         let root = try Root(in: place, creates: true)
         // Held until the folder's own lock is taken, so that no clean-up sees it before.
@@ -36,7 +48,8 @@ final class DemoFolder: Sendable {
     func remove() { try? FileManager.default.removeItem(at: url) }
 
     /// Removes the app's own folders below `place` that no running app uses.
-    /// What does not carry the marker is left alone.
+    /// What does not carry the marker is left alone. Does nothing while another
+    /// app is busy there; a later start does it.
     static func removeLeftOvers(in place: URL = FileManager.default.temporaryDirectory) {
         guard let root = try? Root(in: place, creates: false) else { return }
         defer { root.unlock() }
@@ -73,12 +86,10 @@ final class DemoFolder: Sendable {
             guard isOwnFolder(url) else { throw POSIXError(.EPERM) }
             lock = open(url.path + "/" + rootLockName, O_CREAT | O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
             guard lock >= 0 else { throw failure() }
-            while flock(lock, LOCK_EX) != 0 {
-                guard errno == EINTR else {
-                    let error = failure()
-                    close(lock)
-                    throw error
-                }
+            guard flock(lock, LOCK_EX | LOCK_NB) == 0 else {
+                let error = failure()
+                close(lock)
+                throw error
             }
         }
 

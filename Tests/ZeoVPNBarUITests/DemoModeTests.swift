@@ -1,4 +1,5 @@
 import CredentialStore
+import Darwin
 import Foundation
 import ProfileStore
 import SwiftUI
@@ -38,10 +39,16 @@ struct DemoModeTests {
         let own: UIHarness
         let shown: ShownModel
 
-        init(_ names: [String] = [UIFixtures.nameA, UIFixtures.nameB]) async throws {
+        /// `change` puts other parts into the user's own graph.
+        init(_ change: (inout AppDependencies) -> Void = { _ in }) async throws {
             let place = try DemoModeTests.place()
             self.place = place
-            own = try await UIHarness.make(profiles: try names.map { try UIFixtures.profile($0) })
+            let made = try await UIHarness.make(profiles: [UIFixtures.profile(UIFixtures.nameA), UIFixtures.profile(UIFixtures.nameB)], start: false)
+            var dependencies = made.model.dependencies
+            change(&dependencies)
+            own = UIHarness(base: made.base, paths: made.paths, backend: made.backend, credentialStore: made.credentialStore, helper: made.helper,
+                            engine: made.engine, status: made.status, model: AppModel(dependencies: dependencies).ignoringUnresponsiveHelper())
+            await own.model.start()
             shown = ShownModel(own: own.model) { try await DemoComposition.start(in: place, quit: $0) }
         }
 
@@ -179,9 +186,22 @@ struct DemoModeTests {
         await w.cleanUp()
     }
 
-    @Test("what is done to the examples calls nothing of the user's")
+    /// Counts what the app asks macOS to show.
+    @MainActor
+    private final class RecordingActions: SystemActions {
+        private(set) var calls = 0
+        func certificateFile() -> CertificateFileSource { calls += 1; return .none }
+        func reportDestination(suggestedName: String) -> URL? { calls += 1; return nil }
+        func openNotificationSettings() { calls += 1 }
+    }
+
+    @Test("every action on the examples works, and calls nothing of the user's")
     func actionsStayInTheDemo() async throws {
-        let w = try await World()
+        let loginItem = FakeLoginItem(.off), actions = RecordingActions()
+        let w = try await World {
+            $0.loginItem = loginItem
+            $0.systemActions = actions
+        }
         let own = w.own
         try await own.saveCredential(UIFixtures.loginSentinel, profileID: own.model.profiles[0].id, slot: FakeEngineAdapter.loginPassword)
         await w.shown.turnOn()
@@ -195,6 +215,7 @@ struct DemoModeTests {
             return found
         }
         let before = try (files(), own.backend.operations, own.helper.calls.count, own.status.registerCount, own.status.observeCount)
+        let loginCalls = loginItem.log, settingsOpened = own.status.openSettingsCount
         #expect(!before.0.isEmpty)
 
         let work = try Self.id("Work VPN", in: demo), backup = try Self.id("Backup Site", in: demo), dataCentre = try Self.id("Data Centre", in: demo)
@@ -214,18 +235,40 @@ struct DemoModeTests {
         let checks = try #require(demo.checks)
         await checks.run(try #require(checks.checks.first))
         #expect(await checks.delete(try #require(checks.checks.first)) == nil)
-        _ = await demo.removeHelper(ledgerPolicy: .proceedWithOutstanding)
-        _ = await demo.installHelper()
+        // The helper stays while a VPN uses it.
+        for profile in demo.profiles { await demo.disconnect(profile.id) }
+        #expect(await eventually { demo.profiles.allSatisfy { demo.runtimeStates[$0.id]?.attemptID == nil } })
+        #expect(await demo.removeHelper(ledgerPolicy: .requireEmpty) == .removed)
         await demo.refreshHelperStatus()
+        if case .ready = demo.helperStatus { Issue.record("the example helper is still there") }
+        #expect(await demo.installHelper() == .submitted)
+        await demo.refreshHelperStatus()
+        if case .ready = demo.helperStatus {} else { Issue.record("the example helper did not come back") }
+        // Not offered in this state, so called directly.
+        demo.dependencies.helperStatusSource.openSystemSettings()
+
+        await demo.setOpensAtLogin(true)
+        #expect(demo.loginItemStatus == .on)
+        await demo.setOpensAtLogin(false)
+        #expect(demo.loginItemStatus == .off)
+        demo.openLoginItemSettings()
+
         guard case .file(let certificate) = demo.dependencies.systemActions.certificateFile() else {
             Issue.record("the demo offers no example certificate")
             return
         }
         #expect(certificate.path.hasPrefix(w.place.path))
+        let change = ProfileEditor(model: demo, mode: .edit(work))
+        await change.importClientIdentity(from: certificate, passphrase: SecretBytes(copying: [0x78]))?.value
+        let identity = try #require(change.draft.openConnect?.clientIdentityID)
+        #expect(await change.save())
+        #expect(await eventually { demo.certificateDetails[identity]?.name == "Alex Example" })
+        demo.dependencies.systemActions.openNotificationSettings()
         #expect(demo.dependencies.systemActions.reportDestination(suggestedName: "report") == nil)
 
         let after = try (files(), own.backend.operations, own.helper.calls.count, own.status.registerCount, own.status.observeCount)
         #expect(after.0 == before.0 && after.1 == before.1 && after.2 == before.2 && after.3 == before.3 && after.4 == before.4)
+        #expect(loginItem.log == loginCalls && own.status.openSettingsCount == settingsOpened && actions.calls == 0)
         await w.cleanUp()
     }
 
@@ -310,13 +353,40 @@ struct DemoModeTests {
         let place = try Self.place()
         defer { try? FileManager.default.removeItem(at: place) }
         let cleaning = Task.detached {
-            while !Task.isCancelled { DemoFolder.removeLeftOvers(in: place) }
+            while !Task.isCancelled {
+                DemoFolder.removeLeftOvers(in: place)
+                await Task.yield()
+            }
         }
-        let made = try await Task.detached { try (0..<200).map { _ in try DemoFolder(in: place) } }.value
+        let made = try await Task.detached {
+            var made: [DemoFolder] = []
+            for _ in 0..<100 { made.append(try await DemoFolder.make(in: place, limit: .seconds(20))) }
+            return made
+        }.value
         cleaning.cancel()
         await cleaning.value
         #expect(made.allSatisfy { FileManager.default.fileExists(atPath: $0.url.path) })
         #expect(Self.folders(in: place).count == made.count)
+    }
+
+    @Test("while another app is busy with the folders, demo mode waits without holding the app up, then says that it cannot start")
+    func foldersAreBusy() async throws {
+        let w = try await World()
+        // Makes the root.
+        try DemoFolder(in: w.place).remove()
+        let lock = open(w.place.appendingPathComponent(DemoFolder.rootName + "/lock").path, O_RDWR)
+        #expect(lock >= 0 && flock(lock, LOCK_EX | LOCK_NB) == 0)
+        let turning = Task { await w.shown.turnOn() }
+        #expect(await eventually { w.shown.phase == .turningOn })
+        // The main actor is free: this runs while it waits.
+        for _ in 0..<10 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(w.shown.phase == .turningOn)
+        await turning.value
+        #expect(w.shown.phase == .off && w.shown.problem == .examples && !w.own.model.notifications.isHolding)
+        close(lock)
+        await w.shown.turnOn()
+        #expect(w.shown.phase == .on)
+        await w.cleanUp()
     }
 
     // MARK: Settings and scenes
@@ -340,6 +410,8 @@ struct DemoModeTests {
         }
         #expect(scenes.components(separatedBy: "(model:").count == 5 && !scenes.contains("appDelegate.model"))
         for scene in ["MenuBarExtra", "Window"] { #expect(scenes.components(separatedBy: scene + (scene == "Window" ? "(" : " {")).count == 2) }
+        // `zeovpn` and the end of the app belong to the user's own VPNs.
+        #expect(app.contains("AppControlEndpoint.start(model: model,") && app.contains("AppControlEndpoint.shutDown(model: model,"))
         #expect(!["WindowGroup", "Settings {", "DocumentGroup"].contains(where: scenes.contains))
     }
 }

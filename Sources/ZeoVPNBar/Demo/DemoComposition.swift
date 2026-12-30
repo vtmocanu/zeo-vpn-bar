@@ -35,7 +35,7 @@ final class Demo {
 enum DemoComposition {
     @MainActor
     static func start(in place: URL = FileManager.default.temporaryDirectory, quit: DemoQuit) async throws -> Demo {
-        let folder = try DemoFolder(in: place)
+        let folder = try await DemoFolder.make(in: place)
         do {
             let examples = try DemoExamples()
             let paths = ProfileStorePaths(baseDirectory: folder.url)
