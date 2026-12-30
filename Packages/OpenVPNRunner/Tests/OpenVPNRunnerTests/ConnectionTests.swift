@@ -292,6 +292,29 @@ final class ConnectionTests {
         if works { #expect(client.waitForConnection() != nil) } else { #expect(client.waitForEnd() == .serverCertificate) }
     }
 
+    /// OpenSSL's level 2: an RSA key of 1024 bits is too short, and SHA-1 is no
+    /// signature any more.
+    @Test(arguments: ["short-server", "sha1-server"])
+    func aWeakServerCertificateIsRefused(certificate: String) throws {
+        let server = try TestServer(keys, certificate: certificate, options: ["tls-cipher DEFAULT:@SECLEVEL=0"])
+        defer { server.stop() }
+        let client = try Client(keys, server)
+        defer { client.finish() }
+        #expect(client.waitForEnd() == .serverCertificate)
+    }
+
+    @Test func aWeakOwnCertificateIsNamed() throws {
+        let server = try TestServer(keys)
+        defer { server.stop() }
+        let (certificate, key) = (try keys.text("short-client.crt"), try keys.bytes("short-client.key"))
+        let client = try Client(keys, server) {
+            $0.clientCertificate = certificate
+            $0.clientKey = SecretBytes(copying: key)
+        }
+        defer { client.finish() }
+        #expect(client.waitForEnd() == .clientCertificate)
+    }
+
     @Test func aForeignClientCertificateIsRefusedByTheServer() throws {
         let server = try TestServer(keys)
         defer { server.stop() }
@@ -355,6 +378,17 @@ final class ConnectionTests {
         #expect(client.waitForConnection() != nil)
         server.restart()
         #expect(client.waitForSecondConnection())
+        #expect(client.networkReports == 1)
+    }
+
+    @Test func aReconnectWithOtherSettingsEnds() throws {
+        let server = try TestServer(keys, options: ["explicit-exit-notify 1"])
+        defer { server.stop() }
+        let client = try Client(keys, server)
+        defer { client.finish() }
+        #expect(client.waitForConnection() != nil)
+        try server.reload(adding: "push \"route 203.0.113.0 255.255.255.0\"")
+        #expect(client.waitForEnd() == .settingsChanged)
         #expect(client.networkReports == 1)
     }
 

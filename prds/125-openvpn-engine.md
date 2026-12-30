@@ -281,7 +281,10 @@ M1 and M2 share no files except `Package.swift` and can run side by side. M4 and
 
 ## Open points
 
-- Which fixture server (M1), and whether the new OpenSSL accepts very old certificates at its normal security level. Zeo does not lower that level; if Profile C needs it, the user decides then.
+- **Old certificates, for the user to decide if it comes up.** The runner uses OpenSSL's normal level 2 for certificates. The library alone would lower it to 1; the runner sets it back. Two kinds that old VPNs may have are then refused, for the server and for the user's own certificate:
+  - An RSA key of 1024 bits. Level 1 would accept it.
+  - A certificate signed with SHA-1, except the authority's own. OpenSSL 3 refuses it at level 1, too, and the library is built without the level below.
+  - The user sees "server certificate not accepted" or "client certificate rejected". The administrator has to issue new certificates.
 - The signature of the library's release tag is good. It was made on 2026-12-22 with the signing subkey `9F29547C78504DBD031DD3788876DD803369EF14` of the key `690DB606E838182FA8F9018C755A3AB945307622`, fetched from keys.openpgp.org. The GitHub account of the release's tagger lists the same key ID, `755A3AB945307622`. OpenVPN's own signature page names only another key, the one for its 2.x source packages, so there is no official page that confirms this one. The contents of GitHub's archive for this tag are the same as the signed commit. Sources for the pin file, downloaded on 2026-12-30:
 
   | Part | Version | SHA-256 of the archive | Checked against |

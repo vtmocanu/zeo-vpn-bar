@@ -20,9 +20,10 @@ import VPNCore
         #expect(!report.wantsAllTraffic)
     }
 
-    @Test func aDefaultRouteIsReportedAndNotApplied() throws {
+    @Test(arguments: [("0.0.0.0", 0, false), ("0.0.0.0", 1, false), ("128.0.0.0", 1, false), ("2000::", 3, true)])
+    func aRouteToMostOfTheInternetIsReportedAndNotApplied(network: String, prefix: Int, isIPv6: Bool) throws {
         var value = collector()
-        #expect(value.route("0.0.0.0", prefix: 0, isIPv6: false, isExcluded: false))
+        #expect(value.route(network, prefix: prefix, isIPv6: isIPv6, isExcluded: false))
         let report = try value.report()
         #expect(report.wantsAllTraffic)
         #expect(report.metadata.ipv4SplitInclude.map(\.rawValue) == ["198.51.100.0/24"])
