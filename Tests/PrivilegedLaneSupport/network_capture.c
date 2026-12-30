@@ -58,14 +58,22 @@ struct zeovpn_lane_capture *zeovpn_lane_capture_open_lan_probe_egress(const char
     return capture_open(name, 3, MODE_PROBE_EGRESS);
 }
 
+/* PRD #53's bound sockets: filter 4, everything outbound to the case's own
+ * destinations, on any up interface except loopback. */
+struct zeovpn_lane_capture *zeovpn_lane_capture_open_bound_check(const char *name, unsigned index) {
+    if (probe_identity(name, index, 0)) return 0;
+    return capture_open(name, 4, MODE_PROBE_EGRESS);
+}
+
 static struct zeovpn_lane_capture *capture_open(const char *name, int filter_id, int mode) {
     static const char *const expressions[] = {
         "port 53",
         "dst net 203.0.113.48/28",
         "arp or (udp and dst port 7 and dst net 192.0.2.0/24)",
         "udp and dst port 7 and dst net 192.0.2.0/24",
+        "dst net 198.51.100.0/24 or dst net 203.0.113.0/24 or dst host 192.0.2.200 or dst host 192.0.2.201",
     };
-    if (filter_id < 0 || filter_id > 3) { errno = EINVAL; return 0; }
+    if (filter_id < 0 || filter_id > 4) { errno = EINVAL; return 0; }
     const char *expression = expressions[filter_id];
     if (getuid() != 0 || geteuid() != 0) { errno = EPERM; return 0; }
     if (!name || !*name || strnlen(name, IFNAMSIZ) >= IFNAMSIZ) { errno = EINVAL; return 0; }

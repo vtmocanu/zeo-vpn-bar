@@ -64,6 +64,8 @@ let package = Package(
                 "FixtureDNSRecord", "FixtureDNSActivationStore", "DNSPilotAdminCore",
                 // Measurement 18's interception check: the session broker's own.
                 "SessionBrokerCore", "SessionBrokerRuntime",
+                // PRD #53's root case runs the product's own checks.
+                "LocalChecks",
                 .product(name: "PrivilegedLaneProtocol", package: "PrivilegedLaneProtocol"),
             ],
             path: "Tests/PrivilegedLane",
