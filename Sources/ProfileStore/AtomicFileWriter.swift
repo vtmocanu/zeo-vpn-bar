@@ -14,6 +14,7 @@ struct AtomicFileWriter: Sendable {
         case afterTempWrite
         case beforeRename
         case afterRename
+        case directorySync
     }
 
     /// Test-only fault injection. Nil in production.
@@ -69,11 +70,17 @@ struct AtomicFileWriter: Sendable {
             POSIXFile.remove(temp)
             throw error
         }
-        try POSIXFile.fsyncDirectory(directory)
+        try syncDirectory(directory)
 
         if let backup, !preserveExistingPrimaryAsBackup {
             try installFile(data, at: backup, directory: directory)
         }
+    }
+
+    /// Makes a rename in `directory` durable.
+    func syncDirectory(_ directory: URL) throws {
+        try failureHook?(.directorySync)
+        try POSIXFile.fsyncDirectory(directory)
     }
 
     /// Copies bytes into a same-directory location via temp + rename + dir fsync.

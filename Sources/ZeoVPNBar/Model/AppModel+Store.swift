@@ -248,9 +248,11 @@ extension AppModel {
     /// Creates or updates a profile from a draft that already validated.
     /// Create mints a new profile ID; edit keeps the existing profile ID.
     /// `onStored` gets the exact profile once it is written. With `expected`
-    /// an edit is refused if the stored settings are no longer those.
+    /// an edit is refused if the stored settings are no longer those. A caller
+    /// that can save again passes the same `newID` each time: a save that was
+    /// reported as failed can have stored the profile.
     func save(
-        _ draft: ProfileDraft, mode: ProfileEditorMode, expecting expected: VPNProfile? = nil,
+        _ draft: ProfileDraft, mode: ProfileEditorMode, newID: ProfileID = ProfileID(), expecting expected: VPNProfile? = nil,
         onStored: (VPNProfile) -> Void = { _ in }
     ) async -> ProfileSaveOutcome {
         if let block = profileEditingBlock { return .failed(.profileEditingBlocked(block)) }
@@ -284,7 +286,7 @@ extension AppModel {
             switch mode {
             case .create:
                 profile = try VPNProfile(
-                    id: ProfileID(),
+                    id: newID,
                     displayName: draft.displayName,
                     backend: draft.backend,
                     endpoints: endpoints,
@@ -337,6 +339,10 @@ extension AppModel {
             }
             await reloadLists()
             return .saved(profile.id)
+        } catch ProfileStoreError.savedNotSynced {
+            // The new version is the one in use, so it is shown.
+            await reloadLists()
+            return .failed(.profileStore(.savedNotSynced))
         } catch let error as ProfileStoreError {
             await reloadReadiness()
             return .failed(.profileStore(error))

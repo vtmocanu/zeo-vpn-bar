@@ -45,15 +45,8 @@ public actor ProfileStore {
     private(set) var manifest = CleanupManifest() { didSet { revision &+= 1 } }
     /// Advanced by every change of what ``listing()`` answers from.
     private var revision: UInt64 = 0
-    /// A write that failed when it is not known which file it left behind.
-    private var unconfirmedWrite: UnconfirmedWrite? { didSet { revision &+= 1 } }
-
-    private struct UnconfirmedWrite {
-        /// What the file held before; nil if there was none.
-        let before: Data?
-        let after: Data
-        let catalogAfter: ProfileCatalog
-    }
+    private var profilesWrite = WriteTracker<ProfileCatalog>() { didSet { revision &+= 1 } }
+    private var manifestWrite = WriteTracker<CleanupManifest>() { didSet { revision &+= 1 } }
     /// See ``endUse()``.
     private var closed = false
     /// True when the manifest on disk failed to decode; the corrupt file is kept
@@ -149,7 +142,7 @@ public actor ProfileStore {
         let found = try POSIXFile.read(at: paths.profilesFile, cap: ProfileStoreLimits.maximumProfilesFileBytes)
         // From here on the catalog is the one in the file, or the store is in
         // recovery. After a read that fails, a failed write stays unconfirmed.
-        defer { unconfirmedWrite = nil }
+        defer { profilesWrite = WriteTracker() }
         switch found {
         case .missing:
             catalog = ProfileCatalog()
@@ -227,6 +220,7 @@ public actor ProfileStore {
     /// unreadable manifest sets `manifestCorrupt` (recovery) with the on-disk
     /// bytes left byte-identical; it never fails the whole store.
     private func loadManifest() {
+        manifestWrite = WriteTracker()
         let outcome: POSIXFile.ReadOutcome
         do {
             outcome = try POSIXFile.read(at: paths.manifestFile, cap: ProfileStoreLimits.maximumManifestFileBytes)
@@ -259,6 +253,7 @@ public actor ProfileStore {
     public func profiles() throws -> [VPNProfile] {
         try requireLoaded()
         try requireReady()
+        try resolveManifestWrite()
         let tombstoned = Set(manifest.entries.map(\.profileID.rawValue))
         return catalog.profiles.filter { !tombstoned.contains($0.id.rawValue) }
     }
@@ -299,11 +294,11 @@ public actor ProfileStore {
         try requireLoaded()
         try requireReady()
         try confirmLastWrite()
+        try resolveManifestWrite()
         guard !manifest.isTombstoned(profile.id) else { throw ProfileStoreError.profileDeletionPending }
         var next = catalog
         try next.upsert(profile)
         try persistProfiles(next)
-        catalog = next
         if let identity = profile.clientIdentityID {
             unsavedImports.remove(identity)
         }
@@ -319,6 +314,11 @@ public actor ProfileStore {
         try requireReady()
         try confirmLastWrite()
         guard let stored = catalog.profiles.first(where: { $0.id == expected.id }) else { throw ProfileStoreError.profileNotFound }
+        // The same change again, after it was written but not confirmed.
+        if profilesWrite.needsSync, try change(stored) == stored {
+            try syncProfiles()
+            return stored
+        }
         guard stored.hasSameSettings(as: expected) else { throw ProfileStoreError.profileChanged }
         let changed = try change(stored)
         guard changed.id == stored.id else { throw ProfileStoreError.profileChanged }
@@ -342,18 +342,10 @@ public actor ProfileStore {
         let renamed = try stored.renamed(to: displayName)
         var next = catalog
         try next.upsert(renamed)
-        let attempt = UnconfirmedWrite(before: try primaryBytes(), after: try ProfilesCodec.encode(next), catalogAfter: next)
+        let before = try primaryBytes()
         guard try admit(profiles()) else { return nil }
-        do {
-            try persistProfiles(next)
-        } catch {
-            // The write can fail after the new file is in place. The next save
-            // must not then put the old name back.
-            unconfirmedWrite = attempt
-            try? confirmLastWrite()
-            throw error
-        }
-        catalog = next
+        // Any failure is reported, also one after the new name is in place.
+        if case .failure(let failure) = try installProfiles(next, over: before) { throw failure.cause }
         return renamed
     }
 
@@ -361,18 +353,45 @@ public actor ProfileStore {
     /// Throws while it cannot tell; until then nothing may be written, because
     /// it would be based on a catalog that may not be the stored one.
     private func confirmLastWrite() throws {
-        guard let write = unconfirmedWrite else { return }
-        let found = try primaryBytes()
-        if found == write.after {
-            catalog = write.catalogAfter
-        } else if found != write.before {
-            throw ProfileStoreError.writeVerificationFailed
-        }
-        unconfirmedWrite = nil
+        guard profilesWrite.open != nil, let written = try profilesWrite.resolve(primaryBytes) else { return }
+        catalog = written
+        // The file from before the migration is already in the backup.
+        pendingMigrationBackup = false
+    }
+
+    /// The same for the cleanup manifest.
+    private func resolveManifestWrite() throws {
+        guard manifestWrite.open != nil, let written = try manifestWrite.resolve(manifestBytes) else { return }
+        manifest = written
+    }
+
+    /// Makes a profiles file that is in place durable. Nothing that the version
+    /// before it still needs may be removed until this has succeeded.
+    func syncProfiles() throws {
+        try confirmLastWrite()
+        guard profilesWrite.needsSync else { return }
+        try profilesWrite.confirm { try writer.syncDirectory(paths.storeDirectory) }
+    }
+
+    /// Makes the cleanup records durable. A recorded deletion may remove
+    /// credentials only after this has succeeded.
+    public func syncCleanupRecords() throws {
+        try requireLoaded()
+        try requireManifestReady()
+        guard manifestWrite.needsSync else { return }
+        try manifestWrite.confirm { try writer.syncDirectory(paths.storeDirectory) }
     }
 
     private func primaryBytes() throws -> Data? {
-        switch try POSIXFile.read(at: paths.profilesFile, cap: ProfileStoreLimits.maximumProfilesFileBytes) {
+        try bytes(of: paths.profilesFile, cap: ProfileStoreLimits.maximumProfilesFileBytes)
+    }
+
+    private func manifestBytes() throws -> Data? {
+        try bytes(of: paths.manifestFile, cap: ProfileStoreLimits.maximumManifestFileBytes)
+    }
+
+    private func bytes(of file: URL, cap: Int) throws -> Data? {
+        switch try POSIXFile.read(at: file, cap: cap) {
         case .missing: return nil
         case .data(let data): return data
         case .oversize, .notRegularFile: throw ProfileStoreError.writeVerificationFailed
@@ -392,12 +411,10 @@ public actor ProfileStore {
         var nextManifest = manifest
         nextManifest.record(profileID: id, steps: cleanupSteps)
         try persistManifest(nextManifest)
-        manifest = nextManifest
 
         var nextCatalog = catalog
         nextCatalog.remove(id)
         try persistProfiles(nextCatalog)
-        catalog = nextCatalog
     }
 
     // MARK: Cleanup manifest (advanced by M6)
@@ -411,7 +428,6 @@ public actor ProfileStore {
             throw ProfileStoreError.profileNotFound
         }
         try persistManifest(next)
-        manifest = next
     }
 
     /// Completes a cleanup entry. This is the tombstone-first completion side:
@@ -427,12 +443,12 @@ public actor ProfileStore {
             var nextCatalog = catalog
             nextCatalog.remove(profileID)
             try persistProfiles(nextCatalog)
-            catalog = nextCatalog
         }
+        // Also when an earlier call removed the profile but could not confirm it.
+        try syncProfiles()
         var next = manifest
         next.removeEntry(profileID: profileID)
         try persistManifest(next)
-        manifest = next
     }
 
     public func pendingCleanups() throws -> [CleanupEntry] {
@@ -450,6 +466,7 @@ public actor ProfileStore {
     // MARK: Live-lease ledger (M6 write-ahead)
 
     /// Durably records a helper lease create intent BEFORE the create is sent.
+    /// Throws after every failed write, also if the record is in the file.
     ///
     /// Requires the profile to exist and not be tombstoned. Idempotent for an
     /// identical pair; an operation ID already recorded for another profile is
@@ -461,14 +478,13 @@ public actor ProfileStore {
         guard !manifest.isTombstoned(profileID) else { throw ProfileStoreError.profileDeletionPending }
         guard catalog.contains(profileID) else { throw ProfileStoreError.profileNotFound }
         let intent = LeaseIntent(profileID: profileID, operation: operation)
-        if manifest.leaseIntents.contains(intent) { return }
+        if manifest.leaseIntents.contains(intent) { return try syncCleanupRecords() }
         guard manifest.leaseIntents.count < ManifestContract.maximumLeaseIntents else {
             throw ProfileStoreError.leaseIntentLimitExceeded
         }
         var next = manifest
         guard next.recordIntent(intent) else { throw ProfileStoreError.leaseIntentConflict }
-        try persistManifest(next)
-        manifest = next
+        if case .failure(let failure) = try installManifest(next) { throw failure.cause }
     }
 
     /// Clears a lease intent after the runtime confirmed the lease is gone.
@@ -478,11 +494,10 @@ public actor ProfileStore {
         try requireLoaded()
         try requireManifestReady()
         let intent = LeaseIntent(profileID: profileID, operation: operation)
-        guard manifest.leaseIntents.contains(intent) else { return }
+        guard manifest.leaseIntents.contains(intent) else { return try syncCleanupRecords() }
         var next = manifest
         next.clearIntent(intent)
         try persistManifest(next)
-        manifest = next
     }
 
     /// Every outstanding lease intent, for live and tombstoned profiles alike.
@@ -527,7 +542,8 @@ public actor ProfileStore {
             break
         }
 
-        try persistManifest(restored)
+        try writeManifest(restored)
+        manifestWrite.wrote()
         manifest = restored
         manifestCorrupt = false
     }
@@ -550,6 +566,7 @@ public actor ProfileStore {
         try requireLoaded()
         guard manifestCorrupt else { throw ProfileStoreError.notInRecovery }
         try POSIXFile.removeIfPresent(paths.manifestFile)
+        manifestWrite.wrote()
         manifest = CleanupManifest()
         manifestCorrupt = false
     }
@@ -618,7 +635,8 @@ public actor ProfileStore {
         }
 
         pendingMigrationBackup = false
-        try persistProfiles(restored)
+        try writeProfiles(restored)
+        profilesWrite.wrote()
         catalog = restored
         recovery = nil
     }
@@ -645,13 +663,86 @@ public actor ProfileStore {
         }
         guard recovery != nil else { throw ProfileStoreError.notInRecovery }
         try POSIXFile.removeIfPresent(paths.profilesFile)
+        profilesWrite.wrote()
         catalog = ProfileCatalog()
         recovery = nil
     }
 
     // MARK: Persistence
 
-    private func persistProfiles(_ catalog: ProfileCatalog) throws {
+    /// A write that threw.
+    private struct WriteFailure: Error {
+        enum Outcome { case notStored, notSynced, unknown }
+        let cause: any Error
+        /// Nil if the change is stored after all: only a later step failed,
+        /// such as the copy to the backup.
+        let outcome: Outcome?
+
+        /// For a caller that asks only whether the change is stored.
+        func throwUnlessStored() throws {
+            switch outcome {
+            case nil: return
+            case .notStored: throw cause
+            case .notSynced: throw ProfileStoreError.savedNotSynced
+            case .unknown: throw ProfileStoreError.writeOutcomeUnknown
+            }
+        }
+    }
+
+    private func persistProfiles(_ next: ProfileCatalog) throws {
+        if case .failure(let failure) = try installProfiles(next, over: primaryBytes()) { try failure.throwUnlessStored() }
+    }
+
+    private func persistManifest(_ next: CleanupManifest) throws {
+        if case .failure(let failure) = try installManifest(next) { try failure.throwUnlessStored() }
+    }
+
+    /// Writes the catalog; afterwards the one in memory is the one in the file,
+    /// or the write stays open in ``profilesWrite``. `before` is what the file
+    /// holds now.
+    private func installProfiles(_ next: ProfileCatalog, over before: Data?) throws -> Result<Void, WriteFailure> {
+        let attempt = WriteTracker.Attempt(before: before, after: try ProfilesCodec.encode(next), value: next)
+        do {
+            try writeProfiles(next)
+            catalog = next
+            profilesWrite.wrote()
+            return .success(())
+        } catch {
+            profilesWrite.failed(attempt)
+            return .failure(Self.failure(error, isInPlace: {
+                try confirmLastWrite()
+                return try primaryBytes() == attempt.after
+            }, sync: syncProfiles))
+        }
+    }
+
+    private func installManifest(_ next: CleanupManifest) throws -> Result<Void, WriteFailure> {
+        let attempt = WriteTracker.Attempt(before: try manifestBytes(), after: try CleanupManifestCodec.encode(next), value: next)
+        do {
+            try writeManifest(next)
+            manifest = next
+            manifestWrite.wrote()
+            return .success(())
+        } catch {
+            manifestWrite.failed(attempt)
+            return .failure(Self.failure(error, isInPlace: {
+                try resolveManifestWrite()
+                return try manifestBytes() == attempt.after
+            }, sync: syncCleanupRecords))
+        }
+    }
+
+    private static func failure(_ cause: any Error, isInPlace: () throws -> Bool, sync: () throws -> Void) -> WriteFailure {
+        do {
+            guard try isInPlace() else { return WriteFailure(cause: cause, outcome: .notStored) }
+        } catch {
+            return WriteFailure(cause: cause, outcome: .unknown)
+        }
+        do { try sync() } catch { return WriteFailure(cause: cause, outcome: .notSynced) }
+        return WriteFailure(cause: cause, outcome: nil)
+    }
+
+    private func writeProfiles(_ catalog: ProfileCatalog) throws {
         let data = try ProfilesCodec.encode(catalog)
         try writer.writeAtomically(
             data,
@@ -669,7 +760,7 @@ public actor ProfileStore {
         pendingMigrationBackup = false
     }
 
-    private func persistManifest(_ manifest: CleanupManifest) throws {
+    private func writeManifest(_ manifest: CleanupManifest) throws {
         let data = try CleanupManifestCodec.encode(manifest)
         try writer.writeAtomically(
             data,
@@ -708,6 +799,7 @@ public actor ProfileStore {
 
     func requireManifestReady() throws {
         guard !manifestCorrupt else { throw ProfileStoreError.manifestRecoveryRequired }
+        try resolveManifestWrite()
     }
 
     /// Whether the backup exists AND decodes, so `backupAvailable` reflects a

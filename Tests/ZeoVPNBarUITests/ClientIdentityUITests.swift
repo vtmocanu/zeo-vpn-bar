@@ -476,7 +476,7 @@ struct ClientIdentityUITests {
         #expect(FileManager.default.fileExists(atPath: paths.identityFile(old).path))
     }
 
-    @Test("dismissal during an after-rename failure preserves both copies until the startup catalog decides")
+    @Test("dismissal during a save that is in place but not confirmed keeps both copies until the startup catalog decides")
     func indeterminateSaveDismissal() async throws {
         let old = ClientIdentityID()
         let profile = try VPNProfile(displayName: "Profile A", backend: .openConnect,
@@ -488,7 +488,7 @@ struct ClientIdentityUITests {
         let gate = M8IdentityGate()
         defer { gate.open() }
         let store = ProfileStore(paths: paths, migrators: [], writer: AtomicFileWriter(failureHook: { phase in
-            if phase == .afterRename { gate.wait(); throw ProfileStoreError.ioFailure(code: 5) }
+            if phase == .directorySync { gate.wait(); throw ProfileStoreError.ioFailure(code: 5) }
         }))
         let (_, model) = Self.observedModel(paths: paths, store: store)
         await model.start()
@@ -501,10 +501,10 @@ struct ClientIdentityUITests {
         await editor.discard()
         gate.open()
         #expect(await saving.value == false)
-        #expect(editor.formMessage == .profileStore(.ioFailure(code: 5)))
+        #expect(editor.formMessage == .profileStore(.savedNotSynced))
         #expect(model.identityCleanupFailures.isEmpty)
-        #expect(try await store.profile(id: profile.id)?.clientIdentityID == old)
-        #expect(try await store.removeUnreferencedClientIdentities().isEmpty)
+        #expect(try await store.profile(id: profile.id)?.clientIdentityID == new)
+        await #expect(throws: ProfileStoreError.savedNotSynced) { try await store.removeUnreferencedClientIdentities() }
         for identity in [old, new] { #expect(FileManager.default.fileExists(atPath: paths.identityFile(identity).path)) }
         let restarted = ProfileStore(paths: paths)
         try await restarted.load()

@@ -1,6 +1,7 @@
 import CredentialStore
 import Foundation
 import PrivilegedIPC
+import os
 import Testing
 import VPNCore
 import VPNRuntime
@@ -228,8 +229,8 @@ func aCatalogWriteFailureDuringDeleteProceedsFromTheRecordedEntry() async throws
     #expect(try await reloaded.profileStore.profiles().isEmpty)
 }
 
-/// The record's write can fail before its file is in place or after. Either
-/// way a restart must not delete a profile whose deletion was refused.
+/// The record's write can fail before its file is in place, which refuses the
+/// deletion, or after, which carries it out.
 @Test("a deletion reported as failed is not carried out by the next start", .timeLimit(.minutes(1)), arguments: [false, true])
 func aRefusedDeletionStaysRefusedAfterARestart(isInPlace: Bool) async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
@@ -244,12 +245,61 @@ func aRefusedDeletionStaysRefusedAfterARestart(isInPlace: Bool) async throws {
     fault.arm(failingWrite: 1)
     var refused = false
     do { try await h.coordinator.deleteProfile(id: a.id) } catch { refused = true }
+    #expect(refused == !isInPlace)
     #expect(try await h.profileStore.profiles().map(\.id) == (refused ? [a.id] : []))
 
     let next = try await h.restarted()
     try await next.coordinator.resumeCleanup()
     #expect(try await next.profileStore.profiles().map(\.id) == (refused ? [a.id] : []))
     #expect(next.backend.itemCount == (refused ? 1 : 0))
+}
+
+@Test("a deletion whose record is not durable removes nothing until it is", .timeLimit(.minutes(1)))
+func anUnconfirmedDeletionRemovesNothing() async throws {
+    let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
+    let failing = OSAllocatedUnfairLock(initialState: false)
+    let h = try await RuntimeHarness.make(profiles: [a], slots: [login]) { paths in
+        ProfileStore(paths: paths, migrators: [], writer: AtomicFileWriter(failureHook: { phase in
+            if phase == .directorySync, failing.withLock({ $0 }) { throw ProfileStoreError.ioFailure(code: EIO) }
+        }))
+    }
+    try await h.saveCredential(RuntimeFixtures.secretA, profileID: a.id, slot: login)
+    failing.withLock { $0 = true }
+    await #expect(throws: RuntimeError.profileStore(.savedNotSynced)) { try await h.coordinator.deleteProfile(id: a.id) }
+    await #expect(throws: RuntimeError.profileStore(.savedNotSynced)) { try await h.coordinator.retryCleanup(profileID: a.id) }
+    #expect(h.backend.itemCount == 1)
+    #expect(try await h.profileStore.cleanupEntries().map(\.profileID) == [a.id])
+
+    failing.withLock { $0 = false }
+    try await h.coordinator.retryCleanup(profileID: a.id)
+    #expect(h.backend.itemCount == 0)
+    #expect(try await h.restarted().profileStore.profiles().isEmpty)
+    #expect(try await h.profileStore.cleanupEntries().isEmpty)
+}
+
+@Test("while it cannot be read whether a deletion was recorded, nothing is removed and nothing connects", .timeLimit(.minutes(1)))
+func anUnknownDeletionRemovesNothing() async throws {
+    let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
+    let hidden = OSAllocatedUnfairLock<String?>(initialState: nil)
+    let h = try await RuntimeHarness.make(profiles: [a], slots: [login]) { paths in
+        ProfileStore(paths: paths, migrators: [], writer: AtomicFileWriter(failureHook: { phase in
+            guard phase == .afterRename, let path = hidden.withLock({ $0 }) else { return }
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: path)
+            throw ProfileStoreError.ioFailure(code: EIO)
+        }))
+    }
+    try await h.saveCredential(RuntimeFixtures.secretA, profileID: a.id, slot: login)
+    let path = h.paths.manifestFile.path
+    hidden.withLock { $0 = path }
+    await #expect(throws: RuntimeError.profileStore(.writeOutcomeUnknown)) { try await h.coordinator.deleteProfile(id: a.id) }
+    hidden.withLock { $0 = nil }
+    await #expect(throws: RuntimeError.self) { try await h.coordinator.connect(profileID: a.id) }
+    #expect(h.backend.itemCount == 1)
+
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+    try await h.coordinator.resumeCleanup()
+    #expect(h.backend.itemCount == 0)
+    #expect(try await h.profileStore.profiles().isEmpty)
 }
 
 /// W1: a deletion that cannot be recorded is abandoned; the attempt it ended

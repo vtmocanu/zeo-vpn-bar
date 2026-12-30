@@ -263,6 +263,8 @@ enum UIText {
         case .profileChanged: return "The profile was changed meanwhile, so nothing was saved."
         case .ioFailure(let code): return "A file operation failed (error \(code))."
         case .writeVerificationFailed: return "The saved file could not be verified."
+        case .writeOutcomeUnknown: return "A file operation failed, and Zeo cannot tell whether the change was stored. Try again."
+        case .savedNotSynced: return "The change is in place, but macOS did not confirm that it is stored. It could be lost if the Mac loses power. Try again."
         case .manifestCorrupt: return "Cleanup records are damaged."
         case .profileDeletionPending: return "This profile is pending deletion."
         case .leaseIntentLimitExceeded: return "Too many helper lease records are outstanding."

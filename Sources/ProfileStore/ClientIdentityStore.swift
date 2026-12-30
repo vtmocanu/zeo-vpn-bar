@@ -175,6 +175,7 @@ extension ProfileStore {
     public func removeClientIdentity(_ identity: ClientIdentityID) throws {
         try requireLoaded()
         try requireReady()
+        try syncProfiles()
         if let holder = catalog.profile(referencing: identity), !manifest.isTombstoned(holder.id) {
             throw ClientIdentityError.identityInUse
         }
@@ -212,6 +213,7 @@ extension ProfileStore {
         try requireLoaded()
         try requireReady()
         try requireManifestReady()
+        try syncProfiles()
 
         let fd = paths.identitiesDirectory.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else {
