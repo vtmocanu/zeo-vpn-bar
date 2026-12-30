@@ -13,6 +13,8 @@ struct PopoverView: View {
     @State private var session: PromptSession
     @State private var watcher: PopoverWindowWatcher
     private let probe: PopoverSignInProbe?
+    /// Why the line about shared addresses could not be turned off.
+    @State private var sameAddressesFailure: String?
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
 
@@ -50,6 +52,7 @@ struct PopoverView: View {
         // again nor with the next connection.
         .onDisappear {
             asksToQuit = false
+            sameAddressesFailure = nil
             session.clear(.dismissed)
         }
         .onChange(of: model.quitQuestion == nil) { asksToQuit = false }
@@ -101,7 +104,9 @@ struct PopoverView: View {
             confirmQuit: model.quitFromMenu,
             quitQuestion: asksToQuit ? model.quitQuestion : nil,
             keepsEditing: model.hasUnsavedChanges,
-            keepRunning: { asksToQuit = false }
+            keepRunning: { asksToQuit = false },
+            hideSameAddresses: { pair in Task { sameAddressesFailure = await model.hideSameAddresses(pair)?.text } },
+            sameAddressesFailure: sameAddressesFailure
         )
     }
 
@@ -155,6 +160,8 @@ struct PopoverContentView: View {
     var quitQuestion: String?
     var keepsEditing = false
     var keepRunning: () -> Void = {}
+    var hideSameAddresses: (SameAddressesDisplay.Pair) -> Void = { _ in }
+    var sameAddressesFailure: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -170,6 +177,31 @@ struct PopoverContentView: View {
                 Divider()
             }
             content
+            if let shared = display.sameAddresses {
+                Divider()
+                sameAddresses(shared)
+            }
+            if let hidden = display.hidden {
+                Divider()
+                Button { open(nil) } label: { Text(verbatim: hidden) }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                    .accessibilityHint("Opens the main window, which lists every VPN")
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+            }
+            if let failed = display.failedChecks {
+                Divider()
+                Button { open(.checks) } label: {
+                    Label { Text(verbatim: failed) } icon: { Image(systemName: "xmark.circle.fill").foregroundStyle(StatusColor.bad) }
+                }
+                .buttonStyle(.link)
+                .font(.caption)
+                .accessibilityLabel(Text(verbatim: failed))
+                .accessibilityHint("Opens the Checks page")
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+            }
             if let pending = display.pendingDeletions {
                 Divider()
                 Text(verbatim: pending)
@@ -196,6 +228,29 @@ struct PopoverContentView: View {
             }
         }
         .frame(width: Self.width)
+    }
+
+    private func sameAddresses(_ shared: SameAddressesDisplay) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: shared.text)
+            if let sameAddressesFailure {
+                Text(verbatim: "The line could not be turned off. " + sameAddressesFailure)
+                    .foregroundStyle(StatusColor.bad)
+            }
+            HStack(spacing: 16) {
+                Button("Details") { open(.profile(shared.details)) }
+                    .accessibilityLabel("Details about the shared addresses")
+                if let pair = shared.pair {
+                    Button("Don't show again") { hideSameAddresses(pair) }
+                        .accessibilityHint("Comes back when the shared addresses change")
+                }
+            }
+            .buttonStyle(.link)
+        }
+        .font(.caption)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
     }
 
     private var header: some View {
@@ -241,6 +296,13 @@ struct PopoverContentView: View {
                 Button("Add a VPN") { open(.newProfile) }
                     .buttonStyle(.borderedProminent)
                     .disabled(!display.canAddProfile)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(20)
+        case .allHidden:
+            VStack(spacing: 10) {
+                Text("All VPNs are hidden").font(.headline)
+                Button("Open Zeo VPN Bar") { open(nil) }
             }
             .frame(maxWidth: .infinity)
             .padding(20)

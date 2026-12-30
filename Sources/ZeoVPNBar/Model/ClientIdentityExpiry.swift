@@ -6,6 +6,7 @@ import ProfileStore
 /// wrong clock must not stop a connection that the gateway would accept.
 enum ClientIdentityExpiry: Equatable, Sendable {
     static let warningDays = 45
+    static let lastNoticeDays = 7
 
     /// No certificate details, or no expiry date in them.
     case unknown
@@ -39,6 +40,16 @@ enum ClientIdentityExpiry: Equatable, Sendable {
         switch self {
         case .unknown, .valid: false
         case .expires, .expiresToday, .expired: true
+        }
+    }
+
+    /// The notice that fits this moment. Nil when nothing expires soon, and
+    /// from the expiry on.
+    var notice: CertificateNotice.Stage? {
+        switch self {
+        case .unknown, .valid, .expired: nil
+        case .expires(let days, _): days <= Self.lastNoticeDays ? .withinWeek : .soon
+        case .expiresToday: .withinWeek
         }
     }
 

@@ -38,7 +38,7 @@ Acceptance examples:
 - HTTP, ICMP or scripted checks.
 - Known `Mock deviations`:
   - The profile groups and the summary across profiles on the Checks page (PRD #53).
-  - "Notify me when this starts failing" and the popover summary line (tracked in #55).
+  - "Notify me when this starts failing" (PRD #84) and the popover summary line (tracked in #55).
   - "Suggested from what this VPN reported" (it would turn gateway text into check targets; not scheduled), "failed 2 of the last 5 runs" (no run history is kept), the "Default route" check and the observed-facts panel (route checks are not scheduled).
 
 ## Modules and seams

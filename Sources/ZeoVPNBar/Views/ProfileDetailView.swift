@@ -22,11 +22,26 @@ struct ProfileDetailView: View {
         VStack(alignment: .leading, spacing: 16) {
             header
             statusCard
-                .background(ProfilePageProbe(model: model, profileID: profile.id, state: state))
-            CertificateWarningView(warning: model.certificateWarning(for: profile))
+                .background(ProfilePageProbe(
+                    model: model,
+                    content: .init(
+                        profileID: profile.id, state: state, stop: model.shownReconnect(profile.id)?.stop,
+                        isRepairing: details?.isReconnecting == true
+                    )
+                ))
+            if let warning = model.certificateWarning(for: profile) {
+                CertificateWarningView(warning: warning)
+                    .background(CertificateWarningProbe(model: model, content: .init(
+                        profileID: profile.id, certificate: AppModel.clientIdentity(profile.backendExtension), warning: warning
+                    )))
+            }
+            PopupSwitch(model: model, profileID: profile.id).id(profile.id)
             if let details {
                 let display = ConnectionDetailsDisplay(details, profileNames: profileNames)
                 ConnectionDetailsView(details: display)
+                #if ZEOVPN_ROUTE_SLICE
+                ForEach(model.sharedAddresses(of: profile.id)) { SharedAddressesView(shared: $0).pageCard() }
+                #endif
                 DiagnosticsView(lines: display.diagnostics).pageCard()
             }
             #if ZEOVPN_ROUTE_SLICE
@@ -60,7 +75,7 @@ struct ProfileDetailView: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 Button("Edit…", action: onEdit)
-                    .disabled(model.profileEditingBlock != nil)
+                    .disabled(model.profileEditingBlock != nil || model.renaming.contains(profile.id))
             }
             Text(verbatim: ProfileSummary.text(profile))
                 .foregroundStyle(.secondary)
@@ -96,6 +111,39 @@ struct ProfileDetailView: View {
         case .retrySave: await model.retryCredentialSave(profile.id)
         case .replaceSavedCredential: await model.replaceSavedCredential(profile.id)
         }
+    }
+}
+
+/// Whether the menu bar popup lists the profile while it is idle. Saved at once.
+struct PopupSwitch: View {
+    static let title = "Show in menu bar popup"
+    static let note = "When off, this VPN is hidden from the popup while it is idle."
+
+    let model: AppModel
+    let profileID: ProfileID
+    @State private var failure: UIMessage?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            // Follows the stored value, also after a failed change.
+            Toggle(Self.title, isOn: Binding(
+                get: { model.localPreferences?.isHiddenInPopup(profileID) != true },
+                set: { shows in Task { failure = await model.setHiddenInPopup(!shows, for: profileID) } }
+            ))
+            .disabled(model.localPreferences == nil)
+            .accessibilityHint(Self.note)
+            Text(verbatim: Self.note)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            if let failure {
+                Text(verbatim: SettingsDisplay.saveProblem(failure))
+                    .foregroundStyle(StatusColor.bad)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .pageCard()
     }
 }
 

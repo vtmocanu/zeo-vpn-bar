@@ -77,6 +77,8 @@ final class AppModel {
     var settledSidebar: SettledSidebar?
     /// The last read of the profiles succeeded.
     @ObservationIgnored var catalogIsCurrent = false
+    /// The store's revision of the last answer about the profiles that counted.
+    @ObservationIgnored var catalogRevision: UInt64 = 0
     /// Reads of the pending deletions: begun, and the latest one shown.
     @ObservationIgnored var cleanupReadsBegun: UInt64 = 0
     @ObservationIgnored var cleanupReadShown: UInt64 = 0
@@ -107,6 +109,14 @@ final class AppModel {
     var runtimeStateRevisions: [ProfileID: UInt64] = [:]
     var connectionDetails: [ProfileID: RuntimeConnectionDetails] = [:]
     @ObservationIgnored var detailsGeneration: [ProfileID: UInt64] = [:]
+    #if ZEOVPN_ROUTE_SLICE
+    /// The connected VPNs that have routes for the same addresses, also those
+    /// whose line the user turned off.
+    var routeOverlaps: [RouteOverlap] = []
+    @ObservationIgnored var overlapReading: OverlapReading?
+    /// The wait before a new reading counts; tests replace it.
+    @ObservationIgnored var overlapSettle: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(2)) }
+    #endif
     /// Open `logs --follow` connections, keyed by registration identity.
     @ObservationIgnored var controlFollows: [ObjectIdentifier: ControlFollowRegistration] = [:]
     /// `zeovpn connect` and `disconnect` calls waiting for a final state.
@@ -128,6 +138,12 @@ final class AppModel {
     /// Held through identity persistence and cleanup, independently of queries.
     var identitySaves: Set<ProfileID> = []
     var identityCleanupFailures: [ClientIdentityID: UIMessage] = [:]
+
+    /// Every editor made and not yet gone; see ``isBeingEdited(_:)``.
+    @ObservationIgnored var openEditors: [OpenEditor] = []
+    /// Profiles whose new name is being saved for `zeovpn profile rename`. No
+    /// editor opens for them: it would show, and later save, the old name.
+    var renaming: Set<ProfileID> = []
 
     // MARK: Client certificates
 
@@ -165,14 +181,30 @@ final class AppModel {
         try await Task.sleep(for: $0, clock: .continuous)
     }
 
+    /// How long a restored connection has to hold before the user is told.
+    /// Time asleep does not count. Tests replace it before the model starts.
+    @ObservationIgnored var reconnectionHold: @Sendable () async throws -> Void = {
+        try await Task.sleep(for: .seconds(60), clock: .suspending)
+    }
+
     // MARK: Notifications
 
     /// Tests replace it before the model starts.
     @ObservationIgnored lazy var notifications = makeNotifications()
+    /// The time a window gets to draw what just happened; tests replace it.
+    @ObservationIgnored var notificationSettle: @MainActor () async -> Void = { try? await Task.sleep(for: .milliseconds(500)) }
+    /// Nothing is posted about the checks before: they start on their own, and
+    /// the user can have turned that off.
+    @ObservationIgnored var knowsNotificationSettings = false
     /// The profile page in the main window, while there is one.
     @ObservationIgnored weak var profilePage: ProfilePageProbe.CardView?
+    /// The page's warning about the client certificate, while it shows one.
+    @ObservationIgnored weak var certificateLine: CertificateWarningProbe.LineView?
     /// A click on a notification waits here until a view opens the window.
     var opensMainWindow = false
+    /// The running app was opened again. Unlike above, whoever opened it decides
+    /// whether the app becomes the active one: `open -g` leaves it as it is.
+    var reopensMainWindow = false
     /// ⌘Q in the main window waits for the user's answer.
     var asksToQuit = false
     /// The open sheets that can show that question, the front one last.
@@ -325,6 +357,7 @@ final class AppModel {
         guard !started else { return }
         started = true
         // A file of its own: checks work in whatever state the profiles are.
+        checks?.failuresWereCounted = { [weak self] in self?.applyNotificationChecks() }
         await checks?.start()
         await loadStores()
         await refreshHelperStatus()
@@ -345,15 +378,21 @@ final class AppModel {
         do {
             try await profileStore.load()
         } catch let error as ProfileStoreError {
-            storeStatus = .unreadable(.profileStore(error))
+            await profilesAreUnreadable(.profileStore(error))
             return
         } catch {
-            storeStatus = .unreadable(.unexpected)
+            await profilesAreUnreadable(.unexpected)
             return
         }
         await readStoreState()
         await resumeCleanupIfReady()
         await reloadLists()
+    }
+
+    /// The checks still run and can notify, so their setting has to hold.
+    private func profilesAreUnreadable(_ message: UIMessage) async {
+        storeStatus = .unreadable(message)
+        applyNotificationSettings(await profileStore.localPreferences)
     }
 
     /// Reads both states and the preferences before publishing either state,
@@ -393,6 +432,7 @@ final class AppModel {
         case .details(let id, let details):
             detailsGeneration[id, default: 0] &+= 1
             connectionDetails[id] = details
+            readRouteOverlaps()
             notifyControlFollowers(id, details)
             return
         case .ended(let id, let report):
@@ -423,8 +463,9 @@ final class AppModel {
         let previous = runtimeStates[profileID]?.attemptID
         if runtimeStates[profileID] != state { runtimeStateRevisions[profileID, default: 0] &+= 1 }
         runtimeStates[profileID] = state
+        readRouteOverlaps()
         reconnect.stateChanged(profileID, state)
-        notifications.handle { $0.stateChanged(profileID, state, visible: $1) }
+        notifyOfState(profileID, state)
         let current = state.attemptID
         memoryOnly = memoryOnly.filter { $0.profileID != profileID || $0.attemptID == current }
         if let previous, previous != current { rememberPresets[previous] = nil }
@@ -451,5 +492,6 @@ final class AppModel {
                   profiles.contains(profile) else { continue }
             connectionDetails[profile.id] = details
         }
+        readRouteOverlaps()
     }
 }

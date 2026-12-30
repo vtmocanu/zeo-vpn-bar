@@ -71,12 +71,20 @@ struct CheckForm: Equatable, Sendable {
     var prefix = ""
     var timeout = CheckDefinition.Timeout.three
     var schedule: CheckDefinition.Schedule?
+    var notifiesWhenFailing = false
+
+    /// Whether the option to notify fits what is chosen. Kept while it does
+    /// not, but not saved.
+    var canNotify: Bool {
+        schedule != nil && (subject == .connection ? connectExpectation != nil : lookupChoice != .none)
+    }
 
     init() {}
 
     init(_ check: CheckDefinition) {
         timeout = check.timeout
         schedule = check.schedule
+        notifiesWhenFailing = check.notifiesWhenFailing
         let expect: CheckDefinition.LookupExpectation?
         switch check.kind {
         case .tcpConnect(let endpoint, let expectation):
@@ -101,7 +109,9 @@ struct CheckForm: Equatable, Sendable {
     /// The check as typed, as a new version: `id` is the one it replaces.
     func definition(id: CheckID = CheckID()) throws(Problem) -> CheckDefinition {
         do {
-            return try CheckDefinition(id: id, kind: kind(), timeout: timeout, schedule: schedule)
+            return try CheckDefinition(
+                id: id, kind: kind(), timeout: timeout, schedule: schedule, notifiesWhenFailing: notifiesWhenFailing && canNotify
+            )
         } catch let error as CheckValidationError {
             throw problem(error)
         } catch {
@@ -135,7 +145,8 @@ struct CheckForm: Equatable, Sendable {
 
     private func problem(_ error: CheckValidationError) -> Problem {
         switch error {
-        case .invalidHost: return Problem(field: .host, text: "Enter a host name or an IP address.")
+        // The form never saves the option where it does not fit.
+        case .invalidHost, .cannotNotify: return Problem(field: .host, text: "Enter a host name or an IP address.")
         case .invalidPort: return Problem(field: .port, text: "Enter a port from 1 to 65535.")
         case .invalidName: return Problem(field: .name, text: "Enter a host name, such as example.org.")
         case .invalidResolver: return Problem(field: .resolver, text: "Enter the resolver's IP address.")
