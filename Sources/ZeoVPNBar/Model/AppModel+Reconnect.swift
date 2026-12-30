@@ -47,6 +47,7 @@ extension AppModel {
             },
             gaveUp: { [weak self] profileID in
                 self?.notifications.handle { $0.reconnectGaveUp(profileID, visible: $1) }
+                self?.notifications.sounds.handle { $0.reconnectGaveUp(profileID) }
             },
             now: { [weak self] in self?.reconnectNow() ?? .current() },
             sleep: reconnectSleep

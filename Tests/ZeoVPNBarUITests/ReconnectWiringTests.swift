@@ -161,6 +161,36 @@ struct ReconnectWiringTests {
         #expect(delivery.presented == 2 && hold.requested.isEmpty)
     }
 
+    /// #127: the runtime's events reach the sounds.
+    @Test("a drop sounds only after its wait, and the connection after it then too", arguments: [true, false])
+    func sounds(lasts: Bool) async throws {
+        let (w, delivery, hold) = try await Self.notifying()
+        let drop = HeldDelays()
+        defer { hold.release(); drop.release(); w.cleanUp() }
+        let preferences = try #require(w.model.localPreferences)
+        w.model.applyNotificationSettings(preferences)
+        w.model.notifications.sounds.untilGathered = {}
+        w.model.notifications.sounds.untilDropHeld = { await drop.sleep(.seconds(5)) }
+        let first = try await Self.dropped(w)
+        #expect(await eventually { drop.requested == [.seconds(5)] && delivery.played == [.connected] })
+        if lasts {
+            drop.release()
+            #expect(await eventually { delivery.played == [.connected, .dropped] })
+        }
+        w.delays.release()
+        _ = try await Self.bringUp(w, after: first.attemptID)
+        if lasts {
+            #expect(await eventually { delivery.played == [.connected, .dropped, .connected] })
+        } else {
+            drop.release()
+            await Self.settle()
+            #expect(delivery.played == [.connected])
+        }
+        await w.model.disconnect(w.id)
+        await Self.settle()
+        #expect(delivery.played.count == (lasts ? 3 : 1))
+    }
+
     @Test("a restored connection is told after its minute, and not if it dropped before", arguments: [true, false])
     func reconnectedNotification(holds: Bool) async throws {
         let (w, delivery, hold) = try await Self.notifying()

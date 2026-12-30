@@ -163,6 +163,7 @@ extension AppModel {
             // Also when the state shows no attempt: a retry can be waiting,
             // or on its way to the runtime.
             let cancelled = reconnect.disarm(profile.id) ? "The waiting automatic reconnect was cancelled." : nil
+            notifications.sounds.note { $0.userDisconnected(profile.id) }
             switch current {
             case .disconnected: return immediate(.reached, message: cancelled)
             case .failed: return immediate(.failed, message: cancelled)

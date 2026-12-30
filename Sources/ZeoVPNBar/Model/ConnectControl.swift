@@ -120,6 +120,7 @@ extension AppModel {
     /// Cancels an attempt in progress or disconnects a connected one.
     func disconnect(_ profileID: ProfileID) async {
         reconnect.disarm(profileID)
+        notifications.sounds.note { $0.userDisconnected(profileID) }
         await coordinator.disconnect(profileID: profileID)
     }
 

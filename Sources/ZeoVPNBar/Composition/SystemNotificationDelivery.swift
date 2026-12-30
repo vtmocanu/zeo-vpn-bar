@@ -29,7 +29,7 @@ final class SystemNotificationDelivery: NSObject, NotificationDelivery, UNUserNo
     }
 
     func requestPermission() async -> NotificationPermission {
-        _ = try? await center.requestAuthorization(options: [.alert])
+        _ = try? await center.requestAuthorization(options: [.alert, .sound])
         return await permission()
     }
 
@@ -44,6 +44,24 @@ final class SystemNotificationDelivery: NSObject, NotificationDelivery, UNUserNo
             return false
         }
     }
+
+    /// Without title and text, macOS shows no banner and keeps no entry in
+    /// Notification Center.
+    func play(_ sound: VPNSound) async {
+        // Allowed before the app had sounds: asking again adds them, and macOS
+        // shows no question.
+        if await center.notificationSettings().soundSetting == .notSupported { _ = await requestPermission() }
+        let content = UNMutableNotificationContent()
+        content.sound = switch sound {
+        case .dropped: .default
+        case .connected: UNNotificationSound(named: .init("Glass.aiff"))
+        }
+        try? await center.add(UNNotificationRequest(identifier: Self.soundPrefix + UUID().uuidString, content: content, trigger: nil))
+    }
+
+    func isSoundOff() async -> Bool { await center.notificationSettings().soundSetting == .disabled }
+
+    private nonisolated static let soundPrefix = "sound."
 
     func remove(_ id: UUID) {
         center.removePendingNotificationRequests(withIdentifiers: [id.uuidString])
@@ -70,6 +88,7 @@ final class SystemNotificationDelivery: NSObject, NotificationDelivery, UNUserNo
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
+        if notification.request.identifier.hasPrefix(Self.soundPrefix) { return [.sound] }
         guard let id = UUID(uuidString: notification.request.identifier) else { return [] }
         return switch await presentation?(id) ?? .nothing {
         case .alert: [.banner, .list]
