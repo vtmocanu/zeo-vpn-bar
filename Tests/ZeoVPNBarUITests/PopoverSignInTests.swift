@@ -1,0 +1,237 @@
+import AppKit
+import SwiftUI
+import Testing
+import VPNCore
+import VPNRuntime
+@testable import ZeoVPNBarUI
+
+/// Signing in inside the popover: when it is offered, what empties it, and
+/// what a press sends. How the system closes the real popover is not tested
+/// here; that needs the screen.
+@Suite("Popover sign-in", .timeLimit(.minutes(1)))
+@MainActor
+struct PopoverSignInTests {
+    private static let slots = FakeEngineAdapter.allSlots
+
+    private static func harness(_ names: [String] = [UIFixtures.nameA]) async throws -> (UIHarness, [ProfileID]) {
+        let profiles = try names.map { try UIFixtures.profile($0) }
+        let h = try await UIHarness.make(profiles: profiles)
+        h.model.popoverSignInIsProven = true
+        h.model.sleepIsReported = true
+        h.model.popoverWindowIsWatched = true
+        for profile in profiles {
+            await h.model.connect(profile.id)
+            #expect(await h.awaitState(profile.id) { $0.promptedSlots == slots })
+        }
+        return (h, profiles.map(\.id))
+    }
+
+    private static func session() -> PromptSession { PromptSession(surface: .popover) {} }
+
+    private static func typed(_ slots: [CredentialSlotID] = slots) -> [CredentialSlotID: String] {
+        Dictionary(uniqueKeysWithValues: slots.map { ($0, UIFixtures.loginSentinel) })
+    }
+
+    // MARK: The gate
+
+    @Test("a new model does not offer it, and each missing condition closes it", arguments: 0..<4)
+    func gate(missing: Int) async throws {
+        let (h, ids) = try await Self.harness()
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let fresh = try await UIHarness.make(profiles: [])
+        defer { try? FileManager.default.removeItem(at: fresh.base) }
+        #expect(!fresh.model.popoverSignInIsProven && !fresh.model.offersPopoverSignIn)
+
+        let session = Self.session()
+        #expect(h.model.openPopoverPrompt(ids[0], in: session))
+        switch missing {
+        case 0: h.model.popoverSignInIsProven = false
+        case 1: h.model.sleepIsReported = false
+        case 2: h.model.popoverWindowIsWatched = false
+        // Nothing missing: the control.
+        default: break
+        }
+        #expect(h.model.offersPopoverSignIn == (missing == 3))
+        h.model.followPopoverPrompt(session)
+        #expect((session.identity == nil) == (missing != 3))
+        #expect(h.model.openPopoverPrompt(ids[0], in: Self.session()) == (missing == 3))
+    }
+
+    @Test("a profile that asks for nothing opens no prompt")
+    func nothingAsked() async throws {
+        let (h, ids) = try await Self.harness()
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        await h.model.disconnect(ids[0])
+        #expect(await h.awaitState(ids[0]) { $0.attemptID == nil })
+        let session = Self.session()
+        #expect(!h.model.openPopoverPrompt(ids[0], in: session) && session.identity == nil)
+    }
+
+    // MARK: What a press sends
+
+    @Test("Connect answers every field at once and leaves none filled")
+    func connect() async throws {
+        let (h, ids) = try await Self.harness()
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let session = Self.session()
+        try #require(h.model.openPopoverPrompt(ids[0], in: session))
+        let attempt = try #require(h.state(ids[0])?.attemptID), key = try #require(session.key)
+        var entries = Self.typed()
+        let task = h.model.submitPopover(&entries, for: h.model.promptedSlots(ids[0]), remember: [], from: key, in: session)
+        #expect(entries.values.allSatisfy(\.isEmpty) && session.key != key)
+        await task?.value
+        #expect(await eventually { h.engine.session(attempt)?.startedWith.isEmpty == false })
+    }
+
+    @Test("with a field missing nothing is sent and the typed ones stay")
+    func partlyFilled() async throws {
+        let (h, ids) = try await Self.harness()
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let session = Self.session()
+        try #require(h.model.openPopoverPrompt(ids[0], in: session))
+        var entries = Self.typed([Self.slots[0]])
+        #expect(h.model.submitPopover(&entries, for: h.model.promptedSlots(ids[0]), remember: [], from: try #require(session.key), in: session) == nil)
+        #expect(entries == Self.typed([Self.slots[0]]))
+        #expect(h.state(ids[0])?.promptedSlots == Self.slots)
+    }
+
+    @Test("presses from before a dismissal do nothing, although the same attempt still waits", arguments: ["connect", "cancel", "back"])
+    func oldPress(button: String) async throws {
+        let (h, ids) = try await Self.harness()
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let session = Self.session()
+        try #require(h.model.openPopoverPrompt(ids[0], in: session))
+        let old = try #require(session.key)
+        session.clear(.dismissed)
+        let now = session.key
+        switch button {
+        case "connect":
+            var entries = Self.typed()
+            #expect(h.model.submitPopover(&entries, for: h.model.promptedSlots(ids[0]), remember: [], from: old, in: session) == nil)
+        case "cancel": #expect(h.model.cancelTyped(from: old, in: session) == nil)
+        default: h.model.leavePopoverPrompt(from: old, in: session)
+        }
+        #expect(session.key == now && session.identity == h.model.promptIdentity(ids[0]))
+        #expect(h.state(ids[0])?.promptedSlots == Self.slots)
+    }
+
+    @Test("an old Connect sends nothing to a new attempt that asks for the same")
+    func newAttempt() async throws {
+        let (h, ids) = try await Self.harness()
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let session = Self.session()
+        try #require(h.model.openPopoverPrompt(ids[0], in: session))
+        let old = try #require(session.key)
+        await h.model.disconnect(ids[0])
+        #expect(await h.awaitState(ids[0]) { $0.attemptID == nil })
+        await h.model.connect(ids[0])
+        #expect(await h.awaitState(ids[0]) { $0.promptedSlots == Self.slots })
+        var entries = Self.typed()
+        #expect(h.model.submitPopover(&entries, for: h.model.promptedSlots(ids[0]), remember: [], from: old, in: session) == nil)
+        #expect(session.notice == .promptNoLongerActive)
+        h.model.followPopoverPrompt(session)
+        #expect(session.identity == nil)
+        #expect(h.state(ids[0])?.promptedSlots == Self.slots)
+    }
+
+    @Test("Back keeps the attempt waiting; another profile's prompt starts with new fields")
+    func otherProfile() async throws {
+        let (h, ids) = try await Self.harness([UIFixtures.nameA, UIFixtures.nameB])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let session = Self.session()
+        try #require(h.model.openPopoverPrompt(ids[0], in: session))
+        let first = try #require(session.key)
+        h.model.leavePopoverPrompt(from: first, in: session)
+        #expect(session.identity == nil && h.state(ids[0])?.isPrompting == true)
+        try #require(h.model.openPopoverPrompt(ids[1], in: session))
+        #expect(session.key != nil && session.key != first)
+        #expect(session.identity == h.model.promptIdentity(ids[1]))
+    }
+
+    // MARK: The window's signals
+
+    @MainActor
+    private final class Watched {
+        let center = NotificationCenter()
+        var isVisible = true
+        var told: [PromptSession.Trigger] = []
+        var attached: [Bool] = []
+        lazy var watcher: PopoverWindowWatcher = {
+            let watcher = PopoverWindowWatcher(center: center) { [unowned self] _ in self.isVisible }
+            watcher.dismissed = { [unowned self] in self.told.append($0) }
+            watcher.attached = { [unowned self] in self.attached.append($0) }
+            return watcher
+        }()
+
+        static func window() -> NSWindow {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 200), styleMask: [.titled], backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            return window
+        }
+    }
+
+    @Test("a lost keyboard, a closing window and an inactive app are told before the poster goes on",
+          arguments: [(NSWindow.didResignKeyNotification, PromptSession.Trigger.dismissed), (NSWindow.willCloseNotification, .dismissed),
+                      (NSApplication.didResignActiveNotification, .appInactive)])
+    func signals(name: Notification.Name, trigger: PromptSession.Trigger) {
+        let w = Watched(), window = Watched.window()
+        w.watcher.attach(window)
+        w.center.post(name: name, object: trigger == .appInactive ? NSApplication.shared : window)
+        #expect(w.told == [trigger])
+    }
+
+    @Test("a change of occlusion counts only when the window is no longer visible")
+    func occlusion() {
+        let w = Watched(), window = Watched.window()
+        w.watcher.attach(window)
+        w.center.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        #expect(w.told.isEmpty)
+        w.isVisible = false
+        w.center.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        #expect(w.told == [.dismissed])
+    }
+
+    @Test("losing or changing the window counts as closing it, and the old window is not heard any more")
+    func lifecycle() {
+        let w = Watched(), first = Watched.window(), second = Watched.window()
+        w.watcher.attach(first)
+        w.watcher.attach(first)
+        #expect(w.told.isEmpty && w.attached == [true])
+        w.watcher.attach(second)
+        #expect(w.told == [.dismissed] && w.attached == [true, true])
+        w.center.post(name: NSWindow.didResignKeyNotification, object: first)
+        #expect(w.told == [.dismissed])
+        w.watcher.attach(nil)
+        #expect(w.told == [.dismissed, .dismissed] && w.attached == [true, true, false])
+        w.center.post(name: NSWindow.didResignKeyNotification, object: second)
+        #expect(w.told.count == 2)
+    }
+
+    @Test("emptying ends the editing and empties the old field at once, before anything is drawn again")
+    func emptiesTheOldField() throws {
+        let w = Watched(), window = Watched.window()
+        defer { window.close() }
+        let session = PromptSession(surface: .popover) { w.watcher.emptyFields() }
+        session.show(.credentials(ProfileID(), AttemptID()))
+        let slot = try CredentialSlotDescriptor(id: Self.slots[0], kind: .password, persistencePolicy: .allowed, label: "Password")
+        let hosting = NSHostingView(rootView: PopoverPromptView(
+            name: "Profile A", slots: [slot], remembered: [], session: session, promptKey: try #require(session.key),
+            submit: { _, _ in }, cancel: {}, back: {}
+        ))
+        window.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        w.watcher.attach(window)
+        w.watcher.dismissed = { session.clear($0) }
+        let field = try #require(CredentialEntryIdentityTests.secureFields(hosting).first)
+        #expect(window.makeFirstResponder(field))
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.insertText("half-typed", replacementRange: NSRange(location: 0, length: 0))
+        #expect(field.stringValue == "half-typed")
+
+        w.center.post(name: NSWindow.didResignKeyNotification, object: window)
+        // Nothing is awaited here: this is the moment of closing.
+        #expect(field.stringValue.isEmpty)
+        #expect(field.currentEditor() == nil)
+        #expect(editor.string.isEmpty)
+    }
+}

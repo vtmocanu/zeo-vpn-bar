@@ -8,30 +8,89 @@ struct PopoverView: View {
     @State private var actions: PopoverActions
     /// Quit was chosen and may still need the user's answer.
     @State private var asksToQuit = false
+    /// The profile that is signed in to here, if one is; its prompt replaces
+    /// the list.
+    @State private var session: PromptSession
+    @State private var watcher: PopoverWindowWatcher
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
 
     init(model: AppModel) {
         self.model = model
         _actions = State(initialValue: PopoverActions(model: model))
+        let watcher = PopoverWindowWatcher()
+        let session = PromptSession(surface: .popover) { [weak watcher] in watcher?.emptyFields() }
+        watcher.dismissed = { [weak session] in session?.clear($0) }
+        watcher.attached = { [weak session, weak model] isWatched in
+            model?.popoverWindowIsWatched = isWatched
+            if !isWatched { session?.show(nil) }
+        }
+        _session = State(initialValue: session)
+        _watcher = State(initialValue: watcher)
     }
 
     var body: some View {
+        Group {
+            if let prompt { signIn(prompt) } else { list }
+        }
+        .background(PopoverWindowReader(watcher: watcher))
+        .onChange(of: isCurrent) { model.followPopoverPrompt(session) }
+        .onAppear { model.followPopoverPrompt(session) }
+        // An old question must come back neither in a popover that is opened
+        // again nor with the next connection.
+        .onDisappear {
+            asksToQuit = false
+            session.clear(.dismissed)
+        }
+        .onChange(of: model.quitQuestion == nil) { asksToQuit = false }
+    }
+
+    private struct Prompt {
+        let key: PromptSession.Key
+        let profile: VPNProfile
+        let slots: [CredentialSlotDescriptor]
+        let remembered: Set<CredentialSlotID>
+    }
+
+    /// The prompt still is the one its attempt waits for.
+    private var isCurrent: Bool {
+        guard case .credentials(let id, _)? = session.identity else { return false }
+        return model.offersPopoverSignIn && model.promptIdentity(id) == session.identity
+    }
+
+    private var prompt: Prompt? {
+        guard isCurrent, let key = session.key, case .credentials(let id, let attempt) = key.identity,
+              let profile = model.profiles.first(where: { $0.id == id }) else { return nil }
+        let slots = model.promptedSlots(id, of: attempt)
+        return Prompt(key: key, profile: profile, slots: slots,
+                      remembered: Set(slots.filter { model.remembersByDefault(attempt, $0) }.map(\.id)))
+    }
+
+    private func signIn(_ prompt: Prompt) -> some View {
+        PopoverPromptView(
+            name: DisplayText.sanitize(prompt.profile.displayName), slots: prompt.slots, remembered: prompt.remembered,
+            session: session, promptKey: prompt.key,
+            submit: { model.submitPopover(&$0, for: prompt.slots, remember: $1, from: prompt.key, in: session) },
+            cancel: { model.cancelTyped(from: prompt.key, in: session) },
+            back: { model.leavePopoverPrompt(from: prompt.key, in: session) }
+        )
+        .id(prompt.key)
+        .frame(width: PopoverContentView.width)
+    }
+
+    private var list: some View {
         PopoverContentView(
             display: model.popoverDisplay,
             refusal: actions.refusal(for:),
             perform: { action, id in Task { await actions.perform(action, on: id) } },
             open: open,
+            enter: { if !model.openPopoverPrompt($0, in: session) { open(.profile($0)) } },
             quit: { if model.quitQuestion == nil { model.quitFromMenu() } else { asksToQuit = true } },
             confirmQuit: model.quitFromMenu,
             quitQuestion: asksToQuit ? model.quitQuestion : nil,
             keepsEditing: model.hasUnsavedChanges,
             keepRunning: { asksToQuit = false }
         )
-        // An old question must come back neither in a popover that is opened
-        // again nor with the next connection.
-        .onDisappear { asksToQuit = false }
-        .onChange(of: model.quitQuestion == nil) { asksToQuit = false }
     }
 
     private func open(_ request: WindowRequest?) {
@@ -74,6 +133,8 @@ struct PopoverContentView: View {
     let perform: (PopoverActions.Action, ProfileID) -> Void
     /// Opens the main window, on what is asked for when given.
     let open: (WindowRequest?) -> Void
+    /// Enter in a row; opens the main window unless it is given.
+    var enter: ((ProfileID) -> Void)?
     let quit: () -> Void
     var confirmQuit: () -> Void = {}
     /// Replaces the footer while Quit waits for an answer.
@@ -176,7 +237,8 @@ struct PopoverContentView: View {
         VStack(spacing: 0) {
             ForEach(rows) { row in
                 if row.id != rows.first?.id { Divider() }
-                PopoverRowView(row: row, refusal: refusal(row.id), perform: { perform($0, row.id) }, open: { open(.profile(row.id)) })
+                PopoverRowView(row: row, refusal: refusal(row.id), perform: { perform($0, row.id) }, open: { open(.profile(row.id)) },
+                               enter: { if let enter { enter(row.id) } else { open(.profile(row.id)) } })
             }
         }
     }
@@ -213,6 +275,7 @@ struct PopoverRowView: View {
     let perform: (PopoverActions.Action) -> Void
     /// Opens the main window on this profile.
     let open: () -> Void
+    let enter: () -> Void
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 8) {
@@ -303,7 +366,7 @@ struct PopoverRowView: View {
     }
 
     private func run(_ kind: PopoverRowDisplay.Secondary) {
-        if let action = kind.action { perform(action) } else { open() }
+        if let action = kind.action { perform(action) } else if kind == .enter { enter() } else { open() }
     }
 
     @ViewBuilder

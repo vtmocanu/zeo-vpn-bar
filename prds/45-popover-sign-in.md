@@ -104,6 +104,8 @@ Remove this section before the PR is merged. Written on 2026-12-29.
 | Screen lock and system sleep; without sleep messages `offersPopoverSignIn` is false | `SystemPauseObserver.swift` |
 | User documentation of the finished feature | `docs/usage.md`, `docs/credentials.md` |
 
+**Update of 2026-12-30.** The probe ran. Seven ways of closing gave the keyboard signal; Mission Control gave only a change of the window's occlusion. Steps 1 to 4 below are written, not compiled yet. Step 5, the main window, is its own pull request from `feature/window-sign-in-emptying`. The gate now also needs `popoverSignInIsProven`, which nothing in the app sets, and an attached `PopoverWindowWatcher`. Before it is set, the real popover must show for every way of closing in "Visibility signal", and for a click on the app's own window and another app coming to the front without a click: editing ended, the old field empty at that moment, a queued press sends nothing, and an empty field with the cursor on reopening. Command-Tab needs a person.
+
 **Waiting for: the observed popover probe.** A throwaway program, not in this repository, opens a popover like ours, types into its field and closes it in every way we know, with a person watching. It answers one question: does a popover window lose the keyboard (`NSWindow.didResignKeyNotification`) every time it closes?
 
 How to read it. The run counts only if both `click-opens-the-popover` and `closed-before-the-tests` are `PASS`. Each way of closing then prints one line, and one for reopening. A verdict is a summary; the events on the same line say what happened. Read those before choosing a fix.

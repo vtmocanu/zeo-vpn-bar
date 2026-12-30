@@ -1,0 +1,138 @@
+import SwiftUI
+import VPNCore
+import VPNRuntime
+
+/// A profile's password prompt in the popover, in place of the list. The caller
+/// gives it `.id(promptKey)`, so that emptying it makes new fields.
+struct PopoverPromptView: View {
+    /// Sanitized for display.
+    let name: String
+    let slots: [CredentialSlotDescriptor]
+    let session: PromptSession
+    let promptKey: PromptSession.Key
+    let submit: (inout [CredentialSlotID: String], Set<CredentialSlotID>) -> Void
+    let cancel: () -> Void
+    let back: () -> Void
+    /// View-local; never stored in a model.
+    @State private var entries = [CredentialSlotID: String]()
+    @State private var remember: Set<CredentialSlotID>
+    @FocusState private var focus: CredentialSlotID?
+    /// The popover's window has the keyboard.
+    @Environment(\.controlActiveState) private var activity
+
+    init(
+        name: String, slots: [CredentialSlotDescriptor], remembered: Set<CredentialSlotID>, session: PromptSession, promptKey: PromptSession.Key,
+        submit: @escaping (inout [CredentialSlotID: String], Set<CredentialSlotID>) -> Void,
+        cancel: @escaping () -> Void, back: @escaping () -> Void
+    ) {
+        self.name = name
+        self.slots = slots
+        self.session = session
+        self.promptKey = promptKey
+        self.submit = submit
+        self.cancel = cancel
+        self.back = back
+        _remember = State(initialValue: remembered)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            Divider()
+            VStack(alignment: .leading, spacing: 14) {
+                Label("Asked by Zeo VPN Bar on this Mac", systemImage: "lock")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                // One copy of the fields only, so no ViewThatFits here.
+                CappedHeight(maximum: 300) {
+                    ScrollView { fields }
+                        .scrollBounceBehavior(.basedOnSize)
+                }
+                if let message = session.notice ?? session.result.refusal { refusal(message) }
+                HStack {
+                    Spacer()
+                    Button("Cancel connection", action: cancel)
+                    Button("Connect") { submit(&entries, remember) }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(!isFilled || session.isSubmitting)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            Divider()
+            Text("Closing the popover empties the fields. You can open the request again while the connection is waiting.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+        }
+        .onAppear { focus = slots.first?.id }
+        // The window can be shown again with the same view.
+        .onChange(of: activity) { _, now in
+            if now == .key, focus == nil { focus = slots.first?.id }
+        }
+        .onDisappear { entries.removeAll() }
+    }
+
+    private var isFilled: Bool { slots.allSatisfy { entries[$0.id]?.isEmpty == false } }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Button(action: back) { Image(systemName: "chevron.left") }
+                .accessibilityLabel("Back to all profiles")
+                .help("Back to all profiles")
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: name)
+                    .font(.headline)
+                    .lineLimit(2)
+                    .accessibilityAddTraits(.isHeader)
+                Text("Needs your password to connect")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(StatusColor.warning)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private var fields: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(slots, id: \.id.rawValue) { slot in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(verbatim: DisplayText.sanitize(slot.label))
+                        .font(.caption.weight(.semibold))
+                        .accessibilityHidden(true)
+                    SecureField(text: $entries[slot.id, default: ""], prompt: nil) {
+                        Text(verbatim: DisplayText.sanitize(slot.label))
+                    }
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.large)
+                    .focused($focus, equals: slot.id)
+                    if slot.persistencePolicy == .allowed {
+                        Toggle("Remember in the Keychain", isOn: Binding(
+                            get: { remember.contains(slot.id) },
+                            set: { if $0 { remember.insert(slot.id) } else { remember.remove(slot.id) } }
+                        ))
+                        .toggleStyle(.checkbox)
+                        .accessibilityLabel(Text(verbatim: "Remember in the Keychain, " + DisplayText.sanitize(slot.label)))
+                    }
+                    if let message = session.result.slots[slot.id] { refusal(message) }
+                }
+            }
+        }
+        // Room for the focus ring, which the scroll view would cut off.
+        .padding(4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func refusal(_ message: UIMessage) -> some View {
+        Text(verbatim: message.text)
+            .font(.caption)
+            .foregroundStyle(StatusColor.bad)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}

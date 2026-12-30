@@ -80,6 +80,25 @@ struct PopoverRenderTests {
         }
     }
 
+    @Test("the password prompt, next to the mock; with a refusal, and with more fields than fit")
+    func passwordPrompt() throws {
+        func slot(_ name: String, _ label: String, saved: Bool = true) throws -> CredentialSlotDescriptor {
+            try CredentialSlotDescriptor(id: try #require(CredentialSlotID(rawValue: name)), kind: .password,
+                                         persistencePolicy: saved ? .allowed : .forbidden, label: label)
+        }
+        let two = [try slot("login", "Login password for alex"), try slot("certificate", "Certificate passphrase")]
+        let many = try (1...6).map { try slot("slot\($0)", "Password number \($0)", saved: $0 % 2 == 0) }
+        for (name, slots, refused) in [("popover-password", two, false), ("popover-password-refused", two, true), ("popover-password-many", many, false)] {
+            let session = PromptSession(surface: .popover) {}
+            session.show(.credentials(ProfileID(), AttemptID()))
+            if refused { session.refuse(slots[0].id, .secretTooLong) }
+            let view = PopoverPromptView(name: "Staging", slots: slots, remembered: [], session: session, promptKey: try #require(session.key),
+                                         submit: { _, _ in }, cancel: {}, back: {})
+                .frame(width: PopoverContentView.width)
+            for appearance in [NSAppearance.Name.aqua, .darkAqua] { try Self.write(view, name, appearance) }
+        }
+    }
+
     /// The longest text of every kind, to look for anything cut off.
     @Test("the longest texts at the popover's width")
     func longest() throws {
