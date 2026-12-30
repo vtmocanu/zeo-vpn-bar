@@ -47,7 +47,7 @@ struct CheckDisplayTests {
         let lookUp = CheckDisplay(try Self.lookUp())
         #expect(lookUp.title == "Look up example.org" && lookUp.expectation == "No expectation, shows the result")
         #expect(lookUp.egress == "The name is sent to whichever resolver this Mac uses at that moment.")
-        let scheduled = CheckDisplay(try ChecksModelTests.check(1, every: .one))
+        let scheduled = CheckDisplay(try Check(kind: Self.lookUp().kind, schedule: .one))
         #expect(scheduled.egress.hasSuffix(" It runs every minute while the app is open, also when this Mac is on another network."))
     }
 

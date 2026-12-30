@@ -33,6 +33,13 @@ struct ModelStopTests {
         func lookUp(_ name: String) -> any HostLookup { SystemHostLookup(name) }
     }
 
+    /// Time does not pass, so that a run cannot reach its limit on a busy Mac.
+    private struct StoppedClock: Clock {
+        let now = ContinuousClock.now
+        let minimumResolution = Duration.nanoseconds(1)
+        func sleep(until deadline: ContinuousClock.Instant, tolerance: Duration?) async throws { try await Task.sleep(for: .seconds(3600)) }
+    }
+
     @Test("an attempt that waits for the user ends, and no new one can start")
     func attempts() async throws {
         let a = try UIFixtures.profile(UIFixtures.nameA), b = try UIFixtures.profile(UIFixtures.nameB)
@@ -189,7 +196,7 @@ struct ModelStopTests {
     func checks() async throws {
         let transport = SilentTransport(), time = Timeline()
         let model = ChecksModel(store: CheckStore(paths: ProfileStorePaths(baseDirectory: UIFixtures.makeBase())),
-                                runner: CheckRunner(transport: transport, clock: ContinuousClock()))
+                                runner: CheckRunner(transport: transport, clock: StoppedClock()))
         model.now = { time.now }
         model.sleep = { try await time.wait(until: $0) }
         await model.start()
