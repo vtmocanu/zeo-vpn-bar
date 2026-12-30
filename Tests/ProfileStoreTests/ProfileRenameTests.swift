@@ -82,7 +82,7 @@ struct ProfileRenameTests {
         #expect(try await bench.onDisk().map(\.displayName) == [name, "Other"])
     }
 
-    enum Obstacle: CaseIterable { case unreadable, foreign }
+    enum Obstacle: CaseIterable { case unreadable, foreign, fifo }
 
     @Test("while a failed write cannot be checked nothing else is written, and once it can, the new name counts", arguments: Obstacle.allCases)
     func unknownOutcome(_ obstacle: Obstacle) async throws {
@@ -96,6 +96,9 @@ struct ProfileRenameTests {
             case .foreign:
                 try FileManager.default.moveItem(atPath: path, toPath: path + ".aside")
                 try Data("{}".utf8).write(to: files.paths.profilesFile)
+            case .fifo:
+                try FileManager.default.moveItem(atPath: path, toPath: path + ".aside")
+                #expect(mkfifo(path, 0o600) == 0)
             }
             throw ProfileStoreError.ioFailure(code: EIO)
         }
@@ -105,6 +108,11 @@ struct ProfileRenameTests {
         base.withLock { $0 = bench.files }
         await #expect(throws: ProfileStoreError.ioFailure(code: EIO)) { try await bench.store.rename(profile.id, to: "New") { _ in true } }
         base.withLock { $0 = nil }
+
+        // A reload that cannot read the file either settles nothing.
+        if obstacle == .unreadable {
+            await #expect(throws: ProfileStoreError.ioFailure(code: EACCES)) { try await bench.store.load() }
+        }
 
         // Connections still find the profile, but the list is not vouched for.
         #expect(try await bench.store.profile(id: profile.id) != nil)
@@ -118,7 +126,7 @@ struct ProfileRenameTests {
         let file = bench.files.paths.profilesFile
         switch obstacle {
         case .unreadable: try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-        case .foreign:
+        case .foreign, .fifo:
             try FileManager.default.removeItem(at: file)
             try FileManager.default.moveItem(atPath: file.path + ".aside", toPath: file.path)
         }
@@ -127,6 +135,20 @@ struct ProfileRenameTests {
         #expect(known.revision > unknown.revision)
         _ = try await bench.store.rename(profile.id, to: "Third") { _ in true }
         #expect(try await bench.onDisk().map(\.displayName) == ["Third"])
+    }
+
+    @Test("the caller is asked last: a file that cannot be read stops the rename before that")
+    func admittedLast() async throws {
+        let profile = try Fixtures.profile()
+        let bench = try await Bench(profile)
+        defer { bench.remove() }
+        let path = bench.files.paths.profilesFile.path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: path)
+        await #expect(throws: ProfileStoreError.ioFailure(code: EACCES)) {
+            try await bench.store.rename(profile.id, to: "New") { _ in Issue.record("asked"); return true }
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+        #expect(try await bench.onDisk() == [profile])
     }
 
     @Test("the write is admitted with the profiles as they are then, and every change gives a newer listing")

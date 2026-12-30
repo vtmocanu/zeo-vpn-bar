@@ -138,8 +138,11 @@ public actor ProfileStore {
     }
 
     private func loadProfiles() throws {
-        unconfirmedWrite = nil
-        switch try POSIXFile.read(at: paths.profilesFile, cap: ProfileStoreLimits.maximumProfilesFileBytes) {
+        let found = try POSIXFile.read(at: paths.profilesFile, cap: ProfileStoreLimits.maximumProfilesFileBytes)
+        // From here on the catalog is the one in the file, or the store is in
+        // recovery. After a read that fails, a failed write stays unconfirmed.
+        defer { unconfirmedWrite = nil }
+        switch found {
         case .missing:
             catalog = ProfileCatalog()
             recovery = nil
@@ -314,8 +317,8 @@ public actor ProfileStore {
         let renamed = try stored.renamed(to: displayName)
         var next = catalog
         try next.upsert(renamed)
-        guard try admit(profiles()) else { return nil }
         let attempt = UnconfirmedWrite(before: try primaryBytes(), after: try ProfilesCodec.encode(next), catalogAfter: next)
+        guard try admit(profiles()) else { return nil }
         do {
             try persistProfiles(next)
         } catch {
