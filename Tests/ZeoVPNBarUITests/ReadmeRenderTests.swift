@@ -33,7 +33,8 @@ struct ReadmeRenderTests {
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.separator))
         }.padding(20)
-        let window = MainWindowView(model: h.model).frame(width: 960, height: 400)
+        // The window's smallest height, cut after the card "Connection details".
+        let window = MainWindowView(model: h.model).frame(width: 960, height: 440).frame(height: 396, alignment: .top).clipped()
         try await PictureWindow.write(menu, "readme-menu")
         try await PictureWindow.write(window, "readme-window") {
             h.model.requestWindow(.profile(profiles[0].id))
