@@ -6,15 +6,15 @@ import UserNotifications
 @MainActor
 final class SystemNotificationDelivery: NSObject, NotificationDelivery, UNUserNotificationCenterDelegate {
     private var opened: (@MainActor (UUID?) -> Void)?
-    private var isStillNeeded: (@MainActor (UUID) -> Bool)?
+    private var presentation: (@MainActor (UUID) -> NotificationPresentation)?
 
     override nonisolated init() { super.init() }
 
     private var center: UNUserNotificationCenter { .current() }
 
-    func activate(opened: @escaping @MainActor (UUID?) -> Void, isStillNeeded: @escaping @MainActor (UUID) -> Bool) {
+    func activate(opened: @escaping @MainActor (UUID?) -> Void, presentation: @escaping @MainActor (UUID) -> NotificationPresentation) {
         self.opened = opened
-        self.isStillNeeded = isStillNeeded
+        self.presentation = presentation
         center.delegate = self
     }
 
@@ -60,8 +60,12 @@ final class SystemNotificationDelivery: NSObject, NotificationDelivery, UNUserNo
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        guard let id = UUID(uuidString: notification.request.identifier), await isStillNeeded?(id) == true else { return [] }
-        return [.banner, .list]
+        guard let id = UUID(uuidString: notification.request.identifier) else { return [] }
+        return switch await presentation?(id) ?? .nothing {
+        case .alert: [.banner, .list]
+        case .listOnly: [.list]
+        case .nothing: []
+        }
     }
 
     nonisolated func userNotificationCenter(

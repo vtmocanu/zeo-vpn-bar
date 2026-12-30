@@ -325,6 +325,13 @@ struct NotificationPlanner {
         return !isVisible
     }
 
+    /// Whether the system should only list this one, without an alert: it is not
+    /// news any more, but nothing else is left of the one that it replaced.
+    func isOnlyListed(_ id: UUID, visible: Visible) -> Bool {
+        guard let postedChecks, postedChecks.id == id, postedHasReplaced else { return false }
+        return postedChecks.failures.intersection(checkFailures).isSubset(of: visible.checkFailures)
+    }
+
     /// Call when the system took the notification, or when it did not. One that
     /// it refused is given up, so that a later event can post it again. Returns
     /// what a new one has replaced.
@@ -383,8 +390,7 @@ struct NotificationPlanner {
     private mutating func isNews(_ notification: Notification, visible: Visible) -> Bool {
         let current = notification.failures.intersection(checkFailures)
         if postedChecks?.id == notification.id {
-            // The system asks late: without this one, nothing would be left of
-            // the notification that it replaced.
+            // See ``isOnlyListed(_:visible:)``.
             if postedHasReplaced || !current.isSubset(of: visible.checkFailures) { return true }
             postedChecks = nil
             return false

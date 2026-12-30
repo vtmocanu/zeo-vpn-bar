@@ -272,6 +272,38 @@ struct CheckFailuresTests {
         #expect(delivery.shown.isEmpty)
     }
 
+    @Test("nothing is posted before the settings were read; then what is failing is")
+    func beforeTheSettings() async throws {
+        let h = try await UIHarness.make(start: false)
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let checks = try #require(h.model.checks), delivery = FakeDelivery(), time = Timeline()
+        delivery.current = .allowed
+        h.model.notifications = NotificationDispatcher(delivery: delivery, settle: {})
+        checks.now = { time.now }
+        checks.sleep = { try await time.wait(until: $0) }
+        var counted = 0
+        checks.failuresWereCounted = {
+            counted += 1
+            h.model.applyNotificationChecks()
+        }
+        await checks.start()
+        // The harness refuses this port.
+        let check = try CheckDefinition(
+            kind: .tcpConnect(VPNEndpoint(host: Self.host(1), port: 22), expect: .connects), schedule: .five, notifiesWhenFailing: true
+        )
+        #expect(await checks.save(check) == nil)
+        for _ in 0..<2 {
+            let before = counted
+            time.advance(minutes: 5)
+            #expect(await eventually { counted == before + 1 })
+        }
+        for _ in 0..<20 { await Task.yield() }
+        #expect(checks.failuresToNotify.count == 1 && delivery.shown.isEmpty && delivery.presented == 0)
+        try await h.model.profileStore.load()
+        await h.model.readLocalPreferences()
+        #expect(await eventually { delivery.shown.values.map(\.title) == ["A check is failing"] })
+    }
+
     @Test("the option in Settings holds although the profiles cannot be read", arguments: [true, false])
     func unreadableProfiles(isOn: Bool) async throws {
         let h = try await UIHarness.make(beforeLoad: { directory in
@@ -294,8 +326,8 @@ struct CheckFailuresTests {
         #expect(delivery.shown.count == (isOn ? 1 : 0))
     }
 
-    @Test("a replacement stays when the system asks about it only after it took it")
-    func askedLate() async {
+    @Test("a replacement that is no news any more when the system asks late stays without an alert", arguments: [true, false])
+    func askedLate(isSeen: Bool) async {
         let delivery = FakeDelivery()
         (delivery.current, delivery.asksWhileAdding) = (.allowed, false)
         let dispatcher = NotificationDispatcher(delivery: delivery, settle: {})
@@ -306,9 +338,14 @@ struct CheckFailuresTests {
         for _ in 0..<20 { await Task.yield() }
         dispatcher.handle { planner, _ in planner.checksChanged([first, second]) }
         #expect(await eventually { delivery.removals.count == 1 && delivery.shown.count == 1 })
-        dispatcher.visible = { .init(checkFailures: [second]) }
         let id = delivery.shown.keys.first
-        #expect(id.map { delivery.isStillNeeded?($0) } == true)
+        #expect(id.map { delivery.presentation?($0) } == .alert)
+        if isSeen {
+            dispatcher.visible = { .init(checkFailures: [second]) }
+        } else {
+            dispatcher.handle { planner, _ in planner.checksChanged([first]) }
+        }
+        #expect(id.map { delivery.presentation?($0) } == .listOnly)
         #expect(delivery.shown.values.map(\.title) == ["2 checks are failing"])
         // It is still the app's to withdraw.
         dispatcher.handle { planner, _ in planner.checksChanged([]) }

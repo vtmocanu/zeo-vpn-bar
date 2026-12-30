@@ -10,13 +10,21 @@ enum NotificationPermission: Equatable, Sendable {
     case denied
 }
 
+/// How a notification shows that the system took while the app is active.
+enum NotificationPresentation: Equatable, Sendable {
+    case alert
+    /// In Notification Center, without a banner.
+    case listOnly
+    case nothing
+}
+
 /// The system's notification centre, as far as the app uses it.
 @MainActor
 protocol NotificationDelivery: AnyObject {
     /// Call before the app finishes launching, so a click that starts the app
     /// is handled. `opened` gets nil for a notification of an earlier run.
-    /// `isStillNeeded` is asked before one is shown while the app is active.
-    func activate(opened: @escaping @MainActor (UUID?) -> Void, isStillNeeded: @escaping @MainActor (UUID) -> Bool)
+    /// `presentation` is asked before one is shown while the app is active.
+    func activate(opened: @escaping @MainActor (UUID?) -> Void, presentation: @escaping @MainActor (UUID) -> NotificationPresentation)
     func permission() async -> NotificationPermission
     /// Asks the user, if they were never asked.
     func requestPermission() async -> NotificationPermission
@@ -32,7 +40,7 @@ protocol NotificationDelivery: AnyObject {
 @MainActor
 final class NoNotificationDelivery: NotificationDelivery {
     nonisolated init() {}
-    func activate(opened: @escaping @MainActor (UUID?) -> Void, isStillNeeded: @escaping @MainActor (UUID) -> Bool) {}
+    func activate(opened: @escaping @MainActor (UUID?) -> Void, presentation: @escaping @MainActor (UUID) -> NotificationPresentation) {}
     func permission() async -> NotificationPermission { .notAsked }
     func requestPermission() async -> NotificationPermission { .notAsked }
     func add(_ id: UUID, _ text: NotificationText) async -> Bool { false }
@@ -73,7 +81,7 @@ final class NotificationDispatcher {
     func activate(open: @escaping @MainActor (WindowRequest?) -> Void) {
         delivery.activate(
             opened: { [weak self] id in open(id.flatMap { self?.planner.destination(of: $0) }) },
-            isStillNeeded: { [weak self] id in self?.isStillNeeded(id) ?? false }
+            presentation: { [weak self] id in self?.presentation(of: id) ?? .nothing }
         )
         // What an earlier run left behind is about prompts that are gone.
         delivery.removeAll()
@@ -116,6 +124,11 @@ final class NotificationDispatcher {
         guard planner.isWanted(notification.id) else { return delivery.remove(notification.id) }
         carryOut(planner.wasDelivered(notification.id, accepted))
         storeToldCertificates()
+    }
+
+    private func presentation(of id: UUID) -> NotificationPresentation {
+        guard isStillNeeded(id) else { return .nothing }
+        return planner.isOnlyListed(id, visible: visible()) ? .listOnly : .alert
     }
 
     private func isStillNeeded(_ id: UUID) -> Bool {

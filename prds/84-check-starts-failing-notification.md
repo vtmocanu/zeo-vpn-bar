@@ -52,6 +52,8 @@ Acceptance examples:
   - It keeps which failures the user was notified of or has seen: the failure, not the check, so an answer of the system that comes late cannot count for a newer failure of the same check.
   - A failure that is not among them posts a notification with the number of all checks failing now. Before it goes to the system, it is asked again which failures are still there and unseen. If none of them is left, it is given up and the earlier notification stays. Once the system has taken it, the failures it was posted for count as notified.
   - The earlier notification is removed when the system has taken the new one, so it also stays if the system refuses that. For a moment both can be in the list. That is accepted: every notification keeps an identifier of its own, so a late removal cannot hit its replacement.
+  - While the app is active, the system asks how to show a notification, and can do so after it has taken it. If its failures have ended or are in full view by then, and it has replaced an earlier one, it goes to Notification Center without a banner: nothing else is left of the earlier one.
+  - Nothing is posted before the settings were read. The checks run and count meanwhile.
   - The number is the one at the moment of the alert. It is not changed when some checks recover, because a new text would have to be posted again.
   - No failing check left withdraws the notification without an alert. A deleted or edited check, and a checks file that cannot be read, count as not failing. Turning the option in Settings off withdraws it too.
 - **`NotificationDispatcher`** and the window request get a new destination, the Checks page.

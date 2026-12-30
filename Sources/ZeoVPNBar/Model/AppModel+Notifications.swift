@@ -73,7 +73,7 @@ extension AppModel {
 
     /// Call whenever the scheduled runs of the checks were counted.
     func applyNotificationChecks() {
-        guard let checks else { return }
+        guard let checks, knowsNotificationSettings else { return }
         notifications.handle { planner, _ in planner.checksChanged(checks.failuresToNotify) }
     }
 
@@ -88,6 +88,8 @@ extension AppModel {
                 showsNames: localPreferences.isOn(.showProfileNamesInNotifications)
             ))
         }
+        knowsNotificationSettings = true
+        applyNotificationChecks()
     }
 
     /// Call whenever the list of profiles was read.
