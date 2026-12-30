@@ -142,15 +142,22 @@ Product UX and resilience may begin once networking plus at least one production
 
 ## Public-readiness gate
 
-The repository remains private until the distribution and public-readiness PRD confirms all of the following:
+The source code becomes public before there is a release for users (decided 2026-12-30). So there are two lists.
 
-- No credentials, private endpoints, private routes, organization names, or machine-specific details exist in the working tree or Git history.
+### Before the repository is public
+
+- No credentials, private endpoints, private routes, organization names, or machine-specific details exist in the working tree or Git history, replaced commits that the forge still serves included.
 - Forge metadata has been reviewed, including issues, comments, pull requests, workflow logs, workflow artifacts, releases, packages, and repository descriptions.
 - Every screenshot and binary visual asset has been inspected for private hostnames, profile names, routes, usernames, tokens, or unrelated desktop content.
+- Retained logs and artifacts hold no secret-bearing development output.
+- The repository carries its own licence and the licences and notices of the third-party code that its build downloads.
+- The documentation says that there is no release yet and how to report a security problem.
+
+### Before the first release for users
+
 - Packaged app contents, property lists, entitlements, embedded binaries, symbols, resource files, and third-party notices have been extracted and inspected.
-- Log and artifact retention policies do not preserve secret-bearing development output.
+- Every bundled binary has a compatible licence, and its redistribution terms are met.
 - Keychain metadata uses opaque identifiers and reveals no private profile or organization names.
-- All dependencies and bundled binaries have compatible licenses and retained notices.
 - The helper trust boundary and network-state cleanup have received focused security review.
 - Installation, uninstall, recovery, helper removal, profile deletion, and credential deletion have been tested on a clean Mac.
-- CI, signing, notarization, release artifacts, documentation, and screenshots are complete.
+- CI, signing, notarization, release artifacts, end-user documentation, and screenshots are complete.
