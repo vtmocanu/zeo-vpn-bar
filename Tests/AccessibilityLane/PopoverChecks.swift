@@ -537,7 +537,7 @@ func popoverSteps(_ c: LiveContext, fixtures: LiveFixtureProfiles, gateways: Liv
             guard let kept = try c.editor(), CFEqual(kept, editor), let field = try c.find(kAXTextFieldRole, "Name", in: kept),
                   c.string(field, kAXValueAttribute) == draft else { throw LiveStop.failed("draft-lost") }
             _ = try c.clock.wait(3, "editor-lost-the-keyboard") {
-                try c.isInFront && c.focused().map { c.isInside($0, kept) } == true ? true : nil
+                c.isInFront && c.focused().map { c.isInside($0, kept) } == true ? true : nil
             }
             try cancel.run()
             try waitQuestion("question-not-shown-after-editor")

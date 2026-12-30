@@ -47,6 +47,20 @@ struct SystemPauseTests {
         #expect(h.model.promptSessions.count == 2)
     }
 
+    @Test("the popover takes sign-in text only when sleep is reported")
+    func withoutSleepReports() async throws {
+        let h = try await UIHarness.make(profiles: [])
+        h.model.popoverSignInIsProven = true
+        let session = PromptSession(surface: .popover) {}
+        session.closingIsWatched = true
+        #expect(!h.model.offersPopoverSignIn(in: session))
+        for reported in [true, false] {
+            let observer = SystemPauseObserver { _ in }
+            h.model.sleepIsReported = observer.start(registerForSleep: { _ in reported })
+            #expect(h.model.offersPopoverSignIn(in: session) == reported)
+        }
+    }
+
     @Test("a prompt's identity follows the attempt and ends with it")
     func identity() async throws {
         let a = try UIFixtures.profile(UIFixtures.nameA)

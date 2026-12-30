@@ -119,7 +119,7 @@ extension AppModel {
         if fresh, case .ready(let count) = helperStatus { leases = Int(count) }
         let app = ControlAppStatus(
             store: Self.controlToken(storeStatus), helperText: helperStatus.summary, helper: Self.controlToken(helperStatus),
-            helperFresh: fresh ? true : nil, helperLeases: leases
+            helperFresh: fresh ? true : nil, helperLeases: leases, openedAtLogin: openedAtLogin
         )
         var frames: [ControlResponse] = [.statusBegin(app, profileCount: profiles.count)]
         for profile in profiles {

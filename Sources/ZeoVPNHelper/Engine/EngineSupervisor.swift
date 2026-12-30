@@ -138,6 +138,16 @@ final class EngineSupervisor: @unchecked Sendable {
             engine.handoff.drop()
             return .failure(refusal)
         }
+        // Only an admitted start moves the lease to this connection; a start
+        // refused above leaves the owner of a running engine as it was.
+        environment.leaseClaimProbe?()
+        guard ledger.claimLease(profileID: profileID, leaseID: leaseID, for: connection) else {
+            // Stopped before it runs: the pipeline launches nothing and tears
+            // the registration down.
+            requestStop(engine, reason: .helperStopped)
+            environment.scheduler.run { [self] in run(engine) }
+            return .failure(.quiescing)
+        }
         environment.scheduler.run { [self] in run(engine) }
         guard let result = try? EngineStartResult(engineState: .starting) else { return .failure(.internalFailure) }
         return .success(result)
@@ -1242,14 +1252,16 @@ final class EngineSupervisor: @unchecked Sendable {
 
     private enum AddressCheck {
         case reserved
-        /// Another engine holds it, or another interface carries it.
+        /// Another engine holds it, another interface carries it, or it is
+        /// a DNS server or router of this Mac.
         case taken
-        /// The interface table could not be read.
+        /// The interface table or the network settings could not be read.
         case unreadable
     }
 
     /// The addresses to apply must not be another engine's, another
-    /// interface's, or the pinned gateway of this or any other live engine.
+    /// interface's, the pinned gateway of this or any other live engine, or
+    /// a DNS server or router of this Mac.
     /// The check and the reservation happen under the supervisor lock
     /// together.
     private func reserveAddresses(_ metadata: EngineNetworkMetadata, for engine: SupervisedEngine) -> AddressCheck {
@@ -1257,6 +1269,15 @@ final class EngineSupervisor: @unchecked Sendable {
         guard let onInterfaces = environment.addresses.assignedAddresses(excluding: engine.interfaceName) else {
             return .unreadable
         }
+        let services: Set<IPAddressLiteral>
+        do {
+            services = try environment.networkServices.addresses()
+        } catch {
+            // Names the kind of entry, so that the cause can be found.
+            if let line = EngineDiagnosticLine(rawValue: error.diagnostic) { engine.appendDiagnostic(line) }
+            return .unreadable
+        }
+        guard services.isDisjoint(with: addresses) else { return .taken }
         return lock.withLock {
             let key = ObjectIdentifier(engine)
             let held = addressReservations.filter { $0.key != key }.values.reduce(into: Set<IPAddressLiteral>()) { $0.formUnion($1) }

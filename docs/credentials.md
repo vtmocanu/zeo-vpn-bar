@@ -19,6 +19,22 @@ Remember must default to off, except that prompting to replace a saved credentia
 
 Remembered values must be separate generic-password items. Each item must be keyed by a constant service plus an opaque profile UUID and credential-slot ID rather than a profile name. Renaming a profile must not change its Keychain identity.
 
+### Saved for its servers
+
+Each item also stores a fingerprint of the servers (host and port) and pins it
+was saved for. The app uses a saved value only while the profile has the same
+servers and pins. If you add, remove or change one, Connect asks for the
+password again and says why. If you did not change them yourself, cancel. A new
+name, user name or order asks nothing.
+
+The old value is not sent and not shown. It stays in the Keychain until you
+sign in with a new one and Remember ticked, or choose Forget. Items saved
+before this rule have no fingerprint, so the app asks for each of them once.
+
+Every question names the servers of the profile. Such a server can pass the
+sign-in on to another one, as a GlobalProtect portal does, but every server
+must match one of the profile's pins.
+
 `SystemKeychainBackend` already applies this fixed Data Protection Keychain policy:
 
 - `kSecAttrSynchronizable: false`
@@ -32,13 +48,22 @@ identity; it does not read a new password from Keychain.
 
 ## Typed text
 
-A password or passphrase typed in the main window belongs to one sign-in: the profile and the attempt that asked. It is never sent to another one. One submission at a time is accepted, and Submit sends one field; what is typed in the others stays.
+Text typed into a sign-in belongs to one prompt: the profile, the attempt and, for a server's question, that question. It is never sent to another one. If the window and the popover show the same prompt, only one submission at a time is accepted.
 
-The fields are emptied when you cancel, when the sign-in ends or another one replaces it, when you choose another profile, when the screen locks, and when the Mac goes to sleep. They are kept while you are in another app, so that you can copy a password in several steps. A display that turns off without a lock empties nothing. If macOS does not accept the app's request to be told about sleep, the fields are emptied on a screen lock, but not on sleep alone.
+| What happens | Popover | Main window |
+|---|---|---|
+| A submission starts | All fields are emptied | What was submitted is emptied |
+| Cancel, or the prompt ends or is replaced | Emptied | Emptied |
+| Another profile is chosen | Emptied | Emptied |
+| The popover closes | Emptied | Not affected |
+| Switching to another app | Emptied | Kept |
+| Screen lock or system sleep | Emptied | Emptied |
 
-An entry that is refused before anything is sent, because it is too long, stays in its field.
+A display that turns off without a lock empties nothing in the main window; in the popover it may. Mission Control, and another window that covers the popover completely, empty the popover too. If macOS does not accept the app's request to be told about sleep, the popover takes no sign-in text, and the main window empties its fields on a screen lock, but not on sleep alone; everything else in the table still applies.
 
-Emptied means that the fields are empty, and that a press of Submit which has not started sending is withdrawn. A submission that has started can continue. It does not mean that no copy remains in memory; see the limits below. The answer to a server's own question does not follow the rule for lock and sleep yet.
+A press that is refused before anything is sent, for example because an entry is too long, leaves the fields as they are.
+
+Emptied means that the fields are empty, and that a button press which has not started sending is withdrawn. A submission that has started can continue. It does not mean that no copy remains in memory; see the limits below.
 
 ## Reading and transport
 
@@ -116,9 +141,10 @@ Synthetic PBES2/AES-256 exports were refused by `SecPKCS12Import` in an earlier
 test, while six made with OpenSSL 4.1 were accepted on macOS 27.2.1; other
 macOS versions were not tested with those files. Synthetic
 SHA1/3DES legacy exports imported and worked in the real runner. A real-file
-result remains on the user session list. The accepted residual for an EC key
-with explicit curve parameters is an import-time framework exception; obtain
-a named-curve export from the issuer before importing such a key.
+result remains on the user session list. An EC key with explicit curve
+parameters makes the framework fail, so such a file cannot be imported; obtain
+a named-curve export from the issuer. The check runs in a separate short-lived
+process, so a file that makes it fail or hang ends only that import.
 
 If the system refuses an otherwise valid modern export, prefer requesting a
 compatible encrypted export from its issuer. If you control the certificate

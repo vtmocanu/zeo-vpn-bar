@@ -1,5 +1,6 @@
 import Foundation
 import ProfileStore
+import VPNCore
 
 /// The Settings page's content.
 struct SettingsDisplay: Equatable {
@@ -20,6 +21,7 @@ struct SettingsDisplay: Equatable {
 
     let general: [Row]
     let notifications: [Row]
+    let newCheckSchedule: CheckDefinition.Schedule?
     let permission: PermissionNote?
     /// False until the settings were read: a checkbox must not show a guess.
     let canChange: Bool
@@ -43,6 +45,7 @@ struct SettingsDisplay: Equatable {
             row(.showProfileNamesInNotifications, "Show profile names in notifications",
                 "Notifications can show on the lock screen and while you share your screen."),
         ]
+        newCheckSchedule = preferences?.newCheckSchedule
         self.permission = switch permission {
         case .allowed: nil
         case .notAsked: .init(text: "macOS asks for your permission when the first notification is due.", offersSystemSettings: false)
@@ -55,9 +58,11 @@ struct SettingsDisplay: Equatable {
     /// After any other failure the new value can be on disk.
     static func saveProblem(_ failure: UIMessage) -> String {
         if case .localPreferences = failure { return "The setting was not saved. " + failure.text }
-        return "Saving the setting could not be confirmed. Look at the checkbox, and set it again. " + failure.text
+        return "Saving the setting could not be confirmed. Look at the page, and set it again. " + failure.text
     }
 
+    static let newCheckScheduleTitle = "Schedule for new checks"
+    static let newCheckScheduleNote = "Each check can have another. The checks you already have keep theirs."
     static let toolSummary = "The zeovpn tool: status, logs, connect, disconnect, add or show a profile, install, remove or resume the helper, quit"
     static let toolPath = "ZeoVPNBar.app/Contents/Helpers/zeovpn"
     static let notificationSettings = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!

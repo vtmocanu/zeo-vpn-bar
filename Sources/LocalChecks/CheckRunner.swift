@@ -14,6 +14,9 @@ public struct CheckResult: Equatable, Sendable {
     /// both, because results can reach their readers in another order.
     public internal(set) var ended = Date.distantPast
     public internal(set) var number: UInt64 = 0
+    /// The usable period of the tunnel in which a VPN's check ran; nil for a
+    /// check of this Mac. A result of an earlier period says nothing any more.
+    public internal(set) var period: TunnelPath.Period?
 }
 
 public enum CheckRunOutcome: Equatable, Sendable {
@@ -22,14 +25,19 @@ public enum CheckRunOutcome: Equatable, Sendable {
     case busy
     /// The check was changed or removed; there is no result.
     case cancelled
+    /// A VPN's check that could not use its tunnel, or not until the end.
+    case skipped(CheckSkip)
 }
 
 /// Runs the saved checks, a bounded number at a time. It knows which version of
 /// each check is the saved one: only that version runs, and a run of another
 /// one gives no result, however it ends. What waits is bounded by the list and
 /// one draft, because each has at most one run waiting.
+///
+/// A VPN's check runs only inside one usable period of its tunnel. The caller
+/// says when a period begins and ends; without one, the check is skipped.
 public actor CheckRunner {
-    public static let maximumChecks = 16
+    public static let maximumChecks = 64
     static let maximumActive = 4
     /// Requests that may wait for one run.
     static let maximumWaiters = 16
@@ -42,6 +50,8 @@ public actor CheckRunner {
         let token: UInt64
         let check: CheckDefinition
         let isDraft: Bool
+        /// Nil for a check of this Mac.
+        let path: TunnelPath?
         var waiters: [Waiter]
         var isCancelled = false
         var task: Task<Void, Never>?
@@ -52,8 +62,11 @@ public actor CheckRunner {
     }
 
     private let transport: any CheckTransport
+    private let tunnels = TunnelStates()
+    private let tunnelSockets: @Sendable (TunnelBinding) -> any CheckSockets
     private let clock: any Clock<Duration>
     private let date: @Sendable () -> Date
+    private var isStopped = false
     private var lastEnded: UInt64 = 0
     private var saved: [CheckDefinition] = []
     /// What the open form is trying, under an ID of its own.
@@ -69,8 +82,12 @@ public actor CheckRunner {
         self.init(transport: SystemCheckTransport(), clock: ContinuousClock())
     }
 
-    init(transport: any CheckTransport, clock: any Clock<Duration>, date: @escaping @Sendable () -> Date = { Date() }) {
+    init(
+        transport: any CheckTransport, tunnelSockets: @escaping @Sendable (TunnelBinding) -> any CheckSockets = { TunnelSockets(binding: $0) },
+        clock: any Clock<Duration>, date: @escaping @Sendable () -> Date = { Date() }
+    ) {
         self.transport = transport
+        self.tunnelSockets = tunnelSockets
         self.clock = clock
         self.date = date
     }
@@ -81,9 +98,22 @@ public actor CheckRunner {
     /// removed are cancelled. A list that is too long or has an ID twice is not
     /// taken at all.
     public func use(_ checks: [CheckDefinition]) {
+        guard !isStopped else { return }
         let isValid = checks.count <= Self.maximumChecks && Set(checks.map(\.id)).count == checks.count
         saved = isValid ? checks : []
         cancelOutdated()
+    }
+
+    /// Takes the state of a VPN's tunnel. Whoever waits for a run of an earlier
+    /// period hears at once that it was skipped, and its sockets are closed.
+    public func use(_ state: TunnelState, for profile: ProfileID) {
+        let earlier = tunnels.path(for: profile)
+        tunnels[profile] = state
+        guard let earlier, tunnels.path(for: profile) != earlier else { return }
+        var reason = CheckSkip.notReady
+        if case .unavailable(let known) = state { reason = known }
+        cancel(.skipped(reason)) { $0.check.scope == .profile(profile) }
+        startNext()
     }
 
     /// Runs a saved check, or joins its run. A request for anything but the
@@ -122,7 +152,7 @@ public actor CheckRunner {
     /// cannot touch a later trial, and none starts after its own end.
     public func tryOut(_ check: CheckDefinition, trial: UInt64) async -> CheckRunOutcome {
         // An ID that no saved check has, so neither run can be the other's.
-        guard trial > lastTrial, let copy = try? CheckDefinition(kind: check.kind, timeout: check.timeout) else { return .cancelled }
+        guard trial > lastTrial, let copy = try? CheckDefinition(kind: check.kind, timeout: check.timeout, scope: check.scope) else { return .cancelled }
         lastTrial = trial
         draft = copy
         cancelOutdated()
@@ -139,6 +169,15 @@ public actor CheckRunner {
         cancelOutdated()
     }
 
+    /// Cancels every run and trial, for good, and returns when the transport has
+    /// ended them.
+    public func stop() async {
+        isStopped = true
+        saved = []
+        endTrial(.max)
+        for task in active.compactMap(\.task) { await task.value }
+    }
+
     // MARK: Queue
 
     /// Runs that hold a place, and runs that wait for one.
@@ -150,13 +189,20 @@ public actor CheckRunner {
     }
 
     private func request(_ check: CheckDefinition, isDraft: Bool = false, waiter: @escaping Waiter) {
+        var path: TunnelPath?
+        if case .profile(let profile) = check.scope {
+            switch tunnels[profile] {
+            case .usable(let current): path = current
+            case .unavailable(let reason): return waiter(.skipped(reason))
+            }
+        }
         if let index = active.firstIndex(where: { $0.check == check && !$0.isCancelled }) {
             Self.join(&active[index], waiter)
         } else if let index = queued.firstIndex(where: { $0.check == check }) {
             Self.join(&queued[index], waiter)
         } else {
             lastToken += 1
-            queued.insert(Run(token: lastToken, check: check, isDraft: isDraft, waiters: [waiter]), at: isDraft ? 0 : queued.count)
+            queued.insert(Run(token: lastToken, check: check, isDraft: isDraft, path: path, waiters: [waiter]), at: isDraft ? 0 : queued.count)
             startNext()
         }
     }
@@ -170,10 +216,22 @@ public actor CheckRunner {
         while active.count < Self.maximumActive,
               let index = queued.firstIndex(where: { run in !active.contains { $0.check.id == run.check.id || $0.isDraft && run.isDraft } }) {
             var run = queued.remove(at: index)
-            let (token, check, transport, clock) = (run.token, run.check, transport, clock)
-            run.task = Task { [weak self] in
-                let result = await CheckRun.result(of: check, transport: transport, clock: clock)
-                await self?.ended(token, result)
+            let (token, check, clock) = (run.token, run.check, clock)
+            if case .profile(let profile) = check.scope {
+                guard let path = run.path else {
+                    run.answer(.skipped(.notReady))
+                    continue
+                }
+                let sockets = tunnelSockets(TunnelBinding(path: path) { [tunnels] in tunnels.whileCurrent(path, of: profile, $0) })
+                run.task = Task { [weak self] in
+                    let end = await CheckRun.end(of: check, sockets: sockets, clock: clock)
+                    await self?.ended(token, end)
+                }
+            } else {
+                run.task = Task { [weak self, transport] in
+                    let result = await CheckRun.result(of: check, transport: transport, clock: clock)
+                    await self?.ended(token, .result(result))
+                }
             }
             active.append(run)
         }
@@ -181,28 +239,40 @@ public actor CheckRunner {
 
     /// Only the run with this token ends here: another one of the same check
     /// may be waiting already.
-    private func ended(_ token: UInt64, _ result: CheckResult) {
+    private func ended(_ token: UInt64, _ end: CheckRun.End) {
         guard let index = active.firstIndex(where: { $0.token == token }) else { return }
         let run = active.remove(at: index)
         if !run.isCancelled {
-            lastEnded += 1
-            var result = result
-            (result.ended, result.number) = (date(), lastEnded)
-            run.answer(.finished(result))
+            switch end {
+            case .result(var result):
+                // The interface can be gone before the caller says so.
+                guard run.path?.isPresent != false else {
+                    run.answer(.skipped(.notReady))
+                    break
+                }
+                lastEnded += 1
+                (result.ended, result.number, result.period) = (date(), lastEnded, run.path?.period)
+                run.answer(.finished(result))
+            case .skipped(let reason):
+                run.answer(.skipped(run.path?.isPresent != false ? reason : .notReady))
+            }
         }
         startNext()
     }
 
+    private func cancelOutdated() {
+        cancel(.cancelled) { [saved, draft] run in run.check != draft && !saved.contains(run.check) }
+    }
+
     /// Whoever waits hears at once; the place stays taken until the transport
     /// has returned.
-    private func cancelOutdated() {
-        let isCurrent = { [saved, draft] (check: CheckDefinition) in check == draft || saved.contains(check) }
-        for run in queued where !isCurrent(run.check) { run.answer(.cancelled) }
-        queued.removeAll { !isCurrent($0.check) }
-        for index in active.indices where !isCurrent(active[index].check) && !active[index].isCancelled {
+    private func cancel(_ outcome: CheckRunOutcome, where isOutdated: (Run) -> Bool) {
+        for run in queued where isOutdated(run) { run.answer(outcome) }
+        queued.removeAll(where: isOutdated)
+        for index in active.indices where !active[index].isCancelled && isOutdated(active[index]) {
             active[index].isCancelled = true
             active[index].task?.cancel()
-            active[index].answer(.cancelled)
+            active[index].answer(outcome)
             active[index].waiters = []
         }
     }

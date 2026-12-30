@@ -34,7 +34,7 @@ fixtures="$root/Scripts/forged-removal-fixtures"
 temp_root="${TMPDIR:-/tmp}"
 temp_dir="$(mktemp -d "$temp_root/zeo-forged-removal.XXXXXX")"
 # A separate scratch path, so the live-flag build never replaces the default
-# build's products.
+# build's products. `task build:live-xpc` builds into it with the same flags.
 scratch="$root/.build/live-xpc"
 
 cleanup() {

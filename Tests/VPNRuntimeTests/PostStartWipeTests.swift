@@ -32,7 +32,10 @@ func theSecretBoxIsEmptyOnceStartHasReturned() async throws {
     try await profileStore.upsert(profile)
     let credentialStore = CredentialStore(backend: InMemoryCredentialBackend())
     let descriptor = try CredentialSlotDescriptor(id: login, kind: .password, persistencePolicy: .allowed, label: "Secret")
-    try await credentialStore.save(profileID: profile.id, descriptor: descriptor, secret: SecretBytes(copying: RuntimeFixtures.secretA))
+    try await credentialStore.save(
+        profileID: profile.id, descriptor: descriptor, binding: CredentialBinding(profile: profile),
+        secret: SecretBytes(copying: RuntimeFixtures.secretA)
+    )
 
     let engine = BoxProbeEngine(slot: login)
     let coordinator = RuntimeCoordinator(

@@ -24,6 +24,8 @@ enum CredentialSlotDisplay: Equatable, Sendable {
             switch state {
             case .absent: return "Not saved"
             case .saved: return "Saved in Keychain"
+            case .savedForOtherServer: return "Saved for other server settings. You will be asked again."
+            case .savedWithoutServer: return "Saved without its server. You will be asked once more."
             case .memoryOnly: return "Held for this attempt only"
             case .pendingReplacement: return "Will be saved after sign-in succeeds"
             case .waitingForCredentialAccess: return "Waiting for Keychain"
@@ -36,8 +38,18 @@ enum CredentialSlotDisplay: Equatable, Sendable {
     /// Whether Forget (or retrying it) is offered.
     var offersForget: Bool {
         switch self {
-        case .forgetFailed, .state(.saved), .state(.deletionPending): return true
+        case .forgetFailed, .state(.saved), .state(.savedForOtherServer), .state(.savedWithoutServer),
+             .state(.deletionPending):
+            return true
         default: return false
+        }
+    }
+
+    /// The button's title: a Forget that failed is retried.
+    var forgetTitle: String {
+        switch self {
+        case .state(.saved), .state(.savedForOtherServer), .state(.savedWithoutServer): return "Forget"
+        default: return "Retry Forget"
         }
     }
 }
@@ -59,10 +71,14 @@ extension AppModel {
     }
 
     func refreshCredentialStates(_ profileID: ProfileID) async {
+        guard let profile = profiles.first(where: { $0.id == profileID }) else { return }
+        let binding = CredentialBinding(profile: profile)
         for slot in credentialSlots[profileID] ?? [] {
             let key = CredentialKey(profileID: profileID, slotID: slot.id)
             do {
-                credentialStates[key] = try await credentialStore.currentState(profileID: profileID, slotID: slot.id)
+                credentialStates[key] = try await credentialStore.currentState(
+                    profileID: profileID, slotID: slot.id, binding: binding
+                )
                 credentialReadFailures[key] = nil
             } catch let error as CredentialStoreError {
                 credentialReadFailures[key] = .credentialStore(error)
@@ -101,6 +117,10 @@ extension AppModel {
     /// Deletes one saved credential. Gone is shown only when the store
     /// confirms it; otherwise the failure stays visible with Retry.
     func forget(_ profileID: ProfileID, _ slotID: CredentialSlotID) async {
+        _ = await unlessStopped { await forgetNow(profileID, slotID) }
+    }
+
+    private func forgetNow(_ profileID: ProfileID, _ slotID: CredentialSlotID) async {
         let key = CredentialKey(profileID: profileID, slotID: slotID)
         guard !forgetting.contains(key) else { return }
         forgetting.insert(key)
@@ -124,6 +144,16 @@ extension AppModel {
               attempt == nil || attempt == current else { return [] }
         let declared = credentialSlots[profileID] ?? []
         return ids.compactMap { id in declared.first { $0.id == id } }
+    }
+
+    /// The text above a prompted slot: why it is asked for, if a saved value
+    /// was not used, and which servers the attempt signs in at.
+    func promptExplanation(
+        _ profileID: ProfileID, of attemptID: AttemptID, _ slot: CredentialSlotDescriptor
+    ) -> String? {
+        guard let details = connectionDetails[profileID], details.attemptID == attemptID,
+              let context = details.credentialPrompt else { return nil }
+        return CredentialPromptText.explanation(context, slot)
     }
 
     func remembersByDefault(_ attemptID: AttemptID, _ slot: CredentialSlotDescriptor) -> Bool {

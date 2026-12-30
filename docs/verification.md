@@ -773,10 +773,39 @@ it is (`window-open-first`); if no window comes, that is a failure of its own, a
 one click on the popover's button gets the window for the rest. Then it puts the
 window in the Dock and opens the app again (`window-from-dock`), and last it opens
 the app in the background (`open -g`, `window-open-in-background`): the window has
-to come, and the app that was in front before the run has to stay in front. It is
-never run on the installed app: if that had just ended, the check would start it.
+to come, and the app that was in front before the run has to stay in front.
+`--live-reopen --app PATH` does the first two on the installed app. It refuses while
+any VPN is on or about to connect: if the app had just ended, the check would start it.
 
-Not covered on the installed app: importing a certificate, dragging a server, opening the app again, ⌘Q, ⌘O, tab order, many
+`--sign-in-check` is for sign-in inside the popover (PRD #45), which the app does
+not offer until this check has passed. It starts two programs of its own: a
+stand-in with the production popover and window, where one invented profile waits
+for two secrets, and another app with a window and a menu bar item. It types into
+the prompt and closes the popover by Escape, its own icon, another menu bar icon,
+another app's window, the app's own window and hiding the app; it also covers the
+popover, which may then stay on screen. Each time, in the same turn as the system's signal, no
+field and no text editor may hold a character, and the Connect button of the
+emptied prompt, pressed then, must be refused. The next opening must show the same
+prompt at once, empty and with the cursor. At the end Return must send both answers
+once. `--sign-in-check person` checks another app coming to the front, by Command-Tab,
+which a person presses when the terminal asks for it, and Mission Control. Somebody must be there for that one: if
+the check does not recognise it on this macOS, it does not touch it again, says so,
+and ends with `2`. Both need Accessibility, an untouched Mac and a visible menu
+bar icon, and use the exit statuses above. Neither touches the installed app, the
+Keychain, the helper or a network.
+
+`--examples-check [FOLDER]` needs a build with routes. It starts two stand-ins with the
+demo mode's invented VPNs and checks. In one without a VPN it opens a check form above
+the sheet with the checks, types a host, and presses ⌘Q: the question must appear once,
+in the form; Escape and Return must keep the form with its text and the cursor, a second
+⌘Q must not count as an answer, and Quit must quit once (the stand-in only says so). In
+the other it shows and hides a VPN in the popover, follows the line about shared
+addresses to the page and turns the line off, and follows the line about a failed check,
+deletes that check, and expects the icon's text to change with it. Whether the badge
+itself can be seen on the icon is for a person to judge from the two pictures in FOLDER,
+which must be private and need Screen Recording. It ends with the exit statuses above.
+
+Not covered on the installed app: importing a certificate, dragging a server, ⌘Q, ⌘O, tab order, many
 profiles, Enter, reconnecting, a credential that could not be saved, which letter the icon shows
 and its frame, the question before quitting, the setup page, and cleanup owed.
 

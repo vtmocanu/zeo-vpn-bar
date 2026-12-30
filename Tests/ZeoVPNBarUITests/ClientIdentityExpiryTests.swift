@@ -292,6 +292,108 @@ struct ClientCertificateDetailsTests {
         }
     }
 
+    @Test("a notice counts as told when the system showed it, and is due again after a quit when a hold kept it from being seen", arguments: [true, false])
+    func notificationSuppressedThenQuit(isSuppressed: Bool) async throws {
+        let delivery = FakeDelivery()
+        (delivery.asksWhileAdding, delivery.isLate) = (false, true)
+        let w = try await Self.world(stored: details("2027-02-08T12:00:00Z"), now: "2026-12-29T12:00:00Z", delivery: delivery)
+        defer { w.cleanUp() }
+        #expect(await eventually { delivery.shown.count == 1 })
+        let id = try #require(delivery.shown.keys.first)
+        if !isSuppressed {
+            #expect(delivery.presentation?(id) == .alert)
+            #expect(try await Self.isStored(w, .soon))
+        }
+        #expect(await w.model.notifications.hold())
+        if isSuppressed { #expect(delivery.presentation?(id) == .nothing) }
+        w.model.refreshCertificateExpiry()
+        delivery.isLate = false
+        for _ in 0..<20 { try await Task.sleep(for: .milliseconds(5)) }
+        // As at the end of the app.
+        AppControlEndpoint.shutDown(model: w.model, endpoint: nil)
+        #expect(try await Self.stored(w)?.stage == (isSuppressed ? nil : .soon))
+        #expect(delivery.presented == 1)
+    }
+
+    @Test("a notice is not stored while the system has not shown it, nor once it was withdrawn", arguments: [true, false])
+    func notificationWaiting(isWithdrawn: Bool) async throws {
+        let delivery = FakeDelivery()
+        (delivery.asksWhileAdding, delivery.keepsWaiting) = (false, true)
+        let w = try await Self.world(stored: details("2027-02-08T12:00:00Z"), now: "2026-12-29T12:00:00Z", delivery: delivery)
+        defer { w.cleanUp() }
+        #expect(await eventually { delivery.shown.count == 1 })
+        for _ in 0..<20 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(try await Self.stored(w) == nil)
+        if isWithdrawn { _ = await w.model.setAppPreference(.notifyBeforeCertificateExpires, to: false) }
+        #expect(await eventually { delivery.shown.isEmpty == isWithdrawn })
+        delivery.keepsWaiting = false
+        if isWithdrawn {
+            for _ in 0..<20 { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(try await Self.stored(w) == nil)
+        } else {
+            #expect(try await Self.isStored(w, .soon))
+        }
+    }
+
+    @Test("a notice that a hold removed before it was certain that it had been shown is not stored, and comes again after the hold", arguments: [true, false])
+    func notificationJustBeforeHold(isWaiting: Bool) async throws {
+        let delivery = FakeDelivery()
+        (delivery.asksWhileAdding, delivery.isLate, delivery.keepsWaiting) = (false, !isWaiting, isWaiting)
+        let w = try await Self.world(stored: details("2027-02-08T12:00:00Z"), now: "2026-12-29T12:00:00Z", delivery: delivery)
+        defer { w.cleanUp() }
+        #expect(await eventually { delivery.shown.count == 1 })
+        #expect(await w.model.notifications.hold())
+        #expect(delivery.shown.isEmpty)
+        // Removed, so it does not wait any more.
+        (delivery.isLate, delivery.keepsWaiting) = (false, false)
+        for _ in 0..<20 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(try await Self.stored(w) == nil)
+        w.model.notifications.release()
+        #expect(await eventually { delivery.shown.values.map(\.title) == [Self.soon] })
+        #expect(try await Self.isStored(w, .soon))
+        #expect(delivery.presented == 2)
+    }
+
+    @Test("a notice that the system asks about while a hold waits for its removal is not stored, and comes again after the hold")
+    func notificationShownWhileRemoving() async throws {
+        let delivery = FakeDelivery()
+        (delivery.asksWhileAdding, delivery.keepsWaiting, delivery.removesAtOnce) = (false, true, false)
+        let w = try await Self.world(stored: details("2027-02-08T12:00:00Z"), now: "2026-12-29T12:00:00Z", delivery: delivery)
+        defer { w.cleanUp() }
+        #expect(await eventually { delivery.shown.count == 1 })
+        let id = try #require(delivery.shown.keys.first), clearings = delivery.clearings
+        let holding = Task { await w.model.notifications.hold() }
+        #expect(await eventually { delivery.clearings == clearings + 1 })
+        #expect(delivery.presentation?(id) == .alert)
+        (delivery.shown, delivery.keepsWaiting) = ([:], false)
+        #expect(await holding.value)
+        for _ in 0..<20 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(try await Self.stored(w) == nil)
+        w.model.notifications.release()
+        #expect(await eventually { delivery.shown.values.map(\.title) == [Self.soon] })
+        #expect(try await Self.isStored(w, .soon))
+    }
+
+    @Test("after the hold, that notice comes once and is stored")
+    func notificationSuppressedThenReleased() async throws {
+        let delivery = FakeDelivery()
+        (delivery.asksWhileAdding, delivery.isLate) = (false, true)
+        let w = try await Self.world(stored: details("2027-02-08T12:00:00Z"), now: "2026-12-29T12:00:00Z", delivery: delivery)
+        defer { w.cleanUp() }
+        #expect(await eventually { delivery.shown.count == 1 })
+        let id = try #require(delivery.shown.keys.first)
+        w.model.notifications.activate { _ in }
+        #expect(await w.model.notifications.hold())
+        #expect(delivery.presentation?(id) == .nothing)
+        delivery.isLate = false
+        w.model.notifications.release()
+        #expect(await eventually { delivery.shown.values.map(\.title) == [Self.soon] })
+        #expect(try await Self.isStored(w, .soon))
+        w.model.refreshCertificateExpiry()
+        for _ in 0..<50 { await Task.yield() }
+        #expect(delivery.presented == 2)
+    }
+
     @Test("a notice that waits for the permission when the last day begins is neither shown nor stored, whether the timer noticed or not", arguments: [true, false])
     func notificationAcrossMidnight(timerIsFirst: Bool) async throws {
         let delivery = FakeDelivery()

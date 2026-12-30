@@ -30,7 +30,7 @@ The committed Xcode project, not a SwiftPM executable, assembles the application
 4. Run the complete quality gate below.
 5. Open a pull request that explains the problem and the chosen solution.
 
-**Open an issue first** if your change touches the privileged helper, the runner it starts, or the code and signing files they depend on: every path under `Sources/`, `App/`, `Configurations/` and `Resources/` that [CODEOWNERS](.github/CODEOWNERS) lists. The helper runs as root, so the approach is agreed before anyone writes code. A pull request without an agreed issue may be closed. A vulnerability never goes into an issue; see [Security](#security).
+**Open an issue first** if your change touches the privileged helper, the runner it starts, or the code and signing files they depend on: every path under `Sources/`, `App/`, `Configurations/` and `Resources/` that [CODEOWNERS](.github/CODEOWNERS) names on its own line. The helper runs as root, so the approach is agreed before anyone writes code. A pull request without an agreed issue may be closed. A vulnerability never goes into an issue; see [Security](#security).
 
 Prefer small changes with clear ownership boundaries. VPN engines, privileged operations, credential storage, profile state, and presentation should remain independently testable.
 

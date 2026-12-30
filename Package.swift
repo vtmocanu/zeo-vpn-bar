@@ -64,6 +64,8 @@ let package = Package(
                 "FixtureDNSRecord", "FixtureDNSActivationStore", "DNSPilotAdminCore",
                 // Measurement 18's interception check: the session broker's own.
                 "SessionBrokerCore", "SessionBrokerRuntime",
+                // PRD #53's root case runs the product's own checks.
+                "LocalChecks",
                 .product(name: "PrivilegedLaneProtocol", package: "PrivilegedLaneProtocol"),
             ],
             path: "Tests/PrivilegedLane",
@@ -77,6 +79,8 @@ let package = Package(
             ],
             path: "Tests/AccessibilityLane"
         ),
+        // The app's certificate check run, for ProfileStoreTests.
+        .executableTarget(name: "certificate-check-fixture", dependencies: ["ProfileStore"], path: "Tests/CertificateCheckFixture"),
         .target(name: "VPNCore"),
         // Runs the user's own checks of this Mac (PRD #48). It depends on the
         // domain types only, so it cannot reach the helper or a credential.
@@ -239,7 +243,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ProfileStoreTests",
-            dependencies: ["ProfileStore", "VPNCore", "StrictJSON"]
+            dependencies: ["ProfileStore", "VPNCore", "StrictJSON", "certificate-check-fixture"]
         ),
         .testTarget(
             name: "CredentialStoreTests",

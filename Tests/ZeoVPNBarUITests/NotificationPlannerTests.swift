@@ -388,16 +388,24 @@ struct NotificationPlannerTests {
         #expect(rig.shown.isEmpty)
         for _ in 0..<2 { rig.apply(rig.planner.certificatesChanged([rig.id: Self.due(.soon, certificate)], told: [])) }
         #expect(rig.titles == ["A VPN's client certificate expires soon"] && rig.posts == 1)
-        rig.planner.wasDelivered(rig.shown[0].id, true)
+        let soon = rig.shown[0].id
+        rig.planner.wasDelivered(soon, true)
+        // A hold could still keep it from being seen.
+        var unstored = rig.unstored()
+        #expect(unstored.isEmpty)
+        for _ in 0..<2 { rig.planner.wasShown(soon) }
         for _ in 0..<2 { rig.apply(rig.planner.certificatesChanged([rig.id: Self.due(.withinWeek, certificate)], told: [])) }
         #expect(rig.titles == ["A VPN's client certificate expires within 7 days"] && rig.posts == 2)
-        rig.planner.wasDelivered(rig.shown[0].id, true)
+        let week = rig.shown[0].id
+        rig.planner.wasDelivered(week, true)
         rig.apply(rig.planner.certificatesChanged([rig.id: Self.due(.withinWeek, certificate, isLastDay: true)], told: []))
         #expect(rig.shown.count == 1)
         rig.apply(rig.planner.certificatesChanged([:], told: []))
         #expect(rig.shown.isEmpty && rig.posts == 2)
-        var unstored = rig.unstored()
-        #expect(unstored.map(\.stage) == [.soon, .withinWeek])
+        // Withdrawn before it was certain that the system had shown it.
+        rig.planner.wasShown(week)
+        unstored = rig.unstored()
+        #expect(unstored.map(\.stage) == [.soon])
         unstored = rig.unstored()
         #expect(unstored.isEmpty)
     }
