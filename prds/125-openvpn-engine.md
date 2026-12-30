@@ -238,6 +238,7 @@ Every milestone is safe to merge alone, with the switch off.
 - [ ] Left-out routes, the overlap card, checks, status and the command line's `status`, `connect` and `disconnect` work as for OpenConnect.
 - [ ] Quit, a crash of the app, the runner or the helper, and a stop during the start leave no route, resolver, interface or process.
 - [ ] A server that wants all traffic connects with its other routes and shows the message.
+- [ ] When a route of the server could not be read, the app says "A route of the server could not be read" where the user sees it without opening the details. It does not say which way the traffic goes: for an included range it stays outside the VPN, for an excluded one it goes into it. OpenVPN is not switched on before this is there.
 
 ### M4: Password and one-time code
 
@@ -282,7 +283,7 @@ M1 and M2 share no files except `Package.swift` and can run side by side. M4 and
 ## Open points
 
 - **More than 64 routes, to decide before M3.** The report to the helper holds 64 routes of each kind. With more, no route is applied and the app says so. Servers with more are to be expected. Raising the limit changes the message format that the OpenConnect engine shares.
-- **Routes that cannot be read**, such as one with a name in place of an address, are left out and counted; the others are applied. The app has to say so in M3, with a text of its own.
+- **Routes that cannot be read**, such as one with a name in place of an address, are left out and counted; the others are applied. M3 has an item for how the app says so.
 - **A one-time code after a changed connection.** When a reconnect brings other settings the run ends. The app starts again by itself if it has all it needs, and otherwise says that it needs a code (M4 and M5).
 - **After a delete** the settings file, with the servers' names and certificates but no key, stays until the profile is also out of the backup and Zeo starts again.
 
