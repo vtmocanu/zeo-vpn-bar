@@ -94,6 +94,8 @@ struct PopoverSignInProbe {
     let shown: (PromptSession.Key, @escaping () -> Void) -> Void
     /// After the fields were emptied because the window is no longer in use.
     let emptied: (PromptSession.Trigger, PromptSession, NSWindow?) -> Void
+    /// The popover got a window to watch, or lost it.
+    var attached: (Bool, PromptSession) -> Void = { _, _ in }
 }
 
 /// Tells the watcher which window the popover's content is in.

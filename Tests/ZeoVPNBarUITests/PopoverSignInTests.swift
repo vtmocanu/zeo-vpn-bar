@@ -160,6 +160,44 @@ struct PopoverSignInTests {
         #expect(session.identity == h.model.promptIdentity(ids[1]))
     }
 
+    // MARK: In a window
+
+    @Test("the prompt replaces the list and stays, and Back brings the list again, all in the same watched window")
+    func staysOpen() async throws {
+        let (h, ids) = try await Self.harness()
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        final class Seen {
+            var session: PromptSession?
+            var attached: [Bool] = []
+            var emptied = 0
+        }
+        let seen = Seen(), window = Watched.window()
+        defer { window.close() }
+        let probe = PopoverSignInProbe(shown: { _, _ in }, emptied: { _, _, _ in seen.emptied += 1 }, attached: {
+            seen.attached.append($0)
+            seen.session = $1
+        })
+        let hosting = NSHostingView(rootView: PopoverView(model: h.model, probe: probe))
+        window.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        #expect(await eventually { seen.attached == [true] })
+        let session = try #require(seen.session)
+        func fields() -> Int {
+            hosting.layoutSubtreeIfNeeded()
+            return CredentialEntryIdentityTests.secureFields(hosting).count
+        }
+        #expect(fields() == 0)
+        try #require(h.model.openPopoverPrompt(ids[0], in: session))
+        let key = try #require(session.key)
+        #expect(await eventually { fields() == Self.slots.count })
+        for _ in 0..<20 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(fields() == Self.slots.count && session.key == key)
+        #expect(seen.attached == [true] && seen.emptied == 0)
+        h.model.leavePopoverPrompt(from: key, in: session)
+        #expect(await eventually { fields() == 0 })
+        #expect(seen.attached == [true] && session.closingIsWatched)
+    }
+
     // MARK: The window's signals
 
     @MainActor

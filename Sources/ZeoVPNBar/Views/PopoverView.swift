@@ -30,13 +30,16 @@ struct PopoverView: View {
         watcher.attached = { [weak session] isWatched in
             session?.closingIsWatched = isWatched
             if !isWatched { session?.show(nil) }
+            if let session { probe?.attached(isWatched, session) }
         }
         _session = State(initialValue: session)
         _watcher = State(initialValue: watcher)
     }
 
     var body: some View {
-        Group {
+        // Not a Group: that would give the list and the prompt a reader each, and
+        // changing between them would count as losing the window.
+        VStack(spacing: 0) {
             if let prompt { signIn(prompt) } else { list }
         }
         .background(PopoverWindowReader(watcher: watcher))

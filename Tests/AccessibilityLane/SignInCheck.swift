@@ -196,7 +196,12 @@ final class SignInCheck {
                 try c.press(enter, "enter-not-pressable")
             }
         }
-        let fields = try need(3, "prompt-did-not-open") { try prompt() }
+        let fields: [AXUIElement]
+        do { fields = try need(3, "prompt-did-not-open") { try prompt() } } catch LiveStop.blocked {
+            // Enter was pressed and the list is there again: that is the app.
+            let isListed = try window().flatMap { try c.find(kAXButtonRole, "Enter, " + Self.profileName, in: $0) } != nil
+            throw isListed ? LiveStop.failed("prompt-did-not-stay-open") : .blocked("prompt-did-not-open")
+        }
         for (index, wanted) in [Self.letters.first, Self.letters.second].enumerated() {
             let field = fields[index]
             // Focusing a field again could select its text, which typing replaces.
