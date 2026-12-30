@@ -129,6 +129,15 @@ func runLiveAgent() async throws {
     for value in config.profiles.sorted(by: { $0.slot < $1.slot }) {
         let id = ProfileID(rawValue: value.slot == "A" ? "00000000-0000-4000-8000-000000000011" : "00000000-0000-4000-8000-000000000012")!
         ids[value.slot] = id
+        func profile(_ identity: ClientIdentityID?) throws -> VPNProfile {
+            let settings = try OpenConnectSettings(engineProtocol: value.slot == "A" ? .globalProtect : .anyConnect,
+                gpEntry: value.slot == "A" ? .gateway : nil, authGroup: nil, username: VPNUsername(rawValue: value.username),
+                serverPins: value.pins.map { ServerPin(rawValue: $0)! }, clientIdentityID: identity)
+            return try VPNProfile(id: id, displayName: "Profile " + value.slot, backend: .openConnect,
+                endpoints: value.endpoints.map { try VPNEndpoint(host: $0.host, port: $0.port) }, backendExtension: .openConnect(settings))
+        }
+        // The identity is not part of the binding.
+        let binding = CredentialBinding(profile: try profile(nil))
         var identity: ClientIdentityID?
         if let file = value.certificateFile {
             try LiveConfiguration.requireOutsideRepository(file)
@@ -138,17 +147,12 @@ func runLiveAgent() async throws {
             let copy = SecretBytes(copying: passphraseBytes)
             identity = try await store.importClientIdentity(from: URL(fileURLWithPath: file), passphrase: copy).id
             let descriptor = try CredentialSlotDescriptor(id: OpenConnectAdapter.certificatePassphrase, kind: .passphrase, persistencePolicy: .allowed, label: "Certificate passphrase")
-            try await credentials.save(profileID: id, descriptor: descriptor, secret: passphrase)
+            try await credentials.save(profileID: id, descriptor: descriptor, binding: binding, secret: passphrase)
         }
-        let settings = try OpenConnectSettings(engineProtocol: value.slot == "A" ? .globalProtect : .anyConnect,
-            gpEntry: value.slot == "A" ? .gateway : nil, authGroup: nil, username: VPNUsername(rawValue: value.username),
-            serverPins: value.pins.map { ServerPin(rawValue: $0)! }, clientIdentityID: identity)
-        let profile = try VPNProfile(id: id, displayName: "Profile " + value.slot, backend: .openConnect,
-            endpoints: value.endpoints.map { try VPNEndpoint(host: $0.host, port: $0.port) }, backendExtension: .openConnect(settings))
-        try await store.upsert(profile)
+        try await store.upsert(profile(identity))
         let login = try terminal.secret(prompt: "Profile \(value.slot) login password: ", maximumBytes: 4096, cancellation: cancellation)
         let descriptor = try CredentialSlotDescriptor(id: OpenConnectAdapter.loginPassword, kind: .password, persistencePolicy: .allowed, label: "Login password")
-        try await credentials.save(profileID: id, descriptor: descriptor, secret: login)
+        try await credentials.save(profileID: id, descriptor: descriptor, binding: binding, secret: login)
     }
     let runtime = RuntimeCoordinator(profileStore: store, credentialStore: credentials, helper: client,
         engineService: client, adapters: EngineAdapterRegistry(adapters: [adapter]))

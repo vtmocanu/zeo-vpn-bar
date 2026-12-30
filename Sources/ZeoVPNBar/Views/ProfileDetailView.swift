@@ -189,7 +189,7 @@ struct CredentialsSection: View {
                             .foregroundStyle(.secondary)
                         Spacer(minLength: 0)
                         if display.offersForget {
-                            Button(display == .state(.saved) ? "Forget" : "Retry Forget") {
+                            Button(display.forgetTitle) {
                                 Task { await model.forget(profileID, slot.id) }
                             }
                         }
@@ -230,6 +230,11 @@ struct CredentialPromptView: View {
             Text("Enter credentials")
                 .font(.headline)
             ForEach(model.promptedSlots(profileID, of: attemptID), id: \.id.rawValue) { slot in
+                if let explanation = model.promptExplanation(profileID, of: attemptID, slot) {
+                    Text(verbatim: explanation)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 SecretSlotEntryView(model: model, profileID: profileID, attemptID: attemptID, slot: slot)
             }
             Button("Cancel") { Task { await model.disconnect(profileID) } }

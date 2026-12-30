@@ -19,6 +19,22 @@ Remember must default to off, except that prompting to replace a saved credentia
 
 Remembered values must be separate generic-password items. Each item must be keyed by a constant service plus an opaque profile UUID and credential-slot ID rather than a profile name. Renaming a profile must not change its Keychain identity.
 
+### Saved for its servers
+
+Each item also stores a fingerprint of the servers (host and port) and pins it
+was saved for. The app uses a saved value only while the profile has the same
+servers and pins. If you add, remove or change one, Connect asks for the
+password again and says why. If you did not change them yourself, cancel. A new
+name, user name or order asks nothing.
+
+The old value is not sent and not shown. It stays in the Keychain until you
+sign in with a new one and Remember ticked, or choose Forget. Items saved
+before this rule have no fingerprint, so the app asks for each of them once.
+
+Every question names the servers of the profile. Such a server can pass the
+sign-in on to another one, as a GlobalProtect portal does, but every server
+must match one of the profile's pins.
+
 `SystemKeychainBackend` already applies this fixed Data Protection Keychain policy:
 
 - `kSecAttrSynchronizable: false`

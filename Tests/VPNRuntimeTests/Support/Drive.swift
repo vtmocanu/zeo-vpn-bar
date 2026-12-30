@@ -28,11 +28,13 @@ extension RuntimeHarness {
     /// Whether the saved item for (profile, slot) equals `expected`, compared
     /// inside the scoped borrow without copying the bytes out.
     func savedValueEquals(_ expected: [UInt8], profileID: ProfileID, slot: CredentialSlotID) async throws -> Bool {
-        let outcome = try await credentialStore.loadSecret(profileID: profileID, slotID: slot)
+        let outcome = try await credentialStore.loadSecret(
+            profileID: profileID, slotID: slot, binding: binding(profileID)
+        )
         switch consume outcome {
         case .found(let secret):
             return secret.withUnsafeBytes { $0.elementsEqual(expected) }
-        case .absent:
+        case .absent, .savedForOtherServer, .savedWithoutServer:
             return false
         case .waitingForCredentialAccess:
             return false

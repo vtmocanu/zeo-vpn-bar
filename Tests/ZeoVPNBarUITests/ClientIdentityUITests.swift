@@ -336,7 +336,8 @@ struct ClientIdentityUITests {
         defer { try? FileManager.default.removeItem(at: h.rig.paths.baseDirectory) }
         try FileManager.default.createDirectory(at: h.rig.paths.identitiesDirectory, withIntermediateDirectories: true)
         for identity in [old, new] { try M8IdentityFixture.data.write(to: h.rig.paths.identityFile(identity)) }
-        try await h.model.credentialStore.save(profileID: profile.id, descriptor: slot, secret: accSecret(oldPassphrase))
+        try await h.model.credentialStore.save(profileID: profile.id, descriptor: slot,
+                                                    binding: CredentialBinding(profile: profile), secret: accSecret(oldPassphrase))
         h.rig.backend.setDeleteFailure(-25_293)
         let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
         editor.draft.openConnect?.clientIdentityID = new
@@ -368,10 +369,12 @@ struct ClientIdentityUITests {
         accepted.emit(.connected)
         #expect(await h.wait(profile.id, for: .connected(second)))
         #expect(h.model.memoryOnly.contains(MemoryOnlyCredential(profileID: profile.id, attemptID: second, slotID: slot.id)))
-        let stored = try await h.model.credentialStore.loadSecret(profileID: profile.id, slotID: slot.id)
+        let stored = try await h.model.credentialStore.loadSecret(
+            profileID: profile.id, slotID: slot.id, binding: CredentialBinding(profile: profile))
         switch consume stored {
         case .found(let secret): #expect(secret.withUnsafeBytes { $0.elementsEqual(oldPassphrase.utf8) })
         case .absent: Issue.record("failed Forget unexpectedly removed the saved value")
+        case .savedForOtherServer, .savedWithoutServer: Issue.record("the servers did not change")
         case .waitingForCredentialAccess: Issue.record("the fake credential store unexpectedly locked")
         }
         await h.model.disconnect(profile.id)

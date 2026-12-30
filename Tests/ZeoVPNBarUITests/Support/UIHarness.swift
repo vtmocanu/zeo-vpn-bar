@@ -224,8 +224,10 @@ struct UIHarness {
 
     /// Saves a remembered secret straight into the Keychain double.
     func saveCredential(_ text: String, profileID: ProfileID, slot: CredentialSlotID) async throws {
+        let profile = try #require(try await model.profileStore.profile(id: profileID))
         let descriptor = try CredentialSlotDescriptor(id: slot, kind: .password, persistencePolicy: .allowed, label: "Secret")
-        try await credentialStore.save(profileID: profileID, descriptor: descriptor, secret: SecretBytes(copying: Array(text.utf8)))
+        try await credentialStore.save(profileID: profileID, descriptor: descriptor, binding: CredentialBinding(profile: profile),
+                                       secret: SecretBytes(copying: Array(text.utf8)))
     }
 
     /// The model's mirrored state for a profile.
