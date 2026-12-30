@@ -1,3 +1,4 @@
+import ProfileStore
 import VPNCore
 import VPNRuntime
 
@@ -48,7 +49,10 @@ extension AppModel {
     }
 
     var menuBarIcon: MenuBarIconDisplay {
-        MenuBarIconDisplay(storeStatus: storeStatus, rows: popoverRows, storedLabels: storedMenuBarLabels)
+        MenuBarIconDisplay(
+            storeStatus: storeStatus, rows: popoverRows, storedLabels: storedMenuBarLabels,
+            showsLetters: localPreferences?.isOn(.showMenuBarLetters) ?? AppPreference.showMenuBarLetters.defaultValue
+        )
     }
 
     var popoverDisplay: PopoverDisplay {
