@@ -35,10 +35,11 @@ struct CredentialPromptView: View {
             Text("Enter credentials")
                 .font(.headline)
             if let key = session.key {
+                let slots = model.promptedSlots(profileID, of: attemptID)
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach(model.promptedSlots(profileID, of: attemptID), id: \.id.rawValue) { slot in
+                    ForEach(slots, id: \.id.rawValue) { slot in
                         SecretSlotEntryView(model: model, session: session, promptKey: key, slot: slot,
-                                            remembers: model.remembersByDefault(attemptID, slot))
+                                            displayed: Set(slots.map(\.id)), remembers: model.remembersByDefault(attemptID, slot))
                     }
                 }
                 // Emptying makes new fields: nothing of the old ones is kept.
@@ -67,15 +68,19 @@ struct SecretSlotEntryView: View {
     let session: PromptSession
     let promptKey: PromptSession.Key
     let slot: CredentialSlotDescriptor
+    /// Every slot the prompt shows together with this one.
+    let displayed: Set<CredentialSlotID>
     /// View-local; never stored in a model.
     @State private var entry = ""
     @State private var remember: Bool
 
-    init(model: AppModel, session: PromptSession, promptKey: PromptSession.Key, slot: CredentialSlotDescriptor, remembers: Bool) {
+    init(model: AppModel, session: PromptSession, promptKey: PromptSession.Key, slot: CredentialSlotDescriptor,
+         displayed: Set<CredentialSlotID>, remembers: Bool) {
         self.model = model
         self.session = session
         self.promptKey = promptKey
         self.slot = slot
+        self.displayed = displayed
         _remember = State(initialValue: remembers)
     }
 
@@ -88,7 +93,9 @@ struct SecretSlotEntryView: View {
                 if slot.persistencePolicy == .allowed {
                     Toggle("Remember", isOn: $remember)
                 }
-                Button("Submit") { model.submitTyped(&entry, for: slot, remember: remember, from: promptKey, in: session) }
+                Button("Submit") {
+                    model.submitTyped(&entry, for: slot, remember: remember, displayed: displayed, from: promptKey, in: session)
+                }
                     .disabled(entry.isEmpty || session.isSubmitting)
             }
             if let refusal = session.result.slots[slot.id] { refusalText(refusal) }

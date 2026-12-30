@@ -118,6 +118,8 @@ final class AppModel {
     @ObservationIgnored var readinessWaiters: [CheckedContinuation<Void, Never>] = []
     /// Covers a connect call before its runtime state reaches the mirror.
     var connectionStarts: [ProfileID: Int] = [:]
+    /// How many attempts have been started so far; it never goes down.
+    @ObservationIgnored var attemptsStarted: [ProfileID: UInt64] = [:]
     /// Held through identity persistence and cleanup, independently of queries.
     var identitySaves: Set<ProfileID> = []
     var identityCleanupFailures: [ClientIdentityID: UIMessage] = [:]

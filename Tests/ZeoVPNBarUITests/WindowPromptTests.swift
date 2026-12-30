@@ -15,6 +15,7 @@ struct WindowPromptTests {
         let id: ProfileID
         let session: PromptSession
         let slots: [CredentialSlotDescriptor]
+        var displayed: Set<CredentialSlotID> { Set(slots.map(\.id)) }
         var key: PromptSession.Key { get throws { try #require(session.key) } }
     }
 
@@ -36,7 +37,7 @@ struct WindowPromptTests {
         let key = try p.key
         p.h.model.profileMessages[p.id] = .unexpected
         var entry = UIFixtures.loginSentinel
-        let task = try #require(p.h.model.submitTyped(&entry, for: p.slots[0], remember: false, from: key, in: p.session))
+        let task = try #require(p.h.model.submitTyped(&entry, for: p.slots[0], remember: false, displayed: p.displayed, from: key, in: p.session))
         #expect(entry.isEmpty && p.session.isSubmitting)
         await task.value
         #expect(await p.h.awaitState(p.id) { $0.promptedSlots == Array(FakeEngineAdapter.allSlots.dropFirst()) })
@@ -51,7 +52,7 @@ struct WindowPromptTests {
         defer { try? FileManager.default.removeItem(at: p.h.base) }
         let long = String(repeating: "x", count: SecretEntry.maximumBytes(for: p.slots[0]) + 1)
         var entry = long
-        #expect(p.h.model.submitTyped(&entry, for: p.slots[0], remember: false, from: try p.key, in: p.session) == nil)
+        #expect(p.h.model.submitTyped(&entry, for: p.slots[0], remember: false, displayed: p.displayed, from: try p.key, in: p.session) == nil)
         #expect(entry == long)
         #expect(p.session.result.slots == [p.slots[0].id: .secretTooLong])
         #expect(p.h.model.profileMessages[p.id] == nil)
@@ -65,7 +66,7 @@ struct WindowPromptTests {
         p.h.model.emptyTypedText(for: event)
         #expect(p.session.key != old)
         var entry = UIFixtures.loginSentinel
-        #expect(p.h.model.submitTyped(&entry, for: p.slots[0], remember: false, from: old, in: p.session) == nil)
+        #expect(p.h.model.submitTyped(&entry, for: p.slots[0], remember: false, displayed: p.displayed, from: old, in: p.session) == nil)
         #expect(p.session.notice == .signInInterrupted(partlySent: false))
         #expect(p.h.state(p.id)?.promptedSlots == FakeEngineAdapter.allSlots)
     }
@@ -84,7 +85,7 @@ struct WindowPromptTests {
         #expect(p.h.state(p.id)?.isPrompting == true)
     }
 
-    @Test("an answer to a prompt that has ended is reported on the profile")
+    @Test("a press on a prompt that has ended sends nothing, and the profile says so")
     func endedMeanwhile() async throws {
         let p = try await Self.prompt()
         defer { try? FileManager.default.removeItem(at: p.h.base) }
@@ -92,17 +93,64 @@ struct WindowPromptTests {
         await p.h.model.disconnect(p.id)
         #expect(await p.h.awaitState(p.id) { $0.attemptID == nil })
         var entry = UIFixtures.loginSentinel
-        await p.h.model.submitTyped(&entry, for: p.slots[0], remember: false, from: key, in: p.session)?.value
+        #expect(p.h.model.submitTyped(&entry, for: p.slots[0], remember: false, displayed: p.displayed, from: key, in: p.session) == nil)
         #expect(p.h.model.profileMessages[p.id] == .promptNoLongerActive)
     }
 
-    @Test("in the window, a lock or sleep empties the field; switching to another app does not", arguments: [true, false])
-    func fields(pauses: Bool) async throws {
+    @Test("a press on a button that was shown with other slots sends nothing and keeps the field")
+    func otherSlots() async throws {
+        let p = try await Self.prompt()
+        defer { try? FileManager.default.removeItem(at: p.h.base) }
+        var entry = UIFixtures.loginSentinel
+        #expect(p.h.model.submitTyped(&entry, for: p.slots[0], remember: false, displayed: [p.slots[0].id], from: try p.key, in: p.session) == nil)
+        #expect(entry == UIFixtures.loginSentinel)
+        #expect(p.session.notice == .signInInterrupted(partlySent: false))
+        #expect(p.h.state(p.id)?.promptedSlots == FakeEngineAdapter.allSlots)
+    }
+
+    @Test("an old Cancel does nothing after a lock, also for the same attempt")
+    func cancelBeforeTheLock() async throws {
+        let p = try await Self.prompt()
+        defer { try? FileManager.default.removeItem(at: p.h.base) }
+        let old = try p.key
+        p.h.model.emptyTypedText(for: .screenLocked)
+        #expect(p.h.model.cancelTyped(from: old, in: p.session) == nil)
+        #expect(p.h.state(p.id)?.isPrompting == true)
+    }
+
+    @Test("a submission that reports after another attempt has started leaves that one's message alone",
+          arguments: [CredentialAnswerResult(), CredentialAnswerResult(refusal: .promptNoLongerActive)])
+    func lateReport(result: CredentialAnswerResult) async throws {
+        let p = try await Self.prompt()
+        defer { try? FileManager.default.removeItem(at: p.h.base) }
+        let starts = p.h.model.attemptsStarted[p.id, default: 0]
+        await p.h.model.disconnect(p.id)
+        #expect(await p.h.awaitState(p.id) { $0.attemptID == nil })
+        // Control: before another start it does update the message.
+        p.h.model.profileMessages[p.id] = .unexpected
+        p.h.model.reportTyped(result, for: p.id, startedAt: starts)
+        #expect(p.h.model.profileMessages[p.id] == result.refusal)
+
+        await p.h.model.connect(p.id)
+        #expect(await p.h.awaitState(p.id) { $0.isPrompting })
+        await p.h.model.disconnect(p.id)
+        #expect(await p.h.awaitState(p.id) { $0.attemptID == nil })
+        p.h.model.profileMessages[p.id] = .unexpected
+        p.h.model.reportTyped(result, for: p.id, startedAt: starts)
+        #expect(p.h.model.profileMessages[p.id] == .unexpected)
+    }
+
+    // MARK: The mounted view
+
+    private enum Event: CaseIterable { case lock, sleep, otherApp, otherSlotSubmitted }
+
+    @Test("a lock or sleep empties the fields; another app or a submitted neighbour does not", arguments: Event.allCases)
+    private func fields(event: Event) async throws {
         let a = try UIFixtures.profile(UIFixtures.nameA)
         let h = try await UIHarness.make(profiles: [a])
         defer { try? FileManager.default.removeItem(at: h.base) }
         await h.model.connect(a.id)
-        #expect(await h.awaitState(a.id) { $0.isPrompting })
+        #expect(await h.awaitState(a.id) { $0.promptedSlots == FakeEngineAdapter.allSlots })
         let hosting = NSHostingView(rootView: ProfileDetailView(model: h.model, profile: a) {})
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled],
                               backing: .buffered, defer: true)
@@ -110,27 +158,37 @@ struct WindowPromptTests {
         window.contentView = hosting
         defer { window.close() }
         hosting.layoutSubtreeIfNeeded()
-        let field = try #require(CredentialEntryIdentityTests.secureFields(hosting).first)
-        #expect(window.makeFirstResponder(field))
-        let editor = try #require(field.currentEditor() as? NSTextView)
-        editor.insertText("half-typed", replacementRange: NSRange(location: 0, length: 0))
-        #expect(await eventually { CredentialEntryIdentityTests.secureFields(hosting).first?.stringValue == "half-typed" })
-        try #require(!h.model.promptSessions.isEmpty)
+        func shown() -> [String] {
+            hosting.layoutSubtreeIfNeeded()
+            return CredentialEntryIdentityTests.secureFields(hosting).map(\.stringValue)
+        }
+        for (index, text) in ["first", "second"].enumerated() {
+            let field = CredentialEntryIdentityTests.secureFields(hosting)[index]
+            #expect(window.makeFirstResponder(field))
+            let editor = try #require(field.currentEditor() as? NSTextView)
+            editor.insertText(text, replacementRange: NSRange(location: 0, length: 0))
+            #expect(await eventually { shown()[index] == text })
+        }
+        let session = try #require(h.model.promptSessions.compactMap(\.session).first)
+        let slots = FakeEngineAdapter.allSlots.count
 
-        if pauses {
-            h.model.emptyTypedText(for: .screenLocked)
+        switch event {
+        case .lock, .sleep:
+            h.model.emptyTypedText(for: event == .lock ? .screenLocked : .sleep)
             #expect((window.firstResponder as? NSTextView)?.isFieldEditor != true)
-            #expect(await eventually {
-                hosting.layoutSubtreeIfNeeded()
-                let fields = CredentialEntryIdentityTests.secureFields(hosting)
-                return fields.count == FakeEngineAdapter.allSlots.count && fields.allSatisfy { $0.stringValue.isEmpty }
-            })
-        } else {
-            for entry in h.model.promptSessions { entry.session?.clear(.appInactive) }
+            #expect(await eventually { shown() == Array(repeating: "", count: slots) })
+        case .otherApp:
+            session.clear(.appInactive)
             // Long enough for a wrong renewal to show.
             try await Task.sleep(for: .milliseconds(300))
-            hosting.layoutSubtreeIfNeeded()
-            #expect(CredentialEntryIdentityTests.secureFields(hosting).first?.stringValue == "half-typed")
+            #expect(Array(shown().prefix(2)) == ["first", "second"])
+        case .otherSlotSubmitted:
+            let displayed = h.model.promptedSlots(a.id)
+            var entry = UIFixtures.loginSentinel
+            await h.model.submitTyped(&entry, for: displayed[0], remember: false, displayed: Set(displayed.map(\.id)),
+                                      from: try #require(session.key), in: session)?.value
+            #expect(await eventually { shown().count == slots - 1 })
+            #expect(shown().first == "second")
         }
     }
 }
