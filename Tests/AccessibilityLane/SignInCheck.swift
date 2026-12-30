@@ -307,7 +307,6 @@ final class SignInCheck {
 
     /// Everything a program can do alone.
     var alone: [LiveStep] {
-        var started = false
         return [
             ready,
             closing("closed-by-escape") { [self] in try c.key(53) },
@@ -361,10 +360,51 @@ final class SignInCheck {
                 other.tell("cover \(cover.minX) \(cover.minY) \(cover.width) \(cover.height)")
                 try seen("popover-not-covered") { try other.said("cover").contains(1) && isCovered() }
             },
+            connects,
+        ]
+    }
+
+    /// Command-Tab, which only a person can press, and Mission Control: that the
+    /// check recognises it is not proven, so somebody must be there to close it.
+    var withPerson: [LiveStep] {
+        var started = false
+        return [
+            ready,
+            closing("closed-by-command-tab", seconds: 50) { [self] in
+                func held() -> (command: Bool, tab: Bool) {
+                    (CGEventSource.flagsState(.hidSystemState).contains(.maskCommand), CGEventSource.keyState(.hidSystemState, key: 48))
+                }
+                // The switch must start in the prompt, with both keys up.
+                guard appWithKeyboard() == c.pid, let field = try prompt()?.last, c.focused().map({ CFEqual($0, field) }) == true else {
+                    throw LiveStop.blocked("prompt-without-the-keyboard")
+                }
+                guard held() == (false, false) else { throw LiveStop.blocked("keys-already-held") }
+                try c.clock.withPerson {
+                    let keysBefore = Self.count(Self.keys), pointerBefore = Self.count(Self.pointer)
+                    FileHandle.standardError.write(Data("\nPLEASE PRESS COMMAND-TAB ONCE, NOW (20 seconds). Do not touch the mouse.\n\n".utf8))
+                    let end = Date().addingTimeInterval(20)
+                    var pressed = false
+                    while true {
+                        try c.clock.check()
+                        let (command, tab) = held()
+                        if command, tab { pressed = true }
+                        guard Self.count(Self.pointer) == pointerBefore else { throw LiveStop.blocked("mouse-was-used") }
+                        // Both keys up again, and another app has the keyboard.
+                        if pressed, !command, !tab, let now = appWithKeyboard(), now != c.pid { break }
+                        guard Date() < end else { throw LiveStop.blocked(pressed ? "command-tab-changed-nothing" : "command-tab-not-pressed") }
+                        Thread.sleep(forTimeInterval: 0.005)
+                    }
+                    // One key down and up, which was Tab, and Command down and up.
+                    guard zip(Self.count(Self.keys), keysBefore).map({ $0 &- $1 }) == [1, 1, 2] else { throw LiveStop.blocked("other-keys-were-pressed") }
+                }
+            },
             closing("emptied-by-mission-control", mayStay: true, undo: { [self] in
                 guard started else { return }
                 // The same command opens and closes it. Unless it was seen open,
-                // a second one could open it: then a person has to look.
+                // a second one could open it: then the person closes it.
+                if try !missionControlIsOpen() {
+                    FileHandle.standardError.write(Data("\nIf Mission Control is open, please close it with Escape.\n\n".utf8))
+                }
                 _ = try c.clock.wait(3, "mission-control-state-unknown") { try missionControlIsOpen() ? true : nil }
                 try missionControl()
                 _ = try c.clock.wait(5, "mission-control-stayed-open") { try missionControlIsOpen() ? nil : true }
@@ -374,36 +414,6 @@ final class SignInCheck {
                 started = true
                 try missionControl()
                 try seen("mission-control-not-seen-open") { try missionControlIsOpen() }
-            },
-            connects,
-        ]
-    }
-
-    /// Command-Tab, which only a person can press.
-    var withPerson: [LiveStep] {
-        [
-            ready,
-            closing("closed-by-command-tab", seconds: 50) { [self] in
-                let before = appWithKeyboard()
-                guard before != nil else { throw LiveStop.blocked("app-with-keyboard-unknown") }
-                try c.clock.withPerson {
-                    let keysBefore = Self.count(Self.keys), pointerBefore = Self.count(Self.pointer)
-                    FileHandle.standardError.write(Data("\nPLEASE PRESS COMMAND-TAB ONCE, NOW (20 seconds). Do not touch the mouse.\n\n".utf8))
-                    let end = Date().addingTimeInterval(20)
-                    var pressed = false
-                    while true {
-                        try c.clock.check()
-                        let command = CGEventSource.flagsState(.hidSystemState).contains(.maskCommand), tab = CGEventSource.keyState(.hidSystemState, key: 48)
-                        if command, tab { pressed = true }
-                        guard Self.count(Self.pointer) == pointerBefore else { throw LiveStop.blocked("mouse-was-used") }
-                        // Both keys up again, and another app has the keyboard.
-                        if pressed, !command, !tab, let now = appWithKeyboard(), now != before { break }
-                        guard Date() < end else { throw LiveStop.blocked(pressed ? "command-tab-changed-nothing" : "command-tab-not-pressed") }
-                        Thread.sleep(forTimeInterval: 0.005)
-                    }
-                    // One key down and up, which was Tab, and Command down and up.
-                    guard zip(Self.count(Self.keys), keysBefore).map({ $0 &- $1 }) == [1, 1, 2] else { throw LiveStop.blocked("other-keys-were-pressed") }
-                }
             },
             connects,
         ]
