@@ -1,6 +1,7 @@
 import Foundation
 import os
 @testable import ProfileStore
+import SwiftUI
 import Testing
 import VPNCore
 import VPNRuntime
@@ -403,6 +404,25 @@ struct ProfileEditorTabsTests {
     }
 
     // MARK: Tabs
+
+    @Test("a tab keeps its width when it is selected or marked")
+    func tabWidth() {
+        for tab in ProfileEditorTab.allCases {
+            let widths = [(false, false), (true, false), (false, true), (true, true)].map { isSelected, isMarked in
+                NSHostingView(rootView: EditorTabLabel(title: tab.title, isSelected: isSelected, isMarked: isMarked)).fittingSize.width
+            }
+            #expect(widths[0] > 0 && Set(widths).count == 1)
+        }
+    }
+
+    @Test("the arrow keys go to the tab beside, and stop at either end")
+    func arrowKeys() {
+        let tabs = ProfileEditorTab.allCases
+        func next(_ tab: ProfileEditorTab, _ forward: Bool) -> ProfileEditorTab? { ProfileEditorView.tab(beside: tab, in: tabs, forward: forward) }
+        #expect(next(.general, true) == .signInAndTrust && next(.routes, false) == .signInAndTrust)
+        #expect(next(.general, false) == nil && next(.routes, true) == nil)
+        #expect(ProfileEditorView.tab(beside: .routes, in: [.general, .signInAndTrust], forward: false) == nil)
+    }
 
     @Test("each field belongs to the tab that shows it, and the title names the opened profile")
     func tabs() async throws {
