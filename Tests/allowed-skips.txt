@@ -1,7 +1,9 @@
 # Tests and suites that may be skipped, read by Scripts/run-checked-tests.py:
 # TARGET[,TARGET] and the name as Swift Testing prints it. They are image
-# renders and long stress runs that are started by hand, tests that need a
-# certain macOS build, and exit tests, which abort under Thread Sanitizer.
+# renders and long stress runs that are started by hand, exit tests, which
+# abort under Thread Sanitizer, and two live reads of the connection list. Those
+# two need a checked macOS build and a short list, so a Mac that has been up for
+# long skips them too: run them by hand after a restart.
 # Add a line only for a test that should not run in that target.
 test,test:route-slice,test:tsan Suite "Checks images"
 test,test:route-slice,test:tsan Suite "Main window images"

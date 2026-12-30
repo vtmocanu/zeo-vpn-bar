@@ -2,3 +2,8 @@
 self-hosted-runner:
   labels:
     - xcode-27
+# GitHub's key for the access to caches, which actionlint does not know yet.
+paths:
+  .github/workflows/*.yml:
+    ignore:
+      - unexpected key "cache-mode" for

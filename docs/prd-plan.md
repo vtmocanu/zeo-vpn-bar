@@ -160,4 +160,5 @@ The source code becomes public before there is a release for users (decided 2026
 - Keychain metadata uses opaque identifiers and reveals no private profile or organization names.
 - The helper trust boundary and network-state cleanup have received focused security review.
 - Installation, uninstall, recovery, helper removal, profile deletion, and credential deletion have been tested on a clean Mac.
+- The release workflow restores no cache of the test workflow.
 - CI, signing, notarization, release artifacts, end-user documentation, and screenshots are complete.

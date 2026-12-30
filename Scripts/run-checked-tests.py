@@ -3,9 +3,11 @@
 
 Usage: Scripts/run-checked-tests.py test|test:route-slice|test:tsan
 
-Swift Testing reports success when a condition skips a test, and when a filter
-matches nothing. So this fails when a test is skipped that is not listed in
-Tests/allowed-skips.txt, when a run has no test, or when a run is missing.
+Swift Testing reports success when a condition skips a test, when a test
+cancels itself, and when a filter matches nothing. So this fails when a test is
+skipped or cancelled that is not listed in Tests/allowed-skips.txt, when a run
+has no test, or when a run is missing. After a failure it repeats the lines of
+the failed tests at the end.
 """
 import re
 import subprocess
@@ -27,7 +29,7 @@ def problems(lines, target, may_skip):
     for line in lines:
         if found := re.search(r"\bTest run with (\d+) tests? in \d+ suites? passed\b", line):
             counts.append(int(found[1]))
-        elif found := re.search(r"\] \S+ ((?:Suite|Test) .+?) skipped(?:\.$|: \")", line):
+        elif found := re.search(r"\] \S+ ((?:Suite|Test) .+?) (?:skipped(?:\.$|: \")|was cancelled after )", line):
             skipped.add(found[1])
     result = [f"not allowed to be skipped: {name}" for name in sorted(skipped - may_skip)]
     if len(counts) != RUNS[target]:
@@ -50,6 +52,8 @@ def main():
             sys.stdout.buffer.flush()
             lines.append(raw.decode("utf-8", "replace").rstrip("\n"))
     if child.returncode:
+        failed = [line for line in lines if re.search(r"\] \S+ (?:Suite|Test) .+? (?:recorded an issue|failed after)\b", line)]
+        print("\n".join([f"{target} failed; {len(failed)} lines of failed tests:", *failed[-200:]]), flush=True)
         sys.exit(child.returncode if child.returncode > 0 else 1)
     if found := problems(lines, target, may_skip):
         sys.exit("\n".join(found))

@@ -9,8 +9,10 @@ name: test
 #
 # Strangers' pull requests run this code: only `pull_request`, never
 # `pull_request_target`; a read-only token; no secret and no environment. A
-# cache saved by a pull request can be restored only by that pull request. A
-# release must not restore any cache of this workflow.
+# cache saved by a pull request can be restored only by that pull request, and
+# a fork's run uses only the stack that it built itself, so that an earlier
+# commit cannot prepare the one a later commit is tested with. A release must
+# not restore any cache of this workflow.
 #
 # At most 5 macOS jobs of one account run at a time, so there are 5 of them
 # after openconnect-stack.
@@ -23,14 +25,18 @@ on:
 permissions:
   contents: read
 
+# Only openconnect-stack saves a cache.
+cache-mode: read
+
 concurrency:
   group: test-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # The Xcode of the local gate (27B52). An image that drops it fails loudly
-  # instead of silently changing compilers.
+  # The Xcode of the local gate. The image can turn this path into a link to a
+  # newer patch release, so set-up-mac also checks the build.
   DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+  XCODE_BUILD: 27B52
 
 jobs:
   # Builds the pinned OpenConnect stack once per cache key. The key hashes the
@@ -39,8 +45,10 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
     runs-on: xcode-27
     timeout-minutes: 60
+    cache-mode: write
     outputs:
       key: ${{ steps.key.outputs.key }}
+      entry: ${{ steps.key.outputs.entry }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -52,13 +60,20 @@ jobs:
         run: task test:openconnect-build-lock
       - name: Compute the stack cache key
         id: key
-        run: printf 'key=%s\n' "$(Scripts/build-openconnect.sh --print-key)" >> "$GITHUB_OUTPUT"
+        env:
+          FORK: ${{ github.event.pull_request.head.repo.fork == true }}
+        run: |
+          set -euo pipefail
+          key="$(Scripts/build-openconnect.sh --print-key)"
+          entry="openconnect-stack-$key"
+          if [ "$FORK" = true ]; then entry="$entry-$(uuidgen)"; fi
+          printf 'key=%s\nentry=%s\n' "$key" "$entry" >> "$GITHUB_OUTPUT"
       - name: Restore the OpenConnect stack
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ steps.key.outputs.key }}
-          key: openconnect-stack-${{ steps.key.outputs.key }}
+          key: ${{ steps.key.outputs.entry }}
       - name: Build the OpenConnect stack
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
@@ -69,13 +84,16 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ steps.key.outputs.key }}
-          key: openconnect-stack-${{ steps.key.outputs.key }}
+          key: ${{ steps.key.outputs.entry }}
 
   unit-tests:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
     needs: openconnect-stack
     runs-on: xcode-27
     timeout-minutes: 60
+    # A test's time limit runs while it waits for a processor, and this Mac has 3.
+    env:
+      SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 8
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -85,6 +103,7 @@ jobs:
         uses: ./.github/actions/set-up-mac
         with:
           stack-key: ${{ needs.openconnect-stack.outputs.key }}
+          stack-entry: ${{ needs.openconnect-stack.outputs.entry }}
       - name: Build modules
         run: task build
       - name: Run unit tests
@@ -95,6 +114,9 @@ jobs:
     needs: openconnect-stack
     runs-on: xcode-27
     timeout-minutes: 60
+    # As in unit-tests.
+    env:
+      SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 8
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -104,6 +126,7 @@ jobs:
         uses: ./.github/actions/set-up-mac
         with:
           stack-key: ${{ needs.openconnect-stack.outputs.key }}
+          stack-entry: ${{ needs.openconnect-stack.outputs.entry }}
       - name: Run the route-slice suites with the opt-in slice compiled in
         run: Scripts/run-checked-tests.py test:route-slice
 
@@ -121,6 +144,7 @@ jobs:
         uses: ./.github/actions/set-up-mac
         with:
           stack-key: ${{ needs.openconnect-stack.outputs.key }}
+          stack-entry: ${{ needs.openconnect-stack.outputs.entry }}
       # A red run with a ThreadSanitizer report is a data race: fix it, never retry it away.
       # Without one, diagnose readiness timeouts or sanitizer/process stalls before any retry.
       - name: Run unit tests under Thread Sanitizer
@@ -141,12 +165,17 @@ jobs:
         uses: ./.github/actions/set-up-mac
         with:
           stack-key: ${{ needs.openconnect-stack.outputs.key }}
+          stack-entry: ${{ needs.openconnect-stack.outputs.entry }}
       - name: Check that CI runs every gate step
         run: task check:ci-covers-gate
       - name: Test publication scanner controls
         run: task test:public-content-scanner
       - name: Check public content
         run: task check:public-content
+      # With fake literals: the real scan needs a local pattern file and never
+      # runs in CI. On a Mac, because its shell and tools are the ones it uses.
+      - name: Self-test the private-content scanner
+        run: task test:private-content-scanner
       - name: Test the network measurement launcher
         run: task privileged:network-spike:launcher-controls
       - name: Build modules in the release configuration
@@ -172,6 +201,7 @@ jobs:
         uses: ./.github/actions/set-up-mac
         with:
           stack-key: ${{ needs.openconnect-stack.outputs.key }}
+          stack-entry: ${{ needs.openconnect-stack.outputs.entry }}
       - name: Verify Integration build settings
         run: task check:integration-settings
       - name: Test signed verifier entitlement controls
@@ -189,8 +219,7 @@ jobs:
 
   # The gitleaks binary is pinned by version and by the sha256 from the
   # release's checksums file, recorded here rather than fetched next to the
-  # tarball. The private-content scanner is tested with fake literals: the
-  # real scan needs a local pattern file and never runs in CI.
+  # tarball.
   scans:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
     runs-on: ubuntu-latest
@@ -221,8 +250,6 @@ jobs:
         run: Scripts/ci-install-task.sh
       - name: Scan full history for secrets
         run: task scan:secrets
-      - name: Self-test the private-content scanner
-        run: task test:private-content-scanner
       - name: Self-test the dependency scan with a stub grype
         run: task test:scan-deps
 
