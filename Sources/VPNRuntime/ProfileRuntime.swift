@@ -140,6 +140,9 @@ actor ProfileRuntime {
         /// Snapshot taken at attempt start; only handed to the adapter. The
         /// display name is never read from it.
         let profile: VPNProfile
+        /// The servers and pins of `profile`: saved credentials are read and
+        /// saved for these only.
+        let binding: CredentialBinding
         let adapter: any EngineAdapter
         let descriptors: [CredentialSlotDescriptor]
         let secrets = AttemptSecrets()
@@ -147,6 +150,8 @@ actor ProfileRuntime {
         var latestChallenge: ChallengePromptID?
         var unresolved: [CredentialSlotID]
         var prompt: [CredentialSlotID]
+        /// Why the saved value of a prompted slot was not used.
+        var promptReasons: [CredentialSlotID: CredentialPromptContext.Reason] = [:]
         var staged: Set<CredentialSlotID> = []
         /// Slots whose remembered submit is awaiting staging. A second submit
         /// for the same slot is refused so it cannot withdraw the first's
@@ -185,6 +190,7 @@ actor ProfileRuntime {
         init(id: AttemptID, profile: VPNProfile, adapter: any EngineAdapter, prompting: Set<CredentialSlotID>) {
             self.id = id
             self.profile = profile
+            binding = CredentialBinding(profile: profile)
             self.adapter = adapter
             descriptors = adapter.credentialSlots(for: profile)
             unresolved = descriptors.map(\.id).filter { !prompting.contains($0) }
@@ -371,6 +377,7 @@ actor ProfileRuntime {
                     profileID: profileID,
                     descriptor: descriptor,
                     attemptID: attemptID,
+                    binding: attempt.binding,
                     secret: duplicate,
                     remember: true
                 )
@@ -517,7 +524,9 @@ actor ProfileRuntime {
         while let slot = attempt.unresolved.first {
             let outcome: CredentialReadOutcome
             do {
-                outcome = try await credentialStore.loadSecret(profileID: profileID, slotID: slot)
+                outcome = try await credentialStore.loadSecret(
+                    profileID: profileID, slotID: slot, binding: attempt.binding
+                )
             } catch let error as CredentialStoreError {
                 guard isCurrent(attempt), attempt.phase == .connecting else { return }
                 switch error {
@@ -540,6 +549,14 @@ actor ProfileRuntime {
             case .absent:
                 attempt.prompt.append(slot)
                 attempt.unresolved.removeFirst()
+            case .savedForOtherServer:
+                attempt.promptReasons[slot] = .savedForOtherServer
+                attempt.prompt.append(slot)
+                attempt.unresolved.removeFirst()
+            case .savedWithoutServer:
+                attempt.promptReasons[slot] = .savedWithoutServer
+                attempt.prompt.append(slot)
+                attempt.unresolved.removeFirst()
             case .waitingForCredentialAccess:
                 enterWaitingForCredentialAccess(attempt)
                 return
@@ -548,6 +565,11 @@ actor ProfileRuntime {
 
         if !attempt.prompt.isEmpty {
             cancelConnectTimer(attempt)
+            // Before the state, so that the question never shows without it.
+            connectionDetails.credentialPrompt = CredentialPromptContext(
+                endpoints: attempt.profile.endpoints, reasons: attempt.promptReasons
+            )
+            publishDetails()
             attempt.phase = .waitingForAuthentication(.credentials(attempt.prompt))
             publish(.waitingForAuthentication(attempt.id, .credentials(attempt.prompt)))
             return

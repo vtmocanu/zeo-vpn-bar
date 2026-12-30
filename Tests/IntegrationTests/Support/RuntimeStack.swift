@@ -54,8 +54,10 @@ struct RuntimeStack {
         let credentialStore = CredentialStore(backend: backend)
         let engine = IntegrationEngine()
         for (id, secret) in [(IntegrationFixtures.idA, IntegrationFixtures.secretA), (IntegrationFixtures.idB, IntegrationFixtures.secretB)] {
+            let profile = try IntegrationFixtures.profile(id, name: "Profile A")
             let descriptor = try CredentialSlotDescriptor(id: IntegrationEngine.login, kind: .password, persistencePolicy: .allowed, label: "Password")
-            try await credentialStore.save(profileID: id, descriptor: descriptor, secret: SecretBytes(copying: secret))
+            try await credentialStore.save(profileID: id, descriptor: descriptor, binding: CredentialBinding(profile: profile),
+                                           secret: SecretBytes(copying: secret))
             engine.expect(secret, for: id)
         }
 

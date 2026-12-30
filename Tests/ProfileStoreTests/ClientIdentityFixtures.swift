@@ -31,6 +31,39 @@ enum ClientIdentityFixtures {
         "KNLQmDkxU+yKAgIIAA==",
     ])
 
+    /// "CN=Explicit curve test identity": a P-256 key stored with explicit curve
+    /// parameters. Never open it in the test process.
+    static let explicitCurve = decode([
+        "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",
+        "wZAEENzEiSQqelf5ahSUAXuKIYYCAggA",
+    ])
+
     /// The same certificate without its private key.
     static let certificateOnly = decode([
         "MIIC1wIBAzCCAoUGCSqGSIb3DQEHAaCCAnYEggJyMIICbjCCAmoGCSqGSIb3DQEHBqCCAlswggJX",

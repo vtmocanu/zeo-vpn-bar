@@ -107,13 +107,13 @@ struct AttemptGatingAcceptanceTests {
         let a = try await world.coordinator.connect(profileID: Acceptance.idA, promptingFor: [Acceptance.loginPassword])
         #expect(await world.reach(Acceptance.idA) { $0.accIsWaitingForCredentials })
         try await submit(world, a, Acceptance.replacementA, remember: true)
-        #expect(try await world.credentials.currentState(profileID: Acceptance.idA, slotID: Acceptance.loginPassword)
+        #expect(try await world.credentials.currentState(profileID: Acceptance.idA, slotID: Acceptance.loginPassword, binding: world.binding(Acceptance.idA))
             == .pendingReplacement)
 
         await world.coordinator.disconnect(profileID: Acceptance.idA)
 
         #expect(await world.state(Acceptance.idA) == .failed(.userCancelled))
-        #expect(try await world.credentials.currentState(profileID: Acceptance.idA, slotID: Acceptance.loginPassword) == .saved)
+        #expect(try await world.credentials.currentState(profileID: Acceptance.idA, slotID: Acceptance.loginPassword, binding: world.binding(Acceptance.idA)) == .saved)
         let late = await world.credentials.commitOnAuthenticationSuccess(
             profileID: Acceptance.idA, slotID: Acceptance.loginPassword, attemptID: a
         )
@@ -271,7 +271,7 @@ struct AttemptGatingAcceptanceTests {
         }
         #expect(unprompted == .runtime(.unexpectedSlot))
         #expect(await world.state(Acceptance.idA) == .waitingForAuthentication(a2, .credentials([Acceptance.loginPassword])))
-        #expect(try await world.credentials.currentState(profileID: Acceptance.idA, slotID: Acceptance.loginPassword) == .absent)
+        #expect(try await world.credentials.currentState(profileID: Acceptance.idA, slotID: Acceptance.loginPassword, binding: world.binding(Acceptance.idA)) == .absent)
 
         try await submit(world, a2, Acceptance.replacementA, remember: false)
         let session = try #require(await world.startedSession(a2))

@@ -136,6 +136,8 @@ enum UIText {
         case .noIdentity: return "The file does not contain a certificate with its private key."
         case .iterationCountTooHigh: return "The file's protection requires more work than the import limit allows."
         case .unsupportedProtection: return "The file uses protection that cannot be safely validated."
+        case .checkDidNotFinish:
+            return "The client certificate file could not be checked. It may be damaged or stored in a form macOS cannot read."
         case .validationFailed(let status): return "Client certificate validation failed (status \(status))."
         }
     }
