@@ -11,11 +11,19 @@ import VPNCore
 /// past the cap is read before the file is refused. The bytes go straight into
 /// a fixed-capacity ``SecretBytesBuilder`` through one chunk buffer that is
 /// wiped before it is freed; no `Data` or array holds them.
+public enum OpenVPNFileReader {
+    /// Reads a file that the user chose for an import, by the rules of
+    /// ``ClientIdentityFileReader``.
+    public static func read(at url: URL, maximumBytes: Int) throws -> SecretBytes {
+        try ClientIdentityFileReader.read(at: url, cap: maximumBytes)
+    }
+}
+
 enum ClientIdentityFileReader {
     private static let chunkBytes = 4_096
 
     /// Reads a file named by path: an import source the user chose.
-    static func read(at url: URL) throws -> SecretBytes {
+    static func read(at url: URL, cap: Int = ClientIdentityContract.maximumFileBytes) throws -> SecretBytes {
         let fd = url.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else {
                 errno = EINVAL
@@ -25,7 +33,7 @@ enum ClientIdentityFileReader {
         }
         let file = try checked(openResult: fd, openError: errno)
         defer { close(file) }
-        return try read(file)
+        return try read(file, cap: cap)
     }
 
     /// Reads `name` inside `directory`, opened as in ``open(inDirectory:name:)``.
@@ -113,8 +121,7 @@ enum ClientIdentityFileReader {
 
     /// Reads an open file from its current position to its end. The caller
     /// keeps the descriptor.
-    static func read(_ fd: Int32) throws -> SecretBytes {
-        let cap = ClientIdentityContract.maximumFileBytes
+    static func read(_ fd: Int32, cap: Int = ClientIdentityContract.maximumFileBytes) throws -> SecretBytes {
         var builder: SecretBytesBuilder
         do {
             builder = try SecretBytesBuilder(capacity: cap)

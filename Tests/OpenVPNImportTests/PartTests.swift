@@ -66,8 +66,8 @@ import VPNCore
             "ca": String(repeating: keys["ca.crt"], count: 9), "cert": keys["client.crt"], "key": keys["client.key"],
         ])) == [.tooManyCertificates])
         #expect(reasons(try file(blocks: [
-            "ca": String(repeating: "x\n", count: 17_000), "cert": keys["client.crt"], "key": keys["client.key"],
-        ])).contains { $0 == .certificatesTooLarge || $0 == .tooManyLines })
+            "ca": String(repeating: String(repeating: "x", count: 60) + "\n", count: 600), "cert": keys["client.crt"], "key": keys["client.key"],
+        ])) == [.certificatesTooLarge])
     }
 
     @Test func aCutKeyIsRefused() throws {

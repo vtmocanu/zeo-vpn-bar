@@ -68,7 +68,7 @@ enum OpenVPNRecordFile {
         }
         return try JSONEncoder.canonical.encode(Root(
             schemaVersion: version, importID: record.importID.rawValue,
-            servers: settings.servers.map { Server(host: $0.endpoint.host, port: $0.endpoint.port, transport: $0.transport.rawValue) },
+            servers: settings.servers.map { Server(host: $0.endpoint.host, port: Int($0.endpoint.port), transport: $0.transport.rawValue) },
             shufflesServers: settings.shufflesServers, trust: trust, clientCertificate: settings.clientCertificate,
             clientKeyNeedsPassphrase: record.clientKeyNeedsPassphrase, controlKey: controlKey, controlKeyDirection: direction,
             asksForPassword: settings.asksForPassword, forgetsPassword: settings.forgetsPassword,
@@ -252,12 +252,13 @@ extension ProfileStore {
 
     /// The profiles whose settings are left over: neither in the profile file
     /// nor in its backup, and with no clean-up open. Empty as long as one of
-    /// the files cannot be read.
+    /// the files cannot be read, and when there is no profile file at all: it
+    /// may come back, and the keys would be gone.
     public func leftoverOpenVPNProfiles() throws -> [ProfileID] {
         try requireLoaded()
         try requireReady()
         try requireManifestReady()
-        guard let backup = backupProfileIDs(), let names = try openVPNFileNames() else { return [] }
+        guard try hasProfilesFile(), let backup = backupProfileIDs(), let names = try openVPNFileNames() else { return [] }
         // Every write here is one step of this actor, so none is under way.
         for name in names where name.hasPrefix(".tmp.") {
             POSIXFile.remove(paths.openVPNDirectory.appendingPathComponent(name, isDirectory: false))

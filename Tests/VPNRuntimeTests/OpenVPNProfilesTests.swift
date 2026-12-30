@@ -56,6 +56,7 @@ import VPNCore
             trust: .authority(Self.certificate, mark: .extendedKeyUsage, name: nil))
         settings.clientCertificate = Self.certificate
         settings.controlKeyKind = .tlsCrypt
+        settings.digest = .sha256
         return ImportedOpenVPN(
             settings: settings, certificateName: nil, certificateExpires: nil, clientKey: SecretBytes(copying: Array(key.utf8)),
             clientKeyNeedsPassphrase: false, controlKey: SecretBytes(copying: Array("control".utf8)))
@@ -170,6 +171,9 @@ import VPNCore
         // Another server in the file: the key was not saved for it.
         try Data(String(decoding: whole, as: UTF8.self).replacing("a.example.com", with: "b.example.com").utf8).write(to: file)
         #expect(try await openVPN.status(of: id) == .incomplete(.keyMissing))
+        // Weaker encryption in the file.
+        try Data(String(decoding: whole, as: UTF8.self).replacing(#""digest":"SHA256""#, with: #""digest":"SHA1""#).utf8).write(to: file)
+        #expect(try await openVPN.status(of: id) == .incomplete(.keyMissing))
         try whole.write(to: file)
         _ = try rig.keychain.deleteAll(forProfile: id)
         #expect(try await openVPN.status(of: id) == .incomplete(.keyMissing))
@@ -200,6 +204,17 @@ import VPNCore
         try Data("damaged".utf8).write(to: rig.paths.profilesBackupFile)
         try await openVPN.removeLeftovers()
         #expect(rig.settingsFiles == [id.rawValue])
+    }
+
+    @Test func nothingIsRemovedWithoutAProfileFile() async throws {
+        let rig = try Rig()
+        let id = try await rig.start().openVPN.add(imported("a.example.com"), name: "Work VPN").id
+        let away = rig.paths.baseDirectory.appending(path: "away")
+        try FileManager.default.moveItem(at: rig.paths.profilesFile, to: away)
+        try FileManager.default.removeItem(at: rig.paths.profilesBackupFile)
+        try await rig.start().openVPN.removeLeftovers()
+        try FileManager.default.moveItem(at: away, to: rig.paths.profilesFile)
+        guard case .complete = try await rig.start().openVPN.status(of: id) else { Issue.record("not complete"); return }
     }
 
     @Test func oneImportIsSavedAtATime() async throws {

@@ -8,6 +8,7 @@ struct ProfileDetailView: View {
     let model: AppModel
     let profile: VPNProfile
     let onEdit: () -> Void
+    var onImport: () -> Void = {}
     @State private var confirmingDelete = false
 
     private var state: ProfileRuntimeState { model.runtimeStates[profile.id] ?? .disconnected }
@@ -46,6 +47,9 @@ struct ProfileDetailView: View {
                     .background(CertificateWarningProbe(model: model, content: .init(
                         profileID: profile.id, certificate: AppModel.clientIdentity(profile.backendExtension), warning: warning
                     )))
+            }
+            if profile.backend == .openVPN {
+                OpenVPNProfileSection(model: model, profileID: profile.id, importAgain: onImport)
             }
             PopupSwitch(model: model, profileID: profile.id).id(profile.id)
             if let details {

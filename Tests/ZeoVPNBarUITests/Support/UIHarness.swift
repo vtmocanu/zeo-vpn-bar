@@ -154,6 +154,7 @@ struct UIHarness {
         policy: CredentialPersistencePolicy = .allowed,
         helperObservation: HelperObservation = FixedHelperStatusSource.ready,
         beforeLoad: ((URL) async throws -> Void)? = nil,
+        openVPN: Bool = false,
         start: Bool = true
     ) async throws -> UIHarness {
         let base = UIFixtures.makeBase()
@@ -169,7 +170,8 @@ struct UIHarness {
             backend: backend,
             helper: ScriptedHelperLeaseService(),
             engine: FakeEngineAdapter(policy: policy),
-            status: FixedHelperStatusSource(helperObservation)
+            status: FixedHelperStatusSource(helperObservation),
+            openVPN: openVPN
         )
         if start { await harness.model.start() }
         return harness
@@ -183,7 +185,8 @@ struct UIHarness {
             backend: backend,
             helper: helper,
             engine: engine,
-            status: status
+            status: status,
+            openVPN: model.importsOpenVPN
         )
         await next.model.start()
         return next
@@ -194,12 +197,14 @@ struct UIHarness {
         backend: InMemoryCredentialBackend,
         helper: ScriptedHelperLeaseService,
         engine: FakeEngineAdapter,
-        status: FixedHelperStatusSource
+        status: FixedHelperStatusSource,
+        openVPN: Bool
     ) -> UIHarness {
         let paths = ProfileStorePaths(baseDirectory: base)
         let credentialStore = CredentialStore(backend: backend)
-        let dependencies = AppDependencies(
-            profileStore: ProfileStore(paths: paths),
+        let profileStore = ProfileStore(paths: paths)
+        var dependencies = AppDependencies(
+            profileStore: profileStore,
             credentialStore: credentialStore,
             helperLeaseService: helper,
             helperStatusSource: status,
@@ -208,6 +213,7 @@ struct UIHarness {
             timeouts: .default,
             checks: { ChecksModel(store: CheckStore(paths: paths), runner: CheckRunner(transport: SampleTransport(), clock: ContinuousClock())) }
         )
+        if openVPN { dependencies.openVPN = OpenVPNProfiles(profiles: profileStore, credentials: credentialStore) }
         return UIHarness(
             base: base,
             paths: paths,

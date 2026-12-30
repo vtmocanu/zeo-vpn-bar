@@ -29,7 +29,7 @@ import Testing
         #expect(lines(Array(repeating: newline, count: 2_001)) == .tooManyLines)
         #expect(lines(Array(repeating: mark, count: 1_024)) == nil)
         #expect(lines(Array(repeating: mark, count: 1_025)) == .lineTooLong)
-        #expect(lines(Array(repeating: newline, count: 256 * 1_024 + 1)) == .fileTooLarge)
+        #expect(lines(Array(repeating: newline, count: 64 * 1_024 + 1)) == .fileTooLarge)
     }
 
     @Test(arguments: [[0x00], [0x1B], [0xFF, 0xFE], [0xC2, 0x85], [0xE2, 0x80, 0xA8]] as [[UInt8]])

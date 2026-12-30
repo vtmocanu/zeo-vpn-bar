@@ -362,6 +362,8 @@ public actor ProfileStore {
         }
     }
 
+    func hasProfilesFile() throws -> Bool { try primaryBytes() != nil }
+
     /// The backup's profiles, or nil when it cannot be read. Without a backup
     /// there are none.
     func backupProfileIDs() -> Set<ProfileID>? {

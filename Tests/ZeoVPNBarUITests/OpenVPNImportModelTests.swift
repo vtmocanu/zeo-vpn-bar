@@ -1,0 +1,153 @@
+import Foundation
+import ProfileStore
+import Testing
+import VPNCore
+import VPNRuntime
+@testable import ZeoVPNBarUI
+
+/// PRD #125, M2: from a chosen file to the saved profile.
+@Suite("OpenVPN import window", .timeLimit(.minutes(1)))
+@MainActor
+struct OpenVPNImportModelTests {
+    private static let fingerprint = Array(repeating: "AB", count: 32).joined(separator: ":")
+
+    private static let staticKey: String = {
+        let label = "OpenVPN Static key V1"
+        let line = String(repeating: "0123456789abcdef", count: 2)
+        return "-----BEGIN \(label)-----\n" + String(repeating: line + "\n", count: 16) + "-----END \(label)-----\n"
+    }()
+
+    private static func text(_ extra: String...) -> String {
+        (["client", "dev tun", "remote vpn.example.com 1194 udp", "auth-user-pass", "peer-fingerprint \(fingerprint)"] + extra)
+            .joined(separator: "\n") + "\n"
+    }
+
+    private func write(_ text: String, _ name: String = "Work VPN.ovpn", in harness: UIHarness) throws -> URL {
+        let url = harness.base.appending(path: name)
+        try Data(text.utf8).write(to: url)
+        return url
+    }
+
+    private func review(_ model: OpenVPNImportModel) -> OpenVPNImportDisplay? {
+        if case .review(let display) = model.stage { display } else { nil }
+    }
+
+    @Test("a file is reviewed, saved and shown as a complete profile")
+    func saves() async throws {
+        let harness = try await UIHarness.make(openVPN: true)
+        let model = OpenVPNImportModel(app: harness.model)
+        await model.open(try write(Self.text("<tls-crypt>", Self.staticKey + "</tls-crypt>"), in: harness))
+        #expect(review(model)?.servers == ["vpn.example.com, port 1194, UDP"])
+        #expect(review(model)?.signIn == ["User name and password"])
+        #expect(model.name == "Work VPN")
+        // Nothing is stored before the user saves.
+        #expect(harness.model.profiles.isEmpty)
+        await model.save()
+        guard case .saved(let id) = model.stage else { Issue.record("not saved: \(model.stage)"); return }
+        #expect(harness.model.profiles.map(\.id) == [id])
+        #expect(harness.model.profiles.first?.backend == .openVPN)
+        guard case .complete = harness.model.openVPNStates[id] else { Issue.record("not complete"); return }
+    }
+
+    @Test("a refused file names its line and stores nothing")
+    func refuses() async throws {
+        let harness = try await UIHarness.make(openVPN: true)
+        let model = OpenVPNImportModel(app: harness.model)
+        await model.open(try write(Self.text("up /bin/example"), in: harness))
+        guard case .refused(let lines, _) = model.stage else { Issue.record("not refused"); return }
+        #expect(lines.count == 1)
+        #expect(lines.first?.hasPrefix("Line 6, up: ") == true)
+        #expect(!model.canSave)
+        await model.save()
+        #expect(harness.model.profiles.isEmpty)
+    }
+
+    @Test("a missing file is asked for; a wrong one is refused and can be chosen again")
+    func asksForParts() async throws {
+        let harness = try await UIHarness.make(openVPN: true)
+        let model = OpenVPNImportModel(app: harness.model)
+        await model.open(try write(Self.text("tls-crypt keys/shared.key"), in: harness))
+        guard case .parts(let parts) = model.stage, let part = parts.first else { Issue.record("no parts"); return }
+        #expect(parts.map(\.fileName) == ["shared.key"])
+        await model.add(try write("not a key\n", "wrong.key", in: harness), for: part)
+        #expect(model.partMessage != nil)
+        #expect(model.stage == .parts(parts))
+        await model.add(try write(Self.staticKey, "shared.key", in: harness), for: part)
+        #expect(model.partMessage == nil)
+        #expect(review(model) != nil)
+    }
+
+    @Test("a link, a folder, an empty and a too large file are refused")
+    func files() async throws {
+        let harness = try await UIHarness.make(openVPN: true)
+        let real = try write(Self.text(), in: harness)
+        let link = harness.base.appending(path: "link.ovpn")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        let large = try write(String(repeating: "#", count: 64 * 1_024 + 1), "large.ovpn", in: harness)
+        for url in [link, harness.base, try write("", "empty.ovpn", in: harness), large] {
+            let model = OpenVPNImportModel(app: harness.model)
+            await model.open(url)
+            guard case .refused(let lines, _) = model.stage else { Issue.record("\(url.lastPathComponent)"); continue }
+            #expect(lines.count == 1)
+        }
+    }
+
+    @Test("a closed window keeps nothing and saves nothing")
+    func closed() async throws {
+        let harness = try await UIHarness.make(openVPN: true)
+        let model = OpenVPNImportModel(app: harness.model)
+        await model.open(try write(Self.text(), in: harness))
+        model.discard()
+        await model.save()
+        #expect(harness.model.profiles.isEmpty)
+        let late = OpenVPNImportModel(app: harness.model)
+        late.discard()
+        await late.open(try write(Self.text(), in: harness))
+        #expect(late.stage == .reading)
+    }
+
+    @Test("a new import keeps the profile and its name")
+    func replaces() async throws {
+        let harness = try await UIHarness.make(openVPN: true)
+        let first = OpenVPNImportModel(app: harness.model)
+        await first.open(try write(Self.text(), in: harness))
+        await first.save()
+        let id = try #require(harness.model.profiles.first?.id)
+        let again = OpenVPNImportModel(app: harness.model, replacing: id)
+        await again.open(try write(Self.text("remote b.example.com 443 tcp"), "Other.ovpn", in: harness))
+        await again.save()
+        #expect(again.stage == .saved(id))
+        #expect(harness.model.profiles.map(\.displayName) == ["Work VPN"])
+        #expect(harness.model.profiles.first?.endpoints.map(\.host) == ["vpn.example.com", "b.example.com"])
+    }
+
+    @Test("deleting the profile removes its settings and keys")
+    func deletes() async throws {
+        let harness = try await UIHarness.make(openVPN: true)
+        let model = OpenVPNImportModel(app: harness.model)
+        await model.open(try write(Self.text("<tls-crypt>", Self.staticKey + "</tls-crypt>"), in: harness))
+        await model.save()
+        let id = try #require(harness.model.profiles.first?.id)
+        #expect(try await !harness.credentialStore.openVPNKeySlots(profileID: id).isEmpty)
+        await harness.model.deleteProfile(id)
+        #expect(harness.model.profiles.isEmpty)
+        #expect(try await harness.credentialStore.openVPNKeySlots(profileID: id).isEmpty)
+        let folder = harness.storeDirectory.appending(path: "openvpn")
+        #expect(((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).isEmpty)
+    }
+
+    @Test("old settings are named in one sentence, and default routing is not applied")
+    func warnings() async throws {
+        let harness = try await UIHarness.make(openVPN: true)
+        let model = OpenVPNImportModel(app: harness.model)
+        await model.open(try write(Self.text("cipher AES-256-CBC", "comp-lzo", "redirect-gateway def1"), in: harness))
+        let display = try #require(review(model))
+        #expect(display.warnings.filter { $0.contains("old settings") && $0.contains("AES-CBC") && $0.contains("compression") }.count == 1)
+        #expect(display.notApplied.contains { $0.hasPrefix("All traffic through the VPN") })
+    }
+
+    @Test("without the engine nothing offers an import")
+    func switchedOff() async throws {
+        #expect(try await !UIHarness.make().model.importsOpenVPN)
+    }
+}

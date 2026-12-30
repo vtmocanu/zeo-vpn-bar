@@ -58,7 +58,7 @@ public struct OpenVPNRecord: Equatable, Sendable {
 }
 
 /// The result of an import: public settings, and the secrets apart from them.
-public struct ImportedOpenVPN: ~Copyable {
+public struct ImportedOpenVPN: ~Copyable, Sendable {
     public let settings: OpenVPNSettings
     /// What the user's certificate says about itself. The name is untrusted
     /// text, to be cleaned before it is shown.
@@ -83,8 +83,9 @@ public struct ImportedOpenVPN: ~Copyable {
 }
 
 extension CredentialBinding {
-    /// The keys of an import are used only with the import, the servers and
-    /// the way to recognise them that they came with.
+    /// The keys of an import are used only with the import they came with, its
+    /// servers, the way to recognise them, and the encryption it asks for. So a
+    /// settings file that another program made weaker leaves the keys unused.
     public init(openVPN record: OpenVPNRecord) {
         let trust: [String] = switch record.settings.trust {
         case .authority(let text, let mark, let name):
@@ -95,6 +96,10 @@ extension CredentialBinding {
             [record.importID.rawValue],
             record.settings.servers.map { "\($0.endpoint.port) \($0.transport.rawValue) \($0.endpoint.host)" }.sorted(),
             trust,
+            [
+                record.settings.cipher.rawValue, record.settings.cbc.rawValue, record.settings.digest.rawValue,
+                record.settings.requiresTLS13 ? "tls-1.3" : "", record.settings.compression?.rawValue ?? "",
+            ],
         ])
     }
 

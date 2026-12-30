@@ -14,6 +14,16 @@ public struct OpenVPNFile: ~Copyable {
         public let fileName: String
     }
 
+    public static let maximumBytes = ConfigurationLines.maximumFileBytes
+
+    /// What a stored certificate says about itself. The name is untrusted
+    /// text, to be cleaned before it is shown.
+    public static func certificateDetails(_ text: String) -> (name: String?, expires: Date?)? {
+        let contents = SecretBytes(copying: Array(text.utf8))
+        guard let certificate = try? certificates(contents).first else { return nil }
+        return (certificate.name, certificate.expires)
+    }
+
     /// All certificates and keys together.
     static let maximumPartBytes = 32 * 1_024
 

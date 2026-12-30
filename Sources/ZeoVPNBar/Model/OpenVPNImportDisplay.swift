@@ -1,0 +1,134 @@
+import Foundation
+import OpenVPNImport
+import ProfileStore
+import VPNCore
+
+/// What the import window says about a file that can be saved.
+struct OpenVPNImportDisplay: Equatable, Sendable {
+    let servers: [String]
+    let signIn: [String]
+    /// Nil without a certificate of the user.
+    let certificate: String?
+    let certificateWarns: Bool
+    /// Before the user saves: this is what they accept with it.
+    let warnings: [String]
+    let notApplied: [String]
+    let notNeeded: [String]
+
+    init(_ settings: OpenVPNSettings, certificate details: ClientIdentityDetails?, needsPassphrase: Bool, now: Date, calendar: Calendar) {
+        servers = Self.servers(settings)
+        var signIn: [String] = []
+        if settings.asksForPassword { signIn.append("User name and password") }
+        if let challenge = settings.challenge { signIn.append("A code: " + DisplayText.sanitize(challenge.question)) }
+        if settings.clientCertificate != nil {
+            signIn.append(needsPassphrase ? "Client certificate, with a passphrase for its key" : "Client certificate")
+        }
+        self.signIn = signIn
+
+        if settings.clientCertificate == nil {
+            (certificate, certificateWarns) = (nil, false)
+        } else {
+            let expiry = ClientIdentityExpiry(details, now: now, calendar: calendar)
+            let name = details?.name.map(DisplayText.sanitize) ?? "Client certificate"
+            certificate = name + ". " + (expiry.text(in: calendar.timeZone) ?? CertificateCardDisplay.noExpiry) + "."
+            certificateWarns = expiry.warns
+        }
+
+        var warnings = Self.oldSettings(settings).map { [$0] } ?? []
+        if settings.notes.contains(.serverMarkDemanded) {
+            warnings.append("The file does not say how to tell the server from another client. Zeo accepts only a certificate that is marked as a server's.")
+        }
+        self.warnings = warnings
+
+        var notApplied: [String] = []
+        var notNeeded: [String] = []
+        for note in settings.notes {
+            switch note {
+            case .notNeeded(let option): notNeeded.append(option)
+            case .notApplied("redirect-gateway"), .notApplied("route"):
+                notApplied.append("All traffic through the VPN. Zeo sends only the VPN's own networks through it.")
+            case .notApplied(let option): notApplied.append(option)
+            case .unknownLeftOut(let line): notApplied.append("Line \(line): an optional setting that Zeo does not know")
+            case .passwordFileIgnored: notApplied.append("The user name and password in the file. Zeo asks for them.")
+            case .serverMarkDemanded: break
+            }
+        }
+        self.notApplied = notApplied.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
+        self.notNeeded = notNeeded
+    }
+
+    static func servers(_ settings: OpenVPNSettings) -> [String] {
+        settings.servers.map { "\($0.endpoint.host), port \($0.endpoint.port), \($0.transport == .udp ? "UDP" : "TCP")" }
+    }
+
+    /// Nil when nothing in the profile is old.
+    static func oldSettings(_ settings: OpenVPNSettings) -> String? {
+        var old: [String] = []
+        switch settings.cbc {
+        case .never: break
+        case .fallback: old.append("AES-CBC if the server cannot negotiate")
+        case .required: old.append("AES-CBC without negotiation")
+        }
+        if settings.compression?.needsConsent == true { old.append("compression") }
+        guard !old.isEmpty else { return nil }
+        return "This server uses old settings: " + old.joined(separator: ", ") + ". Ask its administrator to update it."
+    }
+
+    // MARK: Refusals
+
+    static func text(_ refusal: OpenVPNRefusal) -> String {
+        let place = switch (refusal.line, refusal.option) {
+        case (let line?, let option?): "Line \(line), \(option): "
+        case (let line?, nil): "Line \(line): "
+        case (nil, let option?): "\(option): "
+        case (nil, nil): ""
+        }
+        let reason = text(refusal.reason)
+        return place.isEmpty ? reason.prefix(1).uppercased() + reason.dropFirst() : place + reason
+    }
+
+    static func text(_ reason: OpenVPNRefusal.Reason) -> String {
+        switch reason {
+        case .fileTooLarge: "the file is larger than 64 KB."
+        case .tooManyLines: "the file has more than 2,000 lines."
+        case .lineTooLong: "the line is too long."
+        case .notText: "this is not a text that Zeo can read."
+        case .tooManyServers: "more than 16 servers."
+        case .tooManyRoutes: "more than 64 networks."
+        case .tooManyCertificates: "too many certificates."
+        case .certificatesTooLarge: "the certificates and keys are too large."
+        case .notAllowed: "Zeo does not allow this option, because it could start a program or change this Mac."
+        case .unknownOption: "Zeo does not support this line."
+        case .checkNotSupported: "Zeo cannot make this security check, so it does not connect without it."
+        case .wrongArguments: "the number of values is wrong."
+        case .unsupportedValue: "Zeo does not support this value."
+        case .brokenQuotes: "a quotation mark or a backslash is not complete."
+        case .unclosedBlock: "the block has no end."
+        case .notInsideConnection: "not possible inside or outside a connection block."
+        case .keyOutsideBlock: "a certificate or key begins here without its tag. Is this the right file?"
+        case .repeated: "the option is there twice, with different values."
+        case .weakCipher: "this encryption is broken or missing. Ask the administrator for a modern cipher."
+        case .weakDigest: "this message check is broken or missing. Ask the administrator for SHA256."
+        case .certificateKeyTooShort: "the certificate's key is too short, under 2048 bits. Ask the administrator for a new certificate."
+        case .certificateSignatureTooOld: "the certificate is signed in an old way (MD5 or SHA-1). Ask the administrator for a new certificate."
+        case .ipv6Server: "Zeo does not reach a server over IPv6 yet."
+        case .notSupportedYet: "Zeo cannot read this kind of file yet."
+        case .missing: "missing in the file."
+        case .authorityAndFingerprint: "the file has a fingerprint and another check of the server. Zeo can use only one of them."
+        case .serversTwice: "servers are listed inside and outside of connection blocks."
+        case .noSignIn: "the file has neither a client certificate nor a sign-in with a user name."
+        case .invalidCertificate: "the certificate is damaged."
+        case .invalidKey: "the key is damaged or of a kind that Zeo does not know."
+        case .keyDoesNotMatch: "the key does not belong to the certificate."
+        }
+    }
+
+    static func partName(_ option: String) -> String {
+        switch option {
+        case "ca": "Certificate of the authority"
+        case "cert": "Your certificate"
+        case "key": "Your private key"
+        default: "TLS key"
+        }
+    }
+}

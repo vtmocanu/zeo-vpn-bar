@@ -108,7 +108,7 @@ The warning is one sentence at import and one line on the profile's page: "This 
 ## Modules and seams
 
 - **`OpenVPNProfileImporter` (app, pure).** Bytes in, typed result out: settings, secrets, a list of notes, or the first refusals with their lines. It opens no path and starts nothing.
-  - Bounds, checked before parsing: file 256 KiB, 2,000 lines, 1,024 bytes a line outside embedded blocks, 16 servers, 64 routes, 8 certificates in the authority, 32 KiB for all certificates and keys together. Over a bound the file is refused.
+  - Bounds, checked before parsing: file 64 KiB, 2,000 lines, 1,024 bytes a line outside embedded blocks, 16 servers, 64 routes, 8 certificates in the authority, 32 KiB for all certificates and keys together. Over a bound the file is refused.
   - Certificates and keys are parsed for their type only and written out again. Text around them is dropped. A certificate and key that do not belong together are refused.
 - **`OpenVPNSettings` (VPNCore) in a file of its own.** The typed, public part: servers with their transport, the authority and client certificate, cipher settings, server check, and the notes. No free text that is passed on.
   - It is not stored in the shared profile file. One extension there that an older Zeo does not know makes the whole file unreadable for it, and all profiles would go into recovery (`ProfilesCodec.mapEnvelope`). The shared file gets only what every version already accepts: the profile with `backend: openVPN` and an empty extension. The settings lie beside it in one file per profile, named by the profile's ID, with today's rules for private files and atomic writes.
@@ -250,6 +250,7 @@ Every milestone is safe to merge alone, with the switch off.
 - [ ] The fixture server records what it receives: after a challenge, a retry and a reconnect it never sees an earlier password or code again.
 - [ ] A rejected sign-in forgets nothing by itself, tries no other server and does not repeat.
 - [ ] No secret is in arguments, environment, files, logs, crash reports or anything that the helper receives, shown by a test that searches for marker values.
+- [ ] A remembered password and key passphrase are bound to the servers and the way the server is recognised, with a label of their own and without the import ID. The same server with another authority gives no saved password; a new import of the same file keeps it.
 
 ### M5: Staying connected
 

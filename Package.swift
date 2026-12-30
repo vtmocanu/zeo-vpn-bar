@@ -198,7 +198,7 @@ let package = Package(
             name: "ZeoVPNBarUI",
             dependencies: [
                 "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "HelperClient", "VPNRuntime",
-                "OpenConnectEngine", "AppControl", "LocalChecks",
+                "OpenConnectEngine", "AppControl", "LocalChecks", "OpenVPNImport",
             ],
             path: "Sources/ZeoVPNBar"
         ),
@@ -281,7 +281,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ZeoVPNBarUITests",
-            dependencies: ["ZeoVPNBarUI", "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "HelperClient", "VPNRuntime", "AppControl", "LocalChecks"]
+            dependencies: ["ZeoVPNBarUI", "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "HelperClient", "VPNRuntime", "AppControl", "LocalChecks", "OpenVPNImport"]
         ),
         .testTarget(
             name: "SessionBrokerTests",

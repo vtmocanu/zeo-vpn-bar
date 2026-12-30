@@ -1,0 +1,147 @@
+import Foundation
+import Observation
+import OpenVPNImport
+import ProfileStore
+import VPNCore
+import VPNRuntime
+
+/// One import, from the chosen file to the saved profile. The keys stay in
+/// this object until they are saved or the window closes.
+@MainActor @Observable
+final class OpenVPNImportModel: Identifiable {
+    enum Stage: Equatable {
+        case reading
+        /// Files that the chosen one names.
+        case parts([OpenVPNFile.MissingPart])
+        case refused([String], hasMore: Bool)
+        case review(OpenVPNImportDisplay)
+        case saved(ProfileID)
+        /// Ended without a profile; the text says why.
+        case failed(String)
+    }
+
+    static let keyNote = "Zeo has stored the key in your Keychain. The file still contains it; delete the file if you do not need it."
+
+    private(set) var stage = Stage.reading
+    /// The reason why a chosen part was not taken.
+    private(set) var partMessage: String?
+    private(set) var isSaving = false
+    var name = ""
+    /// The profile that gets a new import, or nil for a new profile.
+    let replacing: ProfileID?
+
+    @ObservationIgnored private let app: AppModel
+    @ObservationIgnored private var file: OpenVPNFile?
+    @ObservationIgnored private var imported: ImportedOpenVPN?
+    @ObservationIgnored private var isClosed = false
+
+    init(app: AppModel, replacing: ProfileID? = nil) {
+        self.app = app
+        self.replacing = replacing
+    }
+
+    var canSave: Bool {
+        guard case .review = stage, !isSaving else { return false }
+        return replacing != nil || (try? VPNProfile(
+            displayName: name, backend: .openVPN, endpoints: [VPNEndpoint(host: "vpn.example.com", port: 1)])) != nil
+    }
+
+    func open(_ url: URL) async {
+        do {
+            let contents = try await Self.read(url)
+            guard !isClosed else { return }
+            file = try OpenVPNFile(contents)
+            if name.isEmpty { name = String(DisplayText.sanitize(url.deletingPathExtension().lastPathComponent).prefix(80)) }
+            goOn()
+        } catch let refusals as OpenVPNRefusals {
+            refuse(refusals)
+        } catch let error as ClientIdentityError {
+            stage = .refused([Self.text(error)], hasMore: false)
+        } catch {
+            stage = .refused([Self.text(.readFailed(code: 0))], hasMore: false)
+        }
+    }
+
+    func add(_ url: URL, for part: OpenVPNFile.MissingPart) async {
+        partMessage = nil
+        do {
+            let contents = try await Self.read(url)
+            guard !isClosed, case .parts = stage else { return }
+            try file?.add(contents, for: part)
+            goOn()
+        } catch let refusal as OpenVPNRefusal {
+            partMessage = OpenVPNImportDisplay.partName(part.option) + ": " + OpenVPNImportDisplay.text(refusal.reason)
+        } catch let error as ClientIdentityError {
+            partMessage = Self.text(error)
+        } catch {
+            partMessage = Self.text(.readFailed(code: 0))
+        }
+    }
+
+    /// A chosen file can be on a slow drive, so it is not read here.
+    @concurrent
+    private static func read(_ url: URL) async throws -> SecretBytes {
+        try OpenVPNFileReader.read(at: url, maximumBytes: OpenVPNFile.maximumBytes)
+    }
+
+    private func goOn() {
+        let missing = file?.missingParts ?? []
+        guard missing.isEmpty else {
+            stage = .parts(missing)
+            return
+        }
+        guard let whole = file.take() else { return }
+        do {
+            let result = try whole.finish()
+            stage = .review(OpenVPNImportDisplay(
+                result.settings,
+                certificate: ClientIdentityDetails(name: result.certificateName, expires: result.certificateExpires),
+                needsPassphrase: result.clientKeyNeedsPassphrase, now: app.certificateDate(), calendar: app.certificateCalendar()))
+            imported = consume result
+        } catch { refuse(error) }
+    }
+
+    private func refuse(_ refusals: OpenVPNRefusals) {
+        file = nil
+        stage = .refused(refusals.refusals.map(OpenVPNImportDisplay.text), hasMore: refusals.hasMore)
+    }
+
+    func save() async {
+        guard canSave, let openVPN = app.dependencies.openVPN, let result = imported.take() else { return }
+        isSaving = true
+        defer { isSaving = false }
+        do {
+            let id: ProfileID
+            if let replacing {
+                _ = try await openVPN.replace(replacing, with: result)
+                id = replacing
+            } else {
+                id = try await openVPN.add(result, name: name).id
+            }
+            stage = .saved(id)
+        } catch OpenVPNProfiles.Failure.unknown {
+            stage = .failed("Zeo cannot tell whether the profile was saved. Quit and reopen Zeo, then look for it in the list.")
+        } catch {
+            stage = .failed(replacing == nil
+                ? "The profile could not be saved. Nothing was kept. Choose the file again."
+                : "The new import could not be saved. The profile is unchanged. Choose the file again.")
+        }
+        await app.reloadLists()
+    }
+
+    /// Drops the keys when the window closes.
+    func discard() {
+        isClosed = true
+        file = nil
+        imported = nil
+    }
+
+    private static func text(_ error: ClientIdentityError) -> String {
+        switch error {
+        case .fileTooLarge: "The file is too large."
+        case .fileEmpty: "The file is empty."
+        case .notRegularFile: "Choose the file itself, not a link or a folder."
+        default: "The file could not be read."
+        }
+    }
+}

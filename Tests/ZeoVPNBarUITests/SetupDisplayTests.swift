@@ -61,6 +61,7 @@ struct SetupDisplayTests {
     func choices() {
         #expect(SetupChoice.allCases.map(\.preset) == [.globalProtect, .anyConnect, nil])
         #expect(SetupChoice.openVPN.text(importsCertificates: true) == "Not available yet")
+        #expect(SetupChoice.openVPN.text(importsCertificates: true, importsOpenVPN: true).contains(".ovpn"))
         #expect(SetupChoice.anyConnect.text(importsCertificates: true).contains("certificate file"))
         #expect(SetupChoice.anyConnect.text(importsCertificates: false).contains("macOS 15"))
     }

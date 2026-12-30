@@ -16,7 +16,7 @@ struct ConfigurationItem {
 
 /// Splits a file into options and blocks. Knows nothing about their meaning.
 struct ConfigurationLines {
-    static let maximumFileBytes = 256 * 1_024
+    static let maximumFileBytes = 64 * 1_024
     static let maximumLines = 2_000
     static let maximumLineBytes = 1_024
 
@@ -50,12 +50,12 @@ struct ConfigurationLines {
             }
             guard content.count <= Self.maximumLineBytes else { throw OpenVPNRefusal(.lineTooLong, line: number) }
             content = content.drop(while: Self.isSpace)
-            guard let start = content.first, start != UInt8(ascii: "#"), start != UInt8(ascii: ";") else { continue }
+            guard let initial = content.first, initial != UInt8(ascii: "#"), initial != UInt8(ascii: ";") else { continue }
             guard content.allSatisfy({ $0 >= 0x20 && $0 != 0x7F || $0 == 0x09 }) else { throw OpenVPNRefusal(.notText, line: number) }
             guard !content.starts(with: "-----BEGIN".utf8) else { throw OpenVPNRefusal(.keyOutsideBlock, line: number) }
             // An unknown line may be a password or a part of a key, so it does
             // not even become a string.
-            guard start == UInt8(ascii: "<") || Self.isKnown(content.prefix { !Self.isSpace($0) }) else {
+            guard initial == UInt8(ascii: "<") || Self.isKnown(content.prefix { !Self.isSpace($0) }) else {
                 refusals.append(OpenVPNRefusal(.unknownOption, line: number))
                 continue
             }
