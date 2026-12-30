@@ -65,14 +65,20 @@ final class SetupSheetHost: NSObject, FixtureHost {
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: ProfilesView(model: model, editor: editor))
         window.center()
-        // Visible, but the keyboard stays where it is.
-        window.orderFrontRegardless()
+        // Without this macOS keeps the window behind those of the active app.
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
         self.window = window
         for _ in 0..<50 where window.attachedSheet == nil { try await Task.sleep(for: .milliseconds(100)) }
         guard let sheet = window.attachedSheet else { throw Failure(reason: "sheet-did-not-open") }
 
-        // A pass counts only if the window was really on screen.
-        try require(window.occlusionState.contains(.visible), "window-not-on-screen")
+        // A pass counts only if the window was really on screen. macOS reports
+        // that some time after it has shown the window.
+        for _ in 0..<50 where !window.occlusionState.contains(.visible) { try await Task.sleep(for: .milliseconds(100)) }
+        if !window.occlusionState.contains(.visible) {
+            axReport("setup-sheet-window", "info", Self.whatIsInFront(of: window))
+            throw Failure(reason: "window-not-on-screen")
+        }
 
         // The preferences file is a newer app's, so only the option is refused.
         try require(await !editor.save(passphrase: { nil }), "option-was-not-refused")
@@ -85,6 +91,31 @@ final class SetupSheetHost: NSObject, FixtureHost {
         try require(await editor.save(passphrase: { nil }), "second-save-refused")
         try require(model.profiles.count == 1, "second-save-made-another-profile")
         try require(window.attachedSheet === sheet, "sheet-replaced")
+    }
+
+    /// The other apps' windows over this one, front to back, with their layer
+    /// and whether their bounds include all of it. Being listed does not mean
+    /// hiding it: an overlay may be transparent.
+    private static func whatIsInFront(of window: NSWindow) -> String {
+        func frame(_ entry: [String: Any]) -> CGRect? {
+            (entry[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }
+        }
+        let active = NSApplication.shared.isActive ? "app-active" : "app-not-active"
+        let listed = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        // By process and title: AppKit's window number is documented as another one.
+        let matches = listed.indices.filter {
+            listed[$0][kCGWindowOwnerPID as String] as? Int32 == getpid() && listed[$0][kCGWindowName as String] as? String == window.title
+        }
+        guard matches.count == 1, let own = matches.first, let ownFrame = frame(listed[own]) else {
+            return active + ", own window found \(matches.count) times in the window list"
+        }
+        let others = listed[..<own].compactMap { entry -> String? in
+            guard entry[kCGWindowOwnerPID as String] as? Int32 != getpid(), let other = frame(entry), other.intersects(ownFrame) else { return nil }
+            let name = entry[kCGWindowOwnerName as String] as? String ?? "unknown app"
+            let layer = entry[kCGWindowLayer as String] as? Int ?? 0
+            return "\(name) (layer \(layer), \(other.contains(ownFrame) ? "overlaps all" : "overlaps a part"))"
+        }
+        return active + ", in front: " + (others.isEmpty ? "nothing" : others.joined(separator: "; "))
     }
 
     private func model() async throws -> AppModel {

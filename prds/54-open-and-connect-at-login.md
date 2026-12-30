@@ -3,8 +3,8 @@
 - **Issue:** [#54](https://github.com/vtmocanu/zeo-vpn-bar/issues/54)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Low
-- **Status:** M1 written and tested, waits for the merge of PRD #49 and the full gate. M2 waits for the launch signal measurement; see [Progress](#progress).
-- **Depends on:** PRD #49 (the Settings page), which itself needs PRD #47 (the `LocalPreferences` store). Not startable until #49 is merged.
+- **Status:** M1 is merged (#78). M2 waits for the launch signal measurement; see [Progress](#progress).
+- **Depends on:** PRD #49 (the Settings page), which itself needs PRD #47 (the `LocalPreferences` store). Both are merged.
 - **Design mock:** the "Open Zeo VPN Bar when I log in" row of `prds/mockups/40-ux-redesign/window-settings.html`, and "Connect when I log in to this Mac" in `editor-general.html` (static HTML; open in a browser, or start at `index.html`).
 
 Mock contract:
@@ -88,7 +88,7 @@ Blocked by: M1.
 ## Progress
 
 - [x] M1: login item adapter, Settings row, tests, user docs
-- [ ] M1: gate and merge, after PRD #49
+- [x] M1: gate and merge, after PRD #49 (#78)
 - [ ] M1: example 1 live on #52, with and without a window open at the last logout
 - [x] M2: `LoginConnectPlan` with tests, on the branch `feature/prd-54-login-connect-plan`
 - [ ] M2: launch signal measured. A separate measuring app comes first; if it finds a reliable signal, the signed app repeats the measurement without starting anything. Fast user switching is not measured.
