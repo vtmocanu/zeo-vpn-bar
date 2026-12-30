@@ -167,6 +167,16 @@ final class AppModel {
     /// ⌘Q in the main window waits for the user's answer.
     var asksToQuit = false
 
+    // MARK: Open at login
+
+    /// What macOS reported last; nil before the first read.
+    var loginItemStatus: LoginItemStatus?
+    var loginItemIsChanging = false
+    /// The value of the last change, if macOS did not make it.
+    var loginItemFailedChange: Bool?
+    @ObservationIgnored var loginItemReads: UInt64 = 0
+    @ObservationIgnored var loginItemPublishedRead: UInt64 = 0
+
     // MARK: Credentials
 
     var credentialSlots: [ProfileID: [CredentialSlotDescriptor]] = [:]
@@ -307,6 +317,7 @@ final class AppModel {
         await checks?.start()
         await loadStores()
         await refreshHelperStatus()
+        await refreshLoginItem()
         unlockObserver = DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name("com.apple.screenIsUnlocked"),
             object: nil,

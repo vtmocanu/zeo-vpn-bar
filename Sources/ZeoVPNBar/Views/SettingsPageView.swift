@@ -19,7 +19,10 @@ struct SettingsPageView: View {
                     .foregroundStyle(StatusColor.bad)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            SettingsGroup("General") { rows(display.general, display) }
+            SettingsGroup("General") {
+                LoginItemRow(model: model)
+                rows(display.general, display)
+            }
             SettingsGroup("Notify me when") {
                 rows(display.notifications, display)
                 if let permission = display.permission { permissionRow(permission) }
@@ -124,7 +127,7 @@ private struct SettingsGroup<Content: View>: View {
     }
 }
 
-private extension View {
+extension View {
     func settingsRow() -> some View {
         padding(.horizontal, 18).padding(.vertical, 12)
     }

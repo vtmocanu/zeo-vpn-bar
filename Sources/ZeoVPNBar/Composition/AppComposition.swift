@@ -32,6 +32,8 @@ struct AppDependencies: Sendable {
     /// Injected graphs default to one that shows nothing, so no test asks for
     /// the permission or posts a real notification.
     var notifications: @MainActor @Sendable () -> any NotificationDelivery = { NoNotificationDelivery() }
+    /// Injected graphs default to none, so no test registers a login item.
+    var loginItem: any LoginItemService = LoginItemNotIncluded()
 }
 
 /// Builds the production dependency graph. Construction performs no I/O; the
@@ -40,6 +42,9 @@ enum AppComposition {
     static func production() -> AppDependencies {
         var dependencies = make(profileStorePaths: .production)
         dependencies.notifications = { SystemNotificationDelivery() }
+        #if ZEOVPN_LIVE_XPC
+        dependencies.loginItem = SystemLoginItem()
+        #endif
         return dependencies
     }
 
