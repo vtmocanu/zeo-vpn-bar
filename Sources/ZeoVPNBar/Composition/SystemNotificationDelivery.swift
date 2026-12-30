@@ -33,12 +33,16 @@ final class SystemNotificationDelivery: NSObject, NotificationDelivery, UNUserNo
         return await permission()
     }
 
-    func add(_ id: UUID, _ text: NotificationText) async {
+    func add(_ id: UUID, _ text: NotificationText) async -> Bool {
         let content = UNMutableNotificationContent()
         content.title = text.title
         content.body = text.body
-        // Refused by the system: nothing else depends on it.
-        try? await center.add(UNNotificationRequest(identifier: id.uuidString, content: content, trigger: nil))
+        do {
+            try await center.add(UNNotificationRequest(identifier: id.uuidString, content: content, trigger: nil))
+            return true
+        } catch {
+            return false
+        }
     }
 
     func remove(_ id: UUID) {

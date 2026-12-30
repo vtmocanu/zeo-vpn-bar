@@ -45,6 +45,12 @@ public struct LocalPreferences: Equatable, Sendable {
         tree.appPreference(preference)
     }
 
+    /// The last notice the user got about this profile's certificate, which
+    /// can be one that has been replaced since.
+    public func certificateNotice(of profileID: ProfileID) -> CertificateNotice? {
+        tree.certificateNotice(of: profileID)
+    }
+
     /// The menu bar labels the user chose, normalized. If two of these
     /// profiles have the same one, the first in the given order keeps it and
     /// the others count as having none.
@@ -78,6 +84,9 @@ struct LocalPreferencesTree: Equatable, Sendable {
         static let app = "app"
         static let automatic = "automatic"
         static let menuBarLabel = "menuBarLabel"
+        static let certificateNotice = "certificateNotice"
+        static let certificate = "certificate"
+        static let stage = "stage"
     }
 
     enum Decoded: Equatable {
@@ -158,6 +167,24 @@ struct LocalPreferencesTree: Equatable, Sendable {
     mutating func setMenuBarLabel(_ label: String?, of profileID: ProfileID) {
         var entry = Self.object(profiles[profileID.rawValue])
         entry[Key.menuBarLabel] = label.map { .string($0) }
+        profiles[profileID.rawValue] = .object(entry)
+    }
+
+    /// An entry that this build does not understand reads as absent.
+    func certificateNotice(of profileID: ProfileID) -> CertificateNotice? {
+        guard case .object(let entry)? = profiles[profileID.rawValue],
+              case .object(let notice)? = entry[Key.certificateNotice],
+              case .string(let certificate)? = notice[Key.certificate], let id = ClientIdentityID(rawValue: certificate),
+              case .string(let name)? = notice[Key.stage], let stage = CertificateNotice.Stage(rawValue: name)
+        else { return nil }
+        return CertificateNotice(certificate: id, stage: stage)
+    }
+
+    mutating func setCertificateNotice(_ notice: CertificateNotice, of profileID: ProfileID) {
+        var entry = Self.object(profiles[profileID.rawValue])
+        entry[Key.certificateNotice] = .object([
+            Key.certificate: .string(notice.certificate.rawValue), Key.stage: .string(notice.stage.rawValue),
+        ])
         profiles[profileID.rawValue] = .object(entry)
     }
 

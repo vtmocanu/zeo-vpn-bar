@@ -5,10 +5,20 @@ import VPNRuntime
 /// Tells ``NotificationPlanner`` what happened.
 extension AppModel {
     func makeNotifications() -> NotificationDispatcher {
-        let dispatcher = NotificationDispatcher(delivery: dependencies.notifications())
+        let dispatcher = NotificationDispatcher(
+            delivery: dependencies.notifications(), settle: { [weak self] in await self?.notificationSettle() }
+        )
         dispatcher.visible = { [weak self] in
-            guard let self, let shown = profilePage?.shown else { return .init() }
-            return visible(onPageOf: shown.profileID, drawn: shown.state)
+            guard let self else { return .init() }
+            var visible = profilePage?.shown.map { self.visible(onPageOf: $0.profileID, drawn: $0.state) } ?? .init()
+            visible.certificateProfile = certificateLine?.shown.flatMap { self.certificateProfile(onPageOf: $0) }
+            return visible
+        }
+        dispatcher.refreshCertificates = { [weak self] in self?.refreshCertificateExpiry() }
+        dispatcher.certificateWasTold = { [weak self] told in
+            guard let self else { return }
+            // Not stored: the notice can come once more after a restart.
+            Task { [profileStore] in try? await profileStore.recordCertificateNotice(told.notice, for: told.profileID) }
         }
         return dispatcher
     }
@@ -27,6 +37,39 @@ extension AppModel {
         return .init(prompt: .init(profileID: profileID, attemptID: attemptID, prompt: prompt))
     }
 
+    /// The profile, if its page has drawn the current warning about the
+    /// certificate it has now.
+    func certificateProfile(onPageOf drawn: CertificateWarningProbe.Content) -> ProfileID? {
+        guard let profile = profiles.first(where: { $0.id == drawn.profileID }), !isReplacingOrDeleting(profile.id),
+              drawn.certificate == Self.clientIdentity(profile.backendExtension), certificateWarning(for: profile) == drawn.warning
+        else { return nil }
+        return profile.id
+    }
+
+    /// The list of profiles is behind the store until this has ended.
+    private func isReplacingOrDeleting(_ profileID: ProfileID) -> Bool {
+        identitySaves.contains(profileID) || controlDeletions[profileID] != nil
+    }
+
+    /// Call whenever the date or the certificates' details were read, and when
+    /// a certificate is being replaced or its profile deleted: until that
+    /// ended, none is due.
+    func applyNotificationCertificates() {
+        // Without the preferences it is not known what was told already.
+        guard let localPreferences else { return }
+        let calendar = certificateCalendar()
+        var due: [ProfileID: NotificationPlanner.DueCertificate] = [:]
+        var told: Set<NotificationPlanner.ToldCertificate> = []
+        for profile in profiles {
+            if let notice = localPreferences.certificateNotice(of: profile.id) { told.insert(.init(profileID: profile.id, notice: notice)) }
+            guard let identity = Self.clientIdentity(profile.backendExtension), !isReplacingOrDeleting(profile.id) else { continue }
+            let expiry = ClientIdentityExpiry(certificateDetails[identity], now: certificateNow, calendar: calendar)
+            guard let stage = expiry.notice else { continue }
+            due[profile.id] = .init(notice: .init(certificate: identity, stage: stage), isLastDay: expiry == .expiresToday)
+        }
+        notifications.handle { planner, _ in planner.certificatesChanged(due, told: told) }
+    }
+
     /// Call whenever the preferences were read.
     func applyNotificationSettings() {
         guard let localPreferences else { return }
@@ -34,6 +77,7 @@ extension AppModel {
             planner.settingsChanged(.init(
                 needsUser: localPreferences.isOn(.notifyWhenNeeded),
                 ended: localPreferences.isOn(.notifyWhenEnded),
+                certificate: localPreferences.isOn(.notifyBeforeCertificateExpires),
                 showsNames: localPreferences.isOn(.showProfileNamesInNotifications)
             ))
         }

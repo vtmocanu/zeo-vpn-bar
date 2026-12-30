@@ -20,8 +20,9 @@ protocol NotificationDelivery: AnyObject {
     func permission() async -> NotificationPermission
     /// Asks the user, if they were never asked.
     func requestPermission() async -> NotificationPermission
-    /// Returns once the system has taken the notification or refused it.
-    func add(_ id: UUID, _ text: NotificationText) async
+    /// Returns once the system has taken the notification or refused it, and
+    /// whether it took it.
+    func add(_ id: UUID, _ text: NotificationText) async -> Bool
     /// Removes it whether it is waiting or already shown.
     func remove(_ id: UUID)
     func removeAll()
@@ -34,7 +35,7 @@ final class NoNotificationDelivery: NotificationDelivery {
     func activate(opened: @escaping @MainActor (UUID?) -> Void, isStillNeeded: @escaping @MainActor (UUID) -> Bool) {}
     func permission() async -> NotificationPermission { .notAsked }
     func requestPermission() async -> NotificationPermission { .notAsked }
-    func add(_ id: UUID, _ text: NotificationText) async {}
+    func add(_ id: UUID, _ text: NotificationText) async -> Bool { false }
     func remove(_ id: UUID) {}
     func removeAll() {}
 }
@@ -51,12 +52,17 @@ final class NotificationDispatcher {
     @ObservationIgnored private let settle: @MainActor () async -> Void
     /// What the frontmost window really shows. Nothing until a window says so.
     @ObservationIgnored var visible: @MainActor () -> NotificationPlanner.Visible = { .init() }
+    /// Reads the date again and reports what changed. The user can answer the
+    /// question for the permission a day later.
+    @ObservationIgnored var refreshCertificates: @MainActor () -> Void = {}
+    /// Stores that the user got a notice about a certificate.
+    @ObservationIgnored var certificateWasTold: @MainActor (NotificationPlanner.ToldCertificate) -> Void = { _ in }
     /// The one question to the user in flight; every post waits for it.
     @ObservationIgnored private var asking: Task<NotificationPermission, Never>?
 
     init(
         delivery: any NotificationDelivery,
-        settle: @escaping @MainActor () async -> Void = { try? await Task.sleep(for: .milliseconds(500)) }
+        settle: @escaping @MainActor () async -> Void
     ) {
         self.delivery = delivery
         self.settle = settle
@@ -97,13 +103,25 @@ final class NotificationDispatcher {
     private func post(_ notification: NotificationPlanner.Notification) async {
         await settle()
         // Before asking too: no question for a reason that has ended.
-        guard isStillNeeded(notification.id), await isAllowed(), isStillNeeded(notification.id) else { return }
-        await delivery.add(notification.id, notification.text)
+        guard isStillNeeded(notification.id) else { return }
+        guard await isAllowed() else { return planner.wasDelivered(notification.id, false) }
+        if notification.kind == .certificate { refreshCertificates() }
+        guard isStillNeeded(notification.id) else { return }
+        let accepted = await delivery.add(notification.id, notification.text)
         // Withdrawn while the system took it: that removal came too early.
-        if !planner.isWanted(notification.id) { delivery.remove(notification.id) }
+        guard planner.isWanted(notification.id) else { return delivery.remove(notification.id) }
+        planner.wasDelivered(notification.id, accepted)
+        storeToldCertificates()
     }
 
-    private func isStillNeeded(_ id: UUID) -> Bool { planner.isStillNeeded(id, visible: visible()) }
+    private func isStillNeeded(_ id: UUID) -> Bool {
+        defer { storeToldCertificates() }
+        return planner.isStillNeeded(id, visible: visible())
+    }
+
+    private func storeToldCertificates() {
+        for told in planner.takeUnstoredCertificates() { certificateWasTold(told) }
+    }
 
     private func isAllowed() async -> Bool {
         if let asking { return await asking.value == .allowed }

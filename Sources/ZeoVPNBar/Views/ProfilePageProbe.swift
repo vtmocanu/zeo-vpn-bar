@@ -3,6 +3,21 @@ import SwiftUI
 import VPNCore
 import VPNRuntime
 
+/// Lies behind a part of a page and answers whether the user can see all of
+/// that part right now.
+class SightView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    var isInSight: Bool {
+        guard let window, !isHiddenOrHasHiddenAncestor else { return false }
+        return ProfilePageProbe.Conditions(
+            appIsActive: NSApp?.isActive == true, windowIsKey: window.isKeyWindow,
+            windowIsVisible: window.occlusionState.contains(.visible), hasSheet: window.attachedSheet != nil,
+            card: bounds, visiblePart: visibleRect
+        ).areMet
+    }
+}
+
 /// Lies behind a profile page's status card, which has the state, the prompt
 /// and the failure. It answers whether the user can see that card right now.
 struct ProfilePageProbe: NSViewRepresentable {
@@ -11,7 +26,7 @@ struct ProfilePageProbe: NSViewRepresentable {
     /// The state the card is drawn for.
     let state: ProfileRuntimeState
 
-    final class CardView: NSView {
+    final class CardView: SightView {
         var content: (profileID: ProfileID, state: ProfileRuntimeState)?
         weak var model: AppModel?
 
@@ -20,18 +35,8 @@ struct ProfilePageProbe: NSViewRepresentable {
             if window != nil { model?.profilePage = self }
         }
 
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
         /// What the card shows, only if all of it is in sight.
-        var shown: (profileID: ProfileID, state: ProfileRuntimeState)? {
-            guard let window, !isHiddenOrHasHiddenAncestor else { return nil }
-            let conditions = Conditions(
-                appIsActive: NSApp?.isActive == true, windowIsKey: window.isKeyWindow,
-                windowIsVisible: window.occlusionState.contains(.visible), hasSheet: window.attachedSheet != nil,
-                card: bounds, visiblePart: visibleRect
-            )
-            return conditions.areMet ? content : nil
-        }
+        var shown: (profileID: ProfileID, state: ProfileRuntimeState)? { isInSight ? content : nil }
     }
 
     struct Conditions {
@@ -61,5 +66,40 @@ struct ProfilePageProbe: NSViewRepresentable {
     func updateNSView(_ view: CardView, context: Context) {
         view.model = model
         view.content = (profileID, state)
+    }
+}
+
+/// Lies behind the page's warning that the client certificate expires.
+struct CertificateWarningProbe: NSViewRepresentable {
+    struct Content: Equatable {
+        let profileID: ProfileID
+        let certificate: ClientIdentityID?
+        let warning: String
+    }
+
+    let model: AppModel
+    let content: Content
+
+    class LineView: SightView {
+        var content: Content?
+        weak var model: AppModel?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil { model?.certificateLine = self }
+        }
+
+        var shown: Content? { isInSight ? content : nil }
+    }
+
+    func makeNSView(context: Context) -> LineView {
+        let view = LineView()
+        updateNSView(view, context: context)
+        return view
+    }
+
+    func updateNSView(_ view: LineView, context: Context) {
+        view.model = model
+        view.content = content
     }
 }

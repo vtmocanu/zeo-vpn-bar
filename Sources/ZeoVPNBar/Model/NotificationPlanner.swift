@@ -1,4 +1,5 @@
 import Foundation
+import ProfileStore
 import VPNCore
 import VPNRuntime
 
@@ -10,6 +11,8 @@ struct NotificationText: Equatable, Sendable {
         case lockedKeychain
         case disconnected
         case couldNotConnect
+        case certificateSoon
+        case certificateWithinWeek
     }
 
     let title: String
@@ -31,6 +34,13 @@ struct NotificationText: Equatable, Sendable {
         case .couldNotConnect:
             title = "\(subject) could not connect"
             body = "Open Zeo VPN Bar for details."
+        // No number of days that would be wrong tomorrow.
+        case .certificateSoon:
+            title = "\(subject)'s client certificate expires soon"
+            body = "Open Zeo VPN Bar for details."
+        case .certificateWithinWeek:
+            title = "\(subject)'s client certificate expires within 7 days"
+            body = "Open Zeo VPN Bar for details."
         }
     }
 }
@@ -47,17 +57,22 @@ struct NotificationPlanner {
         case needsUser
         /// An attempt ended with a failure. Stays until the next attempt.
         case ended
+        /// The profile's client certificate expires soon. Stays until the
+        /// notice does not fit any more.
+        case certificate
     }
 
     struct Settings: Equatable, Sendable {
         var needsUser = true
         var ended = true
+        var certificate = true
         var showsNames = false
 
         func allows(_ kind: Kind) -> Bool {
             switch kind {
             case .needsUser: return needsUser
             case .ended: return ended
+            case .certificate: return certificate
             }
         }
     }
@@ -92,6 +107,21 @@ struct NotificationPlanner {
         var prompt: ShownPrompt?
         /// The profile whose page shows a failure or what it left behind.
         var endedProfile: ProfileID?
+        /// The profile whose page shows the current warning about its
+        /// certificate.
+        var certificateProfile: ProfileID?
+    }
+
+    /// The notice that fits a profile's certificate now.
+    struct DueCertificate: Equatable, Sendable {
+        let notice: CertificateNotice
+        /// On the last day a notice the user got can stay, but none is new.
+        var isLastDay = false
+    }
+
+    struct ToldCertificate: Hashable, Sendable {
+        let profileID: ProfileID
+        let notice: CertificateNotice
     }
 
     struct Notification: Equatable, Sendable {
@@ -99,6 +129,8 @@ struct NotificationPlanner {
         let profileID: ProfileID
         let kind: Kind
         let text: NotificationText
+        /// Only for ``Kind/certificate``.
+        var certificate: CertificateNotice?
     }
 
     enum Change: Equatable, Sendable {
@@ -129,6 +161,11 @@ struct NotificationPlanner {
     private var records: [ProfileID: Record] = [:]
     /// The profiles that exist, with their names.
     private var names: [ProfileID: String] = [:]
+    private var dueCertificates: [ProfileID: DueCertificate] = [:]
+    /// The notices the user got, in this run or an earlier one.
+    private var toldCertificates: Set<ToldCertificate> = []
+    /// Those that are not stored yet.
+    private var unstoredCertificates: [ToldCertificate] = []
     private var isShutDown = false
     private var live: [Key: Notification] = [:]
     private let makeID: @Sendable () -> UUID
@@ -188,18 +225,35 @@ struct NotificationPlanner {
         return withdrawn + post(profileID, .ended, report.reachedConnected ? .disconnected : .couldNotConnect)
     }
 
+    /// Call whenever the date, a certificate or a profile's choice of one can
+    /// have changed, with every notice that fits now. `told` is what earlier
+    /// runs stored.
+    mutating func certificatesChanged(_ due: [ProfileID: DueCertificate], told: Set<ToldCertificate>) -> [Change] {
+        dueCertificates = due
+        toldCertificates.formUnion(told)
+        var changes: [Change] = []
+        for (key, notification) in live where key.kind == .certificate {
+            let due = due[key.profileID]
+            // One that is still on its way would be new.
+            let isTooLate = due?.isLastDay == true && !wasTold(key.profileID, notification.certificate)
+            if due?.notice != notification.certificate || isTooLate { changes += withdraw(key.profileID, .certificate) }
+        }
+        return changes + postDueCertificates()
+    }
+
     /// Withdraws what the new settings do not allow. A notification that shows
     /// a name goes when names are turned off.
     mutating func settingsChanged(_ new: Settings) -> [Change] {
         let hidesNames = settings.showsNames && !new.showsNames
         settings = new
-        return withdrawAll { hidesNames || !new.allows($0.kind) }
+        return withdrawAll { hidesNames || !new.allows($0.kind) } + postDueCertificates()
     }
 
     /// The profiles that exist, with their names. The others are forgotten.
     mutating func profilesChanged(_ profiles: [ProfileID: String]) -> [Change] {
         names = profiles
         records = records.filter { profiles[$0.key] != nil }
+        dueCertificates = dueCertificates.filter { profiles[$0.key] != nil }
         return withdrawAll { profiles[$0.profileID] == nil }
     }
 
@@ -223,9 +277,29 @@ struct NotificationPlanner {
         let isVisible = switch key.kind {
         case .needsUser: isShown(records[key.profileID], of: key.profileID, in: visible)
         case .ended: visible.endedProfile == key.profileID
+        case .certificate: visible.certificateProfile == key.profileID
         }
-        if isVisible { live[key] = nil }
+        if isVisible {
+            userWasTold(id)
+            live[key] = nil
+        }
         return !isVisible
+    }
+
+    /// Call when the system took the notification, or when it did not. One that
+    /// it refused is given up, so that a later event can post it again.
+    mutating func wasDelivered(_ id: UUID, _ accepted: Bool) {
+        if accepted {
+            userWasTold(id)
+        } else if let key = live.first(where: { $0.value.id == id })?.key {
+            live[key] = nil
+        }
+    }
+
+    /// The notices to store since the last call.
+    mutating func takeUnstoredCertificates() -> [ToldCertificate] {
+        defer { unstoredCertificates = [] }
+        return unstoredCertificates
     }
 
     /// The profile to open for a notification that was clicked.
@@ -240,11 +314,36 @@ struct NotificationPlanner {
         return visible.prompt == .init(profileID: profileID, attemptID: attemptID, prompt: prompt)
     }
 
-    private mutating func post(_ profileID: ProfileID, _ kind: Kind, _ reason: NotificationText.Reason) -> [Change] {
+    private mutating func postDueCertificates() -> [Change] {
+        var changes: [Change] = []
+        for (profileID, due) in dueCertificates {
+            guard isKnown(profileID), !due.isLastDay, live[Key(profileID: profileID, kind: .certificate)] == nil,
+                  !wasTold(profileID, due.notice)
+            else { continue }
+            let reason: NotificationText.Reason = due.notice.stage == .soon ? .certificateSoon : .certificateWithinWeek
+            changes += post(profileID, .certificate, reason, certificate: due.notice)
+        }
+        return changes
+    }
+
+    private func wasTold(_ profileID: ProfileID, _ notice: CertificateNotice?) -> Bool {
+        guard let notice else { return false }
+        return toldCertificates.contains { $0.profileID == profileID && $0.notice.covers(notice) }
+    }
+
+    private mutating func userWasTold(_ id: UUID) {
+        guard let notification = live.values.first(where: { $0.id == id }), let notice = notification.certificate else { return }
+        let told = ToldCertificate(profileID: notification.profileID, notice: notice)
+        if toldCertificates.insert(told).inserted { unstoredCertificates.append(told) }
+    }
+
+    private mutating func post(
+        _ profileID: ProfileID, _ kind: Kind, _ reason: NotificationText.Reason, certificate: CertificateNotice? = nil
+    ) -> [Change] {
         guard settings.allows(kind) else { return [] }
         let notification = Notification(
             id: makeID(), profileID: profileID, kind: kind,
-            text: NotificationText(reason, name: settings.showsNames ? names[profileID] : nil)
+            text: NotificationText(reason, name: settings.showsNames ? names[profileID] : nil), certificate: certificate
         )
         live[Key(profileID: profileID, kind: kind)] = notification
         return [.post(notification)]

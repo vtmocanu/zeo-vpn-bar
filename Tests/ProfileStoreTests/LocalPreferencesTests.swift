@@ -361,7 +361,7 @@ func appSettingsHaveDefaultsAndAreKeptAcrossAReload() async throws {
         try await store.setAppPreference(preference, to: !preference.defaultValue)
     }
     #expect(try h.text() == """
-    {"app":{"confirmQuitWhileConnected":false,"notifyWhenEnded":false,"notifyWhenNeeded":false,\
+    {"app":{"confirmQuitWhileConnected":false,"notifyBeforeCertificateExpires":false,"notifyWhenEnded":false,"notifyWhenNeeded":false,\
     "showProfileNamesInNotifications":true},"profiles":{},"schemaVersion":1}
     """)
     store = try await h.open()
@@ -379,6 +379,77 @@ func anAppSettingKeepsUnknownKeysAndAWrongTypeReadsAsTheDefault() async throws {
     #expect(await !store.localPreferences.isOn(.showProfileNamesInNotifications))
     try await store.setAppPreference(.notifyWhenEnded, to: false)
     #expect(try h.text() == #"{"app":{"later":[1],"notifyWhenEnded":false,"showProfileNamesInNotifications":"yes"},"profiles":{},"schemaVersion":1}"#)
+}
+
+private func savedCertificate(_ store: ProfileStore, _ id: ProfileID) async throws -> ClientIdentityID {
+    let identity = ClientIdentityID()
+    try await store.upsert(VPNProfile(
+        id: id, displayName: "Work VPN", backend: .openConnect, endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443)],
+        backendExtension: .openConnect(OpenConnectSettings(
+            engineProtocol: .anyConnect, gpEntry: nil, authGroup: nil, username: nil,
+            serverPins: [#require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "="))], clientIdentityID: identity))
+    ))
+    return identity
+}
+
+@Test
+func aCertificateNoticeIsKeptAndNeverGoesBack() async throws {
+    let h = try await PreferencesHarness()
+    var store = try await h.open()
+    let identity = try await savedCertificate(store, h.idA)
+    #expect(await store.localPreferences.certificateNotice(of: h.idA) == nil)
+    let soon = CertificateNotice(certificate: identity, stage: .soon), week = CertificateNotice(certificate: identity, stage: .withinWeek)
+    try await store.recordCertificateNotice(soon, for: h.idA)
+    #expect(try h.text() == """
+    {"app":{},"profiles":{"\(Fixtures.idA)":{"certificateNotice":{"certificate":"\(identity.rawValue)","stage":"soon"}}},"schemaVersion":1}
+    """)
+    try await store.recordCertificateNotice(week, for: h.idA)
+    try await store.recordCertificateNotice(soon, for: h.idA)
+    store = try await h.open()
+    #expect(await store.localPreferences.certificateNotice(of: h.idA) == week)
+
+    // Another certificate took its place: the old one's notice is not stored.
+    let next = try await savedCertificate(store, h.idA)
+    try await store.recordCertificateNotice(week, for: h.idB)
+    #expect(await store.localPreferences.certificateNotice(of: h.idB) == nil)
+    try await store.recordCertificateNotice(CertificateNotice(certificate: next, stage: .soon), for: h.idA)
+    try await store.recordCertificateNotice(week, for: h.idA)
+    #expect(await store.localPreferences.certificateNotice(of: h.idA) == CertificateNotice(certificate: next, stage: .soon))
+}
+
+@Test
+func aCertificateNoticeNeverReplacesAFileThatCannotBeRead() async throws {
+    let h = try await PreferencesHarness()
+    let identity = try await savedCertificate(h.open(), h.idA)
+    let notice = CertificateNotice(certificate: identity, stage: .soon)
+    try h.write("not json")
+    let store = try await h.open()
+    try await store.recordCertificateNotice(notice, for: h.idA)
+    #expect(try h.text() == "not json")
+    #expect(try h.keptCopies().isEmpty)
+    try h.write(#"{"schemaVersion":2}"#)
+    try await store.recordCertificateNotice(notice, for: h.idA)
+    #expect(try h.text() == #"{"schemaVersion":2}"#)
+
+    // The file is damaged after it was read and before it is replaced.
+    try FileManager.default.removeItem(at: h.file)
+    let file = h.file
+    let late = ProfileStore(paths: h.files.paths, migrators: [], writer: AtomicFileWriter(failureHook: { phase in
+        if phase == .afterTempWrite { try Data("not json".utf8).write(to: file) }
+    }))
+    try await late.load()
+    await #expect(throws: ProfileStoreError.writeVerificationFailed) { try await late.recordCertificateNotice(notice, for: h.idA) }
+    #expect(try h.text() == "not json")
+    #expect(try h.keptCopies().isEmpty)
+}
+
+@Test
+func aCertificateNoticeThatIsNotUnderstoodReadsAsAbsent() async throws {
+    let h = try await PreferencesHarness()
+    for notice in ["1", "{}", #"{"certificate":"x","stage":"soon"}"#, #"{"certificate":"\#(ClientIdentityID().rawValue)","stage":"later"}"#] {
+        try h.write(#"{"profiles":{"\#(Fixtures.idA)":{"certificateNotice":\#(notice)}},"schemaVersion":1}"#)
+        #expect(await (try h.open()).localPreferences.certificateNotice(of: h.idA) == nil)
+    }
 }
 
 @Test
