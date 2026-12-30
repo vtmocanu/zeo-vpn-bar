@@ -241,6 +241,34 @@ struct ReconnectWiringTests {
         #expect(w.model.notifications.restoredConnection(of: w.id) == nil)
     }
 
+    /// PRD #92.
+    @Test("a profile hidden in the popup shows while a retry waits or runs, and is hidden again once it is idle")
+    func hiddenDuringRetry() async throws {
+        let w = try await Self.world()
+        defer { w.cleanUp() }
+        #expect(await w.model.setHiddenInPopup(true, for: w.id) == nil)
+        #expect(w.model.popoverDisplay.content == .allHidden)
+        func shownPhase() -> ConnectionPhase? {
+            guard case .rows(let rows) = w.model.popoverDisplay.content else { return nil }
+            return rows.first?.phase
+        }
+        let first = try await Self.dropped(w)
+        #expect(shownPhase() == .reconnecting)
+        // The retry alone keeps the row, whatever the state beside it says.
+        let ended = w.model.runtimeStates[w.id]
+        w.model.runtimeStates[w.id] = .disconnected
+        #expect(shownPhase() == .reconnecting)
+        w.model.runtimeStates[w.id] = ended
+
+        w.delays.release()
+        #expect(await eventually { w.status == .trying(number: 1) && w.model.runtimeStates[w.id]?.attemptID != first.attemptID })
+        #expect(shownPhase() == .reconnecting)
+        _ = try await Self.bringUp(w, after: first.attemptID)
+        #expect(shownPhase() == .up)
+        await w.model.disconnect(w.id)
+        #expect(await eventually { w.model.popoverDisplay.content == .allHidden })
+    }
+
     @Test("owed cleanup stops automatic reconnect, although the cause alone would allow it")
     func owedCleanup() async throws {
         let w = try await Self.world()
@@ -259,7 +287,7 @@ struct ReconnectWiringTests {
     }
 
     enum Stop: CaseIterable {
-        case disconnect, toolDisconnect, optionOff, edit, delete, helperRemoval, quit, terminate
+        case disconnect, toolDisconnect, optionOff, edit, toolRename, delete, helperRemoval, quit, terminate
     }
 
     @Test("everything that stops the profile also cancels a waiting retry", arguments: Stop.allCases)
@@ -276,6 +304,7 @@ struct ReconnectWiringTests {
             var draft = ProfileDraft(w.profile)
             draft.displayName = "Profile C"
             #expect(await w.model.save(draft, mode: .edit(w.id)) == .saved(w.id))
+        case .toolRename: _ = await w.model.controlRenameProfile(w.id.rawValue, to: "Profile C")
         case .delete: await w.model.deleteProfile(w.id)
         case .helperRemoval: _ = await w.model.removeHelper(ledgerPolicy: .requireEmpty)
         case .quit: w.model.acceptQuit()

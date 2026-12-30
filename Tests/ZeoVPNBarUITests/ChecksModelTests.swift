@@ -83,7 +83,7 @@ struct ChecksModelTests {
         let check = try Self.check(1)
         #expect(await model.save(check) == nil)
         await model.run(check)
-        #expect(model.lastRuns[check.id]?.result.verdict == .pass)
+        #expect(model.lastRuns[check.id]?.result.verdict == .pass && model.failedChecks.isEmpty)
         #expect(model.lastRuns[check.id]?.result.ended == Date(timeIntervalSince1970: 1000))
         #expect(model.running.isEmpty)
         let second = self.model(transport)
@@ -114,8 +114,11 @@ struct ChecksModelTests {
         await model.runAll()
         #expect(model.lastRuns.count == 6)
         #expect(model.lastRuns.values.allSatisfy { $0.result.verdict == .failed })
+        // One failed run by hand counts here, and never as failing.
+        #expect(model.failedChecks == Set(checks.map(\.id)) && model.failing.isEmpty)
         await model.delete(checks[0])
         #expect(model.checks == Array(checks.dropFirst()) && model.lastRuns.count == 5)
+        #expect(model.failedChecks == Set(checks.dropFirst().map(\.id)))
     }
 
     @Test("a form or a question about an older version changes nothing")
