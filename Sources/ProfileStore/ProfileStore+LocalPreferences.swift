@@ -31,6 +31,14 @@ extension ProfileStore {
         try persistLocalPreferences(tree)
     }
 
+    /// A failure can still leave the new value on disk, as with
+    /// ``setReconnectAutomatically(_:for:)``.
+    public func setAppPreference(_ preference: AppPreference, to value: Bool) throws {
+        var tree = pruned(try editableLocalPreferences())
+        tree.setAppPreference(preference, to: value)
+        try persistLocalPreferences(tree)
+    }
+
     /// Stores the profile's menu bar label, normalized; nil removes it. No two
     /// profiles can have the same one. A failure can still leave the new value
     /// on disk, as with ``setReconnectAutomatically(_:for:)``.

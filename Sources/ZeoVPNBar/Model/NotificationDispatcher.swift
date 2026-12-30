@@ -1,0 +1,119 @@
+import Foundation
+import Observation
+import VPNCore
+import VPNRuntime
+
+/// Whether macOS shows this app's notifications.
+enum NotificationPermission: Equatable, Sendable {
+    case notAsked
+    case allowed
+    case denied
+}
+
+/// The system's notification centre, as far as the app uses it.
+@MainActor
+protocol NotificationDelivery: AnyObject {
+    /// Call before the app finishes launching, so a click that starts the app
+    /// is handled. `opened` gets nil for a notification of an earlier run.
+    /// `isStillNeeded` is asked before one is shown while the app is active.
+    func activate(opened: @escaping @MainActor (UUID?) -> Void, isStillNeeded: @escaping @MainActor (UUID) -> Bool)
+    func permission() async -> NotificationPermission
+    /// Asks the user, if they were never asked.
+    func requestPermission() async -> NotificationPermission
+    /// Returns once the system has taken the notification or refused it.
+    func add(_ id: UUID, _ text: NotificationText) async
+    /// Removes it whether it is waiting or already shown.
+    func remove(_ id: UUID)
+    func removeAll()
+}
+
+/// For injected graphs: shows nothing and never asks.
+@MainActor
+final class NoNotificationDelivery: NotificationDelivery {
+    nonisolated init() {}
+    func activate(opened: @escaping @MainActor (UUID?) -> Void, isStillNeeded: @escaping @MainActor (UUID) -> Bool) {}
+    func permission() async -> NotificationPermission { .notAsked }
+    func requestPermission() async -> NotificationPermission { .notAsked }
+    func add(_ id: UUID, _ text: NotificationText) async {}
+    func remove(_ id: UUID) {}
+    func removeAll() {}
+}
+
+/// Carries out what ``NotificationPlanner`` decides.
+@MainActor
+@Observable
+final class NotificationDispatcher {
+    private(set) var permission: NotificationPermission = .notAsked
+    @ObservationIgnored private var planner = NotificationPlanner()
+    @ObservationIgnored private let delivery: any NotificationDelivery
+    /// Gives a window the time to draw what just happened, so that `visible`
+    /// can tell whether the user has it on screen.
+    @ObservationIgnored private let settle: @MainActor () async -> Void
+    /// What the frontmost window really shows. Nothing until a window says so.
+    @ObservationIgnored var visible: @MainActor () -> NotificationPlanner.Visible = { .init() }
+    /// The one question to the user in flight; every post waits for it.
+    @ObservationIgnored private var asking: Task<NotificationPermission, Never>?
+
+    init(
+        delivery: any NotificationDelivery,
+        settle: @escaping @MainActor () async -> Void = { try? await Task.sleep(for: .milliseconds(500)) }
+    ) {
+        self.delivery = delivery
+        self.settle = settle
+    }
+
+    /// `open` gets the profile to show, or nil for the window alone. It only
+    /// navigates.
+    func activate(open: @escaping @MainActor (ProfileID?) -> Void) {
+        delivery.activate(
+            opened: { [weak self] id in open(id.flatMap { self?.planner.profile(of: $0) }) },
+            isStillNeeded: { [weak self] id in self?.isStillNeeded(id) ?? false }
+        )
+        // What an earlier run left behind is about prompts that are gone.
+        delivery.removeAll()
+    }
+
+    /// Reads the permission again; the user can change it at any time.
+    func refreshPermission() async { permission = await delivery.permission() }
+
+    /// Applies one event to the planner, with what is on screen, and carries
+    /// out the changes.
+    func handle(_ event: (inout NotificationPlanner, NotificationPlanner.Visible) -> [NotificationPlanner.Change]) {
+        for change in event(&planner, visible()) {
+            switch change {
+            case .withdraw(let id): delivery.remove(id)
+            case .post(let notification): Task { await post(notification) }
+            }
+        }
+    }
+
+    func automaticTryWillStart(_ profileID: ProfileID, _ attemptID: AttemptID) {
+        planner.automaticTryWillStart(profileID, attemptID)
+    }
+
+    /// For an accepted quit.
+    func shutDown() { handle { planner, _ in planner.shutDown() } }
+
+    private func post(_ notification: NotificationPlanner.Notification) async {
+        await settle()
+        // Before asking too: no question for a reason that has ended.
+        guard isStillNeeded(notification.id), await isAllowed(), isStillNeeded(notification.id) else { return }
+        await delivery.add(notification.id, notification.text)
+        // Withdrawn while the system took it: that removal came too early.
+        if !planner.isWanted(notification.id) { delivery.remove(notification.id) }
+    }
+
+    private func isStillNeeded(_ id: UUID) -> Bool { planner.isStillNeeded(id, visible: visible()) }
+
+    private func isAllowed() async -> Bool {
+        if let asking { return await asking.value == .allowed }
+        let task = Task { [delivery] in
+            let current = await delivery.permission()
+            return current == .notAsked ? await delivery.requestPermission() : current
+        }
+        asking = task
+        permission = await task.value
+        asking = nil
+        return permission == .allowed
+    }
+}

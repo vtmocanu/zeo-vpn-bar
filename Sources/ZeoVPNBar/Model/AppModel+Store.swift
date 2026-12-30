@@ -113,6 +113,7 @@ extension AppModel {
         guard storeStatus == .ready else {
             catalogReadFailed()
             profiles = []
+            applyNotificationProfiles()
             pendingDeletions = []
             profilesWithLeaseRecords = []
             profileReadiness = [:]
@@ -124,6 +125,7 @@ extension AppModel {
         do {
             profiles = try await profileStore.profiles()
             catalogIsCurrent = true
+            applyNotificationProfiles()
             endControlActionsForRemovedProfiles()
         } catch let error as ProfileStoreError {
             catalogReadFailed()

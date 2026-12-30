@@ -29,13 +29,18 @@ struct AppDependencies: Sendable {
     var terminate: @MainActor @Sendable () -> Void = {}
     /// The user's checks. Without them the window has no Checks page.
     var checks: (@MainActor @Sendable () -> ChecksModel)?
+    /// Injected graphs default to one that shows nothing, so no test asks for
+    /// the permission or posts a real notification.
+    var notifications: @MainActor @Sendable () -> any NotificationDelivery = { NoNotificationDelivery() }
 }
 
 /// Builds the production dependency graph. Construction performs no I/O; the
 /// model loads the stores when it starts.
 enum AppComposition {
     static func production() -> AppDependencies {
-        make(profileStorePaths: .production)
+        var dependencies = make(profileStorePaths: .production)
+        dependencies.notifications = { SystemNotificationDelivery() }
+        return dependencies
     }
 
     /// The production graph over the given profile-store location.

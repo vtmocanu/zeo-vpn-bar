@@ -156,6 +156,15 @@ final class AppModel {
         try await Task.sleep(for: $0, clock: .continuous)
     }
 
+    // MARK: Notifications
+
+    /// Tests replace it before the model starts.
+    @ObservationIgnored lazy var notifications = makeNotifications()
+    /// The profile page in the main window, while there is one.
+    @ObservationIgnored weak var profilePage: ProfilePageProbe.CardView?
+    /// A click on a notification waits here until a view opens the window.
+    var opensMainWindow = false
+
     // MARK: Credentials
 
     var credentialSlots: [ProfileID: [CredentialSlotDescriptor]] = [:]
@@ -364,6 +373,7 @@ final class AppModel {
             return
         case .ended(let id, let report):
             reconnect.attemptEnded(id, report)
+            notifications.handle { $0.attemptEnded(id, report, visible: $1) }
             return
         case .state(let id, let value):
             profileID = id
@@ -386,6 +396,7 @@ final class AppModel {
         if runtimeStates[profileID] != state { runtimeStateRevisions[profileID, default: 0] &+= 1 }
         runtimeStates[profileID] = state
         reconnect.stateChanged(profileID, state)
+        notifications.handle { $0.stateChanged(profileID, state, visible: $1) }
         let current = state.attemptID
         memoryOnly = memoryOnly.filter { $0.profileID != profileID || $0.attemptID == current }
         if let previous, previous != current { rememberPresets[previous] = nil }

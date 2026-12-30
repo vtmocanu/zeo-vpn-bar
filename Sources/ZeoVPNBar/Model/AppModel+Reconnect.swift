@@ -32,6 +32,7 @@ extension AppModel {
             },
             connect: { [weak self] profileID, attemptID, permit in
                 guard let self else { return .refused }
+                notifications.automaticTryWillStart(profileID, attemptID)
                 switch await startAttempt(
                     profileID, promptingFor: [], attemptID: attemptID, permit: permit, automatic: true
                 ) {
@@ -94,5 +95,6 @@ extension AppModel {
 
     func readLocalPreferences() async {
         localPreferences = await profileStore.localPreferences
+        applyNotificationSettings()
     }
 }

@@ -13,13 +13,13 @@ import VPNRuntime
 struct PopoverHeightTests {
     /// The height the content takes when it is offered none, and the list's
     /// scroll view at that height, if it has one. The header is always the same.
-    private static func measure(_ rows: [PopoverRowDisplay], content: PopoverDisplay.Content? = nil, pending: String? = nil) -> (minimum: CGFloat, scroll: NSScrollView?) {
+    private static func measure(_ rows: [PopoverRowDisplay], content: PopoverDisplay.Content? = nil, pending: String? = nil, question: String? = nil) -> (minimum: CGFloat, scroll: NSScrollView?) {
         let host = NSHostingController(rootView: PopoverContentView(
             display: PopoverDisplay(
                 header: MenuBarIconDisplay(storeStatus: .ready, rows: Self.rows(1)).header, content: content ?? .rows(rows), pendingDeletions: pending,
                 helper: HelperStatus.ready(activeLeaseCount: 0).title, version: AppVersion.current, canAddProfile: true
             ),
-            refusal: { _ in nil }, perform: { _, _ in }, open: { _ in }, quit: {}
+            refusal: { _ in nil }, perform: { _, _ in }, open: { _ in }, quit: {}, quitQuestion: question
         ))
         let minimum = host.sizeThatFits(in: NSSize(width: 372, height: 0)).height
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 372, height: minimum), styleMask: [.borderless], backing: .buffered, defer: false)
@@ -77,6 +77,18 @@ struct PopoverHeightTests {
         // The height of a caption line.
         #expect(warned.minimum - Self.measure(Self.rows(1)).minimum >= 13)
         #expect(warned.scroll == nil)
+    }
+
+    @Test("the question before quitting shows a short text whole and scrolls a long one")
+    func quitQuestion() throws {
+        let short = Self.measure(Self.rows(1), question: "Quit Zeo VPN Bar? This disconnects Work VPN.")
+        #expect(short.scroll == nil)
+        let names = (0..<30).map { "A profile with a long name \($0)" }.joined(separator: ", ")
+        let long = Self.measure(Self.rows(1), question: "Quit Zeo VPN Bar? This disconnects " + names + ".")
+        let scroll = try #require(long.scroll)
+        #expect(abs(scroll.frame.height - 96) <= 1)
+        #expect(try #require(scroll.documentView).frame.height > 96)
+        #expect(long.minimum - short.minimum < 96)
     }
 
     @Test("without profiles the popover offers to add one")

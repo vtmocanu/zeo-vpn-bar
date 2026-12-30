@@ -6,6 +6,7 @@ enum SidebarItem: Hashable {
     case pendingDeletion(ProfileID)
     case helper
     case checks
+    case settings
 
     /// The selection once both lists have been read. A deleted profile is
     /// followed to its pending deletion; without one, nothing is selected.

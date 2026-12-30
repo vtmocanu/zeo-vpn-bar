@@ -6,6 +6,8 @@ import VPNCore
 struct PopoverView: View {
     let model: AppModel
     @State private var actions: PopoverActions
+    /// Quit was chosen and may still need the user's answer.
+    @State private var asksToQuit = false
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
 
@@ -20,8 +22,15 @@ struct PopoverView: View {
             refusal: actions.refusal(for:),
             perform: { action, id in Task { await actions.perform(action, on: id) } },
             open: open,
-            quit: model.quitFromMenu
+            quit: { if model.quitQuestion == nil { model.quitFromMenu() } else { asksToQuit = true } },
+            confirmQuit: model.quitFromMenu,
+            quitQuestion: asksToQuit ? model.quitQuestion : nil,
+            keepRunning: { asksToQuit = false }
         )
+        // An old question must come back neither in a popover that is opened
+        // again nor with the next connection.
+        .onDisappear { asksToQuit = false }
+        .onChange(of: model.quitQuestion == nil) { asksToQuit = false }
     }
 
     private func open(_ request: WindowRequest?) {
@@ -63,6 +72,10 @@ struct PopoverContentView: View {
     /// Opens the main window, on what is asked for when given.
     let open: (WindowRequest?) -> Void
     let quit: () -> Void
+    var confirmQuit: () -> Void = {}
+    /// Replaces the footer while Quit waits for an answer.
+    var quitQuestion: String?
+    var keepRunning: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -88,7 +101,7 @@ struct PopoverContentView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
             Divider()
-            footer
+            if let quitQuestion { confirmation(quitQuestion) } else { footer }
         }
         .frame(width: 372)
     }
@@ -171,6 +184,42 @@ struct PopoverContentView: View {
         .foregroundStyle(.primary)
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
+    }
+
+    private func confirmation(_ question: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // Many long names scroll, so the buttons always stay on screen.
+            CappedHeight(maximum: 96) {
+                ViewThatFits(in: .vertical) {
+                    questionText(question)
+                    ScrollView { questionText(question) }
+                }
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", action: keepRunning)
+                    .keyboardShortcut(.cancelAction)
+                Button("Quit", action: confirmQuit)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        // A second ⌘Q is not the answer. It is taken here, because the app's
+        // own menu command would quit at once.
+        .background {
+            Button("") {}
+                .keyboardShortcut("q")
+                .opacity(0)
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private func questionText(_ question: String) -> some View {
+        Text(verbatim: question)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func footerLabel(_ title: String, _ shortcut: String) -> some View {

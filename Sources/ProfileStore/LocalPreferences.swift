@@ -41,6 +41,10 @@ public struct LocalPreferences: Equatable, Sendable {
         tree.automaticFlag(.reconnectAutomatically, of: profileID)
     }
 
+    public func isOn(_ preference: AppPreference) -> Bool {
+        tree.appPreference(preference)
+    }
+
     /// The menu bar labels the user chose, normalized. If two of these
     /// profiles have the same one, the first in the given order keeps it and
     /// the others count as having none.
@@ -128,6 +132,20 @@ struct LocalPreferencesTree: Equatable, Sendable {
         automatic[flag.rawValue] = .bool(value)
         entry[Key.automatic] = .object(automatic)
         profiles[profileID.rawValue] = .object(entry)
+    }
+
+    /// A value of the wrong type reads as the default.
+    func appPreference(_ preference: AppPreference) -> Bool {
+        guard case .bool(let value)? = Self.object(root[Key.app])[preference.rawValue] else {
+            return preference.defaultValue
+        }
+        return value
+    }
+
+    mutating func setAppPreference(_ preference: AppPreference, to value: Bool) {
+        var app = Self.object(root[Key.app])
+        app[preference.rawValue] = .bool(value)
+        root[Key.app] = .object(app)
     }
 
     /// As it is in the file. A value of the wrong type reads as absent.

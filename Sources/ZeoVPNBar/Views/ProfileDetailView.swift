@@ -19,6 +19,7 @@ struct ProfileDetailView: View {
         VStack(alignment: .leading, spacing: 16) {
             header
             statusCard
+                .background(ProfilePageProbe(model: model, profileID: profile.id, state: state))
             CertificateWarningView(warning: model.certificateWarning(for: profile))
             if let details {
                 let display = ConnectionDetailsDisplay(details)

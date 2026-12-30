@@ -34,6 +34,7 @@ struct RepositorySourceScanTests {
 
     static let stdioRule = "console or stdio stream output"
     static let launchRule = "process or app launch"
+    static let notificationRule = "user notifications"
     static let adHocRule = "debug-only verifier condition"
     static let reflectiveRule = "reflective lookup"
 
@@ -72,6 +73,8 @@ struct RepositorySourceScanTests {
             name: reflectiveRule,
             patterns: [#"\b(dlsym|dlopen|NSClassFromString|NSSelectorFromString|NSProtocolFromString|objc_getClass|objc_lookUpClass|objc_getRequiredClass|objc_msgSend|CFBundleGetFunctionPointerForName|CFBundleGetFunctionPointersForNames)\b"#]
         ),
+        // Only one file may show notifications: their text is a closed set.
+        Rule(name: notificationRule, patterns: [#"\b(UN[A-Z][a-z]\w+|UserNotifications(UI)?|NSUserNotification\w*)\b"#]),
     ]
 
     /// Tokens a rule permits in one exact path. Additions are authorized edits
@@ -95,6 +98,19 @@ struct RepositorySourceScanTests {
                 "posix_spawn_file_actions_addopen",
                 "posix_spawn_file_actions_addclose",
                 "posix_spawn_file_actions_destroy",
+            ],
+        ],
+        notificationRule: [
+            "Sources/ZeoVPNBar/Composition/SystemNotificationDelivery.swift": [
+                "UserNotifications",
+                "UNUserNotificationCenter",
+                "UNUserNotificationCenterDelegate",
+                "UNMutableNotificationContent",
+                "UNNotificationRequest",
+                "UNNotification",
+                "UNNotificationResponse",
+                "UNNotificationPresentationOptions",
+                "UNNotificationDefaultActionIdentifier",
             ],
         ],
         adHocRule: [
@@ -240,6 +256,10 @@ struct RepositorySourceScanTests {
         ("execvp(path, argv)", "process or app launch"),
         ("system(command)", "process or app launch"),
         ("popen(command, \"r\")", "process or app launch"),
+        ("UNUserNotificationCenter.current()", "user notifications"),
+        ("import UserNotifications", "user notifications"),
+        ("NSUserNotificationCenter.default.deliver(note)", "user notifications"),
+        ("let note = NSUserNotification()", "user notifications"),
         ("let child = fork()", "process or app launch"),
         // A10-2: channels the first rule set missed.
         ("FileHandle.standardError.write(data)", "console or stdio stream output"),

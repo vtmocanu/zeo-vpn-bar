@@ -129,6 +129,40 @@ struct WindowFitTests {
         }
     }
 
+    @Test("the Settings page below a warning can be scrolled to in the smallest window")
+    func settingsPage() async throws {
+        let h = try await UIHarness.make(profiles: [try UIFixtures.profile("Work VPN")], beforeLoad: {
+            try Data("{".utf8).write(to: $0.appendingPathComponent("cleanup-manifest.json"))
+        })
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let size = Self.sizes[0]
+        let host = NSHostingView(rootView: ProfilesView(model: h.model, selection: .settings).frame(minWidth: 680, minHeight: 440))
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.setContentSize(size)
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(300))
+        host.layoutSubtreeIfNeeded()
+        #expect(host.fittingSize.height <= 440 + 40, "\(host.fittingSize)")
+        let areas = Self.scrollViews(in: host).filter { !($0.documentView is NSTableView) }
+        #expect(areas.count == 1)
+        let area = try #require(areas.first)
+        let document = try #require(area.documentView)
+        #expect(Self.scrollViews(in: document).isEmpty, "the page has no scroll area of its own")
+        // The whole page, down to its last group, is in the area that scrolls.
+        let width = area.contentView.bounds.width - area.contentInsets.left - area.contentInsets.right - 32
+        let page = NSHostingController(rootView: SettingsPageView(model: h.model)).sizeThatFits(in: NSSize(width: width, height: 10_000)).height
+        let warning = NSHostingController(rootView: StatusBanners(model: h.model)).sizeThatFits(in: NSSize(width: width, height: 10_000)).height
+        #expect(warning > 40 && page > size.height, "\(warning) and \(page)")
+        #expect(document.frame.height >= warning + page)
+        if renderDirectory != nil {
+            try await MainWindowRenderTests.writeWindow(ProfilesView(model: h.model, selection: .settings), "window-settings", size: Self.sizes[1])
+            try await MainWindowRenderTests.writeWindow(ProfilesView(model: h.model, selection: .settings), "fit-settings", size: size)
+        }
+    }
+
     @Test("the longest Checks page below a warning can be scrolled to in the smallest window")
     func checksPage() async throws {
         let h = try await UIHarness.make(profiles: [try UIFixtures.profile("Work VPN")], beforeLoad: {

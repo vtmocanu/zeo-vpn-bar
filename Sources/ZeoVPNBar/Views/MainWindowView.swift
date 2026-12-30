@@ -110,6 +110,10 @@ struct ProfilesView: View {
                         ChecksSidebarRow(display: ChecksSidebarDisplay(checks))
                             .tag(SidebarItem.checks)
                     }
+                    Text("Settings")
+                        .fontWeight(.medium)
+                        .padding(.vertical, 3)
+                        .tag(SidebarItem.settings)
                 }
             }
             // Below the list, so it stays in view with any number of profiles.
@@ -165,6 +169,8 @@ struct ProfilesView: View {
             if let checks = model.checks {
                 ChecksPageView(model: checks) { checkForm = CheckFormRequest(check: $0) }
             }
+        case .settings:
+            SettingsPageView(model: model)
         case nil:
             Text(model.profiles.isEmpty ? "Create a profile to get started." : "Select a profile.")
         }

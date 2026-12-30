@@ -1,0 +1,16 @@
+/// An on/off setting of the app itself, in the `app` object of the local
+/// preferences file. The raw value is the key.
+public enum AppPreference: String, CaseIterable, Sendable {
+    case notifyWhenNeeded
+    case notifyWhenEnded
+    case showProfileNamesInNotifications
+    case confirmQuitWhileConnected
+
+    public var defaultValue: Bool {
+        switch self {
+        case .notifyWhenNeeded, .notifyWhenEnded, .confirmQuitWhileConnected: return true
+        // Notifications show on the lock screen and in screen shares.
+        case .showProfileNamesInNotifications: return false
+        }
+    }
+}

@@ -33,13 +33,13 @@ struct PopoverRenderTests {
         try data.write(to: URL(fileURLWithPath: try #require(renderDirectory)).appendingPathComponent("\(name)-\(suffix).png"))
     }
 
-    private static func popover(_ content: PopoverDisplay.Content, rows: [PopoverRowDisplay] = []) -> some View {
+    private static func popover(_ content: PopoverDisplay.Content, rows: [PopoverRowDisplay] = [], question: String? = nil) -> some View {
         PopoverContentView(
             display: PopoverDisplay(
                 header: MenuBarIconDisplay(storeStatus: .ready, rows: rows).header, content: content, pendingDeletions: nil,
                 helper: HelperStatus.ready(activeLeaseCount: 0).title, version: AppVersion.current, canAddProfile: true
             ),
-            refusal: { _ in nil }, perform: { _, _ in }, open: { _ in }, quit: {}
+            refusal: { _ in nil }, perform: { _, _ in }, open: { _ in }, quit: {}, quitQuestion: question
         )
     }
 
@@ -70,6 +70,7 @@ struct PopoverRenderTests {
         ]
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             try Self.write(Self.popover(.rows(mock), rows: mock), "popover", appearance)
+            try Self.write(Self.popover(.rows(mock), rows: mock, question: "Quit Zeo VPN Bar? This disconnects Work VPN."), "popover-quit", appearance)
             try Self.write(Self.popover(.rows(live), rows: live), "popover-states-1", appearance)
             try Self.write(Self.popover(.rows(ended), rows: ended), "popover-states-2", appearance)
             try Self.write(Self.popover(.rows(mock + live + ended), rows: mock + live + ended), "popover-scrolling", appearance)

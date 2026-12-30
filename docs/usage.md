@@ -48,7 +48,7 @@ In the window you can:
 - Open Helper, under This Mac in the sidebar, to see the privileged helper's state and its next step, and to install, remove, resume or recover it, once a build includes the live helper lane. The page refreshes when you return to the app and on Check Again. The sidebar item shows the state in short, with a mark after a failed action. A profile's page shows one line with Open Helper only while the helper prevents connecting.
 - Restore damaged profile storage from a valid backup, and restore or discard damaged cleanup records. Each problem has its own block with its actions, or the reason why a restore is not offered. You can also remove a retained copy of a restored file; removing that copy only works in the same session, not after a relaunch.
 
-The embedded helper binary exits immediately unless the build defines `ZEOVPN_LIVE_XPC`, so every current build reports "not included in this build" and offers no helper actions; see [Signed verification](signed-verification.md). No connect action is available yet either: OpenVPN has no engine, and the OpenConnect engine needs the privileged helper, so Connect never appears; see [Architecture](architecture.md). Nothing can actually connect yet, and notifications are not implemented. Launching a second instance of the app is not prevented.
+The embedded helper binary exits immediately unless the build defines `ZEOVPN_LIVE_XPC`, so every current build reports "not included in this build" and offers no helper actions; see [Signed verification](signed-verification.md). No connect action is available yet either: OpenVPN has no engine, and the OpenConnect engine needs the privileged helper, so Connect never appears; see [Architecture](architecture.md). Nothing can actually connect yet. Launching a second instance of the app is not prevented.
 
 In a build with a usable helper, Connect offers a secure prompt for any missing
 login password or certificate passphrase. Remember starts unchecked, except
@@ -97,6 +97,17 @@ The VPN engine recovers a brief drop by itself, with or without this option. Whe
 - When the retries stop, the row and the page say why. See [Troubleshooting](troubleshooting.md#automatic-reconnect-stopped).
 
 The option is kept on this Mac, outside the profile. A successful restore of the profiles from a backup turns it off for every profile.
+
+## Settings and notifications
+
+Settings, under This Mac in the main window's sidebar, has the app's own options. They are kept on this Mac.
+
+- "Ask before quitting while a VPN is connected" is on by default. Quit in the menu bar popover then names the VPNs it disconnects and waits for your answer: Return quits, Escape does not, and pressing ⌘Q again changes nothing. Only that Quit asks. ⌘Q in the main window, `zeovpn quit`, logging out and shutting down do not.
+- "A VPN needs me to sign in" notifies you when a VPN waits for a password, an answer or a locked Keychain. The notification goes away when the question does.
+- "A VPN drops or fails to connect" notifies you when a connection ends without your doing. It stays until you connect again. While automatic reconnect tries again, that one notification stays and the tries add none; it goes away when a try connects or asks you something. If you were asked and that try then fails, you get a new one.
+- "Show profile names in notifications" is off by default, because notifications can show on the lock screen and while you share your screen. The app never puts a gateway's host, an address or text from the server into a notification. A profile's name is shown as you wrote it, so a profile named after a host shows that host once this option is on.
+
+Nothing is posted while the profile's own page is in front of you in the main window, with its status card in full view. A click on a notification opens the window on that profile and does nothing else. macOS asks for permission when the first notification is due. If you refused it, the page says so and opens System Settings.
 
 ## Command line
 

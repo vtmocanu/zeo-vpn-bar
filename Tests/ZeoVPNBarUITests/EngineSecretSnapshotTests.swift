@@ -123,7 +123,7 @@ struct EngineSecretSnapshotTests {
             }
         }
         #expect(declarations == names.count)
-        #expect(Set(names) == ["AppModel", "ProfileEditor", "PopoverActions", "ReconnectSupervisor", "ChecksModel"])
+        #expect(Set(names) == ["AppModel", "ProfileEditor", "PopoverActions", "ReconnectSupervisor", "ChecksModel", "NotificationDispatcher"])
     }
 
     @Test("a chosen certificate file keeps the passphrase out of the editor before, during, and after a failed and a good import")
@@ -167,6 +167,20 @@ struct EngineSecretSnapshotTests {
         supervisor.stateChanged(profile, state)
         let dump = accDeepDump(supervisor)
         // The dump reaches the private record, so an empty result means something.
+        #expect(dump.contains(attempt.rawValue))
+        #expect(Self.leaks(dump).isEmpty)
+        #expect(!dump.contains("Enter answers"))
+    }
+
+    /// It sees the same states, and its text must be the app's own.
+    @Test("the notification dispatcher keeps nothing of a gateway sign-in form")
+    func notificationDispatcherSnapshot() throws {
+        let dispatcher = NotificationDispatcher(delivery: NoNotificationDelivery())
+        let (profile, attempt) = (ProfileID(), AttemptID())
+        let form = try GatewayChallengeUITests.form(error: Self.sentinels[0])
+        dispatcher.handle { planner, _ in planner.profilesChanged([profile: "Work VPN"]) }
+        dispatcher.handle { $0.stateChanged(profile, .waitingForAuthentication(attempt, .engineChallenge(form)), visible: $1) }
+        let dump = accDeepDump(dispatcher)
         #expect(dump.contains(attempt.rawValue))
         #expect(Self.leaks(dump).isEmpty)
         #expect(!dump.contains("Enter answers"))
