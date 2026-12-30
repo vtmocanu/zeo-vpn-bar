@@ -164,6 +164,8 @@ final class AppModel {
     @ObservationIgnored weak var profilePage: ProfilePageProbe.CardView?
     /// A click on a notification waits here until a view opens the window.
     var opensMainWindow = false
+    /// ⌘Q in the main window waits for the user's answer.
+    var asksToQuit = false
 
     // MARK: Credentials
 

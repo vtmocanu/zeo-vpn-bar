@@ -21,6 +21,7 @@ struct MainWindowView: View {
                 ProfilesView(model: model)
             }
         }
+        .modifier(QuitQuestionBar(model: model))
         .frame(minWidth: 680, minHeight: 440)
         .modifier(ChecksSheet(model: model.checks, isOpen: $showsChecks))
     }
