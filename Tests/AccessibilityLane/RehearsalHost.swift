@@ -356,9 +356,10 @@ extension LiveCheck {
         }
     }
 
-    /// The same on the installed app, but not in the background. No VPN may be
-    /// connected or about to be: had the app just ended, this would start it, which
-    /// then loses nothing. The window is closed at the end if it was at the start.
+    /// The installed app gets the same request, but as an event to its very
+    /// process: `open` would start the app if it had just ended. The window has to
+    /// come back; whether it comes in front, only the stand-in shows. No VPN may be
+    /// on, and at the end the window is as it was, or the run is not clean.
     static func reopenInstalled(_ app: URL) -> LiveExit {
         guard AXIsProcessTrusted() else {
             axReport("permission-accessibility", "blocked", "not-granted")
@@ -373,15 +374,25 @@ extension LiveCheck {
             before = try c.status()
             guard before.profiles.allSatisfy(\.isAtRest) else { throw LiveStop.failed("a-vpn-is-not-off") }
             guard try !PopoverDriver(c: c).hasOtherWindow(), try c.editor() == nil else { throw LiveStop.failed("another-window-is-open") }
-            windowWasOpen = try c.mainWindow() != nil
+            let window = try c.mainWindow()
+            guard window.map({ c.value($0, kAXMinimizedAttribute) as? Bool == false }) != false else { throw LiveStop.failed("window-in-the-dock") }
+            windowWasOpen = window != nil
         } catch {
             if case LiveStop.failed(let reason) = error { axReport("ready", "fail", "\(reason)") } else { axReport("ready", "fail", "app-did-not-answer") }
             return .notReady
         }
-        if !windowWasOpen { c.cleanUp.add("main-window-close") { try c.closeMainWindow() } }
+        c.cleanUp.add("main-window-as-before") {
+            // An answer that was given up can still come.
+            Thread.sleep(forTimeInterval: 1)
+            guard windowWasOpen else { return try c.closeMainWindow() }
+            func isOpen() throws -> Bool { try c.mainWindow().map { c.value($0, kAXMinimizedAttribute) as? Bool == false } == true }
+            if try !isOpen() { try c.askToOpenAgain() }
+            _ = try c.clock.wait(5, "window-did-not-come-back") { try isOpen() ? true : nil }
+        }
         let result = reopen(c, former: nil)
         c.clock.begin(last: lastLookSeconds)
-        guard let after = try? c.status(), after == before else {
+        // Asked again after the answer: it must come from this very app.
+        guard c.isAnswering, let after = try? c.status(), after == before, c.isAnswering, (try? c.clock.check()) != nil else {
             axReport("vpns-as-before", "fail", "status-changed-or-unknown")
             return .notClean
         }
@@ -402,7 +413,7 @@ extension LiveCheck {
         /// without a window, since a second app explains one.
         func openAgain(inBackground: Bool = false, _ reason: StaticString, _ shown: () throws -> Bool) throws {
             let running = try c.appProcesses()
-            try c.openAgain(inBackground: inBackground)
+            if c.isStandIn { try c.openAgain(inBackground: inBackground) } else { try c.askToOpenAgain() }
             let result = Result { try c.clock.wait(8, reason) { try shown() ? true : nil } }
             Thread.sleep(forTimeInterval: 1)
             guard try c.appProcesses().subtracting(running).isEmpty else { throw LiveStop.failed("second-app-started") }
@@ -424,7 +435,7 @@ extension LiveCheck {
                 if !opened { firstFailed = true; try PopoverDriver(c: c).openMainWindow() }
             }
             try closeWindow()
-            try openAgain("window-not-in-front") { try c.mainWindow() != nil && c.isInFront }
+            try openAgain("window-not-in-front") { try c.mainWindow() != nil && (c.isInFront || !c.isStandIn) }
         }
         let fromDock = LiveStep(id: "window-from-dock", seconds: 40) {
             if try c.mainWindow() == nil { try PopoverDriver(c: c).openMainWindow() }
@@ -440,7 +451,7 @@ extension LiveCheck {
             // Its way there is drawn for a moment.
             Thread.sleep(forTimeInterval: 1)
             guard isInDock() == true else { throw LiveStop.blocked("window-left-the-dock-early") }
-            try openAgain("window-stayed-in-the-dock") { isInDock() == false && hasKeyboard() }
+            try openAgain("window-stayed-in-the-dock") { isInDock() == false && (hasKeyboard() || !c.isStandIn) }
         }
         let inBackground = LiveStep(id: "window-open-in-background", seconds: 40) {
             guard let former, former.pid != c.pid else { throw LiveStop.blocked("no-other-app-was-in-front") }

@@ -774,8 +774,12 @@ one click on the popover's button gets the window for the rest. Then it puts the
 window in the Dock and opens the app again (`window-from-dock`), and last it opens
 the app in the background (`open -g`, `window-open-in-background`): the window has
 to come, and the app that was in front before the run has to stay in front.
-`--live-reopen --app PATH` does the first two on the installed app. It refuses while
-any VPN is on or about to connect: if the app had just ended, the check would start it.
+`--live-reopen --app PATH` does the first two on the installed app, while no VPN is on.
+It does not use `open`, which would start the app if it had just ended: it sends the
+running process the event that macOS sends, and does not send it where macOS would first
+ask for a permission (`open-event-not-allowed`, blocked). It expects the window back, but
+does not judge whether it is in front. At the end the window must be open or closed as it
+was, and every VPN as it was; otherwise the run ends with `2`.
 
 `--sign-in-check` is for sign-in inside the popover (PRD #45), which the app does
 not offer until this check has passed. It starts two programs of its own: a

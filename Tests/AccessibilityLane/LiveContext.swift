@@ -119,6 +119,8 @@ final class LiveContext {
     private let target: LiveTarget
     var identities: URL { target.identities }
     var isStandIn: Bool { target.isStandIn }
+    /// Whether the app that is clicked still is the one that answers `zeovpn`.
+    var isAnswering: Bool { target.servesItsSocket }
     /// Set while the system's open dialog can be there: it shows the user's
     /// files, and may be exposed anywhere, so evidence then holds no window.
     var fileDialogMayBeOpen = false
@@ -281,6 +283,22 @@ final class LiveContext {
     func closeMainWindow() throws {
         guard let window = try mainWindow(), let button = value(window, kAXCloseButtonAttribute) else { return }
         try press(button as! AXUIElement, "close-button")
+        _ = try clock.wait(4, "window-did-not-close") { try mainWindow() == nil ? true : nil }
+    }
+
+    /// Asks this very process to open again, with the event a running app gets
+    /// from macOS. It cannot start an app. Where macOS would first ask the user
+    /// whether this program may send it, nothing is sent and nothing is asked.
+    func askToOpenAgain() throws {
+        try clock.check()
+        guard target.servesItsSocket else { throw LiveStop.blocked("app-not-running") }
+        let event = NSAppleEventDescriptor(
+            eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEReopenApplication),
+            targetDescriptor: NSAppleEventDescriptor(processIdentifier: pid),
+            returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID)
+        )
+        let doNotPrompt = NSAppleEventDescriptor.SendOptions(rawValue: UInt(kAEDoNotPromptForUserConsent))
+        do { _ = try event.sendEvent(options: [.noReply, doNotPrompt], timeout: 1) } catch { throw LiveStop.blocked("open-event-not-allowed") }
     }
 
     /// Opens the running app once more, as Finder does. Asked right before:
