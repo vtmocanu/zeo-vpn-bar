@@ -39,6 +39,9 @@ struct ProfileDetailView: View {
             if let details {
                 let display = ConnectionDetailsDisplay(details, profileNames: profileNames)
                 ConnectionDetailsView(details: display)
+                #if ZEOVPN_ROUTE_SLICE
+                ForEach(model.sharedAddresses(of: profile.id)) { SharedAddressesView(shared: $0).pageCard() }
+                #endif
                 DiagnosticsView(lines: display.diagnostics).pageCard()
             }
             #if ZEOVPN_ROUTE_SLICE

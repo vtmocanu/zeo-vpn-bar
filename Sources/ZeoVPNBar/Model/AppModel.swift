@@ -100,6 +100,14 @@ final class AppModel {
     var runtimeStateRevisions: [ProfileID: UInt64] = [:]
     var connectionDetails: [ProfileID: RuntimeConnectionDetails] = [:]
     @ObservationIgnored var detailsGeneration: [ProfileID: UInt64] = [:]
+    #if ZEOVPN_ROUTE_SLICE
+    /// The connected VPNs that have routes for the same addresses, also those
+    /// whose line the user turned off.
+    var routeOverlaps: [RouteOverlap] = []
+    @ObservationIgnored var overlapReading: OverlapReading?
+    /// The wait before a new reading counts; tests replace it.
+    @ObservationIgnored var overlapSettle: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(2)) }
+    #endif
     /// Open `logs --follow` connections, keyed by registration identity.
     @ObservationIgnored var controlFollows: [ObjectIdentifier: ControlFollowRegistration] = [:]
     /// `zeovpn connect` and `disconnect` calls waiting for a final state.
@@ -404,6 +412,7 @@ final class AppModel {
         case .details(let id, let details):
             detailsGeneration[id, default: 0] &+= 1
             connectionDetails[id] = details
+            readRouteOverlaps()
             notifyControlFollowers(id, details)
             return
         case .ended(let id, let report):
@@ -434,6 +443,7 @@ final class AppModel {
         let previous = runtimeStates[profileID]?.attemptID
         if runtimeStates[profileID] != state { runtimeStateRevisions[profileID, default: 0] &+= 1 }
         runtimeStates[profileID] = state
+        readRouteOverlaps()
         reconnect.stateChanged(profileID, state)
         notifyOfState(profileID, state)
         let current = state.attemptID
@@ -462,5 +472,6 @@ final class AppModel {
                   profiles.contains(profile) else { continue }
             connectionDetails[profile.id] = details
         }
+        readRouteOverlaps()
     }
 }

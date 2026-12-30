@@ -135,6 +135,32 @@ func aHiddenProfileStaysHiddenUntilItIsShownAgainOrDeleted() async throws {
 }
 
 @Test
+func anOverlapIsTurnedOffOncePerPairAndGoesWithEitherProfile() async throws {
+    let h = try await PreferencesHarness()
+    var store = try await h.open()
+    #expect(await store.localPreferences.dismissedOverlap(h.idA, h.idB) == nil)
+    try await store.setDismissedOverlap("one", h.idA, h.idB)
+    try await store.setDismissedOverlap("two", h.idB, h.idA)
+    store = try await h.open()
+    #expect(await store.localPreferences.dismissedOverlap(h.idA, h.idB) == "two")
+    #expect(await store.localPreferences.dismissedOverlap(h.idB, h.idA) == "two")
+    let stranger = try #require(ProfileID(rawValue: Fixtures.idC))
+    await #expect(throws: ProfileStoreError.profileNotFound) { try await store.setDismissedOverlap("three", h.idA, stranger) }
+
+    // The entry sits with one of the two; deleting either one drops it.
+    let saved = try Data(contentsOf: h.file)
+    for deleted in [h.idA, h.idB] {
+        let h = try await PreferencesHarness()
+        try saved.write(to: h.file)
+        let store = try await h.open()
+        try await store.deleteProfile(id: deleted, cleanupSteps: [])
+        #expect(await store.localPreferences.dismissedOverlap(h.idA, h.idB) == nil)
+        try await store.setHiddenInPopup(true, for: deleted == h.idA ? h.idB : h.idA)
+        #expect(try !h.text().contains(deleted.rawValue) && !h.text().contains("two"))
+    }
+}
+
+@Test
 func anUnknownProfileCannotGetTheOption() async throws {
     let h = try await PreferencesHarness()
     let store = try await h.open()

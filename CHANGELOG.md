@@ -6,6 +6,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Added
 
+- In builds with routes: the popover says when two connected VPNs have routes for the same addresses, and which of them is used. See [Usage](docs/usage.md).
 - A switch on each profile's page, "Show in menu bar popup", hides a VPN from the popover while it is idle. See [Usage](docs/usage.md).
 - Notifications when automatic reconnect gives up, and when it has restored a connection that then held for one minute, the second with its own option on the Settings page. See [Settings and notifications](docs/usage.md#settings-and-notifications).
 - A notification when a check starts failing: an option for each check with a schedule and an expected result, off by default, and one for all of them on the Settings page. See [Checks](docs/usage.md#checks).

@@ -3,7 +3,7 @@
 - **Issue:** [#93](https://github.com/vtmocanu/zeo-vpn-bar/issues/93)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Medium
-- **Status:** Plan, not reviewed.
+- **Status:** In progress. Plan reviewed; code not run yet.
 - **Depends on:** PRD #4 (routes and the helper's route report, "Profile overlap") and PRD #41 (the popup). Only in builds with routes switched on (`ZEOVPN_ROUTE_SLICE`).
 - **Design mock:** none.
 
@@ -55,7 +55,7 @@ No change to the helper or to its messages. The app has, for each connected VPN,
    - The number of routes from step 2 plus that number equals `installedRouteCount`, without any tolerance. All skips are known here, so the installed routes are among those of step 2, and equal numbers mean equal routes.
    - That the routes are still there is the helper's part: it reads them back while connected and not recovering, and ends the attempt when one is gone (`routesLost`).
    - If the check fails, the app does not say which VPN is used, neither in the popup nor on the page.
-6. **Two readings in a row must agree** before the line appears or changes. The reports of two VPNs are not read at the same moment, so around a connect or a disconnect one of them can be older. Readings while a tunnel recovers do not change the line, because the helper does not read the routes back then.
+6. **Two readings in a row must agree** before the line appears or changes. The app reads each helper report twice a second but hears only of changes, so a reading counts when nothing changed it for 2 seconds. The line goes away at once when one of its VPNs disconnects. The names go at once when a named VPN disconnects or a connected one has no report yet; the addresses stay. The reports of two VPNs are not read at the same moment, so around a connect or a disconnect one of them can be older. Readings while a tunnel recovers do not change the line, because the helper does not read the routes back then.
 
 **When a list was cut:**
 

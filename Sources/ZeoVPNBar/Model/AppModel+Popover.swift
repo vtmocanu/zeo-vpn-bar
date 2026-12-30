@@ -24,6 +24,8 @@ struct PopoverDisplay: Equatable, Sendable {
     let content: Content
     /// How many profiles the list leaves out.
     var hidden: String?
+    /// The connected VPNs that have routes for the same addresses.
+    var sameAddresses: SameAddressesDisplay?
     let pendingDeletions: String?
     let helper: String
     let version: String
@@ -89,6 +91,7 @@ extension AppModel {
             header: MenuBarIconDisplay(storeStatus: storeStatus, rows: rows, hidden: hidden).header,
             content: content,
             hidden: storeStatus == .ready && !hidden.isEmpty && !shown.isEmpty ? "\(hidden.count) hidden" : nil,
+            sameAddresses: storeStatus == .ready ? sameAddresses : nil,
             pendingDeletions: pending == 0 ? nil : pending == 1 ? "1 deletion pending" : "\(pending) deletions pending",
             helper: helperStatus.title,
             version: AppVersion.current,
