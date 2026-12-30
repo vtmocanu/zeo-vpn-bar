@@ -86,6 +86,15 @@ struct PopoverContentView: View {
             header
             Divider()
             content
+            if let hidden = display.hidden {
+                Divider()
+                Button { open(nil) } label: { Text(verbatim: hidden) }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                    .accessibilityHint("Opens the main window, which lists every VPN")
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+            }
             if let pending = display.pendingDeletions {
                 Divider()
                 Text(verbatim: pending)
@@ -157,6 +166,13 @@ struct PopoverContentView: View {
                 Button("Add a VPN") { open(.newProfile) }
                     .buttonStyle(.borderedProminent)
                     .disabled(!display.canAddProfile)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(20)
+        case .allHidden:
+            VStack(spacing: 10) {
+                Text("All VPNs are hidden").font(.headline)
+                Button("Open Zeo VPN Bar") { open(nil) }
             }
             .frame(maxWidth: .infinity)
             .padding(20)

@@ -41,6 +41,12 @@ public struct LocalPreferences: Equatable, Sendable {
         tree.automaticFlag(.reconnectAutomatically, of: profileID)
     }
 
+    /// Whether the menu bar popup leaves this profile out while it is idle.
+    /// Off by default.
+    public func isHiddenInPopup(_ profileID: ProfileID) -> Bool {
+        tree.isHiddenInPopup(profileID)
+    }
+
     public func isOn(_ preference: AppPreference) -> Bool {
         tree.appPreference(preference)
     }
@@ -84,6 +90,7 @@ struct LocalPreferencesTree: Equatable, Sendable {
         static let app = "app"
         static let automatic = "automatic"
         static let menuBarLabel = "menuBarLabel"
+        static let hiddenInPopup = "hiddenInPopup"
         static let certificateNotice = "certificateNotice"
         static let certificate = "certificate"
         static let stage = "stage"
@@ -167,6 +174,19 @@ struct LocalPreferencesTree: Equatable, Sendable {
     mutating func setMenuBarLabel(_ label: String?, of profileID: ProfileID) {
         var entry = Self.object(profiles[profileID.rawValue])
         entry[Key.menuBarLabel] = label.map { .string($0) }
+        profiles[profileID.rawValue] = .object(entry)
+    }
+
+    /// A value of the wrong type reads as the default.
+    func isHiddenInPopup(_ profileID: ProfileID) -> Bool {
+        guard case .object(let entry)? = profiles[profileID.rawValue],
+              case .bool(let value)? = entry[Key.hiddenInPopup] else { return false }
+        return value
+    }
+
+    mutating func setHiddenInPopup(_ value: Bool, of profileID: ProfileID) {
+        var entry = Self.object(profiles[profileID.rawValue])
+        entry[Key.hiddenInPopup] = .bool(value)
         profiles[profileID.rawValue] = .object(entry)
     }
 

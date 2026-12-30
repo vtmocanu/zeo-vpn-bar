@@ -241,6 +241,34 @@ struct ReconnectWiringTests {
         #expect(w.model.notifications.restoredConnection(of: w.id) == nil)
     }
 
+    /// PRD #92.
+    @Test("a profile hidden in the popup shows while a retry waits or runs, and is hidden again once it is idle")
+    func hiddenDuringRetry() async throws {
+        let w = try await Self.world()
+        defer { w.cleanUp() }
+        #expect(await w.model.setHiddenInPopup(true, for: w.id) == nil)
+        #expect(w.model.popoverDisplay.content == .allHidden)
+        func shownPhase() -> ConnectionPhase? {
+            guard case .rows(let rows) = w.model.popoverDisplay.content else { return nil }
+            return rows.first?.phase
+        }
+        let first = try await Self.dropped(w)
+        #expect(shownPhase() == .reconnecting)
+        // The retry alone keeps the row, whatever the state beside it says.
+        let ended = w.model.runtimeStates[w.id]
+        w.model.runtimeStates[w.id] = .disconnected
+        #expect(shownPhase() == .reconnecting)
+        w.model.runtimeStates[w.id] = ended
+
+        w.delays.release()
+        #expect(await eventually { w.status == .trying(number: 1) && w.model.runtimeStates[w.id]?.attemptID != first.attemptID })
+        #expect(shownPhase() == .reconnecting)
+        _ = try await Self.bringUp(w, after: first.attemptID)
+        #expect(shownPhase() == .up)
+        await w.model.disconnect(w.id)
+        #expect(await eventually { w.model.popoverDisplay.content == .allHidden })
+    }
+
     @Test("owed cleanup stops automatic reconnect, although the cause alone would allow it")
     func owedCleanup() async throws {
         let w = try await Self.world()
