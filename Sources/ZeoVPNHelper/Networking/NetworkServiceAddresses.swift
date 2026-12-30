@@ -126,7 +126,7 @@ enum NetworkServiceAddresses {
     }
 
     /// Any spelling the system accepts, in its canonical form and without
-    /// the zone of a link-local IPv6 address.
+    /// the zone of an IPv6 address.
     static func address(_ text: String) -> IPAddressLiteral? {
         let parts = text.split(separator: "%", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
         if parts.count == 1, let literal = IPAddressLiteral(rawValue: text) { return literal }
@@ -134,8 +134,7 @@ enum NetworkServiceAddresses {
         var output = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
         guard inet_pton(AF_INET6, parts[0], &bytes) == 1,
               inet_ntop(AF_INET6, &bytes, &output, socklen_t(output.count)) != nil,
-              let literal = IPAddressLiteral(rawValue: String(cString: output)),
-              parts.count == 1 || (LocalNetworks.isLinkLocal(literal) && !parts[1].isEmpty)
+              let literal = IPAddressLiteral(rawValue: String(cString: output))
         else { return nil }
         return literal
     }

@@ -35,6 +35,13 @@ struct NetworkServiceAddressesTests {
         ]) == ["127.0.0.1", "192.0.2.1", "fe80::1", "192.0.2.53", "2001:db8::53", "198.51.100.53", "198.51.100.1", "203.0.113.53"])
     }
 
+    @Test("the zone of an IPv6 address is dropped")
+    func zones() {
+        #expect(NetworkServiceAddresses.address("fe80::1%en0")?.rawValue == "fe80::1")
+        #expect(NetworkServiceAddresses.address("2001:db8::1%en0")?.rawValue == "2001:db8::1")
+        #expect(NetworkServiceAddresses.address("192.0.2.53%en0") == nil)
+    }
+
     @Test("missing entries and fields mean no addresses")
     func missing() throws {
         #expect(try collect([:]) == [])
@@ -79,7 +86,7 @@ struct NetworkServiceAddressesTests {
     func unreadable() throws {
         let active: [String: Any] = ["Addresses": ["192.0.2.10"]]
         let badServers: [Any] = ["text", ["ServerAddresses": "192.0.2.53"], ["ServerAddresses": ["192.0.2.53", "x"]],
-                                 ["ServerAddresses": [1]], ["ServerAddresses": ["192.0.2.53%en0"]], ["ServerAddresses": ["2001:db8::1%en0"]]]
+                                 ["ServerAddresses": [1]], ["ServerAddresses": ["192.0.2.53%en0"]]]
         for bad in badServers {
             #expect(throws: NetworkServiceAddresses.Unreadable.globalDNS) {
                 try NetworkServiceAddresses.collect(["State:/Network/Global/DNS": bad])
