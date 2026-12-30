@@ -274,7 +274,7 @@ struct EngineLeaseOwnershipTests {
     @Test("an unregister that wins against a start", arguments: [true, false])
     func aStartWhoseClaimIsRefusedLeavesNothingBehind(saves: Bool) async throws {
         let hook = OneShotHook()
-        let fixture = try EngineFixture { $0.leaseClaimProbe = { hook.run() } }
+        let fixture = try EngineFixture(configure: { $0.leaseClaimProbe = { hook.run() } })
         let lease = try fixture.lease(profileA, 1)
         hook.set {
             if !saves { fixture.sandbox.fileSystem.inject(.rename) }

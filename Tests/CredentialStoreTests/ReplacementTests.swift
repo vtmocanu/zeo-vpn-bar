@@ -100,14 +100,14 @@ func staleAuthSuccessIsIgnoredAndDoesNotOverwriteSavedValue() async throws {
     // Establish a known saved value through attempt 1.
     try await store.stageCandidate(
         profileID: profile, descriptor: try Fixtures.descriptor(),
-        attemptID: attempt1, secret: secret("known"), remember: true
+        attemptID: attempt1, binding: try Fixtures.binding(), secret: secret("known"), remember: true
     )
     #expect(await store.commitOnAuthenticationSuccess(profileID: profile, slotID: slot, attemptID: attempt1) == .saved)
 
     // A new replacement is staged under attempt 2.
     try await store.stageCandidate(
         profileID: profile, descriptor: try Fixtures.descriptor(),
-        attemptID: attempt2, secret: secret("replacement"), remember: true
+        attemptID: attempt2, binding: try Fixtures.binding(), secret: secret("replacement"), remember: true
     )
 
     // A STALE success for attempt 1 must be ignored; the saved value is untouched.
@@ -145,7 +145,7 @@ func discardingCandidateIgnoresStaleAttemptAndLeavesSavedValueIntact() async thr
     try await store.save(profileID: profile, descriptor: try Fixtures.descriptor(), binding: try Fixtures.binding(), secret: secret("saved"))
     try await store.stageCandidate(
         profileID: profile, descriptor: try Fixtures.descriptor(),
-        attemptID: attempt2, secret: secret("candidate"), remember: true
+        attemptID: attempt2, binding: try Fixtures.binding(), secret: secret("candidate"), remember: true
     )
 
     // Discarding a DIFFERENT attempt must not drop attempt 2's candidate.

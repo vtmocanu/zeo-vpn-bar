@@ -34,7 +34,11 @@ extension RuntimeHarness {
         switch consume outcome {
         case .found(let secret):
             return secret.withUnsafeBytes { $0.elementsEqual(expected) }
-        case .absent, .savedForOtherServer, .savedWithoutServer:
+        case .absent:
+            return false
+        case .savedForOtherServer:
+            return false
+        case .savedWithoutServer:
             return false
         case .waitingForCredentialAccess:
             return false
