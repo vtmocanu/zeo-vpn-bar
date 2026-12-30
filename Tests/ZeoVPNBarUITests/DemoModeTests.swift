@@ -337,6 +337,14 @@ struct DemoModeTests {
     @Test("demo mode images", .enabled(if: renderDirectory != nil))
     func images() async throws {
         let w = try await World()
+        do { try await Self.drawImages(w) } catch {
+            await w.cleanUp()
+            throw error
+        }
+        await w.cleanUp()
+    }
+
+    private static func drawImages(_ w: World) async throws {
         await w.shown.turnOn()
         let model = w.shown.model, work = try Self.id("Work VPN", in: model), client = try Self.id("Client Portal", in: model)
         #expect(await eventually {
@@ -369,7 +377,6 @@ struct DemoModeTests {
             try await PictureWindow.write(window, name, prepare: { model.requestWindow(request) }, until: { model.windowRequest == nil })
         }
         try await PictureWindow.write(SettingsPageView(model: model).environment(w.shown).frame(width: 720), "demo-settings")
-        await w.cleanUp()
     }
 
     private static func picture(_ view: some View) throws -> Data {
