@@ -1,6 +1,6 @@
 import Darwin
+import Dispatch
 import struct Foundation.UUID
-import os
 import VPNCore
 
 /// One VPN's tunnel for as long as it can be used without a break. After any
@@ -49,12 +49,14 @@ public enum TunnelState: Hashable, Sendable {
 
 /// The tunnels as they are now, for the runner and for the moment before each
 /// socket is used.
-final class TunnelStates: Sendable {
-    private let states = OSAllocatedUnfairLock(initialState: [ProfileID: TunnelState]())
+final class TunnelStates: @unchecked Sendable {
+    /// Only on `queue`, which is the lock. Nothing else runs there.
+    private var states: [ProfileID: TunnelState] = [:]
+    private let queue = DispatchQueue(label: "zeo.checks.tunnels")
 
     subscript(profile: ProfileID) -> TunnelState {
-        get { states.withLock { $0[profile] ?? .unavailable(.notConnected) } }
-        set { states.withLock { $0[profile] = newValue } }
+        get { queue.sync { states[profile] ?? .unavailable(.notConnected) } }
+        set { queue.sync { states[profile] = newValue } }
     }
 
     func path(for profile: ProfileID) -> TunnelPath? {
@@ -65,8 +67,8 @@ final class TunnelStates: Sendable {
     /// Does `use` if the period of `path` still lasts. The period cannot end
     /// before `use` has returned, so `use` must not wait for anything.
     func whileCurrent(_ path: TunnelPath, of profile: ProfileID, _ use: () -> Void) -> Bool {
-        states.withLockUnchecked {
-            guard $0[profile] == .usable(path) else { return false }
+        queue.sync {
+            guard states[profile] == .usable(path) else { return false }
             use()
             return true
         }
