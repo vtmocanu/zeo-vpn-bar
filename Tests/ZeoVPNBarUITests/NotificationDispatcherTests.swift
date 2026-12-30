@@ -56,7 +56,7 @@ final class FakeDelivery: NotificationDelivery {
         clearings += 1
         if removesAtOnce { shown = [:] }
     }
-    func isEmpty() async -> Bool { shown.isEmpty }
+    func present() async -> Set<UUID> { Set(shown.keys) }
 }
 
 /// PRD #49: the planner's decisions reach the system, also when it is slow.

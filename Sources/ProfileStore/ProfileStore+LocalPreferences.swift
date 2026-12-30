@@ -143,6 +143,7 @@ extension ProfileStore {
     /// may be out of date, and must not replace a newer file. An unreadable
     /// file is kept aside first.
     private func editableLocalPreferences() throws -> LocalPreferencesTree {
+        try requireOpen()
         loadLocalPreferences()
         switch localPreferencesFile {
         case .missing: return LocalPreferencesTree()
@@ -161,6 +162,7 @@ extension ProfileStore {
     /// With `current`, fails if the file holds something else just before it is
     /// replaced.
     private func persistLocalPreferences(_ tree: LocalPreferencesTree, replacing current: LocalPreferencesFile? = nil) throws {
+        try requireOpen()
         let data = tree.encoded()
         guard data.count <= LocalPreferencesTree.maximumFileBytes else { throw LocalPreferencesError.tooLarge }
         do {

@@ -55,7 +55,8 @@ final class AppModel {
     @ObservationIgnored private var drain: Task<Void, Never>?
     @ObservationIgnored private var endEvents: () -> Void = {}
     /// See ``stop()``.
-    @ObservationIgnored private(set) var isStopped = false
+    @ObservationIgnored private var stopping: Task<Void, Never>?
+    var isStopped: Bool { stopping != nil }
     /// The open surfaces that may hold typed text; see ``watch(_:)``.
     @ObservationIgnored var promptSessions: [WeakPromptSession] = []
     @ObservationIgnored private var started = false
@@ -364,11 +365,16 @@ final class AppModel {
     }
 
     /// Ends everything this model does, for good: attempts, reconnects, checks,
-    /// timers and observers. Nothing of it runs any more once this returns.
+    /// timers and observers. Once this returns, for every caller, nothing of it
+    /// runs or writes a file any more. An action of the user that is still in the
+    /// middle of its steps is refused by the closed store at the next one.
     /// Call it after ``start()`` has returned, when no view shows the model.
     func stop() async {
-        guard !isStopped else { return }
-        isStopped = true
+        if stopping == nil { stopping = Task { await end() } }
+        await stopping?.value
+    }
+
+    private func end() async {
         coordinator.markQuitting()
         reconnect.disarmAll()
         finishControlFollows()
@@ -385,11 +391,12 @@ final class AppModel {
         await drain?.value
         _ = await helperRegistration?.value
         await helperRefresh?.task.value
-        // Last: the final states can have set these.
-        certificateTimer?.cancel()
-        overlapReading?.wait.cancel()
-        helperWaitLoop?.cancel()
+        // After the final states, which can have set these.
+        let waits = [certificateTimer, overlapReading?.wait, helperWaitLoop, helperUnresponsiveCheck].compactMap(\.self)
+        for wait in waits { wait.cancel() }
         advanceHelperPhase()
+        for wait in waits { await wait.value }
+        await profileStore.close()
     }
 
     /// Loads both stores. Cleanup resumes only when the profiles and the

@@ -122,6 +122,7 @@ final class ChecksModel {
 
     /// Puts an unreadable file aside and begins with no checks.
     func startOver() async {
+        guard !isStopped else { return }
         await serially {
             do {
                 try await self.store.startOver()
@@ -134,7 +135,8 @@ final class ChecksModel {
     }
 
     private func change(_ edit: @escaping @Sendable (inout [CheckDefinition]) throws -> Void) async -> Problem? {
-        await serially {
+        guard !isStopped else { return .notSaved }
+        return await serially {
             var problem: Problem?
             do {
                 try await self.store.update(edit)

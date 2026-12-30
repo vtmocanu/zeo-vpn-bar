@@ -34,8 +34,8 @@ protocol NotificationDelivery: AnyObject {
     /// Removes it whether it is waiting or already shown.
     func remove(_ id: UUID)
     func removeAll()
-    /// Whether the system has none left. It removes in its own time.
-    func isEmpty() async -> Bool
+    /// The app's own that wait or are shown. The system removes in its own time.
+    func present() async -> Set<UUID>
 }
 
 /// For injected graphs: shows nothing and never asks.
@@ -48,7 +48,7 @@ final class NoNotificationDelivery: NotificationDelivery {
     func add(_ id: UUID, _ text: NotificationText) async -> Bool { false }
     func remove(_ id: UUID) {}
     func removeAll() {}
-    func isEmpty() async -> Bool { true }
+    func present() async -> Set<UUID> { [] }
 }
 
 /// Carries out what ``NotificationPlanner`` decides.
@@ -120,7 +120,7 @@ final class NotificationDispatcher {
     /// Posts nothing from now on, and returns once the system has none left:
     /// first those on their way arrive, then all are removed. False if that did
     /// not happen within `limit`, or another hold is on; then there is no hold,
-    /// and what is still true is posted again if it was removed.
+    /// and what is still true is posted again once its removal is certain.
     func hold(limit: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(5)) }) async -> Bool {
         guard !isHolding else { return false }
         isHolding = true
@@ -128,13 +128,12 @@ final class NotificationDispatcher {
         updateTrouble()
         // The system may never answer, so nothing here waits for it alone.
         let answer = FirstAnswer()
-        let clearing = Task { answer.give(await clear()) }
+        Task { await clear(answer) }
         let timer = Task { if (try? await limit()) != nil { answer.give(false) } }
-        isCleared = await answer.value()
-        clearing.cancel()
+        let cleared = await answer.value()
         timer.cancel()
-        if !isCleared { release() }
-        return isCleared
+        if !cleared { release() }
+        return cleared
     }
 
     /// Ends a hold and posts what is still true.
@@ -146,23 +145,33 @@ final class NotificationDispatcher {
         carryOut(changes)
     }
 
-    private func clear() async -> Bool {
-        func pause() async { try? await Task.sleep(for: .milliseconds(20)) }
-        while !adding.isEmpty, !Task.isCancelled { await pause() }
-        guard !Task.isCancelled else { return false }
-        delivery.removeAll()
-        planner.shownWereRemoved()
-        while await !delivery.isEmpty() {
-            if Task.isCancelled { return false }
-            await pause()
+    /// Goes on after the limit has passed if the removal was already asked for:
+    /// what is still true is told again only when the old one is gone.
+    private func clear(_ answer: FirstAnswer) async {
+        while !adding.isEmpty {
+            guard answer.first == nil else { return }
+            try? await Task.sleep(for: .milliseconds(20))
         }
-        return !Task.isCancelled
+        guard answer.first == nil else { return }
+        let shown = planner.shown
+        delivery.removeAll()
+        while true {
+            let present = await delivery.present()
+            if answer.first == nil ? present.isEmpty : present.isDisjoint(with: shown) { break }
+            try? await Task.sleep(for: answer.first == nil ? .milliseconds(20) : .seconds(1))
+        }
+        let changes = planner.wereRemoved(shown)
+        if answer.first == nil {
+            isCleared = true
+            answer.give(true)
+        }
+        carryOut(changes)
     }
 
     /// The first of several answers; the others are dropped.
     @MainActor
     private final class FirstAnswer {
-        private var first: Bool?
+        private(set) var first: Bool?
         private var waiting: CheckedContinuation<Bool, Never>?
 
         func give(_ answer: Bool) {
@@ -209,7 +218,11 @@ final class NotificationDispatcher {
     }
 
     private func presentation(of id: UUID) -> NotificationPresentation {
-        guard !isCleared, isStillNeeded(id) else { return .nothing }
+        if isCleared {
+            planner.wasSuppressed(id)
+            return .nothing
+        }
+        guard isStillNeeded(id) else { return .nothing }
         return planner.isOnlyListed(id, visible: visible()) ? .listOnly : .alert
     }
 

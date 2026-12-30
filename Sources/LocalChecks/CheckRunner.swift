@@ -54,6 +54,7 @@ public actor CheckRunner {
     private let transport: any CheckTransport
     private let clock: any Clock<Duration>
     private let date: @Sendable () -> Date
+    private var isStopped = false
     private var lastEnded: UInt64 = 0
     private var saved: [CheckDefinition] = []
     /// What the open form is trying, under an ID of its own.
@@ -81,6 +82,7 @@ public actor CheckRunner {
     /// removed are cancelled. A list that is too long or has an ID twice is not
     /// taken at all.
     public func use(_ checks: [CheckDefinition]) {
+        guard !isStopped else { return }
         let isValid = checks.count <= Self.maximumChecks && Set(checks.map(\.id)).count == checks.count
         saved = isValid ? checks : []
         cancelOutdated()
@@ -139,9 +141,10 @@ public actor CheckRunner {
         cancelOutdated()
     }
 
-    /// Cancels every run and trial, and returns when the transport has ended
-    /// them. Nothing can be run until ``use(_:)`` is called, and no trial ever.
+    /// Cancels every run and trial, for good, and returns when the transport has
+    /// ended them.
     public func stop() async {
+        isStopped = true
         saved = []
         endTrial(.max)
         for task in active.compactMap(\.task) { await task.value }

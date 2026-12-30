@@ -190,7 +190,7 @@ struct NotificationHoldTests {
         #expect(await eventually { rig.titles == ["A VPN needs you"] })
     }
 
-    @Test("a removal that never ends: no hold, and an open prompt is told again")
+    @Test("a removal that takes too long: no hold, and an open prompt is told again only when the old one is gone")
     func noRemoval() async {
         let rig = Rig(), limit = Gate()
         rig.prompt(rig.a)
@@ -201,7 +201,41 @@ struct NotificationHoldTests {
         limit.open()
         #expect(await holding.value == false)
         #expect(!rig.dispatcher.isHolding)
-        #expect(await eventually { rig.delivery.presented == 2 })
+        await rig.settle()
+        #expect(rig.delivery.presented == 1, "the old one can still be on screen")
+        rig.delivery.shown = [:]
+        #expect(await eventually { rig.delivery.presented == 2 && rig.titles == ["A VPN needs you"] })
+    }
+
+    @Test("one that macOS took before the hold and wants to show during it is told at the end")
+    func suppressed() async throws {
+        let rig = Rig()
+        rig.delivery.asksWhileAdding = false
+        rig.drop(rig.a)
+        rig.drop(rig.b)
+        #expect(await eventually { rig.titles.count == 2 })
+        let ids = Array(rig.delivery.shown.keys)
+        #expect(await rig.dispatcher.hold())
+        #expect(rig.delivery.presentation?(ids[0]) == .nothing)
+        rig.dispatcher.release()
+        #expect(await eventually { rig.titles == ["A VPN disconnected"] })
+        await rig.settle()
+        #expect(rig.delivery.presented == 3, "the other one was seen before the hold")
+    }
+
+    @Test("a suppressed one whose VPN came back is not told")
+    func suppressedAndOver() async throws {
+        let rig = Rig()
+        rig.delivery.asksWhileAdding = false
+        rig.drop(rig.a)
+        #expect(await eventually { rig.titles.count == 1 })
+        let id = try #require(rig.delivery.shown.keys.first)
+        #expect(await rig.dispatcher.hold())
+        #expect(rig.delivery.presentation?(id) == .nothing)
+        rig.state(rig.a, .connected(AttemptID()))
+        rig.dispatcher.release()
+        await rig.settle()
+        #expect(rig.titles.isEmpty)
     }
 
     @Test("a VPN that was down before the hold is not counted when its reconnect gives up")

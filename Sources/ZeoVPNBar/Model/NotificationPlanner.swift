@@ -233,6 +233,11 @@ struct NotificationPlanner {
     private var isHolding = false
     /// The live ones that the system took.
     private var delivered: Set<UUID> = []
+    /// Of those, the ones a hold has removed although their reason may last.
+    private var removed: Set<UUID> = []
+    /// Of those, the ones the user cannot have seen: the system asked how to
+    /// show them only during the hold.
+    private var suppressed: Set<UUID> = []
     private var live: [Key: Notification] = [:]
     private let makeID: @Sendable () -> UUID
 
@@ -380,11 +385,20 @@ struct NotificationPlanner {
         for profileID in records.keys { records[profileID]?.isDownSinceHold = false }
     }
 
-    /// Call when the caller has removed all that was shown. The user had these.
-    /// Only a prompt that is still open is told again.
-    mutating func shownWereRemoved() {
-        live = live.filter { !delivered.contains($0.value.id) }
-        (postedChecks, postedHasReplaced) = (nil, false)
+    /// What the system has taken and not been asked to remove.
+    var shown: Set<UUID> { delivered.intersection(all.map(\.id)) }
+
+    /// Call when it is certain that the system has removed these for a hold.
+    /// They stay here until the end of the hold, so that later events still
+    /// count for them. After the hold, returns what has to be told again.
+    mutating func wereRemoved(_ ids: Set<UUID>) -> [Change] {
+        removed.formUnion(ids.intersection(all.map(\.id)))
+        return isHolding ? [] : tellRemovedAgain()
+    }
+
+    /// Call when the system asks how to show this one during a hold.
+    mutating func wasSuppressed(_ id: UUID) {
+        if isHolding, isWanted(id) { suppressed.insert(id) }
     }
 
     /// Posts each reason that still holds and is not shown, once, with an
@@ -395,25 +409,57 @@ struct NotificationPlanner {
         guard isHolding else { return [] }
         isHolding = false
         guard !isShutDown else { return [] }
-        var changes: [Change] = []
-        for (key, notification) in live where !delivered.contains(notification.id) && !onTheirWay.contains(notification.id) {
+        var changes = tellRemovedAgain()
+        let settled = delivered.union(onTheirWay).union(changes.compactMap { if case .post(let new) = $0 { new.id } else { nil } })
+        for (key, notification) in live where !settled.contains(notification.id) {
             live[key] = nil
             // A connection that came back is no news any more; prompts follow.
-            guard key.kind != .reconnected, key.kind != .needsUser else { continue }
-            live[key] = notification.with(id: makeID())
-            changes += live[key].map { [.post($0)] } ?? []
+            if key.kind != .reconnected, key.kind != .needsUser { changes += postAgain(notification, for: key) }
         }
         // Also a prompt that was on screen when the hold began.
-        for (profileID, record) in records where isKnown(profileID) && live[Key(profileID: profileID, kind: .needsUser)] == nil {
-            guard let prompt = record.prompt else { continue }
-            changes += post(profileID, .needsUser, prompt == .lockedKeychain ? .lockedKeychain : .signIn)
-        }
-        if let pendingChecks, !onTheirWay.contains(pendingChecks.id) {
+        for profileID in records.keys { changes += postOpenPrompt(profileID) }
+        if let pendingChecks, !settled.contains(pendingChecks.id) {
             let checks = pendingChecks.with(id: makeID())
             self.pendingChecks = checks
             changes.append(.post(checks))
         }
         return changes
+    }
+
+    /// The user had these, so only a prompt that is still open is told again,
+    /// and one that the hold kept from being seen.
+    private mutating func tellRemovedAgain() -> [Change] {
+        defer { (removed, suppressed) = ([], []) }
+        var changes: [Change] = []
+        for (key, notification) in live where removed.contains(notification.id) {
+            live[key] = nil
+            if key.kind == .needsUser {
+                changes += postOpenPrompt(key.profileID)
+            } else if suppressed.contains(notification.id), key.kind != .reconnected {
+                changes += postAgain(notification, for: key)
+            }
+        }
+        if let checks = postedChecks, removed.contains(checks.id) {
+            (postedChecks, postedHasReplaced) = (nil, false)
+            if suppressed.contains(checks.id) {
+                toldFailures.subtract(checks.failures)
+                changes += postUntoldFailures()
+            }
+        }
+        return changes
+    }
+
+    private mutating func postAgain(_ notification: Notification, for key: Key) -> [Change] {
+        let new = notification.with(id: makeID())
+        live[key] = new
+        return [.post(new)]
+    }
+
+    /// Nothing if its notification is there or on its way.
+    private mutating func postOpenPrompt(_ profileID: ProfileID) -> [Change] {
+        guard isKnown(profileID), live[Key(profileID: profileID, kind: .needsUser)] == nil,
+              let prompt = records[profileID]?.prompt else { return [] }
+        return post(profileID, .needsUser, prompt == .lockedKeychain ? .lockedKeychain : .signIn)
     }
 
     /// The VPNs that need the user now, and those that went down during the hold.
@@ -465,13 +511,14 @@ struct NotificationPlanner {
         if let pending = pendingChecks, pending.id == id {
             pendingChecks = nil
             guard accepted else { return [] }
+            delivered.insert(id)
             let earlier = postedChecks
             (postedChecks, postedHasReplaced) = (pending, earlier != nil)
             toldFailures.formUnion(pending.failures)
             return earlier.map { [.withdraw($0.id)] } ?? []
         }
         if accepted {
-            delivered = delivered.intersection(live.values.map(\.id)).union([id])
+            delivered = shown.union([id])
             userWasTold(id)
         } else if let key = live.first(where: { $0.value.id == id })?.key {
             live[key] = nil

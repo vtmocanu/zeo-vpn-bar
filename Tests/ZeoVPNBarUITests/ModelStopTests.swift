@@ -39,8 +39,42 @@ struct ModelStopTests {
         #expect(h.state(a.id)?.attemptID == nil, "the end was seen before stop returned")
         await h.model.connect(b.id)
         #expect(await h.model.coordinator.state(of: b.id) == .disconnected)
-        // Twice is once.
+    }
+
+    @Test("every caller waits for the same end, and nothing is written after it")
+    func callersAndFiles() async throws {
+        let a = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [a])
+        await h.model.connect(a.id)
+        #expect(await h.awaitState(a.id) { $0.isPrompting })
+        let first = Task { await h.model.stop() }
+        #expect(await eventually { h.model.isStopped })
         await h.model.stop()
+        #expect(h.state(a.id)?.attemptID == nil, "the second caller waited too")
+        await first.value
+        try FileManager.default.removeItem(at: h.base)
+        await h.model.deleteProfile(a.id)
+        #expect(await h.model.setAppPreference(.notifyWhenEnded, to: false) != nil)
+        await #expect(throws: ProfileStoreError.notLoaded) { try await h.model.profileStore.load() }
+        await #expect(throws: ProfileStoreError.notLoaded) { try await h.model.profileStore.upsert(a) }
+        #expect(await h.model.checks?.save(ChecksModelTests.check(1)) == .notSaved)
+        #expect(!FileManager.default.fileExists(atPath: h.base.path))
+    }
+
+    @Test("a deletion that waits in the middle of its steps writes nothing after the end")
+    func deletion() async throws {
+        let a = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [a])
+        try await h.model.profileStore.recordLeaseIntent(profileID: a.id, operation: #require(OperationReference(rawValue: UUID().uuidString.lowercased())))
+        let (answers, answer) = AsyncStream.makeStream(of: Void.self)
+        h.helper.whileRecovering { for await _ in answers { return } }
+        let deletion = Task { await h.model.deleteProfile(a.id) }
+        #expect(await eventually { h.helper.calls.contains { if case .recover(a.id, _) = $0 { true } else { false } } })
+        await h.model.stop()
+        try FileManager.default.removeItem(at: h.base)
+        answer.yield()
+        await deletion.value
+        #expect(!FileManager.default.fileExists(atPath: h.base.path))
     }
 
     @Test("a check that runs is cancelled and has ended, and the schedule is over")
