@@ -8,12 +8,12 @@ import Testing
 @Suite("Launch mark")
 @MainActor
 struct LaunchMarkTests {
-    private static func event(_ id: Int, property: Int? = nil) -> NSAppleEventDescriptor {
+    private static func event(_ id: AEEventID, property: OSType? = nil) -> NSAppleEventDescriptor {
         let event = NSAppleEventDescriptor(
-            eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(id), targetDescriptor: nil,
+            eventClass: AEEventClass(kCoreEventClass), eventID: id, targetDescriptor: nil,
             returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
         if let property {
-            event.setParam(NSAppleEventDescriptor(enumCode: OSType(property)), forKeyword: AEKeyword(keyAEPropData))
+            event.setParam(NSAppleEventDescriptor(enumCode: property), forKeyword: AEKeyword(keyAEPropData))
         }
         return event
     }
