@@ -36,7 +36,10 @@ func loadReturnsAbsentWhenNothingSaved() async throws {
     switch consume outcome {
     case .absent: break
     case .found: Issue.record("expected absent, got found")
-    case .savedForOtherServer, .savedWithoutServer: Issue.record("the item was saved for these servers")
+    case .savedForOtherServer:
+        Issue.record("the item was saved for these servers")
+    case .savedWithoutServer:
+        Issue.record("the item was saved for these servers")
     case .waitingForCredentialAccess: Issue.record("expected absent, got waiting")
     }
 }
@@ -52,7 +55,10 @@ func lockedKeychainReadWaitsAndIsNotAnAuthFailureAndLeavesItemIntact() async thr
     backend.setReadLocked(true)
     let outcome = try await store.loadSecret(profileID: profile, slotID: slot, binding: try Fixtures.binding())
     switch consume outcome {
-    case .savedForOtherServer, .savedWithoutServer: Issue.record("the item was saved for these servers")
+    case .savedForOtherServer:
+        Issue.record("the item was saved for these servers")
+    case .savedWithoutServer:
+        Issue.record("the item was saved for these servers")
     case .waitingForCredentialAccess: break
     case .found: Issue.record("locked read must not return the secret")
     case .absent: Issue.record("locked read must not report absent")
