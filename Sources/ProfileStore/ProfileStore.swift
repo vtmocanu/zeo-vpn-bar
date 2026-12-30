@@ -228,14 +228,19 @@ public actor ProfileStore {
     /// bytes left byte-identical; it never fails the whole store.
     private func loadManifest() {
         manifestWrite = WriteTracker()
-        let outcome: POSIXFile.ReadOutcome
         do {
-            outcome = try POSIXFile.read(at: paths.manifestFile, cap: ProfileStoreLimits.maximumManifestFileBytes)
+            applyManifest(try readManifestFile())
         } catch {
             manifest = CleanupManifest()
             manifestCorrupt = true
-            return
         }
+    }
+
+    private func readManifestFile() throws -> POSIXFile.ReadOutcome {
+        try POSIXFile.read(at: paths.manifestFile, cap: ProfileStoreLimits.maximumManifestFileBytes)
+    }
+
+    private func applyManifest(_ outcome: POSIXFile.ReadOutcome) {
         switch outcome {
         case .missing:
             manifest = CleanupManifest()
@@ -579,8 +584,9 @@ public actor ProfileStore {
 
     /// The file may be good by now. Throws while it cannot be read.
     private func readCorruptManifestAgain() throws {
-        _ = try POSIXFile.read(at: paths.manifestFile, cap: ProfileStoreLimits.maximumManifestFileBytes)
-        loadManifest()
+        let outcome = try readManifestFile()
+        manifestWrite = WriteTracker()
+        applyManifest(outcome)
     }
 
     /// Removes the corrupt manifest copy retained by a restore in this
