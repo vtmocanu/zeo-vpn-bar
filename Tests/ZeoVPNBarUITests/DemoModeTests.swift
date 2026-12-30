@@ -358,13 +358,15 @@ struct DemoModeTests {
                 await Task.yield()
             }
         }
-        let made = try await Task.detached {
+        // A result, so that the clean-up has ended before anything is thrown.
+        let making = await Task.detached {
             var made: [DemoFolder] = []
             for _ in 0..<100 { made.append(try await DemoFolder.make(in: place, limit: .seconds(20))) }
             return made
-        }.value
+        }.result
         cleaning.cancel()
         await cleaning.value
+        let made = try making.get()
         #expect(made.allSatisfy { FileManager.default.fileExists(atPath: $0.url.path) })
         #expect(Self.folders(in: place).count == made.count)
     }
