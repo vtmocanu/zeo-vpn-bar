@@ -62,27 +62,28 @@ struct PopoverView: View {
         let key: PromptSession.Key
         let profile: VPNProfile
         let slots: [CredentialSlotDescriptor]
+        let explanations: [CredentialSlotID: String]
         let remembered: Set<CredentialSlotID>
     }
 
     /// The prompt still is the one its attempt waits for.
     private var isCurrent: Bool {
         guard case .credentials(let id, _)? = session.identity else { return false }
-        return model.offersPopoverSignIn(in: session) && model.promptIdentity(id) == session.identity
+        return model.offersPopoverSignIn(in: session) && model.popoverPromptIdentity(id) == session.identity
     }
 
     private var prompt: Prompt? {
         guard isCurrent, let key = session.key, case .credentials(let id, let attempt) = key.identity,
               let profile = model.profiles.first(where: { $0.id == id }) else { return nil }
         let slots = model.promptedSlots(id, of: attempt)
-        return Prompt(key: key, profile: profile, slots: slots,
+        return Prompt(key: key, profile: profile, slots: slots, explanations: model.promptExplanations(id, of: attempt),
                       remembered: Set(slots.filter { model.remembersByDefault(attempt, $0) }.map(\.id)))
     }
 
     private func signIn(_ prompt: Prompt) -> some View {
         PopoverPromptView(
-            name: DisplayText.sanitize(prompt.profile.displayName), slots: prompt.slots, remembered: prompt.remembered,
-            session: session, promptKey: prompt.key,
+            name: DisplayText.sanitize(prompt.profile.displayName), slots: prompt.slots, explanations: prompt.explanations,
+            remembered: prompt.remembered, session: session, promptKey: prompt.key,
             submit: { model.submitPopover(&$0, for: prompt.slots, remember: $1, from: prompt.key, in: session) },
             cancel: { model.cancelTyped(from: prompt.key, in: session) },
             back: { model.leavePopoverPrompt(from: prompt.key, in: session) },

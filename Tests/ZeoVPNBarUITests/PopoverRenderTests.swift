@@ -90,11 +90,22 @@ struct PopoverRenderTests {
         }
         let two = [try slot("login", "Login password for alex"), try slot("certificate", "Certificate passphrase")]
         let many = try (1...6).map { try slot("slot\($0)", "Password number \($0)", saved: $0 % 2 == 0) }
-        for (name, slots, refused) in [("popover-password", two, false), ("popover-password-refused", two, true), ("popover-password-many", many, false)] {
+        let endpoints = try (1...16).map { try VPNEndpoint(host: "gateway-\($0).northern-region.example.com", port: 8443) }
+        func texts(_ count: Int, _ reason: CredentialPromptContext.Reason?) -> [CredentialSlotID: String] {
+            let context = CredentialPromptContext(endpoints: Array(endpoints.prefix(count)), reasons: reason.map { [two[0].id: $0] } ?? [:])
+            return Dictionary(uniqueKeysWithValues: two.map { ($0.id, CredentialPromptText.explanation(context, $0)) })
+        }
+        for (name, slots, explanations, refused) in [
+            ("popover-password", two, texts(1, nil), false), ("popover-password-refused", two, texts(1, nil), true),
+            ("popover-password-many", many, [:], false), ("popover-password-other-server", two, texts(1, .savedForOtherServer), false),
+            ("popover-password-without-server", two, texts(2, .savedWithoutServer), false),
+            ("popover-password-16-servers", two, texts(16, .savedForOtherServer), false),
+        ] {
             let session = PromptSession(surface: .popover) {}
             session.show(.credentials(ProfileID(), AttemptID()))
             if refused { session.refuse(slots[0].id, .secretTooLong) }
-            let view = PopoverPromptView(name: "Staging", slots: slots, remembered: [], session: session, promptKey: try #require(session.key),
+            let view = PopoverPromptView(name: "Staging", slots: slots, explanations: explanations, remembered: [], session: session,
+                                         promptKey: try #require(session.key),
                                          submit: { _, _ in }, cancel: {}, back: {})
                 .frame(width: PopoverContentView.width)
             for appearance in [NSAppearance.Name.aqua, .darkAqua] { try Self.write(view, name, appearance) }

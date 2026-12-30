@@ -8,6 +8,8 @@ struct PopoverPromptView: View {
     /// Sanitized for display.
     let name: String
     let slots: [CredentialSlotDescriptor]
+    /// Above a field: why it is asked for, and which servers it is for.
+    let explanations: [CredentialSlotID: String]
     let session: PromptSession
     let promptKey: PromptSession.Key
     let submit: (inout [CredentialSlotID: String], Set<CredentialSlotID>) -> Void
@@ -23,12 +25,14 @@ struct PopoverPromptView: View {
     @Environment(\.controlActiveState) private var activity
 
     init(
-        name: String, slots: [CredentialSlotDescriptor], remembered: Set<CredentialSlotID>, session: PromptSession, promptKey: PromptSession.Key,
+        name: String, slots: [CredentialSlotDescriptor], explanations: [CredentialSlotID: String], remembered: Set<CredentialSlotID>,
+        session: PromptSession, promptKey: PromptSession.Key,
         submit: @escaping (inout [CredentialSlotID: String], Set<CredentialSlotID>) -> Void,
         cancel: @escaping () -> Void, back: @escaping () -> Void, shown: @escaping (@escaping () -> Void) -> Void = { _ in }
     ) {
         self.name = name
         self.slots = slots
+        self.explanations = explanations
         self.session = session
         self.promptKey = promptKey
         self.submit = submit
@@ -113,6 +117,12 @@ struct PopoverPromptView: View {
                     Text(verbatim: DisplayText.sanitize(slot.label))
                         .font(.caption.weight(.semibold))
                         .accessibilityHidden(true)
+                    if let explanation = explanations[slot.id] {
+                        Text(verbatim: explanation)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     SecureField(text: binding(for: slot.id), prompt: nil) {
                         Text(verbatim: DisplayText.sanitize(slot.label))
                     }
@@ -120,6 +130,8 @@ struct PopoverPromptView: View {
                     .textFieldStyle(.roundedBorder)
                     .controlSize(.large)
                     .focused($focus, equals: slot.id)
+                    // The keyboard starts in the field, past the text above it.
+                    .accessibilityHint(Text(verbatim: explanations[slot.id] ?? ""))
                     if slot.persistencePolicy == .allowed {
                         Toggle("Remember in the Keychain", isOn: Binding(
                             get: { remember.contains(slot.id) },
