@@ -722,10 +722,6 @@ fixture state directory. The evidence folder must be yours with mode 0700.
   active, the check expects the icon to be wider while the fixture profile is
   connected, and as wide as before afterwards; otherwise the
   `icon-wider-while-connected` line says `blocked`.
-- **Opening the app again:** only in the rehearsal. The check closes the
-  stand-in's window, opens it with `/usr/bin/open` and its path, and expects the
-  window in front and no new process. On the installed app this could start the
-  app if it had just ended, so the step is always `blocked` there and does not count.
 - **How it ends:** also after a failure, a time limit or an interrupt, it
   cancels its editor, ends its attempts and starts the gateways again. Both
   fixture profiles must then be `disconnected` or `failed` with no connection
@@ -759,13 +755,21 @@ without their names.
 `--live-rehearsal [/absolute/private/folder]` runs the same checks against a
 stand-in app that it starts and ends itself: the production popover and main
 window in a real menu bar item, with a scripted engine and helper. Its stores
-and control socket are in a temporary folder. It runs from a temporary app
-bundle, `io.github.vtmocanu.zeo-vpn-bar.rehearsal`, so that macOS can open it
-again; macOS may keep a preferences file with that name. It does not use the
-installed app, its profiles, the Keychain, the helper or any network, but it opens
-windows and needs the same permissions and an untouched Mac. Only the rehearsal
+and control socket are in a temporary folder. It does not use the installed app,
+its profiles, the Keychain, the helper or any network, but it opens windows and
+needs the same permissions and an untouched Mac. Only the rehearsal
 drags a server to another place: nothing can promise where a drag ends once
 another window gets in the way.
+
+If the icon is not visible, a line on standard error says where it is
+(`icon-place`).
+
+`--live-reopen` starts such a stand-in as an app bundle of its own
+(`io.github.vtmocanu.zeo-vpn-bar.rehearsal`; macOS may keep a preferences file
+with that name), closes its window, opens the running app once more with
+`/usr/bin/open`, and expects the window in front and no new process. It clicks
+nothing. It is never run on the installed app: if that had just ended, the check
+would start it.
 
 Not covered on the installed app: importing a certificate, dragging a server, opening the app again, ⌘Q, ⌘O, tab order, many
 profiles, Enter, reconnecting, a credential that could not be saved, which letter the icon shows

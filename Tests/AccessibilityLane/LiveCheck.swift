@@ -137,7 +137,10 @@ enum LiveCheck {
             // Right after an install the icon can take a while to appear.
             let popover = PopoverDriver(c: c)
             guard try !popover.hasOtherWindow() else { throw LiveStop.failed("another-window-is-open") }
-            _ = try clock.wait(15, "icon-not-visible") { try popover.iconIsVisible() ? true : nil }
+            do { _ = try clock.wait(15, "icon-not-visible") { try popover.iconIsVisible() ? true : nil } } catch {
+                popover.noteIconPlace()
+                throw error
+            }
         } catch {
             if case LiveStop.failed(let reason) = error { axReport("ready", "fail", "\(reason)") } else { axReport("ready", "fail", "app-did-not-answer") }
             return .notReady

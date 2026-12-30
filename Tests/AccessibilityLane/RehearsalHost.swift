@@ -15,29 +15,50 @@ import VPNRuntime
 /// A stand-in app for practising the live check: the production popover and
 /// main window in a real menu bar item, over a scripted engine and helper.
 /// Everything it writes, its control socket included, is in one private
-/// temporary folder. Its bundle, which macOS needs to open it again, has an
-/// identifier of its own, so it shares no identity, preferences or Keychain
-/// service with the installed app.
+/// temporary folder. It has no bundle, or, for the check that opens it again,
+/// one with an identifier of its own, so it shares no identity, preferences or
+/// Keychain service with the installed app.
 struct RehearsalFolder {
     /// The stand-in's state. Empty when it starts.
     let url: URL
-    /// Holds the state and the bundle; made for one run and removed with it.
+    /// Holds the state and the program; made for one run and removed with it.
     var root: URL { url.deletingLastPathComponent() }
-    var bundle: URL { root.appendingPathComponent("Stand-in.app", isDirectory: true) }
+    var bundle: URL { root.appendingPathComponent(Self.bundleName, isDirectory: true) }
+    static let bundleName = "Stand-in.app"
+    static let rootPrefix = "zr-"
+
+    static func new() -> RehearsalFolder {
+        RehearsalFolder(url: FileManager.default.temporaryDirectory.appendingPathComponent(rootPrefix + UUID().uuidString.prefix(8) + "/h"))
+    }
+
+    /// The folder this very program was put in for one run, or nil. Taken from
+    /// where the program is, never from an argument.
+    static func ofThisProgram() -> RehearsalFolder? {
+        // Without a bundle this is the folder the program is in.
+        let place = Bundle.main.bundleURL.resolvingSymlinksInPath()
+        let root = place.lastPathComponent == bundleName ? place.deletingLastPathComponent() : place
+        guard root.lastPathComponent.hasPrefix(rootPrefix) else { return nil }
+        return RehearsalFolder(url: root.appendingPathComponent("h", isDirectory: true))
+    }
     var store: URL { url.appendingPathComponent("s", isDirectory: true) }
     var control: ControlEndpointLocation { ControlEndpointLocation(directory: url.path + "/c") }
     /// While this file exists the scripted gateways do not answer.
     var gatewaysStopped: URL { url.appendingPathComponent("gateways-stopped") }
 
-    /// Makes the root, which must not exist yet, and a bundle around a copy of
-    /// this program in it. Started without arguments, as macOS would, that copy
-    /// only reports a wrong role. Returns the program inside. After an error
-    /// nothing is left, and nothing that was there before is touched.
-    func make(from program: URL) throws -> URL {
+    /// Makes the root, which must not exist yet, with a copy of this program,
+    /// `bundled` as an app that macOS can open. Started without arguments, as
+    /// macOS would, that copy only reports a wrong role. Returns the copy. After
+    /// an error nothing is left, and nothing that was there before is touched.
+    func make(from program: URL, bundled: Bool) throws -> URL {
         let files = FileManager.default, mode: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
         try files.createDirectory(at: root, withIntermediateDirectories: false, attributes: mode)
         do {
             try files.createDirectory(at: url, withIntermediateDirectories: false, attributes: mode)
+            guard bundled else {
+                let copy = root.appendingPathComponent(program.lastPathComponent)
+                try files.copyItem(at: program, to: copy)
+                return copy
+            }
             let contents = bundle.appendingPathComponent("Contents"), programs = contents.appendingPathComponent("MacOS")
             try files.createDirectory(at: programs, withIntermediateDirectories: true, attributes: mode)
             let copy = programs.appendingPathComponent(program.lastPathComponent)
@@ -148,11 +169,8 @@ struct RehearsalApp: App {
 /// control socket in the folder, and runs until it is terminated.
 @MainActor
 func runRehearsalHost(_ given: RehearsalFolder) throws {
-    // Only the folder this program really is in, whatever the argument says,
-    // and with nothing in the state yet, so no link leads elsewhere.
-    let bundle = Bundle.main.bundleURL.resolvingSymlinksInPath()
-    let folder = RehearsalFolder(url: bundle.deletingLastPathComponent().appendingPathComponent("h", isDirectory: true))
-    guard bundle.path == folder.bundle.path, given.url.resolvingSymlinksInPath().path == folder.url.path,
+    // Nothing in the state yet, so no link leads elsewhere.
+    guard let folder = RehearsalFolder.ofThisProgram(), given.url.resolvingSymlinksInPath().path == folder.url.path,
           LiveCheck.isPrivateFolder(folder.root), LiveCheck.isPrivateFolder(folder.url),
           try FileManager.default.contentsOfDirectory(atPath: folder.url.path).isEmpty else { throw AXObservationFailure.identity }
     // However the run ends, killed included, its stand-in goes with it.
@@ -235,6 +253,37 @@ func runRehearsalTool(_ folder: RehearsalFolder, _ arguments: [String]) -> Int32
 extension LiveCheck {
     /// Runs the whole live check against the stand-in app.
     static func rehearse(evidence: URL?) -> LiveExit {
+        withStandIn(bundled: false) { check($0, host: $1, lane: $2, evidence: evidence, clock: $3) }
+    }
+
+    /// Closes the stand-in's window, opens the running app once more, as Finder
+    /// does, and expects the window in front and no second app. It clicks
+    /// nothing. Never for the installed app: had that just ended, this would
+    /// start it.
+    static func reopen() -> LiveExit {
+        withStandIn(bundled: true) { folder, host, lane, clock in
+            guard started(folder, host: host) else { return .notReady }
+            let c = LiveContext(target(folder, host: host, lane: lane), evidence: nil, clock: clock, cleanUp: LiveCleanUp())
+            let step = LiveStep(id: "window-open-again", seconds: 30) {
+                _ = try c.clock.wait(5, "app-did-not-answer") { try c.windows() }
+                let running = try c.appProcesses()
+                try c.closeMainWindow()
+                _ = try c.clock.wait(4, "window-did-not-close") { try c.mainWindow() == nil ? true : nil }
+                try c.openAgain()
+                let shown = Result { try c.clock.wait(8, "window-not-in-front") { try c.mainWindow() != nil && c.isInFront ? true : nil } }
+                // First, and also without a window: a second app explains one.
+                Thread.sleep(forTimeInterval: 1)
+                guard try c.appProcesses().subtracting(running).isEmpty else { throw LiveStop.failed("second-app-started") }
+                _ = try shown.get()
+            }
+            let result = LiveRunner.run([step], clock: clock, cleanUp: c.cleanUp, secondsEach: cleanUpSecondsEach, report: { axReport("\($0)", $1, $2) })
+            PopoverDriver(c: c).noteIconPlace()
+            return result
+        }
+    }
+
+    /// Starts a stand-in, runs `body` with it, and ends it however that went.
+    private static func withStandIn(bundled: Bool, _ body: (RehearsalFolder, Process, URL, LiveClock) -> LiveExit) -> LiveExit {
         // Before anything appears on screen.
         guard AXIsProcessTrusted() else {
             axReport("permission-accessibility", "blocked", "not-granted")
@@ -242,8 +291,8 @@ extension LiveCheck {
         }
         watchLiveSignals()
         let clock = newClock()
-        let folder = RehearsalFolder(url: FileManager.default.temporaryDirectory.appendingPathComponent("zr-" + UUID().uuidString.prefix(8) + "/h"))
-        guard let lane = Bundle.main.executableURL, let program = try? folder.make(from: lane) else {
+        let folder = RehearsalFolder.new()
+        guard let lane = Bundle.main.executableURL, let program = try? folder.make(from: lane, bundled: bundled) else {
             axReport("ready", "fail", "rehearsal-host-did-not-start")
             return .notReady
         }
@@ -270,27 +319,38 @@ extension LiveCheck {
             return ended && folder.remove()
         }
         atHardStop = { _ = endHost() }
-        let result = check(folder, host: host, lane: lane, evidence: evidence, clock: clock)
+        let result = body(folder, host, lane, clock)
         let gone = endHost()
         axReport("rehearsal-host-ended", gone ? "pass" : "fail", gone ? "ok" : "left-over")
         return gone ? result : .notClean
     }
 
-    private static func check(_ folder: RehearsalFolder, host: Process, lane: URL, evidence: URL?, clock: LiveClock) -> LiveExit {
+    private static func started(_ folder: RehearsalFolder, host: Process) -> Bool {
         let end = Date().addingTimeInterval(20)
         while host.isRunning, liveSignal == 0, Date() < end, !FileManager.default.fileExists(atPath: folder.url.path + "/setup-state.json") {
             Thread.sleep(forTimeInterval: 0.1)
         }
         // The menu bar item appears after the record is written; the first step waits for it.
-        guard host.isRunning, liveSignal == 0, FileManager.default.fileExists(atPath: folder.url.path + "/setup-state.json") else { axReport("ready", "fail", "rehearsal-host-did-not-start"); return .notReady }
+        guard host.isRunning, liveSignal == 0, FileManager.default.fileExists(atPath: folder.url.path + "/setup-state.json") else {
+            axReport("ready", "fail", "rehearsal-host-did-not-start")
+            return false
+        }
+        return true
+    }
+
+    private static func target(_ folder: RehearsalFolder, host: Process, lane: URL) -> LiveTarget {
+        LiveTarget(pid: host.processIdentifier, bundle: folder.bundle, tool: lane, toolPrefix: ["--rehearsal-tool", folder.url.path], control: folder.control,
+                   store: folder.store.appendingPathComponent("ProfileStore"))
+    }
+
+    private static func check(_ folder: RehearsalFolder, host: Process, lane: URL, evidence: URL?, clock: LiveClock) -> LiveExit {
+        guard started(folder, host: host) else { return .notReady }
         let gateways = LiveGateways(
             answer: { Array(repeating: !FileManager.default.fileExists(atPath: folder.gatewaysStopped.path), count: 2) },
             control: .init(stop: { _ in FileManager.default.createFile(atPath: folder.gatewaysStopped.path, contents: nil) },
                            start: { _ in (try? FileManager.default.removeItem(at: folder.gatewaysStopped)) != nil })
         )
-        return run(LiveTarget(pid: host.processIdentifier, bundle: folder.bundle, tool: lane, toolPrefix: ["--rehearsal-tool", folder.url.path], control: folder.control,
-                              store: folder.store.appendingPathComponent("ProfileStore")),
-                   fixtureState: folder.url, pins: [RehearsalApp.pin, RehearsalApp.pin], evidence: evidence, gateways: gateways, clock: clock)
+        return run(target(folder, host: host, lane: lane), fixtureState: folder.url, pins: [RehearsalApp.pin, RehearsalApp.pin], evidence: evidence, gateways: gateways, clock: clock)
     }
 }
 #endif

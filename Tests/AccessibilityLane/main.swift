@@ -20,6 +20,8 @@ enum AccessibilityRole: String {
     case livePermissions = "--live-permissions"
     case liveCheck = "--live-check"
     case liveRehearsal = "--live-rehearsal"
+    /// Opens a running stand-in app once more; clicks nothing.
+    case liveReopen = "--live-reopen"
     case rehearsalHost = "--rehearsal-host"
     case rehearsalTool = "--rehearsal-tool"
 }
@@ -82,6 +84,10 @@ do {
         guard CommandLine.arguments.count == 2 || CommandLine.arguments.count == 3 && CommandLine.arguments[2].hasPrefix("/") else { exit(64) }
         setvbuf(stdout, nil, _IOLBF, 0)
         exit(LiveCheck.rehearse(evidence: CommandLine.arguments.count == 3 ? URL(fileURLWithPath: CommandLine.arguments[2]) : nil).rawValue)
+    case .liveReopen:
+        guard CommandLine.arguments.count == 2 else { exit(64) }
+        setvbuf(stdout, nil, _IOLBF, 0)
+        exit(LiveCheck.reopen().rawValue)
     case .rehearsalHost:
         guard CommandLine.arguments.count == 3, CommandLine.arguments[2].hasPrefix("/") else { exit(64) }
         try runRehearsalHost(RehearsalFolder(url: URL(fileURLWithPath: CommandLine.arguments[2])))

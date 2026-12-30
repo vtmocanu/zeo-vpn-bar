@@ -174,6 +174,17 @@ final class PopoverDriver {
         return c.isInside(at: CGPoint(x: frame.midX, y: frame.midY), item)
     }
 
+    /// Where the icon is, for a person who asks why it could not be clicked.
+    /// On standard error: the answers on standard output stay as they are.
+    func noteIconPlace() {
+        func text(_ r: CGRect) -> String { "\(Int(r.minX)),\(Int(r.minY)) \(Int(r.width))x\(Int(r.height))" }
+        let item = try? icon(), frame = item.flatMap(c.frame)
+        let onTop = item.map { item in frame.map { c.isInside(at: CGPoint(x: $0.midX, y: $0.midY), item) } == true } ?? false
+        let line = "icon-place: " + (item == nil ? "no-icon" : frame.map(text) ?? "no-frame") + " on-top=\(onTop) screens: "
+            + LiveExpectation.screens().map(text).joined(separator: "; ") + "\n"
+        FileHandle.standardError.write(Data(line.utf8))
+    }
+
     /// The window that has the popover's own Quit and New profile buttons.
     func current() throws -> AXUIElement? {
         let windows = try c.windows()
@@ -428,21 +439,6 @@ func popoverSteps(_ c: LiveContext, fixtures: LiveFixtureProfiles, gateways: Liv
         },
         LiveStep(id: "popover-open-window", seconds: 12) {
             try openWindow()
-            guard try c.editor() == nil else { throw LiveStop.failed("open-showed-an-editor") }
-        },
-        // Only here: if the installed app ended right before, this would start it.
-        LiveStep(id: "window-open-again", seconds: 22, required: c.isStandIn) {
-            guard c.isStandIn else { throw LiveStop.blocked("open-again-only-in-the-rehearsal") }
-            guard try c.editor() == nil else { throw LiveStop.blocked("editor-already-open") }
-            let running = try c.appProcesses()
-            try c.closeMainWindow()
-            _ = try c.clock.wait(4, "window-did-not-close") { try c.mainWindow() == nil ? true : nil }
-            try c.openAgain()
-            let shown = Result { try c.clock.wait(8, "window-not-in-front") { try c.mainWindow() != nil && c.isInFront ? true : nil } }
-            // First, and also without a window: a second app explains one.
-            Thread.sleep(forTimeInterval: 1)
-            guard try c.appProcesses().subtracting(running).isEmpty else { throw LiveStop.failed("second-app-started") }
-            _ = try shown.get()
             guard try c.editor() == nil else { throw LiveStop.failed("open-showed-an-editor") }
         },
         LiveStep(id: "window-pages", seconds: 36) {
