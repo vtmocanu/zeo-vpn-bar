@@ -222,6 +222,9 @@ actor ProfileRuntime {
     /// Lease operations owned by an attempt or an in-flight compensation. Their
     /// intents must not be recovered by startup or explicit cleanup retries.
     private(set) var activeOperations: Set<OperationID> = []
+    /// Lease operations the helper confirmed gone. A failure that arrives later
+    /// for one of them owes nothing.
+    private var releasedOperations: Set<OperationID> = []
 
     init(profileID: ProfileID, dependencies: RuntimeDependencies) {
         self.profileID = profileID
@@ -1079,21 +1082,21 @@ actor ProfileRuntime {
         } catch {
             return nil
         }
-        var firstFailure: HelperFailure?
+        var failed: [(operation: OperationID, failure: HelperFailure)] = []
         for intent in intents where intent.profileID == profileID {
             guard let operationID = intent.operation.operationID, !activeOperations.contains(operationID) else {
                 continue
             }
             activeOperations.insert(operationID)
-            if case .failed(let failure) = await recover(operationID), firstFailure == nil {
-                firstFailure = failure
-            }
+            if case .failed(let failure) = await recover(operationID) { failed.append((operationID, failure)) }
         }
-        return firstFailure
+        // An overlapping retry can have released one of them meanwhile.
+        return failed.first { !releasedOperations.contains($0.operation) }?.failure
     }
 
     private func clearIntent(_ operationID: OperationID) async {
         activeOperations.remove(operationID)
+        releasedOperations.insert(operationID)
         guard let reference = operationID.reference else { return }
         // A failed clear leaves an intent whose later recover is idempotent.
         try? await profileStore.clearLeaseIntent(profileID: profileID, operation: reference)
@@ -1103,9 +1106,12 @@ actor ProfileRuntime {
 
     /// Recovers ledger intents this runtime does not own (orphans from a crash
     /// or a failed release). Returns the still-owed summary, if any.
+    ///
+    /// Two calls can ask for the same lease at once, which the helper allows.
+    /// One that fails after the other succeeded owes nothing any more, so
+    /// failures of released operations do not count.
     func recoverOrphanedIntents(_ intents: [LeaseIntent]) async -> CleanupSummary? {
-        var failures: [CleanupFailure] = []
-        var retryable = true
+        var failed: [(operation: OperationID, code: CleanupFailureCode)] = []
         for intent in intents where intent.profileID == profileID {
             guard let operationID = intent.operation.operationID, !activeOperations.contains(operationID) else {
                 continue
@@ -1113,17 +1119,21 @@ actor ProfileRuntime {
             let outcome = await helper.leaseRecover(profileID: profileID, operationID: operationID)
             switch outcome {
             case .removed, .alreadyAbsent:
+                releasedOperations.insert(operationID)
                 try? await profileStore.clearLeaseIntent(profileID: profileID, operation: intent.operation)
                 #if ZEOVPN_ROUTE_SLICE
                 confirmEndedNetworkCleanup(operationID)
                 #endif
             case .failed(let failure):
-                let code = CleanupFailureCode(failure)
-                if !code.isRetryable { retryable = false }
-                failures.append(.helper(code))
+                failed.append((operationID, CleanupFailureCode(failure)))
             }
         }
-        let summary = failures.isEmpty ? nil : CleanupSummary(scope: .leaseRelease, retryable: retryable, failures: failures)
+        // Nothing suspends from here to the publish, so no success of another
+        // call can be missed in between.
+        failed.removeAll { releasedOperations.contains($0.operation) }
+        let summary = failed.isEmpty ? nil : CleanupSummary(
+            scope: .leaseRelease, retryable: failed.allSatisfy { $0.code.isRetryable }, failures: failed.map { .helper($0.code) }
+        )
         if current == nil, !tearingDown, !deleting {
             if let summary {
                 publish(.cleanupPending(summary))
