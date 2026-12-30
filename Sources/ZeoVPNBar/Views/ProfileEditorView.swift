@@ -66,8 +66,6 @@ struct ProfileEditorView: View {
     @FocusState private var certificatePassphraseFocused: Bool
     /// The tab that has the keyboard, if one has it.
     @FocusState private var focusedTab: ProfileEditorTab?
-    /// It got there by a key. After a click a ring would only be in the way.
-    @State private var showsTabFocus = false
     @FocusState private var nameFocused: Bool
     /// Called with the saved profile when Save and connect succeeds.
     private let onSaveAndConnect: (ProfileID) -> Void
@@ -143,7 +141,6 @@ struct ProfileEditorView: View {
                 self.focusedTab = next
                 return .handled
             }
-            .onChange(of: focusedTab) { showsTabFocus = NSApplication.shared.currentEvent?.type == .keyDown }
             .accessibilityElement(children: .contain)
             .accessibilityAddTraits(.isTabBar)
         }
@@ -176,7 +173,6 @@ struct ProfileEditorView: View {
         }
         .buttonStyle(.plain)
         .focused($focusedTab, equals: item)
-        .focusEffectDisabled(!showsTabFocus)
         .accessibilityLabel(Text(verbatim: item.title))
         .accessibilityValue(Text(verbatim: marked ? "Has fields to fix" : ""))
         .accessibilityAddTraits(selected ? .isSelected : [])
