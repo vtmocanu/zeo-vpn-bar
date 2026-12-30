@@ -315,6 +315,26 @@ struct ClientCertificateDetailsTests {
         #expect(delivery.presented == 1)
     }
 
+    @Test("a notice is not stored while the system has not shown it, nor once it was withdrawn", arguments: [true, false])
+    func notificationWaiting(isWithdrawn: Bool) async throws {
+        let delivery = FakeDelivery()
+        (delivery.asksWhileAdding, delivery.keepsWaiting) = (false, true)
+        let w = try await Self.world(stored: details("2027-02-08T12:00:00Z"), now: "2026-12-29T12:00:00Z", delivery: delivery)
+        defer { w.cleanUp() }
+        #expect(await eventually { delivery.shown.count == 1 })
+        for _ in 0..<20 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(try await Self.stored(w) == nil)
+        if isWithdrawn { _ = await w.model.setAppPreference(.notifyBeforeCertificateExpires, to: false) }
+        #expect(await eventually { delivery.shown.isEmpty == isWithdrawn })
+        delivery.keepsWaiting = false
+        if isWithdrawn {
+            for _ in 0..<20 { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(try await Self.stored(w) == nil)
+        } else {
+            #expect(try await Self.isStored(w, .soon))
+        }
+    }
+
     @Test("a notice from just before a hold that the system did not ask about is stored after the hold, and not told twice")
     func notificationJustBeforeHold() async throws {
         let delivery = FakeDelivery()

@@ -21,6 +21,12 @@ final class FakeDelivery: NotificationDelivery {
     var asksWhileAdding = true
     /// While true, it cannot be assumed yet that what the system took is shown.
     var isLate = false
+    /// While true, the system has taken it and not shown it.
+    var keepsWaiting = false
+    func isWaiting(_ id: UUID) async -> Bool {
+        try? await Task.sleep(for: .milliseconds(5))
+        return keepsWaiting
+    }
     var opened: (@MainActor (UUID?) -> Void)?
     var presentation: (@MainActor (UUID) -> NotificationPresentation)?
     /// Runs while the system "takes" a notification.

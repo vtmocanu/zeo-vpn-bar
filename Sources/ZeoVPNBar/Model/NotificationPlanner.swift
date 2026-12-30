@@ -408,8 +408,9 @@ struct NotificationPlanner {
     }
 
     /// Call when no hold can keep this one from being seen any more: a notice
-    /// about a certificate can be stored now.
+    /// about a certificate can be stored now, unless it was withdrawn.
     mutating func wasShown(_ id: UUID) {
+        guard isWanted(id) else { return }
         if let told = unconfirmedCertificates.removeValue(forKey: id) { unstoredCertificates.append(told) }
     }
 

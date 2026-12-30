@@ -34,6 +34,8 @@ protocol NotificationDelivery: AnyObject {
     /// Removes it whether it is waiting or already shown.
     func remove(_ id: UUID)
     func removeAll()
+    /// Whether the system took it but has not shown it yet.
+    func isWaiting(_ id: UUID) async -> Bool
     /// The app's own that wait or are shown. The system removes in its own time.
     func present() async -> Set<UUID>
 }
@@ -48,6 +50,7 @@ final class NoNotificationDelivery: NotificationDelivery {
     func add(_ id: UUID, _ text: NotificationText) async -> Bool { false }
     func remove(_ id: UUID) {}
     func removeAll() {}
+    func isWaiting(_ id: UUID) async -> Bool { false }
     func present() async -> Set<UUID> { [] }
 }
 
@@ -61,8 +64,9 @@ final class NotificationDispatcher {
     /// Gives a window the time to draw what just happened, so that `visible`
     /// can tell whether the user has it on screen.
     @ObservationIgnored private let settle: @MainActor () async -> Void
-    /// Long enough for the system to have shown what it took. It only asks how
-    /// to show one while the app is active, so its question cannot be awaited.
+    /// Long enough for the system to have shown what it took; then it is asked.
+    /// It only asks how to show one while the app is active, so its question
+    /// cannot be awaited.
     @ObservationIgnored private let untilShown: @MainActor () async -> Void
     /// Those whose time passed during a hold.
     @ObservationIgnored private var shownAfterHold: [UUID] = []
@@ -147,10 +151,11 @@ final class NotificationDispatcher {
     func release() {
         guard isHolding else { return }
         (isHolding, isCleared) = (false, false)
-        let changes = planner.holdEnded(onTheirWay: adding)
-        // Without those that the hold kept from being seen.
+        // Without those that the hold kept from being seen, and before the
+        // planner drops those that it removed.
         shownAfterHold.forEach(wasShown)
         shownAfterHold = []
+        let changes = planner.holdEnded(onTheirWay: adding)
         updateTrouble()
         carryOut(changes)
     }
@@ -226,7 +231,10 @@ final class NotificationDispatcher {
         carryOut(planner.wasDelivered(notification.id, accepted))
         guard accepted, notification.kind == .certificate else { return }
         Task {
-            await untilShown()
+            repeat {
+                await untilShown()
+                guard planner.isWanted(notification.id) else { return }
+            } while await delivery.isWaiting(notification.id)
             if isHolding { shownAfterHold.append(notification.id) } else { wasShown(notification.id) }
         }
     }
