@@ -143,6 +143,7 @@ extension AppModel {
             return .refused(.connectUnavailable(.profileSaveBusy))
         }
         connectionStarts[profileID, default: 0] += 1
+        attemptsStarted[profileID, default: 0] &+= 1
         defer {
             let remaining = connectionStarts[profileID, default: 1] - 1
             connectionStarts[profileID] = remaining > 0 ? remaining : nil

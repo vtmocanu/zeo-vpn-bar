@@ -33,6 +33,7 @@ extension AppModel {
         let instant = certificateInstant()
         let now = certificateDate()
         certificateNow = now
+        applyNotificationCertificates()
         certificateTimer?.cancel()
         certificateTimer = nil
         let upcoming = (certificateDetails.values.compactMap(\.expires) + [draftCertificateExpiry].compactMap(\.self))

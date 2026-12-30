@@ -98,6 +98,69 @@ func theOptionIsKeptPerProfileAcrossAReload() async throws {
 }
 
 @Test
+func aHiddenProfileStaysHiddenUntilItIsShownAgainOrDeleted() async throws {
+    let h = try await PreferencesHarness()
+    try h.write("""
+    {"profiles":{"\(Fixtures.idA)":{"later":1},"\(Fixtures.idB)":{"hiddenInPopup":"yes"}},"schemaVersion":1}
+    """)
+    var store = try await h.open()
+    #expect(await !store.localPreferences.isHiddenInPopup(h.idA))
+    #expect(await !store.localPreferences.isHiddenInPopup(h.idB))
+    try await store.setHiddenInPopup(true, for: h.idA)
+    #expect(try h.text() == """
+    {"profiles":{"\(Fixtures.idA)":{"hiddenInPopup":true,"later":1},"\(Fixtures.idB)":{"hiddenInPopup":"yes"}},"schemaVersion":1}
+    """)
+    // A restore turns off what the app does by itself, and only that.
+    try h.corruptProfiles()
+    store = try await h.open()
+    try await store.restoreFromValidatedBackup()
+    #expect(await store.localPreferences.isHiddenInPopup(h.idA))
+    try await store.setHiddenInPopup(false, for: h.idA)
+    #expect(await !store.localPreferences.isHiddenInPopup(h.idA))
+
+    let stranger = try #require(ProfileID(rawValue: Fixtures.idC))
+    await #expect(throws: ProfileStoreError.profileNotFound) { try await store.setHiddenInPopup(true, for: stranger) }
+
+    // A deleted profile's setting is not read any more, and the next change drops it from the file.
+    try await store.setHiddenInPopup(true, for: h.idA)
+    try await store.deleteProfile(id: h.idA, cleanupSteps: [])
+    #expect(await !store.localPreferences.isHiddenInPopup(h.idA))
+    try await store.setHiddenInPopup(true, for: h.idB)
+    #expect(try h.text() == """
+    {"profiles":{"\(Fixtures.idB)":{"hiddenInPopup":true}},"schemaVersion":1}
+    """)
+
+    try h.write(#"{"schemaVersion":2}"#)
+    await #expect(throws: LocalPreferencesError.newerVersion) { try await store.setHiddenInPopup(true, for: h.idB) }
+}
+
+@Test
+func anOverlapIsTurnedOffOncePerPairAndGoesWithEitherProfile() async throws {
+    let h = try await PreferencesHarness()
+    var store = try await h.open()
+    #expect(await store.localPreferences.dismissedOverlap(h.idA, h.idB) == nil)
+    try await store.setDismissedOverlap("one", h.idA, h.idB)
+    try await store.setDismissedOverlap("two", h.idB, h.idA)
+    store = try await h.open()
+    #expect(await store.localPreferences.dismissedOverlap(h.idA, h.idB) == "two")
+    #expect(await store.localPreferences.dismissedOverlap(h.idB, h.idA) == "two")
+    let stranger = try #require(ProfileID(rawValue: Fixtures.idC))
+    await #expect(throws: ProfileStoreError.profileNotFound) { try await store.setDismissedOverlap("three", h.idA, stranger) }
+
+    // The entry sits with one of the two; deleting either one drops it.
+    let saved = try Data(contentsOf: h.file)
+    for deleted in [h.idA, h.idB] {
+        let h = try await PreferencesHarness()
+        try saved.write(to: h.file)
+        let store = try await h.open()
+        try await store.deleteProfile(id: deleted, cleanupSteps: [])
+        #expect(await store.localPreferences.dismissedOverlap(h.idA, h.idB) == nil)
+        try await store.setHiddenInPopup(true, for: deleted == h.idA ? h.idB : h.idA)
+        #expect(try !h.text().contains(deleted.rawValue) && !h.text().contains("two"))
+    }
+}
+
+@Test
 func anUnknownProfileCannotGetTheOption() async throws {
     let h = try await PreferencesHarness()
     let store = try await h.open()
@@ -361,8 +424,8 @@ func appSettingsHaveDefaultsAndAreKeptAcrossAReload() async throws {
         try await store.setAppPreference(preference, to: !preference.defaultValue)
     }
     #expect(try h.text() == """
-    {"app":{"confirmQuitWhileConnected":false,"notifyWhenEnded":false,"notifyWhenNeeded":false,\
-    "showProfileNamesInNotifications":true},"profiles":{},"schemaVersion":1}
+    {"app":{"confirmQuitWhileConnected":false,"notifyBeforeCertificateExpires":false,"notifyWhenCheckFails":false,"notifyWhenEnded":false,"notifyWhenNeeded":false,"notifyWhenReconnected":false,\
+    "showMenuBarLetters":false,"showProfileNamesInNotifications":true},"profiles":{},"schemaVersion":1}
     """)
     store = try await h.open()
     for preference in AppPreference.allCases {
@@ -379,6 +442,77 @@ func anAppSettingKeepsUnknownKeysAndAWrongTypeReadsAsTheDefault() async throws {
     #expect(await !store.localPreferences.isOn(.showProfileNamesInNotifications))
     try await store.setAppPreference(.notifyWhenEnded, to: false)
     #expect(try h.text() == #"{"app":{"later":[1],"notifyWhenEnded":false,"showProfileNamesInNotifications":"yes"},"profiles":{},"schemaVersion":1}"#)
+}
+
+private func savedCertificate(_ store: ProfileStore, _ id: ProfileID) async throws -> ClientIdentityID {
+    let identity = ClientIdentityID()
+    try await store.upsert(VPNProfile(
+        id: id, displayName: "Work VPN", backend: .openConnect, endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443)],
+        backendExtension: .openConnect(OpenConnectSettings(
+            engineProtocol: .anyConnect, gpEntry: nil, authGroup: nil, username: nil,
+            serverPins: [#require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "="))], clientIdentityID: identity))
+    ))
+    return identity
+}
+
+@Test
+func aCertificateNoticeIsKeptAndNeverGoesBack() async throws {
+    let h = try await PreferencesHarness()
+    var store = try await h.open()
+    let identity = try await savedCertificate(store, h.idA)
+    #expect(await store.localPreferences.certificateNotice(of: h.idA) == nil)
+    let soon = CertificateNotice(certificate: identity, stage: .soon), week = CertificateNotice(certificate: identity, stage: .withinWeek)
+    try await store.recordCertificateNotice(soon, for: h.idA)
+    #expect(try h.text() == """
+    {"app":{},"profiles":{"\(Fixtures.idA)":{"certificateNotice":{"certificate":"\(identity.rawValue)","stage":"soon"}}},"schemaVersion":1}
+    """)
+    try await store.recordCertificateNotice(week, for: h.idA)
+    try await store.recordCertificateNotice(soon, for: h.idA)
+    store = try await h.open()
+    #expect(await store.localPreferences.certificateNotice(of: h.idA) == week)
+
+    // Another certificate took its place: the old one's notice is not stored.
+    let next = try await savedCertificate(store, h.idA)
+    try await store.recordCertificateNotice(week, for: h.idB)
+    #expect(await store.localPreferences.certificateNotice(of: h.idB) == nil)
+    try await store.recordCertificateNotice(CertificateNotice(certificate: next, stage: .soon), for: h.idA)
+    try await store.recordCertificateNotice(week, for: h.idA)
+    #expect(await store.localPreferences.certificateNotice(of: h.idA) == CertificateNotice(certificate: next, stage: .soon))
+}
+
+@Test
+func aCertificateNoticeNeverReplacesAFileThatCannotBeRead() async throws {
+    let h = try await PreferencesHarness()
+    let identity = try await savedCertificate(h.open(), h.idA)
+    let notice = CertificateNotice(certificate: identity, stage: .soon)
+    try h.write("not json")
+    let store = try await h.open()
+    try await store.recordCertificateNotice(notice, for: h.idA)
+    #expect(try h.text() == "not json")
+    #expect(try h.keptCopies().isEmpty)
+    try h.write(#"{"schemaVersion":2}"#)
+    try await store.recordCertificateNotice(notice, for: h.idA)
+    #expect(try h.text() == #"{"schemaVersion":2}"#)
+
+    // The file is damaged after it was read and before it is replaced.
+    try FileManager.default.removeItem(at: h.file)
+    let file = h.file
+    let late = ProfileStore(paths: h.files.paths, migrators: [], writer: AtomicFileWriter(failureHook: { phase in
+        if phase == .afterTempWrite { try Data("not json".utf8).write(to: file) }
+    }))
+    try await late.load()
+    await #expect(throws: ProfileStoreError.writeVerificationFailed) { try await late.recordCertificateNotice(notice, for: h.idA) }
+    #expect(try h.text() == "not json")
+    #expect(try h.keptCopies().isEmpty)
+}
+
+@Test
+func aCertificateNoticeThatIsNotUnderstoodReadsAsAbsent() async throws {
+    let h = try await PreferencesHarness()
+    for notice in ["1", "{}", #"{"certificate":"x","stage":"soon"}"#, #"{"certificate":"\#(ClientIdentityID().rawValue)","stage":"later"}"#] {
+        try h.write(#"{"profiles":{"\#(Fixtures.idA)":{"certificateNotice":\#(notice)}},"schemaVersion":1}"#)
+        #expect(await (try h.open()).localPreferences.certificateNotice(of: h.idA) == nil)
+    }
 }
 
 @Test

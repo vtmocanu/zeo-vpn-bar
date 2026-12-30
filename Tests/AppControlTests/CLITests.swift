@@ -173,6 +173,7 @@ struct CLITests {
         (.invalidProfile, .protocolFailure),
         (.profileCreationRefused, .protocolFailure),
         (.profileSaveFailed, .protocolFailure),
+        (.profileRenameRefused, .protocolFailure),
     ]
 
     @Test("the refusal table covers every error code")

@@ -35,14 +35,16 @@ struct PopoverRenderTests {
 
     private static func popover(
         _ content: PopoverDisplay.Content, rows: [PopoverRowDisplay] = [], question: String? = nil, keepsEditing: Bool = false,
-        pending: String? = nil, helper: HelperStatus = .ready(activeLeaseCount: 0), refusal: String? = nil
+        hidden: String? = nil, pending: String? = nil, helper: HelperStatus = .ready(activeLeaseCount: 0), refusal: String? = nil,
+        shared: SameAddressesDisplay? = nil, sharedFailure: String? = nil, failedChecks: String? = nil
     ) -> some View {
         PopoverContentView(
             display: PopoverDisplay(
-                header: MenuBarIconDisplay(storeStatus: .ready, rows: rows).header, content: content, pendingDeletions: pending,
+                header: MenuBarIconDisplay(storeStatus: .ready, rows: rows).header, content: content, hidden: hidden, sameAddresses: shared, failedChecks: failedChecks, pendingDeletions: pending,
                 helper: helper.title, version: AppVersion.current, canAddProfile: true
             ),
-            refusal: { _ in refusal }, perform: { _, _ in }, open: { _ in }, quit: {}, quitQuestion: question, keepsEditing: keepsEditing
+            refusal: { _ in refusal }, perform: { _, _ in }, open: { _ in }, quit: {}, quitQuestion: question, keepsEditing: keepsEditing,
+            sameAddressesFailure: sharedFailure
         )
     }
 
@@ -108,14 +110,24 @@ struct PopoverRenderTests {
         ]
         let question = "Quit Zeo VPN Bar? This disconnects \(name), Lab."
         let unsaved = " Any unsaved changes will be lost."
+        let shared = SameAddressesDisplay(
+            text: "\(name) and Lab both have routes for some of the same addresses. Of your VPNs, \(name) is used for them.",
+            details: ProfileID(), pair: .init(first: ProfileID(), second: ProfileID(), digest: "")
+        )
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             try Self.write(Self.popover(.rows(connected), rows: connected, question: question), "width-connected", appearance)
             try Self.write(Self.popover(.rows(waiting), rows: waiting, question: question + unsaved, keepsEditing: true), "width-waiting", appearance)
-            try Self.write(Self.popover(.rows(failed), rows: failed, pending: "2 deletions pending", helper: .paused), "width-failed", appearance)
+            try Self.write(Self.popover(.rows(failed), rows: failed, hidden: "3 hidden", pending: "2 deletions pending", helper: .paused,
+                                        failedChecks: "2 checks failed"), "width-failed", appearance)
             try Self.write(Self.popover(.rows(Array(failed.prefix(1))), rows: failed, helper: .notIncludedInThisBuild,
                                         refusal: "Cleanup records need recovery before cleanup can run."), "width-refused", appearance)
             try Self.write(Self.popover(.empty, helper: .unreachableOrUntrusted), "width-empty", appearance)
             try Self.write(Self.popover(.storageNeedsAttention, helper: .paused), "width-storage", appearance)
+            try Self.write(Self.popover(.allHidden), "width-all-hidden", appearance)
+            try Self.write(Self.popover(.rows(Array(connected.prefix(1))), rows: Array(connected.prefix(1)), hidden: "3 hidden"), "width-hidden", appearance)
+            try Self.write(Self.popover(.rows(connected), rows: connected, hidden: "3 hidden", shared: shared), "width-shared", appearance)
+            try Self.write(Self.popover(.rows(connected), rows: connected, shared: shared, sharedFailure: "A newer app version wrote the settings."),
+                           "width-shared-refused", appearance)
             try Self.write(Self.popover(.loading), "width-loading", appearance)
         }
     }
@@ -206,7 +218,8 @@ struct PopoverRenderTests {
             }
         }.padding(16)
         let warnings = try [41, 1, 0.1, -3].map {
-            ClientIdentityExpiry(try details(days: $0), now: now, calendar: calendar).warning(in: calendar.timeZone)
+            let expiry = ClientIdentityExpiry(try details(days: $0), now: now, calendar: calendar)
+            return try #require(expiry.warning(in: calendar.timeZone))
         }
         let rows = warnings.map { T.row(.disconnected, .connect, name: "Work VPN", warning: $0) }
             + [T.row(.failed(.authenticationRejected), .connect, name: "Rejected", warning: warnings[3])]
@@ -271,9 +284,14 @@ struct PopoverRenderTests {
         ]
         let strip = VStack(alignment: .leading, spacing: 14) {
             ForEach(states.indices, id: \.self) { index in
-                Image(nsImage: MenuBarIcon.image(MenuBarIconDisplay(storeStatus: .ready, rows: states[index])))
+                HStack(spacing: 20) {
+                    ForEach([0, 1], id: \.self) { failed in
+                        Image(nsImage: MenuBarIcon.image(MenuBarIconDisplay(storeStatus: .ready, rows: states[index], failedChecks: failed)))
+                            .frame(width: 130, alignment: .leading)
+                    }
+                }
             }
-        }.padding(12).frame(width: 150, alignment: .leading)
+        }.padding(12).frame(width: 310, alignment: .leading)
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             try Self.write(strip, "menubar-letters", appearance)
             try Self.write(strip.foregroundStyle(.teal), "menubar-letters-tinted", appearance)
