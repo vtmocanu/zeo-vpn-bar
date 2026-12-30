@@ -47,7 +47,7 @@ struct SecretPathAcceptanceTests {
             let label = child.label ?? "?"
             if dependencyLabels.contains(where: label.contains) { continue }
             labels.append(label)
-            if label.contains("openEditors") {
+            if label == "openEditors" || label == "_openEditors" {
                 // An editor's own fields count; its way back to the model leads
                 // to the stores' doubles, which may hold secrets.
                 for editor in model.openEditors.compactMap(\.editor) {
@@ -60,6 +60,16 @@ struct SecretPathAcceptanceTests {
             text += label + "\n" + accDeepDump(child.value)
         }
         return (labels, text)
+    }
+
+    @Test("positive control: the scan finds a secret in an editor that only the model leads to")
+    func scanReachesOpenEditors() async throws {
+        let h = try await UIHarness.make()
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = ProfileEditor(model: h.model, mode: .create)
+        #expect(!Self.uiOwnedDump(h.model).text.contains(AccFixtures.sentinels[0]))
+        editor.typedName = AccFixtures.sentinels[0]
+        #expect(Self.uiOwnedDump(h.model).text.contains(AccFixtures.sentinels[0]))
     }
 
     @Test("after a full credential journey no sentinel appears as text anywhere in the model, nor as bytes in its UI-owned state, messages, or errors")

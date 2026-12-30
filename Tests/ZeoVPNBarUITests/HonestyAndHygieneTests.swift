@@ -393,6 +393,16 @@ struct HonestyAndHygieneTests {
         }
     }
 
+    @Test("positive control: the dump scan finds a sentinel in an editor that only the model leads to")
+    func sentinelScanReachesOpenEditors() async throws {
+        let h = try await UIHarness.make()
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = ProfileEditor(model: h.model, mode: .create)
+        #expect(!Self.uiOwnedDump(h.model).contains(UIFixtures.loginSentinel))
+        editor.typedName = UIFixtures.loginSentinel
+        #expect(Self.uiOwnedDump(h.model).contains(UIFixtures.loginSentinel))
+    }
+
     @Test("positive control: the dump scan finds a sentinel kept as bytes")
     func sentinelScanPositiveControl() {
         final class Leaky { var kept: [UInt8] = Array(UIFixtures.loginSentinel.utf8) }
