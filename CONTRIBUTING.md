@@ -30,7 +30,7 @@ The committed Xcode project, not a SwiftPM executable, assembles the application
 4. Run the complete quality gate below.
 5. Open a pull request that explains the problem and the chosen solution.
 
-**Open an issue first** if your change touches the privileged helper: `Sources/ZeoVPNHelper*`, `Sources/PrivilegedIPC*`, `Sources/HelperClient`, `Sources/RunnerTrust`, or the signing and installation files that belong to them. The helper runs as root, so the approach is agreed before anyone writes code. A pull request without an agreed issue may be closed. A vulnerability never goes into an issue; see [Security](#security).
+**Open an issue first** if your change touches the privileged helper, the runner it starts, or the code and signing files they depend on: every path under `Sources/`, `App/`, `Configurations/` and `Resources/` that [CODEOWNERS](.github/CODEOWNERS) lists. The helper runs as root, so the approach is agreed before anyone writes code. A pull request without an agreed issue may be closed. A vulnerability never goes into an issue; see [Security](#security).
 
 Prefer small changes with clear ownership boundaries. VPN engines, privileged operations, credential storage, profile state, and presentation should remain independently testable.
 
@@ -80,7 +80,7 @@ PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task gate
 
 The current M8 pass/blocked status for every control above lives in the PRD's ["M8 lane ledger"](prds/1-secure-application-foundation.md#m8-lane-ledger-2026-09-24); this file does not duplicate it.
 
-The Apple Development fixture and live daemon lanes are separate maintainer gates. The fixture does not prove daemon registration. The explicit signed local lane defines `ZEOVPN_LIVE_XPC` for package targets and has measured registration, trusted health, two concurrent connections with separate teardown, and saving and forgetting one GlobalProtect login. Full acceptance still needs the remaining negative, cleanup and dedicated-account controls; distribution acceptance is separate. Never substitute ad hoc signing or weakened peer requirements. See [Signed verification](docs/signed-verification.md) and [Configurations/README.md](Configurations/README.md).
+The Apple Development fixture and live daemon lanes are separate maintainer gates. The fixture does not prove daemon registration. The explicit signed local lane defines `ZEOVPN_LIVE_XPC` for package targets and has measured registration, trusted health, and two OpenConnect tunnels up at the same time and torn down one after the other. In a separate build the user reported that one GlobalProtect login was saved, used again after a restart of the app, and forgotten. Full acceptance still needs other credential cases, the reverse disconnect order, and the remaining negative, cleanup and dedicated-account controls; distribution acceptance is separate. Never substitute ad hoc signing or weakened peer requirements. See [Signed verification](docs/signed-verification.md) and [Configurations/README.md](Configurations/README.md).
 
 ## OpenConnect local verification
 

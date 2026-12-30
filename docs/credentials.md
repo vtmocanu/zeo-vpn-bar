@@ -59,7 +59,8 @@ If authentication succeeds but Keychain persistence fails, connection and persis
 
 The detail view offers Retry Save and Replace Saved Credential. Integration
 journeys verify the attempt-scoped commit and persistence-warning behavior;
-real connections still require the unavailable live helper lane.
+real connections need the signed local build, where one GlobalProtect login
+was reported saved, reused and forgotten; Retry Save was not tested live.
 
 ## Forgetting and deletion
 

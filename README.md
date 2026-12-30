@@ -1,6 +1,6 @@
 # Zeo VPN Bar
 
-A native macOS menu bar app for managing multiple concurrent OpenConnect and OpenVPN connections.
+A native macOS menu bar app for managing multiple concurrent VPN connections. OpenConnect works today; OpenVPN is planned.
 
 [![test](https://github.com/vtmocanu/zeo-vpn-bar/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/vtmocanu/zeo-vpn-bar/actions/workflows/test.yml)
 [![release](https://img.shields.io/github/v/release/vtmocanu/zeo-vpn-bar)](https://github.com/vtmocanu/zeo-vpn-bar/releases)
@@ -10,7 +10,7 @@ A native macOS menu bar app for managing multiple concurrent OpenConnect and Ope
 
 ## Quick Start
 
-The app includes an OpenConnect adapter for AnyConnect-compatible and GlobalProtect gateway or portal profiles, profile editing, client-certificate import and Keychain-backed credentials. Default builds omit the live helper. The explicit [signed local lane](docs/live-helper-verification.md) enables it. Measured there: two OpenConnect profiles connected at the same time and disconnected one after the other, and a saved GlobalProtect login that survived a restart of the app. Builds do not apply a VPN's routes or DNS unless a separate opt-in is compiled in. OpenVPN has no engine yet, and there is no packaged release. The separate [verification lane](docs/verification.md) exercises the engine independently.
+The app includes an OpenConnect adapter for AnyConnect-compatible and GlobalProtect gateway or portal profiles, profile editing, client-certificate import and Keychain-backed credentials. Default builds omit the live helper. The explicit [signed local lane](docs/live-helper-verification.md) enables it. Measured there: two OpenConnect tunnels up at the same time and torn down one after the other. In a separate build the user reported that one GlobalProtect login was saved, used again after a restart of the app, and forgotten. Builds do not apply a VPN's routes or DNS unless a separate route build is made, and DNS there also needs an administrator's approval. OpenVPN has no engine yet, and there is no packaged release. The separate [verification lane](docs/verification.md) exercises the engine independently.
 
 ```bash
 git clone https://github.com/vtmocanu/zeo-vpn-bar.git
@@ -38,7 +38,7 @@ let profile = try VPNProfile(
 )
 ```
 
-Routes, DNS policy, credentials, and backend-specific options are intentionally absent from this foundation model. Of the profile-persistence, credential-storage, and runtime-coordination stack the app builds at launch, only the helper-side lease coordinator, which runs inside the privileged helper process rather than the app, is not constructed alongside it; see [Architecture](docs/architecture.md). Test targets define fake `EngineAdapter` conformances for their own use; none of them reaches a shipped build.
+Routes, DNS policy and credentials are intentionally absent from this model; settings of one backend are in an optional `backendExtension`. Of the profile-persistence, credential-storage, and runtime-coordination stack the app builds at launch, only the helper-side lease coordinator, which runs inside the privileged helper process rather than the app, is not constructed alongside it; see [Architecture](docs/architecture.md). Test targets define fake `EngineAdapter` conformances for their own use; none of them reaches a shipped build.
 
 ## Development
 
@@ -54,7 +54,7 @@ Scripts/build-unsigned-app.sh
 Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
 ```
 
-The Apple Development fixture and live daemon lanes have separate acceptance controls. The local signed lane has measured registration, trusted health, two concurrent connections with separate teardown, and saving and forgetting one GlobalProtect login. The remaining negative and dedicated-account controls and distribution acceptance are still open. See [Signing configurations](Configurations/README.md) for build mechanics and [local verification](docs/live-helper-verification.md) for the measured scope.
+The Apple Development fixture and live daemon lanes have separate acceptance controls. The local signed lane has measured registration, trusted health, and two OpenConnect tunnels up at the same time and torn down one after the other. In a separate build the user reported that one GlobalProtect login was saved, used again after a restart of the app, and forgotten. Other credential cases, the reverse disconnect order, the remaining negative and dedicated-account controls and distribution acceptance are still open. See [Signing configurations](Configurations/README.md) for build mechanics and [local verification](docs/live-helper-verification.md) for the measured scope.
 
 ## Documentation
 

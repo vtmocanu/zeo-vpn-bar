@@ -11,6 +11,10 @@
 /Sources/PrivilegedIPCCodec/ @vtmocanu
 /Sources/StrictJSON/ @vtmocanu
 /Sources/HelperClient/ @vtmocanu
+/Sources/VPNCore/ @vtmocanu
+/Sources/FixtureDNSRecord/ @vtmocanu
+/Sources/ZeoVPNBar/Composition/ @vtmocanu
+/App/ @vtmocanu
 
 # The VPN runner that the helper starts, and the libraries it links
 /Sources/RunnerTrust/ @vtmocanu

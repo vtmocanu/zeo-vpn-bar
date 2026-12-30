@@ -15,10 +15,10 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 - Menu bar app that builds profile storage, Keychain-backed credential storage, and profile-scoped runtime coordination at launch. See [Architecture](docs/architecture.md).
 - Profile create, edit, endpoint validation, and delete UI in a main window, plus connect/disconnect controls. A profile whose engine is not available says so.
 - Keychain credential remember, forget, and attempt-scoped replacement UI, including a locked-Keychain wait state.
-- Privileged-helper status UI: install, remove, resume, and removal-recovery actions; default builds report the helper as not included, since only the signed local build defines `ZEOVPN_LIVE_XPC`.
+- Privileged-helper status UI: install, remove, resume, and removal-recovery actions; default builds report the helper as not included, since among app builds only the signed local one defines `ZEOVPN_LIVE_XPC`.
 - Recovery UI for corrupt or future-version profile storage and cleanup records.
 - A `Taskfile.yml` is now the single source of truth for the quality gate (`task gate` runs everything CI runs); CI jobs and `CONTRIBUTING.md` both call its targets instead of restating commands, and `devbox.json` pins the local `go-task` and `gitleaks` versions to match CI.
-- Every CI job triggers on push to `main`, on pull requests, and on manual dispatch; push and pull-request runs are skipped while the repository is private, since private-repository Actions minutes are billed; the jobs run automatically once it is public, and `task gate` runs the same checks locally in the meantime.
+- Every CI job triggers on push to `main`, on pull requests, and on manual dispatch; push and pull-request runs are skipped while the repository is private, since private-repository Actions minutes are billed; these conditions stop applying once it is public, and `task gate` runs the same checks locally in the meantime.
 - CI repository secret scan: a pinned, checksum-verified `gitleaks` binary scans full history, including merge resolutions, with its own planted-key self-controls (`Scripts/scan-secrets.sh`).
 - A local, name-free private-content scanner (`Scripts/check-private-content.sh`) that checks file contents, paths, commit messages, and author/committer identities against a pattern file kept outside the repository, ahead of the repository going public; its self-test also runs in CI with fake literals only (`private-content-scanner` job).
 - A `zeovpn` command-line tool in `Contents/Helpers` reads the running app's state from a terminal: `zeovpn status [--json]`, `zeovpn logs [--follow] [--json] [PROFILE]`, and `zeovpn connect` / `zeovpn disconnect PROFILE`, which wait for the final state, with distinct exit statuses. It talks only to the running app over a same-user socket and never to the privileged helper. See [Usage](docs/usage.md#command-line).
@@ -60,7 +60,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 - OpenVPN profiles cannot connect: only the OpenConnect engine exists.
 - Default builds omit the live privileged helper, so no profile can connect in them. The explicit signed local build enables it; see [local verification](docs/live-helper-verification.md).
-- A VPN's routes and DNS are reported but not applied, unless a separate opt-in is compiled in.
+- A VPN's routes and DNS are reported but not applied, except in a separate route build, where DNS also needs an administrator's approval.
 - Distribution signing and notarization are not done, and some acceptance checks of the live helper are still open; see [local verification](docs/live-helper-verification.md) and the PRD's ["M8 lane ledger"](prds/1-secure-application-foundation.md#m8-lane-ledger-2026-09-24).
 - Launching a second instance of the app is not prevented. Only the first instance serves the command-line endpoint.
 - `zeovpn logs --follow` follows helper lines best-effort: a repeated identical helper line that leaves the helper's retained window unchanged is not shown.
