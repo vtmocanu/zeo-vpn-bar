@@ -262,7 +262,9 @@ struct OpenConnectEditorTests {
         defer { adapter.releaseAll() }
         let saving = Task { await editor.saveAndConnect() }
         #expect(await eventually { adapter.waiting >= 1 })
-        let replacement = try VPNProfile(id: profile.id, displayName: "Profile C", backend: profile.backend, endpoints: profile.endpoints)
+        // Another server: a new name alone would not stop it.
+        let replacement = try VPNProfile(id: profile.id, displayName: "Profile C", backend: profile.backend,
+                                         endpoints: [VPNEndpoint(host: "other.example.com", port: 443)])
         try await model.profileStore.upsert(replacement)
         let reload = Task { await model.reloadLists() }
         #expect(await eventually { model.profiles == [replacement] })

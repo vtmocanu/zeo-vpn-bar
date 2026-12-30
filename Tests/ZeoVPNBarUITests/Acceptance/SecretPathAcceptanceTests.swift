@@ -47,6 +47,16 @@ struct SecretPathAcceptanceTests {
             let label = child.label ?? "?"
             if dependencyLabels.contains(where: label.contains) { continue }
             labels.append(label)
+            if label.contains("openEditors") {
+                // An editor's own fields count; its way back to the model leads
+                // to the stores' doubles, which may hold secrets.
+                for editor in model.openEditors.compactMap(\.editor) {
+                    for field in Mirror(reflecting: editor).children where field.label != "model" {
+                        text += (field.label ?? "?") + "\n" + accDeepDump(field.value)
+                    }
+                }
+                continue
+            }
             text += label + "\n" + accDeepDump(child.value)
         }
         return (labels, text)

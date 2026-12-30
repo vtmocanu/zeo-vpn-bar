@@ -368,6 +368,10 @@ struct HonestyAndHygieneTests {
         for child in Mirror(reflecting: object).children {
             let label = child.label.map { $0.hasPrefix("_") ? String($0.dropFirst()) : $0 } ?? ""
             guard !skipped.contains(label) else { continue }
+            if label == "openEditors", let model = object as? AppModel {
+                for editor in model.openEditors.compactMap(\.editor) { output += uiOwnedDump(editor) }
+                continue
+            }
             dump(child.value, to: &output, name: label)
         }
         return output
