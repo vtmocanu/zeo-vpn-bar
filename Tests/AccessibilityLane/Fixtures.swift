@@ -9,6 +9,8 @@ import VPNCore
 enum AXFixtures {
     static let productionTitle = "M9 production views"
     static let controlTitle = "M9 unfiltered control"
+    /// The tabs of a new profile, which the lane's editors are for.
+    static let editorTabs: [ProfileEditorTab] = [.general, .signInAndTrust]
     static let editorTitles: [ProfileEditorTab: String] = [
         .general: "PRD 43 editor general", .signInAndTrust: "PRD 43 editor sign-in and trust",
     ]
@@ -30,6 +32,7 @@ enum AXFixtures {
                 certificate = UIText.clientIdentity(.importRequiresMacOS15)
             }
             return shared + [certificate, "Server pin 1", "Remove pin 1", "Add pin"]
+        case .routes: return shared // not in `editorTabs`
         }
     }
     static func editorHiddenName(_ tab: ProfileEditorTab) -> String {
@@ -169,7 +172,7 @@ struct AXTextPolicy {
         try AXFixtures.requireCertificate(AXFixtures.certificateNames)
         do { try AXFixtures.requireCertificate(Array(AXFixtures.certificateNames.dropLast())); throw AXObservationFailure.unavailable }
         catch AXObservationFailure.missingExpectedText {}
-        for tab in ProfileEditorTab.allCases {
+        for tab in AXFixtures.editorTabs {
             let names = AXFixtures.editorNames(tab)
             try AXFixtures.requireEditor(names, tab: tab)
             do { try AXFixtures.requireEditor(Array(names.dropLast()), tab: tab); throw AXObservationFailure.unavailable }

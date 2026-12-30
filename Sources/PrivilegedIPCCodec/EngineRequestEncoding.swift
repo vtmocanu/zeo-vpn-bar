@@ -7,13 +7,18 @@ extension WireEnvelopeCodec {
     /// exactly its size. The capability, cookie, passphrase and PKCS#12 are
     /// written from the request's own storage; none becomes a `String` or
     /// passes through a growable buffer. Throws `internalFailure` if the
-    /// frame would not fit the wire cap, which a valid request cannot reach.
+    /// frame would not fit the wire cap, which a valid request cannot reach,
+    /// and `invalidArgument` for ranges left out on a session that cannot
+    /// carry them: they are never dropped in silence.
     public static func encodeEngineStartRequest(
         requestID: RequestID,
         protocolVersion: UInt16,
         request: borrowing EngineStartRequest
     ) throws -> SecretBytes {
         let fields = EngineStartPlainFields(request)
+        guard fields.excludedRoutes.isEmpty || PrivilegedIPCWireContract.isRouteSlice(protocolVersion) else {
+            throw CodecSemanticError(.invalidArgument)
+        }
         var frame: SecretBytes?
         try request.withCapabilityBytes { capability in
             try request.withCookieBytes { cookie in
@@ -94,6 +99,7 @@ extension WireEnvelopeCodec {
         let connectURL: EngineConnectURL
         let gatewayAddress: IPAddressLiteral
         let serverPin: ServerPin
+        let excludedRoutes: [IPPrefix]
 
         init(_ request: borrowing EngineStartRequest) {
             profileID = request.profileID
@@ -103,6 +109,7 @@ extension WireEnvelopeCodec {
             connectURL = request.connectURL
             gatewayAddress = request.gatewayAddress
             serverPin = request.serverPin
+            excludedRoutes = request.excludedRoutes
         }
     }
 
@@ -114,12 +121,16 @@ extension WireEnvelopeCodec {
         cookie: UnsafeRawBufferPointer,
         identity: (passphrase: UnsafeRawBufferPointer, pkcs12: UnsafeRawBufferPointer)?
     ) -> SecretJSON.Value {
+        // Only a route-slice session has the member, and there always.
+        let excludedRoutes: [(key: String, value: SecretJSON.Value)] = PrivilegedIPCWireContract.isRouteSlice(protocolVersion)
+            ? [("excludedRoutes", .json(.array(fields.excludedRoutes.map { .string($0.rawValue) })))] : []
         let payload: [(key: String, value: SecretJSON.Value)] = [
             ("attemptID", .json(.string(fields.attemptID.rawValue))),
             ("capability", .base64URL(capability)),
             ("certificatePassphrase", identity.map { .base64URL($0.passphrase) } ?? .json(.null)),
             ("connectURL", .json(.string(fields.connectURL.rawValue))),
             ("cookie", .raw(cookie)),
+        ] + excludedRoutes + [
             ("gatewayAddress", .json(.string(fields.gatewayAddress.rawValue))),
             ("leaseID", .json(.string(fields.leaseID.rawValue))),
             ("pkcs12Chunks", identity.map { .chunks($0.pkcs12) } ?? .json(.null)),

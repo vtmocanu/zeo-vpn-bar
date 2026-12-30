@@ -178,8 +178,10 @@ public struct RouteOverlap: Equatable, Sendable {
             guard report.failure == nil || report.failure == .takeoverFailed,
                   !vpn.metadata.overflow.contains(.routePrefixes) else { return nil }
             id = vpn.id
-            routes = RouteOverlap.routes(vpn.metadata, excludes: vpn.metadata.ipv4SplitExclude + vpn.metadata.ipv6SplitExclude,
-                                         skipped: report.skipped)
+            // What the user leaves out of this VPN, the helper cuts out like the
+            // gateway's excludes, so it is not asked for either.
+            let excludes = vpn.metadata.ipv4SplitExclude + vpn.metadata.ipv6SplitExclude + report.leftOutRoutes
+            routes = RouteOverlap.routes(vpn.metadata, excludes: excludes, skipped: report.skipped)
             skips = report.skipped.filter { $0.reason == .ownedByOtherProfile }
             asked = AddressRange.joined((routes + skips.map { AddressBlock($0.prefix) }).map(\.range))
             isComplete = report.skippedOverflow == 0
