@@ -235,6 +235,9 @@ struct EngineEnvironment: Sendable {
     /// A test seam: runs inside the network section after a connect apply
     /// succeeded and right before its publication. Nil in production.
     var routePublicationProbe: (@Sendable () -> Void)? = nil
+    /// A test seam: runs in a start, between registering the engine and
+    /// claiming its lease, with no lock held. Nil in production.
+    var leaseClaimProbe: (@Sendable () -> Void)? = nil
     #if ZEOVPN_ROUTE_SLICE
     /// M3 D2c-2: wall-clock seconds for fixture activation expiry, the
     /// activation owner's liveness probe, and one rendering reader per DNS

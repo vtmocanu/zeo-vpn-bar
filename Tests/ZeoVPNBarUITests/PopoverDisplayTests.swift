@@ -281,6 +281,10 @@ struct PopoverDisplayTests {
             #expect(icon.kind == kind, "\(summary)")
             #expect(icon.header == header)
             #expect(icon.summary == "Zeo VPN Bar" + summary)
+            // A failed check changes nothing that is about the profiles.
+            let marked = MenuBarIconDisplay(storeStatus: .ready, rows: rows, failedChecks: 2)
+            #expect(marked.kind == kind && marked.header == header && marked.labels == icon.labels)
+            #expect(marked.summary == icon.summary + "; 2 checks failed")
         }
     }
 
@@ -297,6 +301,8 @@ struct PopoverDisplayTests {
         #expect(unreadable.kind == .needsAttention)
         #expect(unreadable.header == nil)
         #expect(unreadable.summary == "Zeo VPN Bar: profile storage needs attention")
+        // The checks do not need the profiles.
+        #expect(MenuBarIconDisplay(storeStatus: .loading, rows: [], failedChecks: 1).summary == "Zeo VPN Bar: loading profiles; 1 check failed")
     }
 
     @Test("every icon kind has its own symbol on this system, drawn as a template")

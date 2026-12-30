@@ -79,8 +79,8 @@ struct CredentialJourneyAcceptanceTests {
 
         await rig.type(AccFixtures.sentinels[0], into: slots[0], of: profile.id, remember: false)
         #expect(await accEventually { rig.state(profile.id)?.accPromptSlots?.first == slots[1] })
-        await rig.type(AccFixtures.sentinels[1], into: slots[1], of: profile.id, remember: true)
-        #expect(rig.model.profileMessages[profile.id] == .runtime(.persistenceForbidden))
+        let refused = await rig.model.answer(profile.id, slot: slots[1], secret: accSecret(AccFixtures.sentinels[1]), remember: true)
+        #expect(refused == CredentialAnswerResult(slots: [slots[1]: .runtime(.persistenceForbidden)]))
         #expect(rig.state(profile.id)?.accPromptSlots?.first == slots[1])
         #expect(rig.backend.itemCount == 0)
     }

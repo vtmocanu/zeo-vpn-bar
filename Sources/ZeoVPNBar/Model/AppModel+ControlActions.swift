@@ -211,7 +211,7 @@ extension AppModel {
                 unregisterFinished(watch)
             }
         case .status, .logs, .createProfile, .helperInstall, .helperRemove, .helperResume, .quit, .showProfile,
-             .quitGuarded:
+             .quitGuarded, .renameProfile:
             return .refusal(ControlError(.malformedRequest))
         }
         let key = ObjectIdentifier(watch)
