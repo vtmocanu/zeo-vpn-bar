@@ -83,6 +83,7 @@ public enum EngineRequestError: Error, Equatable, Sendable {
     case invalidCertificatePassphrase
     case invalidPKCS12
     case clientIdentityNotAllowed
+    case invalidExcludedRoutes
 }
 
 /// Why an engine result value was refused.
@@ -131,6 +132,9 @@ public struct EngineStartRequest: ~Copyable, Sendable {
     public let connectURL: EngineConnectURL
     public let gatewayAddress: IPAddressLiteral
     public let serverPin: ServerPin
+    /// The ranges the user leaves out of this VPN, in address order. They
+    /// hold for the whole attempt. Only a route-slice session carries them.
+    public let excludedRoutes: [IPPrefix]
     private let capability: LeaseCapability
     private let cookie: SecretBytes
     private let clientIdentity: EngineClientIdentity?
@@ -145,9 +149,11 @@ public struct EngineStartRequest: ~Copyable, Sendable {
         gatewayAddress: IPAddressLiteral,
         serverPin: ServerPin,
         cookie: consuming SecretBytes,
-        clientIdentity: consuming EngineClientIdentity?
+        clientIdentity: consuming EngineClientIdentity?,
+        excludedRoutes: [IPPrefix] = []
     ) throws {
         try Self.validateCookie(cookie)
+        let excludedRoutes = try Self.validateExcludedRoutes(excludedRoutes)
         if clientIdentity != nil, engineProtocol != .anyConnect {
             throw EngineRequestError.clientIdentityNotAllowed
         }
@@ -159,6 +165,7 @@ public struct EngineStartRequest: ~Copyable, Sendable {
         self.connectURL = connectURL
         self.gatewayAddress = gatewayAddress
         self.serverPin = serverPin
+        self.excludedRoutes = excludedRoutes
         self.cookie = cookie
         self.clientIdentity = clientIdentity
     }
@@ -175,6 +182,12 @@ public struct EngineStartRequest: ~Copyable, Sendable {
 
     public borrowing func withCapabilityBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
         try capability.withUnsafeBytes(body)
+    }
+
+    /// The profile's own rules for the list, applied again on both sides of
+    /// the wire. Throws ``EngineRequestError/invalidExcludedRoutes``.
+    package static func validateExcludedRoutes(_ routes: [IPPrefix]) throws -> [IPPrefix] {
+        do { return try NetworkPolicy.validated(routes) } catch { throw EngineRequestError.invalidExcludedRoutes }
     }
 
     public borrowing func withCookieBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {

@@ -2,7 +2,7 @@ import Foundation
 import Testing
 
 /// Brief D1, D3, D4, D11.4: the app target's sources contain no test double,
-/// no engine implementation, no DEBUG branch, and name the service-management API in
+/// no engine implementation except demo mode's, no DEBUG branch, and name the service-management API in
 /// one file only. Reads the files directly, so it holds for every build
 /// configuration, including ones CI never compiles.
 @Suite("Acceptance: production source scan")
@@ -18,13 +18,16 @@ struct ProductionSourceScanAcceptanceTests {
         Rule(name: "in-memory Keychain double", pattern: #"InMemoryCredentialBackend"#, allowedIn: []),
         Rule(name: "in-process helper transport", pattern: #"InProcessTransport"#, allowedIn: []),
         Rule(name: "debug-only branch", pattern: #"#if\s+DEBUG"#, allowedIn: []),
-        Rule(name: "engine conformance", pattern: #"(class|struct|enum|actor|extension)\s+\w+[^{\n]*:[^{\n]*\bEngine(Adapter|Session)\b"#, allowedIn: []),
+        Rule(name: "engine conformance", pattern: #"(class|struct|enum|actor|extension)\s+\w+[^{\n]*:[^{\n]*\bEngine(Adapter|Session)\b"#, allowedIn: ["Demo/DemoEngine.swift"]),
+        // The one engine in the app that connects nothing stays within demo mode.
+        Rule(name: "demo part", pattern: #"\bDemo(Engine|Session|Script|CredentialBackend|Helper|LoginItem|SystemActions|Composition)\b"#,
+             allowedIn: ["Demo/DemoComposition.swift", "Demo/DemoEngine.swift", "Demo/DemoExamples.swift", "Demo/DemoParts.swift", "Demo/ShownModel.swift"]),
         Rule(name: "service management", pattern: #"SMAppService|ServiceManagement"#, allowedIn: ["Helper/LiveHelperStatusSource.swift", "Composition/SystemLoginItem.swift"]),
         Rule(name: "logging", pattern: #"\bprint\(|\bNSLog\b|\bos_log\b|\bLogger\b"#, allowedIn: []),
         Rule(name: "preferences", pattern: #"UserDefaults|@AppStorage"#, allowedIn: []),
         Rule(name: "direct manifest mutation", pattern: #"cleanupSteps:|markCleanupStep|removeCleanupEntry|recordLeaseIntent|clearLeaseIntent"#, allowedIn: []),
         Rule(name: "bytes to text", pattern: #"String\(decoding"#, allowedIn: []),
-        Rule(name: "UTF-8 view", pattern: #"\.utf8\b"#, allowedIn: ["Credentials/SecretEntry.swift"]),
+        Rule(name: "UTF-8 view", pattern: #"\.utf8\b"#, allowedIn: ["Credentials/SecretEntry.swift", "Demo/DemoFolder.swift"]),
     ]
 
     static var sourceRoot: URL {
@@ -80,6 +83,7 @@ struct ProductionSourceScanAcceptanceTests {
         "#if DEBUG\n#endif",
         "final class Fake: NSObject, EngineAdapter {",
         "extension Fake: EngineSession {",
+        "let e = DemoEngine(scripts: [:], other: script)",
         "import ServiceManagement",
         "print(value)",
         "NSLog(\"x\")",

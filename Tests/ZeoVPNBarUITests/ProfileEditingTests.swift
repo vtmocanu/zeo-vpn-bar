@@ -106,6 +106,20 @@ struct ProfileEditingTests {
         #expect(Set(h.model.profiles.map(\.id)).count == 2)
     }
 
+    @Test("an ordinary edit keeps the routes the user leaves out")
+    func editKeepsNetworkPolicy() async throws {
+        let policy = try NetworkPolicy(excludedRoutes: [#require(IPPrefix(rawValue: "203.0.113.0/24"))])
+        let plain = try UIFixtures.profile(UIFixtures.nameA)
+        let profile = try VPNProfile(id: plain.id, displayName: plain.displayName, backend: plain.backend, endpoints: plain.endpoints,
+                                     networkPolicyExtension: policy)
+        let h = try await UIHarness.make(profiles: [profile])
+        let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        editor.draft.displayName = UIFixtures.nameB
+        #expect(await editor.save())
+        let saved = try #require(h.model.profiles.first)
+        #expect(saved.displayName == UIFixtures.nameB && saved.networkPolicyExtension == policy)
+    }
+
     @Test("an invalid save shows field errors and keeps every edit")
     func invalidSaveKeepsDraft() async throws {
         let h = try await UIHarness.make()

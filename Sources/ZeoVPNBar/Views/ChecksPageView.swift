@@ -59,7 +59,7 @@ struct ChecksPageView: View {
     @ViewBuilder
     private func list(_ checks: [CheckDefinition]) -> some View {
         if checks.isEmpty {
-            note("No checks yet. A new check runs only when you ask, unless you give it a schedule.")
+            note(CheckDisplay.noChecks(newCheckSchedule: model.newCheckSchedule))
         } else {
             // Every minute, for "last run".
             TimelineView(.periodic(from: .now, by: 60)) { context in

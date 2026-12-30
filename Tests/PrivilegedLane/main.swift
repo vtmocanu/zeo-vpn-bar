@@ -140,6 +140,8 @@ extension PublicPinFailure: LaneReportableFailure {}
 extension InterfaceCaseFailure: LaneReportableFailure {}
 extension RootRunFailure: LaneReportableFailure {}
 extension HelperKillFailure: LaneReportableFailure {}
+extension RouteSliceMultiFailure: LaneReportableFailure {}
+extension RouteSliceCaseFailure: LaneReportableFailure {}
 
 /// An explicit allowlist: lane failures by their fixed case, known external
 /// errors mapped case by case with payloads dropped or reduced to a closed
@@ -494,6 +496,8 @@ do {
         if CommandLine.arguments.count == 3, let batch = RouteSlicePilotBatch(rawValue: CommandLine.arguments[2]) { selection = .pilot(batch) }
         else if let readiness { selection = .readiness(readiness) }
         else if CommandLine.arguments[2] == "network-bound-check" { selection = .boundCheck }
+        // It sends nothing, so it takes no quiescence policy.
+        else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "network-leave-out" { selection = .leaveOut }
         else { report("entry", "fail", "invalid-arguments"); exit(64) }
         if CommandLine.arguments.count == 4 {
             switch CommandLine.arguments[3] {
@@ -647,14 +651,14 @@ do {
     report("root-cases", "fail", "interrupted-owned-resource-cleanup-complete"); finishLane(130)
 } catch let failure as GuardFailure {
     report("entry", "fail", failure.rawValue); finishLane(77)
-} catch RouteSliceMultiFailure.exposed {
-    // Measurement 18: a case proved exposure, and the owned-resource cleanup
-    // after it completed (a failed cleanup throws its own error instead).
-    report("route-slice-cases", "exposed", "case-exposed-owned-resource-cleanup-complete"); finishLane(70)
-} catch let failure where routeSliceCaseEnding(failure) == .inconclusive {
-    // The case already recorded `inconclusive` and its cleanup completed.
-    report("route-slice-cases", "inconclusive", "case-inconclusive-owned-resource-cleanup-complete")
-    finishLane(routeSliceInconclusiveExit)
+} catch let failure where routeSliceCleanEnding(failure) != nil {
+    // The case recorded its own grade, and the owned-resource cleanup after
+    // it completed (a failed cleanup throws its own error instead).
+    if let ending = routeSliceCleanEnding(failure) {
+        report("route-slice-cases", ending.status, ending.reason)
+        finishLane(ending.exit)
+    }
+    finishLane(70)
 } catch {
     report("entry", "fail", "lane-operation-failed:" + laneFailureLabel(error)); finishLane(70)
 }

@@ -9,6 +9,8 @@ enum RouteStanding: Equatable, Sendable {
     case standing
     /// A complete read proved a route absent or not the attempt's own.
     case lost
+    /// A complete read showed a range the user leaves out on the tunnel.
+    case leftOutRouted
     case unreadable
 
     /// `routes` are the lease's tunnel routes without its DNS server routes:
@@ -24,6 +26,15 @@ enum RouteStanding: Equatable, Sendable {
             guard owned.allSatisfy({ ProtectionRouteMatcher.observeTunnelRoute($0, in: rows) == .matching }) else { return .lost }
         }
         return result
+    }
+
+    /// Both checks of a connected attempt: a proven failure of either one is
+    /// never hidden by an unreadable other one.
+    static func check(_ routes: [RouteRequest], leftOut: LeftOutRoutes, table: any RouteTable) -> RouteStanding {
+        let own = check(routes, table: table)
+        guard own != .lost else { return own }
+        let ranges = leftOut.check(table: table)
+        return ranges == .standing ? own : ranges
     }
 }
 

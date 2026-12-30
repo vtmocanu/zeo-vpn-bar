@@ -36,6 +36,7 @@ extension AppModel {
         applyNotificationCertificates()
         certificateTimer?.cancel()
         certificateTimer = nil
+        guard !isStopped else { return }
         let upcoming = (certificateDetails.values.compactMap(\.expires) + [draftCertificateExpiry].compactMap(\.self))
             .filter { $0 > now }
         guard let expiry = upcoming.min() else { return }

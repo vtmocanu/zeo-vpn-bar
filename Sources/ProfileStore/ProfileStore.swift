@@ -54,6 +54,8 @@ public actor ProfileStore {
         let after: Data
         let catalogAfter: ProfileCatalog
     }
+    /// See ``endUse()``.
+    private var closed = false
     /// True when the manifest on disk failed to decode; the corrupt file is kept
     /// byte-identical and the in-memory manifest stays empty until recovery.
     private var manifestCorrupt = false
@@ -136,6 +138,7 @@ public actor ProfileStore {
     /// into recovery without blocking access to healthy profiles. The local
     /// preferences are read even when this throws.
     public func load() throws {
+        guard !closed else { throw ProfileStoreError.notLoaded }
         loadLocalPreferences()
         try loadProfiles()
         loadManifest()
@@ -668,8 +671,18 @@ public actor ProfileStore {
 
     // MARK: Helpers
 
+    /// Refuses every later operation as not loaded, for good, also the next step
+    /// of one that is suspended. Nothing is written once this has returned, so
+    /// the folder can then be removed.
+    public func endUse() { closed = true }
+
     func requireLoaded() throws {
-        guard loaded else { throw ProfileStoreError.notLoaded }
+        guard loaded, !closed else { throw ProfileStoreError.notLoaded }
+    }
+
+    /// For the preferences, which can be used without the profiles.
+    func requireOpen() throws {
+        guard !closed else { throw ProfileStoreError.notLoaded }
     }
 
     func requireReady() throws {

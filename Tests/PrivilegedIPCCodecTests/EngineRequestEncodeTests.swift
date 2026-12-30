@@ -24,7 +24,8 @@ private func requestID() throws -> RequestID { try #require(RequestID(rawValue: 
 
 private func startRequest(
     cookie: String = "sentinel-cookie-7f3a",
-    identity: (passphrase: [UInt8], pkcs12: [UInt8])? = nil
+    identity: (passphrase: [UInt8], pkcs12: [UInt8])? = nil,
+    excludedRoutes: [String] = []
 ) throws -> EngineStartRequest {
     let clientIdentity: EngineClientIdentity? = try identity.map {
         try EngineClientIdentity(passphrase: SecretBytes(copying: $0.passphrase), pkcs12: SecretBytes(copying: $0.pkcs12))
@@ -39,7 +40,8 @@ private func startRequest(
         gatewayAddress: #require(IPAddressLiteral(rawValue: "203.0.113.1")),
         serverPin: #require(ServerPin(rawValue: pinString)),
         cookie: SecretBytes(copying: Array(cookie.utf8)),
-        clientIdentity: clientIdentity
+        clientIdentity: clientIdentity,
+        excludedRoutes: excludedRoutes.map { try #require(IPPrefix(rawValue: $0)) }
     )
 }
 
@@ -173,6 +175,72 @@ struct EngineRequestEncodeTests {
         )
         let frame = try WireEnvelopeCodec.encodeEngineStartRequest(requestID: requestID(), protocolVersion: 2, request: request)
         #expect(frame.count < 50_000)
+    }
+
+    // MARK: Ranges left out (route-slice sessions)
+
+    private static let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion
+
+    private func sliceFrame(_ routes: [String], identity: ([UInt8], [UInt8])? = nil, cookie: String = "sentinel-cookie-7f3a") throws -> String {
+        text(try WireEnvelopeCodec.encodeEngineStartRequest(
+            requestID: requestID(), protocolVersion: Self.slice,
+            request: startRequest(cookie: cookie, identity: identity, excludedRoutes: routes)))
+    }
+
+    /// The ranges the helper reads from a frame, or the code it refuses with.
+    private func decoded(_ frame: String) -> Result<[String], CodecSemanticError> {
+        let result = WireEnvelopeCodec.decodeRequest(Data(frame.utf8))
+        switch consume result {
+        case .engineStart(let start): return .success(start.takeRequest().excludedRoutes.map(\.rawValue))
+        case .refused(let refused): return .failure(CodecSemanticError(refused.code))
+        default:
+            Issue.record("expected engine.start or a refusal")
+            return .success([])
+        }
+    }
+
+    @Test("a route-slice start always carries the ranges left out, in address order")
+    func excludedRoutesGoldenBytes() throws {
+        for (routes, list) in [([], ""), (["198.51.100.0/24", "192.0.2.0/24"], #""192.0.2.0/24","198.51.100.0/24""#)] {
+            let frame = try sliceFrame(routes)
+            #expect(frame == """
+            {"operation":"engine.start","payload":{"attemptID":"\(attemptString)","capability":"\(capabilityText)","certificatePassphrase":null,"connectURL":"https://vpn.example.com/gateway","cookie":"sentinel-cookie-7f3a","excludedRoutes":[\(list)],"gatewayAddress":"203.0.113.1","leaseID":"\(leaseString)","pkcs12Chunks":null,"profileID":"\(profileString)","protocol":"globalProtect","serverPin":"\(pinString)"},"protocolVersion":\(Self.slice),"requestID":"\(requestIDString)","wireEnvelopeVersion":1}
+            """)
+            #expect(decoded(frame) == .success(routes.sorted()))
+        }
+    }
+
+    @Test("an ordinary session cannot carry ranges left out: the start is refused, never sent without them")
+    func excludedRoutesNeedARouteSliceSession() throws {
+        #expect(throws: CodecSemanticError(.invalidArgument)) {
+            _ = try WireEnvelopeCodec.encodeEngineStartRequest(
+                requestID: requestID(), protocolVersion: 2, request: startRequest(excludedRoutes: ["192.0.2.0/24"]))
+        }
+        // The member on an ordinary session, or none on a route-slice one.
+        let frame = try sliceFrame([])
+        #expect(decoded(frame.replacingOccurrences(of: "\"protocolVersion\":\(Self.slice)", with: "\"protocolVersion\":2"))
+            == .failure(CodecSemanticError(.invalidRequest)))
+        #expect(decoded(frame.replacingOccurrences(of: #""excludedRoutes":[],"#, with: "")) == .failure(CodecSemanticError(.invalidRequest)))
+    }
+
+    @Test("the helper's decode checks the list again", arguments: [
+        ("null", PrivilegedIPCErrorCode.invalidRequest), (#""192.0.2.0/24""#, .invalidRequest), ("[1]", .invalidRequest),
+        (#"["192.0.2.1/24"]"#, .invalidArgument), (#"["192.0.2.0"]"#, .invalidArgument), (#"["2001:DB8::/32"]"#, .invalidArgument),
+        (#"["192.0.2.0/24","192.0.2.0/24"]"#, .invalidArgument),
+        ("[" + (0..<65).map { "\"198.51.100.\($0)/32\"" }.joined(separator: ",") + "]", .invalidArgument),
+    ])
+    func excludedRoutesAreValidated(list: String, code: PrivilegedIPCErrorCode) throws {
+        let frame = try sliceFrame([]).replacingOccurrences(of: #""excludedRoutes":[]"#, with: "\"excludedRoutes\":\(list)")
+        #expect(decoded(frame) == .failure(CodecSemanticError(code)))
+    }
+
+    @Test("64 of the longest ranges beside maximal secrets fit the frame, and come back whole")
+    func aMaximalRouteSliceStartFits() throws {
+        let routes = (0..<64).map { "2001:db8:ffff:ffff:ffff:ffff:ffff:\(String(0xff00 + $0, radix: 16))/128" }
+        let frame = try sliceFrame(routes, identity: ([UInt8](repeating: 0x5A, count: 1_024), [UInt8](repeating: 0xA5, count: 30_720)),
+                                   cookie: String(repeating: "c", count: 4_096))
+        #expect(frame.utf8.count < 54_000)
+        #expect(decoded(frame) == .success(routes))
     }
 
     /// The plain-writer path carries the same bytes whatever the secrets are,

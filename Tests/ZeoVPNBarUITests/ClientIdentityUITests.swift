@@ -39,9 +39,12 @@ struct ClientIdentityUITests {
             clock: dependencies.clock, timeouts: dependencies.timeouts)
         if let notifications { observed.notifications = { notifications } }
         let model = AppModel(dependencies: observed)
-        if notifications != nil {
+        if let notifications {
             // As the app does at launch.
             model.notificationSettle = {}
+            model.notificationUntilShown = {
+                while notifications.isLate, (try? await Task.sleep(for: .milliseconds(5))) != nil {}
+            }
             model.notifications.activate { [weak model] in model?.openFromNotification($0) }
         }
         return (rig, model)

@@ -18,6 +18,8 @@ struct ProfileDraft: Equatable, Sendable {
     var endpoints: [Endpoint]
     /// Nil represents an incomplete profile until Configure is chosen.
     var openConnect: OpenConnectDraft?
+    /// The routes switched off for this profile.
+    var leftOutRoutes: Set<IPPrefix> = []
 
     init(displayName: String = "", backend: VPNBackend = .openConnect, endpoints: [Endpoint] = [Endpoint()]) {
         self.displayName = displayName
@@ -34,6 +36,7 @@ struct ProfileDraft: Equatable, Sendable {
         case .openConnect(let settings)?: openConnect = OpenConnectDraft(settings)
         case nil: openConnect = nil
         }
+        leftOutRoutes = Set(profile.networkPolicyExtension?.excludedRoutes ?? [])
     }
 }
 
@@ -53,6 +56,7 @@ enum ProfileField: Hashable, Sendable {
     case serverPinCount
     case serverPin(Int)
     case clientIdentity
+    case leftOutRoutes
 
     /// The server row this field belongs to, if any.
     var endpointRow: Int? {
@@ -101,6 +105,7 @@ enum ProfileFieldError: Equatable, Sendable {
     case invalidServerPinCount
     case invalidServerPin
     case duplicateServerPin
+    case tooManyLeftOutRoutes
 
     var text: String {
         switch self {
@@ -128,6 +133,7 @@ enum ProfileFieldError: Equatable, Sendable {
         case .invalidServerPin:
             return "Enter a full pin-sha256: pin followed by the canonical base64 encoding of a 32-byte SHA-256 digest. Prefixes and truncated pins are refused."
         case .duplicateServerPin: return "This pin repeats an earlier one."
+        case .tooManyLeftOutRoutes: return "Switch off at most \(NetworkPolicy.maximumExcludedRoutes) routes."
         }
     }
 }
@@ -191,6 +197,8 @@ enum ProfileDraftValidator {
         } catch {
             // Endpoint count and duplicates are reported per field above.
         }
+
+        if draft.leftOutRoutes.count > NetworkPolicy.maximumExcludedRoutes { errors[.leftOutRoutes] = .tooManyLeftOutRoutes }
 
         var backendExtension: BackendExtension?
         if draft.backend == .openConnect, let settingsDraft = draft.openConnect {

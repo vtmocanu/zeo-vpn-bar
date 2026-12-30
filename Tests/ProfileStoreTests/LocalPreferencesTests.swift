@@ -444,6 +444,33 @@ func anAppSettingKeepsUnknownKeysAndAWrongTypeReadsAsTheDefault() async throws {
     #expect(try h.text() == #"{"app":{"later":[1],"notifyWhenEnded":false,"showProfileNamesInNotifications":"yes"},"profiles":{},"schemaVersion":1}"#)
 }
 
+/// PRD #100.
+@Test
+func theScheduleForNewChecksIsKeptAndAnUnknownOneReadsAsNone() async throws {
+    let h = try await PreferencesHarness()
+    var store = try await h.open()
+    #expect(await store.localPreferences.newCheckSchedule == nil)
+    for schedule in CheckDefinition.Schedule.allCases {
+        try await store.setNewCheckSchedule(schedule)
+        store = try await h.open()
+        #expect(await store.localPreferences.newCheckSchedule == schedule)
+    }
+    #expect(try h.text() == #"{"app":{"newCheckSchedule":60},"profiles":{},"schemaVersion":1}"#)
+    try await store.setNewCheckSchedule(nil)
+    #expect(try h.text() == #"{"app":{},"profiles":{},"schemaVersion":1}"#)
+
+    for unknown in ["30", "5.5", "-5", #""5""#, "true", "null"] {
+        try h.write(#"{"app":{"later":[1],"newCheckSchedule":\#(unknown)},"profiles":{},"schemaVersion":1}"#)
+        store = try await h.open()
+        #expect(await store.localPreferences.newCheckSchedule == nil, "\(unknown)")
+        // Another change leaves it alone, and a choice replaces it.
+        try await store.setAppPreference(.notifyWhenEnded, to: false)
+        #expect(try h.text().contains(#""newCheckSchedule":\#(unknown)"#), "\(unknown)")
+        try await store.setNewCheckSchedule(.five)
+        #expect(try h.text() == #"{"app":{"later":[1],"newCheckSchedule":5,"notifyWhenEnded":false},"profiles":{},"schemaVersion":1}"#)
+    }
+}
+
 private func savedCertificate(_ store: ProfileStore, _ id: ProfileID) async throws -> ClientIdentityID {
     let identity = ClientIdentityID()
     try await store.upsert(VPNProfile(

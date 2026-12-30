@@ -41,6 +41,14 @@ extension ProfileStore {
 
     /// A failure can still leave the new value on disk, as with
     /// ``setReconnectAutomatically(_:for:)``.
+    public func setNewCheckSchedule(_ schedule: CheckDefinition.Schedule?) throws {
+        var tree = pruned(try editableLocalPreferences())
+        tree.newCheckSchedule = schedule
+        try persistLocalPreferences(tree)
+    }
+
+    /// A failure can still leave the new value on disk, as with
+    /// ``setReconnectAutomatically(_:for:)``.
     public func setHiddenInPopup(_ value: Bool, for profileID: ProfileID) throws {
         guard try profile(id: profileID) != nil else { throw ProfileStoreError.profileNotFound }
         var tree = pruned(try editableLocalPreferences())
@@ -143,6 +151,7 @@ extension ProfileStore {
     /// may be out of date, and must not replace a newer file. An unreadable
     /// file is kept aside first.
     private func editableLocalPreferences() throws -> LocalPreferencesTree {
+        try requireOpen()
         loadLocalPreferences()
         switch localPreferencesFile {
         case .missing: return LocalPreferencesTree()
@@ -161,6 +170,7 @@ extension ProfileStore {
     /// With `current`, fails if the file holds something else just before it is
     /// replaced.
     private func persistLocalPreferences(_ tree: LocalPreferencesTree, replacing current: LocalPreferencesFile? = nil) throws {
+        try requireOpen()
         let data = tree.encoded()
         guard data.count <= LocalPreferencesTree.maximumFileBytes else { throw LocalPreferencesError.tooLarge }
         do {

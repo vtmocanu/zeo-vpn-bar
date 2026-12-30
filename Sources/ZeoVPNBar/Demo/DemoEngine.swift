@@ -1,0 +1,136 @@
+import PrivilegedIPC
+import VPNCore
+import VPNRuntime
+
+/// What an example VPN does when it connects.
+struct DemoScript: Sendable {
+    enum Course: Sendable {
+        case connects
+        /// Asks this first; any answer is right.
+        case asks(GatewayAuthForm)
+        case fails(EngineFailureReason)
+    }
+
+    var course: Course
+    let interface: TunnelInterfaceName
+    let metadata: EngineNetworkMetadata
+}
+
+/// Plays the scripts. It starts no process and opens no connection.
+struct DemoEngine: EngineAdapter {
+    static let loginPassword = CredentialSlotID(rawValue: "login-password")!
+    static let certificatePassphrase = CredentialSlotID(rawValue: "certificate-passphrase")!
+
+    let backend = VPNBackend.openConnect
+    let scripts: [ProfileID: DemoScript]
+    /// For a VPN that was added to the examples.
+    let other: DemoScript
+    var pause: Duration = .milliseconds(700)
+
+    func credentialSlots(for profile: VPNProfile) -> [CredentialSlotDescriptor] {
+        guard case .openConnect(let settings)? = profile.backendExtension else { return [] }
+        var slots = [try? CredentialSlotDescriptor(id: Self.loginPassword, kind: .password, persistencePolicy: .allowed, label: "Login password")]
+        if settings.clientIdentityID != nil {
+            slots.append(try? CredentialSlotDescriptor(id: Self.certificatePassphrase, kind: .passphrase, persistencePolicy: .allowed,
+                                                       label: "Certificate passphrase"))
+        }
+        return slots.compactMap(\.self)
+    }
+
+    func readiness(for profile: VPNProfile) -> EngineProfileReadiness { profile.backendExtension == nil ? .incomplete : .ready }
+
+    func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession {
+        DemoSession(attemptID: attemptID, script: scripts[profile.id] ?? other, leftOut: profile.networkPolicyExtension?.excludedRoutes ?? [], pause: pause)
+    }
+}
+
+private actor DemoSession: EngineSession {
+    nonisolated let events: AsyncStream<EngineEvent>
+    private let continuation: AsyncStream<EngineEvent>.Continuation
+    private let attemptID: AttemptID
+    private let script: DemoScript
+    /// The routes that the user switched off in the example.
+    private let leftOut: [IPPrefix]
+    private let pause: Duration
+    private var openPrompt: ChallengePromptID?
+    private var work: Task<Void, Never>?
+    private var isStopped = false
+
+    init(attemptID: AttemptID, script: DemoScript, leftOut: [IPPrefix], pause: Duration) {
+        self.attemptID = attemptID
+        self.script = script
+        self.leftOut = leftOut
+        self.pause = pause
+        (events, continuation) = AsyncStream.makeStream()
+    }
+
+    func start(credentials: borrowing AttemptCredentials) async {
+        switch script.course {
+        case .connects:
+            connect()
+        case .fails(let reason):
+            later { $0.emit(.failed(reason)) }
+        case .asks(let form):
+            later {
+                $0.openPrompt = form.promptID
+                $0.emit(.authenticationChallenge(form))
+            }
+        }
+    }
+
+    func submitChallengeResponse(_ response: consuming ChallengeResponse) async -> ChallengeDelivery {
+        let answered = response.promptID
+        _ = consume response
+        guard let prompt = openPrompt, prompt == answered else { return .stalePrompt }
+        openPrompt = nil
+        connect()
+        return .accepted
+    }
+
+    func cancelChallenge(promptID: ChallengePromptID) async {
+        if openPrompt == promptID { openPrompt = nil }
+    }
+
+    func stop() async {
+        isStopped = true
+        work?.cancel()
+        await work?.value
+        continuation.finish()
+    }
+
+    private func connect() {
+        later {
+            $0.emit(.authenticated)
+            $0.emit(.metadataReceived($0.script.metadata))
+            #if ZEOVPN_ROUTE_SLICE
+            if let report = $0.script.report(leavingOut: $0.leftOut) { $0.emit(.networkReported(report)) }
+            #endif
+            $0.emit(.tunnelUp(interfaceName: $0.script.interface))
+        }
+    }
+
+    private func later(_ action: @escaping @Sendable (isolated DemoSession) -> Void) {
+        guard !isStopped else { return }
+        work = Task { [pause] in
+            guard (try? await Task.sleep(for: pause)) != nil, !isStopped else { return }
+            action(self)
+        }
+    }
+
+    private func emit(_ kind: EngineEventKind) { continuation.yield(EngineEvent(attemptID: attemptID, kind: kind)) }
+}
+
+#if ZEOVPN_ROUTE_SLICE
+extension DemoScript {
+    /// The example's own routes without those that are off, and no DNS. An
+    /// example reports no route inside another, so each is off as a whole or not at all.
+    func report(leavingOut leftOut: [IPPrefix]) -> EngineNetworkReport? {
+        let installed = metadata.ipv4SplitInclude.filter { route in !leftOut.contains { $0.contains(route) } }
+        return try? EngineNetworkReport(
+            installedRouteCount: installed.count, protectionRouteCount: 1, reusedHostRouteCount: 0, retainedProtectionCount: 0,
+            skipped: [], skippedOverflow: 0, dnsServersNotApplied: metadata.dnsServers.count, dnsDomainsNotApplied: 0, failure: nil,
+            leftOutRoutes: leftOut
+        )
+    }
+}
+#endif
