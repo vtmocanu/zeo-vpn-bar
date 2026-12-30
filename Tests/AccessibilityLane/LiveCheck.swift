@@ -61,6 +61,36 @@ enum LiveCheck {
         return recording ? .passed : .screenRecordingMissing
     }
 
+    /// One line about the installed app, for the script around a run: which
+    /// process it is and when it started, whether its popover is open, and its
+    /// main window. Reads only. Nothing is printed unless all of it was read.
+    static func state(of app: URL) -> LiveExit {
+        guard AXIsProcessTrusted() else { return .accessibilityMissing }
+        do {
+            let target = try LiveTarget.installed(app)
+            guard target.servesItsSocket, let launched = NSRunningApplication(processIdentifier: target.pid)?.launchDate else { return .notReady }
+            let c = LiveContext(target, evidence: nil, clock: newClock(), cleanUp: LiveCleanUp())
+            var value: CFTypeRef?
+            // An app without a window says so with an empty list.
+            guard AXUIElementCopyAttributeValue(c.app, kAXWindowsAttribute as CFString, &value) == .success, let windows = value as? [AXUIElement] else { return .notReady }
+            // Both answers come from this one list.
+            var window = "closed", menu = "closed"
+            for element in windows {
+                guard try c.identity(element, kAXTitleAttribute) == LiveContext.windowTitle else {
+                    if try c.identity(element, kAXRoleAttribute) != kAXSheetRole { menu = "open" }
+                    continue
+                }
+                guard window == "closed", let isMinimized = c.value(element, kAXMinimizedAttribute) as? Bool else { return .notReady }
+                window = isMinimized ? "minimized" : "open"
+            }
+            // Still the same process, and still the one that answers.
+            guard try LiveTarget.installed(app).pid == target.pid, target.servesItsSocket,
+                  NSRunningApplication(processIdentifier: target.pid)?.launchDate == launched else { return .notReady }
+            print("app \(target.pid)-\(Int(launched.timeIntervalSince1970 * 1000)) menu \(menu) window \(window)")
+            return .passed
+        } catch { return .notReady }
+    }
+
     /// The end state the session relies on: both fixtures at rest, everything else as it was.
     static func isClean(before: LiveStatus, after: LiveStatus, fixtures: Set<String>) -> Bool {
         func others(_ status: LiveStatus) -> [LiveStatus.Profile] { status.profiles.filter { !fixtures.contains($0.id) } }
@@ -137,7 +167,10 @@ enum LiveCheck {
             // Right after an install the icon can take a while to appear.
             let popover = PopoverDriver(c: c)
             guard try !popover.hasOtherWindow() else { throw LiveStop.failed("another-window-is-open") }
-            _ = try clock.wait(15, "icon-not-visible") { try popover.iconIsVisible() ? true : nil }
+            do { _ = try clock.wait(15, "icon-not-visible") { try popover.iconIsVisible() ? true : nil } } catch {
+                popover.noteIconPlace()
+                throw error
+            }
         } catch {
             if case LiveStop.failed(let reason) = error { axReport("ready", "fail", "\(reason)") } else { axReport("ready", "fail", "app-did-not-answer") }
             return .notReady
@@ -146,8 +179,7 @@ enum LiveCheck {
             cleanUp.add("main-window-close") {
                 // Never under an editor or a dialog that could not be closed.
                 guard cleanUp.owed == 1, try c.editor() == nil else { throw LiveStop.failed("earlier-clean-up-owed") }
-                guard let window = try c.mainWindow(), let button = c.value(window, kAXCloseButtonAttribute) else { return }
-                try c.press(button as! AXUIElement, "close-button")
+                try c.closeMainWindow()
             }
         }
 
