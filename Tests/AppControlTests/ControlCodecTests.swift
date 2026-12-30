@@ -92,6 +92,18 @@ struct ControlCodecTests {
         #expect(try ControlCodec.decodeResponse(fresh) == .statusBegin(freshApp, profileCount: 0))
     }
 
+    @Test("a status answer says how the app was opened only when it knows, also when that is no login")
+    func openedAtLoginOnTheWire() throws {
+        let unknown = try ControlCodec.encode(ControlResponse.statusBegin(Fixture.app, profileCount: 0))
+        #expect(!String(decoding: unknown, as: UTF8.self).contains("openedAtLogin"))
+        for mark in [false, true] {
+            let app = ControlAppStatus(store: "ready", helperText: "Helper ready", openedAtLogin: mark)
+            let known = try ControlCodec.encode(ControlResponse.statusBegin(app, profileCount: 0))
+            #expect(String(decoding: known, as: UTF8.self).contains("\"openedAtLogin\":\(mark)"))
+            #expect(try ControlCodec.decodeResponse(known) == .statusBegin(app, profileCount: 0))
+        }
+    }
+
     @Test("a request larger than the cap is refused as tooLarge before it is parsed")
     func oversizedRequest() {
         let oversized = Data(repeating: UInt8(ascii: "{"), count: ControlContract.maximumRequestBytes + 1)
