@@ -716,14 +716,16 @@ fixture state directory. The evidence folder must be yours with mode 0700.
   rehearsal tries it, with a certificate it makes in a temporary folder. A failed
   import alone does not fail the rehearsal; if its dialog, editor or files cannot
   be put back, the exit status is still 2.
-- **The main window:** it closes the window, opens the running app once more
-  with `/usr/bin/open` and its path, and expects the window in front and no
-  new process of the app. Then it selects Helper,
-  Checks and Settings in the sidebar and presses nothing on them. The window's
-  selection is not put back.
-- **The letter in the menu bar:** it has no text to read, so the check only
-  expects the icon to get wider while the fixture profile is connected. The
-  `icon-letter` line says `blocked` if four or more others are already active.
+- **The main window:** it selects Helper, Checks and Settings in the sidebar and
+  presses nothing on them. The window's selection is not put back.
+- **The letter in the menu bar:** it has no text to read. If no other profile is
+  active, the check expects the icon to be wider while the fixture profile is
+  connected, and as wide as before afterwards; otherwise the
+  `icon-wider-while-connected` line says `blocked`.
+- **Opening the app again:** only in the rehearsal. The check closes the
+  stand-in's window, opens it with `/usr/bin/open` and its path, and expects the
+  window in front and no new process. On the installed app this could start the
+  app if it had just ended, so the step is always `blocked` there and does not count.
 - **How it ends:** also after a failure, a time limit or an interrupt, it
   cancels its editor, ends its attempts and starts the gateways again. Both
   fixture profiles must then be `disconnected` or `failed` with no connection
@@ -765,7 +767,7 @@ windows and needs the same permissions and an untouched Mac. Only the rehearsal
 drags a server to another place: nothing can promise where a drag ends once
 another window gets in the way.
 
-Not covered on the installed app: importing a certificate, dragging a server, ⌘Q, ⌘O, tab order, many
+Not covered on the installed app: importing a certificate, dragging a server, opening the app again, ⌘Q, ⌘O, tab order, many
 profiles, Enter, reconnecting, a credential that could not be saved, which letter the icon shows
 and its frame, the question before quitting, the setup page, and cleanup owed.
 

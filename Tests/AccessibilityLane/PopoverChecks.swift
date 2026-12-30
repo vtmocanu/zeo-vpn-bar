@@ -112,12 +112,13 @@ enum LiveExpectation {
         return (header, parts.joined(separator: "; "))
     }
 
-    /// Whether the menu bar icon gets wider when one more profile connects: by
-    /// a letter, or by the first count. After that only the count changes.
-    static func iconGrows(over profiles: [LiveStatus.Profile]) -> Bool {
+    /// Whether the menu bar icon is the shield alone. Then the first profile
+    /// that connects always makes it wider, with its letter, or with "+1" if
+    /// no letter was free for it.
+    static func iconIsBare(_ profiles: [LiveStatus.Profile]) -> Bool {
         let active: Set<String> = ["connected", "connectedWithPersistenceWarning", "connecting", "finalizingCredentials",
                                    "waitingForCredentials", "waitingForChallenge", "waitingForKeychain"]
-        return profiles.count { active.contains($0.state) || $0.reconnect != nil } <= 3
+        return !profiles.contains { active.contains($0.state) || $0.reconnect != nil }
     }
 
     /// Whether each text appears in an element after the one before it.
@@ -429,7 +430,9 @@ func popoverSteps(_ c: LiveContext, fixtures: LiveFixtureProfiles, gateways: Liv
             try openWindow()
             guard try c.editor() == nil else { throw LiveStop.failed("open-showed-an-editor") }
         },
-        LiveStep(id: "window-open-again", seconds: 22) {
+        // Only here: if the installed app ended right before, this would start it.
+        LiveStep(id: "window-open-again", seconds: 22, required: c.isStandIn) {
+            guard c.isStandIn else { throw LiveStop.blocked("open-again-only-in-the-rehearsal") }
             guard try c.editor() == nil else { throw LiveStop.blocked("editor-already-open") }
             let running = try c.appProcesses()
             try c.closeMainWindow()
@@ -465,7 +468,7 @@ func popoverSteps(_ c: LiveContext, fixtures: LiveFixtureProfiles, gateways: Liv
         },
         // Ends with A disconnected, so the failure in the next step is a new one.
         LiveStep(id: "popover-connect", seconds: 35) {
-            let grows = LiveExpectation.iconGrows(over: try c.status().profiles)
+            let bare = LiveExpectation.iconIsBare(try c.status().profiles)
             let width = try c.clock.wait(3, "icon-frame-unavailable") { try iconWidth() }
             let attempt = try start(a, "fixture-a-settle", "fixture-a-switch")
             let up = try c.waitForState(a.id, ["connected"], seconds: 20, "fixture-a-did-not-connect")
@@ -473,16 +476,17 @@ func popoverSteps(_ c: LiveContext, fixtures: LiveFixtureProfiles, gateways: Liv
             try popover.waitRow(a, ["Connected", interface, "192.0.2.10"], "connected-row-text")
             let toggle = try popover.waitSwitch(a, on: true, "switch-not-on")
             try waitIcon("icon-label-connected")
-            // What the letter is cannot be read, only that the icon got wider.
-            if grows { _ = try c.clock.wait(3, "icon-letter-missing") { try iconWidth() >= width + 10 ? true : nil } }
-            axReport("icon-letter", grows ? "pass" : "blocked", grows ? "ok" : "too-many-profiles-connected")
+            // The letter cannot be read, only that something stands beside the shield.
+            if bare { _ = try c.clock.wait(3, "icon-not-wider") { try iconWidth() >= width + 10 ? true : nil } }
+            axReport("icon-wider-while-connected", bare ? "pass" : "blocked", bare ? "ok" : "another-profile-is-active")
             try picture("popover-connected") { try c.capture(window: popover.open(), as: "popover-connected") }
             try picture("icon-connected") { try c.capture(area: popover.icon(), as: "icon-connected") }
             attempt.asked = try c.press(toggle, "fixture-a-switch-off")
             try c.waitForState(a.id, ["disconnected"], seconds: 12, "fixture-a-did-not-disconnect")
             attempt.ended = true
             try popover.waitSwitch(a, on: false, "switch-not-off")
-            if grows { _ = try c.clock.wait(3, "icon-letter-left") { try iconWidth() < width + 10 ? true : nil } }
+            // The shield's own variants may differ by a point or two.
+            if bare { _ = try c.clock.wait(3, "icon-stayed-wider") { try abs(iconWidth() - width) <= 3 ? true : nil } }
         },
         LiveStep(id: "popover-failed-details", seconds: 40, required: gateways.control != nil) {
             guard let control = gateways.control else { throw LiveStop.blocked("no-gateway-commands") }

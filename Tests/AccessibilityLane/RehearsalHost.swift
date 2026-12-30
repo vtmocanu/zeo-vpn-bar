@@ -19,40 +19,47 @@ import VPNRuntime
 /// identifier of its own, so it shares no identity, preferences or Keychain
 /// service with the installed app.
 struct RehearsalFolder {
+    /// The stand-in's state. Empty when it starts.
     let url: URL
-    /// Beside the folder, which must be empty when the stand-in starts.
-    var bundle: URL { URL(fileURLWithPath: url.path + ".app", isDirectory: true) }
+    /// Holds the state and the bundle; made for one run and removed with it.
+    var root: URL { url.deletingLastPathComponent() }
+    var bundle: URL { root.appendingPathComponent("Stand-in.app", isDirectory: true) }
     var store: URL { url.appendingPathComponent("s", isDirectory: true) }
     var control: ControlEndpointLocation { ControlEndpointLocation(directory: url.path + "/c") }
     /// While this file exists the scripted gateways do not answer.
     var gatewaysStopped: URL { url.appendingPathComponent("gateways-stopped") }
 
-    /// Makes both folders, and a bundle around a copy of this program. Started
-    /// without arguments, as macOS would, that copy only reports a wrong role.
-    /// Returns the program inside.
+    /// Makes the root, which must not exist yet, and a bundle around a copy of
+    /// this program in it. Started without arguments, as macOS would, that copy
+    /// only reports a wrong role. Returns the program inside. After an error
+    /// nothing is left, and nothing that was there before is touched.
     func make(from program: URL) throws -> URL {
         let files = FileManager.default, mode: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
-        try files.createDirectory(at: url, withIntermediateDirectories: false, attributes: mode)
-        try files.createDirectory(at: bundle, withIntermediateDirectories: false, attributes: mode)
-        let contents = bundle.appendingPathComponent("Contents"), programs = contents.appendingPathComponent("MacOS")
-        try files.createDirectory(at: programs, withIntermediateDirectories: true, attributes: mode)
-        let copy = programs.appendingPathComponent(program.lastPathComponent)
-        try files.copyItem(at: program, to: copy)
-        let info: [String: Any] = [
-            "CFBundleIdentifier": LiveTarget.bundleID + ".rehearsal", "CFBundleName": "Zeo VPN Bar Stand-in",
-            "CFBundleExecutable": copy.lastPathComponent, "CFBundlePackageType": "APPL", "LSUIElement": true,
-        ]
-        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: contents.appendingPathComponent("Info.plist"))
-        return copy
+        try files.createDirectory(at: root, withIntermediateDirectories: false, attributes: mode)
+        do {
+            try files.createDirectory(at: url, withIntermediateDirectories: false, attributes: mode)
+            let contents = bundle.appendingPathComponent("Contents"), programs = contents.appendingPathComponent("MacOS")
+            try files.createDirectory(at: programs, withIntermediateDirectories: true, attributes: mode)
+            let copy = programs.appendingPathComponent(program.lastPathComponent)
+            try files.copyItem(at: program, to: copy)
+            let info: [String: Any] = [
+                "CFBundleIdentifier": LiveTarget.bundleID + ".rehearsal", "CFBundleName": "Zeo VPN Bar Stand-in",
+                "CFBundleExecutable": copy.lastPathComponent, "CFBundlePackageType": "APPL", "LSUIElement": true,
+            ]
+            try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: contents.appendingPathComponent("Info.plist"))
+            return copy
+        } catch {
+            remove()
+            throw error
+        }
     }
 
-    /// True when nothing of either is left.
+    /// Only for the run that made the root, or the stand-in inside it. True
+    /// when nothing is left.
     @discardableResult
     func remove() -> Bool {
-        [url, bundle].map { folder in
-            try? FileManager.default.removeItem(at: folder)
-            return !FileManager.default.fileExists(atPath: folder.path)
-        }.allSatisfy { $0 }
+        try? FileManager.default.removeItem(at: root)
+        return !FileManager.default.fileExists(atPath: root.path)
     }
 }
 
@@ -141,8 +148,10 @@ struct RehearsalApp: App {
 /// control socket in the folder, and runs until it is terminated.
 @MainActor
 func runRehearsalHost(_ folder: RehearsalFolder) throws {
-    // Only a folder made for this run: nothing in it yet, so no link leads elsewhere.
-    guard LiveCheck.isPrivateFolder(folder.url),
+    // Only the folder this program was put in for this run: with nothing in
+    // the state yet, so no link leads elsewhere.
+    guard Bundle.main.bundleURL.resolvingSymlinksInPath().path == folder.bundle.resolvingSymlinksInPath().path,
+          LiveCheck.isPrivateFolder(folder.root), LiveCheck.isPrivateFolder(folder.url),
           try FileManager.default.contentsOfDirectory(atPath: folder.url.path).isEmpty else { throw AXObservationFailure.identity }
     // However the run ends, killed included, its stand-in goes with it.
     let parent = getppid()
@@ -231,9 +240,8 @@ extension LiveCheck {
         }
         watchLiveSignals()
         let clock = newClock()
-        let folder = RehearsalFolder(url: FileManager.default.temporaryDirectory.appendingPathComponent("zr-" + UUID().uuidString.prefix(8)))
+        let folder = RehearsalFolder(url: FileManager.default.temporaryDirectory.appendingPathComponent("zr-" + UUID().uuidString.prefix(8) + "/h"))
         guard let lane = Bundle.main.executableURL, let program = try? folder.make(from: lane) else {
-            folder.remove()
             axReport("ready", "fail", "rehearsal-host-did-not-start")
             return .notReady
         }
