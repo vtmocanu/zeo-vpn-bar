@@ -170,7 +170,8 @@ struct AppControlRenameTests {
             let error = Self.refusal(await h.model.controlRenameProfile(a.id.rawValue, to: name))
             #expect(error?.code == .invalidProfile)
             #expect(error?.fieldErrors == [ControlFieldError(field: "name", message: ProfileFieldError.invalidDisplayName.text)])
-            #expect(try await AppControlCreateTests.persisted(h) == [a, b])
+            let saved = try await AppControlCreateTests.persisted(h)
+            #expect(saved == [a, b])
         }
     }
 
@@ -208,7 +209,8 @@ struct AppControlRenameTests {
             }
             let answer = await h.model.controlRenameProfile(selector, to: "New") { [wanted] in wanted }
             #expect(Self.refusal(answer) == expected)
-            #expect(try await AppControlCreateTests.persisted(h) == [a, b])
+            let saved = try await AppControlCreateTests.persisted(h)
+            #expect(saved == [a, b])
         }
     }
 
@@ -241,7 +243,8 @@ struct AppControlRenameTests {
             held.release()
             let answer = await h.model.controlRenameProfile(a.id.rawValue, to: "New") { held.stillWanted() }
             #expect(Self.refusal(answer) == ControlError(.timedOut))
-            #expect(try await AppControlCreateTests.persisted(h) == [a, b])
+            let saved = try await AppControlCreateTests.persisted(h)
+            #expect(saved == [a, b])
             #expect(h.model.renaming.isEmpty)
         }
     }
@@ -281,7 +284,8 @@ struct AppControlRenameTests {
             let error = Self.refusal(await h.model.controlRenameProfile(a.id.rawValue, to: "New"))
             #expect(error?.code == .profileRenameRefused)
             #expect(error?.message == "This profile is open in the editor. Close the editor and try again.")
-            #expect(try await AppControlCreateTests.persisted(h) == [a, b])
+            let saved = try await AppControlCreateTests.persisted(h)
+            #expect(saved == [a, b])
             #expect(Self.renamed(await h.model.controlRenameProfile(b.id.rawValue, to: "Other")) != nil)
             await editor.discard()
             #expect(Self.renamed(await h.model.controlRenameProfile(a.id.rawValue, to: "New")) != nil)
