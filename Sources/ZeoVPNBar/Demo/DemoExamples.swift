@@ -37,15 +37,17 @@ struct DemoExamples: Sendable {
             return try VPNProfile(displayName: name, backend: .openConnect, endpoints: [VPNEndpoint(host: host, port: 443)],
                                   backendExtension: .openConnect(settings))
         }
-        func script(_ course: DemoScript.Course, unit: Int, address: String, routes: [String], domain: String = "corp.example.com") throws -> DemoScript {
+        func script(_ course: DemoScript.Course, unit: Int, address: String, routes: [String], domain: String = "corp.example.com",
+                    dnsInUse: String? = nil) throws -> DemoScript {
             let metadata = try EngineNetworkMetadata(
                 ipv4: IPv4Assignment(address: Self.need(IPAddressLiteral(rawValue: address)), netmask: Self.need(IPAddressLiteral(rawValue: "255.255.255.0"))),
-                ipv6: nil, mtu: 1_400, dnsServers: [Self.need(IPAddressLiteral(rawValue: "192.0.2.53"))],
+                ipv6: nil, mtu: 1_400, dnsServers: [Self.need(IPAddressLiteral(rawValue: dnsInUse ?? "192.0.2.53"))],
                 defaultDomain: DNSDomain(rawValue: domain), splitDNSDomains: [],
                 ipv4SplitInclude: routes.map { try Self.need(IPPrefix(rawValue: $0)) }, ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [],
                 gatewayAddress: Self.need(IPAddressLiteral(rawValue: "203.0.113.1")), overflow: []
             )
-            return try DemoScript(course: course, interface: Self.need(TunnelInterfaceName(rawValue: "utun\(unit)")), metadata: metadata)
+            return try DemoScript(course: course, interface: Self.need(TunnelInterfaceName(rawValue: "utun\(unit)")), metadata: metadata,
+                                  usesDNS: dnsInUse != nil)
         }
 
         let work = try profile("Work VPN", "vpn.example.com")
@@ -70,7 +72,7 @@ struct DemoExamples: Sendable {
         let usual = ["198.51.100.0/24"]
         engine = try DemoEngine(
             scripts: [
-                work.id: script(.connects, unit: 256, address: "192.0.2.10", routes: usual),
+                work.id: script(.connects, unit: 256, address: "192.0.2.10", routes: usual, dnsInUse: "198.51.100.53"),
                 client.id: script(.asks(question), unit: 257, address: "192.0.2.21", routes: ["203.0.113.64/26"]),
                 staging.id: script(.connects, unit: 258, address: "192.0.2.32", routes: ["203.0.113.128/26"]),
                 // Lies within the addresses of Work VPN.
