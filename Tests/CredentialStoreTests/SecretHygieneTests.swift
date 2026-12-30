@@ -90,7 +90,10 @@ func loadedSecretRedactsInsteadOfDescribingItsBytes() async throws {
         #expect(found.withUnsafeBytes { Array($0) } == SentinelSecret.bytes)
     case .absent:
         Issue.record("expected the saved secret, got absent")
-    case .savedForOtherServer, .savedWithoutServer: Issue.record("the item was saved for these servers")
+    case .savedForOtherServer:
+        Issue.record("the item was saved for these servers")
+    case .savedWithoutServer:
+        Issue.record("the item was saved for these servers")
     case .waitingForCredentialAccess:
         Issue.record("expected the saved secret, got waiting")
     }

@@ -424,7 +424,10 @@ struct ClientIdentityUITests {
         switch consume stored {
         case .found(let secret): #expect(secret.withUnsafeBytes { $0.elementsEqual(oldPassphrase.utf8) })
         case .absent: Issue.record("failed Forget unexpectedly removed the saved value")
-        case .savedForOtherServer, .savedWithoutServer: Issue.record("the servers did not change")
+        case .savedForOtherServer:
+            Issue.record("the servers did not change")
+        case .savedWithoutServer:
+            Issue.record("the servers did not change")
         case .waitingForCredentialAccess: Issue.record("the fake credential store unexpectedly locked")
         }
         await h.model.disconnect(profile.id)
