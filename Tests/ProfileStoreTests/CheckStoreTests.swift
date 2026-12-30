@@ -112,6 +112,8 @@ struct CheckStoreTests {
         #expect(await CheckStore(paths: paths).load() == .ready(checks))
         try write(text.replacingOccurrences(of: #""schemaVersion" : 4"#, with: #""schemaVersion" : 3"#))
         #expect(await CheckStore(paths: paths).load() == .unreadable)
+        // A file that cannot be read is not replaced.
+        try write(text)
         try await store.save([checks[1]])
         #expect(String(decoding: try #require(contents), as: UTF8.self).contains(#""schemaVersion" : 3"#))
     }
