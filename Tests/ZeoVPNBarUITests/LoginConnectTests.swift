@@ -268,9 +268,11 @@ struct LoginConnectTests {
         defer { w.cleanUp() }
         await w.model.setConnectAtLogin(false, for: w.b)
         try await Self.owing(w)
+        // Not retryable: a late one must not end the asking either.
+        w.h.rig.helper.setReleaseReply(.failed(.protocolError(.conflict)))
         let before = Self.recovers(w), hold = HeldDelays()
         defer { hold.release() }
-        // The held one answers late, with the failure from before.
+        // The held one answers late, with that failure.
         w.h.rig.helper.holdNextRecover { await hold.sleep(.zero) }
         w.login()
         #expect(await eventually { Self.recovers(w) == before + 1 })
@@ -293,12 +295,11 @@ struct LoginConnectTests {
             #expect(await eventually { w.model.leaseReleaseCleanup(w.a) == nil })
             hold.release()
             #expect(await eventually { !w.model.loginCleanup.isAsking })
-            // The late failure can show for one more round; the start follows.
-            for _ in 0..<7 where w.attempts(w.a) == 1 {
-                await w.pass(2)
-                await Self.settle()
-            }
-            #expect(w.attempts(w.a) == 2)
+            await Self.settle()
+            #expect(w.model.leaseReleaseCleanup(w.a) == nil, "the late failure shows nothing")
+            #expect(w.model.loginCleanup.hopeless.isEmpty)
+            await w.pass(2)
+            #expect(await eventually { w.attempts(w.a) == 2 })
         }
     }
 

@@ -1,0 +1,89 @@
+import Foundation
+import PrivilegedIPC
+import ProfileStore
+import Testing
+import VPNCore
+import VPNRuntime
+
+/// PRD #54: the app can ask for owed cleanup by itself while the user retries,
+/// connects or deletes.
+@Suite("Overlapping lease recovers", .timeLimit(.minutes(1)))
+struct OverlappingRecoverTests {
+    private static let login = CredentialSlotID(rawValue: "login-password")!
+
+    /// A profile that still owes the lease of a connection that ended.
+    private static func owing() async throws -> (h: RuntimeHarness, id: ProfileID, operation: OperationID) {
+        let profile = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
+        let h = try await RuntimeHarness.make(profiles: [profile], slots: [login])
+        _ = try await h.connectToConnected(profile.id, saved: RuntimeFixtures.secretA)
+        h.helper.scriptRemove(.failed(.protocolError(.quiescing)))
+        await h.coordinator.disconnect(profileID: profile.id)
+        let operation = try #require(OperationID(rawValue: try #require(try await h.intents().first)))
+        return (h, profile.id, operation)
+    }
+
+    private static func recovers(_ h: RuntimeHarness, _ id: ProfileID, _ operation: OperationID) -> Int {
+        h.helper.calls.filter { $0 == .recover(id, operation) }.count
+    }
+
+    private static func pending(_ code: CleanupFailureCode) -> ProfileRuntimeState {
+        .cleanupPending(CleanupSummary(scope: .leaseRelease, retryable: code.isRetryable, failures: [.helper(code)]))
+    }
+
+    @Test("a failure that arrives after another recover released the lease owes nothing")
+    func lateFailure() async throws {
+        let (h, id, operation) = try await Self.owing()
+        let gate = AsyncGate()
+        h.helper.scriptRecover(.gated(gate, then: .failed(.protocolError(.conflict))), .removed)
+        let automatic = Task { try await h.coordinator.recoverOwedLeases(profileID: id) }
+        #expect(await eventually { gate.arrivedCount == 1 })
+        try await h.coordinator.retryCleanup(profileID: id)
+        #expect(await h.coordinator.state(of: id) == .disconnected)
+        gate.open()
+        try await automatic.value
+        #expect(Self.recovers(h, id, operation) == 2)
+        #expect(await h.coordinator.state(of: id) == .disconnected)
+    }
+
+    @Test("a failure whose record still exists stays owed")
+    func recordKept() async throws {
+        let (h, id, _) = try await Self.owing()
+        h.helper.scriptRecover(.failed(.protocolError(.internalFailure)))
+        try await h.coordinator.recoverOwedLeases(profileID: id)
+        #expect(await h.coordinator.state(of: id) == Self.pending(.internalFailure))
+    }
+
+    @Test("a failure stays owed when the records cannot be read")
+    func recordsUnreadable() async throws {
+        let (h, id, _) = try await Self.owing()
+        let gate = AsyncGate()
+        h.helper.scriptRecover(.gated(gate, then: .failed(.protocolError(.internalFailure))))
+        let retry = Task { try await h.coordinator.recoverOwedLeases(profileID: id) }
+        #expect(await eventually { gate.arrivedCount == 1 })
+        try Data("{not a manifest".utf8).write(to: h.paths.manifestFile)
+        try await h.profileStore.load()
+        await #expect(throws: (any Error).self) { try await h.profileStore.leaseIntents() }
+        gate.open()
+        try await retry.value
+        #expect(await h.coordinator.state(of: id) == Self.pending(.internalFailure))
+    }
+
+    @Test("once a deletion began, only the deletion asks for the leases that are left")
+    func deletionMeanwhile() async throws {
+        let (h, id, first) = try await Self.owing()
+        let second = OperationID()
+        try await h.profileStore.recordLeaseIntent(
+            profileID: id, operation: try #require(OperationReference(rawValue: second.rawValue))
+        )
+        let gate = AsyncGate()
+        h.helper.scriptRecover(.gated(gate, then: .removed))
+        let automatic = Task { try await h.coordinator.recoverOwedLeases(profileID: id) }
+        #expect(await eventually { gate.arrivedCount == 1 })
+        try await h.coordinator.deleteProfile(id: id)
+        gate.open()
+        try await automatic.value
+        // Which of the two the automatic call had asked for first is not fixed.
+        #expect(Self.recovers(h, id, first) + Self.recovers(h, id, second) == 3)
+        #expect(try await h.profileStore.leaseIntents().isEmpty)
+    }
+}

@@ -1081,10 +1081,16 @@ actor ProfileRuntime {
 
     /// Recovers ledger intents this runtime does not own (orphans from a crash
     /// or a failed release). Returns the still-owed summary, if any.
-    func recoverOrphanedIntents(_ intents: [LeaseIntent]) async -> CleanupSummary? {
-        var failures: [CleanupFailure] = []
-        var retryable = true
+    ///
+    /// Two calls can ask for the same lease at once, which the helper allows.
+    /// One that fails after the other succeeded owes nothing any more, so only
+    /// failures whose record still exists count. `unlessDeleting` is for a call
+    /// no user asked for: from the moment a deletion begins, it asks for no
+    /// further lease.
+    func recoverOrphanedIntents(_ intents: [LeaseIntent], unlessDeleting: Bool = false) async -> CleanupSummary? {
+        var failed: [(operation: OperationReference, code: CleanupFailureCode)] = []
         for intent in intents where intent.profileID == profileID {
+            if unlessDeleting, deleting { break }
             guard let operationID = intent.operation.operationID, !activeOperations.contains(operationID) else {
                 continue
             }
@@ -1096,12 +1102,19 @@ actor ProfileRuntime {
                 confirmEndedNetworkCleanup(operationID)
                 #endif
             case .failed(let failure):
-                let code = CleanupFailureCode(failure)
-                if !code.isRetryable { retryable = false }
-                failures.append(.helper(code))
+                failed.append((intent.operation, CleanupFailureCode(failure)))
             }
         }
-        let summary = failures.isEmpty ? nil : CleanupSummary(scope: .leaseRelease, retryable: retryable, failures: failures)
+        // Records that cannot be read keep every failure. The other call can
+        // still succeed between this read and the publish; that only shows, and
+        // the next retry or connect clears it.
+        if !failed.isEmpty, let kept = try? await profileStore.leaseIntents() {
+            let recorded = Set(kept.filter { $0.profileID == profileID }.map(\.operation))
+            failed.removeAll { !recorded.contains($0.operation) }
+        }
+        let summary = failed.isEmpty ? nil : CleanupSummary(
+            scope: .leaseRelease, retryable: failed.allSatisfy { $0.code.isRetryable }, failures: failed.map { .helper($0.code) }
+        )
         if current == nil, !tearingDown, !deleting {
             if let summary {
                 publish(.cleanupPending(summary))
