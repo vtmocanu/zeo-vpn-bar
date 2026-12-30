@@ -63,7 +63,10 @@ enum AppComposition {
             timeouts: .default,
             helperRemoval: removalSource(client: client),
             engineService: client ?? UnavailableHelperEngineService(),
-            terminate: { NSApplication.shared.terminate(nil) },
+            terminate: {
+                NSApplication.shared.letModalWindowsEnd()
+                NSApplication.shared.terminate(nil)
+            },
             checks: { ChecksModel(store: CheckStore(paths: profileStorePaths), runner: CheckRunner()) }
         )
     }
@@ -148,5 +151,26 @@ struct UnavailableHelperLeaseService: HelperLeaseService {
 
     func leaseRecover(profileID: ProfileID, operationID: OperationID) async -> LeaseReleaseOutcome {
         .failed(.unavailable)
+    }
+}
+
+extension NSApplication {
+    /// macOS ignores a request to quit while a window with an open sheet has
+    /// not allowed it. An accepted quit is not taken back, so no window may
+    /// keep the app running after it.
+    func letModalWindowsEnd() {
+        for window in windows + [modalWindow].compactMap({ $0 }) {
+            window.preventsApplicationTerminationWhenModal = false
+        }
+    }
+
+    /// Does the same for every sheet and dialog as it opens: a logout, a
+    /// restart or a shutdown asks the app to quit without coming through the
+    /// app's own Quit. Lasts as long as the app.
+    func letEverySheetEnd() {
+        NotificationCenter.default.addObserver(forName: NSWindow.willBeginSheetNotification, object: nil, queue: nil) { _ in
+            // The sheet is attached only after this notification.
+            Task { @MainActor in NSApplication.shared.letModalWindowsEnd() }
+        }
     }
 }

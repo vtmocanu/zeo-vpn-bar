@@ -12,6 +12,10 @@ enum AccessibilityRole: String {
     /// Shows a window for a few seconds and checks the editor's sheet by itself.
     /// With the argument "data" it only prepares the data and shows no window.
     case setupSheet = "--setup-sheet"
+    /// Checks by itself that a quit ends the app while the editor is open with a
+    /// sheet of its own. Its window is transparent and off the screen.
+    /// With the argument "system" it quits as macOS asks at logout.
+    case quitSheet = "--quit-sheet"
     case client = "--ax-client"
     case livePermissions = "--live-permissions"
     case liveCheck = "--live-check"
@@ -54,6 +58,10 @@ do {
         let dataOnly = CommandLine.arguments.dropFirst(2) == ["data"]
         guard CommandLine.arguments.count == 2 || dataOnly else { exit(64) }
         try runAXHost { SetupSheetHost(directory: $0, dataOnly: dataOnly) }
+    case .quitSheet:
+        let system = CommandLine.arguments.dropFirst(2) == ["system"]
+        guard CommandLine.arguments.count == 2 || system else { exit(64) }
+        try runAXHost(policy: .accessory) { QuitSheetHost(directory: $0, system: system) }
     case .client:
         guard (3...4).contains(CommandLine.arguments.count), let pid = Int32(CommandLine.arguments[2]), pid > 1 else { exit(64) }
         let appPID: Int32?

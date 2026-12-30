@@ -22,26 +22,34 @@ extension AppModel {
 
     /// What Quit in the popover and in the app's menu asks first, or nil when
     /// it quits at once. Never asked for `zeovpn quit`, a logout, a restart or
-    /// a shutdown: those do not come through either button.
+    /// a shutdown: those do not come through either button. The setting is
+    /// about the VPNs only, not about unsaved changes.
     var quitQuestion: String? {
-        guard localPreferences?.isOn(.confirmQuitWhileConnected) ?? AppPreference.confirmQuitWhileConnected.defaultValue else { return nil }
-        let names = profiles.filter { runtimeStates[$0.id]?.isConnected == true }.map { DisplayText.sanitize($0.displayName) }
-        return names.isEmpty ? nil : "Quit Zeo VPN Bar? This disconnects " + names.joined(separator: ", ") + "."
+        var losses: [String] = []
+        if localPreferences?.isOn(.confirmQuitWhileConnected) ?? AppPreference.confirmQuitWhileConnected.defaultValue {
+            let names = profiles.filter { runtimeStates[$0.id]?.isConnected == true }.map { DisplayText.sanitize($0.displayName) }
+            if !names.isEmpty { losses.append("This disconnects " + names.joined(separator: ", ") + ".") }
+        }
+        if hasUnsavedChanges { losses.append("Any unsaved changes will be lost.") }
+        return losses.isEmpty ? nil : (["Quit Zeo VPN Bar?"] + losses).joined(separator: " ")
     }
 
     /// Quit in the app's own menu. Without a question it quits as macOS would
-    /// have done. False when the question is due but an open sheet covers the
-    /// window that would show it.
-    func quitFromAppMenu(sheetIsOpen: Bool) -> Bool {
+    /// have done. False, with nothing changed, when the question is due but a
+    /// dialog covers the place that would show it.
+    func quitFromAppMenu(questionIsCovered: Bool) -> Bool {
         guard quitQuestion != nil else {
             terminateApp()
             return true
         }
-        guard !sheetIsOpen else { return false }
+        guard !questionIsCovered else { return false }
+        if let sheet = quitSheets.last { sheet.rememberFocus() } else { opensMainWindow = true }
         asksToQuit = true
-        opensMainWindow = true
         return true
     }
+
+    /// An open form would lose something that was typed or chosen in it.
+    var hasUnsavedChanges: Bool { quitSheets.contains(where: \.hasUnsavedChanges) }
 
     /// The menu's Quit: the same acceptance as `zeovpn quit`, so a guarded
     /// quit's check in progress loses to it and nothing is admitted after

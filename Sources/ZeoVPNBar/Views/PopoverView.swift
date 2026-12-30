@@ -25,6 +25,7 @@ struct PopoverView: View {
             quit: { if model.quitQuestion == nil { model.quitFromMenu() } else { asksToQuit = true } },
             confirmQuit: model.quitFromMenu,
             quitQuestion: asksToQuit ? model.quitQuestion : nil,
+            keepsEditing: model.hasUnsavedChanges,
             keepRunning: { asksToQuit = false }
         )
         // An old question must come back neither in a popover that is opened
@@ -75,6 +76,7 @@ struct PopoverContentView: View {
     var confirmQuit: () -> Void = {}
     /// Replaces the footer while Quit waits for an answer.
     var quitQuestion: String?
+    var keepsEditing = false
     var keepRunning: () -> Void = {}
 
     var body: some View {
@@ -102,7 +104,7 @@ struct PopoverContentView: View {
             .padding(.vertical, 8)
             Divider()
             if let quitQuestion {
-                QuitQuestionView(question: quitQuestion, returnQuits: true, confirm: confirmQuit, cancel: keepRunning)
+                QuitQuestionView(question: quitQuestion, returnQuits: true, keepsEditing: keepsEditing, confirm: confirmQuit, cancel: keepRunning)
             } else {
                 footer
             }

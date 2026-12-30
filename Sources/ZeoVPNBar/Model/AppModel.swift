@@ -166,6 +166,8 @@ final class AppModel {
     var opensMainWindow = false
     /// ⌘Q in the main window waits for the user's answer.
     var asksToQuit = false
+    /// The open sheets that can show that question, the front one last.
+    var quitSheets: [QuitSheet] = []
 
     // MARK: Open at login
 
