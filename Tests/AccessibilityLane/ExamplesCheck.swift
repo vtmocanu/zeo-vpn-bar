@@ -252,7 +252,7 @@ final class ExamplesCheck {
                     return first
                 }
                 try x.press(delete, "delete-not-pressable")
-                let confirm = try x.clock.wait(3, "delete-question-missing") { () -> AXUIElement? in
+                func question() throws -> AXUIElement? {
                     guard let window = try x.mainWindow() else { return nil }
                     let questions = try sheets(x, in: window).filter { try x.find(kAXButtonRole, "Delete Check", in: $0) != nil }
                     guard questions.count == 1 else { return nil }
@@ -260,9 +260,22 @@ final class ExamplesCheck {
                     guard try x.descendants(questions[0]).contains(where: { x.names($0).contains { $0.contains(Self.failedHost) } }) else {
                         throw LiveStop.failed("delete-question-about-another-check")
                     }
-                    return try x.find(kAXButtonRole, "Delete Check", in: questions[0])
+                    return questions[0]
                 }
-                try x.press(confirm, "delete-check-not-pressable")
+                _ = try x.clock.wait(3, "delete-question-missing", for: question)
+                // The question slides in. Its button counts once the question
+                // stood still between two looks.
+                var place: CGRect?
+                _ = try x.clock.wait(5, "delete-question-does-not-stand-still") { () -> Bool? in
+                    let now = try question().flatMap(x.frame)
+                    defer { place = now }
+                    return now != nil && now == place ? true : nil
+                }
+                let confirm = try x.clock.wait(3, "delete-check-switched-off") { () -> AXUIElement? in
+                    guard let button = try question().flatMap({ try x.find(kAXButtonRole, "Delete Check", in: $0) }), x.isEnabled(button) else { return nil }
+                    return button
+                }
+                try x.press(confirm, "delete-check-press-refused")
                 _ = try x.clock.wait(3, "icon-still-says-it") { try iconSays("check failed") ? nil : true }
                 try picture("icon-without-badge") { try x.capture(area: popover.icon(), as: "icon-without-badge") }
                 guard try link(Self.failed, in: popover.open()) == nil else { throw LiveStop.failed("failed-check-line-stayed") }
