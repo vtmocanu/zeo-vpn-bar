@@ -19,6 +19,12 @@ enum ReconnectStatus: Equatable, Sendable {
         }
     }
 
+    /// Why the sequence stopped, if it did.
+    var stop: ReconnectStop? {
+        if case .stopped(let stop) = self { return stop }
+        return nil
+    }
+
     /// What every surface of the app shows beside `state`. The supervisor
     /// hears of an attempt's end after the runtime state changed, so a try can
     /// still be listed during teardown, cleanup, a prompt or a connection;

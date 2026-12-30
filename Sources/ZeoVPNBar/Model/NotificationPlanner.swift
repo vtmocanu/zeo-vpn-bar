@@ -131,6 +131,8 @@ struct NotificationPlanner {
         var prompt: ShownPrompt?
         /// The profile whose page shows a failure or what it left behind.
         var endedProfile: ProfileID?
+        /// The profile whose page shows why automatic reconnect stopped.
+        var stoppedProfile: ProfileID?
         /// The profile whose page shows that it is connected.
         var connectedProfile: ProfileID?
         /// The profile whose page shows the current warning about its
@@ -160,6 +162,8 @@ struct NotificationPlanner {
         let text: NotificationText
         /// Only for ``Kind/certificate``.
         var certificate: CertificateNotice?
+        /// Only for ``Kind/ended``: automatic reconnect gave up.
+        var isGivingUp = false
         /// Only for ``Kind/checks``: the failures that are news.
         var failures: Set<CheckFailure> = []
     }
@@ -284,7 +288,7 @@ struct NotificationPlanner {
         guard isKnown(profileID), let record = records[profileID] else { return [] }
         records[profileID]?.gaveUpAfter = record.newestAttempt
         let withdrawn = withdraw(profileID, .ended)
-        if visible.endedProfile == profileID { return withdrawn }
+        if visible.stoppedProfile == profileID { return withdrawn }
         return withdrawn + post(profileID, .ended, .staysDisconnected)
     }
 
@@ -359,10 +363,10 @@ struct NotificationPlanner {
         if let notification = [pendingChecks, postedChecks].compactMap(\.self).first(where: { $0.id == id }) {
             return isNews(notification, visible: visible)
         }
-        guard let (key, _) = live.first(where: { $0.value.id == id }) else { return false }
+        guard let (key, notification) = live.first(where: { $0.value.id == id }) else { return false }
         let isVisible = switch key.kind {
         case .needsUser: isShown(records[key.profileID], of: key.profileID, in: visible)
-        case .ended: visible.endedProfile == key.profileID
+        case .ended: (notification.isGivingUp ? visible.stoppedProfile : visible.endedProfile) == key.profileID
         case .reconnected: visible.connectedProfile == key.profileID
         case .certificate: visible.certificateProfile == key.profileID
         case .checks: false
@@ -487,7 +491,8 @@ struct NotificationPlanner {
         guard settings.allows(kind) else { return [] }
         let notification = Notification(
             id: makeID(), profileID: profileID, kind: kind,
-            text: NotificationText(reason, name: settings.showsNames ? names[profileID] : nil), certificate: certificate
+            text: NotificationText(reason, name: settings.showsNames ? names[profileID] : nil), certificate: certificate,
+            isGivingUp: reason == .staysDisconnected
         )
         live[Key(profileID: profileID, kind: kind)] = notification
         return [.post(notification)]

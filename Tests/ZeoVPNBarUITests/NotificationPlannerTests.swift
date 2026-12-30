@@ -250,12 +250,25 @@ struct NotificationPlannerTests {
     func gaveUpQuietly() {
         var rig = Rig()
         Self.failing(&rig, retries: 1)
-        rig.apply(rig.planner.reconnectGaveUp(rig.id, visible: .init(endedProfile: rig.id)))
+        rig.apply(rig.planner.reconnectGaveUp(rig.id, visible: .init(stoppedProfile: rig.id)))
         #expect(rig.shown.isEmpty && rig.posts == 1)
         rig.apply(rig.planner.settingsChanged(.init(ended: false)))
         rig.apply(rig.planner.reconnectGaveUp(rig.id, visible: .init()))
         rig.apply(rig.planner.reconnectGaveUp(ProfileID(), visible: .init()))
         #expect(rig.posts == 1)
+    }
+
+    @Test("the failure on the page is not the end of the retries: only that one gives the notification up")
+    func gaveUpSeen() throws {
+        var rig = Rig()
+        Self.failing(&rig, retries: 1)
+        rig.apply(rig.planner.reconnectGaveUp(rig.id, visible: .init(endedProfile: rig.id)))
+        #expect(rig.titles == ["A VPN stays disconnected"])
+        let id = try #require(rig.shown.first?.id)
+        var needed = rig.planner.isStillNeeded(id, visible: .init(endedProfile: rig.id))
+        #expect(needed)
+        needed = rig.planner.isStillNeeded(id, visible: .init(stoppedProfile: rig.id))
+        #expect(!needed && !rig.planner.isWanted(id))
     }
 
     /// A drop, and the retry that connects.

@@ -38,9 +38,9 @@ Acceptance examples:
 - **`NotificationPlanner`**
   - The hook comes before the end report reaches the planner. The planner keeps the identity of that attempt, so the report adds nothing and there is one notification.
   - "Stays disconnected" is of the kind "ended", so it has that kind's option, place and end.
-  - A new kind, "reconnected", for a connection made by such a try. The planner names the connection, the app waits, and then asks the planner again.
+  - A new kind, "reconnected", for a connection made by such a try. The planner names the connection, the app waits, and then asks the planner again, if the runtime still has that connection: a drop can be on its way to the app.
 - **`AppModel`** waits one minute on the clock that stops during sleep. One wait for each restored connection; one that ended meanwhile is ignored by its identity.
-- **Visibility.** The page's status card now also counts for a connection that is up.
+- **Visibility.** The page's status card now also counts for a connection that is up. "Stays disconnected" counts as seen only when the card has drawn the reason why the tries stopped; the failure alone does not say it.
 - **Settings:** "A VPN reconnects by itself", on by default. "Stays disconnected" belongs to "A VPN drops or fails to connect".
 
 ## Testing decisions

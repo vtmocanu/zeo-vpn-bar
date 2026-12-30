@@ -10,7 +10,7 @@ extension AppModel {
         )
         dispatcher.visible = { [weak self] in
             guard let self else { return .init() }
-            var visible = profilePage?.shown.map { self.visible(onPageOf: $0.profileID, drawn: $0.state) } ?? .init()
+            var visible = profilePage?.shown.map { self.visible(onPage: $0) } ?? .init()
             visible.certificateProfile = certificateLine?.shown.flatMap { self.certificateProfile(onPageOf: $0) }
             visible.checkFailures = checks?.failuresInSight ?? []
             return visible
@@ -26,17 +26,22 @@ extension AppModel {
 
     /// What a page in sight says to the user. It counts only when it has
     /// drawn the current state: a page that is a step behind shows neither the
-    /// new prompt nor the failure.
-    func visible(onPageOf profileID: ProfileID, drawn: ProfileRuntimeState) -> NotificationPlanner.Visible {
-        guard drawn == runtimeStates[profileID] ?? .disconnected else { return .init() }
-        switch drawn {
-        case .failed, .cleanupPending: return .init(endedProfile: profileID)
-        case .connected, .connectedWithPersistenceWarning: return .init(connectedProfile: profileID)
+    /// new prompt nor the failure, nor why automatic reconnect stopped.
+    func visible(onPage drawn: ProfilePageProbe.Content) -> NotificationPlanner.Visible {
+        let (profileID, state) = (drawn.profileID, drawn.state)
+        guard state == runtimeStates[profileID] ?? .disconnected else { return .init() }
+        var visible = NotificationPlanner.Visible()
+        if let stop = drawn.stop, stop == shownReconnect(profileID)?.stop { visible.stoppedProfile = profileID }
+        switch state {
+        case .failed, .cleanupPending: visible.endedProfile = profileID
+        case .connected, .connectedWithPersistenceWarning: visible.connectedProfile = profileID
         // "Disconnected" alone does not say that something went wrong.
-        default: break
+        default:
+            if let attemptID = state.attemptID, let prompt = NotificationPlanner.Prompt(state) {
+                visible.prompt = .init(profileID: profileID, attemptID: attemptID, prompt: prompt)
+            }
         }
-        guard let attemptID = drawn.attemptID, let prompt = NotificationPlanner.Prompt(drawn) else { return .init() }
-        return .init(prompt: .init(profileID: profileID, attemptID: attemptID, prompt: prompt))
+        return visible
     }
 
     /// Call for every runtime state. A connection that automatic reconnect
@@ -47,8 +52,15 @@ extension AppModel {
         guard let attemptID = notifications.restoredConnection(of: profileID), attemptID != earlier else { return }
         Task { [weak self, reconnectionHold] in
             guard (try? await reconnectionHold()) != nil else { return }
-            self?.notifications.handle { $0.connectionHeld(profileID, attemptID, visible: $1) }
+            await self?.connectionHeld(profileID, attemptID)
         }
+    }
+
+    /// Asks the runtime too: a drop can be on its way here.
+    func connectionHeld(_ profileID: ProfileID, _ attemptID: AttemptID) async {
+        let state = await coordinator.state(of: profileID)
+        guard state.isConnected, state.attemptID == attemptID else { return }
+        notifications.handle { $0.connectionHeld(profileID, attemptID, visible: $1) }
     }
 
     /// The profile, if its page has drawn the current warning about the

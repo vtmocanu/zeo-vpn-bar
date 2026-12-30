@@ -174,16 +174,43 @@ struct ReconnectWiringTests {
             second.emit(.failed(.gatewayUnreachable))
             #expect(await eventually { Self.titles(delivery) == ["A VPN disconnected"] })
         }
-        hold.release()
+        #expect(w.model.notifications.restoredConnection(of: w.id) == (holds ? second.attemptID : nil))
         if holds {
+            hold.release()
             #expect(await eventually { Self.titles(delivery) == ["A VPN reconnected"] })
             await w.model.disconnect(w.id)
             #expect(await eventually { delivery.shown.isEmpty })
-        } else {
-            await Self.settle()
-            #expect(Self.titles(delivery) == ["A VPN disconnected"])
         }
         #expect(delivery.presented == 2)
+    }
+
+    @Test("a restored connection that dropped is not told while the app has not heard of the drop")
+    func dropOnItsWay() async throws {
+        let (w, _, hold) = try await Self.notifying()
+        defer { hold.release(); w.cleanUp() }
+        let first = try await Self.dropped(w)
+        w.delays.release()
+        let second = try await Self.bringUp(w, after: first.attemptID)
+
+        /// Notifications that heard of the connection and of nothing since.
+        func behind() -> NotificationDispatcher {
+            let dispatcher = NotificationDispatcher(delivery: FakeDelivery(), settle: {})
+            w.model.notifications = dispatcher
+            w.model.applyNotificationProfiles()
+            dispatcher.automaticTryWillStart(w.id, second.attemptID)
+            dispatcher.handle { $0.stateChanged(w.id, .connected(second.attemptID), visible: $1) }
+            return dispatcher
+        }
+        let up = behind()
+        await w.model.connectionHeld(w.id, second.attemptID)
+        #expect(up.restoredConnection(of: w.id) == nil)
+
+        second.emit(.failed(.gatewayUnreachable))
+        #expect(await w.h.wait(w.id, for: .failed(.gatewayUnreachable)))
+        let down = behind()
+        await w.model.connectionHeld(w.id, second.attemptID)
+        // Still not told, so nothing was posted.
+        #expect(down.restoredConnection(of: w.id) == second.attemptID)
     }
 
     @Test("owed cleanup stops automatic reconnect, although the cause alone would allow it")

@@ -41,7 +41,7 @@ struct ProfilePageProbeTests {
         defer { window.close() }
         host.layoutSubtreeIfNeeded()
         let page = try #require(h.model.profilePage)
-        #expect(page.content?.profileID == profile.id && page.content?.state == .disconnected && page.window === window)
+        #expect(page.content == .init(profileID: profile.id, state: .disconnected) && page.window === window)
         #expect(page.bounds.height > 20 && page.bounds.width > 300)
         #expect(page.shown == nil && h.model.notifications.visible() == .init())
     }
@@ -78,14 +78,43 @@ struct ProfilePageProbeTests {
         let (up, asks, ended) = (ProfileRuntimeState.connected(attempt), ProfileRuntimeState.waitingForCredentialAccess(attempt),
                                  ProfileRuntimeState.failed(.engineExited))
         h.model.runtimeStates[id] = up
-        #expect(h.model.visible(onPageOf: id, drawn: up) == .init(connectedProfile: id))
+        #expect(h.model.visible(onPage: .init(profileID: id, state: up)) == .init(connectedProfile: id))
         h.model.runtimeStates[id] = asks
-        #expect(h.model.visible(onPageOf: id, drawn: up) == .init())
-        #expect(h.model.visible(onPageOf: id, drawn: asks)
+        #expect(h.model.visible(onPage: .init(profileID: id, state: up)) == .init())
+        #expect(h.model.visible(onPage: .init(profileID: id, state: asks))
             == .init(prompt: .init(profileID: id, attemptID: attempt, prompt: .lockedKeychain)))
         h.model.runtimeStates[id] = ended
-        #expect(h.model.visible(onPageOf: id, drawn: asks) == .init())
-        #expect(h.model.visible(onPageOf: id, drawn: ended) == .init(endedProfile: id))
+        #expect(h.model.visible(onPage: .init(profileID: id, state: asks)) == .init())
+        #expect(h.model.visible(onPage: .init(profileID: id, state: ended)) == .init(endedProfile: id))
+    }
+
+    @Test("the end of the retries counts as seen only once the card says why they stopped", arguments: [true, false])
+    func reconnectStop(cleaned: Bool) async throws {
+        let h = try await UIHarness.make(profiles: [try UIFixtures.profile("Work VPN")])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let (id, attempt) = (h.model.profiles[0].id, AttemptID())
+        #expect(await h.model.setReconnectAutomatically(true, for: id) == nil)
+        h.model.reconnect.manualAttemptRequested(id, attempt)
+        h.model.reconnect.stateChanged(id, .connected(attempt))
+        h.model.reconnect.attemptEnded(id, AttemptEndReport(
+            attemptID: attempt, cause: .sessionRejected, connectedFor: .seconds(60), cleanup: .confirmed
+        ))
+        let stop = try #require(h.model.shownReconnect(id)?.stop)
+        let state: ProfileRuntimeState = cleaned ? .disconnected : .failed(.sessionRejected)
+        h.model.runtimeStates[id] = state
+        #expect(h.model.visible(onPage: .init(profileID: id, state: state)).stoppedProfile == nil)
+        #expect(h.model.visible(onPage: .init(profileID: id, state: state, stop: .refused)).stoppedProfile == nil)
+        #expect(h.model.visible(onPage: .init(profileID: id, state: .connected(attempt), stop: stop)) == .init())
+        #expect(h.model.visible(onPage: .init(profileID: id, state: state, stop: stop))
+            == .init(endedProfile: cleaned ? nil : id, stoppedProfile: id))
+
+        let host = NSHostingView(rootView: ProfileDetailView(model: h.model, profile: h.model.profiles[0]) {})
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        #expect(h.model.profilePage?.content == .init(profileID: id, state: state, stop: stop))
     }
 
     @Test("a drop is still posted when its cleanup finishes before the page is judged", arguments: [true, false])
@@ -102,7 +131,7 @@ struct ProfilePageProbeTests {
             judged = true
         })
         // The page has drawn whatever the model says.
-        dispatcher.visible = { h.model.visible(onPageOf: id, drawn: h.model.runtimeStates[id] ?? .disconnected) }
+        dispatcher.visible = { h.model.visible(onPage: .init(profileID: id, state: h.model.runtimeStates[id] ?? .disconnected)) }
         dispatcher.handle { planner, _ in planner.profilesChanged([id: "Work VPN"]) }
         h.model.runtimeStates[id] = .connected(attempt)
         dispatcher.handle { $0.stateChanged(id, .connected(attempt), visible: $1) }
