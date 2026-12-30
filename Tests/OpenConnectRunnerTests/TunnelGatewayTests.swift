@@ -94,8 +94,9 @@ private final class TunnelGateway: @unchecked Sendable {
     /// `offersESP` pushes ESP keys. `reconnect` closes the first tunnel when
     /// triggered, then answers a second session, accepts its tunnel request
     /// and never answers, or refuses every new connection. After a silent one
-    /// a third session is answered, stays silent, or has its cookie refused.
-    enum GlobalProtectReconnect { case none, answered, silentTunnel, refused, silentThenAnswered, silentTwice, silentThenRejected }
+    /// a third session is answered, stays silent, has its cookie refused, or
+    /// finds another server key: then no byte of a request may come.
+    enum GlobalProtectReconnect { case none, answered, silentTunnel, refused, silentThenAnswered, silentTwice, silentThenRejected, silentThenRekeyed }
     func startGlobalProtect(suffixes: [String] = ["example.com"], rejectedCookie: Bool = false, offersESP: Bool = false, reconnect: GlobalProtectReconnect = .none) {
         Thread {
             let search = suffixes.map { "<member>\($0)</member>" }.joined()
@@ -126,10 +127,15 @@ private final class TunnelGateway: @unchecked Sendable {
                 if reconnect == .refused { result = fake_gateway_stop_listening(self.pointer) }
                 else { serve(answersTunnel: reconnect == .answered, rejects: rejectedCookie) }
                 self.reconnectAccepted.signal()
-                if [.silentThenAnswered, .silentTwice, .silentThenRejected].contains(reconnect) {
+                if [.silentThenAnswered, .silentTwice, .silentThenRejected, .silentThenRekeyed].contains(reconnect) {
                     // Only the client's own leaving proves the rescue.
                     if result == 0 { result = fake_gateway_wait_client_gone(self.pointer) }
-                    serve(answersTunnel: reconnect == .silentThenAnswered, rejects: false, refusesTunnel: reconnect == .silentThenRejected)
+                    if reconnect == .silentThenRekeyed {
+                        if result == 0 { result = fake_gateway_rotate_server_key(self.pointer) }
+                        if result == 0 { result = fake_gateway_read_request(self.pointer) < 0 && fake_gateway_request_bytes(self.pointer) == 0 ? 0 : -EINVAL }
+                    } else {
+                        serve(answersTunnel: reconnect == .silentThenAnswered, rejects: false, refusesTunnel: reconnect == .silentThenRejected)
+                    }
                 }
             }
             if self.release.wait(timeout: .now() + 30) != .success { result = -ETIMEDOUT }
@@ -1008,8 +1014,11 @@ func tlsNegotiationStartsAReconnectOnlyForAnyConnect(engineProtocol: OpenConnect
     try runner.finish(); try gateway.finish()
 }
 
-@Test func aSecondSilenceOrARefusedCookieEndsTheRescue() throws {
-    for (reconnect, expected) in [(TunnelGateway.GlobalProtectReconnect.silentTwice, TunnelExitCode.gatewayUnreachable), (.silentThenRejected, .sessionRejected)] {
+/// Another server key at the rescue's connection gets no cookie, as in
+/// every reconnect.
+@Test func aSecondSilenceARefusedCookieOrAnotherKeyEndsTheRescue() throws {
+    for (reconnect, expected) in [(TunnelGateway.GlobalProtectReconnect.silentTwice, TunnelExitCode.gatewayUnreachable), (.silentThenRejected, .sessionRejected),
+                                  (.silentThenRekeyed, .pinMismatch)] {
         let gateway = try TunnelGateway()
         defer { withExtendedLifetime(gateway) {} }
         let runner = try TunnelRunnerFixture()
