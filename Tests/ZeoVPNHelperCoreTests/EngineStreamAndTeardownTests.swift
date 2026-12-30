@@ -285,8 +285,15 @@ struct EngineTeardownTests {
         ))
         _ = fixture.stop(first, profileA, attempt(1))
         #expect(await eventually { fixture.state(first, profileA, attempt(1)) == .exited })
-        #expect(try journalSnapshot(fixture.sandbox).quarantinedIdentities == [34_000])
         #expect(fixture.harness.processes.killedFromHelper.contains(7_001), "the fallback kill ran")
+        #if ZEOVPN_ROUTE_SLICE
+        // Route-slice builds keep the unproven engine record and refuse new
+        // engines instead of quarantining the UID and clearing the record.
+        #expect(try fixture.journalEngine(first) != nil)
+        #expect(try journalSnapshot(fixture.sandbox).quarantinedIdentities.isEmpty)
+        #expect(fixture.coordinator.currentHealth().mode == .quiescing)
+        #else
+        #expect(try journalSnapshot(fixture.sandbox).quarantinedIdentities == [34_000])
         #expect(try fixture.journalEngine(first) == nil)
 
         // While survivors remain, the UID is not reused.
@@ -304,6 +311,7 @@ struct EngineTeardownTests {
         _ = try await fixture.startUp(third, profileA, attempt(3), address: "198.51.100.12")
         #expect(try journalSnapshot(fixture.sandbox).quarantinedIdentities.isEmpty)
         #expect(fixture.harness.processes.launches.last?.uid == 34_000)
+        #endif
     }
 
     @Test

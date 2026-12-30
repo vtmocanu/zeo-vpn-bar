@@ -22,6 +22,13 @@ public enum EngineFailureReason: String, CaseIterable, Sendable {
     case ipChangedOnReconnect
     case sessionRejected
     case invalidAuthResult
+    #if ZEOVPN_ROUTE_SLICE
+    /// The helper could not apply or keep the route plan; the report's
+    /// failure token says why.
+    case networkApplyFailed
+    /// The helper refused the start: another routed engine is active.
+    case routeSliceBusy
+    #endif
 }
 
 /// An engine's redacted diagnostics for the current attempt: the merged
@@ -74,8 +81,28 @@ public enum EngineEventKind: Equatable, Sendable {
     case metadataReceived(EngineNetworkMetadata)
     case reconnecting
     case diagnosticsUpdated(EngineDiagnostics)
+    #if ZEOVPN_ROUTE_SLICE
+    /// The helper's route report changed.
+    case networkReported(EngineNetworkReport)
+    #endif
     case failed(EngineFailureReason)
 }
+
+#if ZEOVPN_ROUTE_SLICE
+/// What a session last observed of its route-slice engine. Read
+/// synchronously, so a stop that timed out cannot block the reader.
+public struct EngineNetworkSnapshot: Equatable, Sendable {
+    /// An engine start was sent: the helper may have applied routes.
+    public var engineStartSent: Bool
+    /// The latest report read from any status; nil if none was observed.
+    public var report: EngineNetworkReport?
+
+    public init(engineStartSent: Bool = false, report: EngineNetworkReport? = nil) {
+        self.engineStartSent = engineStartSent
+        self.report = report
+    }
+}
+#endif
 
 /// Whether a challenge response reached the prompt it answers.
 public enum ChallengeDelivery: Equatable, Sendable {
@@ -123,7 +150,19 @@ public protocol EngineSession: AnyObject, Sendable {
 
     /// Stops the engine. The runtime bounds the wait with the disconnect timeout.
     func stop() async
+
+    #if ZEOVPN_ROUTE_SLICE
+    /// The latest route facts, without waiting.
+    var networkSnapshot: EngineNetworkSnapshot { get }
+    #endif
 }
+
+#if ZEOVPN_ROUTE_SLICE
+extension EngineSession {
+    /// Sessions that never start a helper engine have nothing to report.
+    public var networkSnapshot: EngineNetworkSnapshot { EngineNetworkSnapshot() }
+}
+#endif
 
 /// A VPN engine backend. Production installs the OpenConnect adapter; the
 /// deterministic fake lives only in test targets.

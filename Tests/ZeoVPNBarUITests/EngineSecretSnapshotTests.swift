@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 @testable import ProfileStore
 import Testing
@@ -123,7 +124,7 @@ struct EngineSecretSnapshotTests {
             }
         }
         #expect(declarations == names.count)
-        #expect(Set(names) == ["AppModel", "ProfileEditor", "PopoverActions", "ReconnectSupervisor", "ChecksModel", "NotificationDispatcher"])
+        #expect(Set(names) == ["AppModel", "ProfileEditor", "PopoverActions", "ReconnectSupervisor", "ChecksModel", "NotificationDispatcher", "QuitSheet"])
     }
 
     @Test("a chosen certificate file keeps the passphrase out of the editor before, during, and after a failed and a good import")
@@ -146,6 +147,27 @@ struct EngineSecretSnapshotTests {
         }
         await editor.discard()
         snapshot(h.model, editor)
+    }
+
+    /// It remembers which field had the keyboard, never what is in it.
+    @Test("a sheet that can ask before quitting keeps nothing of a passphrase that is being typed")
+    func quitSheetSnapshot() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 100, height: 24))
+        window.contentView?.addSubview(field)
+        field.stringValue = Self.sentinels[0]
+        #expect(window.makeFirstResponder(field) && field.currentEditor() != nil)
+        let sheet = QuitSheet()
+        sheet.window = window
+        sheet.hasUnsavedChanges = true
+        sheet.rememberFocus()
+        #expect(Self.leaks(accDeepDump(sheet)).isEmpty)
+        #expect(window.makeFirstResponder(nil) && field.currentEditor() == nil)
+        sheet.returnFocus()
+        #expect(field.currentEditor() != nil)
+        #expect(Self.leaks(accDeepDump(sheet)).isEmpty)
     }
 
     /// The supervisor is handed no secret, but it sees every runtime state,

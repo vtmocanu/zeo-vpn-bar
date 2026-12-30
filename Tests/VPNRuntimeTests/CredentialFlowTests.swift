@@ -64,7 +64,7 @@ func persistenceFailureAfterSuccessShowsAWarningAndKeepsTheOldValue() async thro
     h.backend.setWriteFailure(-25308)
     session.emit(.authenticated)
     session.emit(.connected)
-    #expect(await h.awaitState(a.id) { $0 == .connectedWithPersistenceWarning(attempt, slots: [login]) })
+    #expect(await h.awaitState(a.id) { $0 == .connectedWithPersistenceWarning(attempt, slots: [login: -25308]) })
     #expect(try await h.savedValueEquals(RuntimeFixtures.secretA, profileID: a.id, slot: login))
 
     h.backend.setWriteFailure(nil)
@@ -91,7 +91,7 @@ func disconnectWithAPersistenceWarningDiscardsTheCandidate() async throws {
     h.backend.setWriteFailure(-25308)
     session.emit(.authenticated)
     session.emit(.connected)
-    #expect(await h.awaitState(a.id) { $0 == .connectedWithPersistenceWarning(attempt, slots: [login]) })
+    #expect(await h.awaitState(a.id) { $0 == .connectedWithPersistenceWarning(attempt, slots: [login: -25308]) })
 
     await h.coordinator.disconnect(profileID: a.id)
     #expect(await h.coordinator.state(of: a.id) == .disconnected)

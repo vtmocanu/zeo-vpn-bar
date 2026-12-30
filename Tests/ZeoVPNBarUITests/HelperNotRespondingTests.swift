@@ -370,7 +370,8 @@ struct HelperNotRespondingTests {
 
     /// Ends every waiting command after `bound` unless cancelled first, so a
     /// waiter that never ends fails the test's assertions instead of hanging.
-    static func watchdog(_ model: AppModel, _ bound: Duration = .seconds(5)) -> Task<Void, Never> {
+    /// The bound is no part of what is tested: long enough for a loaded host.
+    static func watchdog(_ model: AppModel, _ bound: Duration = .seconds(45)) -> Task<Void, Never> {
         Task { @MainActor in
             try? await Task.sleep(for: bound)
             if !Task.isCancelled { model.finishControlHelpers() }
@@ -411,7 +412,7 @@ struct HelperNotRespondingTests {
     func freshRegistrationWaits() async throws {
         let (rig, source) = try await Self.installRig(threshold: .milliseconds(200), from: AppControlHelperInstallTests.notRegistered)
         source.afterRegister = Self.unreachable
-        let watchdog = Self.watchdog(rig.model, .seconds(45))
+        let watchdog = Self.watchdog(rig.model)
         defer { watchdog.cancel() }
         let all = try await Self.outlivesNotResponding(rig, AppControlHelperInstallTests.drain(rig.model.controlHelperInstall()))
         let result = AppControlHelperInstallTests.result(all)
@@ -424,7 +425,7 @@ struct HelperNotRespondingTests {
     @Test("install that waits on an approval keeps waiting through notResponding too")
     func approvalWaitWaits() async throws {
         let (rig, _) = try await Self.installRig(threshold: .milliseconds(200), from: AppControlHelperInstallTests.needsApproval)
-        let watchdog = Self.watchdog(rig.model, .seconds(45))
+        let watchdog = Self.watchdog(rig.model)
         defer { watchdog.cancel() }
         let frames = AppControlHelperInstallTests.drain(rig.model.controlHelperInstall())
         #expect(await eventually { rig.model.helperWaitLoop != nil })

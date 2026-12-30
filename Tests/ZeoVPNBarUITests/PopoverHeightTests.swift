@@ -21,8 +21,8 @@ struct PopoverHeightTests {
             ),
             refusal: { _ in nil }, perform: { _, _ in }, open: { _ in }, quit: {}, quitQuestion: question
         ))
-        let minimum = host.sizeThatFits(in: NSSize(width: 372, height: 0)).height
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 372, height: minimum), styleMask: [.borderless], backing: .buffered, defer: false)
+        let minimum = host.sizeThatFits(in: NSSize(width: PopoverContentView.width, height: 0)).height
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: PopoverContentView.width, height: minimum), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host.view
         window.layoutIfNeeded()
@@ -94,5 +94,22 @@ struct PopoverHeightTests {
     @Test("without profiles the popover offers to add one")
     func noProfiles() {
         #expect(Self.measure([], content: .empty).minimum - frame >= 60)
+    }
+
+    @Test("a warning about unconfirmed route cleanup gets its own line, also when it wraps or the row has other text")
+    func routeCleanupWarning() {
+        func height(_ state: ProfileRuntimeState, _ warning: String?) -> CGFloat {
+            Self.measure([PopoverDisplayTests.row(state, .connect, name: "VPN 0", warning: warning)]).minimum
+        }
+        let short = "Route cleanup not confirmed", long = short + " (last seen: 2 protection routes)"
+        for state in [ProfileRuntimeState.disconnected, .failed(.pinMismatch)] {
+            let without = height(state, nil)
+            #expect(height(state, short) - without >= 12)
+            #expect(height(state, long) >= height(state, short))
+            // Twice the text needs more lines, and none of them is cut off.
+            #expect(height(state, long + " " + long) > height(state, short))
+            // A certificate warning below it keeps its own line.
+            #expect(height(state, long + "\nCertificate expires in 45 days") - height(state, long) >= 12)
+        }
     }
 }

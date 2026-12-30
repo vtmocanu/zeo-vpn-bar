@@ -66,9 +66,17 @@ struct KernelInterfaceSnapshot {
         return result
     }
 
+    /// Exactly the expected host addresses with all-ones masks. With an IPv6
+    /// address expected, the kernel's own IPv6 link-local address
+    /// on the interface is tolerated; nothing else is.
     func requireHostAddresses(_ expected: [IPAddressLiteral], mtu expectedMTU: Int32) throws {
         let wanted = Set(expected.map { Address(bytes: $0.bytes, netmask: Array(repeating: 255, count: $0.bytes.count)) })
-        guard addresses == wanted, mtu == expectedMTU else { throw KernelInterfaceFailure.unexpected }
+        let linkLocalAllowed = expected.contains { $0.family == .ipv6 }
+        let extra = addresses.subtracting(wanted)
+        guard wanted.isSubset(of: addresses), mtu == expectedMTU,
+              extra.allSatisfy({ linkLocalAllowed && $0.bytes.count == 16 && $0.bytes[0] == 0xfe && $0.bytes[1] & 0xc0 == 0x80 }) else {
+            throw KernelInterfaceFailure.unexpected
+        }
     }
 
     static func selfTest() throws {
@@ -91,6 +99,20 @@ struct KernelInterfaceSnapshot {
             do { try invalid.requireHostAddresses([address], mtu: 1400); throw KernelInterfaceFailure.malformed }
             catch KernelInterfaceFailure.unexpected {}
         }
+        let v6 = IPAddressLiteral(rawValue: "2001:db8::10")!
+        let v6Host = Address(bytes: v6.bytes, netmask: Array(repeating: 255, count: 16))
+        let linkLocal = Address(bytes: [0xfe, 0x80] + Array(repeating: 0, count: 13) + [1],
+                                netmask: Array(repeating: 255, count: 8) + Array(repeating: 0, count: 8))
+        try Self(addresses: [host, v6Host], mtu: 1400).requireHostAddresses([address, v6], mtu: 1400)
+        try Self(addresses: [host, v6Host, linkLocal], mtu: 1400).requireHostAddresses([address, v6], mtu: 1400)
+        for invalid in [Self(addresses: [host, linkLocal], mtu: 1400),
+                        Self(addresses: [host, Address(bytes: v6.bytes, netmask: linkLocal.netmask), linkLocal], mtu: 1400)] {
+            do { try invalid.requireHostAddresses([address, v6], mtu: 1400); throw KernelInterfaceFailure.malformed }
+            catch KernelInterfaceFailure.unexpected {}
+        }
+        // Without an IPv6 address expected, a link-local address is not tolerated.
+        do { try Self(addresses: [host, linkLocal], mtu: 1400).requireHostAddresses([address], mtu: 1400); throw KernelInterfaceFailure.malformed }
+        catch KernelInterfaceFailure.unexpected {}
         do { _ = try read("invalid\0interface"); throw KernelInterfaceFailure.malformed }
         catch KernelInterfaceFailure.unavailable {}
     }

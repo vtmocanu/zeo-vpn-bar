@@ -46,6 +46,11 @@ public actor PrivilegedHelperClient {
             } catch {
                 throw PrivilegedHelperClientError.malformedResponse
             }
+            // A helper from another build may select a version this client
+            // never offered; speaking it would be a protocol never agreed to.
+            guard clientVersions.values.contains(negotiated.selectedProtocolVersion) else {
+                throw PrivilegedHelperClientError.malformedResponse
+            }
             negotiatedVersion = negotiated.selectedProtocolVersion
             return negotiated
         }
@@ -108,6 +113,7 @@ public actor PrivilegedHelperClient {
         }
         guard response.requestID == requestID else { throw PrivilegedHelperClientError.requestIDMismatch }
         guard response.operation == operation else { throw PrivilegedHelperClientError.malformedResponse }
+        try rejectRouteSliceOnly(response.body)
         return response.body
     }
 
@@ -148,6 +154,14 @@ public actor PrivilegedHelperClient {
         guard frame.requestID == requestID else {
             throw PrivilegedHelperClientError.requestIDMismatch
         }
+        try rejectRouteSliceOnly(frame.body)
         return frame
+    }
+
+    /// A route-slice-only error code is malformed outside a route-slice
+    /// session.
+    func rejectRouteSliceOnly(_ body: ResponseBody) throws {
+        guard case .failure(let error) = body, error.code.isRouteSliceOnly else { return }
+        guard PrivilegedIPCWireContract.isRouteSlice(negotiatedVersion) else { throw PrivilegedHelperClientError.malformedResponse }
     }
 }

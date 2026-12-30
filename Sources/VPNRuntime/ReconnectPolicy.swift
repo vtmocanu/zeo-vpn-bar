@@ -69,6 +69,12 @@ public enum ReconnectPolicy {
              .interfaceUnavailable, .identityUnavailable, .identityFileFailed, .launchFailed, .engineCrashed,
              .engineExited, .helperStopped, .invalidMetadata, .sessionRejected, .invalidAuthResult:
             return false
+        #if ZEOVPN_ROUTE_SLICE
+        // Lost or refused routes, or another connection in the way: trying
+        // again by itself could repeat it or fight over the routes.
+        case .networkApplyFailed, .routeSliceBusy:
+            return false
+        #endif
         }
     }
 

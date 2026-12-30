@@ -97,6 +97,8 @@ jobs:
         run: task build
       - name: Run unit tests
         run: task test
+      - name: Test publication scanner controls
+        run: task test:public-content-scanner
       - name: Self-test the privileged lanes
         run: task privileged:self-test:checks
       - name: Check public content
@@ -193,6 +195,8 @@ jobs:
           fail-on-cache-miss: true
       - name: Build modules and tests with the live XPC lane compiled in
         run: task build:live-xpc
+      - name: Run the route-slice suites with the opt-in slice compiled in
+        run: task test:route-slice
 
   thread-sanitizer:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
@@ -219,7 +223,7 @@ jobs:
           key: openconnect-stack-${{ needs.openconnect-stack.outputs.key }}
           fail-on-cache-miss: true
       # A red run with a ThreadSanitizer report is a data race: fix it, never retry it away.
-      # A red run without one is a readiness wait (30 s) that timed out under host load; investigate it.
+      # Without one, diagnose readiness timeouts or sanitizer/process stalls before any retry.
       - name: Run unit tests under Thread Sanitizer
         run: task test:tsan
 

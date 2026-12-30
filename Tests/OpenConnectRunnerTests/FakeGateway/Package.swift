@@ -11,6 +11,9 @@ let package = Package(
         .library(name: "OpenConnectRunnerTestSupport", targets: ["OpenConnectRunnerTestSupport"]),
         .library(name: "LiveFixtureGateway", targets: ["LiveFixtureGateway"]),
     ],
+    dependencies: [
+        .package(path: "../../PrivilegedLaneProtocol"),
+    ],
     targets: [
         .target(
             name: "OpenConnectRunnerTestSupport",
@@ -26,7 +29,11 @@ let package = Package(
         // parsing, the state-directory rules and the slot loop.
         .target(
             name: "LiveFixtureGateway",
-            dependencies: ["OpenConnectRunnerTestSupport"],
+            dependencies: [
+                "OpenConnectRunnerTestSupport",
+                // The strict DNS question parser, shared with the network spike.
+                .product(name: "PrivilegedLaneProtocol", package: "PrivilegedLaneProtocol"),
+            ],
             path: "LiveGateway"
         ),
     ]

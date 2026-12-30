@@ -298,6 +298,9 @@ enum UIText {
         case .notFound: return "not found"
         case .quiescing: return "helper paused"
         case .internalFailure: return "helper internal failure"
+        #if ZEOVPN_ROUTE_SLICE
+        case .routeSliceBusy: return "an incompatible connection or helper recovery is active"
+        #endif
         }
     }
 

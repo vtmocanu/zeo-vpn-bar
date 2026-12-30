@@ -38,5 +38,15 @@ int fake_gateway_stage(const fake_gateway *gateway);
 int fake_gateway_rotate_server_key(fake_gateway *gateway);
 int fake_gateway_respond(fake_gateway *gateway, const char *xml);
 int fake_gateway_respond_status(fake_gateway *gateway, int status, const char *body);
+/* In-tunnel phase: nonblocking client; each wait also watches stop_fd.
+ * recv returns bytes, 0 at end of stream, -ECANCELED on stop, -ETIMEDOUT. */
+int fake_gateway_data_phase(fake_gateway *gateway);
+int fake_gateway_data_recv(fake_gateway *gateway, unsigned char *buffer, unsigned int capacity, int timeout_ms, int stop_fd);
+/* Test seams for the in-tunnel phase: a clock offset, and a hook at point 1
+ * (ready, before the receive) and point 2 (after a send's last write). */
+void fake_gateway_test_advance_clock(int64_t milliseconds);
+void fake_gateway_test_set_hook(void (*hook)(int point));
+void fake_gateway_test_reset(void);
+int fake_gateway_data_send(fake_gateway *gateway, const unsigned char *bytes, unsigned int count, int timeout_ms, int stop_fd);
 void fake_gateway_free(fake_gateway *gateway);
 #endif

@@ -129,6 +129,16 @@ final class FakeEngineSession: EngineSession, @unchecked Sendable {
 
     func finishEvents() { continuation.finish() }
 
+    #if ZEOVPN_ROUTE_SLICE
+    private var scriptedNetwork = EngineNetworkSnapshot()
+    var networkSnapshot: EngineNetworkSnapshot { lock.withLock { scriptedNetwork } }
+    func setNetwork(_ snapshot: EngineNetworkSnapshot) { lock.withLock { scriptedNetwork = snapshot } }
+    /// Installed by `stop()` once it returns, as the real session's stop
+    /// status reads would record it.
+    private var networkAfterStop: EngineNetworkSnapshot?
+    func setNetworkAfterStop(_ snapshot: EngineNetworkSnapshot) { lock.withLock { networkAfterStop = snapshot } }
+    #endif
+
     init(
         profileID: ProfileID,
         attemptID: AttemptID,
@@ -190,6 +200,9 @@ final class FakeEngineSession: EngineSession, @unchecked Sendable {
 
     func stop() async {
         if let stopGate { await stopGate.wait() }
+        #if ZEOVPN_ROUTE_SLICE
+        lock.withLock { if let networkAfterStop { scriptedNetwork = networkAfterStop } }
+        #endif
         lock.withLock { stops += 1 }
         continuation.finish()
     }

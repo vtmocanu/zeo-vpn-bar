@@ -6,16 +6,21 @@ trap 'rm -rf "$temporary"' EXIT
 fail() { printf 'live snapshot failed: %s\n' "$1" >&2; exit 1; }
 
 validate_signing() {
-    local file="$1" line stripped count=0
+    local file="$1" line stripped team_count=0 profile_count=0
+    signing_team=''; signing_profile=''
     [[ -f "$file" && ! -L "$file" && ! -L "$(dirname "$file")" ]] || fail 'signing copy is not a regular file'
     while IFS= read -r line || [[ -n "$line" ]]; do
         stripped="${line%%//*}"
         [[ "$stripped" =~ ^[[:space:]]*$ ]] && continue
-        [[ "$stripped" =~ ^[[:space:]]*DEVELOPMENT_TEAM[[:space:]]*=[[:space:]]*[A-Z0-9]{10}[[:space:]]*$ ]] \
-            || fail 'invalid local signing grammar'
-        count=$((count + 1))
+        if [[ "$stripped" =~ ^[[:space:]]*DEVELOPMENT_TEAM[[:space:]]*=[[:space:]]*([A-Z0-9]{10})[[:space:]]*$ ]]; then
+            signing_team="${BASH_REMATCH[1]}"; team_count=$((team_count + 1))
+        elif [[ "$stripped" =~ ^[[:space:]]*ZEO_APP_PROVISIONING_PROFILE[[:space:]]*=[[:space:]]*([A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12})[[:space:]]*$ ]]; then
+            signing_profile="${BASH_REMATCH[1]}"; profile_count=$((profile_count + 1))
+        else
+            fail 'invalid local signing grammar'
+        fi
     done <"$file"
-    [[ "$count" -eq 1 ]] || fail 'invalid local signing grammar'
+    [[ "$team_count" -eq 1 && "$profile_count" -eq 1 ]] || fail 'invalid local signing grammar'
 }
 
 check_tree() {
@@ -59,6 +64,19 @@ check_tree() {
         [[ ! -L "$tree/$path" ]] || fail 'build-output directory is a symlink'
         [[ ! -e "$tree/$path" || -d "$tree/$path" ]] || fail 'build-output path is not a directory'
     done
+    # xcodebuild creates this exact directory chain inside the project bundle.
+    # Only the directories themselves are allowed: any file, symlink or other
+    # directory inside them remains an unexpected source entry.
+    for path in \
+        ZeoVPNBar.xcodeproj/project.xcworkspace \
+        ZeoVPNBar.xcodeproj/project.xcworkspace/xcshareddata \
+        ZeoVPNBar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm \
+        ZeoVPNBar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/configuration; do
+        [[ ! -L "$tree/$path" ]] || fail 'generated project directory is a symlink'
+        [[ -e "$tree/$path" ]] || continue
+        [[ -d "$tree/$path" ]] || fail 'generated project path is not a directory'
+        printf '%s\n' "$path" >>"$temporary/expected"
+    done
     # Relative patterns keep literal glob characters in the root pathname out
     # of find's pattern language.
     (cd "$tree" && find . \( -path './.build' -o -path './.swiftpm' -o -path './.deps' \) -prune -o -print0) >"$temporary/actual-entries" \
@@ -76,6 +94,21 @@ check_tree() {
 }
 
 case "${1:-}" in
+    --check-signing) [[ "$#" -eq 2 ]] || fail 'signing check requires file'; validate_signing "$2" ;;
+    # Prints the validated team and profile UUID, one per line.
+    --signing-values) [[ "$#" -eq 2 ]] || fail 'signing values require file'; validate_signing "$2"; printf '%s\n%s\n' "$signing_team" "$signing_profile" ;;
+    --copy-profile)
+        [[ "$#" -eq 3 ]] || fail 'profile copy requires signing config and destination'
+        validate_signing "$2"
+        source "$(dirname "${BASH_SOURCE[0]}")/app-integration-provisioning.sh"
+        app_profile_cache_path "$signing_profile"
+        [[ ! -e "$3" && ! -L "$3" && ! -L "$(dirname "$3")" ]] || fail 'profile destination is unsafe'
+        cp -P "$app_profile_cached" "$3" || fail 'could not freeze app provisioning profile'
+        [[ -f "$3" && ! -L "$3" ]] || fail 'profile copy is not a regular file'
+        chmod 600 "$3"
+        check_app_profile "$3" "$signing_team" "$signing_profile" "$temporary"
+        cmp -s "$app_profile_cached" "$3" || fail 'cached app provisioning changed during copy'
+        ;;
     --tree) [[ "$#" -eq 4 ]] || fail 'tree check requires repo, SHA and directory'; check_tree "$2" "$3" "$4" ;;
     --copy-signing)
         [[ "$#" -eq 3 ]] || fail 'signing copy requires source and destination'
@@ -86,10 +119,21 @@ case "${1:-}" in
         chmod 600 "$3"
         ;;
     --seal)
-        [[ "$#" -eq 3 ]] || fail 'seal requires app and signing copy'
+        [[ "$#" -eq 6 ]] || fail 'seal requires app, signing copy, frozen profile, build mode and build log'
+        [[ "$5" == normal || "$5" == route-slice ]] || fail 'seal build mode is invalid'
+        [[ -f "$6" && ! -L "$6" ]] || fail 'build log is missing or unsafe'
+        # The mode and the compiler log the verifier read are bound into the receipt.
+        printf 'mode %s\n' "$5"
+        shasum -a 256 "$6" | awk '{print "build-log " $1}'
         validate_signing "$3"
         shasum -a 256 "$3" | awk '{print "signing " $1}'
         app="$2"
+        [[ -f "$4" && ! -L "$4" && ! -L "$(dirname "$4")" ]] || fail 'frozen app profile is missing or unsafe'
+        embedded="$app/Contents/embedded.provisionprofile"
+        [[ -f "$embedded" && ! -L "$embedded" ]] || fail 'embedded app profile is missing or unsafe'
+        cmp -s "$4" "$embedded" || fail 'embedded app profile differs from frozen selected profile'
+        shasum -a 256 "$4" | awk '{print "profile " $1}'
+        shasum -a 256 "$embedded" | awk '{print "embedded-profile " $1}'
         for role in app helper runner; do
             case "$role" in
                 app) binary="$app/Contents/MacOS/ZeoVPNBar" ;;

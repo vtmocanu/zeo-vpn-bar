@@ -4,7 +4,7 @@ import Testing
 import VPNCore
 import VPNRuntime
 import Darwin
-import ProfileStore
+@testable import ProfileStore
 @testable import ZeoVPNHelperCore
 
 @Suite("Integration: real OpenConnect app-to-helper engine", .serialized,
@@ -59,6 +59,13 @@ struct OpenConnectEndToEndTests {
             #expect(gateway.sawCookie)
             #expect(world.sandbox.wire.exchanges.contains { $0.operation == .engineStart })
             #expect(world.sandbox.wire.exchanges.contains { $0.operation == .engineStatus })
+            #if ZEOVPN_ROUTE_SLICE
+            // The pushed include is applied on the tunnel's own interface.
+            let routes = try #require(world.routes)
+            let tunnelIndex = try #require(IntegrationInterfacePresence.index(of: interface.name.rawValue))
+            #expect(routes.rows.contains { $0.prefix.rawValue == EngineGateway.routeSliceInclude
+                && $0.interfaceIndex == tunnelIndex })
+            #endif
             await world.coordinator.disconnect(profileID: world.profileID)
             try #require(await eventually {
                 await world.coordinator.state(of: world.profileID) == .disconnected
@@ -68,6 +75,11 @@ struct OpenConnectEndToEndTests {
             #expect(world.processes.unknownPIDPolls.isEmpty)
             #expect(!world.sandbox.coordinator.isQuarantined(34_000))
             #expect(world.sandbox.health.activeLeaseCount == 0)
+            #if ZEOVPN_ROUTE_SLICE
+            // Tunnel routes go with their interface (NetworkOwnership); the
+            // release proved the interface absent before reporting done.
+            #expect(routes.rows.isEmpty, "Routes left after teardown: \(routes.rows)")
+            #endif
             try gateway.finish()
             try SentinelScanner.check(try await logs.finish(), absent: [
                 Data(EngineGateway.password.utf8), Data(EngineGateway.cookie.utf8),
@@ -243,9 +255,53 @@ struct OpenConnectEndToEndTests {
             world.processes.activeCount == 0 && world.interfaces.opened.allSatisfy(\.isClosed)
         })
         #expect(world.processes.unknownPIDPolls.isEmpty)
+        try await Self.finishInvalidatedConnection(world, gateway: gateway)
+    }
+
+    private static func finishInvalidatedConnection(
+        _ world: OpenConnectRuntimeStack, gateway: EngineGateway,
+        beforeDisconnect: @Sendable () -> Void = {}, beforeAudit: @Sendable () -> Void = {}
+    ) async throws {
+        func disconnect() async {
+            beforeDisconnect()
+            await world.coordinator.disconnect(profileID: world.profileID)
+        }
+        await disconnect()
+        beforeAudit()
         try await world.auditSentinels()
         try gateway.finish()
-        await world.coordinator.disconnect(profileID: world.profileID)
+    }
+
+    @Test("connection invalidation audits only after cleanup persistence finishes")
+    func connectionInvalidationAuditWaitsForPersistence() async throws {
+        let gate = CleanupAuditWriteGate()
+        let gateway = try EngineGateway()
+        let world = try await OpenConnectRuntimeStack.make(gateway: gateway, makeProfileStore: { paths in
+            ProfileStore(paths: paths, migrators: [], writer: AtomicFileWriter(failureHook: gate.observe))
+        })
+        defer { gate.open(); world.processes.cleanUp() }
+        gateway.start()
+        _ = try await Self.connected(world)
+        gate.arm()
+        world.sandbox.router.connectionInvalidated()
+        try #require(await eventually {
+            world.processes.activeCount == 0 && world.interfaces.opened.allSatisfy(\.isClosed)
+        })
+        try #require(await eventually { gate.arrived })
+        #expect(!gate.renamed)
+
+        try await Self.finishInvalidatedConnection(world, gateway: gateway, beforeDisconnect: {
+            #expect(!gate.auditStarted, "Stopped helper resources do not imply quiescent persistence")
+            #expect(!gate.renamed)
+            gate.recordFinalizationStart()
+            gate.open()
+        }, beforeAudit: {
+            gate.recordAuditStart()
+            #expect(gate.finalizationStarted, "The disconnect barrier must precede the full audit")
+            #expect(gate.renamed, "Persistence must finish before the full audit starts")
+        })
+        #expect(gate.auditStarted && gate.renamed)
+        #expect(world.processes.unknownPIDPolls.isEmpty)
     }
 
     @Test("a transport refusal tries the next endpoint and reaches a real helper tunnel")
@@ -299,5 +355,52 @@ struct OpenConnectEndToEndTests {
         try await Self.clean(world)
         #expect(world.interfaces.opened.allSatisfy { $0.isClosed })
         try gateway.finish()
+    }
+}
+
+/// Pauses only the armed cleanup write; every wait remains bounded and teardown
+/// releases it even when a readiness assertion fails.
+private final class CleanupAuditWriteGate: @unchecked Sendable {
+    private enum Failure: Error { case timedOut }
+    private let condition = NSCondition()
+    private var armed = false
+    private var arrivedValue = false
+    private var released = false
+    private var renamedValue = false
+    private var finalizationStartedValue = false
+    private var auditStartedValue = false
+
+    var arrived: Bool { condition.withLock { arrivedValue } }
+    var renamed: Bool { condition.withLock { renamedValue } }
+    var finalizationStarted: Bool { condition.withLock { finalizationStartedValue } }
+    var auditStarted: Bool { condition.withLock { auditStartedValue } }
+
+    func arm() { condition.withLock { armed = true } }
+    func recordFinalizationStart() { condition.withLock { finalizationStartedValue = true } }
+    func recordAuditStart() { condition.withLock { auditStartedValue = true } }
+    func open() {
+        condition.withLock {
+            released = true
+            condition.broadcast()
+        }
+    }
+
+    func observe(_ phase: AtomicFileWriter.Phase) throws {
+        condition.lock()
+        defer { condition.unlock() }
+        guard armed else { return }
+        switch phase {
+        case .afterTempWrite:
+            arrivedValue = true
+            let deadline = Date().addingTimeInterval(30)
+            while !released {
+                guard condition.wait(until: deadline) else { throw Failure.timedOut }
+            }
+        case .afterRename:
+            renamedValue = true
+            armed = false
+        case .beforeRename:
+            break
+        }
     }
 }

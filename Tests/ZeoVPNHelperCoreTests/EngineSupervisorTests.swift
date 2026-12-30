@@ -17,21 +17,29 @@ struct EngineFixture {
     let harness: EngineHarness
     let coordinator: LeaseCoordinator
     var supervisor: EngineSupervisor { coordinator.engineSupervisor }
-    let connection = EngineConnectionToken()
+    let connection = EngineConnectionToken(uid: 501)
 
-    init(stopTimeout: Duration = .milliseconds(200), clock: TestClock? = nil) throws {
+    init(stopTimeout: Duration = .milliseconds(200), clock: TestClock? = nil, networkApplyTimeout: Duration = .seconds(10),
+         repointsEnabled: Bool? = false, publicationProbe: (@Sendable () -> Void)? = nil,
+         configure: ((inout EngineEnvironment) -> Void)? = nil) throws {
         sandbox = try LeaseStoreSandbox()
         harness = EngineHarness()
         var now: (@Sendable () -> ContinuousClock.Instant)?
         if let clock {
             now = { clock.now }
         }
+        var environment = harness.environment(stopTimeout: stopTimeout, now: now)
+        environment.networkApplyTimeout = networkApplyTimeout
+        // Nil keeps the production default.
+        if let repointsEnabled { environment.networkRepointsEnabled = repointsEnabled }
+        environment.routePublicationProbe = publicationProbe
+        configure?(&environment)
         coordinator = LeaseCoordinator(
             root: sandbox.root,
             expectedOwnerUID: getuid(),
             random: sandbox.random,
             fileSystem: sandbox.fileSystem,
-            engineEnvironment: harness.environment(stopTimeout: stopTimeout, now: now)
+            engineEnvironment: environment
         )
     }
 
@@ -83,11 +91,13 @@ struct EngineFixture {
 
     /// Starts an engine and brings it up.
     func startUp(_ lease: CreatedLease, _ profile: ProfileID, _ attemptID: AttemptID, address: String = "198.51.100.10") async throws -> FakeRunner {
+        // The new runner's index, read before `start` can register it.
+        let index = harness.processes.launches.count
         guard case .success = try start(lease, profile, attemptID) else {
             Issue.record("start refused")
             throw LeaseTestError.unexpectedBody
         }
-        let runner = try #require(await launchedRunner(harness.processes.launches.count))
+        let runner = try #require(await launchedRunner(index))
         _ = await eventually { runner.sentCommands.contains("tunnelStart") }
         runner.push(.tlsConnected)
         runner.push(.up(try metadata(ipv4: address)))

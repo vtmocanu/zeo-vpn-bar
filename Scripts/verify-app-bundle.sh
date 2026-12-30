@@ -2,6 +2,8 @@
 set -euo pipefail
 
 adhoc_marker='ZEOVPN-ADHOC-RUNNER-VERIFIER-v1'
+# Only a route-slice signed live run may carry this; see verify-signed-artifacts.sh.
+route_slice_marker='ZEOVPN-ROUTE-SLICE-BUILD-v1'
 
 fail() {
     printf 'bundle verification failed: %s\n' "$1" >&2
@@ -37,6 +39,15 @@ if [[ "${1:-}" == '--release-package' ]]; then
     exit 0
 fi
 
+# `--route-slice` (first): a PRD #4 route-slice bundle, which must carry the
+# route-slice marker in every app and helper slice. Only the signed live
+# verifier passes it, for a run recorded in route-slice mode; every other
+# caller gets the default, which refuses the marker.
+route_slice=NO
+if [[ "${1:-}" == '--route-slice' ]]; then
+    route_slice=YES
+    shift
+fi
 signature_mode='unsigned'
 expected_team_id=''
 if [[ "${1:-}" == '--signed' ]]; then
@@ -325,6 +336,14 @@ done
 for absent in PrivilegedHelperClient SystemKeychainBackend; do
     require_slice_strings "$cli" "$absent" ControlSocketClient
 done
+# Every slice embeds its identifier in an Info.plist section: codesign takes
+# the identifier from it, and without it names the signature after the file.
+# Checked in every mode, so an unsigned build catches its loss.
+for arch in arm64 x86_64; do
+    embedded_id="$(otool -arch "$arch" -X -P "$cli" 2>/dev/null | plutil -extract CFBundleIdentifier raw -o - - 2>/dev/null)" \
+        || embedded_id=''
+    [[ "$embedded_id" == "$cli_id" ]] || fail "command-line tool $arch slice does not embed identifier $cli_id"
+done
 
 # The licence inventory and texts ship verbatim.
 bundled_licenses="$app/Contents/Resources/ThirdPartyLicenses"
@@ -348,5 +367,12 @@ else
 fi
 require_slice_strings "$app_executable" InMemoryCredentialBackend "${app_controls[@]}"
 require_slice_strings "$helper" InMemoryCredentialBackend "${helper_controls[@]}"
+if [[ "$route_slice" == YES ]]; then
+    require_slice_strings "$app_executable" InMemoryCredentialBackend "$route_slice_marker"
+    require_slice_strings "$helper" InMemoryCredentialBackend "$route_slice_marker"
+else
+    require_slice_strings "$app_executable" "$route_slice_marker" SystemKeychainBackend
+    require_slice_strings "$helper" "$route_slice_marker" LeaseCoordinator
+fi
 
-printf '%s\n' 'Bundle verification passed.'
+printf '%s\n' "Bundle verification passed (route slice: $route_slice)."

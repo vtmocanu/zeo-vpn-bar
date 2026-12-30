@@ -89,7 +89,7 @@ func emittedStatesErrorsAndFilesCarryNoSecretsOrNames() async throws {
     h.backend.setWriteFailure(-25308)
     sessionA.emit(.authenticated)
     sessionA.emit(.connected)
-    #expect(await h.awaitState(a.id) { $0 == .connectedWithPersistenceWarning(attemptA, slots: [login]) })
+    #expect(await h.awaitState(a.id) { $0 == .connectedWithPersistenceWarning(attemptA, slots: [login: -25308]) })
     h.backend.setWriteFailure(nil)
     h.helper.scriptRemove(.failed(.protocolError(.quiescing)))
     await h.coordinator.disconnect(profileID: a.id)

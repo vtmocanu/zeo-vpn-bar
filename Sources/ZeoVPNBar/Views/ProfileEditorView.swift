@@ -39,6 +39,7 @@ struct ProfileEditorView: View {
     /// Called with the saved profile when Save and connect succeeds.
     private let onSaveAndConnect: (ProfileID) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(QuitSheet.self) private var quitSheet: QuitSheet?
 
     init(editor: ProfileEditor, tab: ProfileEditorTab = .general,
          onSaveAndConnect: @escaping (ProfileID) -> Void = { _ in }) {
@@ -72,6 +73,9 @@ struct ProfileEditorView: View {
         }
         .frame(minWidth: 620, idealWidth: 720, minHeight: 480, idealHeight: 680)
         .interactiveDismissDisabled(editor.saving)
+        .onChange(of: editor.hasUnsavedChanges || !certificatePassphrase.isEmpty, initial: true) { _, unsaved in
+            quitSheet?.hasUnsavedChanges = unsaved
+        }
         .onChange(of: editor.pendingCertificateFile) { _, file in
             if file != nil { certificatePassphraseFocused = true }
         }

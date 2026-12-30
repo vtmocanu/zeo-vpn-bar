@@ -2,6 +2,6 @@ import EngineRunnerProtocol
 import Testing
 
 @Test
-func runnerFrameVersionIsOne() {
-    #expect(EngineRunnerProtocolContract.frameVersion == 1)
+func runnerFrameVersionIsTwo() {
+    #expect(EngineRunnerProtocolContract.frameVersion == 2)
 }

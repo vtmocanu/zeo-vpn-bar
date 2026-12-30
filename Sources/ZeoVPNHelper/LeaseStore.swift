@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import PrivilegedIPC
+import FixtureDNSRecord
 
 /// The helper's on-disk lease state beneath one compiled-in root.
 ///
@@ -124,6 +125,108 @@ final class LeaseStore {
         guard let status else { return false }
         return status.isDirectory && status.ownerUID == owner && status.permissions & 0o077 == 0
     }
+
+    // MARK: Fixture DNS activation
+
+    #if ZEOVPN_ROUTE_SLICE
+    static let fixtureDirectoryName = "fixture-dns"
+    static let fixtureActivationName = "activation.json"
+    static let pilotDirectoryName = "dns-pilot"
+    static let pilotGrantName = "grant.json"
+
+    /// The activation file's bytes, read relative to the kept root: the
+    /// directory must be a private directory of the store's owner, the file a
+    /// regular `0600` file of that owner with one link. Only a missing
+    /// directory or file is `.absent`; anything else is a refusal.
+    func readFixtureActivation() -> FixtureActivationFile {
+        readPrivateRecord(directory: Self.fixtureDirectoryName, name: Self.fixtureActivationName, limit: FixtureDNSActivation.maximumBytes)
+    }
+
+    /// The DNS pilot grant's bytes, under the same checks. Nil when its
+    /// directory does not exist: the pilot was never armed on this Mac.
+    func readPilotGrant() -> FixtureActivationFile? {
+        do {
+            guard try fileSystem.status(in: rootFD, name: Self.pilotDirectoryName) != nil else { return nil }
+        } catch { return .refused(.io) }
+        return readPrivateRecord(directory: Self.pilotDirectoryName, name: Self.pilotGrantName, limit: DNSPilotGrant.maximumBytes)
+    }
+
+    /// Replaces one profile's proposal atomically. Only into the existing,
+    /// private pilot directory: the helper never arms the pilot itself.
+    /// Runs in the network section, so it never waits: while the
+    /// administrator's command holds the directory it leaves nothing.
+    /// False when nothing was committed.
+    func writePilotProposal(_ proposal: DNSPilotProposal) -> Bool {
+        let name = DNSPilotProposal.fileName(for: proposal.subject.profileID.rawValue), temporary = name + ".new"
+        guard let data = try? proposal.encoded(), data.count <= DNSPilotProposal.maximumBytes,
+              let directory = try? fileSystem.openDirectory(in: rootFD, name: Self.pilotDirectoryName) else { return false }
+        defer { fileSystem.close(directory) }
+        guard Self.isPrivateDirectory(try? fileSystem.status(of: directory), owner: expectedOwnerUID),
+              fileSystem.tryLock(directory) else { return false }
+        try? fileSystem.removeFile(in: directory, name: temporary)
+        guard let fd = try? fileSystem.createFile(in: directory, name: temporary, mode: Self.fileMode) else { return false }
+        do {
+            defer { fileSystem.close(fd) }
+            try data.withUnsafeBytes { try fileSystem.write(fd, bytes: $0) }
+            try fileSystem.synchronize(fd)
+            try fileSystem.rename(in: directory, from: temporary, to: name)
+        } catch {
+            try? fileSystem.removeFile(in: directory, name: temporary)
+            return false
+        }
+        return true
+    }
+
+    private func readPrivateRecord(directory directoryName: String, name: String, limit: Int) -> FixtureActivationFile {
+        let directory: Int32
+        do {
+            directory = try fileSystem.openDirectory(in: rootFD, name: directoryName)
+        } catch let error as LeaseFileSystemError where error.code == ENOENT {
+            return .absent
+        } catch let error as LeaseFileSystemError where error.code == ENOTDIR || error.code == ELOOP {
+            return .refused(.wrongType)
+        } catch {
+            return .refused(.io)
+        }
+        defer { fileSystem.close(directory) }
+        guard let directoryStatus = try? fileSystem.status(of: directory) else { return .refused(.io) }
+        guard directoryStatus.isDirectory else { return .refused(.wrongType) }
+        guard directoryStatus.ownerUID == expectedOwnerUID else { return .refused(.wrongOwner) }
+        guard directoryStatus.permissions & 0o077 == 0 else { return .refused(.wrongMode) }
+        let fd: Int32
+        do {
+            guard let opened = try fileSystem.openFileForReading(in: directory, name: name) else { return .absent }
+            fd = opened
+        } catch let error as LeaseFileSystemError where error.code == ELOOP {
+            return .refused(.wrongType)
+        } catch {
+            return .refused(.io)
+        }
+        defer { fileSystem.close(fd) }
+        guard let status = try? fileSystem.status(of: fd) else { return .refused(.io) }
+        guard status.isRegularFile else { return .refused(.wrongType) }
+        guard status.ownerUID == expectedOwnerUID else { return .refused(.wrongOwner) }
+        guard status.permissions == Self.fileMode else { return .refused(.wrongMode) }
+        guard status.linkCount == 1 else { return .refused(.linked) }
+        var collected = Data()
+        var chunk = [UInt8](repeating: 0, count: limit + 1)
+        while true {
+            let wanted = limit + 1 - collected.count
+            let count: Int
+            do {
+                count = try chunk.withUnsafeMutableBytes {
+                    try fileSystem.read(fd, into: UnsafeMutableRawBufferPointer(rebasing: $0[0..<wanted]))
+                }
+            } catch {
+                return .refused(.io)
+            }
+            if count == 0 { break }
+            collected.append(contentsOf: chunk[0..<count])
+            if collected.count > limit { return .refused(.tooLarge) }
+        }
+        return .bytes(collected)
+    }
+    #endif
 
     // MARK: Journal
 

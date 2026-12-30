@@ -3,6 +3,9 @@ import Foundation
 import PrivilegedIPC
 import PrivilegedIPCCodec
 import VPNCore
+#if ZEOVPN_ROUTE_SLICE
+import FixtureDNSRecord
+#endif
 
 /// The helper's lease and lifecycle coordinator.
 ///
@@ -69,6 +72,29 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
     private var leases: [TrackedLease] = []
     private var tombstones: [LeaseJournalSnapshot.Tombstone] = []
     private var quarantinedIdentities: [UInt32] = []
+    /// Engines whose teardown or protection cleanup is unproven, by lease
+    /// and attempt. Memory only; the journal records stay authoritative.
+    private var cleanupPending: Set<String> = []
+    /// Route-slice builds refuse new engines and reactivation while any
+    /// engine's cleanup is pending ("trusted cleanup pending").
+    private var trustedCleanupPending: Bool {
+        #if ZEOVPN_ROUTE_SLICE
+        !cleanupPending.isEmpty
+        #else
+        false
+        #endif
+    }
+    /// Route-slice builds re-check the mode under the reservation lock, so
+    /// an unregister that begins after the lease check still refuses the
+    /// engine. Other builds keep the existing behaviour.
+    private static var reservationIgnoresMode: Bool {
+        #if ZEOVPN_ROUTE_SLICE
+        false
+        #else
+        true
+        #endif
+    }
+    private static func pendingKey(_ leaseID: LeaseID, _ attemptID: AttemptID) -> String { leaseID.rawValue + "|" + attemptID.rawValue }
     /// Created before the journal is loaded; it never holds its own lock
     /// while calling back here.
     let engineSupervisor: EngineSupervisor
@@ -159,6 +185,11 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
                 engine: $0.engine
             )
         }
+        #if ZEOVPN_ROUTE_SLICE
+        // Every engine left by the previous helper is pending until its
+        // record is cleared, before anything is served.
+        cleanupPending = Set(leases.compactMap { lease in lease.engine.map { Self.pendingKey(lease.leaseID, $0.attemptID) } })
+        #endif
         // The previous helper's engines: tear them down and sweep the
         // reserved range before anything is served.
         engineSupervisor.recoverAtStartup(journaled: leases.compactMap { lease in
@@ -169,6 +200,9 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         for leaseID in leases.filter({ $0.phase == .removing }).map(\.leaseID) {
             _ = remove(leaseID: leaseID, in: store)
         }
+        #if ZEOVPN_ROUTE_SLICE
+        engineSupervisor.checkUnrecordedResolverKeys()
+        #endif
     }
 
     private func degrade(_ store: LeaseStore) {
@@ -195,7 +229,7 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
             count = 0
         }
         let clamped = UInt16(min(count, Self.maximumLeases))
-        let reportedMode: HelperMode = isOperational && mode == .active ? .active : .quiescing
+        let reportedMode: HelperMode = isOperational && mode == .active && !trustedCleanupPending ? .active : .quiescing
         if let health = try? HealthResult(
             mode: reportedMode,
             buildVersion: HelperBuildMetadata.buildVersion,
@@ -453,7 +487,7 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
     }
 
     private func cancelUnregister() -> ResponseBody {
-        guard let store = operationalStore() else { return failure(.quiescing) }
+        guard let store = operationalStore(), !trustedCleanupPending else { return failure(.quiescing) }
         guard mode == .quiescing else {
             return success(PayloadEncoders.cancelUnregisterResultPayload(CancelUnregisterResult(outcome: .alreadyActive)))
         }
@@ -529,6 +563,35 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         guard tombstones.count > Self.maximumTombstones else { return nil }
         return tombstones.removeFirst()
     }
+
+    #if ZEOVPN_ROUTE_SLICE
+    /// M3 D2c-1: the fixture DNS activation as it stands now. Read fresh on
+    /// every call; a degraded or unverified store is refused even when the
+    /// file itself is valid.
+    func fixtureActivation(now: Int64, probe: any FixtureOwnerProbe) -> FixtureActivationRead {
+        let file: FixtureActivationFile
+        lock.lock()
+        if isOperational, let store { file = store.readFixtureActivation() } else { file = .refused(.degraded) }
+        lock.unlock()
+        return FixtureActivationRead.evaluate(file, now: now, probe: probe)
+    }
+
+    /// The DNS pilot grant as it stands now, under the same rules.
+    func pilotGrant(now: Int64) -> PilotGrantRead {
+        let file: FixtureActivationFile?
+        lock.lock()
+        if isOperational, let store { file = store.readPilotGrant() } else { file = .refused(.degraded) }
+        lock.unlock()
+        return PilotGrantRead.evaluate(file, now: now)
+    }
+
+    func proposePilot(_ proposal: DNSPilotProposal) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard isOperational, let store else { return false }
+        return store.writePilotProposal(proposal)
+    }
+    #endif
 
     // MARK: Helpers
 
@@ -607,7 +670,7 @@ extension LeaseCoordinator: EngineLeaseLedger {
         else {
             return .notFound
         }
-        return .valid(acceptingStarts: mode == .active)
+        return .valid(acceptingStarts: mode == .active && !trustedCleanupPending)
     }
 
     func occupiedEngineResources() -> (units: Set<Int>, identities: Set<UInt32>) {
@@ -623,13 +686,14 @@ extension LeaseCoordinator: EngineLeaseLedger {
     func reserveEngine(_ intent: EngineIntent) -> EngineReservation {
         lock.lock()
         defer { lock.unlock() }
-        guard let store = operationalStore(),
+        guard let store = operationalStore(), !trustedCleanupPending, Self.reservationIgnoresMode || mode == .active,
               let index = leases.firstIndex(where: { $0.leaseID == intent.leaseID }),
               leases[index].phase == .active
         else {
             return .leaseUnavailable
         }
-        if let existing = leases[index].engine, existing.attemptID != intent.attemptID || existing.process != nil {
+        if let existing = leases[index].engine,
+           existing.attemptID != intent.attemptID || existing.process != nil || existing.holdsNetworkState {
             return .leaseUnavailable
         }
         let others = leases.enumerated().filter { $0.offset != index }.compactMap(\.element.engine)
@@ -695,13 +759,158 @@ extension LeaseCoordinator: EngineLeaseLedger {
         return (try? store.removeEngineIdentityFile(leaseID)) != nil
     }
 
-    func clearEngine(leaseID: LeaseID, attemptID: AttemptID, quarantining uid: UInt32?) -> Bool {
+    func updateProtectionRoutes(leaseID: LeaseID, attemptID: AttemptID, routes: [LeaseJournalSnapshot.ProtectionRoute]) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         guard let store = operationalStore(),
               let index = leases.firstIndex(where: { $0.leaseID == leaseID }),
               let previous = leases[index].engine,
               previous.attemptID == attemptID
+        else {
+            return false
+        }
+        // Production encoding does not validate, so the proposed journal is
+        // validated here exactly as the decoder will (per-engine bounds and
+        // keys, journal-wide key uniqueness) and never written otherwise.
+        // Only the protection list is replaced: resolver and guard records
+        // (schema v6) stay, so a route update never drops owed DNS cleanup.
+        var network = previous.network ?? .init(protectionRoutes: [])
+        network.protectionRoutes = routes
+        let replacement: LeaseJournalSnapshot.Network? = routes.isEmpty && !network.carriesDNS ? nil : network
+        var proposed = snapshot()
+        proposed.leases[index].engine?.network = replacement
+        guard (try? LeaseJournalCodec.validate(proposed)) != nil else { return false }
+        leases[index].engine?.network = replacement
+        guard persist(store) else {
+            leases[index].engine = previous
+            return false
+        }
+        return true
+    }
+
+    /// M3 D1: replaces one engine's resolver and guard records (schema v6),
+    /// keeping its protection routes. Nil clears a member; a caller clears one
+    /// only on a verified outcome (the resolver proven absent or removed by its
+    /// live session, the guard proven absent after its delete). Validated
+    /// exactly as the decoder will validate a v6 file, then persisted; builds
+    /// that cannot write v6 refuse and nothing changes.
+    func updateDNSRecords(leaseID: LeaseID, attemptID: AttemptID, resolvers: [LeaseJournalSnapshot.Resolver]?,
+                          guards: [LeaseJournalSnapshot.Guard]?) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let store = operationalStore(),
+              let index = leases.firstIndex(where: { $0.leaseID == leaseID }),
+              let previous = leases[index].engine,
+              previous.attemptID == attemptID
+        else {
+            return false
+        }
+        var network = previous.network ?? .init(protectionRoutes: [])
+        network.resolvers = resolvers
+        network.guards = guards
+        let replacement: LeaseJournalSnapshot.Network? = network.protectionRoutes.isEmpty && !network.carriesDNS ? nil : network
+        var proposed = snapshot()
+        proposed.leases[index].engine?.network = replacement
+        if replacement?.carriesDNS == true { proposed.schemaVersion = 6 }
+        guard (try? LeaseJournalCodec.validate(proposed)) != nil else { return false }
+        leases[index].engine?.network = replacement
+        guard persist(store) else {
+            leases[index].engine = previous
+            return false
+        }
+        return true
+    }
+
+    func transferProtectionRoute(key: String, from source: LeaseID, attempt sourceAttempt: AttemptID,
+                                 to target: LeaseID, attempt targetAttempt: AttemptID) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let store = operationalStore(),
+              leases.first(where: { $0.leaseID == source })?.engine?.attemptID == sourceAttempt,
+              leases.first(where: { $0.leaseID == target })?.engine?.attemptID == targetAttempt,
+              let moved = try? snapshot().transferringProtectionRoute(key: key, from: source, to: target)
+        else {
+            return false
+        }
+        // `snapshot()` keeps the tracked order, so the engines map back by index.
+        let previous = leases.map(\.engine)
+        for index in leases.indices { leases[index].engine = moved.leases[index].engine }
+        guard persist(store) else {
+            for index in leases.indices { leases[index].engine = previous[index] }
+            return false
+        }
+        return true
+    }
+
+    func protectionRoutes(leaseID: LeaseID, attemptID: AttemptID) -> [LeaseJournalSnapshot.ProtectionRoute] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let engine = leases.first(where: { $0.leaseID == leaseID })?.engine, engine.attemptID == attemptID else { return [] }
+        return engine.network?.protectionRoutes ?? []
+    }
+
+    func dnsRecords(leaseID: LeaseID, attemptID: AttemptID) -> DNSRecordsRead {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let engine = leases.first(where: { $0.leaseID == leaseID })?.engine, engine.attemptID == attemptID else {
+            return .attemptMismatch
+        }
+        return ResolverJournalMapping.read(engine.network)
+    }
+
+    #if ZEOVPN_ROUTE_SLICE
+    func dnsGuardPrefixes(excludingLease leaseID: LeaseID) -> [IPPrefix] {
+        lock.lock()
+        defer { lock.unlock() }
+        return leases.filter { $0.leaseID != leaseID }
+            .flatMap { $0.engine?.network?.guards ?? [] }.compactMap { IPPrefix(rawValue: $0.prefix) }
+    }
+
+    func dnsResolverLeases(excludingLease leaseID: LeaseID) -> [LeaseID: AttemptID] {
+        lock.lock()
+        defer { lock.unlock() }
+        var held: [LeaseID: AttemptID] = [:]
+        for lease in leases where lease.leaseID != leaseID {
+            guard let engine = lease.engine, !(engine.network?.resolvers ?? []).isEmpty else { continue }
+            held[lease.leaseID] = engine.attemptID
+        }
+        return held
+    }
+    #endif
+
+    func allProtectionRoutes() -> [LeaseJournalSnapshot.ProtectionRoute] {
+        lock.lock()
+        defer { lock.unlock() }
+        return leases.flatMap { $0.engine?.network?.protectionRoutes ?? [] }
+    }
+
+    func journaledAttempt(leaseID: LeaseID) -> AttemptID? {
+        lock.lock()
+        defer { lock.unlock() }
+        return leases.first(where: { $0.leaseID == leaseID })?.engine?.attemptID
+    }
+
+    func journaledEngines() -> [(leaseID: LeaseID, attemptID: AttemptID, interfaceUnit: Int)] {
+        lock.lock()
+        defer { lock.unlock() }
+        return leases.compactMap { lease in lease.engine.map { (lease.leaseID, $0.attemptID, $0.interfaceUnit) } }
+    }
+
+    func markCleanupPending(leaseID: LeaseID, attemptID: AttemptID) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard leases.first(where: { $0.leaseID == leaseID })?.engine?.attemptID == attemptID else { return }
+        cleanupPending.insert(Self.pendingKey(leaseID, attemptID))
+    }
+
+    func clearEngine(leaseID: LeaseID, attemptID: AttemptID, quarantining uid: UInt32?) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let store = operationalStore(),
+              let index = leases.firstIndex(where: { $0.leaseID == leaseID }),
+              let previous = leases[index].engine,
+              previous.attemptID == attemptID,
+              !previous.holdsNetworkState
         else {
             return false
         }
@@ -715,6 +924,7 @@ extension LeaseCoordinator: EngineLeaseLedger {
             quarantinedIdentities = previousQuarantine
             return false
         }
+        cleanupPending.remove(Self.pendingKey(leaseID, attemptID))
         return true
     }
 

@@ -15,6 +15,9 @@ struct ProfileDetailView: View {
         ProfileStatusDisplay.current(model.connectionDetails[profile.id], for: state)
     }
 
+    /// Display names by profile, for a route another profile holds.
+    private var profileNames: [ProfileID: String] { RouteOwnerNames.of(model.profiles) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             header
@@ -22,10 +25,16 @@ struct ProfileDetailView: View {
                 .background(ProfilePageProbe(model: model, profileID: profile.id, state: state))
             CertificateWarningView(warning: model.certificateWarning(for: profile))
             if let details {
-                let display = ConnectionDetailsDisplay(details)
+                let display = ConnectionDetailsDisplay(details, profileNames: profileNames)
                 ConnectionDetailsView(details: display)
                 DiagnosticsView(lines: display.diagnostics).pageCard()
             }
+            #if ZEOVPN_ROUTE_SLICE
+            // Read from the model: `details` is nil once the attempt ended.
+            if let last = model.connectionDetails[profile.id], last.attemptID == nil, let ended = last.endedNetwork {
+                EndedRouteView(ended: EndedRouteDisplay(ended, profileNames: profileNames)).pageCard()
+            }
+            #endif
             CredentialsSection(model: model, profileID: profile.id)
             Button("Delete…", role: .destructive) { confirmingDelete = true }
                 .disabled(model.profileEditingBlock != nil)

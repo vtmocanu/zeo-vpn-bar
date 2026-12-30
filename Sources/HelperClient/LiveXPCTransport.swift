@@ -51,7 +51,11 @@ public enum HelperRegistration {
 public final class LiveXPCTransport: PrivilegedIPCTransport, @unchecked Sendable {
     private let connection: NSXPCConnection
 
-    public init(helperRequirement: ValidatedPeerCodeSigningRequirement) {
+    /// `invalidated` is called once the connection can no longer be used.
+    public init(
+        helperRequirement: ValidatedPeerCodeSigningRequirement,
+        invalidated: @escaping @Sendable () -> Void
+    ) {
         connection = NSXPCConnection(
             machServiceName: PeerCodeSigningRequirements.machServiceName,
             options: .privileged
@@ -60,6 +64,7 @@ public final class LiveXPCTransport: PrivilegedIPCTransport, @unchecked Sendable
         // Require the signed helper identity before activation. The setter only
         // accepts the pre-validated requirement value.
         connection.setCodeSigningRequirement(helperRequirement.value)
+        connection.invalidationHandler = invalidated
         connection.resume()
     }
 

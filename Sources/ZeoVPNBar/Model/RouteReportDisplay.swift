@@ -1,0 +1,185 @@
+#if ZEOVPN_ROUTE_SLICE
+import PrivilegedIPC
+import VPNCore
+import VPNRuntime
+
+/// Route-only slice: what the helper's route plan does, as fixed text. Every
+/// value comes from closed tokens, counts and canonical prefixes, except an
+/// owner skip's profile name, which comes from the app's own profile store
+/// (sanitized and capped), never from the helper.
+struct RouteReportDisplay: Equatable, Sendable {
+    /// "Routes applied: …" while up; "Last attempt applied: …" once ended.
+    let applied: String
+    let skipped: [String]
+    /// Only when the helper sent no DNS state: the metadata counts alone.
+    let dnsNotApplied: String?
+    let dnsState: String?
+    /// Pushed servers and domains the helper left out, with its reasons.
+    let dnsSkipped: [String]
+    let failure: String?
+
+    /// `profileNames` maps profile IDs to the store's display names; an owner
+    /// skip whose profile is not there reads "used by another profile".
+    init(_ report: EngineNetworkReport, ended: Bool, profileNames: [ProfileID: String] = [:]) {
+        let counts = Self.plural(Int(report.installedRouteCount), "tunnel route") + ", "
+            + Self.plural(Int(report.protectionRouteCount), "protection route") + ", "
+            + Self.plural(Int(report.reusedHostRouteCount), "reused host route")
+        applied = (ended ? "Last attempt applied: " : "Routes applied: ") + counts
+        var skipped = report.skipped.map { $0.prefix.rawValue + ": " + Self.reason($0, profileNames: profileNames) }
+        if report.skippedOverflow > 0 { skipped.append("and \(report.skippedOverflow) more skipped") }
+        self.skipped = skipped
+        let servers = Int(report.dnsServersNotApplied), domains = Int(report.dnsDomainsNotApplied)
+        dnsNotApplied = report.dns != nil || servers + domains == 0 ? nil
+            : "DNS not applied: " + Self.plural(servers, "server") + ", " + Self.plural(domains, "domain")
+        dnsState = report.dns.map { Self.dnsState($0, plan: report.dnsPlan, hold: report.dnsHold, ended: ended) }
+        dnsSkipped = (report.dnsPlan?.skippedServers ?? []).map { $0.server.rawValue + ": " + Self.reason($0.reason) }
+            + report.dnsSkippedDomains.map { Self.domainText($0.domain) + ": " + Self.reason($0.reason) }
+        // Neutral: the failure may follow a successful apply (a reconnect).
+        failure = report.failure.map { "Route plan failed: " + Self.failure($0) }
+    }
+
+    static let maximumProfileNameCharacters = 64
+
+    /// Only a live `configured` calls its plan configured; once the attempt
+    /// ended it is what was last seen. The failure and cleanup states show
+    /// their plan as the last attempt.
+    static func dnsState(_ state: EngineNetworkReport.DNSState, plan: EngineNetworkReport.DNSPlan? = nil,
+                         hold: EngineNetworkReport.DNSHold? = nil, ended: Bool = false) -> String {
+        let label = switch state {
+        case .publicationHeld: "DNS held: " + (hold.map(Self.reason) ?? "pushed DNS is not published in this build")
+        case .notApplied: "DNS not applied"
+        case .configured: ended ? "DNS last seen configured" : "DNS configured"
+        case .failed: "DNS failed"
+        case .failedCleanupPending: "DNS failed · cleanup pending"
+        case .cleanupPending: "DNS cleanup pending"
+        }
+        guard let plan else { return label }
+        let summary = plan.servers.map(\.rawValue).joined(separator: ", ") + " · " + plural(plan.matchDomainCount, "domain")
+        return label + (state == .configured ? ": " : " · last attempt: ") + summary
+    }
+
+    static func reason(_ hold: EngineNetworkReport.DNSHold) -> String {
+        switch hold {
+        case .notApproved: "not approved for this VPN"
+        case .approvalExpired: "the approval expired"
+        case .approvalChanged: "the VPN now asks for something else than was approved"
+        case .approvalUnreadable: "the approval cannot be read"
+        case .namesHeld: "another VPN uses these names"
+        case .neighbourNotRouted: "an address next to a DNS server is not routed through this VPN"
+        }
+    }
+
+    /// Canonical already; sanitized and capped like any helper-sent text.
+    static func domainText(_ domain: DNSDomain) -> String {
+        String(DisplayText.sanitize(domain.rawValue).prefix(253))
+    }
+
+    static func reason(_ reason: EngineNetworkReport.DNSServerSkipReason) -> String {
+        switch reason {
+        case .familyUnavailable: "no tunnel address of this family"
+        case .linkLocal: "link-local address"
+        case .specialPurpose: "special-purpose address"
+        case .systemResolver: "already a system resolver"
+        case .excluded: "excluded by the gateway"
+        case .localNetwork: "on a local network"
+        case .gateway: "the gateway's own address"
+        case .helperHost: "another tunnel's address"
+        case .protected: "kept on the physical network"
+        case .routedElsewhere: "another route already holds it"
+        case .noUsableRoute: "not routed through this tunnel"
+        case .overCap: "over the route limit"
+        }
+    }
+
+    static func reason(_ reason: EngineNetworkReport.DNSDomainSkipReason) -> String {
+        switch reason {
+        case .specialPurpose: "special-purpose name"
+        case .requiresVPNWideDNS: "needs VPN-wide DNS"
+        case .tooMany: "over the domain limit"
+        case .serversUnreachable: "no usable server"
+        }
+    }
+
+    static func reason(_ skipped: EngineNetworkReport.Skipped, profileNames: [ProfileID: String]) -> String {
+        guard skipped.reason == .ownedByOtherProfile, let owner = skipped.owner, let name = profileNames[owner] else {
+            return reason(skipped.reason)
+        }
+        let shown = String(DisplayText.sanitize(name).prefix(maximumProfileNameCharacters))
+        return shown.isEmpty ? reason(skipped.reason) : "used by " + shown
+    }
+
+    static func plural(_ count: Int, _ noun: String) -> String { "\(count) \(noun)" + (count == 1 ? "" : "s") }
+
+    static func reason(_ reason: EngineNetworkReport.SkipReason) -> String {
+        switch reason {
+        case .requiresFullTunnel: "needs a full tunnel"
+        case .specialPurpose: "special-purpose range"
+        case .excluded: "excluded by the gateway"
+        case .localNetwork: "overlaps a local network"
+        case .familyUnavailable: "no tunnel address of this family"
+        case .unprotectable: "would capture the gateway or a resolver"
+        case .overCap: "over the route limit"
+        case .foreignRoute: "another route already holds it"
+        case .ownedByOtherProfile: "used by another profile"
+        case .takeoverFailed: "could not take over"
+        }
+    }
+
+    static func failure(_ failure: EngineNetworkReport.Failure) -> String {
+        switch failure {
+        case .localNetworksUnknown: "local networks could not be read"
+        case .resolversUnknown: "system resolvers could not be read"
+        case .routesUnknown: "the routing table could not be read"
+        case .unreadable: "the network state could not be read"
+        case .metadataOverflow: "the gateway sent more routes than supported"
+        case .invalidInput: "the network settings were inconsistent"
+        case .tooManyProtections: "too many gateway or resolver protections"
+        case .limitExceeded: "the route policy is too large"
+        case .changed: "the network or the gateway's route policy changed"
+        case .deadline: "timed out"
+        case .stopped: "stopped before finishing"
+        case .journalWrite: "the helper could not record its routes"
+        case .routeWrite: "the routing table refused a change"
+        case .takeoverFailed: "a route another profile released could not be taken over"
+        case .routesLost: "a VPN route was removed or replaced, so the VPN was disconnected; reconnect to restore it"
+        case .routesUnverified: "the VPN routes could not be checked, so the VPN was disconnected; reconnect to try again"
+        }
+    }
+}
+
+/// The ended attempt's route facts, plus the cleanup warning when the
+/// helper lease was not confirmed removed.
+struct EndedRouteDisplay: Equatable, Sendable {
+    let report: RouteReportDisplay?
+    /// Nil once cleanup is confirmed.
+    let cleanupWarning: String?
+
+    init(_ summary: EndedNetworkSummary, profileNames: [ProfileID: String] = [:]) {
+        report = summary.report.map { RouteReportDisplay($0, ended: true, profileNames: profileNames) }
+        cleanupWarning = Self.cleanupWarning(summary)
+    }
+
+    /// The count is the helper journal's last-observed state, not proof that
+    /// routes remain installed; it is shown only when it was observed.
+    static func cleanupWarning(_ summary: EndedNetworkSummary) -> String? {
+        guard !summary.cleanupConfirmed else { return nil }
+        guard let report = summary.report else { return "Route cleanup not confirmed" }
+        return "Route cleanup not confirmed (last seen: "
+            + RouteReportDisplay.plural(Int(report.retainedProtectionCount), "protection route") + ")"
+    }
+}
+
+extension AppModel {
+    /// Cleanup the ended attempt may still owe, for the profile's popover row.
+    func popoverWarning(for profileID: ProfileID) -> String? {
+        guard let details = connectionDetails[profileID], details.attemptID == nil, let ended = details.endedNetwork else { return nil }
+        return EndedRouteDisplay.cleanupWarning(ended)
+    }
+}
+#else
+import VPNCore
+
+extension AppModel {
+    func popoverWarning(for profileID: ProfileID) -> String? { nil }
+}
+#endif

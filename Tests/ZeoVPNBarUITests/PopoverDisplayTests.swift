@@ -68,7 +68,7 @@ struct PopoverDisplayTests {
             (.waitingForCredentialAccess(Self.attempt), .needsUser, "Waiting for the Keychain", "Unlock this Mac, then try again"),
             (.finalizingCredentials(Self.attempt), .working, "Finishing sign-in…", nil),
             (.connected(Self.attempt), .connected, "Connected", nil),
-            (.connectedWithPersistenceWarning(Self.attempt, slots: [Self.slot]), .connected, "Connected, credential not saved", nil),
+            (.connectedWithPersistenceWarning(Self.attempt, slots: [Self.slot: -25308]), .connected, "Connected, credential not saved", nil),
             (.disconnecting(Self.attempt), .working, "Disconnecting…", nil),
             (.cleanupPending(Self.lease), .needsUser, "Cleanup still owed", "The helper has not released this profile yet"),
             (.cleanupPending(Self.deletion), .needsUser, "Cleanup still owed", "This profile is being deleted."),
@@ -102,7 +102,7 @@ struct PopoverDisplayTests {
     @Test("reconnecting shows only on a connected state of the same attempt, and hides the address")
     func reconnecting() throws {
         let live = try Self.details(reconnecting: true)
-        for state in [ProfileRuntimeState.connected(Self.attempt), .connectedWithPersistenceWarning(Self.attempt, slots: [Self.slot])] {
+        for state in [ProfileRuntimeState.connected(Self.attempt), .connectedWithPersistenceWarning(Self.attempt, slots: [Self.slot: -25308])] {
             let row = Self.row(state, .disconnect, details: live)
             #expect(row.mark == .recovering)
             #expect(row.line == "Reconnecting…")
@@ -143,7 +143,7 @@ struct PopoverDisplayTests {
             #expect(row.primary == .cancel)
             #expect(row.secondary == secondary)
         }
-        #expect(Self.row(.connectedWithPersistenceWarning(Self.attempt, slots: [Self.slot]), .disconnect).secondary == .details)
+        #expect(Self.row(.connectedWithPersistenceWarning(Self.attempt, slots: [Self.slot: -25308]), .disconnect).secondary == .details)
         for state in [ProfileRuntimeState.disconnected, .connecting(Self.attempt), .finalizingCredentials(Self.attempt), .connected(Self.attempt)] {
             #expect(Self.row(state, .cancel).secondary == nil)
         }
@@ -219,7 +219,7 @@ struct PopoverDisplayTests {
             (.waitingForAuthentication(Self.attempt, .credentials([Self.slot])), .cancel),
             (.waitingForAuthentication(Self.attempt, .engineChallenge(try GatewayChallengeUITests.form())), .cancel),
             (.waitingForCredentialAccess(Self.attempt), .cancel), (.connected(Self.attempt), .disconnect),
-            (.connectedWithPersistenceWarning(Self.attempt, slots: [Self.slot]), .disconnect),
+            (.connectedWithPersistenceWarning(Self.attempt, slots: [Self.slot: -25308]), .disconnect),
         ]
         for (state, control) in states {
             #expect(trying.shown(beside: state) == nil)
@@ -325,7 +325,7 @@ struct PopoverDisplayTests {
             .disconnected, .connecting(Self.attempt), .waitingForAuthentication(Self.attempt, .credentials([Self.slot])),
             .waitingForAuthentication(Self.attempt, .engineChallenge(try GatewayChallengeUITests.form())),
             .waitingForCredentialAccess(Self.attempt), .finalizingCredentials(Self.attempt), .connected(Self.attempt),
-            .connectedWithPersistenceWarning(Self.attempt, slots: [Self.slot]), .disconnecting(Self.attempt),
+            .connectedWithPersistenceWarning(Self.attempt, slots: [Self.slot: -25308]), .disconnecting(Self.attempt),
             .cleanupPending(Self.lease), .cleanupPending(Self.deletion), .failed(.userCancelled),
         ]
         for state in states {
@@ -353,7 +353,7 @@ struct PopoverDisplayTests {
                 refusal: { $0 == rows[0].id ? "Refused" : nil }, perform: { _, _ in }, open: { _ in }, quit: {}
             ))
             host.layoutSubtreeIfNeeded()
-            #expect(host.fittingSize.width == 372)
+            #expect(host.fittingSize.width == 320)
         }
     }
 }

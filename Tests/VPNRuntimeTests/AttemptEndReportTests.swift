@@ -184,7 +184,8 @@ struct AttemptEndReportTests {
           arguments: [true, false])
     func hungLedgerRead(dropsFirst: Bool) async throws {
         let (base, a) = try await Self.harness()
-        let ledger = AsyncGate()
+        // Held longer than any wait below, so a Disconnect that waits for it fails.
+        let ledger = AsyncGate(bound: .seconds(50))
         defer { ledger.open() }
         let recorder = StateRecorder()
         let coordinator = RuntimeCoordinator(
@@ -222,8 +223,8 @@ struct AttemptEndReportTests {
         #expect(recorder.ends.isEmpty)
     }
 
-    /// Whether Disconnect returns on its own. Bounded well below the gate's own
-    /// limit, so a Disconnect that waits for the held read fails here.
+    /// Whether Disconnect returns while the ledger read is still held. The wait
+    /// is long because a busy full run can delay any task by many seconds.
     private static func disconnects(_ h: RuntimeHarness, _ profileID: ProfileID) async -> Bool {
         let returned = AsyncGate()
         defer { returned.open() }
@@ -231,7 +232,7 @@ struct AttemptEndReportTests {
             await h.coordinator.disconnect(profileID: profileID)
             await returned.wait()
         }
-        return await eventually(timeout: .seconds(5)) { returned.arrivedCount == 1 }
+        return await eventually { returned.arrivedCount == 1 }
     }
 
     // MARK: Withdrawn starts
