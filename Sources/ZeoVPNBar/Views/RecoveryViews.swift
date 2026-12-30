@@ -81,7 +81,7 @@ struct PendingDeletionView: View {
             Group {
                 switch outcome {
                 case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(StatusColor.good)
-                case .pending: Image(systemName: "clock").foregroundStyle(.secondary)
+                case .pending: Image(systemName: "clock").foregroundStyle(StatusColor.quiet)
                 case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(StatusColor.warning)
                 }
             }

@@ -74,7 +74,7 @@ struct ServerKeyFacts: View {
 
     private func row(_ title: String, _ value: String, monospaced: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: title).font(.caption).foregroundStyle(.secondary)
+            Text(verbatim: title).font(.caption).foregroundStyle(StatusColor.quiet)
             Text(verbatim: value)
                 .fontDesign(monospaced ? .monospaced : nil)
                 .textSelection(.enabled)

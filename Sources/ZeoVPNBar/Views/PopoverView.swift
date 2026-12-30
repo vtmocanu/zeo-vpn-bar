@@ -207,7 +207,7 @@ struct PopoverContentView: View {
                 Divider()
                 Text(verbatim: pending)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StatusColor.quiet)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
             }
@@ -218,7 +218,7 @@ struct PopoverContentView: View {
                 Text(verbatim: "Version " + display.version)
             }
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(StatusColor.quiet)
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
             Divider()
@@ -264,7 +264,7 @@ struct PopoverContentView: View {
                 if let counts = display.header {
                     Text(verbatim: counts)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(StatusColor.quiet)
                 }
             }
             Spacer()
@@ -282,7 +282,7 @@ struct PopoverContentView: View {
         switch display.content {
         case .loading:
             Text("Loading profiles…")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(StatusColor.quiet)
                 .frame(maxWidth: .infinity)
                 .padding(20)
         case .storageNeedsAttention:
@@ -348,7 +348,7 @@ struct PopoverContentView: View {
             Text(verbatim: title)
             Spacer()
             Text(verbatim: shortcut)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(StatusColor.quiet)
                 .accessibilityHidden(true)
         }
         .padding(.vertical, 6)
@@ -406,12 +406,12 @@ struct PopoverRowView: View {
             ForEach(row.notes, id: \.self) { note in
                 Text(verbatim: note)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StatusColor.quiet)
             }
             if let facts = row.facts {
                 Text(verbatim: facts)
                     .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StatusColor.quiet)
             }
             if let warning = row.warning {
                 Text(verbatim: warning)

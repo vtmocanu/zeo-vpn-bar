@@ -70,14 +70,14 @@ struct ConnectionDetailsView: View {
     private func note(_ text: String) -> some View {
         Text(verbatim: text)
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(StatusColor.quiet)
             .fixedSize(horizontal: false, vertical: true)
     }
 
     private func label(_ text: String) -> some View {
         Text(verbatim: text)
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(StatusColor.quiet)
     }
 
     /// As many columns as fit.
@@ -90,7 +90,7 @@ struct ConnectionDetailsView: View {
         ForEach(rows, id: \.id) { row in
             VStack(alignment: .leading, spacing: 2) {
                 label(row.title)
-                if row.values.isEmpty { Text("None received").foregroundStyle(.secondary) }
+                if row.values.isEmpty { Text("None received").foregroundStyle(StatusColor.quiet) }
                 ForEach(Array(row.values.enumerated()), id: \.offset) { _, value in
                     Text(verbatim: value.value)
                         .font(.body.monospaced())

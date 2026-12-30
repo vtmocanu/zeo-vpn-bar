@@ -40,7 +40,7 @@ struct CredentialPromptView: View {
                     ForEach(slots, id: \.id.rawValue) { slot in
                         if let explanation = model.promptExplanation(profileID, of: attemptID, slot) {
                             Text(verbatim: explanation)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(StatusColor.quiet)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         SecretSlotEntryView(model: model, session: session, promptKey: key, slot: slot,

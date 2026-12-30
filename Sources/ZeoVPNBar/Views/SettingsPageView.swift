@@ -38,7 +38,7 @@ struct SettingsPageView: View {
             if let shown { DemoSettingsGroup(shown: shown) }
             Text(verbatim: "Zeo VPN Bar " + AppVersion.current)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(StatusColor.quiet)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .task { await model.notifications.refreshPermission() }
@@ -73,7 +73,7 @@ struct SettingsPageView: View {
         HStack(spacing: 16) {
             Text(verbatim: permission.text)
                 .font(.callout)
-                .foregroundStyle(permission.offersSystemSettings ? StatusColor.warning : .secondary)
+                .foregroundStyle(permission.offersSystemSettings ? StatusColor.warning : StatusColor.quiet)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if permission.offersSystemSettings {
@@ -117,7 +117,7 @@ struct SettingsPageView: View {
             Text(verbatim: SettingsDisplay.toolSummary)
             Text(verbatim: SettingsDisplay.toolPath)
                 .font(.caption.monospaced())
-                .foregroundStyle(.secondary)
+                .foregroundStyle(StatusColor.quiet)
                 .textSelection(.enabled)
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -127,7 +127,7 @@ struct SettingsPageView: View {
     private func caption(_ text: String) -> some View {
         Text(verbatim: text)
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(StatusColor.quiet)
     }
 
     private func change(_ preference: AppPreference, to value: Bool) {
@@ -150,7 +150,7 @@ struct SettingsGroup<Content: View>: View {
             Text(verbatim: title)
                 .textCase(.uppercase)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(StatusColor.quiet)
                 .accessibilityAddTraits(.isHeader)
                 .padding(.horizontal, 18)
                 .padding(.top, 14)

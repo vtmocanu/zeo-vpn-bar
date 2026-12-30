@@ -271,7 +271,7 @@ struct HelperControls: View {
         VStack(alignment: .leading, spacing: 6) {
             if case .notInstalled = model.helperStatus, !model.profilesWithLeaseRecords.isEmpty {
                 Text("Helper lease records remain for some profiles. Their cleanup finishes when the helper is reinstalled.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StatusColor.quiet)
             }
             if !actions.isEmpty {
                 HStack {

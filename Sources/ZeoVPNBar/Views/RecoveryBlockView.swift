@@ -21,7 +21,7 @@ struct RecoveryBlockView: View {
             if let note = block.note {
                 Text(verbatim: note)
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StatusColor.quiet)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -113,7 +113,7 @@ struct RecoveryPage<Content: View>: View {
                         .accessibilityAddTraits(.isHeader)
                     if let introduction {
                         Text(verbatim: introduction)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(StatusColor.quiet)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }

@@ -51,7 +51,7 @@ struct ChecksPageView: View {
                     .disabled(!model.canAdd)
             }
             Text("Tests you define, with the result you expect. Each row says exactly what was tested; a pass claims nothing more than that. Checks only read and never change this Mac.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(StatusColor.quiet)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -102,7 +102,7 @@ struct ChecksPageView: View {
 
     private func note(_ text: String) -> some View {
         Text(verbatim: text)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(StatusColor.quiet)
             .fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -130,7 +130,7 @@ struct ChecksBar: View {
                         .accessibilityHidden(true)
                 }
                 Text(verbatim: display.text)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StatusColor.quiet)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 24)
@@ -196,7 +196,7 @@ struct ChecksSidebarRow: View {
                     .fontWeight(.medium)
                 Text(verbatim: display.text)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StatusColor.quiet)
             }
             .lineLimit(2)
             Spacer(minLength: 0)
@@ -228,16 +228,16 @@ struct CheckRowView<Buttons: View>: View {
                     Text(verbatim: row.title)
                         .fontWeight(.medium)
                     Text(verbatim: row.expectation)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(StatusColor.quiet)
                     Text(verbatim: row.result)
                     if let detail = row.detail {
                         Text(verbatim: detail)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(StatusColor.quiet)
                     }
                     Text(verbatim: row.timing)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(StatusColor.quiet)
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
@@ -265,7 +265,7 @@ struct CheckRowView<Buttons: View>: View {
         switch row.mark {
         case .pass?: return StatusColor.good
         case .failed?: return StatusColor.bad
-        case .observed?, nil: return .secondary
+        case .observed?, nil: return StatusColor.quiet
         }
     }
 }

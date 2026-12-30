@@ -23,7 +23,7 @@ struct HelperPageView: View {
                     .font(.title.bold())
                     .accessibilityAddTraits(.isHeader)
                 Text(verbatim: HelperPageDisplay.introduction)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StatusColor.quiet)
                     .fixedSize(horizontal: false, vertical: true)
             }
             VStack(alignment: .leading, spacing: 10) {
@@ -40,7 +40,7 @@ struct HelperPageView: View {
             .accessibilityLabel("Helper status")
             if let note = display.note {
                 Text(verbatim: note)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StatusColor.quiet)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -61,7 +61,7 @@ struct HelperSidebarRow: View {
                     .fontWeight(.medium)
                 Text(verbatim: display.sidebar)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StatusColor.quiet)
             }
             .lineLimit(2)
             Spacer(minLength: 0)

@@ -37,6 +37,9 @@ struct SidebarRowView: View {
     let mayBePendingDeletion: Bool
     @Environment(\.backgroundProminence) private var prominence
 
+    /// On a selected row the system's own style, which adapts to its colour.
+    private var note: AnyShapeStyle { prominence == .increased ? AnyShapeStyle(.secondary) : AnyShapeStyle(StatusColor.quiet) }
+
     var body: some View {
         HStack(spacing: 10) {
             StatusMarkView(mark: status.mark, color: prominence == .increased ? .primary : nil)
@@ -45,11 +48,11 @@ struct SidebarRowView: View {
                     .fontWeight(.medium)
                 Text(verbatim: status.line)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(note)
                 if mayBePendingDeletion {
                     Text("May be pending deletion")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(note)
                 }
             }
             .lineLimit(2)

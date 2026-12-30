@@ -69,7 +69,7 @@ struct ClientIdentityImportView<PassphraseField: View>: View {
         HStack(spacing: 14) {
             Image(systemName: "person.text.rectangle")
                 .font(.title2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(StatusColor.quiet)
                 .accessibilityHidden(true)
             CertificateCardText(display: editor.certificateCard)
             Spacer()
@@ -105,14 +105,14 @@ struct CertificateCardText: View {
                     .lineLimit(2)
                 Text(verbatim: display.status)
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StatusColor.quiet)
             } else {
                 Text(verbatim: display.status)
             }
             if let expiry = display.expiry {
                 Text(verbatim: expiry)
                     .font(.callout.weight(display.warns ? .medium : .regular))
-                    .foregroundStyle(display.warns ? AnyShapeStyle(StatusColor.warning) : AnyShapeStyle(.secondary))
+                    .foregroundStyle(display.warns ? StatusColor.warning : StatusColor.quiet)
             }
             if let note = display.note { EditorNote(note) }
         }
