@@ -1,18 +1,6 @@
 import Foundation
 import VPNCore
 
-/// The result of an import: public settings, and the secrets apart from them.
-public struct OpenVPNImport: ~Copyable {
-    public let settings: OpenVPNSettings
-    /// What the user's certificate says about itself, for display.
-    public let certificateName: String?
-    public let certificateExpires: Date?
-    public let clientKey: SecretBytes?
-    /// The private key is encrypted, so its passphrase is asked for.
-    public let clientKeyNeedsPassphrase: Bool
-    public let controlKey: SecretBytes?
-}
-
 /// An `.ovpn` file while it is imported. It opens no path and starts nothing:
 /// bytes go in, and typed settings or the reasons of a refusal come out.
 public struct OpenVPNFile: ~Copyable {
@@ -125,6 +113,7 @@ public struct OpenVPNFile: ~Copyable {
                 bytes.starts(with: "-----BEGIN ENCRYPTED".utf8)
                     || bytes.split(separator: 0x0A, maxSplits: 2).dropFirst().first?.starts(with: "Proc-Type".utf8) == true
             }
+            guard Self.isWholeKey(key) else { throw .invalidKey }
             clientKey = key
         case .tlsAuth, .tlsCrypt:
             let key = try Self.secretBlock(contents, labels: PEMText.staticKeyLabels)
@@ -137,7 +126,9 @@ public struct OpenVPNFile: ~Copyable {
             guard digits == 512 else { throw .invalidKey }
             controlKey = key
         case .tlsCryptV2:
-            controlKey = try Self.secretBlock(contents, labels: PEMText.cryptV2Labels)
+            let key = try Self.secretBlock(contents, labels: PEMText.cryptV2Labels)
+            guard Self.isWholeCryptV2(key) else { throw .invalidKey }
+            controlKey = key
         }
         partBytes += contents.count
     }
@@ -168,9 +159,48 @@ public struct OpenVPNFile: ~Copyable {
         return key
     }
 
+    /// The decoded content of a block that ``secretBlock(_:labels:)`` made,
+    /// after the header lines of an old encrypted key.
+    private static func content(_ bytes: UnsafeRawBufferPointer) -> SecretBytes? {
+        guard let block = BlockScanner.blocks(in: bytes, labels: PEMText.privateKeyLabels + PEMText.cryptV2Labels)?.first else { return nil }
+        var body = bytes[block.body]
+        if body.starts(with: "Proc-Type".utf8) {
+            // Two lines and an empty one.
+            for _ in 0..<3 { body = body.drop { $0 != 0x0A }.dropFirst() }
+        }
+        return BlockScanner.decode(body)
+    }
+
+    private static func isWholeKey(_ key: borrowing SecretBytes) -> Bool {
+        key.withUnsafeBytes { bytes in
+            guard let content = content(bytes) else { return false }
+            return content.withUnsafeBytes { plain in
+                if bytes.starts(with: "-----BEGIN ENCRYPTED".utf8) { return KeyShape.isEncryptedKey(plain) }
+                // The content of an old encrypted key has no structure.
+                if bytes.split(separator: 0x0A, maxSplits: 2).dropFirst().first?.starts(with: "Proc-Type".utf8) == true {
+                    return !plain.isEmpty
+                }
+                return KeyShape(plain) != nil
+            }
+        }
+    }
+
+    /// 256 bytes of the client's key, then the same key wrapped for the
+    /// server, which ends with its own length in two bytes.
+    private static func isWholeCryptV2(_ key: borrowing SecretBytes) -> Bool {
+        key.withUnsafeBytes { bytes in
+            guard let content = content(bytes) else { return false }
+            return content.withUnsafeBytes { plain in
+                let wrapped = plain.count - 256
+                return (290...1_024).contains(wrapped)
+                    && Int(plain[plain.count - 2]) << 8 | Int(plain[plain.count - 1]) == wrapped
+            }
+        }
+    }
+
     /// The finished import. Refused while a part is missing, or when the
     /// certificate and the key do not belong together.
-    public consuming func finish() throws(OpenVPNRefusals) -> OpenVPNImport {
+    public consuming func finish() throws(OpenVPNRefusals) -> ImportedOpenVPN {
         let missing = missingParts
         guard missing.isEmpty else {
             throw OpenVPNRefusals(missing.map { OpenVPNRefusal(.missing, option: $0.option, line: $0.line) })
@@ -182,7 +212,7 @@ public struct OpenVPNFile: ~Copyable {
         if let publicKey = certificate?.publicKey, !needsPassphrase, Self.matches(clientKey, publicKey) == false {
             throw OpenVPNRefusals([OpenVPNRefusal(.keyDoesNotMatch, option: "key", line: sources[.key]?.line)])
         }
-        return OpenVPNImport(
+        return ImportedOpenVPN(
             settings: settings, certificateName: certificate?.name, certificateExpires: certificate?.expires,
             clientKey: clientKey, clientKeyNeedsPassphrase: needsPassphrase, controlKey: controlKey)
     }
@@ -192,10 +222,9 @@ public struct OpenVPNFile: ~Copyable {
         case .none: return nil
         case .some(let key):
             return key.withUnsafeBytes { bytes in
-                guard let block = BlockScanner.blocks(in: bytes, labels: PEMText.privateKeyLabels)?.first,
-                      let plain = BlockScanner.decode(bytes[block.body]) else { return nil }
+                guard let plain = content(bytes) else { return nil }
                 return plain.withUnsafeBytes { plain in
-                    publicKey.withUnsafeBytes { KeyMatch.matches(privateKey: plain, publicKey: $0) }
+                    publicKey.withUnsafeBytes { KeyShape(plain)?.matches(publicKey: $0) }
                 }
             }
         }

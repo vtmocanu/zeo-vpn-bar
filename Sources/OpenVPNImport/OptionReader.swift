@@ -28,6 +28,10 @@ struct OptionReader {
         "nobind", "persist-key", "persist-tun", "resolv-retry", "verb", "mute", "disable-dco", "explicit-exit-notify", "user",
         "group", "connect-retry", "connect-timeout", "replay-window", "float",
     ]
+    static let strictChecks: Set = [
+        "crl-verify", "verify-hash", "tls-cert-profile", "tls-cipher", "tls-ciphersuites", "tls-groups", "ecdh-curve",
+        "remote-cert-ku", "tls-remote",
+    ]
     static let notApplied: Set = ["redirect-gateway", "block-outside-dns", "register-dns"]
     /// May be there more than once with different values.
     private static let repeatable: Set = ["remote", "route", "route-ipv6", "dhcp-option", "peer-fingerprint", "setenv"]
@@ -59,7 +63,7 @@ struct OptionReader {
     private var fallbackCipher: OpenVPN.Cipher?
     private var tlsAuthDirection: UInt8?, keyDirection: UInt8?
     /// Filled in as the options are read; servers and trust come at the end.
-    private var draft = OpenVPNSettings(servers: [], trust: .fingerprints([]))
+    private var draft = OpenVPNSettings(servers: [], trust: .fingerprints([], mark: nil))
 
     init(_ lines: ConfigurationLines, in bytes: UnsafeRawBufferPointer) {
         refusals = lines.refusals
@@ -94,10 +98,11 @@ struct OptionReader {
 
         if name == "setenv", arguments.first == "opt", arguments.count >= 2 {
             let inner = ConfigurationItem(line: item.line, words: Array(arguments.dropFirst()), connection: item.connection)
-            do { try read(inner, in: bytes) } catch .unknownOption { note(.unknownLeftOut(Self.plain(inner.name))) }
+            do { try read(inner, in: bytes) } catch .unknownOption { note(.unknownLeftOut(line: item.line)) }
             return
         }
         if Self.neverAllowed.contains(name) || name.hasPrefix("management-") || name.hasPrefix("http-proxy-") { throw .notAllowed }
+        if Self.strictChecks.contains(name) { throw .checkNotSupported }
         if Self.notNeeded.contains(name) { return note(.notNeeded(name)) }
         if Self.notApplied.contains(name) { return note(.notApplied(name)) }
         try readUsed(name, arguments, item)
@@ -176,17 +181,16 @@ struct OptionReader {
         case "remote-cert-tls", "ns-cert-type":
             try count(1...1)
             guard arguments[0] == "server" else { throw .unsupportedValue }
-            // Both: the check of today counts.
-            if name == "remote-cert-tls" { mark = .extendedKeyUsage } else if mark == nil { mark = .netscape }
+            demand(name == "remote-cert-tls" ? .extendedKeyUsage : .netscape)
         case "remote-cert-eku":
             try count(1...1)
             guard ["TLS Web Server Authentication", "serverAuth", "1.3.6.1.5.5.7.3.1"].contains(arguments[0]) else {
                 throw .unsupportedValue
             }
-            mark = .extendedKeyUsage
+            demand(.extendedKeyUsage)
         case "verify-x509-name":
             try count(1...2)
-            guard Self.isServerName(arguments[0]) else { throw .unsupportedValue }
+            guard OpenVPN.NameCheck.isAllowed(arguments[0]) else { throw .unsupportedValue }
             nameCheck = switch arguments.count == 2 ? arguments[1] : "subject" {
             case "subject": .subject(arguments[0])
             case "name": .name(arguments[0])
@@ -219,11 +223,13 @@ struct OptionReader {
         case "reneg-sec": try count(1...1); draft.timing.renegotiate = try number(0, 0...604_800)
         case "tun-mtu": try count(1...1); draft.tunnelMTU = try number(0, EngineNetworkMetadata.mtuRange)
         case "mssfix":
-            try count(0...1)
+            try count(0...2)
             guard !arguments.isEmpty else { return }
-            let size: UInt16 = try number(0, 0...9_000)
-            guard size == 0 || size >= 576 else { throw .unsupportedValue }
-            draft.mssfix = size
+            let measure = arguments.count == 2 ? OpenVPN.SegmentLimit.Measure(rawValue: arguments[1]) : .packet
+            guard let measure, let limit = OpenVPN.SegmentLimit(size: try number(0, 0...9_000), measure: measure) else {
+                throw .unsupportedValue
+            }
+            draft.mssfix = limit
 
         // Networks
         case "route": try readRoute(arguments)
@@ -317,8 +323,9 @@ struct OptionReader {
         guard arguments.count == 2 else { throw .wrongArguments }
         switch arguments[0] {
         case "DNS":
-            guard let server = IPAddressLiteral(rawValue: arguments[1]), !draft.dnsServers.contains(server),
-                  draft.dnsServers.count < EngineNetworkMetadata.maximumDNSServers else { throw .unsupportedValue }
+            guard let server = IPAddressLiteral(rawValue: arguments[1]) else { throw .unsupportedValue }
+            guard !draft.dnsServers.contains(server) else { return }
+            guard draft.dnsServers.count < EngineNetworkMetadata.maximumDNSServers else { throw .unsupportedValue }
             draft.dnsServers.append(server)
         case "DOMAIN", "DOMAIN-SEARCH":
             guard let domain = DNSDomain(rawValue: arguments[1].lowercased()) else { throw .unsupportedValue }
@@ -357,11 +364,6 @@ struct OptionReader {
         return found
     }
 
-    /// The same characters that the runner's writer accepts between quotes.
-    private static func isServerName(_ text: String) -> Bool {
-        (1...256).contains(text.utf8.count) && !text.contains("\"") && !text.contains("\\")
-    }
-
     static func maskLength(_ mask: String) -> UInt8? {
         guard let address = IPAddressLiteral(rawValue: mask), address.family == .ipv4 else { return nil }
         let bits = address.bytes.reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
@@ -373,9 +375,9 @@ struct OptionReader {
         String(path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last?.prefix(80) ?? "")
     }
 
-    /// An option's name for a note, or a fixed word when it is no plain one.
-    private static func plain(_ name: String) -> String {
-        OpenVPNRefusal(.unknownOption, option: name).option ?? "?"
+    /// A file with both marks gets both checks.
+    private mutating func demand(_ new: OpenVPN.ServerMark) {
+        mark = mark == nil || mark == new ? new : .both
     }
 
     private mutating func note(_ note: OpenVPNSettings.Note) {
@@ -404,7 +406,7 @@ struct OptionReader {
             if let ca = parts[.ca] { refuse(.authorityAndFingerprint, "ca", ca.line) }
             // The library checks the fingerprint instead of the name.
             if nameCheck != nil { refuse(.authorityAndFingerprint, "verify-x509-name") }
-            draft.trust = .fingerprints(fingerprints)
+            draft.trust = .fingerprints(fingerprints, mark: mark)
         }
 
         if let key = parts[.key], parts[.cert] == nil { refuse(.missing, "cert", key.line) }

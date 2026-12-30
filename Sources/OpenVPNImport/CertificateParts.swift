@@ -117,17 +117,18 @@ enum BlockScanner {
         return output.finish()
     }
 
-    /// Decodes base64 lines. Nil for any other byte.
+    /// Decodes base64 lines. Nil for any other byte, and for a text that is
+    /// cut or padded in a wrong way.
     static func decode(_ body: Slice<UnsafeRawBufferPointer>) -> SecretBytes? {
         guard var output = try? SecretBytesBuilder(capacity: min(body.count, SecretBytesBuilder.maximumCapacity)) else { return nil }
         var bits: UInt32 = 0
         var count = 0
-        var ended = false
+        var digits = 0, padding = 0
         for byte in body {
             let value: UInt8
             switch byte {
             case 0x20, 0x09, 0x0A, 0x0D: continue
-            case UInt8(ascii: "="): ended = true; continue
+            case UInt8(ascii: "="): padding += 1; continue
             case UInt8(ascii: "A")...UInt8(ascii: "Z"): value = byte - UInt8(ascii: "A")
             case UInt8(ascii: "a")...UInt8(ascii: "z"): value = byte - UInt8(ascii: "a") + 26
             case UInt8(ascii: "0")...UInt8(ascii: "9"): value = byte - UInt8(ascii: "0") + 52
@@ -135,7 +136,8 @@ enum BlockScanner {
             case UInt8(ascii: "/"): value = 63
             default: return nil
             }
-            guard !ended else { return nil }
+            guard padding == 0 else { return nil }
+            digits += 1
             bits = bits << 6 | UInt32(value)
             count += 6
             if count >= 8 {
@@ -145,6 +147,7 @@ enum BlockScanner {
             }
         }
         bits = 0
+        guard padding <= 2, (digits + padding).isMultiple(of: 4) else { return nil }
         return output.finish()
     }
 }

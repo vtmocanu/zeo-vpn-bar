@@ -1,0 +1,108 @@
+import CryptoKit
+import Foundation
+
+/// The random name of one import. The settings and the keys of a profile
+/// belong together only if they carry the same one.
+public struct OpenVPNImportID: RawRepresentable, Hashable, Sendable {
+    public let rawValue: String
+
+    public init() { rawValue = UUID().uuidString.lowercased() }
+
+    public init?(rawValue: String) {
+        guard let uuid = UUID(uuidString: rawValue), uuid.uuidString.lowercased() == rawValue else { return nil }
+        self.rawValue = rawValue
+    }
+}
+
+/// The keys of an import that are kept in the Keychain.
+public enum OpenVPNKey: String, CaseIterable, Sendable {
+    case client = "client-key", control = "control-key"
+
+    private static let prefix = "openvpn."
+
+    public func slot(_ importID: OpenVPNImportID) -> CredentialSlotID {
+        guard let slot = CredentialSlotID(rawValue: "\(Self.prefix)\(importID.rawValue).\(rawValue)") else {
+            preconditionFailure("A UUID and a fixed name always make a valid slot")
+        }
+        return slot
+    }
+
+    /// Whether a slot holds a key of any import.
+    public static func isKey(_ slot: CredentialSlotID) -> Bool {
+        allCases.contains { key in
+            slot.rawValue.hasPrefix(prefix) && slot.rawValue.hasSuffix(".\(key.rawValue)")
+                && OpenVPNImportID(rawValue: String(slot.rawValue.dropFirst(prefix.count).dropLast(key.rawValue.count + 1))) != nil
+        }
+    }
+}
+
+/// What is stored about an imported profile beside the shared profile file.
+public struct OpenVPNRecord: Equatable, Sendable {
+    public let importID: OpenVPNImportID
+    /// Without its notes, which are only for the import.
+    public let settings: OpenVPNSettings
+    public let clientKeyNeedsPassphrase: Bool
+
+    public init(importID: OpenVPNImportID, settings: OpenVPNSettings, clientKeyNeedsPassphrase: Bool) {
+        self.importID = importID
+        var settings = settings
+        settings.notes = []
+        self.settings = settings
+        self.clientKeyNeedsPassphrase = clientKeyNeedsPassphrase
+    }
+
+    /// The keys that must be there for a complete profile.
+    public var keys: [OpenVPNKey] {
+        (settings.clientCertificate == nil ? [] : [.client]) + (settings.controlKeyKind == nil ? [] : [.control])
+    }
+}
+
+/// The result of an import: public settings, and the secrets apart from them.
+public struct ImportedOpenVPN: ~Copyable {
+    public let settings: OpenVPNSettings
+    /// What the user's certificate says about itself. The name is untrusted
+    /// text, to be cleaned before it is shown.
+    public let certificateName: String?
+    public let certificateExpires: Date?
+    public let clientKey: SecretBytes?
+    /// The private key is encrypted, so its passphrase is asked for.
+    public let clientKeyNeedsPassphrase: Bool
+    public let controlKey: SecretBytes?
+
+    public init(
+        settings: OpenVPNSettings, certificateName: String?, certificateExpires: Date?, clientKey: consuming SecretBytes?,
+        clientKeyNeedsPassphrase: Bool, controlKey: consuming SecretBytes?
+    ) {
+        self.settings = settings
+        self.certificateName = certificateName
+        self.certificateExpires = certificateExpires
+        self.clientKey = clientKey
+        self.clientKeyNeedsPassphrase = clientKeyNeedsPassphrase
+        self.controlKey = controlKey
+    }
+}
+
+extension CredentialBinding {
+    /// The keys of an import are used only with the import, the servers and
+    /// the way to recognise them that they came with.
+    public init(openVPN record: OpenVPNRecord) {
+        let trust: [String] = switch record.settings.trust {
+        case .authority(let text, let mark, let name):
+            ["authority", text, mark.rawValue] + (name.map(Self.parts) ?? [])
+        case .fingerprints(let values, let mark): ["fingerprints", mark?.rawValue ?? ""] + values
+        }
+        self.init(label: "openvpn-key-binding-1", lists: [
+            [record.importID.rawValue],
+            record.settings.servers.map { "\($0.endpoint.port) \($0.transport.rawValue) \($0.endpoint.host)" }.sorted(),
+            trust,
+        ])
+    }
+
+    private static func parts(_ check: OpenVPN.NameCheck) -> [String] {
+        switch check {
+        case .subject(let text): ["subject", text]
+        case .name(let text): ["name", text]
+        case .namePrefix(let text): ["name-prefix", text]
+        }
+    }
+}

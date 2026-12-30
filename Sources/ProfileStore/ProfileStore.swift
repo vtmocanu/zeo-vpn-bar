@@ -340,6 +340,40 @@ public actor ProfileStore {
         return renamed
     }
 
+    /// Saves a profile and always says what became of it: it returns only when
+    /// the profile is stored, and throws `writeVerificationFailed` when that
+    /// cannot be told. After any other error it is not stored.
+    func publish(_ profile: VPNProfile) throws {
+        try requireLoaded()
+        try requireReady()
+        try requireManifestReady()
+        try confirmLastWrite()
+        guard !manifest.isTombstoned(profile.id) else { throw ProfileStoreError.profileDeletionPending }
+        var next = catalog
+        try next.upsert(profile)
+        let attempt = UnconfirmedWrite(before: try primaryBytes(), after: try ProfilesCodec.encode(next), catalogAfter: next)
+        do {
+            try persistProfiles(next)
+            catalog = next
+        } catch {
+            unconfirmedWrite = attempt
+            do { try confirmLastWrite() } catch { throw ProfileStoreError.writeVerificationFailed }
+            guard catalog.profiles.contains(profile) else { throw error }
+        }
+    }
+
+    /// The backup's profiles, or nil when it cannot be read. Without a backup
+    /// there are none.
+    func backupProfileIDs() -> Set<ProfileID>? {
+        switch try? POSIXFile.read(at: paths.profilesBackupFile, cap: ProfileStoreLimits.maximumProfilesFileBytes) {
+        case .missing?: return []
+        case .data(let data)?:
+            guard case .success(let backup) = ProfilesCodec.decodeStrict(data) else { return nil }
+            return Set(backup.profiles.map(\.id))
+        case .oversize?, .notRegularFile?, nil: return nil
+        }
+    }
+
     /// Finds out which file a failed write left behind, if that is still open.
     /// Throws while it cannot tell; until then nothing may be written, because
     /// it would be based on a catalog that may not be the stored one.

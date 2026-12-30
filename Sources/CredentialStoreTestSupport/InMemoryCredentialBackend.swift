@@ -121,6 +121,12 @@ public final class InMemoryCredentialBackend: CredentialBackend, @unchecked Send
         return matching.count
     }
 
+    public func slots(forProfile profileID: ProfileID) throws -> [CredentialSlotID] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage.keys.filter { $0.profileID == profileID }.map(\.slotID)
+    }
+
     // MARK: Fault injection (tests only)
 
     public func setReadLocked(_ locked: Bool) {

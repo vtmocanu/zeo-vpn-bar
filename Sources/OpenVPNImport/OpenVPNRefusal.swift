@@ -1,5 +1,5 @@
-/// Why a file, or one line of it, was refused. It never holds a value of the
-/// file: only the option's name, if that is a plain word, and the line.
+/// Why a file, or one line of it, was refused. It never holds text of the
+/// file: only the line, and the option's name if it is a known one.
 public struct OpenVPNRefusal: Error, Equatable, Sendable {
     public enum Reason: Equatable, Sendable {
         // The file as a whole.
@@ -9,8 +9,13 @@ public struct OpenVPNRefusal: Error, Equatable, Sendable {
         /// Could start a program, open a path or change this Mac.
         case notAllowed
         case unknownOption
+        /// A stricter check that Zeo does not have. Leaving it out would make
+        /// the connection less safe than its author wanted.
+        case checkNotSupported
         case wrongArguments, unsupportedValue, brokenQuotes
         case unclosedBlock, notInsideConnection
+        /// A certificate or key without the tag around it, or a wrong file.
+        case keyOutsideBlock
         /// The option is there twice with different values.
         case repeated
         case weakCipher, weakDigest
@@ -33,11 +38,7 @@ public struct OpenVPNRefusal: Error, Equatable, Sendable {
     init(_ reason: Reason, option: String? = nil, line: Int? = nil) {
         self.reason = reason
         self.line = line
-        self.option = option.flatMap { name in
-            (1...40).contains(name.utf8.count) && name.utf8.allSatisfy {
-                (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
-            } ? name : nil
-        }
+        self.option = option.flatMap { OptionNames.known.contains($0) ? $0 : nil }
     }
 }
 

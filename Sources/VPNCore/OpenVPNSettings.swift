@@ -45,7 +45,7 @@ public struct OpenVPNSettings: Equatable, Sendable {
         /// An option that Zeo does not carry out.
         case notApplied(String)
         /// An option marked "use it if you know it", which Zeo does not know.
-        case unknownLeftOut(String)
+        case unknownLeftOut(line: Int)
         /// The file does not say how to tell a server from a client.
         case serverMarkDemanded
         /// The file names a file with a user name and password. Not opened.
@@ -69,7 +69,7 @@ public struct OpenVPNSettings: Equatable, Sendable {
     public var compression: OpenVPN.Compression?
     public var timing = OpenVPN.Timing()
     public var tunnelMTU: UInt16?
-    public var mssfix: UInt16?
+    public var mssfix: OpenVPN.SegmentLimit?
     public var routes: [IPPrefix] = []
     public var excludedRoutes: [IPPrefix] = []
     public var dnsServers: [IPAddressLiteral] = []

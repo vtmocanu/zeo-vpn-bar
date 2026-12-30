@@ -16,16 +16,22 @@ import VPNCore
     @Test(arguments: ["management-hold", "http-proxy-option AGENT x"])
     func theirRelativesAreRefused(line: String) throws { #expect(reasons(try file(line)) == [.notAllowed]) }
 
-    @Test func anUnknownOptionIsNamedWithItsLineButNeverItsValue() throws {
+    @Test func anUnknownOptionShowsItsLineAndAKnownNameOnly() throws {
         let found = refusals(try file("new-option secret-value"))
-        #expect(found == [OpenVPNRefusal(.unknownOption, option: "new-option", line: 5)])
+        #expect(found == [OpenVPNRefusal(.unknownOption, line: 5)])
         #expect(!String(describing: found).contains("secret-value"))
-        #expect(refusals(try file("\u{202E}abc")).first?.option == nil)
+        #expect(refusals(try file("topology subnet")) == [OpenVPNRefusal(.unknownOption, option: "topology", line: 5)])
     }
 
     @Test func anUnknownOptionMarkedAsOptionalIsLeftOut() throws {
-        #expect(try settings(file("setenv opt new-option x")).notes.contains(.unknownLeftOut("new-option")))
+        #expect(try settings(file("setenv opt new-option x")).notes.contains(.unknownLeftOut(line: 5)))
         #expect(try settings(file("setenv opt tls-version-min 1.3")).requiresTLS13)
+    }
+
+    @Test(arguments: OptionReader.strictChecks.sorted())
+    func aStricterCheckIsNeverDropped(option: String) throws {
+        #expect(reasons(try file("\(option) x")) == [.checkNotSupported])
+        #expect(reasons(try file("setenv opt \(option) x")) == [.checkNotSupported])
     }
 
     @Test func aRepeatedOptionMayNotContradict() throws {
@@ -53,7 +59,8 @@ import VPNCore
         ("remote a 70000", .unsupportedValue), ("route 192.0.2.1 255.255.255.0", .unsupportedValue),
         ("route 192.0.2.0 255.0.255.0", .unsupportedValue), ("route 192.0.2.0 255.255.255.0 198.51.100.1", .unsupportedValue),
         ("dhcp-option WINS 192.0.2.1", .unsupportedValue), ("dhcp-option DNS x", .unsupportedValue), ("pkcs12 a.p12", .notSupportedYet),
-        ("verify-x509-name 'a\"b' name", .unsupportedValue), ("static-challenge Code 1", .missing),
+        ("verify-x509-name 'a\"b' name", .unsupportedValue), ("verify-x509-name \"a\tb\" name", .unsupportedValue),
+        ("mssfix 1400 x", .unsupportedValue), ("static-challenge Code 1", .missing),
     ] as [(String, OpenVPNRefusal.Reason)])
     func aValueThatCannotBeUsedIsRefused(line: String, reason: OpenVPNRefusal.Reason) throws {
         #expect(reasons(try file(line, without: line.hasPrefix("dev ") ? ["dev"] : [])).contains(reason))
@@ -114,6 +121,11 @@ import VPNCore
         #expect(try settings(file(line)).compression == expected)
     }
 
+    @Test(arguments: [("mssfix 1400", .packet), ("mssfix 1400 mtu", .withOuterHeaders)] as [(String, OpenVPN.SegmentLimit.Measure)])
+    func theSegmentLimitKeepsItsMeasure(line: String, measure: OpenVPN.SegmentLimit.Measure) throws {
+        #expect(try settings(file(line)).mssfix == OpenVPN.SegmentLimit(size: 1_400, measure: measure))
+    }
+
     // MARK: Who the server is
 
     @Test func theServerMarkIsDemandedWhenTheFileIsSilent() throws {
@@ -123,11 +135,16 @@ import VPNCore
         #expect(Array(text.utf8).withUnsafeBytes { PEMText.isWhole($0, labels: PEMText.certificateLabels) })
     }
 
+    @Test func bothServerMarksStay() throws {
+        guard case .authority(_, let mark, _) = try settings(file("ns-cert-type server")).trust else { Issue.record("other trust"); return }
+        #expect(mark == .both)
+    }
+
     @Test func fingerprintsReplaceTheAuthority() throws {
         let value = Array(repeating: "ab", count: 32).joined(separator: ":")
-        #expect(try settings(file("peer-fingerprint \(value)", without: ["ca"])).trust == .fingerprints([value.uppercased()]))
+        #expect(try settings(file("peer-fingerprint \(value)", without: ["ca"])).trust == .fingerprints([value.uppercased()], mark: .extendedKeyUsage))
         #expect(try settings(file("<peer-fingerprint>", value, value, "</peer-fingerprint>", without: ["ca"])).trust
-            == .fingerprints([value.uppercased()]))
+            == .fingerprints([value.uppercased()], mark: .extendedKeyUsage))
         #expect(reasons(try file("peer-fingerprint \(value)")) == [.authorityAndFingerprint])
         #expect(reasons(try file("peer-fingerprint ab:cd", without: ["ca"])).contains(.unsupportedValue))
     }
@@ -158,7 +175,7 @@ import VPNCore
     @Test func routesAndNamesAreRead() throws {
         let found = try settings(file(
             "route 192.0.2.0 255.255.255.0", "route 198.51.100.7", "route 203.0.113.0 255.255.255.0 net_gateway",
-            "route-ipv6 2001:db8:1::/48", "dhcp-option DNS 192.0.2.53", "dhcp-option DOMAIN Example.com"))
+            "route-ipv6 2001:db8:1::/48", "dhcp-option DNS 192.0.2.53", "dhcp-option DNS 192.0.2.53", "dhcp-option DOMAIN Example.com"))
         #expect(found.routes.map(\.rawValue) == ["192.0.2.0/24", "198.51.100.7/32", "2001:db8:1::/48"])
         #expect(found.excludedRoutes.map(\.rawValue) == ["203.0.113.0/24"])
         #expect(found.dnsServers.map(\.rawValue) == ["192.0.2.53"])

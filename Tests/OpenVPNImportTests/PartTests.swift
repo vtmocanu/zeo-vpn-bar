@@ -70,7 +70,39 @@ import VPNCore
         ])).contains { $0 == .certificatesTooLarge || $0 == .tooManyLines })
     }
 
+    @Test func aCutKeyIsRefused() throws {
+        let keys = try ImportKeys.shared.get()
+        for name in ["client.key", "client-rsa.key", "client-locked.key"] {
+            var lines = keys[name].split(separator: "\n").map(String.init)
+            lines.remove(at: 5)
+            #expect(reasons(try file(blocks: [
+                "ca": keys["ca.crt"], "cert": keys["client.crt"], "key": lines.joined(separator: "\n") + "\n",
+            ])) == [.invalidKey])
+        }
+    }
+
+    @Test(arguments: [("QUJD", true), ("QUI=", true), ("QQ==", true), ("QQ=", false), ("QUJD=", false), ("QUJDQ", false), ("Q===", false), ("QQ==QUJD", false)])
+    func base64IsStrict(text: String, isValid: Bool) {
+        Array(text.utf8).withUnsafeBytes { bytes in
+            let decoded = BlockScanner.decode(bytes[...]) != nil
+            #expect(decoded == isValid)
+        }
+    }
+
     // MARK: Control keys
+
+    @Test(arguments: [(290, true), (289, false), (1_024, true), (1_025, false)])
+    func aWrappedKeyHasItsOwnLength(wrapped: Int, isValid: Bool) throws {
+        func block(claimed: Int) -> String {
+            var bytes = [UInt8](repeating: 7, count: 256 + wrapped - 2)
+            bytes += [UInt8(claimed >> 8), UInt8(claimed & 0xFF)]
+            let label = "OpenVPN tls-crypt-v2 client key"
+            let body = Data(bytes).base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
+            return "<tls-crypt-v2>\n-----BEGIN \(label)-----\n\(body)\n-----END \(label)-----\n</tls-crypt-v2>"
+        }
+        #expect(reasons(try file(block(claimed: wrapped))) == (isValid ? [] : [.invalidKey]))
+        #expect(reasons(try file(block(claimed: wrapped + 1))) == [.invalidKey])
+    }
 
     @Test func controlKeysAreRead() throws {
         func block(_ name: String, _ text: String = ImportKeys.staticKey) -> String { "<\(name)>\n\(text)</\(name)>" }
@@ -102,7 +134,8 @@ import VPNCore
     /// Any damage gives settings or a refusal, never a crash.
     @Test func aDamagedFileNeverCrashes() throws {
         let whole = Array(try parts().utf8)
-        var random = SystemRandomNumberGenerator()
+        // The same damage in every run.
+        var random = FixedNumbers()
         for _ in 0..<400 {
             var bytes = whole
             for _ in 0..<Int.random(in: 1...8, using: &random) {
@@ -118,7 +151,7 @@ import VPNCore
     }
 
     @Test(arguments: [[], [0x30], [0x30, 0x80], [0x30, 0x84, 0xFF, 0xFF, 0xFF, 0xFF], [0x30, 0x83, 0xFF, 0xFF, 0xFF, 0x02], [0x30, 0x02, 0x02, 0x05]] as [[UInt8]])
-    func aBrokenKeyStructureTellsNothing(bytes: [UInt8]) {
-        bytes.withUnsafeBytes { #expect(KeyMatch.matches(privateKey: $0, publicKey: $0) == nil) }
+    func aBrokenKeyStructureIsNoKey(bytes: [UInt8]) {
+        bytes.withUnsafeBytes { #expect(KeyShape($0) == nil) }
     }
 }

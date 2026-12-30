@@ -1,0 +1,184 @@
+import CredentialStore
+import ProfileStore
+import VPNCore
+
+/// Stores imported OpenVPN profiles: the settings in a file, the keys in the
+/// Keychain, and the profile in the shared file.
+///
+/// The import ID in the settings file names the import in use. The order of the
+/// writes makes a stop after any of them harmless: what is not in use yet, or
+/// not any more, is found and removed by ``removeLeftovers()``.
+public actor OpenVPNProfiles {
+    public enum Status: Equatable, Sendable {
+        case complete(OpenVPNRecord)
+        /// The profile and its import name different servers, because an older
+        /// Zeo changed them or a new import was stopped before its last step.
+        case serversDiffer(OpenVPNRecord)
+        case incomplete(Reason)
+
+        public enum Reason: Equatable, Sendable {
+            case settingsMissing, settingsUnreadable, newerVersion, keyMissing
+        }
+    }
+
+    public enum Failure: Error, Equatable, Sendable {
+        /// Another import is being saved.
+        case busy
+        /// Nothing was saved.
+        case notSaved
+        /// It is not known what was saved. The next start finds out.
+        case unknown
+    }
+
+    private let profiles: ProfileStore
+    private let credentials: CredentialStore
+    private var isSaving = false
+
+    public init(profiles: ProfileStore, credentials: CredentialStore) {
+        self.profiles = profiles
+        self.credentials = credentials
+    }
+
+    // MARK: Import
+
+    /// Saves an import as a new profile. The profile comes last, so that it is
+    /// never there without its settings and keys.
+    public func add(_ imported: consuming ImportedOpenVPN, name: String) async throws -> VPNProfile {
+        guard !isSaving else { throw Failure.busy }
+        isSaving = true
+        defer { isSaving = false }
+        let id = ProfileID()
+        let record = Self.record(imported)
+        do {
+            // The settings come first: they are what a clean-up looks for.
+            try await profiles.saveOpenVPNRecord(record, for: id)
+            try await saveKeys(imported, record, for: id)
+        } catch {
+            await remove(id)
+            throw Failure.notSaved
+        }
+        do {
+            return try await profiles.publishOpenVPNProfile(id, newName: name, endpoints: record.settings.endpoints)
+        } catch ProfileStoreError.writeVerificationFailed {
+            throw Failure.unknown
+        } catch {
+            await remove(id)
+            throw Failure.notSaved
+        }
+    }
+
+    /// Replaces the import of a stored profile. Until the settings file is
+    /// replaced the old one is in use, afterwards the new one.
+    public func replace(_ id: ProfileID, with imported: consuming ImportedOpenVPN) async throws -> Status {
+        guard !isSaving else { throw Failure.busy }
+        isSaving = true
+        defer { isSaving = false }
+        guard try await profiles.profile(id: id)?.backend == .openVPN else { throw ProfileStoreError.profileNotFound }
+        let record = Self.record(imported)
+        do {
+            try await saveKeys(imported, record, for: id)
+        } catch {
+            await removeKeys(of: record.importID, for: id)
+            throw Failure.notSaved
+        }
+        do {
+            try await profiles.saveOpenVPNRecord(record, for: id)
+        } catch {
+            // The file decides, not the error.
+            guard let state = try? await profiles.openVPNRecord(for: id) else { throw Failure.unknown }
+            if case .ready(let found) = state, found.importID == record.importID {
+                // It was replaced all the same.
+            } else {
+                await removeKeys(of: record.importID, for: id)
+                throw Failure.notSaved
+            }
+        }
+        await removeOtherKeys(than: record.importID, for: id)
+        // When this fails, the status says that the servers differ.
+        _ = try? await profiles.publishOpenVPNProfile(id, newName: nil, endpoints: record.settings.endpoints)
+        return try await status(of: id)
+    }
+
+    /// Gives the profile the servers of its import again.
+    public func useImportedServers(_ id: ProfileID) async throws {
+        guard !isSaving else { throw Failure.busy }
+        guard case .ready(let record) = try await profiles.openVPNRecord(for: id) else { throw ProfileStoreError.profileNotFound }
+        try await profiles.publishOpenVPNProfile(id, newName: nil, endpoints: record.settings.endpoints)
+    }
+
+    // MARK: State
+
+    public func status(of id: ProfileID) async throws -> Status {
+        guard let profile = try await profiles.profile(id: id), profile.backend == .openVPN else {
+            throw ProfileStoreError.profileNotFound
+        }
+        let record: OpenVPNRecord
+        switch try await profiles.openVPNRecord(for: id) {
+        case .missing: return .incomplete(.settingsMissing)
+        case .unreadable: return .incomplete(.settingsUnreadable)
+        case .newerVersion: return .incomplete(.newerVersion)
+        case .ready(let found): record = found
+        }
+        let binding = CredentialBinding(openVPN: record)
+        for key in record.keys {
+            let state = try await credentials.currentState(profileID: id, slotID: key.slot(record.importID), binding: binding)
+            guard state == .saved else { return .incomplete(.keyMissing) }
+        }
+        return profile.endpoints == record.settings.endpoints ? .complete(record) : .serversDiffer(record)
+    }
+
+    // MARK: Clean-up
+
+    /// Removes the keys of imports that are not in use, and the settings and
+    /// keys of profiles that do not exist. Does nothing during an import.
+    public func removeLeftovers() async throws {
+        guard !isSaving else { return }
+        isSaving = true
+        defer { isSaving = false }
+        for id in try await profiles.leftoverOpenVPNProfiles() { await remove(id) }
+        for profile in try await profiles.profiles() where profile.backend == .openVPN {
+            guard case .ready(let record) = try await profiles.openVPNRecord(for: profile.id) else { continue }
+            await removeOtherKeys(than: record.importID, for: profile.id)
+        }
+    }
+
+    /// Keys first: without the settings nothing would lead to them any more.
+    private func remove(_ id: ProfileID) async {
+        switch await credentials.purge(profileID: id) {
+        case .removed, .alreadyAbsent: try? await profiles.removeOpenVPNRecord(for: id)
+        case .failed: break
+        }
+    }
+
+    private func removeKeys(of importID: OpenVPNImportID, for id: ProfileID) async {
+        for key in OpenVPNKey.allCases { _ = await credentials.forget(profileID: id, slotID: key.slot(importID)) }
+    }
+
+    private func removeOtherKeys(than importID: OpenVPNImportID, for id: ProfileID) async {
+        let current = OpenVPNKey.allCases.map { $0.slot(importID) }
+        for slot in (try? await credentials.openVPNKeySlots(profileID: id)) ?? [] where !current.contains(slot) {
+            _ = await credentials.forget(profileID: id, slotID: slot)
+        }
+    }
+
+    // MARK: Parts
+
+    private static func record(_ imported: borrowing ImportedOpenVPN) -> OpenVPNRecord {
+        OpenVPNRecord(
+            importID: OpenVPNImportID(), settings: imported.settings, clientKeyNeedsPassphrase: imported.clientKeyNeedsPassphrase)
+    }
+
+    private func saveKeys(_ imported: borrowing ImportedOpenVPN, _ record: OpenVPNRecord, for id: ProfileID) async throws {
+        let binding = CredentialBinding(openVPN: record)
+        switch imported.clientKey {
+        case .some(let key):
+            try await credentials.saveOpenVPNKey(profileID: id, slotID: OpenVPNKey.client.slot(record.importID), binding: binding, secret: key)
+        case .none: break
+        }
+        switch imported.controlKey {
+        case .some(let key):
+            try await credentials.saveOpenVPNKey(profileID: id, slotID: OpenVPNKey.control.slot(record.importID), binding: binding, secret: key)
+        case .none: break
+        }
+    }
+}

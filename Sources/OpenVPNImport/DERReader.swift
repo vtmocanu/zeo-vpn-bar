@@ -8,6 +8,8 @@ struct DERReader {
     init(_ bytes: UnsafeRawBufferPointer) { rest = bytes[...] }
     private init(_ rest: Slice<UnsafeRawBufferPointer>) { self.rest = rest }
 
+    var isAtEnd: Bool { rest.isEmpty }
+
     /// The next element with any tag. Nil at the end or for a broken length.
     mutating func next() -> (tag: UInt8, content: Slice<UnsafeRawBufferPointer>)? {
         guard rest.count >= 2 else { return nil }
@@ -34,39 +36,62 @@ struct DERReader {
     mutating func enter(_ tag: UInt8) -> DERReader? { next(tag).map(DERReader.init) }
 }
 
-/// Compares a private key with a certificate's public key, as far as the outer
-/// structure tells. Nothing is computed with the key.
-enum KeyMatch {
-    /// `privateKey` is the content of a PKCS#8, PKCS#1 or SEC 1 block,
-    /// `publicKey` the system's form of the certificate's key: PKCS#1 for RSA,
-    /// the point for an elliptic curve. Nil when it cannot be told.
-    static func matches(privateKey: UnsafeRawBufferPointer, publicKey: UnsafeRawBufferPointer) -> Bool? {
-        var outer = DERReader(privateKey)
-        guard var key = outer.enter(DERReader.sequence), key.next(DERReader.integer) != nil, let second = key.next() else {
-            return nil
+/// Looks at a private key as far as its outer structure tells. Nothing is
+/// computed with the key.
+enum KeyShape {
+    case rsa(modulus: Slice<UnsafeRawBufferPointer>)
+    /// What follows the private number; the public point may be in it.
+    case curve(rest: DERReader)
+    /// Whole, but of a kind that is not compared here.
+    case other
+
+    /// `bytes` is the content of a PKCS#8, PKCS#1 or SEC 1 block. Nil when it
+    /// is none of them, or cut.
+    init?(_ bytes: UnsafeRawBufferPointer) {
+        var outer = DERReader(bytes)
+        guard var key = outer.enter(DERReader.sequence), outer.isAtEnd, key.next(DERReader.integer) != nil,
+              let second = key.next() else { return nil }
+        guard second.tag == DERReader.sequence else {
+            guard let shape = KeyShape(second, rest: key) else { return nil }
+            self = shape
+            return
         }
-        switch second.tag {
-        case DERReader.sequence:
-            // PKCS#8: the algorithm, then the key itself.
-            guard let inner = key.next(DERReader.octets) else { return nil }
-            var nested = DERReader(UnsafeRawBufferPointer(rebasing: inner))
-            guard var plain = nested.enter(DERReader.sequence), plain.next(DERReader.integer) != nil,
-                  let value = plain.next(), value.tag != DERReader.sequence else { return nil }
-            return compare(value, rest: &plain, with: publicKey)
-        default:
-            return compare(second, rest: &key, with: publicKey)
+        // PKCS#8: the algorithm, then the key itself.
+        guard let inner = key.next(DERReader.octets), !inner.isEmpty else { return nil }
+        var nested = DERReader(UnsafeRawBufferPointer(rebasing: inner))
+        guard var plain = nested.enter(DERReader.sequence) else {
+            self = .other
+            return
+        }
+        guard nested.isAtEnd, plain.next(DERReader.integer) != nil, let value = plain.next() else { return nil }
+        self = KeyShape(value, rest: plain) ?? .other
+    }
+
+    private init?(_ first: (tag: UInt8, content: Slice<UnsafeRawBufferPointer>), rest: DERReader) {
+        switch first.tag {
+        case DERReader.integer: self = .rsa(modulus: first.content)
+        case DERReader.octets: self = .curve(rest: rest)
+        default: return nil
         }
     }
 
-    private static func compare(
-        _ first: (tag: UInt8, content: Slice<UnsafeRawBufferPointer>), rest: inout DERReader, with publicKey: UnsafeRawBufferPointer
-    ) -> Bool? {
-        switch first.tag {
-        case DERReader.integer:
+    /// Whether an encrypted PKCS#8 block is whole: the method, then the data.
+    static func isEncryptedKey(_ bytes: UnsafeRawBufferPointer) -> Bool {
+        var outer = DERReader(bytes)
+        guard var key = outer.enter(DERReader.sequence), outer.isAtEnd, key.next(DERReader.sequence) != nil,
+              let data = key.next(DERReader.octets) else { return false }
+        return !data.isEmpty && key.isAtEnd
+    }
+
+    /// `publicKey` is the system's form of a certificate's key: PKCS#1 for
+    /// RSA, the point for a curve. Nil when it cannot be told.
+    func matches(publicKey: UnsafeRawBufferPointer) -> Bool? {
+        switch self {
+        case .rsa(let own):
             var outer = DERReader(publicKey)
             guard var key = outer.enter(DERReader.sequence), let modulus = key.next(DERReader.integer) else { return false }
-            return modulus.elementsEqual(first.content)
-        case DERReader.octets:
+            return modulus.elementsEqual(own)
+        case .curve(var rest):
             // The point is optional: [1] { BIT STRING }.
             while let element = rest.next() {
                 guard element.tag == 0xA1 else { continue }
@@ -75,7 +100,7 @@ enum KeyMatch {
                 return bits.dropFirst().elementsEqual(publicKey)
             }
             return nil
-        default: return nil
+        case .other: return nil
         }
     }
 }

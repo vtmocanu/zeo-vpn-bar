@@ -49,8 +49,17 @@ struct ConfigurationLines {
                 continue
             }
             guard content.count <= Self.maximumLineBytes else { throw OpenVPNRefusal(.lineTooLong, line: number) }
-            guard let text = String(validating: content, as: UTF8.self),
-                  !text.unicodeScalars.contains(where: { Self.isControl($0) && $0 != "\t" })
+            content = content.drop(while: Self.isSpace)
+            guard let start = content.first, start != UInt8(ascii: "#"), start != UInt8(ascii: ";") else { continue }
+            guard content.allSatisfy({ $0 >= 0x20 && $0 != 0x7F || $0 == 0x09 }) else { throw OpenVPNRefusal(.notText, line: number) }
+            guard !content.starts(with: "-----BEGIN".utf8) else { throw OpenVPNRefusal(.keyOutsideBlock, line: number) }
+            // An unknown line may be a password or a part of a key, so it does
+            // not even become a string.
+            guard start == UInt8(ascii: "<") || Self.isKnown(content.prefix { !Self.isSpace($0) }) else {
+                refusals.append(OpenVPNRefusal(.unknownOption, line: number))
+                continue
+            }
+            guard let text = String(validating: content, as: UTF8.self), !text.unicodeScalars.contains(where: Self.isControl)
             else { throw OpenVPNRefusal(.notText, line: number) }
             guard var words = Self.words(text) else {
                 refusals.append(OpenVPNRefusal(.brokenQuotes, line: number))
@@ -72,6 +81,10 @@ struct ConfigurationLines {
                 }
                 continue
             }
+            guard !first.hasPrefix("<") else {
+                refusals.append(OpenVPNRefusal(.unknownOption, line: number))
+                continue
+            }
             if first.hasPrefix("--") { words[0] = String(first.dropFirst(2)) }
             items.append(ConfigurationItem(line: number, words: words, connection: connection?.index))
         }
@@ -79,15 +92,22 @@ struct ConfigurationLines {
         if let connection { throw OpenVPNRefusal(.unclosedBlock, option: "connection", line: connection.line) }
     }
 
+    private static func isSpace(_ byte: UInt8) -> Bool { byte == 0x20 || byte == 0x09 }
+
+    private static func isKnown(_ word: Slice<UnsafeRawBufferPointer>) -> Bool {
+        let name = word.starts(with: "--".utf8) ? word.dropFirst(2) : word
+        return OptionNames.known.contains { name.elementsEqual($0.utf8) }
+    }
+
     private static func isControl(_ scalar: Unicode.Scalar) -> Bool {
-        switch scalar.properties.generalCategory {
+        guard scalar != "\t" else { return false }
+        return switch scalar.properties.generalCategory {
         case .control, .lineSeparator, .paragraphSeparator: true
         default: false
         }
     }
 
     private static func isEnd(_ line: Slice<UnsafeRawBufferPointer>, of name: String) -> Bool {
-        let isSpace = { (byte: UInt8) in byte == 0x20 || byte == 0x09 }
         let trimmed = line.drop(while: isSpace)
         let end = trimmed.lastIndex { !isSpace($0) }.map { trimmed[...$0] } ?? trimmed[trimmed.endIndex...]
         return end.elementsEqual("</\(name)>".utf8)
