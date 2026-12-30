@@ -52,10 +52,13 @@ struct BoundCheckProbe: Codable, Equatable {
     var later: Int32?
 }
 
-/// First labels of the names the product asks for.
+/// The names the product asks for. Each holds the address of the resolver that
+/// it was meant for, so a question tells which step it belongs to.
 enum BoundCheckNames {
-    static let query = "zeo-bound-check-query"
-    static let named = "zeo-bound-check-named"
+    static let query = "zeo-bound-check-query-"
+    static let named = "zeo-bound-check-named-"
+
+    static func label(_ prefix: String, _ resolver: String) -> String { prefix + resolver.replacingOccurrences(of: ".", with: "-") }
 }
 
 struct BoundCheckReply: Codable, Equatable {
@@ -64,6 +67,8 @@ struct BoundCheckReply: Codable, Equatable {
     /// How the product's checks ended, from a closed list.
     var ends: [String]?
     var isPending: Bool?
+    /// After `endChecks`: whether the runs have let go of their sockets.
+    var areSocketsClosed: Bool?
     var probes: [BoundCheckProbe]?
 }
 
@@ -123,7 +128,11 @@ private actor BoundCheckClient {
         case .endChecks(let slot):
             states[try profile(slot)] = .unavailable(.notConnected)
             await runner.use(.unavailable(.notConnected), for: try profile(slot))
-            return BoundCheckReply(ends: await ends())
+            // The answers come at once, the sockets are closed a little later.
+            let answers = await ends()
+            let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+            while await runner.load.active > 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            return BoundCheckReply(ends: answers, areSocketsClosed: await runner.load.active == 0)
         case .probe(let slot, let address):
             let sockets = try BoundCheckProbe.Transport.allCases.map { try use(make($0, index: index(slot)), address) }
             open += sockets
@@ -151,14 +160,14 @@ private actor BoundCheckClient {
 
     private func start(_ slot: Int, _ address: String, _ timeout: CheckDefinition.Timeout) async throws {
         guard running.isEmpty, let resolver = IPAddressLiteral(rawValue: address),
-              let name = DNSDomain(rawValue: BoundCheckNames.query + ".example.test")
+              let name = DNSDomain(rawValue: BoundCheckNames.label(BoundCheckNames.query, address) + ".example.test")
         else { throw LaneMessageError.malformedHeader }
         let scope = CheckDefinition.Scope.profile(try profile(slot))
         let checks = [
             try CheckDefinition(kind: .resolverQuery(resolver: resolver, name: name, expect: nil), timeout: timeout, scope: scope),
             try CheckDefinition(kind: .tcpConnect(VPNEndpoint(host: address, port: 443), expect: nil), timeout: timeout, scope: scope),
             try CheckDefinition(kind: .resolvedConnect(
-                VPNEndpoint(host: BoundCheckNames.named + ".example.test", port: 443), resolver: resolver, expect: nil
+                VPNEndpoint(host: BoundCheckNames.label(BoundCheckNames.named, address) + ".example.test", port: 443), resolver: resolver, expect: nil
             ), timeout: timeout, scope: scope),
         ]
         await runner.use(checks)
@@ -179,7 +188,7 @@ private actor BoundCheckClient {
         var path = paths[slot]
         if case .usable = states[profile] { path = stale[slot] }
         guard let path, let resolver = IPAddressLiteral(rawValue: address),
-              let name = DNSDomain(rawValue: BoundCheckNames.query + ".example.test") else { throw LaneMessageError.malformedHeader }
+              let name = DNSDomain(rawValue: BoundCheckNames.label(BoundCheckNames.query, address) + ".example.test") else { throw LaneMessageError.malformedHeader }
         let sockets = TunnelSockets(binding: TunnelBinding(path: path) { [states] in states.whileCurrent(path, of: profile, $0) })
         let answer = await sockets.query(DNSQuestion(name: name, type: .a), resolver: resolver)
         let connection = await sockets.connect(to: resolver, port: 443)

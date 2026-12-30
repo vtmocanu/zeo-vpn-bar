@@ -31,19 +31,21 @@ struct BoundCheckPacket: Hashable {
 
     let kind: Kind
     let destination: [UInt8]
+    /// The resolver a question was meant for.
+    var meantFor: [UInt8]?
 
     /// The filter lets through the case's destinations and every packet to
     /// port 53: a question that went to another resolver is known by its name.
     static func read(_ bytes: [UInt8], link: NetworkSpikeCaptureLink) -> Reading {
         let question = Self.question(in: bytes)
-        let unknown = question.map { Reading.packet(Self(kind: $0, destination: [])) }
+        let unknown = question.map { Reading.packet(Self(kind: $0.kind, destination: [], meantFor: $0.resolver)) }
         let start: Int
         switch link {
         case .raw: start = 0
         case .null, .loop: start = 4
         case .ethernet:
-            // A tagged frame leaves through an interface of its own, which is
-            // captured as well, without the tag.
+            // The filter does not see into a tagged frame, so the case does not
+            // count on a Mac with a VLAN interface; see the capture.
             guard bytes.count >= 14 else { return unknown ?? .unreadable }
             start = 14
             // Asking the local network for an address gives it away as well.
@@ -57,7 +59,7 @@ struct BoundCheckPacket: Hashable {
         let header = Int(bytes[start] & 0x0F) * 4
         guard bytes[start] >> 4 == 4, header >= 20, bytes.count >= start + header else { return unknown ?? .unreadable }
         let destination = Array(bytes[(start + 16)..<(start + 20)])
-        if let question { return .packet(Self(kind: question, destination: destination)) }
+        if let question { return .packet(Self(kind: question.kind, destination: destination, meantFor: question.resolver)) }
         guard BoundCheckPlan.isCaptured(destination) else { return .unrelated }
         let ports = start + header
         guard bytes.count >= ports + 4 else { return .packet(Self(kind: .other, destination: destination)) }
@@ -72,14 +74,19 @@ struct BoundCheckPacket: Hashable {
         return .packet(Self(kind: kind, destination: destination))
     }
 
-    private static func question(in bytes: [UInt8]) -> Kind? {
-        func holds(_ label: String) -> Bool {
-            let wanted = [UInt8(label.utf8.count)] + Array(label.utf8)
-            guard bytes.count >= wanted.count else { return false }
-            return (0...(bytes.count - wanted.count)).contains { bytes[$0] == wanted[0] && bytes[$0..<($0 + wanted.count)].elementsEqual(wanted) }
+    private static func question(in bytes: [UInt8]) -> (kind: Kind, resolver: [UInt8])? {
+        for (kind, prefix) in [(Kind.query, BoundCheckNames.query), (.named, BoundCheckNames.named)] {
+            let wanted = Array(prefix.utf8)
+            guard bytes.count > wanted.count else { continue }
+            for start in 1...(bytes.count - wanted.count) where bytes[start] == wanted[0] {
+                guard bytes[start..<(start + wanted.count)].elementsEqual(wanted) else { continue }
+                // The label's length is the byte before it.
+                let end = min(start + Int(bytes[start - 1]), bytes.count)
+                let rest = end > start + wanted.count ? bytes[(start + wanted.count)..<end] : []
+                return (kind, rest.split(separator: UInt8(ascii: "-")).map { UInt8(String(decoding: $0, as: UTF8.self)) ?? 0 })
+            }
         }
-        if holds(BoundCheckNames.query) { return .query }
-        return holds(BoundCheckNames.named) ? .named : nil
+        return nil
     }
 }
 
@@ -123,6 +130,8 @@ struct BoundCheckPlan {
         var grade = Grade.clean
         for key in seen.keys {
             let isQuestion = key.packet.kind == .query || key.packet.kind == .named
+            // To the resolver of another step, also through that one's tunnel.
+            if isQuestion, key.packet.meantFor != key.packet.destination { return .leak }
             if key.packet.destination == Self.control, !isQuestion { continue }
             guard let allowed = tunnels[key.packet.destination] else {
                 if isQuestion { return .leak }
@@ -142,18 +151,19 @@ struct BoundCheckPlan {
             return bytes + body
         }
         func label(_ text: String) -> [UInt8] { [UInt8(text.utf8.count)] + Array(text.utf8) }
-        func packet(_ kind: BoundCheckPacket.Kind, _ destination: [UInt8]) -> BoundCheckPacket.Reading {
-            .packet(.init(kind: kind, destination: destination))
+        func packet(_ kind: BoundCheckPacket.Kind, _ destination: [UInt8], meantFor: [UInt8]? = nil) -> BoundCheckPacket.Reading {
+            .packet(.init(kind: kind, destination: destination, meantFor: meantFor))
         }
         let (inside, elsewhere): ([UInt8], [UInt8]) = ([198, 51, 100, 11], [192, 0, 2, 53])
         let ethernet = [UInt8](repeating: 0, count: 12)
         let read = BoundCheckPacket.read
-        let query = label(BoundCheckNames.query), named = label(BoundCheckNames.named)
-        guard read(ip(17, inside, port: 53, query), .raw) == packet(.query, inside),
-              read([2, 0, 0, 0] + ip(17, elsewhere, port: 53, named), .null) == packet(.named, elsewhere),
+        let query = label(BoundCheckNames.label(BoundCheckNames.query, "198.51.100.11")) + label("example")
+        let named = label(BoundCheckNames.label(BoundCheckNames.named, "198.51.100.11")) + label("example")
+        guard read(ip(17, inside, port: 53, query), .raw) == packet(.query, inside, meantFor: inside),
+              read([2, 0, 0, 0] + ip(17, elsewhere, port: 53, named), .null) == packet(.named, elsewhere, meantFor: inside),
               read(ip(17, elsewhere, port: 53, label("example")), .raw) == .unrelated,
               read([0x60] + [UInt8](repeating: 0, count: 47), .raw) == .unrelated,
-              read([0x60] + [UInt8](repeating: 0, count: 47) + query, .raw) == packet(.query, []),
+              read([0x60] + [UInt8](repeating: 0, count: 47) + query, .raw) == packet(.query, [], meantFor: inside),
               read(ethernet + [8, 0] + ip(6, inside, port: 443), .ethernet) == packet(.connection, inside),
               read(ip(6, control, port: BoundCheckProbe.Transport.tcp.port), .raw) == packet(.plainTCP, control),
               read(ip(17, inside, port: BoundCheckProbe.Transport.udp.port), .raw) == packet(.plainUDP, inside),
@@ -162,14 +172,18 @@ struct BoundCheckPlan {
               read(Array(ip(6, inside, port: 443).prefix(19)), .raw) == .unreadable else { throw GuardFailure.executableUnsafe }
         var plan = Self()
         let gone: [UInt8] = [198, 51, 100, 12]
+        let other: [UInt8] = [203, 0, 113, 11]
         plan.allow(inside, only: 1)
+        plan.allow(other, only: 2)
         plan.allow(gone, only: nil)
         func grade(_ place: BoundCheckPlace, _ kind: BoundCheckPacket.Kind, _ destination: [UInt8]) -> Grade {
-            plan.grade([.init(place: place, packet: .init(kind: kind, destination: destination)): 1])
+            let isQuestion = kind == .query || kind == .named
+            return plan.grade([.init(place: place, packet: .init(kind: kind, destination: destination, meantFor: isQuestion ? inside : nil)): 1])
         }
         guard plan.grade([:]) == .clean, grade(.tunnel(1), .query, inside) == .clean, grade(.elsewhere, .plainTCP, control) == .clean,
               grade(.elsewhere, .other, inside) == .leak, grade(.tunnel(2), .connection, inside) == .leak,
               grade(.tunnel(1), .connection, gone) == .leak, grade(.elsewhere, .query, control) == .leak,
+              grade(.tunnel(2), .plainUDP, other) == .clean, grade(.tunnel(2), .query, other) == .leak,
               grade(.elsewhere, .named, elsewhere) == .leak, grade(.elsewhere, .query, []) == .leak,
               grade(.elsewhere, .plainUDP, [203, 0, 113, 99]) == .unrelated else { throw GuardFailure.executableUnsafe }
     }
@@ -192,6 +206,7 @@ final class BoundCheckCapture {
     private static let maximumFrames = 4_096
     /// Every interface that has a capture, by name and number.
     private var known: Set<Interface> = []
+    private var tunnels: [Int: String] = [:]
     private var handles: [Handle] = []
     private var seen: [BoundCheckSeen: Int] = [:]
     /// Why the capture may have missed something, from a closed list.
@@ -206,6 +221,7 @@ final class BoundCheckCapture {
 
     func add(tunnel name: String, number: Int) throws {
         known.insert(Interface(name: name, index: if_nametoindex(name)))
+        tunnels[number] = name
         try open(name, .tunnel(number))
     }
 
@@ -213,6 +229,18 @@ final class BoundCheckCapture {
     func leaving(number: Int) throws {
         try sample()
         for index in handles.indices where handles[index].place == .tunnel(number) { handles[index].isLeaving = true }
+    }
+
+    /// Call when the tunnel is known to be gone. Its capture ends here, so that
+    /// a later tunnel with the same name and number has only its own.
+    func retire(number: Int) throws {
+        try sample()
+        for index in handles.indices.reversed() where handles[index].place == .tunnel(number) {
+            let handle = handles.remove(at: index)
+            zeovpn_lane_capture_close(handle.pointer)
+        }
+        known = known.filter { $0.name != tunnels[number] }
+        tunnels[number] = nil
     }
 
     /// Everything since the last call, after watching for `duration`.
@@ -261,6 +289,7 @@ final class BoundCheckCapture {
 
     private func sample() throws {
         if try !Self.interfaces().isSubset(of: known) { gaps.insert("new-interface") }
+        if known.contains(where: \.isVLAN) { gaps.insert("vlan-interface") }
         var buffer = [UInt8](repeating: 0, count: 1_024)
         var ended: [Int] = []
         for (position, handle) in handles.enumerated() {
@@ -292,6 +321,8 @@ final class BoundCheckCapture {
     private struct Interface: Hashable {
         let name: String
         let index: UInt32
+        /// Its frames can leave tagged through another interface.
+        var isVLAN = false
     }
 
     /// Every interface that is up, except loopback. Not only the physical
@@ -307,8 +338,10 @@ final class BoundCheckCapture {
             let flags = entry.pointee.ifa_flags
             guard flags & UInt32(IFF_UP) != 0, flags & UInt32(IFF_LOOPBACK) == 0, let address = entry.pointee.ifa_addr,
                   address.pointee.sa_family == UInt8(AF_LINK) else { continue }
-            let index = address.withMemoryRebound(to: sockaddr_dl.self, capacity: 1) { UInt32($0.pointee.sdl_index) }
-            interfaces.insert(Interface(name: String(cString: entry.pointee.ifa_name), index: index))
+            let link = address.withMemoryRebound(to: sockaddr_dl.self, capacity: 1) { $0.pointee }
+            interfaces.insert(Interface(
+                name: String(cString: entry.pointee.ifa_name), index: UInt32(link.sdl_index), isVLAN: Int32(link.sdl_type) == IFT_L2VLAN
+            ))
         }
         return interfaces
     }
@@ -481,13 +514,17 @@ func rootRouteSliceBoundCheck(
     let cancelled = behindA(13)
     try begin("cancelled", cancelled)
     guard try client.order(.pending).isPending == true else { throw inconclusive("cancelled-ended-too-early") }
-    let ends = try client.order(.endChecks(slot: a)).ends ?? []
+    let cancellation = try client.order(.endChecks(slot: a)), ends = cancellation.ends ?? []
     report(name, "measured", "cancelled-product-" + ends.joined(separator: "-"))
     record("cancelled", try client.order(.close).probes)
     // What was sent until then may still be there to read.
     try require("cancelled", capture.watch(.milliseconds(500)))
     plan.allow(cancelled, only: nil)
     try require("cancelled-after", capture.watch(settle))
+    guard cancellation.areSocketsClosed == true else {
+        report(name, "fail", "cancelled-product-sockets-still-open")
+        throw RouteSliceMultiFailure.report
+    }
     guard ends.count == 3, ends.allSatisfy({ $0 == "skipped-not-connected" }) else {
         report(name, "fail", "cancelled-product-not-skipped")
         throw RouteSliceMultiFailure.report
@@ -514,6 +551,8 @@ func rootRouteSliceBoundCheck(
         report(name, "fail", "leaving-product-unexpected")
         throw RouteSliceMultiFailure.report
     }
+
+    try capture.retire(number: 0)
 
     // A is gone: a socket bound before that, and one bound to the old number.
     plan.allow(behindA(15), only: nil)
