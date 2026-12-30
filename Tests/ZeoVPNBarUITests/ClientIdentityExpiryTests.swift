@@ -335,20 +335,23 @@ struct ClientCertificateDetailsTests {
         }
     }
 
-    @Test("a notice from just before a hold that the system did not ask about is stored after the hold, and not told twice")
-    func notificationJustBeforeHold() async throws {
+    @Test("a notice that a hold removed before it was certain that it had been shown is not stored, and comes again after the hold", arguments: [true, false])
+    func notificationJustBeforeHold(isWaiting: Bool) async throws {
         let delivery = FakeDelivery()
-        (delivery.asksWhileAdding, delivery.isLate) = (false, true)
+        (delivery.asksWhileAdding, delivery.isLate, delivery.keepsWaiting) = (false, !isWaiting, isWaiting)
         let w = try await Self.world(stored: details("2027-02-08T12:00:00Z"), now: "2026-12-29T12:00:00Z", delivery: delivery)
         defer { w.cleanUp() }
         #expect(await eventually { delivery.shown.count == 1 })
         #expect(await w.model.notifications.hold())
-        delivery.isLate = false
+        #expect(delivery.shown.isEmpty)
+        // Removed, so it does not wait any more.
+        (delivery.isLate, delivery.keepsWaiting) = (false, false)
         for _ in 0..<20 { try await Task.sleep(for: .milliseconds(5)) }
         #expect(try await Self.stored(w) == nil)
         w.model.notifications.release()
+        #expect(await eventually { delivery.shown.values.map(\.title) == [Self.soon] })
         #expect(try await Self.isStored(w, .soon))
-        #expect(delivery.presented == 1)
+        #expect(delivery.presented == 2)
     }
 
     @Test("after the hold, that notice comes once and is stored")

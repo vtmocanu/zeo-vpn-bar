@@ -68,8 +68,9 @@ final class NotificationDispatcher {
     /// It only asks how to show one while the app is active, so its question
     /// cannot be awaited.
     @ObservationIgnored private let untilShown: @MainActor () async -> Void
-    /// Those whose time passed during a hold.
-    @ObservationIgnored private var shownAfterHold: [UUID] = []
+    /// Those that a hold asked the system to remove: that they do not wait any
+    /// more says nothing.
+    @ObservationIgnored private var removing: Set<UUID> = []
     /// What the frontmost window really shows. Nothing until a window says so.
     @ObservationIgnored var visible: @MainActor () -> NotificationPlanner.Visible = { .init() }
     /// Reads the date again and reports what changed. The user can answer the
@@ -151,10 +152,6 @@ final class NotificationDispatcher {
     func release() {
         guard isHolding else { return }
         (isHolding, isCleared) = (false, false)
-        // Without those that the hold kept from being seen, and before the
-        // planner drops those that it removed.
-        shownAfterHold.forEach(wasShown)
-        shownAfterHold = []
         let changes = planner.holdEnded(onTheirWay: adding)
         updateTrouble()
         carryOut(changes)
@@ -169,6 +166,7 @@ final class NotificationDispatcher {
         }
         guard answer.first == nil else { return }
         let shown = planner.shown
+        removing.formUnion(shown)
         delivery.removeAll()
         while true {
             let present = await delivery.present()
@@ -231,11 +229,13 @@ final class NotificationDispatcher {
         carryOut(planner.wasDelivered(notification.id, accepted))
         guard accepted, notification.kind == .certificate else { return }
         Task {
-            repeat {
+            var isWaiting = true
+            while isWaiting || isHolding || removing.contains(notification.id) {
                 await untilShown()
                 guard planner.isWanted(notification.id) else { return }
-            } while await delivery.isWaiting(notification.id)
-            if isHolding { shownAfterHold.append(notification.id) } else { wasShown(notification.id) }
+                isWaiting = await delivery.isWaiting(notification.id)
+            }
+            wasShown(notification.id)
         }
     }
 

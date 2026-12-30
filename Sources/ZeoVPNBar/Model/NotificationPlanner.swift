@@ -440,15 +440,17 @@ struct NotificationPlanner {
     }
 
     /// The user had these, so only a prompt that is still open is told again,
-    /// and one that the hold kept from being seen.
+    /// and one that the hold kept, or may have kept, from being seen.
     private mutating func tellRemovedAgain() -> [Change] {
         defer { (removed, suppressed) = ([], []) }
         var changes: [Change] = []
         for (key, notification) in live where removed.contains(notification.id) {
             live[key] = nil
+            let unconfirmed = unconfirmedCertificates.removeValue(forKey: notification.id)
+            if let unconfirmed { toldCertificates.remove(unconfirmed) }
             if key.kind == .needsUser {
                 changes += postOpenPrompt(key.profileID)
-            } else if suppressed.contains(notification.id), key.kind != .reconnected {
+            } else if suppressed.contains(notification.id) || unconfirmed != nil, key.kind != .reconnected {
                 changes += postAgain(notification, for: key)
             }
         }
