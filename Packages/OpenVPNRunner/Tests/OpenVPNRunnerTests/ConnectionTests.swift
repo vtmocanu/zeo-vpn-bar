@@ -96,6 +96,11 @@ private final class Client: @unchecked Sendable {
         wait { events.count { $0 == .connected } > 1 ? true : end != nil ? false : nil } ?? false
     }
 
+    /// What reconnects agreed on, where it was something else than before.
+    var newProtections: [OpenVPNProtection] {
+        condition.withLock { events.compactMap { if case .protection(let value) = $0 { value } else { nil } } }
+    }
+
     var networkReports: Int {
         condition.withLock { events.count { if case .network = $0 { true } else { false } } }
     }
@@ -395,6 +400,44 @@ final class ConnectionTests {
         server.restart()
         #expect(client.waitForSecondConnection())
         #expect(client.networkReports == 1)
+    }
+
+    @Test func aReconnectWithAnotherCipherIsReported() throws {
+        let server = try TestServer(keys, options: ["explicit-exit-notify 1"])
+        defer { server.stop() }
+        let client = try Client(keys, server)
+        defer { client.finish() }
+        let first = try #require(client.waitForConnection()?.1)
+        #expect(first.cipher == .aes256GCM)
+        try server.reload(adding: "data-ciphers AES-128-GCM")
+        #expect(client.waitForSecondConnection())
+        #expect(client.newProtections.map(\.cipher) == [.aes128GCM])
+        #expect(client.networkReports == 1)
+    }
+
+    /// The server answered before, but not in this reconnect.
+    @Test func aReconnectWithoutAnAnswerEndsWithThatReason() throws {
+        let server = try TestServer(keys)
+        let client = try Client(keys, server) { $0.reconnectTimeoutSeconds = 3 }
+        defer { client.finish() }
+        #expect(client.waitForConnection() != nil)
+        server.stop()
+        let end = client.waitForEnd()
+        #expect(end == .noAnswer || end == .unreachable)
+    }
+
+    /// Each client has two addresses here, so its own network is a /30, and
+    /// the rest of the server's network needs a route.
+    @Test func theOldTopologyGivesASmallNetwork() throws {
+        let server = try TestServer(keys, options: ["topology net30", "push \"dhcp-option DNS 198.51.100.1\""])
+        defer { server.stop() }
+        let client = try Client(keys, server)
+        defer { client.finish() }
+        let metadata = try #require(client.waitForConnection()?.0.metadata)
+        #expect(metadata.ipv4?.netmask.rawValue == "255.255.255.252")
+        let dns = try #require(metadata.dnsServers.first)
+        #expect(metadata.ipv4SplitInclude.contains { $0.contains(dns) })
+        #expect(metadata.ipv4SplitInclude.contains { $0.length == 30 })
     }
 
     @Test func aReconnectWithOtherSettingsEnds() throws {

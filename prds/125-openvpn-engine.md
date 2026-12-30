@@ -283,6 +283,11 @@ M1 and M2 share no files except `Package.swift` and can run side by side. M4 and
 
 ## Open points
 
+- **More than 64 routes, to decide before M3.** The report to the helper holds 64 routes of each kind. With more, no route is applied and the app says so. Servers with more are to be expected. Raising the limit changes the message format that the OpenConnect engine shares.
+- **Routes that cannot be read**, such as one with a name in place of an address, are left out and counted; the others are applied. The app has to say so in M3, with a text of its own.
+- **A one-time code after a changed connection.** When a reconnect brings other settings the run ends. The app starts again by itself if it has all it needs, and otherwise says that it needs a code (M4 and M5).
+- **After a delete** the settings file, with the servers' names and certificates but no key, stays until the profile is also out of the backup and Zeo starts again.
+
 - **Old certificates, for the user to decide if it comes up.** The runner uses OpenSSL's normal level 2 for certificates. The library alone would lower it to 1; the runner sets it back. Two kinds that old VPNs may have are then refused, for the server and for the user's own certificate:
   - An RSA key of 1024 bits. Level 1 would accept it.
   - A certificate signed with SHA-1, except the authority's own. OpenSSL 3 refuses it at level 1, too, and the library is built without the level below.

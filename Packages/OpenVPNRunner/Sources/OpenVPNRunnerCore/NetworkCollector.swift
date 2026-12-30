@@ -6,6 +6,9 @@ public struct OpenVPNNetworkReport: Equatable, Sendable {
     public let metadata: EngineNetworkMetadata
     /// The server wants to carry all traffic. That is reported, never applied.
     public let wantsAllTraffic: Bool
+    /// Routes that could not be read, for example with a name in place of an
+    /// address. The others are applied.
+    public let unreadableRoutes: Int
     /// Proxy settings and WINS servers that were left out.
     public let otherOmissions: Int
 }
@@ -28,6 +31,7 @@ struct NetworkCollector {
     private var domains: [DNSDomain] = []
     private var overflow: EngineNetworkOverflow = []
     private var wantsAllTraffic = false
+    private var unreadableRoutes = 0
     private var otherOmissions = 0
 
     init(gateway: IPAddressLiteral) { self.gateway = gateway }
@@ -92,7 +96,7 @@ struct NetworkCollector {
         return true
     }
 
-    mutating func omittedRoute() { overflow.insert(.routePrefixes) }
+    mutating func omittedRoute() { unreadableRoutes += 1 }
     mutating func omittedDNS() { overflow.insert(.dnsServers) }
     mutating func omittedDomain() { overflow.insert(.splitDNSDomains) }
     mutating func omittedOther() { otherOmissions += 1 }
@@ -101,6 +105,7 @@ struct NetworkCollector {
         // The tunnel's own network is a route like any other here. With it the
         // list is never empty, and an empty one could be read as "everything".
         for network in ownNetworks where network.length > 0 { insert(network, into: \.included) }
+        let excluded = effectiveExclusions()
         let metadata = try EngineNetworkMetadata(
             ipv4: ipv4, ipv6: ipv6, mtu: mtu, dnsServers: dnsServers, defaultDomain: nil, splitDNSDomains: domains,
             ipv4SplitInclude: included.filter { $0.address.family == .ipv4 },
@@ -109,7 +114,49 @@ struct NetworkCollector {
             ipv6SplitExclude: excluded.filter { $0.address.family == .ipv6 },
             gatewayAddress: gateway, overflow: overflow
         )
-        return OpenVPNNetworkReport(metadata: metadata, wantsAllTraffic: wantsAllTraffic, otherOmissions: otherOmissions)
+        return OpenVPNNetworkReport(
+            metadata: metadata, wantsAllTraffic: wantsAllTraffic, unreadableRoutes: unreadableRoutes, otherOmissions: otherOmissions)
+    }
+
+    /// In OpenVPN the narrower route wins. The helper takes every excluded
+    /// range out of every included one, so the ranges are changed to mean the
+    /// same there: one inside no included range is dropped, and one with
+    /// narrower included ranges inside is split around them.
+    private mutating func effectiveExclusions() -> [IPPrefix] {
+        let limit = EngineNetworkMetadata.maximumPrefixesPerList
+        var result: [IPPrefix] = []
+        for range in excluded where included.contains(where: { $0.contains(range) }) {
+            let holes = included.filter { $0.length > range.length && range.contains($0) }
+            var parts: [IPPrefix] = []
+            Self.split(range, around: holes, limit: limit, into: &parts)
+            for part in parts where !result.contains(part) {
+                guard result.count(where: { $0.address.family == part.address.family }) < limit else {
+                    // Without all of them, traffic would go the wrong way.
+                    overflow.insert(.routePrefixes)
+                    return result
+                }
+                result.append(part)
+            }
+        }
+        return result
+    }
+
+    /// Stops after one part more than `limit`, so that a server cannot ask for
+    /// much work.
+    private static func split(_ range: IPPrefix, around holes: [IPPrefix], limit: Int, into parts: inout [IPPrefix]) {
+        guard parts.count <= limit, !holes.contains(where: { $0.contains(range) }) else { return }
+        let inside = holes.filter { range.contains($0) }
+        guard !inside.isEmpty else {
+            parts.append(range)
+            return
+        }
+        for half in halves(of: range) { split(half, around: inside, limit: limit, into: &parts) }
+    }
+
+    private static func halves(of range: IPPrefix) -> [IPPrefix] {
+        var upper = range.address.bytes
+        upper[Int(range.length) / 8] |= 0x80 >> UInt8(range.length % 8)
+        return [range.address.bytes, upper].compactMap { prefix($0, range.address.family, length: range.length + 1) }
     }
 
     private mutating func insert(_ value: IPPrefix, into list: WritableKeyPath<Self, [IPPrefix]>) {
@@ -126,7 +173,11 @@ struct NetworkCollector {
         guard length <= address.bitWidth else { return nil }
         var bytes = address.bytes
         for bit in Int(length)..<Int(address.bitWidth) { bytes[bit / 8] &= ~(0x80 >> UInt8(bit % 8)) }
-        let family = address.family == .ipv4 ? AF_INET : AF_INET6
+        return prefix(bytes, address.family, length: length)
+    }
+
+    private static func prefix(_ bytes: [UInt8], _ family: IPAddressLiteral.Family, length: UInt8) -> IPPrefix? {
+        let family = family == .ipv4 ? AF_INET : AF_INET6
         var text = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
         guard inet_ntop(family, bytes, &text, socklen_t(text.count)) != nil else { return nil }
         return IPPrefix(rawValue: "\(String(decoding: text.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self))/\(length)")
