@@ -18,26 +18,38 @@ struct CheckDisplay: Equatable, Sendable {
 
     init(_ check: CheckDefinition) {
         let seconds = check.timeout.rawValue
+        let thisMacEgress: String
         switch check.kind {
         case .tcpConnect(let endpoint, let expect):
             let address = IPAddressLiteral(rawValue: endpoint.host)
             title = "Connect to " + (address?.family == .ipv6 ? "[\(endpoint.host)]" : endpoint.host) + ":\(endpoint.port)"
-            switch expect {
-            case .connects?: expectation = "Expect a connection within \(seconds) s"
-            case .isRefused?: expectation = "Expect a refusal within \(seconds) s"
-            case nil: expectation = Self.noExpectation
-            }
-            egress = address == nil
+            expectation = Self.text(expect, seconds)
+            thisMacEgress = address == nil
                 ? "The name is looked up with this Mac's normal resolver, then a connection is opened from this Mac's current network. Nothing is sent over it."
                 : "A connection is opened from this Mac's current network. Nothing is sent over it."
         case .resolverQuery(let resolver, let name, let expect):
             title = "Ask \(resolver.rawValue) for \(name.rawValue)"
             expectation = Self.text(expect)
-            egress = "The name is sent unencrypted to \(resolver.rawValue), port 53, from this Mac's current network. Only \(Self.family(check)) addresses are asked for."
+            thisMacEgress = "The name is sent unencrypted to \(resolver.rawValue), port 53, from this Mac's current network. Only \(Self.family(check)) addresses are asked for."
         case .systemLookup(let name, let expect):
             title = "Look up \(name.rawValue)"
             expectation = Self.text(expect)
-            egress = "The name is sent to whichever resolver this Mac uses at that moment."
+            thisMacEgress = "The name is sent to whichever resolver this Mac uses at that moment."
+        case .resolvedConnect(let endpoint, let resolver, let expect):
+            title = "Connect to \(endpoint.host):\(endpoint.port), asked of \(resolver.rawValue)"
+            expectation = Self.text(expect, seconds)
+            thisMacEgress = Self.tunnelEgress
+        }
+        egress = check.scope == .thisMac ? thisMacEgress : Self.tunnelEgress
+    }
+
+    static let tunnelEgress = "Sent only through this VPN's tunnel. Skipped when the VPN is not connected."
+
+    private static func text(_ expect: CheckDefinition.ConnectExpectation?, _ seconds: Int) -> String {
+        switch expect {
+        case .connects?: return "Expect a connection within \(seconds) s"
+        case .isRefused?: return "Expect a refusal within \(seconds) s"
+        case nil: return noExpectation
         }
     }
 

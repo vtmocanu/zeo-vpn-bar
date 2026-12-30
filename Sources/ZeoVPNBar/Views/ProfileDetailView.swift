@@ -15,8 +15,20 @@ struct ProfileDetailView: View {
         ProfileStatusDisplay.current(model.connectionDetails[profile.id], for: state)
     }
 
+    private func display(of details: RuntimeConnectionDetails) -> ConnectionDetailsDisplay {
+        var display = ConnectionDetailsDisplay(details)
+        #if ZEOVPN_ROUTE_SLICE
+        display.cards = details.network.map {
+            RouteCardsDisplay($0, metadata: details.metadata, shared: model.sharedAddresses(of: profile.id), profileNames: profileNames)
+        }
+        #endif
+        return display
+    }
+
+    #if ZEOVPN_ROUTE_SLICE
     /// Display names by profile, for a route another profile holds.
     private var profileNames: [ProfileID: String] { RouteOwnerNames.of(model.profiles) }
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -37,17 +49,14 @@ struct ProfileDetailView: View {
             }
             PopupSwitch(model: model, profileID: profile.id).id(profile.id)
             if let details {
-                let display = ConnectionDetailsDisplay(details, profileNames: profileNames)
+                let display = display(of: details)
                 ConnectionDetailsView(details: display)
-                #if ZEOVPN_ROUTE_SLICE
-                ForEach(model.sharedAddresses(of: profile.id)) { SharedAddressesView(shared: $0).pageCard() }
-                #endif
                 DiagnosticsView(lines: display.diagnostics).pageCard()
             }
             #if ZEOVPN_ROUTE_SLICE
             // Read from the model: `details` is nil once the attempt ended.
             if let last = model.connectionDetails[profile.id], last.attemptID == nil, let ended = last.endedNetwork {
-                EndedRouteView(ended: EndedRouteDisplay(ended, profileNames: profileNames)).pageCard()
+                EndedRouteView(ended: EndedRouteDisplay(ended, profileNames: profileNames))
             }
             #endif
             CredentialsSection(model: model, profileID: profile.id)
@@ -226,7 +235,7 @@ struct CredentialsSection: View {
                             .foregroundStyle(.secondary)
                         Spacer(minLength: 0)
                         if display.offersForget {
-                            Button(display == .state(.saved) ? "Forget" : "Retry Forget") {
+                            Button(display.forgetTitle) {
                                 Task { await model.forget(profileID, slot.id) }
                             }
                         }

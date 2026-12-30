@@ -36,6 +36,22 @@ enum Fixtures {
         )
     }
 
+    /// The binding of a profile with these servers and pins.
+    static func binding(
+        servers: [(host: String, port: Int)] = [("vpn.example.com", 443)], pins: [Character] = ["A"],
+        name: String = "Profile A", user: String? = nil
+    ) throws -> CredentialBinding {
+        let settings = try OpenConnectSettings(
+            engineProtocol: .anyConnect, gpEntry: nil, authGroup: nil,
+            username: user.map { try #require(VPNUsername(rawValue: $0)) },
+            serverPins: pins.map { try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: $0, count: 43) + "=")) },
+            clientIdentityID: nil)
+        return CredentialBinding(profile: try VPNProfile(
+            displayName: name, backend: .openConnect,
+            endpoints: servers.map { try VPNEndpoint(host: $0.host, port: $0.port) },
+            backendExtension: .openConnect(settings)))
+    }
+
     static func key(profile: String = profileA, slot: String = "login-password") throws -> CredentialItemKey {
         CredentialItemKey(profileID: try profileID(profile), slotID: try slotID(slot))
     }
@@ -59,13 +75,18 @@ enum SentinelSecret {
 func readBytes(
     _ store: CredentialStore,
     profile: ProfileID,
-    slot: CredentialSlotID
+    slot: CredentialSlotID,
+    binding: CredentialBinding? = nil
 ) async throws -> [UInt8]? {
-    let outcome = try await store.loadSecret(profileID: profile, slotID: slot)
+    let outcome = try await store.loadSecret(profileID: profile, slotID: slot, binding: binding ?? Fixtures.binding())
     switch consume outcome {
     case .found(let found):
         return found.withUnsafeBytes { Array($0) }
     case .absent:
+        return nil
+    case .savedForOtherServer:
+        return nil
+    case .savedWithoutServer:
         return nil
     case .waitingForCredentialAccess:
         return nil

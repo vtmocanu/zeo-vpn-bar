@@ -34,15 +34,14 @@ struct ConnectionDetailsDisplay: Equatable, Sendable {
     let overflow: Bool
     let diagnostics: [GatewayDisplayText]
     #if ZEOVPN_ROUTE_SLICE
-    let network: RouteReportDisplay?
+    /// Set by the profile page. Nil until the helper has reported.
+    var cards: RouteCardsDisplay?
     #endif
 
-    /// `profileNames` (the store's display names by ID) names the owner of a
-    /// route another profile holds.
-    init(_ details: RuntimeConnectionDetails, profileNames: [ProfileID: String] = [:]) {
-        #if ZEOVPN_ROUTE_SLICE
-        network = details.network.map { RouteReportDisplay($0, ended: false, profileNames: profileNames) }
-        #endif
+    /// The received rows about the tunnel's addresses, not its routes or DNS.
+    static let addressRows: Set<String> = ["ipv4-mask", "ipv6-prefix", "gateway"]
+
+    init(_ details: RuntimeConnectionDetails) {
         interface = details.interfaceName.map { GatewayDisplayText($0.rawValue, maximumCharacters: 32) }
         isReconnecting = details.isReconnecting
         hostsApplied = details.interfaceName != nil

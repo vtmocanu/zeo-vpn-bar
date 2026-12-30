@@ -49,7 +49,7 @@ func persistenceWarningOutcomeCarriesNoSecretEvenThoughASecretWasInFlight() asyn
 
     try await store.stageCandidate(
         profileID: profile, descriptor: try Fixtures.descriptor(),
-        attemptID: try Fixtures.attemptID(), secret: SentinelSecret.make(), remember: true
+        attemptID: try Fixtures.attemptID(), binding: try Fixtures.binding(), secret: SentinelSecret.make(), remember: true
     )
     backend.setWriteFailure(injectedFailureStatus)
     let outcome = await store.commitOnAuthenticationSuccess(profileID: profile, slotID: slot, attemptID: try Fixtures.attemptID())
@@ -65,7 +65,7 @@ func thrownPersistenceForbiddenErrorCarriesNoSecret() async throws {
     let store = CredentialStore(backend: InMemoryCredentialBackend())
     let forbidden = try Fixtures.descriptor(slot: "one-time-code", persistence: .forbidden, label: "One-time code")
     do {
-        try await store.save(profileID: try Fixtures.profileID(), descriptor: forbidden, secret: SentinelSecret.make())
+        try await store.save(profileID: try Fixtures.profileID(), descriptor: forbidden, binding: try Fixtures.binding(), secret: SentinelSecret.make())
         Issue.record("expected persistenceForbidden to be thrown")
     } catch {
         #expect(!containsSentinel(deepDump(error)))
@@ -78,9 +78,9 @@ func loadedSecretRedactsInsteadOfDescribingItsBytes() async throws {
     let store = CredentialStore(backend: backend)
     let profile = try Fixtures.profileID()
     let slot = try Fixtures.slotID()
-    try await store.save(profileID: profile, descriptor: try Fixtures.descriptor(), secret: SentinelSecret.make())
+    try await store.save(profileID: profile, descriptor: try Fixtures.descriptor(), binding: try Fixtures.binding(), secret: SentinelSecret.make())
 
-    let outcome = try await store.loadSecret(profileID: profile, slotID: slot)
+    let outcome = try await store.loadSecret(profileID: profile, slotID: slot, binding: try Fixtures.binding())
     switch consume outcome {
     case .found(let found):
         // The only textual view of the secret is the fixed redaction constant.
@@ -90,6 +90,10 @@ func loadedSecretRedactsInsteadOfDescribingItsBytes() async throws {
         #expect(found.withUnsafeBytes { Array($0) } == SentinelSecret.bytes)
     case .absent:
         Issue.record("expected the saved secret, got absent")
+    case .savedForOtherServer:
+        Issue.record("the item was saved for these servers")
+    case .savedWithoutServer:
+        Issue.record("the item was saved for these servers")
     case .waitingForCredentialAccess:
         Issue.record("expected the saved secret, got waiting")
     }
@@ -100,8 +104,8 @@ func operationLogRecordsOnlyNonSecretAccountIdentifiers() async throws {
     let backend = InMemoryCredentialBackend()
     let store = CredentialStore(backend: backend)
     let profile = try Fixtures.profileID()
-    try await store.save(profileID: profile, descriptor: try Fixtures.descriptor(), secret: SentinelSecret.make())
-    _ = try await store.loadSecret(profileID: profile, slotID: try Fixtures.slotID())
+    try await store.save(profileID: profile, descriptor: try Fixtures.descriptor(), binding: try Fixtures.binding(), secret: SentinelSecret.make())
+    _ = try await store.loadSecret(profileID: profile, slotID: try Fixtures.slotID(), binding: try Fixtures.binding())
 
     // The backend log (a diagnostic surface) records accounts, never secrets.
     #expect(!containsSentinel(deepDump(backend.operations)))

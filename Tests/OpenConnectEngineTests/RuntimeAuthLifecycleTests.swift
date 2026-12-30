@@ -83,6 +83,7 @@ private struct RuntimeWorld: Sendable {
         if complete {
             try await credentials.save(profileID: profile.id,
                 descriptor: CredentialSlotDescriptor(id: OpenConnectAdapter.loginPassword, kind: .password, persistencePolicy: .allowed, label: "Password"),
+                binding: CredentialBinding(profile: profile),
                 secret: SecretBytes(copying: Array("fixture-password".utf8)))
         }
         let spawns = SpawnLog()

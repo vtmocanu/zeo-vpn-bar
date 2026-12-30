@@ -56,12 +56,29 @@ final class SocketOperation<Value: Sendable>: @unchecked Sendable {
         }
     }
 
+    /// Opens the socket and does `first` with it: its first use of the network,
+    /// which must not wait. With a tunnel, the socket is bound to it before, and
+    /// the tunnel's period cannot end in between. False when nothing was done.
+    func begin(_ address: SocketAddress, type: Int32, tunnel: TunnelBinding?, _ first: (_ descriptor: Int32) -> Void) -> Bool {
+        var isOpen = false
+        func use() {
+            isOpen = open(address, type: type, tunnel: tunnel)
+            if isOpen { first(descriptor) }
+        }
+        guard let tunnel else {
+            use()
+            return isOpen
+        }
+        return tunnel.whileCurrent(use) && isOpen
+    }
+
     /// A non-blocking socket that no child process inherits.
-    func open(_ address: SocketAddress, type: Int32) -> Bool {
+    private func open(_ address: SocketAddress, type: Int32, tunnel: TunnelBinding?) -> Bool {
         descriptor = socket(address.family, type, 0)
         return descriptor >= 0
             && fcntl(descriptor, F_SETFD, FD_CLOEXEC) == 0
             && fcntl(descriptor, F_SETFL, O_NONBLOCK) == 0
+            && tunnel?.bind(descriptor, family: address.family) != false
     }
 
     func watch(_ source: any DispatchSourceProtocol, _ handler: @escaping () -> Void) {
@@ -165,19 +182,24 @@ struct SocketAddress {
 }
 
 /// Opens one TCP connection and sends nothing over it.
-private final class ConnectAttempt: SocketWork {
+final class ConnectAttempt: SocketWork {
     private unowned let operation: SocketOperation<ConnectOutcome>
     private let address: SocketAddress
+    private let tunnel: TunnelBinding?
     let interrupted: ConnectOutcome? = nil
 
-    init(operation: SocketOperation<ConnectOutcome>, address: IPAddressLiteral, port: UInt16) {
+    init(operation: SocketOperation<ConnectOutcome>, address: IPAddressLiteral, port: UInt16, tunnel: TunnelBinding? = nil) {
         self.operation = operation
+        self.tunnel = tunnel
         self.address = SocketAddress(address, port: port)
     }
 
     func start() {
-        guard operation.open(address, type: SOCK_STREAM) else { return operation.end(.failed) }
-        let code = address.connect(operation.descriptor)
+        var code: Int32 = 0
+        guard operation.begin(address, type: SOCK_STREAM, tunnel: tunnel, { code = address.connect($0) }) else { return operation.end(.notSent) }
+        // Said at once, these come from this Mac's own routes. Later they can
+        // be the answer of a router to an attempt that was sent.
+        if code == ENETUNREACH || code == EHOSTUNREACH { return operation.end(.notSent) }
         guard code == EINPROGRESS || code == EINTR else { return decide(code) }
         operation.watch(DispatchSource.makeWriteSource(fileDescriptor: operation.descriptor, queue: operation.queue)) { [unowned self] in
             var code: Int32 = 0
@@ -195,6 +217,9 @@ private final class ConnectAttempt: SocketWork {
             operation.end(.connected)
         case ECONNREFUSED:
             operation.end(.refused)
+        case ENETDOWN, EADDRNOTAVAIL:
+            // Only this Mac says so, at whatever time.
+            operation.end(.notSent)
         default:
             operation.end(.failed)
         }
@@ -203,30 +228,37 @@ private final class ConnectAttempt: SocketWork {
 
 /// Sends one DNS query and waits for its answer. The socket is connected, so
 /// the system hands over only what comes from the resolver's address and port.
-private final class ResolverQuery: SocketWork {
+final class ResolverQuery: SocketWork {
     /// Datagrams read in one run. A flood ends it instead of keeping it busy.
     static let maximumDatagrams = 64
 
     private unowned let operation: SocketOperation<CheckObservation>
     private let question: DNSQuestion
     private let address: SocketAddress
+    private let tunnel: TunnelBinding?
     /// From the system's secure generator.
     private let id = UInt16.random(in: .min ... .max)
     private var ignored = 0
 
     var interrupted: CheckObservation? { ignored > 0 ? .noMatchingReply : .timedOut }
 
-    init(operation: SocketOperation<CheckObservation>, question: DNSQuestion, resolver: IPAddressLiteral, port: UInt16) {
+    init(
+        operation: SocketOperation<CheckObservation>, question: DNSQuestion, resolver: IPAddressLiteral, port: UInt16,
+        tunnel: TunnelBinding? = nil
+    ) {
         self.operation = operation
+        self.tunnel = tunnel
         self.question = question
         address = SocketAddress(resolver, port: port)
     }
 
     func start() {
         let query = question.encoded(id: id)
-        guard operation.open(address, type: SOCK_DGRAM), address.connect(operation.descriptor) == 0,
-              send(operation.descriptor, query, query.count, 0) == query.count
-        else { return operation.end(.notSent) }
+        var isSent = false
+        let isOpen = operation.begin(address, type: SOCK_DGRAM, tunnel: tunnel) {
+            isSent = address.connect($0) == 0 && send($0, query, query.count, 0) == query.count
+        }
+        guard isOpen, isSent else { return operation.end(.notSent) }
         operation.watch(DispatchSource.makeReadSource(fileDescriptor: operation.descriptor, queue: operation.queue)) { [unowned self] in receive() }
     }
 

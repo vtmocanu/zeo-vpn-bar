@@ -207,6 +207,8 @@ final class AppModel {
 
     // MARK: Open at login
 
+    /// See ``LaunchMark``.
+    @ObservationIgnored var openedAtLogin: Bool?
     /// What macOS reported last; nil before the first read.
     var loginItemStatus: LoginItemStatus?
     var loginItemIsChanging = false
