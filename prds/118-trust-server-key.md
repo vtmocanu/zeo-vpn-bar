@@ -127,5 +127,5 @@ Blocked by: M1 (the look and the window).
 
 ## Progress
 
-- [ ] M1: a new profile without a pasted pin
-- [ ] M2: review a changed key
+- [x] M1: a new profile without a pasted pin
+- [x] M2: review a changed key
