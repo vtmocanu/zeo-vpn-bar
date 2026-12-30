@@ -26,6 +26,8 @@ struct PopoverDisplay: Equatable, Sendable {
     var hidden: String?
     /// The connected VPNs that have routes for the same addresses.
     var sameAddresses: SameAddressesDisplay?
+    /// How many checks failed. It opens the Checks page.
+    var failedChecks: String?
     let pendingDeletions: String?
     let helper: String
     let version: String
@@ -72,7 +74,8 @@ extension AppModel {
         let rows = popoverRows
         return MenuBarIconDisplay(
             storeStatus: storeStatus, rows: rows, hidden: hiddenProfiles(among: rows), storedLabels: storedMenuBarLabels,
-            showsLetters: localPreferences?.isOn(.showMenuBarLetters) ?? AppPreference.showMenuBarLetters.defaultValue
+            showsLetters: localPreferences?.isOn(.showMenuBarLetters) ?? AppPreference.showMenuBarLetters.defaultValue,
+            failedChecks: checks?.failedChecks.count ?? 0
         )
     }
 
@@ -92,6 +95,7 @@ extension AppModel {
             content: content,
             hidden: storeStatus == .ready && !hidden.isEmpty && !shown.isEmpty ? "\(hidden.count) hidden" : nil,
             sameAddresses: storeStatus == .ready ? sameAddresses : nil,
+            failedChecks: MenuBarIconDisplay.failedChecks(checks?.failedChecks.count ?? 0),
             pendingDeletions: pending == 0 ? nil : pending == 1 ? "1 deletion pending" : "\(pending) deletions pending",
             helper: helperStatus.title,
             version: AppVersion.current,

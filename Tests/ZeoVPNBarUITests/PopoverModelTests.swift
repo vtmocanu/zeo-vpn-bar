@@ -1,6 +1,7 @@
 import CredentialStore
 import AppKit
 import Foundation
+@testable import LocalChecks
 import ProfileStore
 import SwiftUI
 import Testing
@@ -109,6 +110,32 @@ struct PopoverModelTests {
         defer { try? FileManager.default.removeItem(at: h.base) }
         #expect(await h.model.setHiddenInPopup(true, for: profile.id) == .localPreferences(.newerVersion))
         #expect(Self.rows(h.model).count == 1)
+    }
+
+    /// PRD #94.
+    @Test("failed checks show in the popover and the icon in every state of the profiles, until they pass or go")
+    func failedChecks() async throws {
+        let h = try await UIHarness.make()
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let checks = try #require(h.model.checks)
+        #expect(h.model.popoverDisplay.failedChecks == nil && h.model.menuBarIcon.failedChecks == 0)
+        let saved = try [1, 2].map { try ChecksModelTests.check($0) }
+        for check in saved { await checks.save(check) }
+        func show(_ verdict: CheckVerdict, _ number: UInt64, of check: CheckDefinition) {
+            var result = CheckResult(id: check.id, revision: check.revision, observation: .noAddress, verdict: verdict, elapsed: .zero)
+            result.number = number
+            checks.show(result, of: check)
+        }
+        show(.failed, 1, of: saved[0])
+        #expect(h.model.popoverDisplay.failedChecks == "1 check failed")
+        show(.failed, 2, of: saved[1])
+        #expect(h.model.popoverDisplay.failedChecks == "2 checks failed")
+        #expect(h.model.menuBarIcon.failedChecks == 2 && h.model.menuBarIcon.kind == .idle)
+        #expect(h.model.menuBarIcon.summary == "Zeo VPN Bar: no profiles; 2 checks failed")
+        #expect(ChecksSidebarDisplay(checks).text == "2 failed")
+        show(.pass, 3, of: saved[0])
+        await checks.delete(saved[1])
+        #expect(h.model.popoverDisplay.failedChecks == nil && h.model.menuBarIcon.failedChecks == 0)
     }
 
     @Test("pending deletions are counted")

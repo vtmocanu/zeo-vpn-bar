@@ -105,6 +105,18 @@ struct PopoverContentView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
             }
+            if let failed = display.failedChecks {
+                Divider()
+                Button { open(.checks) } label: {
+                    Label { Text(verbatim: failed) } icon: { Image(systemName: "xmark.circle.fill").foregroundStyle(StatusColor.bad) }
+                }
+                .buttonStyle(.link)
+                .font(.caption)
+                .accessibilityLabel(Text(verbatim: failed))
+                .accessibilityHint("Opens the Checks page")
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+            }
             if let pending = display.pendingDeletions {
                 Divider()
                 Text(verbatim: pending)
