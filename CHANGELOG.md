@@ -67,13 +67,10 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Known limitations
 
-- No VPN engine is installed. Every profile reports an engine-not-installed state and cannot connect.
-- The Apple Development signed fixture and the live daemon lane remain blocked; see the PRD's ["M8 lane ledger"](prds/1-secure-application-foundation.md#m8-lane-ledger-2026-09-24).
-- Launching a second instance of the app is not prevented. Only the first instance serves the command-line endpoint. While one copy is removing the helper, another cannot resume it.
 - OpenVPN profiles cannot connect: only the OpenConnect engine exists.
 - Default builds omit the live privileged helper, so no profile can connect in them. The explicit signed local build enables it; see [local verification](docs/live-helper-verification.md).
 - A VPN's routes and DNS are reported but not applied, except in a separate route build, where DNS also needs an administrator's approval.
 - Distribution signing and notarization are not done, and some acceptance checks of the live helper are still open; see [local verification](docs/live-helper-verification.md) and the PRD's ["M8 lane ledger"](prds/1-secure-application-foundation.md#m8-lane-ledger-2026-09-24).
-- Launching a second instance of the app is not prevented. Only the first instance serves the command-line endpoint.
+- Launching a second instance of the app is not prevented. Only the first instance serves the command-line endpoint. While one copy is removing the helper, another cannot resume it.
 - `zeovpn logs --follow` follows helper lines best-effort: a repeated identical helper line that leaves the helper's retained window unchanged is not shown.
 - Removing a retained copy of a restored, previously damaged profile-storage or cleanup-records file works only in the same session; it does not resurface after a relaunch.
