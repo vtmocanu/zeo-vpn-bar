@@ -93,6 +93,7 @@ private final class DiagnosticProbe {
         case .form: throw RunnerProtocolError.invalidBody
         case .failed: throw RunnerProtocolError.invalidBody
         case .succeeded: throw RunnerProtocolError.invalidBody
+        case .serverKey: throw RunnerProtocolError.invalidBody
         }
     }
 
@@ -208,6 +209,7 @@ func failedCommandPipeCreationDoesNotCloseDescriptorZero() async {
         case .diagnostic: Issue.record("typed terminal was throttled")
         case .form: Issue.record("unexpected form")
         case .succeeded: Issue.record("unexpected success")
+        case .serverKey: Issue.record("unexpected server key")
         }
     } else {
         for event in [TunnelRunnerEvent.tlsConnected, .reconnecting, .exited(.engineExited)] {

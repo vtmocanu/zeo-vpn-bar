@@ -14,6 +14,8 @@ struct DemoScript: Sendable {
     var course: Course
     let interface: TunnelInterfaceName
     let metadata: EngineNetworkMetadata
+    /// Its names are looked up at its own DNS server, as after an approval.
+    var usesDNS = false
 }
 
 /// Plays the scripts. It starts no process and opens no connection.
@@ -39,8 +41,18 @@ struct DemoEngine: EngineAdapter {
 
     func readiness(for profile: VPNProfile) -> EngineProfileReadiness { profile.backendExtension == nil ? .incomplete : .ready }
 
+    /// An example whose key changed connects once the shown key is trusted.
+    private func script(for profile: VPNProfile) -> DemoScript {
+        var script = scripts[profile.id] ?? other
+        if case .fails(.pinMismatch) = script.course, case .openConnect(let settings)? = profile.backendExtension,
+           let pin = DemoServerKey.pin, settings.serverPins.contains(pin) {
+            script.course = .connects
+        }
+        return script
+    }
+
     func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession {
-        DemoSession(attemptID: attemptID, script: scripts[profile.id] ?? other, leftOut: profile.networkPolicyExtension?.excludedRoutes ?? [], pause: pause)
+        DemoSession(attemptID: attemptID, script: script(for: profile), leftOut: profile.networkPolicyExtension?.excludedRoutes ?? [], pause: pause)
     }
 }
 
@@ -122,14 +134,19 @@ private actor DemoSession: EngineSession {
 
 #if ZEOVPN_ROUTE_SLICE
 extension DemoScript {
-    /// The example's own routes without those that are off, and no DNS. An
-    /// example reports no route inside another, so each is off as a whole or not at all.
+    /// The example's own routes without those that are off. An example reports no
+    /// route inside another, so each is off as a whole or not at all. Its DNS is
+    /// used only while a route leads to every DNS server.
     func report(leavingOut leftOut: [IPPrefix]) -> EngineNetworkReport? {
         let installed = metadata.ipv4SplitInclude.filter { route in !leftOut.contains { $0.contains(route) } }
+        let servers = metadata.dnsServers
+        let reachesDNS = servers.allSatisfy { server in installed.contains { $0.contains(server) } }
+        let plan = usesDNS && reachesDNS ? try? EngineNetworkReport.DNSPlan(servers: servers, matchDomainCount: 1, skippedServers: []) : nil
         return try? EngineNetworkReport(
             installedRouteCount: installed.count, protectionRouteCount: 1, reusedHostRouteCount: 0, retainedProtectionCount: 0,
-            skipped: [], skippedOverflow: 0, dnsServersNotApplied: metadata.dnsServers.count, dnsDomainsNotApplied: 0, failure: nil,
-            leftOutRoutes: leftOut
+            skipped: [], skippedOverflow: 0, dnsServersNotApplied: plan == nil ? servers.count : 0,
+            dnsDomainsNotApplied: usesDNS && plan == nil ? 1 : 0, failure: nil,
+            dns: plan == nil ? nil : .configured, dnsPlan: plan, leftOutRoutes: leftOut
         )
     }
 }

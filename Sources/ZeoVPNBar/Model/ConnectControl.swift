@@ -96,10 +96,12 @@ extension AppModel {
     /// call's own outcome (the attempt it started, or why the runtime
     /// refused), or nil when the control did not offer Connect.
     ///
-    /// `begun` is given by a caller that already announced this Connect.
+    /// `begun` is given by a caller that already announced this Connect. With
+    /// `expecting` the runtime starts only that version of the profile.
     @discardableResult
     func connect(
-        _ profileID: ProfileID, attemptID: AttemptID = AttemptID(), begun: ManualConnect? = nil
+        _ profileID: ProfileID, attemptID: AttemptID = AttemptID(), begun: ManualConnect? = nil,
+        expecting: VPNProfile? = nil
     ) async -> AttemptStart? {
         let begun = begun ?? beginManualConnect(profileID, attemptID)
         // The checks come after this wait: anything can change during it. A
@@ -114,12 +116,15 @@ extension AppModel {
             }
             return nil
         }
-        return await startAttempt(profileID, promptingFor: [], attemptID: attemptID, permit: begun.permit)
+        return await startAttempt(
+            profileID, promptingFor: [], attemptID: attemptID, permit: begun.permit, expecting: expecting
+        )
     }
 
     /// Cancels an attempt in progress or disconnects a connected one.
     func disconnect(_ profileID: ProfileID) async {
         reconnect.disarm(profileID)
+        notifications.sounds.note { $0.userDisconnected(profileID) }
         await coordinator.disconnect(profileID: profileID)
     }
 
@@ -129,7 +134,7 @@ extension AppModel {
     @discardableResult
     func startAttempt(
         _ profileID: ProfileID, promptingFor slots: Set<CredentialSlotID>, attemptID: AttemptID,
-        permit: ReconnectPermit, automatic: Bool = false
+        permit: ReconnectPermit, automatic: Bool = false, expecting: VPNProfile? = nil
     ) async -> AttemptStart {
         func show(_ message: UIMessage?) {
             guard !automatic || reconnect.ownsMessage(profileID, attemptID) else { return }
@@ -152,7 +157,7 @@ extension AppModel {
         do {
             let attempt = try await coordinator.connect(
                 profileID: profileID, promptingFor: slots, attemptID: attemptID,
-                refusingOwedCleanup: automatic, stillWanted: { permit.isValid }
+                refusingOwedCleanup: automatic, expecting: expecting, stillWanted: { permit.isValid }
             )
             show(nil)
             return .started(attempt)

@@ -2,6 +2,7 @@ import CredentialStore
 import CredentialStoreTestSupport
 import Foundation
 @testable import LocalChecks
+import OpenConnectEngine
 import PrivilegedIPC
 import ProfileStore
 import Testing
@@ -154,6 +155,7 @@ struct UIHarness {
         policy: CredentialPersistencePolicy = .allowed,
         helperObservation: HelperObservation = FixedHelperStatusSource.ready,
         beforeLoad: ((URL) async throws -> Void)? = nil,
+        lookAtServerKey: (@Sendable (VPNEndpoint) async -> Result<ServerKeyReport, ServerKeyLookFailure>)? = nil,
         start: Bool = true
     ) async throws -> UIHarness {
         let base = UIFixtures.makeBase()
@@ -169,7 +171,8 @@ struct UIHarness {
             backend: backend,
             helper: ScriptedHelperLeaseService(),
             engine: FakeEngineAdapter(policy: policy),
-            status: FixedHelperStatusSource(helperObservation)
+            status: FixedHelperStatusSource(helperObservation),
+            lookAtServerKey: lookAtServerKey
         )
         if start { await harness.model.start() }
         return harness
@@ -194,11 +197,12 @@ struct UIHarness {
         backend: InMemoryCredentialBackend,
         helper: ScriptedHelperLeaseService,
         engine: FakeEngineAdapter,
-        status: FixedHelperStatusSource
+        status: FixedHelperStatusSource,
+        lookAtServerKey: (@Sendable (VPNEndpoint) async -> Result<ServerKeyReport, ServerKeyLookFailure>)? = nil
     ) -> UIHarness {
         let paths = ProfileStorePaths(baseDirectory: base)
         let credentialStore = CredentialStore(backend: backend)
-        let dependencies = AppDependencies(
+        var dependencies = AppDependencies(
             profileStore: ProfileStore(paths: paths),
             credentialStore: credentialStore,
             helperLeaseService: helper,
@@ -208,6 +212,7 @@ struct UIHarness {
             timeouts: .default,
             checks: { ChecksModel(store: CheckStore(paths: paths), runner: CheckRunner(transport: SampleTransport(), clock: ContinuousClock())) }
         )
+        if let lookAtServerKey { dependencies.lookAtServerKey = lookAtServerKey }
         return UIHarness(
             base: base,
             paths: paths,

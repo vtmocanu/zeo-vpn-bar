@@ -1,0 +1,199 @@
+import EngineRunnerProtocol
+import Foundation
+import Security
+import VPNCore
+
+/// What the app shows about a server before the user trusts it. Names come
+/// from the server and are not checked here.
+public struct ServerKeyReport: Equatable, Sendable {
+    /// What macOS thinks of the certificate for this host name. It decides
+    /// what the app offers, never whether a server is accepted.
+    public enum SystemOpinion: Equatable, Sendable {
+        case trusted
+        case notTrusted
+        /// The server sent more certificates than the app reads.
+        case notChecked
+    }
+
+    public let endpoint: VPNEndpoint
+    public let pin: ServerPin
+    public let subject: String?
+    public let issuer: String?
+    public let notBefore: Date
+    public let notAfter: Date
+    public let opinion: SystemOpinion
+
+    public init(
+        endpoint: VPNEndpoint, pin: ServerPin, subject: String?, issuer: String?,
+        notBefore: Date, notAfter: Date, opinion: SystemOpinion
+    ) {
+        self.endpoint = endpoint
+        self.pin = pin
+        self.subject = subject
+        self.issuer = issuer
+        self.notBefore = notBefore
+        self.notAfter = notAfter
+        self.opinion = opinion
+    }
+
+    /// Nil when this app or macOS cannot read the first certificate, or its key
+    /// is not the one that `sighting` names: what is shown must be what gets
+    /// trusted.
+    /// `anchors` replaces the system's, for tests.
+    init?(endpoint: VPNEndpoint, sighting: ServerKeySighting, anchors: [SecCertificate]? = nil) {
+        guard let leaf = sighting.certificates.first, let certificate = ServerCertificate(der: leaf),
+              certificate.pin == sighting.pin,
+              SecCertificateCreateWithData(nil, Data(leaf) as CFData) != nil
+        else { return nil }
+        let opinion: SystemOpinion = sighting.chainOmitted ? .notChecked
+            : Self.isTrusted(sighting.certificates, host: endpoint.host, anchors: anchors) ? .trusted : .notTrusted
+        self.init(endpoint: endpoint, pin: sighting.pin, subject: certificate.subject, issuer: certificate.issuer,
+                  notBefore: certificate.notBefore, notAfter: certificate.notAfter, opinion: opinion)
+    }
+
+    /// The system's TLS policy for `host`, without network access. The first
+    /// certificate is the server's, the others only help to build the chain.
+    private static func isTrusted(_ chain: [[UInt8]], host: String, anchors: [SecCertificate]?) -> Bool {
+        let certificates = chain.compactMap { SecCertificateCreateWithData(nil, Data($0) as CFData) }
+        guard certificates.count == chain.count else { return false }
+        var trust: SecTrust?
+        let policy = SecPolicyCreateSSL(true, host as CFString)
+        guard SecTrustCreateWithCertificates(certificates as CFArray, policy, &trust) == errSecSuccess, let trust,
+              SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess
+        else { return false }
+        if let anchors, SecTrustSetAnchorCertificates(trust, anchors as CFArray) != errSecSuccess { return false }
+        return SecTrustEvaluateWithError(trust, nil)
+    }
+}
+
+public enum ServerKeyLookFailure: Error, Equatable, Sendable {
+    case unreachable
+    case noUsableRoute
+    case timedOut
+    case cancelled
+    /// The server's certificate or key could not be read.
+    case unusableCertificate
+    case runnerUntrusted
+    case runnerFailed
+    /// Another look is running.
+    case busy
+}
+
+/// Looks at one server at a time, in a runner of its own that gets no secret.
+public actor ServerKeyLooker {
+    public static let timeLimit: Duration = .seconds(20)
+
+    private let launcher: AuthRunnerLauncher
+    private let timeLimit: Duration
+    private let evaluate: Evaluation
+    private var isLooking = false
+    /// Also after a look that did not wait for its end.
+    private var isEvaluating = false
+
+    typealias Evaluation = @Sendable (VPNEndpoint, ServerKeySighting) -> ServerKeyReport?
+
+    public init() { self.init(launcher: AuthRunnerLauncher(), timeLimit: Self.timeLimit) }
+
+    init(
+        launcher: AuthRunnerLauncher, timeLimit: Duration,
+        evaluate: @escaping Evaluation = { ServerKeyReport(endpoint: $0, sighting: $1) }
+    ) {
+        self.launcher = launcher
+        self.timeLimit = timeLimit
+        self.evaluate = evaluate
+    }
+
+    /// The time limit covers everything, and an answer after it does not count.
+    public func look(at endpoint: VPNEndpoint) async -> Result<ServerKeyReport, ServerKeyLookFailure> {
+        guard !isLooking, !isEvaluating else { return .failure(.busy) }
+        isLooking = true
+        defer { isLooking = false }
+        let sighting: ServerKeySighting
+        let deadline = ContinuousClock.now + timeLimit
+        switch await sight(endpoint, until: deadline) {
+        case .success(let seen): sighting = seen
+        case .failure(let failure): return .failure(failure)
+        }
+        return await report(endpoint, sighting, until: deadline)
+    }
+
+    /// Evaluating a chain can block and cannot be stopped, so it runs outside
+    /// this actor, and at the deadline or a cancel nobody waits for it. Until it
+    /// has ended there is no other look, so at most one can hang.
+    func report(
+        _ endpoint: VPNEndpoint, _ sighting: ServerKeySighting, until deadline: ContinuousClock.Instant
+    ) async -> Result<ServerKeyReport, ServerKeyLookFailure> {
+        let (answers, answer) = AsyncStream.makeStream(of: Result<ServerKeyReport, ServerKeyLookFailure>.self)
+        isEvaluating = true
+        Task.detached { [evaluate] in
+            let report = evaluate(endpoint, sighting)
+            await self.evaluationEnded()
+            answer.yield(report.map { .success($0) } ?? .failure(.unusableCertificate))
+        }
+        let timer = Task {
+            try await Task.sleep(until: deadline, clock: .continuous)
+            answer.finish()
+        }
+        defer { timer.cancel() }
+        var first: Result<ServerKeyReport, ServerKeyLookFailure>?
+        for await result in answers { first = result; break }
+        if Task.isCancelled { return .failure(.cancelled) }
+        guard let first, ContinuousClock.now < deadline else { return .failure(.timedOut) }
+        return first
+    }
+
+    private func evaluationEnded() { isEvaluating = false }
+
+    private func sight(
+        _ endpoint: VPNEndpoint, until deadline: ContinuousClock.Instant
+    ) async -> Result<ServerKeySighting, ServerKeyLookFailure> {
+        if Task.isCancelled { return .failure(.cancelled) }
+        let runner: AuthRunnerConnection
+        do { runner = try await launcher.launch() }
+        catch AuthRunnerLaunchError.runnerUntrusted { return .failure(.runnerUntrusted) }
+        catch { return .failure(.runnerFailed) }
+        // The launch may have used up the time; then the runner is told nothing.
+        guard !Task.isCancelled, ContinuousClock.now < deadline else {
+            await runner.finish(killImmediately: true)
+            return .failure(Task.isCancelled ? .cancelled : .timedOut)
+        }
+        // Ending the runner also ends a pending read or write.
+        let timer = Task {
+            try await Task.sleep(until: deadline, clock: .continuous)
+            await runner.finish(killImmediately: true)
+        }
+        let result = await withTaskCancellationHandler {
+            await Self.exchange(endpoint, runner)
+        } onCancel: {
+            Task { await runner.finish(killImmediately: true) }
+        }
+        timer.cancel()
+        await runner.finish(killImmediately: true)
+        if Task.isCancelled { return .failure(.cancelled) }
+        return ContinuousClock.now < deadline ? result : .failure(.timedOut)
+    }
+
+    private static func exchange(
+        _ endpoint: VPNEndpoint, _ runner: AuthRunnerConnection
+    ) async -> Result<ServerKeySighting, ServerKeyLookFailure> {
+        do {
+            try await runner.send(try RunnerFrameCodec.encode(AuthRunnerRequest.serverKeyLook(endpoint)))
+            guard let frame = try await runner.receive().take() else { return .failure(.runnerFailed) }
+            var decoded: AuthRunnerEvent?
+            try frame.withUnsafeBytes { decoded = try RunnerFrameCodec.decodeAuthEvent($0) }
+            guard let event = decoded.take() else { return .failure(.runnerFailed) }
+            switch consume event {
+            case .serverKey(let sighting): return .success(sighting)
+            case .failed(.gatewayUnreachable): return .failure(.unreachable)
+            case .failed(.gatewayRouteUnusable): return .failure(.noUsableRoute)
+            case .failed(.cancelled): return .failure(.cancelled)
+            case .failed: return .failure(.unusableCertificate)
+            case .form: return .failure(.runnerFailed)
+            case .diagnostic: return .failure(.runnerFailed)
+            case .succeeded: return .failure(.runnerFailed)
+            }
+        } catch {
+            return .failure(.runnerFailed)
+        }
+    }
+}

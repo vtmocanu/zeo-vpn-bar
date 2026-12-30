@@ -198,6 +198,15 @@ func liveCheckControls() throws {
         return value
     })
     try expect(retried == ("0 of 4 connected", "Zeo VPN Bar: 0 of 4 connected, 1 connecting, 2 reconnecting"))
+    let own = Bundle.main.executableURL?.lastPathComponent ?? ""
+    try expect(LiveTarget.processes(named: own).contains(getpid()) && LiveTarget.processes(named: own + "-not-there").isEmpty)
+    let resting = [profile("x", "disconnected"), profile("y", "failed", cause: "z"), profile("z", "disconnecting"), profile("w", "cleanupPending")]
+    var retry = profile("e", "failed", cause: "z")
+    retry.reconnect = .init(limit: 5)
+    try expect(LiveExpectation.iconIsBare(resting) && !LiveExpectation.iconIsBare(resting + [retry]))
+    for state in ["connected", "connecting", "waitingForChallenge", "waitingForKeychain"] {
+        try expect(!LiveExpectation.iconIsBare(resting + [profile("a", state)]))
+    }
     try expect(LiveExpectation.inOrder(["A", "B"], in: [["x A"], [], ["B"]]))
     try expect(!LiveExpectation.inOrder(["A", "B"], in: [["B"], ["A"]]) && !LiveExpectation.inOrder(["A", "B"], in: [["A B"]]))
     let screen = CGRect(x: 0, y: 0, width: 1000, height: 800), icon = CGRect(x: 900, y: 0, width: 30, height: 24)

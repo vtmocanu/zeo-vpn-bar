@@ -114,6 +114,10 @@ struct HonestyAndHygieneTests {
     /// The one view line that binds a stored name without rendering it.
     private static let editorNameBinding = #"TextField("Name", text: $editor.draft.displayName)"#
 
+    /// The label of the popover's button style, a view and no stored text. The
+    /// scan knows no types, so only that file may have this line.
+    private static let buttonStyleLabel = (path: "Views/PopoverSmallButtonStyle.swift", line: "configuration.label")
+
     /// A view line that shows a stored name or label without the sanitizer.
     private static func rendersUnsanitizedText(_ path: String, _ text: String) -> Bool {
         guard path.hasPrefix("Views/") else { return false }
@@ -122,6 +126,7 @@ struct HonestyAndHygieneTests {
             return !captures(storedText, in: line).isEmpty
                 && !line.contains("DisplayText.sanitize(")
                 && line.trimmingCharacters(in: .whitespaces) != editorNameBinding
+                && (path, line.trimmingCharacters(in: .whitespaces)) != buttonStyleLabel
         }
     }
 
@@ -215,7 +220,7 @@ struct HonestyAndHygieneTests {
 
     /// The parts that reach the user's own data, the system or a network.
     private static let liveParts = regex(
-        #"(\bSystemKeychainBackend\b|\bCredentialStore\(\)|\bPrivilegedHelperClient\b|\bOpenConnectAdapter\b|\bCheckRunner\(\)|\bAppComposition\b|\bSystemLoginItem\b|\bSystemNotificationDelivery\b|\bLiveSystemActions\b|\bLiveHelperStatusSource\b|\.production\b|\bprofileStorePaths\b)"#
+        #"(\bSystemKeychainBackend\b|\bCredentialStore\(\)|\bPrivilegedHelperClient\b|\bOpenConnectAdapter\b|\bCheckRunner\(\)|\bServerKeyLooker\b|\bAppComposition\b|\bSystemLoginItem\b|\bSystemNotificationDelivery\b|\bLiveSystemActions\b|\bLiveHelperStatusSource\b|\.production\b|\bprofileStorePaths\b)"#
     )
 
     @Test("the demo names no live part, and only it may conform to an engine")
@@ -225,7 +230,7 @@ struct HonestyAndHygieneTests {
         for (path, text) in demo { #expect(Self.captures(Self.liveParts, in: text) == [], "\(path)") }
         // Control: the live composition is made of them.
         let live = Self.captures(Self.liveParts, in: try #require(Self.uiSources()["Composition/AppComposition.swift"]))
-        #expect(Set(live).isSuperset(of: ["PrivilegedHelperClient", "CheckRunner()", ".production", "CredentialStore()", "SystemNotificationDelivery"]))
+        #expect(Set(live).isSuperset(of: ["PrivilegedHelperClient", "CheckRunner()", "ServerKeyLooker", ".production", "CredentialStore()", "SystemNotificationDelivery"]))
         #expect(Self.violations(["Demo/Planted.swift": "extension Planted: EngineAdapter {}"]) == ["Demo/Planted.swift: EngineAdapter conformance"])
     }
 
@@ -278,6 +283,11 @@ struct HonestyAndHygieneTests {
         }
         #expect(Self.violations(["Views/Planted.swift": "Text(verbatim: DisplayText.sanitize(slot.label))"]) == [])
         #expect(Self.violations(["Views/Planted.swift": "    " + Self.editorNameBinding]) == [])
+        let label = Self.buttonStyleLabel
+        #expect(Self.violations([label.path: "    " + label.line]) == [])
+        for (path, line) in [("Views/Planted.swift", label.line), (label.path, "Text(\(label.line))"), (label.path, "Text(slot.label)")] {
+            #expect(Self.violations([path: line]) == ["\(path): unsanitized stored text in a view"])
+        }
         #expect(Self.violations(["Model/Planted.swift": "namesSeen[profile.id] = profile.displayName"]) == [])
         #expect(Self.violations(["Views/Planted.swift": "@State private var entry = \"\"\nSecureField(text: $entry)"]) == [])
     }

@@ -29,7 +29,7 @@ final class SystemNotificationDelivery: NSObject, NotificationDelivery, UNUserNo
     }
 
     func requestPermission() async -> NotificationPermission {
-        _ = try? await center.requestAuthorization(options: [.alert])
+        _ = try? await center.requestAuthorization(options: [.alert, .sound])
         return await permission()
     }
 
@@ -44,6 +44,36 @@ final class SystemNotificationDelivery: NSObject, NotificationDelivery, UNUserNo
             return false
         }
     }
+
+    /// Without title and text, macOS shows no banner and keeps no entry in
+    /// Notification Center.
+    func play(_ id: UUID, _ sound: VPNSound) async -> Bool {
+        let content = UNMutableNotificationContent()
+        content.sound = switch sound {
+        case .dropped: .default
+        case .connected: UNNotificationSound(named: .init("Glass.aiff"))
+        }
+        do {
+            try await center.add(UNNotificationRequest(identifier: id.uuidString, content: content, trigger: nil))
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Someone who allowed notifications before the app had sounds has none
+    /// yet. Asking again adds them, and macOS shows no question.
+    func canPlay() async -> Bool {
+        if await center.notificationSettings().soundSetting == .notSupported, !hasAskedForSound {
+            hasAskedForSound = true
+            _ = await requestPermission()
+        }
+        return await center.notificationSettings().soundSetting == .enabled
+    }
+
+    private var hasAskedForSound = false
+
+    func isSoundOff() async -> Bool { await center.notificationSettings().soundSetting == .disabled }
 
     func remove(_ id: UUID) {
         center.removePendingNotificationRequests(withIdentifiers: [id.uuidString])
@@ -74,6 +104,7 @@ final class SystemNotificationDelivery: NSObject, NotificationDelivery, UNUserNo
         return switch await presentation?(id) ?? .nothing {
         case .alert: [.banner, .list]
         case .listOnly: [.list]
+        case .soundOnly: [.sound]
         case .nothing: []
         }
     }

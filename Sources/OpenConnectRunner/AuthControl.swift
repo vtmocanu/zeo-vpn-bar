@@ -146,6 +146,9 @@ final class AuthControl: @unchecked Sendable {
                     case .authStart:
                         self.endInput(protocolViolation: true)
                         return
+                    case .serverKeyLook:
+                        self.endInput(protocolViolation: true)
+                        return
                     }
                 }
             } catch RunnerProtocolError.endOfStream {
