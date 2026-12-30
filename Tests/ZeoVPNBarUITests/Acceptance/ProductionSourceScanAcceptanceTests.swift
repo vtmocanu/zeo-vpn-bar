@@ -20,8 +20,8 @@ struct ProductionSourceScanAcceptanceTests {
         Rule(name: "debug-only branch", pattern: #"#if\s+DEBUG"#, allowedIn: []),
         Rule(name: "engine conformance", pattern: #"(class|struct|enum|actor|extension)\s+\w+[^{\n]*:[^{\n]*\bEngine(Adapter|Session)\b"#, allowedIn: ["Demo/DemoEngine.swift"]),
         // The one engine in the app that connects nothing stays within demo mode.
-        Rule(name: "demo part", pattern: #"\bDemo(Engine|Session|Script|CredentialBackend|Helper|LoginItem|SystemActions|Composition)\b"#,
-             allowedIn: ["Demo/DemoComposition.swift", "Demo/DemoEngine.swift", "Demo/DemoExamples.swift", "Demo/DemoParts.swift", "Demo/ShownModel.swift"]),
+        Rule(name: "demo part", pattern: #"\bDemo(Engine|Session|Script|CredentialBackend|Helper|LoginItem|SystemActions|Composition|ServerKey)\b"#,
+             allowedIn: ["Demo/DemoComposition.swift", "Demo/DemoEngine.swift", "Demo/DemoExamples.swift", "Demo/DemoParts.swift", "Demo/DemoServerKey.swift", "Demo/ShownModel.swift"]),
         Rule(name: "service management", pattern: #"SMAppService|ServiceManagement"#, allowedIn: ["Helper/LiveHelperStatusSource.swift", "Composition/SystemLoginItem.swift"]),
         Rule(name: "logging", pattern: #"\bprint\(|\bNSLog\b|\bos_log\b|\bLogger\b"#, allowedIn: []),
         Rule(name: "preferences", pattern: #"UserDefaults|@AppStorage"#, allowedIn: []),

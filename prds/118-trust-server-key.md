@@ -38,13 +38,13 @@ Acceptance examples:
 
 ## Modules and seams
 
-- **The look (auth runner, new mode).** The existing unprivileged auth runner gets a second first message beside `authStart`. It carries host, port and protocol, and nothing else, so no secret is in that process.
+- **The look (auth runner, new mode).** The existing unprivileged auth runner gets a second first message beside `authStart`. It carries host and port, and nothing else, so no secret is in that process.
   - **It speaks TLS only.** The look does not use openconnect. It is a small piece of code that opens one connection with the GnuTLS library that the runner already contains, does the handshake, and closes. It has no code that sends or reads application data, so it cannot send an HTTP request, whatever the certificate check says. The runner starts as it does today, with an empty environment and only its own socket.
   - In GnuTLS's own certificate callback, which runs for every certificate, it copies the chain and always refuses. The handshake ends there, before a client certificate could be sent. None is configured either. If a handshake is ever completed, the look closes the connection and reports a failure.
   - It uses openconnect's TLS settings (versions, ciphers and server name), so that a server with two certificates shows the same one to the look and to the connection that follows. If it still shows another, that connection is refused, as for any wrong key.
   - It answers with one message: the pin and the chain, or a failure (server not reachable, no usable route, cancelled, or no usable certificate), and exits. A runner takes one first message only and refuses a second one.
   - The runner calculates the pin from the server's public key in the same way as openconnect. Any error on the way is a failure, never a pin.
-  - Bounds, enforced in the runner and again when the app decodes: one server; the chain starts with the server's own certificate, which is sent only there. That certificate is at most 8 KiB, the whole chain at most 20 KiB and 10 certificates. In base64 this is about 27 KiB, so it fits the existing 32 KiB frame, whose limit is checked on the encoded message. A server certificate over its bound is a failure. If the chain is over its bound, only the server's certificate is sent, and macOS's opinion is then "could not be checked". The whole look ends after 20 seconds; the app then stops the runner. One look at a time in the whole app.
+  - Bounds, enforced in the runner and again when the app decodes: one server; the chain starts with the server's own certificate, which is sent only there. That certificate is at most 8 KiB, the whole chain at most 20 KiB and 10 certificates. In base64 this is about 27 KiB, so it fits the existing 32 KiB frame, whose limit is checked on the encoded message. A server certificate over its bound is a failure. If the chain is over its bound, only the server's certificate is sent, and macOS's opinion is then "could not be checked". The whole look ends after 20 seconds; the app then stops the runner. If the app itself dies during a look, the runner ends by its own limits (10 seconds for each address and for the handshake, plus the name lookup); it holds no secret. One look at a time in the whole app.
 - **`ServerKeyReport` (app, pure input for the window).** Host, port, pin, name, issuer, validity, and macOS's opinion. Names from the certificate are untrusted text: shown literally, without links, cleaned and shortened like gateway text.
 - **The pin and the certificate belong together.** The app calculates the pin again from the public key of the first certificate, the one that the window describes and macOS evaluates. If that certificate cannot be read, or its pin is not the reported one, the look has failed and nothing can be approved, also not after a comparison.
 - **macOS's opinion.** The app, not the runner, evaluates the chain with the system's TLS policy for this host name, with the first certificate as the server's and the others only as intermediates, never as anchors. It runs away from the main thread and without network access. The result is trusted or not trusted; a check that could not be made counts as not trusted. It decides which way the window offers. It never replaces the pin, and no runner sees it.
@@ -123,8 +123,9 @@ Blocked by: M1 (the look and the window).
 - **Cancel is the default button in every case,** also when macOS trusts the certificate.
 - **A saved profile with its pins removed gets no guided way.** Otherwise a changed key that macOS does not trust could be approved by first emptying the list.
 - **The failed attempt does not report the key it saw.** The review looks again. This needs no change in the tunnel runner's or the helper's messages, and an old answer is never shown as the current one.
+- **Demo mode shows an invented certificate.** Otherwise a new example without a pin would end with an error. The demo model gets its own answer in place of the look, so it opens no connection.
 
 ## Progress
 
-- [ ] M1: a new profile without a pasted pin
-- [ ] M2: review a changed key
+- [x] M1: a new profile without a pasted pin
+- [x] M2: review a changed key

@@ -44,6 +44,12 @@ final class WireLog: @unchecked Sendable {
 
     private let lock = NSLock()
     private var entries: [Exchange] = []
+    private var planted: (after: PrivilegedIPCOperation, bytes: Data)?
+
+    /// For a control: records the bytes as a request of their own, once, right
+    /// after the first exchange of that operation.
+    func plant(_ bytes: Data, after operation: PrivilegedIPCOperation) { lock.withLock { planted = (operation, bytes) } }
+    var isPlantOwed: Bool { lock.withLock { planted != nil } }
 
     var exchanges: [Exchange] { lock.withLock { entries } }
 
@@ -68,6 +74,10 @@ final class WireLog: @unchecked Sendable {
         lock.withLock {
             entries.append(Exchange(operation: operation, request: ownRequest, response: ownResponse,
                                     transportErrorCode: error?.code))
+            if let plant = planted, plant.after == operation {
+                planted = nil
+                entries.append(Exchange(operation: nil, request: plant.bytes, response: Data("{}".utf8), transportErrorCode: nil))
+            }
         }
     }
 }

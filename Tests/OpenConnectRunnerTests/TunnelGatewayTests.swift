@@ -525,6 +525,33 @@ nonisolated(unsafe) private var dataPhaseHookMode = 0
     try runner.finish(); try gateway.finish()
 }
 
+/// PRD #118: a key swapped between the sign-in and the tunnel.
+@Test func aKeySwappedBeforeTheTunnelGetsNoCookieAndNoClientCertificate() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tunnel-identity-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("client.p12").path
+    try #require(path.withCString { path in
+        "fixture-passphrase".withCString { fake_gateway_require_identity(gateway.pointer, path, $0) }
+    } == 0)
+    let identity = path.withCString { open($0, O_RDONLY | O_CLOEXEC) }
+    try #require(identity >= 0)
+    defer { close(identity) }
+    try #require(fake_gateway_rotate_server_key(gateway.pointer) >= 0)
+    // The gateway counts any byte of a request as a failure.
+    gateway.start(expectHandshakeFailure: true)
+    runner.start(identityDescriptor: identity)
+    try startTunnel(runner, gateway, certificatePassphrase: "fixture-passphrase")
+    #expect(try tunnelEvent(runner) == .exited(.pinMismatch))
+    try runner.finish()
+    try gateway.finish()
+    #expect(fake_gateway_client_certificate_seen(gateway.pointer) == 0)
+}
+
 @Test(arguments: [false, true]) func tunnelClientIdentityIsReadThroughTheOpenDescriptor(wrongPassphrase: Bool) throws {
     let gateway = try TunnelGateway()
     defer { withExtendedLifetime(gateway) {} }

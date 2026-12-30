@@ -42,6 +42,8 @@ public enum OpenConnectRunnerMain {
             switch consume request {
             case .authStart(let start):
                 event = try AnyConnectAuthentication.authenticate(start, descriptor: descriptor, budget: budget, routeProbe: routeProbe, socketSetup: socketSetup, trace: trace)
+            case .serverKeyLook(let endpoint):
+                event = ServerKeyLook.run(endpoint, routeProbe: routeProbe, socketSetup: socketSetup)
             case .cancel: event = .failed(.cancelled)
             case .formResponse: return 70
             }

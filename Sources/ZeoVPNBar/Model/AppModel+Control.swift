@@ -129,6 +129,11 @@ extension AppModel {
         return ControlAnswer(frames: frames)
     }
 
+    /// The command line cannot show or trust a key, so it points to the app.
+    static func controlStateText(_ state: ProfileRuntimeState) -> String {
+        RuntimeText.state(state) + (state == .failed(.pinMismatch) ? "; review the server's trust in the app" : "")
+    }
+
     func controlStatus(of profile: VPNProfile) -> ControlProfileStatus {
         let state = runtimeStates[profile.id] ?? .disconnected
         let (retry, retryStopped) = controlReconnect(profile.id)
@@ -145,7 +150,7 @@ extension AppModel {
             name: DisplayText.sanitize(profile.displayName),
             backend: profile.backend.rawValue,
             state: Self.controlToken(state),
-            stateText: RuntimeText.state(state),
+            stateText: Self.controlStateText(state),
             failureCause: cause,
             cleanup: cleanup,
             connection: connectionDetails[profile.id].flatMap(Self.controlConnection),

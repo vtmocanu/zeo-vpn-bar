@@ -9,7 +9,7 @@ struct SettingsPageView: View {
     @Environment(ShownModel.self) private var shown: ShownModel?
 
     var body: some View {
-        let display = SettingsDisplay(preferences: model.localPreferences, permission: model.notifications.permission)
+        let display = SettingsDisplay(preferences: model.localPreferences, permission: model.notifications.permission, isSoundOff: model.notifications.isSoundOff)
         VStack(alignment: .leading, spacing: 20) {
             Text("Settings")
                 .font(.title.bold())
@@ -26,6 +26,12 @@ struct SettingsPageView: View {
             SettingsGroup("Notify me when") {
                 rows(display.notifications, display)
                 if let permission = display.permission { permissionRow(permission) }
+            }
+            SettingsGroup("Sounds") {
+                rows(display.sounds, display)
+                permissionRow(display.isSoundOff
+                    ? .init(text: SettingsDisplay.soundIsOff, offersSystemSettings: true)
+                    : .init(text: SettingsDisplay.soundsNote, offersSystemSettings: false))
             }
             SettingsGroup("Checks") { newCheckSchedule(display) }
             SettingsGroup("Command line") { commandLine }
