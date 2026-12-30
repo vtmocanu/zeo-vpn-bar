@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Colours that keep small text readable on light and dark backgrounds.
 enum StatusColor {
-    static let good = adaptive(light: 0x1A7F45, dark: 0x4CC47C)
+    static let good = adaptive(light: 0x166B3A, dark: 0x4CC47C)
     static let warning = adaptive(light: 0x8A4A00, dark: 0xF0AD4E)
     static let bad = adaptive(light: 0xB3261E, dark: 0xFF7B72)
     static let working = adaptive(light: 0x0B63CE, dark: 0x6CB2FF)
