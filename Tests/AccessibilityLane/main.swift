@@ -20,7 +20,7 @@ enum AccessibilityRole: String {
     case livePermissions = "--live-permissions"
     case liveCheck = "--live-check"
     case liveRehearsal = "--live-rehearsal"
-    /// Opens a running stand-in app once more; clicks nothing.
+    /// Opens a running stand-in app once more.
     case liveReopen = "--live-reopen"
     case rehearsalHost = "--rehearsal-host"
     case rehearsalTool = "--rehearsal-tool"

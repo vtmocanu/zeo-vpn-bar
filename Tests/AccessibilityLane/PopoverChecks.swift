@@ -268,6 +268,14 @@ final class PopoverDriver {
         try c.click(at: centre) { c.isInside(at: centre, element) }
     }
 
+    func openMainWindow() throws {
+        try click(kAXButtonRole, "Open Zeo VPN Bar…", "open-button-missing")
+        try waitClosed("popover-stayed-open-after-open")
+        _ = try c.clock.wait(8, "window-not-in-front") {
+            try c.mainWindow() != nil && c.isInFront ? true : nil
+        }
+    }
+
     @discardableResult
     func press(_ name: String, _ reason: StaticString) throws -> Bool {
         _ = try open()
@@ -402,13 +410,7 @@ func popoverSteps(_ c: LiveContext, fixtures: LiveFixtureProfiles, gateways: Liv
         do { try take(); axReport("screenshot-" + id, "pass", "ok") }
         catch LiveStop.blocked(let reason) { axReport("screenshot-" + id, "blocked", "\(reason)") }
     }
-    func openWindow() throws {
-        try popover.click(kAXButtonRole, "Open Zeo VPN Bar…", "open-button-missing")
-        try popover.waitClosed("popover-stayed-open-after-open")
-        _ = try c.clock.wait(8, "window-not-in-front") {
-            try c.mainWindow() != nil && c.isInFront ? true : nil
-        }
-    }
+    func openWindow() throws { try popover.openMainWindow() }
 
     return [
         LiveStep(id: "popover-open", seconds: 12, needed: true) {

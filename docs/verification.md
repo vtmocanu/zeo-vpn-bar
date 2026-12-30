@@ -768,8 +768,9 @@ If the icon is not visible, a line on standard error says where it is
 (`io.github.vtmocanu.zeo-vpn-bar.rehearsal`; macOS may keep a preferences file
 with that name), closes its window, sees it gone, opens the running app once more
 with `/usr/bin/open`, and expects the window in front and no second process at
-the end. It clicks
-nothing. It is never run on the installed app: if that had just ended, the check
+the end. If the stand-in started without a window, it is first opened again as
+it is (`window-open-first`); if no window comes, that is a failure of its own, and
+one click on the popover's button gets the window for the rest. It is never run on the installed app: if that had just ended, the check
 would start it.
 
 Not covered on the installed app: importing a certificate, dragging a server, opening the app again, ⌘Q, ⌘O, tab order, many
