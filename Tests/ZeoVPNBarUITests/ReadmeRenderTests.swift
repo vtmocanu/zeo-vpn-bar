@@ -51,7 +51,12 @@ struct ReadmeRenderTests {
         _ view: some View, _ name: String, _ appearance: NSAppearance.Name,
         prepare: () -> Void = {}, until ready: @escaping @MainActor () -> Bool = { true }
     ) async throws {
-        let host = NSHostingView(rootView: view.background(Color(nsColor: .windowBackgroundColor)).environment(\.controlActiveState, .key))
+        // The sidebar's own text colours need the screen behind them and come out
+        // black or white here, so the plain ones take their place.
+        let plain = view.foregroundStyle(
+            Color(nsColor: .labelColor), Color(nsColor: .secondaryLabelColor), Color(nsColor: .tertiaryLabelColor)
+        )
+        let host = NSHostingView(rootView: plain.background(Color(nsColor: .windowBackgroundColor)).environment(\.controlActiveState, .key))
         let window = FrontWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: appearance)
