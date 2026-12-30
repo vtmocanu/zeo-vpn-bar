@@ -273,6 +273,26 @@ final class ConnectionTests {
         #expect(client.waitForEnd() == .serverCertificate)
     }
 
+    /// The library must check the mark also where a fingerprint replaces the
+    /// authority: only the certificate differs between the two servers.
+    @Test(arguments: [("server", true), ("unmarked", false)])
+    func theMarkCountsBesideAFingerprint(certificate: String, connects: Bool) throws {
+        let keys = try TestKeys()
+        defer { keys.remove() }
+        let server = try TestServer(keys, certificate: certificate)
+        defer { server.stop() }
+        let fingerprint = try keys.fingerprint("\(certificate).crt")
+        let marked = try Client(keys, server) { $0.trust = .fingerprints([fingerprint], mark: .extendedKeyUsage) }
+        #expect((marked.waitForConnection() != nil) == connects)
+        marked.connection.stop()
+        #expect(marked.waitForEnd() != nil)
+        // The fingerprint itself is right: without the mark both connect.
+        let plain = try Client(keys, server) { $0.trust = .fingerprints([fingerprint], mark: nil) }
+        #expect(plain.waitForConnection() != nil)
+        plain.connection.stop()
+        #expect(plain.waitForEnd() != nil)
+    }
+
     @Test func anotherAuthorityIsRefused() throws {
         let server = try TestServer(keys)
         defer { server.stop() }

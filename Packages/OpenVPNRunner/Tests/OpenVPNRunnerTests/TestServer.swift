@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 import Testing
@@ -63,6 +64,13 @@ struct TestKeys {
     }
 
     func bytes(_ name: String) throws -> [UInt8] { Array(try Data(contentsOf: folder.appending(path: name))) }
+
+    /// SHA-256 of a certificate, as pairs of hex digits with colons.
+    func fingerprint(_ name: String) throws -> String {
+        let body = try text(name).split(separator: "\n").filter { !$0.hasPrefix("-----") }.joined()
+        let certificate = try #require(Data(base64Encoded: body))
+        return SHA256.hash(data: certificate).map { String(format: "%02X", $0) }.joined(separator: ":")
+    }
 
     func remove() { try? FileManager.default.removeItem(at: folder) }
 
