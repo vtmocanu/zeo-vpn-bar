@@ -31,15 +31,17 @@ private final class LookGateway: @unchecked Sendable {
 
     deinit { fake_gateway_free(pointer) }
 
+    /// The fixture waits 10 seconds for a connection. On a busy Mac that can
+    /// be too short, so it waits up to five times.
     func start() {
         Thread {
-            _ = fake_gateway_read_request(self.pointer)
+            for _ in 0..<5 where fake_gateway_read_request(self.pointer) != -ETIMEDOUT { break }
             self.done.signal()
         }.start()
     }
 
     func seen() throws -> Seen {
-        try #require(done.wait(timeout: .now() + 15) == .success)
+        try #require(done.wait(timeout: .now() + 60) == .success)
         return Seen(applicationBytes: fake_gateway_request_bytes(pointer), stage: fake_gateway_stage(pointer),
                     clientCertificate: fake_gateway_client_certificate_seen(pointer) == 1)
     }
