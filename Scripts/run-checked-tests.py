@@ -52,7 +52,7 @@ def main():
             sys.stdout.buffer.flush()
             lines.append(raw.decode("utf-8", "replace").rstrip("\n"))
     if child.returncode:
-        failed = [line for line in lines if re.search(r"\] \S+ (?:Suite|Test) .+? (?:recorded an issue|failed after)\b", line)]
+        failed = [line for line in lines if re.search(r"\] ✘ (?:Suite|Test) ", line)]
         print("\n".join([f"{target} failed; {len(failed)} lines of failed tests:", *failed[-200:]]), flush=True)
         sys.exit(child.returncode if child.returncode > 0 else 1)
     if found := problems(lines, target, may_skip):
