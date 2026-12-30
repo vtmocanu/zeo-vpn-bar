@@ -7,7 +7,9 @@ import VPNCore
 ///
 /// The import ID in the settings file names the import in use. The order of the
 /// writes makes a stop after any of them harmless: what is not in use yet, or
-/// not any more, is found and removed by ``removeLeftovers()``.
+/// not any more, is found and removed by ``removeLeftovers()``. A profile whose
+/// settings file is missing or unreadable keeps all its keys, because the file
+/// may come back; the next import or its deletion removes them.
 public actor OpenVPNProfiles {
     public enum Status: Equatable, Sendable {
         case complete(OpenVPNRecord)
@@ -27,7 +29,7 @@ public actor OpenVPNProfiles {
         /// Nothing was saved.
         case notSaved
         /// The import was not saved, but a key or its settings may still be
-        /// there. ``OpenVPNProfiles/removeLeftovers()`` tries again.
+        /// there.
         case leftBehind
         /// It is not known what was saved. The next start finds out.
         case unknown
@@ -138,7 +140,8 @@ public actor OpenVPNProfiles {
         defer { isSaving = false }
         for id in try await profiles.leftoverOpenVPNProfiles() { await remove(id) }
         for profile in try await profiles.profiles() where profile.backend == .openVPN {
-            guard case .ready(let record) = try await profiles.durableOpenVPNRecord(for: profile.id) else { continue }
+            // An error with one profile does not stop the others.
+            guard case .ready(let record)? = try? await profiles.durableOpenVPNRecord(for: profile.id) else { continue }
             await removeOtherKeys(than: record.importID, for: profile.id)
         }
     }

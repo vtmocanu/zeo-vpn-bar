@@ -129,7 +129,7 @@ final class OpenVPNImportModel: Identifiable {
         } catch OpenVPNProfiles.Failure.leftBehind {
             stage = .failed(replacing == nil
                 ? "The profile could not be saved. A part of it, such as its key, may still be on this Mac. Zeo tries to remove it later."
-                : "The new import could not be saved. The profile is unchanged. The new key may still be in your Keychain. Zeo tries to remove it later.")
+                : "The new import could not be saved. The profile is unchanged. The new key may still be in your Keychain. It goes at the latest with the next import, or when you delete the profile.")
         } catch {
             stage = .failed(replacing == nil
                 ? "The profile could not be saved. Nothing was kept. Choose the file again."

@@ -181,6 +181,61 @@ import VPNCore
         try await expectNothingLeftOver(rig, after, again)
     }
 
+    /// A store that cannot write, for a profile that lost its settings.
+    @Test func aReplacementWithoutAFolderSavesNothing() async throws {
+        let rig = try Rig()
+        let (_, openVPN) = try await rig.start()
+        let id = try await openVPN.add(imported("a.example.com"), name: "Work VPN").id
+        let old = rig.keychain.storedAccounts
+        try FileManager.default.removeItem(at: rig.paths.openVPNDirectory)
+        let folder = rig.paths.openVPNDirectory.deletingLastPathComponent().path
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: folder)
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: folder) }
+        await #expect(throws: OpenVPNProfiles.Failure.notSaved) {
+            try await openVPN.replace(id, with: imported("b.example.com", key: "second"))
+        }
+        #expect(rig.keychain.storedAccounts == old)
+    }
+
+    @Test func oneProfileThatCannotBeSyncedDoesNotStopTheCleanUp() async throws {
+        let rig = try Rig()
+        let (_, first) = try await rig.start()
+        var ids: [ProfileID] = []
+        for name in ["First VPN", "Second VPN"] { ids.append(try await first.add(imported("a.example.com"), name: name).id) }
+        // An old key of each, as after a stop before the clean-up.
+        for id in ids {
+            guard case .complete(let record) = try await first.status(of: id) else { Issue.record("not complete"); return }
+            try await CredentialStore(backend: rig.keychain).saveOpenVPNKey(
+                profileID: id, slotID: OpenVPNKey.client.slot(OpenVPNImportID()), binding: CredentialBinding(openVPN: record),
+                secret: SecretBytes(copying: Array("old".utf8)))
+        }
+        #expect(rig.keychain.itemCount == 6)
+        let syncs = Steps()
+        let store = ProfileStore(paths: rig.paths, migrators: [], writer: AtomicFileWriter { phase in
+            if phase == .beforeSync, syncs.next() == 1 { throw ProfileStoreError.ioFailure(code: EIO) }
+        })
+        try await store.load()
+        let openVPN = OpenVPNProfiles(profiles: store, credentials: CredentialStore(backend: rig.keychain))
+        try await openVPN.removeLeftovers()
+        #expect(rig.keychain.itemCount == 5)
+        try await openVPN.removeLeftovers()
+        #expect(rig.keychain.itemCount == 4)
+    }
+
+    /// The file may come back, so all keys stay until the next import.
+    @Test func aProfileWithoutSettingsKeepsItsKeysUntilTheNextImport() async throws {
+        let rig = try Rig()
+        let id = try await rig.start().openVPN.add(imported("a.example.com"), name: "Work VPN").id
+        try FileManager.default.removeItem(at: rig.paths.openVPNFile(id))
+        // The first write step comes after the new keys.
+        _ = try? await rig.start(stop: 1).openVPN.replace(id, with: imported("b.example.com", key: "second"))
+        let (store, openVPN) = try await rig.start()
+        try await openVPN.removeLeftovers()
+        #expect(rig.keychain.itemCount == 4)
+        try await openVPN.replace(id, with: imported("b.example.com", key: "third"))
+        try await expectNothingLeftOver(rig, store, openVPN)
+    }
+
     @Test func whatStaysBehindIsSaid() async throws {
         let rig = try Rig()
         let (_, openVPN) = try await rig.start()

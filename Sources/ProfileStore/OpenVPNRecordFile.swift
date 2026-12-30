@@ -236,9 +236,12 @@ extension ProfileStore {
     /// after a crash. Throws when that is not certain.
     public func durableOpenVPNRecord(for profile: ProfileID) throws -> OpenVPNRecordState {
         try requireLoaded()
-        try writer.sync(paths.openVPNDirectory)
+        // Without the folder there are no settings, and only its absence has
+        // to last.
+        let hasFolder = try openVPNFileNames() != nil
+        if hasFolder { try writer.sync(paths.openVPNDirectory) }
         try writer.sync(paths.storeDirectory)
-        return try readOpenVPNRecord(profile)
+        return hasFolder ? try readOpenVPNRecord(profile) : .missing
     }
 
     /// Makes an imported profile visible, or gives it the servers of its
