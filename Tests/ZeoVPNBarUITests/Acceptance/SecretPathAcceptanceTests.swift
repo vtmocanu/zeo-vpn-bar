@@ -47,9 +47,29 @@ struct SecretPathAcceptanceTests {
             let label = child.label ?? "?"
             if dependencyLabels.contains(where: label.contains) { continue }
             labels.append(label)
+            if label == "openEditors" || label == "_openEditors" {
+                // An editor's own fields count; its way back to the model leads
+                // to the stores' doubles, which may hold secrets.
+                for editor in model.openEditors.compactMap(\.editor) {
+                    for field in Mirror(reflecting: editor).children where field.label != "model" {
+                        text += (field.label ?? "?") + "\n" + accDeepDump(field.value)
+                    }
+                }
+                continue
+            }
             text += label + "\n" + accDeepDump(child.value)
         }
         return (labels, text)
+    }
+
+    @Test("positive control: the scan finds a secret in an editor that only the model leads to")
+    func scanReachesOpenEditors() async throws {
+        let h = try await UIHarness.make()
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = ProfileEditor(model: h.model, mode: .create)
+        #expect(!Self.uiOwnedDump(h.model).text.contains(AccFixtures.sentinels[0]))
+        editor.typedName = AccFixtures.sentinels[0]
+        #expect(Self.uiOwnedDump(h.model).text.contains(AccFixtures.sentinels[0]))
     }
 
     @Test("after a full credential journey no sentinel appears as text anywhere in the model, nor as bytes in its UI-owned state, messages, or errors")
@@ -82,8 +102,7 @@ struct SecretPathAcceptanceTests {
         // with a message; the engine rejects the sign-in.
         let second = try #require(await rig.connectAnswering(profile.id))
         #expect(second != first)
-        #expect(rig.model.submitCredential(profileID: profile.id, slotID: slots[0], secret: accSecret(AccFixtures.sentinels[0]), remember: false) == nil)
-        #expect(rig.model.profileMessages[profile.id] == .promptNoLongerActive)
+        #expect(await rig.model.answer(profile.id, slot: slots[0], secret: accSecret(AccFixtures.sentinels[0]), remember: false).refusal == .promptNoLongerActive)
         #expect(await accEventually { rig.engine.session(second)?.startedSlots == Set(slots) })
         rig.engine.drive(.authenticationRejected, second)
         #expect(await rig.wait(profile.id) { $0 == .failed(.authenticationRejected) })
@@ -96,8 +115,7 @@ struct SecretPathAcceptanceTests {
         #expect(rig.model.promptedSlots(profile.id).map { rig.model.remembersByDefault(profile.id, $0) } == rig.model.promptedSlots(profile.id).map { $0.id == slots[0] })
         var tooLong = String(repeating: "x", count: SecretEntry.maximumBytes + 1)
         #expect(Self.refused(&tooLong))
-        rig.model.secretTooLong(profile.id)
-        #expect(rig.model.profileMessages[profile.id] == .secretTooLong)
+        rig.model.profileMessages[profile.id] = .secretTooLong
         await rig.model.disconnect(profile.id)
         #expect(await rig.wait(profile.id) { $0 == .failed(.userCancelled) })
 

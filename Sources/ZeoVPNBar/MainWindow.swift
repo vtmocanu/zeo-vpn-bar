@@ -35,6 +35,8 @@ enum MainWindow {
     @MainActor
     static func bringForward() {
         pending?.cancel()
+        // A window in the Dock is open but not visible.
+        if let window = NSApp.windows.first(where: { $0.title == title && $0.isMiniaturized }) { window.deminiaturize(nil) }
         pending = Task { await comeForward() }
     }
 

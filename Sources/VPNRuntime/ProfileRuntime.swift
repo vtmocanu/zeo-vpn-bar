@@ -157,6 +157,11 @@ actor ProfileRuntime {
         /// for the same slot is refused so it cannot withdraw the first's
         /// candidate.
         var submitting: Set<CredentialSlotID> = []
+        /// The submission that holds the credential prompt, if one does.
+        var claim: PromptClaim?
+        /// Given back while one of its slots was still being staged: it accepts
+        /// nothing more, and keeps others out until the staging is done.
+        var claimReleased = false
         var warnings: [CredentialSlotID: Int32] = [:]
         var credentialsFinalized = false
         var lease: LeaseSlot = .none
@@ -239,6 +244,11 @@ actor ProfileRuntime {
         state.attemptID != nil
     }
 
+    /// Whether a remembered submit is waiting for the credential store.
+    var isStaging: Bool {
+        current?.submitting.isEmpty == false
+    }
+
     var isIdle: Bool {
         current == nil && !tearingDown && !deleting && activeOperations.isEmpty
     }
@@ -290,17 +300,62 @@ actor ProfileRuntime {
         return attempt.id
     }
 
-    /// Supplies a prompted slot's secret for the current attempt.
+    /// Holds the credential prompt for one submission, so that two surfaces
+    /// cannot answer it in turns. `displayed` is every slot the surface showed,
+    /// also when it answers fewer; a prompt that asks for others by now is not
+    /// the one the user saw.
+    func claimPrompt(attemptID: AttemptID, displayed: Set<CredentialSlotID>) throws -> PromptClaim {
+        guard !deleting else { throw RuntimeError.profileDeletionInProgress }
+        guard let attempt = current, attempt.id == attemptID else { throw RuntimeError.staleAttempt }
+        guard case .waitingForAuthentication(.credentials(let slots)) = attempt.phase else {
+            throw RuntimeError.invalidPhase
+        }
+        guard Set(slots) == displayed else { throw RuntimeError.stalePrompt }
+        guard attempt.claim == nil, attempt.submitting.isEmpty else { throw RuntimeError.promptBeingAnswered }
+        let claim = PromptClaim()
+        attempt.claim = claim
+        return claim
+    }
+
+    /// Gives the prompt back; slots that were not accepted can be answered
+    /// again, once a slot that is still being staged is settled. Does nothing
+    /// for a claim that no longer holds.
+    func releasePrompt(attemptID: AttemptID, claim: PromptClaim) {
+        guard let attempt = current, attempt.id == attemptID, attempt.claim == claim else { return }
+        attempt.claimReleased = true
+        endReleasedClaim(attempt)
+    }
+
+    private func endReleasedClaim(_ attempt: Attempt) {
+        guard attempt.claimReleased, attempt.submitting.isEmpty else { return }
+        attempt.claim = nil
+        attempt.claimReleased = false
+    }
+
+    /// Ends the attempt only while it waits for the user's credentials: a
+    /// Cancel shown with the prompt must not end what came after it.
+    func cancelCredentialPrompt(attemptID: AttemptID) async throws {
+        guard let attempt = current, attempt.id == attemptID else { throw RuntimeError.staleAttempt }
+        guard case .waitingForAuthentication(.credentials) = attempt.phase else { throw RuntimeError.invalidPhase }
+        await end(attempt, .failure(.userCancelled))
+    }
+
+    /// Supplies a prompted slot's secret for the current attempt. While the
+    /// prompt is claimed, only with that claim.
     func submitCredential(
         attemptID: AttemptID,
         slotID: CredentialSlotID,
         secret: consuming SecretBytes,
-        remember: Bool
+        remember: Bool,
+        claim: PromptClaim? = nil
     ) async throws {
         guard !deleting else { throw RuntimeError.profileDeletionInProgress }
         guard let attempt = current, attempt.id == attemptID else { throw RuntimeError.staleAttempt }
         guard case .waitingForAuthentication(.credentials(let slots)) = attempt.phase else {
             throw RuntimeError.invalidPhase
+        }
+        guard attempt.claim == claim, claim == nil || !attempt.claimReleased else {
+            throw claim == nil ? RuntimeError.promptBeingAnswered : RuntimeError.stalePrompt
         }
         guard slots.contains(slotID),
               !attempt.submitting.contains(slotID),
@@ -313,7 +368,10 @@ actor ProfileRuntime {
             guard descriptor.persistencePolicy == .allowed else { throw RuntimeError.persistenceForbidden }
             let duplicate = AttemptSecrets.stagingDuplicate(of: secret)
             attempt.submitting.insert(slotID)
-            defer { attempt.submitting.remove(slotID) }
+            defer {
+                attempt.submitting.remove(slotID)
+                endReleasedClaim(attempt)
+            }
             do {
                 try await credentialStore.stageCandidate(
                     profileID: profileID,
@@ -338,6 +396,7 @@ actor ProfileRuntime {
         attempt.secrets.store(secret, for: slotID)
         attempt.prompt.removeAll { $0 == slotID }
         if attempt.prompt.isEmpty {
+            attempt.claim = nil
             attempt.phase = .connecting
             publish(.connecting(attempt.id))
             startConnectTimer(attempt)

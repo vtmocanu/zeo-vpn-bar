@@ -54,6 +54,8 @@ final class AppModel {
     @ObservationIgnored let checks: ChecksModel?
     @ObservationIgnored private var drain: Task<Void, Never>?
     @ObservationIgnored private var unlockObserver: (any NSObjectProtocol)?
+    /// The open surfaces that may hold typed text; see ``watch(_:)``.
+    @ObservationIgnored var promptSessions: [WeakPromptSession] = []
     @ObservationIgnored private var started = false
 
     // MARK: Store
@@ -70,6 +72,8 @@ final class AppModel {
     var settledSidebar: SettledSidebar?
     /// The last read of the profiles succeeded.
     @ObservationIgnored var catalogIsCurrent = false
+    /// The store's revision of the last answer about the profiles that counted.
+    @ObservationIgnored var catalogRevision: UInt64 = 0
     /// Reads of the pending deletions: begun, and the latest one shown.
     @ObservationIgnored var cleanupReadsBegun: UInt64 = 0
     @ObservationIgnored var cleanupReadShown: UInt64 = 0
@@ -100,6 +104,14 @@ final class AppModel {
     var runtimeStateRevisions: [ProfileID: UInt64] = [:]
     var connectionDetails: [ProfileID: RuntimeConnectionDetails] = [:]
     @ObservationIgnored var detailsGeneration: [ProfileID: UInt64] = [:]
+    #if ZEOVPN_ROUTE_SLICE
+    /// The connected VPNs that have routes for the same addresses, also those
+    /// whose line the user turned off.
+    var routeOverlaps: [RouteOverlap] = []
+    @ObservationIgnored var overlapReading: OverlapReading?
+    /// The wait before a new reading counts; tests replace it.
+    @ObservationIgnored var overlapSettle: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(2)) }
+    #endif
     /// Open `logs --follow` connections, keyed by registration identity.
     @ObservationIgnored var controlFollows: [ObjectIdentifier: ControlFollowRegistration] = [:]
     /// `zeovpn connect` and `disconnect` calls waiting for a final state.
@@ -116,9 +128,17 @@ final class AppModel {
     @ObservationIgnored var readinessWaiters: [CheckedContinuation<Void, Never>] = []
     /// Covers a connect call before its runtime state reaches the mirror.
     var connectionStarts: [ProfileID: Int] = [:]
+    /// How many attempts have been started so far; it never goes down.
+    @ObservationIgnored var attemptsStarted: [ProfileID: UInt64] = [:]
     /// Held through identity persistence and cleanup, independently of queries.
     var identitySaves: Set<ProfileID> = []
     var identityCleanupFailures: [ClientIdentityID: UIMessage] = [:]
+
+    /// Every editor made and not yet gone; see ``isBeingEdited(_:)``.
+    @ObservationIgnored var openEditors: [OpenEditor] = []
+    /// Profiles whose new name is being saved for `zeovpn profile rename`. No
+    /// editor opens for them: it would show, and later save, the old name.
+    var renaming: Set<ProfileID> = []
 
     // MARK: Client certificates
 
@@ -177,6 +197,9 @@ final class AppModel {
     @ObservationIgnored weak var certificateLine: CertificateWarningProbe.LineView?
     /// A click on a notification waits here until a view opens the window.
     var opensMainWindow = false
+    /// The running app was opened again. Unlike above, whoever opened it decides
+    /// whether the app becomes the active one: `open -g` leaves it as it is.
+    var reopensMainWindow = false
     /// ⌘Q in the main window waits for the user's answer.
     var asksToQuit = false
     /// The open sheets that can show that question, the front one last.
@@ -404,6 +427,7 @@ final class AppModel {
         case .details(let id, let details):
             detailsGeneration[id, default: 0] &+= 1
             connectionDetails[id] = details
+            readRouteOverlaps()
             notifyControlFollowers(id, details)
             return
         case .ended(let id, let report):
@@ -434,6 +458,7 @@ final class AppModel {
         let previous = runtimeStates[profileID]?.attemptID
         if runtimeStates[profileID] != state { runtimeStateRevisions[profileID, default: 0] &+= 1 }
         runtimeStates[profileID] = state
+        readRouteOverlaps()
         reconnect.stateChanged(profileID, state)
         notifyOfState(profileID, state)
         let current = state.attemptID
@@ -462,5 +487,6 @@ final class AppModel {
                   profiles.contains(profile) else { continue }
             connectionDetails[profile.id] = details
         }
+        readRouteOverlaps()
     }
 }

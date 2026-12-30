@@ -15,11 +15,19 @@ struct PopoverDisplay: Equatable, Sendable {
         case loading
         case storageNeedsAttention
         case empty
+        /// There are profiles, and all are hidden and idle.
+        case allHidden
         case rows([PopoverRowDisplay])
     }
 
     let header: String?
     let content: Content
+    /// How many profiles the list leaves out.
+    var hidden: String?
+    /// The connected VPNs that have routes for the same addresses.
+    var sameAddresses: SameAddressesDisplay?
+    /// How many checks failed. It opens the Checks page.
+    var failedChecks: String?
     let pendingDeletions: String?
     let helper: String
     let version: String
@@ -49,25 +57,45 @@ extension AppModel {
         return warnings.isEmpty ? nil : warnings.joined(separator: "\n")
     }
 
+    /// The profiles the popup leaves out now: switched off there, and idle. A
+    /// row that has anything to say or to do is never left out.
+    func hiddenProfiles(among rows: [PopoverRowDisplay]) -> Set<ProfileID> {
+        guard let localPreferences else { return [] }
+        return Set(rows.filter {
+            $0.mark == .off && $0.phase == .none && localPreferences.isHiddenInPopup($0.id) && popoverWarning(for: $0.id) == nil
+        }.map(\.id))
+    }
+
+    func setHiddenInPopup(_ value: Bool, for profileID: ProfileID) async -> UIMessage? {
+        await changeLocalPreferences { try await $0.setHiddenInPopup(value, for: profileID) }
+    }
+
     var menuBarIcon: MenuBarIconDisplay {
-        MenuBarIconDisplay(
-            storeStatus: storeStatus, rows: popoverRows, storedLabels: storedMenuBarLabels,
-            showsLetters: localPreferences?.isOn(.showMenuBarLetters) ?? AppPreference.showMenuBarLetters.defaultValue
+        let rows = popoverRows
+        return MenuBarIconDisplay(
+            storeStatus: storeStatus, rows: rows, hidden: hiddenProfiles(among: rows), storedLabels: storedMenuBarLabels,
+            showsLetters: localPreferences?.isOn(.showMenuBarLetters) ?? AppPreference.showMenuBarLetters.defaultValue,
+            failedChecks: checks?.failedChecks.count ?? 0
         )
     }
 
     var popoverDisplay: PopoverDisplay {
         let rows = popoverRows
+        let hidden = hiddenProfiles(among: rows)
+        let shown = rows.filter { !hidden.contains($0.id) }
         let content: PopoverDisplay.Content
         switch storeStatus {
         case .loading: content = .loading
         case .recovery, .unreadable: content = .storageNeedsAttention
-        case .ready: content = rows.isEmpty ? .empty : .rows(rows)
+        case .ready: content = rows.isEmpty ? .empty : shown.isEmpty ? .allHidden : .rows(shown)
         }
         let pending = storeStatus == .ready ? pendingDeletions.count : 0
         return PopoverDisplay(
-            header: MenuBarIconDisplay(storeStatus: storeStatus, rows: rows).header,
+            header: MenuBarIconDisplay(storeStatus: storeStatus, rows: rows, hidden: hidden).header,
             content: content,
+            hidden: storeStatus == .ready && !hidden.isEmpty && !shown.isEmpty ? "\(hidden.count) hidden" : nil,
+            sameAddresses: storeStatus == .ready ? sameAddresses : nil,
+            failedChecks: MenuBarIconDisplay.failedChecks(checks?.failedChecks.count ?? 0),
             pendingDeletions: pending == 0 ? nil : pending == 1 ? "1 deletion pending" : "\(pending) deletions pending",
             helper: helperStatus.title,
             version: AppVersion.current,

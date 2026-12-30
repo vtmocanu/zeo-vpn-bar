@@ -6,6 +6,10 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Added
 
+- A password or passphrase that is half typed in the main window is emptied when the screen locks or the Mac goes to sleep, and a refused entry shows its reason next to its field. See [Typed text](docs/credentials.md#typed-text).
+- A badge on the menu bar shield, and a line in the popover, while the last result of a check is failed. See [Usage](docs/usage.md).
+- In builds with routes: the popover says when two connected VPNs have routes for the same addresses, and which of them is used. See [Usage](docs/usage.md).
+- A switch on each profile's page, "Show in menu bar popup", hides a VPN from the popover while it is idle. See [Usage](docs/usage.md).
 - Notifications when automatic reconnect gives up, and when it has restored a connection that then held for one minute, the second with its own option on the Settings page. See [Settings and notifications](docs/usage.md#settings-and-notifications).
 - A notification when a check starts failing: an option for each check with a schedule and an expected result, off by default, and one for all of them on the Settings page. See [Checks](docs/usage.md#checks).
 - Notifications 45 and 7 days before a client certificate expires, with their own option on the Settings page. See [Settings and notifications](docs/usage.md#settings-and-notifications).
@@ -13,12 +17,12 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 - Open at login: an option on the Settings page starts the app in the menu bar after you log in. It shows the state that macOS reports, also after a change in System Settings. See [Settings and notifications](docs/usage.md#settings-and-notifications).
 - Notifications when a VPN needs you to sign in, or drops or fails to connect, and a question before Quit in the popover or ⌘Q disconnects a VPN. A Settings page turns each of them on or off; profile names in notifications are off by default. See [Settings and notifications](docs/usage.md#settings-and-notifications).
 - Menu bar app that builds profile storage, Keychain-backed credential storage, and profile-scoped runtime coordination at launch. See [Architecture](docs/architecture.md).
-- Profile create, edit, endpoint validation, and delete UI in a main window, plus connect/disconnect controls that report an engine-not-installed state until a VPN engine ships.
-- Keychain credential remember, forget, and attempt-scoped replacement UI, including a locked-Keychain wait state; no current build reaches it, since no shipped engine declares a credential slot.
-- Privileged-helper status UI: install, remove, resume, and removal-recovery actions; every current build reports the helper as not included, since none defines `ZEOVPN_LIVE_XPC`.
+- Profile create, edit, endpoint validation, and delete UI in a main window, plus connect/disconnect controls. A profile whose engine is not available says so.
+- Keychain credential remember, forget, and attempt-scoped replacement UI, including a locked-Keychain wait state.
+- Privileged-helper status UI: install, remove, resume, and removal-recovery actions; default builds report the helper as not included, since among app builds only the signed local one defines `ZEOVPN_LIVE_XPC`.
 - Recovery UI for corrupt or future-version profile storage and cleanup records.
-- A `Taskfile.yml` is now the single source of truth for the quality gate (`task gate` runs everything CI runs); CI jobs and `CONTRIBUTING.md` both call its targets instead of restating commands, and `devbox.json` pins the local `go-task` and `gitleaks` versions to match CI.
-- Every CI job triggers on push to `main`, on pull requests, and on manual dispatch; push and pull-request runs are skipped while the repository is private, since private-repository Actions minutes are billed; the jobs run automatically once it is public, and `task gate` runs the same checks locally in the meantime.
+- A `Taskfile.yml` is now the single source of truth for the quality gate (`task gate` runs everything CI runs, except the scan of the pinned OpenConnect stack against published vulnerabilities, which has its own workflow and a weekly run); CI jobs and `CONTRIBUTING.md` both call its targets instead of restating commands, and `devbox.json` pins the local `go-task` and `gitleaks` versions to match CI.
+- Every CI job triggers on push to `main`, on pull requests, and on manual dispatch; push and pull-request runs are skipped while the repository is private, since private-repository Actions minutes are billed; these conditions stop applying once it is public, and `task gate` runs the same checks locally in the meantime, except that vulnerability scan.
 - CI repository secret scan: a pinned, checksum-verified `gitleaks` binary scans full history, including merge resolutions, with its own planted-key self-controls (`Scripts/scan-secrets.sh`).
 - A local, name-free private-content scanner (`Scripts/check-private-content.sh`) that checks file contents, paths, commit messages, and author/committer identities against a pattern file kept outside the repository, ahead of the repository going public; its self-test also runs in CI with fake literals only (`private-content-scanner` job).
 - A `zeovpn` command-line tool in `Contents/Helpers` reads the running app's state from a terminal: `zeovpn status [--json]`, `zeovpn logs [--follow] [--json] [PROFILE]`, and `zeovpn connect` / `zeovpn disconnect PROFILE`, which wait for the final state, with distinct exit statuses. It talks only to the running app over a same-user socket and never to the privileged helper. See [Usage](docs/usage.md#command-line).
@@ -40,6 +44,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 - First-run setup: without profiles, the main window shows three steps with their real state: install the helper, add your first VPN (GlobalProtect or AnyConnect compatible), and connect from the menu bar. See [Usage](docs/usage.md#first-run).
 - Helper page and storage recovery: Helper in the sidebar opens a page with the privileged helper's state, what it means and the next step; it replaces the lines above every profile. A profile's page mentions the helper only while it prevents connecting. Damaged or unreadable storage is shown as one block per problem, with the same actions as before. See [Usage](docs/usage.md).
 - Checks that you define for this Mac: look a name up, ask a resolver, or open a connection, with an optional expected result and an optional schedule. They run without privileges and change nothing. See [Usage](docs/usage.md#checks).
+- `zeovpn profile rename [--json] PROFILE NEW-NAME` changes a profile's name and nothing else, also while it is connected. It is refused while the profile is open in the editor. See [Usage](docs/usage.md#command-line).
 
 ### Changed
 
@@ -55,12 +60,15 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 ### Fixed
 
 - A saved password or certificate passphrase is used only for the servers and pins it was saved for. After a change of either, Connect asks again, says why, and names the servers. Passwords saved before this version are asked for once more. See [Credential storage](docs/credentials.md#saved-for-its-servers).
+- Opening the app again from Finder or Spotlight while it runs shows its main window; before, nothing appeared (#96).
 - Quit in the popover and `zeovpn quit` end the app also while a form, a sheet or a dialog is open. Before, the app could keep running and refuse every new connection until it was restarted. A quit request from macOS is no longer ignored because of a sheet or a confirmation dialog that is already open; the panel for exporting a diagnostic file is not covered. Quit and ⌘Q now ask first if a form has unsaved changes. See [Settings and notifications](docs/usage.md#settings-and-notifications).
 
 ### Known limitations
 
-- No VPN engine is installed. Every profile reports an engine-not-installed state and cannot connect.
-- The Apple Development signed fixture and the live daemon lane remain blocked; see the PRD's ["M8 lane ledger"](prds/1-secure-application-foundation.md#m8-lane-ledger-2026-09-24).
+- OpenVPN profiles cannot connect: only the OpenConnect engine exists.
+- Default builds omit the live privileged helper, so no profile can connect in them. The explicit signed local build enables it; see [local verification](docs/live-helper-verification.md).
+- A VPN's routes and DNS are reported but not applied, except in a separate route build, where DNS also needs an administrator's approval.
+- Distribution signing and notarization are not done, and some acceptance checks of the live helper are still open; see [local verification](docs/live-helper-verification.md) and the PRD's ["M8 lane ledger"](prds/1-secure-application-foundation.md#m8-lane-ledger-2026-09-24).
 - Launching a second instance of the app is not prevented. Only the first instance serves the command-line endpoint.
 - `zeovpn logs --follow` follows helper lines best-effort: a repeated identical helper line that leaves the helper's retained window unchanged is not shown.
 - Removing a retained copy of a restored, previously damaged profile-storage or cleanup-records file works only in the same session; it does not resurface after a relaunch.

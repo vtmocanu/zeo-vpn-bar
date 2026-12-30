@@ -1,6 +1,7 @@
 import CredentialStore
 import AppKit
 import Foundation
+@testable import LocalChecks
 import ProfileStore
 import SwiftUI
 import Testing
@@ -54,6 +55,87 @@ struct PopoverModelTests {
         #expect(damaged.model.popoverDisplay.content == .storageNeedsAttention)
         #expect(!damaged.model.popoverDisplay.canAddProfile)
         #expect(damaged.model.menuBarIcon.kind == .needsAttention)
+    }
+
+    /// PRD #92.
+    @Test("a hidden profile is left out only while it is idle, and the counts are about the rows that show")
+    func hiddenProfiles() async throws {
+        let profiles = try ["Work VPN", "Web", "Lab"].map { try UIFixtures.profile($0) }
+        let h = try await UIHarness.make(profiles: profiles)
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let (web, lab) = (profiles[1].id, profiles[2].id)
+        #expect(h.model.popoverDisplay.hidden == nil)
+        for id in [web, lab] { #expect(await h.model.setHiddenInPopup(true, for: id) == nil) }
+        #expect(Self.rows(h.model).map(\.name) == ["Work VPN"])
+        #expect(h.model.popoverDisplay.hidden == "2 hidden")
+        #expect(h.model.popoverDisplay.header == "0 of 1 connected")
+        #expect(h.model.menuBarIcon.summary == "Zeo VPN Bar: 0 of 1 connected")
+
+        let attempt = AttemptID()
+        let shown: [ProfileRuntimeState] = [
+            .connecting(attempt), .connected(attempt), .connectedWithPersistenceWarning(attempt, slots: [:]), .disconnecting(attempt),
+            .waitingForCredentialAccess(attempt), .finalizingCredentials(attempt), .failed(.pinMismatch), .cleanupPending(PopoverDisplayTests.lease),
+        ]
+        for state in shown {
+            h.model.runtimeStates[web] = state
+            #expect(Self.rows(h.model).map(\.name) == ["Work VPN", "Web"], "\(state)")
+            #expect(h.model.popoverDisplay.hidden == "1 hidden")
+        }
+        for state in [ProfileRuntimeState.disconnected, .failed(.userCancelled)] {
+            h.model.runtimeStates[web] = state
+            #expect(Self.rows(h.model).map(\.name) == ["Work VPN"], "\(state)")
+        }
+
+        // The hidden "Work VPN" keeps the letter W.
+        h.model.runtimeStates[web] = .connected(attempt)
+        #expect(await h.model.setHiddenInPopup(true, for: profiles[0].id) == nil)
+        #expect(h.model.popoverDisplay.header == "1 of 1 connected")
+        #expect(h.model.menuBarIcon.summary == "Zeo VPN Bar, 1 connected: Web")
+        #expect(h.model.menuBarIcon.labels.labels.map(\.text) == ["WE"])
+
+        h.model.runtimeStates[web] = .disconnected
+        #expect(h.model.popoverDisplay.content == .allHidden)
+        #expect(h.model.popoverDisplay.header == nil && h.model.popoverDisplay.hidden == nil)
+        #expect(h.model.menuBarIcon.kind == .idle && h.model.menuBarIcon.summary == "Zeo VPN Bar: nothing connected")
+        #expect(await h.model.setHiddenInPopup(false, for: lab) == nil)
+        #expect(Self.rows(h.model).map(\.name) == ["Lab"])
+    }
+
+    @Test("a hidden switch that cannot be saved says why, and every profile shows")
+    func hiddenRefused() async throws {
+        let profile = try UIFixtures.profile("Work VPN")
+        let h = try await UIHarness.make(profiles: [profile], beforeLoad: { directory in
+            try Data(#"{"schemaVersion":2}"#.utf8).write(to: directory.appendingPathComponent("local-preferences.json"))
+        })
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        #expect(await h.model.setHiddenInPopup(true, for: profile.id) == .localPreferences(.newerVersion))
+        #expect(Self.rows(h.model).count == 1)
+    }
+
+    /// PRD #94.
+    @Test("failed checks show in the popover and the icon in every state of the profiles, until they pass or go")
+    func failedChecks() async throws {
+        let h = try await UIHarness.make()
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let checks = try #require(h.model.checks)
+        #expect(h.model.popoverDisplay.failedChecks == nil && h.model.menuBarIcon.failedChecks == 0)
+        let saved = try [1, 2].map { try ChecksModelTests.check($0) }
+        for check in saved { await checks.save(check) }
+        func show(_ verdict: CheckVerdict, _ number: UInt64, of check: CheckDefinition) {
+            var result = CheckResult(id: check.id, revision: check.revision, observation: .noAddress, verdict: verdict, elapsed: .zero)
+            result.number = number
+            checks.show(result, of: check)
+        }
+        show(.failed, 1, of: saved[0])
+        #expect(h.model.popoverDisplay.failedChecks == "1 check failed")
+        show(.failed, 2, of: saved[1])
+        #expect(h.model.popoverDisplay.failedChecks == "2 checks failed")
+        #expect(h.model.menuBarIcon.failedChecks == 2 && h.model.menuBarIcon.kind == .idle)
+        #expect(h.model.menuBarIcon.summary == "Zeo VPN Bar: no profiles; 2 checks failed")
+        #expect(ChecksSidebarDisplay(checks).text == "2 failed")
+        show(.pass, 3, of: saved[0])
+        await checks.delete(saved[1])
+        #expect(h.model.popoverDisplay.failedChecks == nil && h.model.menuBarIcon.failedChecks == 0)
     }
 
     @Test("pending deletions are counted")

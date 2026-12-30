@@ -15,11 +15,12 @@ enum POSIXFile {
         case notRegularFile
     }
 
-    /// Reads a file, refusing to allocate for anything above `cap`.
+    /// Reads a file, refusing to allocate for anything above `cap`. The open
+    /// does not block, so a FIFO is refused instead of waiting for a writer.
     static func read(at url: URL, cap: Int) throws -> ReadOutcome {
         let fd = url.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else { return -1 }
-            return open(path, O_RDONLY | O_NOFOLLOW)
+            return open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         }
         if fd < 0 {
             let err = errno

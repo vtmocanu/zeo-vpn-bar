@@ -156,62 +156,6 @@ extension AppModel {
         slot.persistencePolicy == .allowed && rememberPresets[attemptID]?.contains(slot.id) == true
     }
 
-    /// Submits a secret typed for the prompt of `attemptID`. The secret is
-    /// moved into the returned task; if that attempt no longer waits on the
-    /// slot it is dropped unread, a message says so, and nil is returned.
-    @discardableResult
-    func submitCredential(
-        profileID: ProfileID,
-        attemptID: AttemptID,
-        slotID: CredentialSlotID,
-        secret: consuming SecretBytes,
-        remember: Bool
-    ) -> Task<Void, Never>? {
-        guard case .waitingForAuthentication(attemptID, .credentials(let slots))? = runtimeStates[profileID],
-              slots.contains(slotID)
-        else {
-            _ = consume secret
-            profileMessages[profileID] = .promptNoLongerActive
-            return nil
-        }
-        let handoff = SecretHandoff(secret)
-        return Task {
-            await self.submit(handoff, profileID: profileID, attemptID: attemptID, slotID: slotID, remember: remember)
-        }
-    }
-
-    private func submit(
-        _ handoff: SecretHandoff,
-        profileID: ProfileID,
-        attemptID: AttemptID,
-        slotID: CredentialSlotID,
-        remember: Bool
-    ) async {
-        guard let secret = handoff.take() else { return }
-        do {
-            try await coordinator.submitCredential(
-                profileID: profileID,
-                attemptID: attemptID,
-                slotID: slotID,
-                secret: secret,
-                remember: remember
-            )
-            profileMessages[profileID] = nil
-            if !remember, runtimeStates[profileID]?.attemptID == attemptID {
-                memoryOnly.insert(MemoryOnlyCredential(profileID: profileID, attemptID: attemptID, slotID: slotID))
-            }
-        } catch let error as RuntimeError {
-            profileMessages[profileID] = .runtime(error)
-        } catch {
-            profileMessages[profileID] = .unexpected
-        }
-    }
-
-    /// Reports an entry refused by ``SecretEntry/take(_:maximumBytes:)``.
-    func secretTooLong(_ profileID: ProfileID) {
-        profileMessages[profileID] = .secretTooLong
-    }
-
     // MARK: Keychain access and persistence
 
     /// Re-reads saved credentials for a profile waiting on the Keychain.
