@@ -299,6 +299,37 @@ struct DemoModeTests {
         await w.cleanUp()
     }
 
+    @Test("routes: an example offers only its own, a route that is off is left out, and the user's profiles keep theirs")
+    func leftOutRoutes() async throws {
+        let real = try #require(IPPrefix(rawValue: "203.0.113.0/24"))
+        let w = try await World()
+        let own = w.own.model, id = try #require(own.profiles.first).id
+        let mine = ProfileEditor(model: own, mode: .edit(id))
+        mine.setCarried(false, real)
+        #expect(await mine.save())
+        let before = own.profiles
+        await w.shown.turnOn()
+        let model = w.shown.model, lab = try Self.id("Lab", in: model)
+        #expect(await eventually { model.runtimeStates[lab]?.isConnected == true && model.reportedNetworks[lab] != nil })
+        #expect(model.profiles.allSatisfy { $0.networkPolicyExtension == nil })
+        let editor = ProfileEditor(model: model, mode: .edit(lab))
+        #expect(editor.routesDisplay.rows.map(\.id) == ["198.51.100.128/25"])
+        editor.setCarried(false, try #require(IPPrefix(rawValue: "198.51.100.128/25")))
+        #expect(await editor.save())
+        #if ZEOVPN_ROUTE_SLICE
+        #expect(await eventually { model.routeOverlaps.count == 1 })
+        await model.disconnect(lab)
+        #expect(await eventually { model.runtimeStates[lab] == .disconnected })
+        await model.connect(lab)
+        #expect(await eventually { model.runtimeStates[lab]?.isConnected == true && model.connectionDetails[lab]?.network != nil })
+        let report = try #require(model.connectionDetails[lab]?.network)
+        #expect(report.installedRouteCount == 0 && report.leftOutRoutes.map(\.rawValue) == ["198.51.100.128/25"])
+        #expect(await eventually { model.routeOverlaps.isEmpty })
+        #endif
+        #expect(own.profiles == before && own.reportedNetworks.isEmpty)
+        await w.cleanUp()
+    }
+
     // MARK: Pictures
 
     private static func picture(_ view: some View) throws -> Data {
