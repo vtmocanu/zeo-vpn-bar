@@ -367,7 +367,7 @@ final class SignInCheck {
     /// Command-Tab, which only a person can press, and Mission Control: that the
     /// check recognises it is not proven, so somebody must be there to close it.
     var withPerson: [LiveStep] {
-        var started = false
+        var started = false, handedOver = false
         return [
             ready,
             closing("closed-by-command-tab", seconds: 50) { [self] in
@@ -400,15 +400,20 @@ final class SignInCheck {
             },
             closing("emptied-by-mission-control", mayStay: true, undo: { [self] in
                 guard started else { return }
-                // The same command opens and closes it. Unless it was seen open,
-                // a second one could open it: then the person closes it.
-                if try !missionControlIsOpen() {
+                guard !handedOver else { throw LiveStop.failed("mission-control-left-to-the-person") }
+                // The same command opens and closes it, so it is sent again only
+                // while Mission Control is seen open. Otherwise the person closes
+                // it, and from then on this run never touches it again.
+                guard (try? missionControlIsOpen()) == true else {
+                    handedOver = true
                     FileHandle.standardError.write(Data("\nIf Mission Control is open, please close it with Escape.\n\n".utf8))
+                    throw LiveStop.failed("mission-control-left-to-the-person")
                 }
-                _ = try c.clock.wait(3, "mission-control-state-unknown") { try missionControlIsOpen() ? true : nil }
+                // Not twice, also if it stays open.
+                handedOver = true
                 try missionControl()
                 _ = try c.clock.wait(5, "mission-control-stayed-open") { try missionControlIsOpen() ? nil : true }
-                started = false
+                (started, handedOver) = (false, false)
             }) { [self] in
                 guard try !missionControlIsOpen() else { throw LiveStop.blocked("mission-control-already-open") }
                 started = true
