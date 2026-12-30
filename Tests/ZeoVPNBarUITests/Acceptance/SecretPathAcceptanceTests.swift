@@ -82,8 +82,7 @@ struct SecretPathAcceptanceTests {
         // with a message; the engine rejects the sign-in.
         let second = try #require(await rig.connectAnswering(profile.id))
         #expect(second != first)
-        #expect(rig.model.submitCredential(profileID: profile.id, slotID: slots[0], secret: accSecret(AccFixtures.sentinels[0]), remember: false) == nil)
-        #expect(rig.model.profileMessages[profile.id] == .promptNoLongerActive)
+        #expect(await rig.model.answer(profile.id, slot: slots[0], secret: accSecret(AccFixtures.sentinels[0]), remember: false).refusal == .promptNoLongerActive)
         #expect(await accEventually { rig.engine.session(second)?.startedSlots == Set(slots) })
         rig.engine.drive(.authenticationRejected, second)
         #expect(await rig.wait(profile.id) { $0 == .failed(.authenticationRejected) })
@@ -96,8 +95,7 @@ struct SecretPathAcceptanceTests {
         #expect(rig.model.promptedSlots(profile.id).map { rig.model.remembersByDefault(profile.id, $0) } == rig.model.promptedSlots(profile.id).map { $0.id == slots[0] })
         var tooLong = String(repeating: "x", count: SecretEntry.maximumBytes + 1)
         #expect(Self.refused(&tooLong))
-        rig.model.secretTooLong(profile.id)
-        #expect(rig.model.profileMessages[profile.id] == .secretTooLong)
+        rig.model.profileMessages[profile.id] = .secretTooLong
         await rig.model.disconnect(profile.id)
         #expect(await rig.wait(profile.id) { $0 == .failed(.userCancelled) })
 

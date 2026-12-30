@@ -30,6 +30,16 @@ than weakening Keychain protection or treating the lock as an authentication
 failure. An active tunnel's in-session reconnect uses its existing cookie and
 identity; it does not read a new password from Keychain.
 
+## Typed text
+
+A password or passphrase typed in the main window belongs to one sign-in: the profile and the attempt that asked. It is never sent to another one. One submission at a time is accepted, and Submit sends one field; what is typed in the others stays.
+
+The fields are emptied when you cancel, when the sign-in ends or another one replaces it, when you choose another profile, when the screen locks, and when the Mac goes to sleep. They are kept while you are in another app, so that you can copy a password in several steps. A display that turns off without a lock empties nothing. If macOS does not accept the app's request to be told about sleep, the fields are emptied on a screen lock, but not on sleep alone.
+
+An entry that is refused before anything is sent, because it is too long, stays in its field.
+
+Emptied means that the fields are empty, and that a press of Submit which has not started sending is withdrawn. A submission that has started can continue. It does not mean that no copy remains in memory; see the limits below. The answer to a server's own question does not follow the rule for lock and sleep yet.
+
 ## Reading and transport
 
 The unprivileged app owns Keychain access. The helper does not query the user's Keychain.

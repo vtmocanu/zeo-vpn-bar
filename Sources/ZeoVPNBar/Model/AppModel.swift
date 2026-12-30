@@ -54,6 +54,8 @@ final class AppModel {
     @ObservationIgnored let checks: ChecksModel?
     @ObservationIgnored private var drain: Task<Void, Never>?
     @ObservationIgnored private var unlockObserver: (any NSObjectProtocol)?
+    /// The open surfaces that may hold typed text; see ``watch(_:)``.
+    @ObservationIgnored var promptSessions: [WeakPromptSession] = []
     @ObservationIgnored private var started = false
 
     // MARK: Store
