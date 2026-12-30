@@ -123,6 +123,18 @@ Settings, under This Mac in the main window's sidebar, has the app's own options
 
 Nothing is posted while the profile's own page is in front of you in the main window, with its status card, or for a certificate its warning, in full view. A failing check counts as seen when its row on the Checks page is in full view. A click on a notification opens the window on that profile or on the checks, and does nothing else. macOS asks for permission when the first notification is due. If you refused it, the page says so and opens System Settings.
 
+## Demo mode
+
+"Show example VPNs", at the end of Settings, is for screenshots. The menu bar icon, the popover and the main window then show invented VPNs and checks instead of yours. You can connect, edit and delete the examples; any password is accepted, and nothing of it reaches your profiles, your Keychain, the helper or the network.
+
+- Your own VPNs stay connected and reconnect as usual. While they are not shown, Settings says how many of them need you or disconnected, without a name.
+- Notifications that are already there are removed, and new ones wait. After you turn demo mode off, those that still matter come once.
+- Quit asks if your own VPNs are connected, and says how many.
+- Every start of demo mode begins with the same examples, and a restart of the app shows your own VPNs.
+- It does not start while a form is open in the main window.
+
+Demo mode does not hide other apps, their menu bar icons, or what `zeovpn` prints: the tool always speaks about your own VPNs.
+
 ## Command line
 
 The app bundle ships a `zeovpn` tool at `ZeoVPNBar.app/Contents/Helpers/zeovpn`. It reads the running app's state from a terminal, connects and disconnects profiles, creates profiles, installs and removes the helper, and quits the app; it adds no capability the popover and window do not already have, and it never talks to the privileged helper itself: helper commands ask the app, which runs its own helper actions. To put it on your `PATH`, link it, for example `ln -s /Applications/ZeoVPNBar.app/Contents/Helpers/zeovpn ~/bin/zeovpn`. The contributors' [unattended live session](verification.md#unattended-live-sessions) drives the app through these commands.

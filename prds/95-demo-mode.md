@@ -3,7 +3,7 @@
 - **Issue:** [#95](https://github.com/vtmocanu/zeo-vpn-bar/issues/95)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Medium
-- **Status:** Planned, no code yet
+- **Status:** In progress
 - **Depends on:** PRDs #42, #48 and #49, which are merged, and #92, #93 and #94, which change the popover, the icon and the profile page. Not startable until those three are merged.
 
 ## Problem
@@ -109,6 +109,8 @@ A menu "State" in the Demo group that puts one example into any state, for pictu
 - **A second model, not a condition.** The model already gets everything it touches through `AppDependencies`. Rejected: a flag in the views, or swapping the stores inside the running model, which holds live connections.
 - **Identity and recorded calls are the proof, markers the safety net.** A list of fields cannot notice a field nobody added to it.
 - **The switch is not stored.** A restart always shows the real VPNs, so nobody is left in demo mode by accident.
+- **Demo mode does not start while a form is open.** macOS can take seconds to clear the notifications, and a form opened meanwhile would lose what was typed. Settings then says to close it first.
+- **A notice about a certificate is stored as told only when it cannot have stayed unseen.** Otherwise a quit during demo mode could lose it. Rejected: taking the mark back at the quit, which could hold the quit up.
 - **The label is in Settings only (user, 2026-12-30).** A mark elsewhere would be in the screenshots.
 - **Trouble with a real VPN shows in Settings, as a number.** The user can look there; the popover, the icon and notifications stay clean. Rejected: showing it nowhere.
 - **`zeovpn` stays real.** Scripts depend on it, and a demo answer could be taken for the truth.

@@ -27,6 +27,9 @@ struct AppDependencies: Sendable {
     /// Quits the app, as the menu's Quit does. Injected graphs default to
     /// doing nothing, so no test can end its own process.
     var terminate: @MainActor @Sendable () -> Void = {}
+    /// Asked instead of the model's own question before quitting, if given: for
+    /// a model whose connections are not the user's.
+    var quitQuestion: (@MainActor @Sendable () -> String?)?
     /// The user's checks. Without them the window has no Checks page.
     var checks: (@MainActor @Sendable () -> ChecksModel)?
     /// Injected graphs default to one that shows nothing, so no test asks for

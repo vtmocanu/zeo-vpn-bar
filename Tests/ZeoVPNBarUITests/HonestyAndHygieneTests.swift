@@ -162,7 +162,7 @@ struct HonestyAndHygieneTests {
         token("clearLeaseIntent"),
         token("SMAppService", allowedIn: ["Helper/LiveHelperStatusSource.swift", "Composition/SystemLoginItem.swift"]),
         token("ServiceManagement", allowedIn: ["Helper/LiveHelperStatusSource.swift", "Composition/SystemLoginItem.swift"]),
-        token(".utf8", allowedIn: ["Credentials/SecretEntry.swift"]),
+        token(".utf8", allowedIn: ["Credentials/SecretEntry.swift", "Demo/DemoComposition.swift"]),
         token("withUnsafeBytes", allowedIn: ["Credentials/SecretEntry.swift"]),
         token(".textContentType("),
         Rule(name: "unsanitized stored text in a view", matches: { rendersUnsanitizedText($0, $1) }, allowedIn: []),
@@ -172,7 +172,7 @@ struct HonestyAndHygieneTests {
             matches: { _, text in
                 engineConformance.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
             },
-            allowedIn: []
+            allowedIn: ["Demo/DemoEngine.swift"]
         ),
         Rule(
             name: "dialog or link outside SystemActions", matches: { !captures(leavesTheApp, in: $1).isEmpty },
@@ -211,6 +211,22 @@ struct HonestyAndHygieneTests {
         #expect(files["Helper/LiveHelperStatusSource.swift"] != nil)
         #expect(files["Composition/SystemLoginItem.swift"] != nil)
         #expect(Self.violations(files) == [])
+    }
+
+    /// The parts that reach the user's own data, the system or a network.
+    private static let liveParts = regex(
+        #"(\bSystemKeychainBackend\b|\bCredentialStore\(\)|\bPrivilegedHelperClient\b|\bOpenConnectAdapter\b|\bCheckRunner\(\)|\bAppComposition\b|\bSystemLoginItem\b|\bSystemNotificationDelivery\b|\bLiveSystemActions\b|\bLiveHelperStatusSource\b|\.production\b|\bprofileStorePaths\b)"#
+    )
+
+    @Test("the demo names no live part, and only it may conform to an engine")
+    func demoSources() throws {
+        let demo = try Self.uiSources().filter { $0.key.hasPrefix("Demo/") }
+        #expect(demo.count >= 6)
+        for (path, text) in demo { #expect(Self.captures(Self.liveParts, in: text) == [], "\(path)") }
+        // Control: the live composition is made of them.
+        let live = Self.captures(Self.liveParts, in: try #require(Self.uiSources()["Composition/AppComposition.swift"]))
+        #expect(Set(live).isSuperset(of: ["PrivilegedHelperClient", "CheckRunner()", ".production", "CredentialStore()", "SystemNotificationDelivery"]))
+        #expect(Self.violations(["Demo/Planted.swift": "extension Planted: EngineAdapter {}"]) == ["Demo/Planted.swift: EngineAdapter conformance"])
     }
 
     @Test("positive control: every rule flags a planted token outside its allowlist")
