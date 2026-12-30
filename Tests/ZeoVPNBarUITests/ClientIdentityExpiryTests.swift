@@ -156,7 +156,8 @@ struct ClientCertificateDetailsTests {
     static func world(
         stored: ClientIdentityDetails?, now: String = "2026-12-29T12:00:00Z",
         validator: any ClientIdentityValidating = SystemClientIdentityValidator(),
-        storage: ClientIdentityDetailsStorage = ClientIdentityDetailsStorage(), delivery: FakeDelivery? = nil
+        storage: ClientIdentityDetailsStorage = ClientIdentityDetailsStorage(), delivery: FakeDelivery? = nil,
+        helper: (any HelperLeaseService)? = nil
     ) async throws -> World {
         let paths = AccFixtures.temporaryPaths()
         let identity = ClientIdentityID()
@@ -176,7 +177,7 @@ struct ClientCertificateDetailsTests {
         }
         let store = ProfileStore(paths: paths, migrators: [], writer: AtomicFileWriter(),
                                  identityValidator: validator, detailsStorage: storage)
-        let (_, model) = ClientIdentityUITests.observedModel(paths: paths, store: store, notifications: delivery)
+        let (_, model) = ClientIdentityUITests.observedModel(paths: paths, store: store, notifications: delivery, helper: helper)
         let clock = TestClock(date(now))
         let w = World(paths: paths, model: model, clock: clock, profile: profile, identity: identity)
         #expect(model.certificateNotices === NotificationCenter.default, "the app listens where the system posts")
@@ -290,15 +291,15 @@ struct ClientCertificateDetailsTests {
         }
     }
 
-    @Test("a notice that waits for the permission when the last day begins is neither shown nor stored")
-    func notificationAcrossMidnight() async throws {
+    @Test("a notice that waits for the permission when the last day begins is neither shown nor stored, whether the timer noticed or not", arguments: [true, false])
+    func notificationAcrossMidnight(timerIsFirst: Bool) async throws {
         let delivery = FakeDelivery()
         let w = try await Self.world(stored: details("2027-02-08T12:00:00Z"), now: "2026-12-24T12:00:00Z", delivery: delivery)
         defer { w.cleanUp() }
         w.clock.now = date("2027-02-07T23:59:59Z")
         delivery.whileAsking = {
             w.clock.now = date("2027-02-08T00:00:00Z")
-            w.model.refreshCertificateExpiry()
+            if timerIsFirst { w.model.refreshCertificateExpiry() }
         }
         w.model.refreshCertificateExpiry()
         #expect(await eventually { w.model.notifications.permission == .allowed })
@@ -358,6 +359,41 @@ struct ClientCertificateDetailsTests {
         #expect(try await Self.isStored(w, .soon))
         #expect(delivery.questions == (isCurrent ? 0 : 1) && delivery.shown.count == (isCurrent ? 0 : 1))
         withExtendedLifetime(line) {}
+    }
+
+    /// Its recovery does not end before the test says so.
+    private struct HeldHelper: HelperLeaseService {
+        let held = HeldDelays()
+
+        func leaseCreate(profileID: ProfileID, operationID: OperationID) async -> LeaseCreateOutcome { .failed(.unavailable) }
+        func leaseRemove(profileID: ProfileID, leaseID: LeaseID, capability: borrowing LeaseCapability) async -> LeaseReleaseOutcome { .removed }
+        func leaseRecover(profileID: ProfileID, operationID: OperationID) async -> LeaseReleaseOutcome {
+            await held.sleep(.zero)
+            return .removed
+        }
+    }
+
+    @Test("a notice on its way is given up when its profile is deleted, before the cleanup ends")
+    func notificationDeleted() async throws {
+        let delivery = FakeDelivery(), helper = HeldHelper()
+        let w = try await Self.world(stored: details("2027-02-08T12:00:00Z"), now: "2026-12-24T12:00:00Z", delivery: delivery, helper: helper)
+        defer { w.cleanUp() }
+        try await w.model.profileStore.recordLeaseIntent(profileID: w.profile.id, operation: OperationID())
+        var deletion: Task<Void, Never>?
+        delivery.whileAsking = {
+            deletion = Task { await w.model.deleteProfile(w.profile.id) }
+            #expect(await eventually { helper.held.requested.count == 1 })
+        }
+        w.clock.now = date("2026-12-29T12:00:00Z")
+        w.model.refreshCertificateExpiry()
+        #expect(await eventually { w.model.notifications.permission == .allowed })
+        for _ in 0..<50 { await Task.yield() }
+        #expect(w.model.controlDeletions[w.profile.id] != nil && w.model.profiles.count == 1, "the cleanup is still held")
+        #expect(delivery.presented == 0)
+        helper.held.release()
+        await deletion?.value
+        for _ in 0..<50 { await Task.yield() }
+        #expect(w.model.profiles.isEmpty && delivery.presented == 0)
     }
 
     @Test("saving another certificate withdraws the notice before the old copy is cleaned up")

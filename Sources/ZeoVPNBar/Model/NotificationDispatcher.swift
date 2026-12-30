@@ -52,6 +52,9 @@ final class NotificationDispatcher {
     @ObservationIgnored private let settle: @MainActor () async -> Void
     /// What the frontmost window really shows. Nothing until a window says so.
     @ObservationIgnored var visible: @MainActor () -> NotificationPlanner.Visible = { .init() }
+    /// Reads the date again and reports what changed. The user can answer the
+    /// question for the permission a day later.
+    @ObservationIgnored var refreshCertificates: @MainActor () -> Void = {}
     /// Stores that the user got a notice about a certificate.
     @ObservationIgnored var certificateWasTold: @MainActor (NotificationPlanner.ToldCertificate) -> Void = { _ in }
     /// The one question to the user in flight; every post waits for it.
@@ -102,6 +105,7 @@ final class NotificationDispatcher {
         // Before asking too: no question for a reason that has ended.
         guard isStillNeeded(notification.id) else { return }
         guard await isAllowed() else { return planner.wasDelivered(notification.id, false) }
+        if notification.kind == .certificate { refreshCertificates() }
         guard isStillNeeded(notification.id) else { return }
         let accepted = await delivery.add(notification.id, notification.text)
         // Withdrawn while the system took it: that removal came too early.

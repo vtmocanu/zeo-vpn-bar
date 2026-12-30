@@ -29,11 +29,12 @@ struct ClientIdentityUITests {
 
     static func observedModel(paths: ProfileStorePaths, store: ProfileStore,
                               adapter: any EngineAdapter = M8EngineAdapter(),
-                              notifications: FakeDelivery? = nil) -> (AccRig, AppModel) {
+                              notifications: FakeDelivery? = nil,
+                              helper: (any HelperLeaseService)? = nil) -> (AccRig, AppModel) {
         let rig = AccRig.make(paths: paths)
         let dependencies = rig.dependencies
         var observed = AppDependencies(profileStore: store,
-            credentialStore: dependencies.credentialStore, helperLeaseService: dependencies.helperLeaseService,
+            credentialStore: dependencies.credentialStore, helperLeaseService: helper ?? dependencies.helperLeaseService,
             helperStatusSource: dependencies.helperStatusSource, adapters: EngineAdapterRegistry(adapters: [adapter]),
             clock: dependencies.clock, timeouts: dependencies.timeouts)
         if let notifications { observed.notifications = { notifications } }

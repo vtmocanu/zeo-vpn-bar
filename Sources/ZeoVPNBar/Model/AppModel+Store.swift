@@ -427,6 +427,7 @@ extension AppModel {
         // until the outcome is known: deleted if the profile is removed, its
         // real result otherwise.
         beginControlDeletion(id)
+        applyNotificationCertificates()
         do {
             try await coordinator.deleteProfile(id: id)
             profileMessages[id] = nil
@@ -437,6 +438,7 @@ extension AppModel {
         }
         await reloadLists()
         endControlDeletion(id)
+        applyNotificationCertificates()
         if isConfirmedGone(id) {
             reconnect.remove(id)
             notice = .profileDeleted(name: name)

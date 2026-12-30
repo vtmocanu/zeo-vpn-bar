@@ -33,11 +33,11 @@ Acceptance examples:
 ## Modules and seams
 
 - **`ClientIdentityExpiry`** says which notice fits a moment: from 45 days (its `warningDays`), from 7 days, or none. The days are the ones the page shows.
-- **`NotificationPlanner`** gets a third kind, with at most one notification per profile. Input: every notice that fits now, and what was told in earlier runs. It is asked whenever the date or the certificates were read (`refreshCertificateExpiry`: midnight, wake, a clock change, the app becoming active, a saved profile) and when the option is turned on. No new timer.
+- **`NotificationPlanner`** gets a third kind, with at most one notification per profile. Input: every notice that fits now, and what was told in earlier runs. It is asked whenever the date or the certificates were read (`refreshCertificateExpiry`: midnight, wake, a clock change, the app becoming active, a saved profile) and when the option is turned on. No new timer. After the question for the permission, the date is read again.
 - **Told.** A notice counts as given when the system took it while it was still current, or when it was due and the user had the warning in full view. A denied permission or a refusal by the system gives nothing, and the next look at the date tries again.
 - **Storage: the local preferences**, per profile: the certificate's ID and the last notice. An import makes a new ID, so a new certificate starts from nothing.
   - Written only while that certificate is the profile's saved one, and never back to an earlier notice.
-  - From the moment a save replaces the certificate until it ends, no notice is due for that profile.
+  - While a save replaces the certificate, or the profile is being deleted, no notice is due for that profile.
   - The app writes this by itself, so it never replaces a preferences file that it could not read or that a newer version wrote. In those cases, and after a failed write, the notice can come once more after a restart, but not in the same run.
 - **Visibility.** The page's warning line gets a probe like the status card's, with the same conditions. It counts only when it has drawn the current warning of the certificate the profile has now.
 - **Settings:** "A client certificate expires soon", on by default.

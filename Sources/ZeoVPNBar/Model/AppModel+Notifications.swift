@@ -14,6 +14,7 @@ extension AppModel {
             visible.certificateProfile = certificateLine?.shown.flatMap { self.certificateProfile(onPageOf: $0) }
             return visible
         }
+        dispatcher.refreshCertificates = { [weak self] in self?.refreshCertificateExpiry() }
         dispatcher.certificateWasTold = { [weak self] told in
             guard let self else { return }
             // Not stored: the notice can come once more after a restart.
@@ -39,14 +40,20 @@ extension AppModel {
     /// The profile, if its page has drawn the current warning about the
     /// certificate it has now.
     func certificateProfile(onPageOf drawn: CertificateWarningProbe.Content) -> ProfileID? {
-        guard let profile = profiles.first(where: { $0.id == drawn.profileID }), !identitySaves.contains(profile.id),
+        guard let profile = profiles.first(where: { $0.id == drawn.profileID }), !isReplacingOrDeleting(profile.id),
               drawn.certificate == Self.clientIdentity(profile.backendExtension), certificateWarning(for: profile) == drawn.warning
         else { return nil }
         return profile.id
     }
 
+    /// The list of profiles is behind the store until this has ended.
+    private func isReplacingOrDeleting(_ profileID: ProfileID) -> Bool {
+        identitySaves.contains(profileID) || controlDeletions[profileID] != nil
+    }
+
     /// Call whenever the date or the certificates' details were read, and when
-    /// a certificate is being replaced: until that ended, none is due.
+    /// a certificate is being replaced or its profile deleted: until that
+    /// ended, none is due.
     func applyNotificationCertificates() {
         // Without the preferences it is not known what was told already.
         guard let localPreferences else { return }
@@ -55,7 +62,7 @@ extension AppModel {
         var told: Set<NotificationPlanner.ToldCertificate> = []
         for profile in profiles {
             if let notice = localPreferences.certificateNotice(of: profile.id) { told.insert(.init(profileID: profile.id, notice: notice)) }
-            guard let identity = Self.clientIdentity(profile.backendExtension), !identitySaves.contains(profile.id) else { continue }
+            guard let identity = Self.clientIdentity(profile.backendExtension), !isReplacingOrDeleting(profile.id) else { continue }
             let expiry = ClientIdentityExpiry(certificateDetails[identity], now: certificateNow, calendar: calendar)
             guard let stage = expiry.notice else { continue }
             due[profile.id] = .init(notice: .init(certificate: identity, stage: stage), isLastDay: expiry == .expiresToday)
