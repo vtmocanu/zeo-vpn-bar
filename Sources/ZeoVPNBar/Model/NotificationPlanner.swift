@@ -645,7 +645,7 @@ struct NotificationPlanner {
     }
 
     /// Causes that can follow the user's own Cancel or Disconnect.
-    private static func followsUserRequest(_ cause: RuntimeFailureCause) -> Bool {
+    static func followsUserRequest(_ cause: RuntimeFailureCause) -> Bool {
         cause == .userCancelled || cause == .timedOut(.disconnecting)
     }
 }

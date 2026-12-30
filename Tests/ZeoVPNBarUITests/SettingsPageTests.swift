@@ -13,7 +13,7 @@ struct SettingsPageTests {
     @Test("every setting has exactly one checkbox, off only for profile names, and none can change before the settings are read")
     func defaults() {
         let display = SettingsDisplay(preferences: nil, permission: .allowed)
-        let rows = display.general + display.notifications
+        let rows = display.general + display.notifications + display.sounds
         #expect(rows.count == AppPreference.allCases.count && Set(rows.map(\.preference)) == Set(AppPreference.allCases))
         #expect(rows.filter { !$0.isOn }.map(\.preference) == [.showProfileNamesInNotifications])
         #expect(!display.canChange)
@@ -25,6 +25,9 @@ struct SettingsPageTests {
         #expect(notes[0] == nil)
         #expect(notes[1]?.offersSystemSettings == false)
         #expect(notes[2]?.offersSystemSettings == true)
+        // One note is enough when no notification is allowed at all.
+        let off = [NotificationPermission.allowed, .denied].map { SettingsDisplay(preferences: nil, permission: $0, isSoundOff: true).isSoundOff }
+        #expect(off == [true, false])
     }
 
     @Test("a checkbox shows the stored value")
@@ -35,7 +38,7 @@ struct SettingsPageTests {
             let value = !preference.defaultValue
             #expect(await h.model.setAppPreference(preference, to: value) == nil)
             let display = SettingsDisplay(preferences: h.model.localPreferences, permission: .allowed)
-            #expect((display.general + display.notifications).first { $0.preference == preference }?.isOn == value)
+            #expect((display.general + display.notifications + display.sounds).first { $0.preference == preference }?.isOn == value)
             #expect(display.canChange)
         }
     }

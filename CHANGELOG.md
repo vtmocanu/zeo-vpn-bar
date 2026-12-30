@@ -6,6 +6,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Added
 
+- A sound when a VPN drops and a softer one when a VPN connects, each with its own switch on the Settings page, both on by default. Covered by automated tests; not yet tried in a signed build. See [Settings and notifications](docs/usage.md#settings-and-notifications).
 - A guide and a setting to build and sign Zeo with your own Apple account and your own app identifier. See [Build Zeo with your own Apple account](docs/build-it-yourself.md).
 - `zeovpn status --json` says in `app.openedAtLogin` whether macOS opened the app at login. See [Usage](docs/usage.md).
 - A password or passphrase that is half typed in the main window is emptied when the screen locks or the Mac goes to sleep, and a refused entry shows its reason next to its field. See [Typed text](docs/credentials.md#typed-text).
