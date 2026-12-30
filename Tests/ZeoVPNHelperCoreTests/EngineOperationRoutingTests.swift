@@ -149,9 +149,12 @@ private final class CountingCoordinator: PrivilegedOperationCoordinating, @unche
         operation: PrivilegedIPCOperation,
         payload: JSONValue,
         requestID: RequestID,
-        negotiatedVersion: UInt16
+        negotiatedVersion: UInt16,
+        connection: EngineConnectionToken
     ) -> ResponseBody {
         lock.withLock { count += 1 }
         return .success(.object([:]))
     }
+
+    func connectionEnded(_ connection: EngineConnectionToken) {}
 }

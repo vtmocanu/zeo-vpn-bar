@@ -8,6 +8,8 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 - `zeovpn status --json` says in `app.openedAtLogin` whether macOS opened the app at login. See [Usage](docs/usage.md).
 - A password or passphrase that is half typed in the main window is emptied when the screen locks or the Mac goes to sleep, and a refused entry shows its reason next to its field. See [Typed text](docs/credentials.md#typed-text).
+- In builds with routes, cards on the profile page for the routes and the names of a connection. See [Usage](docs/usage.md).
+- A setting for the schedule that new checks start with. See [Usage](docs/usage.md).
 - A badge on the menu bar shield, and a line in the popover, while the last result of a check is failed. See [Usage](docs/usage.md).
 - In builds with routes: the popover says when two connected VPNs have routes for the same addresses, and which of them is used. See [Usage](docs/usage.md).
 - A switch on each profile's page, "Show in menu bar popup", hides a VPN from the popover while it is idle. See [Usage](docs/usage.md).
@@ -60,6 +62,12 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Fixed
 
+- A VPN server can no longer give the tunnel the address of one of this Mac's DNS servers or routers. The connection ends with the message about invalid network settings.
+- The privileged helper keeps its copy of the VPN runner private until the copy has passed its signature check, and refuses a runner file with a second hard link.
+- A second copy of the app, or the app in another user's session, can no longer stop a VPN of the first copy by cleaning up its helper lease or by removing the helper. Remove Helper and Resume Helper say when another copy is in the way.
+- A saved password or certificate passphrase is used only for the servers and pins it was saved for. After a change of either, Connect asks again, says why, and names the servers. Passwords saved before this version are asked for once more. See [Credential storage](docs/credentials.md#saved-for-its-servers).
+- A client certificate file that macOS cannot handle no longer ends the app and its VPNs: the file is checked in a separate process, and only that import fails, with a message. A check that takes longer than 30 seconds is stopped.
+- Retry Cleanup pressed twice, or together with Connect: a late failure of one request no longer shows "cleanup pending" or ends the new connection when the other request has already finished the cleanup.
 - Opening the app again from Finder or Spotlight while it runs shows its main window; before, nothing appeared (#96).
 - Quit in the popover and `zeovpn quit` end the app also while a form, a sheet or a dialog is open. Before, the app could keep running and refuse every new connection until it was restarted. A quit request from macOS is no longer ignored because of a sheet or a confirmation dialog that is already open; the panel for exporting a diagnostic file is not covered. Quit and ⌘Q now ask first if a form has unsaved changes. See [Settings and notifications](docs/usage.md#settings-and-notifications).
 
@@ -69,6 +77,6 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 - Default builds omit the live privileged helper, so no profile can connect in them. The explicit signed local build enables it; see [local verification](docs/live-helper-verification.md).
 - A VPN's routes and DNS are reported but not applied, except in a separate route build, where DNS also needs an administrator's approval.
 - Distribution signing and notarization are not done, and some acceptance checks of the live helper are still open; see [local verification](docs/live-helper-verification.md) and the PRD's ["M8 lane ledger"](prds/1-secure-application-foundation.md#m8-lane-ledger-2026-09-24).
-- Launching a second instance of the app is not prevented. Only the first instance serves the command-line endpoint.
+- Launching a second instance of the app is not prevented. Only the first instance serves the command-line endpoint. While one copy is removing the helper, another cannot resume it.
 - `zeovpn logs --follow` follows helper lines best-effort: a repeated identical helper line that leaves the helper's retained window unchanged is not shown.
 - Removing a retained copy of a restored, previously damaged profile-storage or cleanup-records file works only in the same session; it does not resurface after a relaunch.

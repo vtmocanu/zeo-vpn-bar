@@ -3,7 +3,7 @@
 - **Issue:** [#82](https://github.com/vtmocanu/zeo-vpn-bar/issues/82)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40), listed in [#55](https://github.com/vtmocanu/zeo-vpn-bar/issues/55)
 - **Priority:** Low
-- **Status:** In progress
+- **Status:** Implementation complete: one pull request (#89). Checks that need a delivered notification are open on [#52](https://github.com/vtmocanu/zeo-vpn-bar/issues/52).
 - **Depends on:** PRD #49 (notifications and the Settings page) and PRD #56 (the expiry date and the warning). Both are merged.
 - **Design mock:** none. The checkbox follows the notification group of `prds/mockups/40-ux-redesign/window-settings.html`, which does not show it.
 

@@ -15,11 +15,12 @@ func stagingWithRememberIsPendingReplacementAndNotYetPersisted() async throws {
         profileID: profile,
         descriptor: try Fixtures.descriptor(),
         attemptID: try Fixtures.attemptID(),
+        binding: try Fixtures.binding(),
         secret: SentinelSecret.make(),
         remember: true
     )
     #expect(state == .pendingReplacement)
-    #expect(try await store.currentState(profileID: profile, slotID: slot) == .pendingReplacement)
+    #expect(try await store.currentState(profileID: profile, slotID: slot, binding: try Fixtures.binding()) == .pendingReplacement)
     // Staging never writes the Keychain.
     #expect(backend.itemCount == 0)
     #expect(!backend.operations.contains(.add(account: try Fixtures.key().account)))
@@ -36,6 +37,7 @@ func memoryOnlyCandidateIsNeverPersistedOnCommit() async throws {
         profileID: profile,
         descriptor: try Fixtures.descriptor(),
         attemptID: try Fixtures.attemptID(),
+        binding: try Fixtures.binding(),
         secret: SentinelSecret.make(),
         remember: false
     )
@@ -48,7 +50,7 @@ func memoryOnlyCandidateIsNeverPersistedOnCommit() async throws {
     )
     #expect(outcome == .notPersistedMemoryOnly)
     #expect(backend.itemCount == 0)
-    #expect(try await store.currentState(profileID: profile, slotID: slot) == .absent)
+    #expect(try await store.currentState(profileID: profile, slotID: slot, binding: try Fixtures.binding()) == .absent)
 }
 
 @Test
@@ -59,13 +61,14 @@ func matchingAuthSuccessCommitsAndReplacesInPlaceNeverDeleteAndReadd() async thr
     let slot = try Fixtures.slotID()
 
     // First save creates the item via add.
-    try await store.save(profileID: profile, descriptor: try Fixtures.descriptor(), secret: secret("first"))
+    try await store.save(profileID: profile, descriptor: try Fixtures.descriptor(), binding: try Fixtures.binding(), secret: secret("first"))
 
     // Replacement through the attempt-scoped flow.
     try await store.stageCandidate(
         profileID: profile,
         descriptor: try Fixtures.descriptor(),
         attemptID: try Fixtures.attemptID(),
+        binding: try Fixtures.binding(),
         secret: secret("second"),
         remember: true
     )
@@ -76,7 +79,7 @@ func matchingAuthSuccessCommitsAndReplacesInPlaceNeverDeleteAndReadd() async thr
     )
     #expect(outcome == .saved)
     #expect(try await readBytes(store, profile: profile, slot: slot) == Array("second".utf8))
-    #expect(try await store.currentState(profileID: profile, slotID: slot) == .saved)
+    #expect(try await store.currentState(profileID: profile, slotID: slot, binding: try Fixtures.binding()) == .saved)
 
     // The replacement used update, not delete-and-re-add.
     let account = try Fixtures.key().account
@@ -97,14 +100,14 @@ func staleAuthSuccessIsIgnoredAndDoesNotOverwriteSavedValue() async throws {
     // Establish a known saved value through attempt 1.
     try await store.stageCandidate(
         profileID: profile, descriptor: try Fixtures.descriptor(),
-        attemptID: attempt1, secret: secret("known"), remember: true
+        attemptID: attempt1, binding: try Fixtures.binding(), secret: secret("known"), remember: true
     )
     #expect(await store.commitOnAuthenticationSuccess(profileID: profile, slotID: slot, attemptID: attempt1) == .saved)
 
     // A new replacement is staged under attempt 2.
     try await store.stageCandidate(
         profileID: profile, descriptor: try Fixtures.descriptor(),
-        attemptID: attempt2, secret: secret("replacement"), remember: true
+        attemptID: attempt2, binding: try Fixtures.binding(), secret: secret("replacement"), remember: true
     )
 
     // A STALE success for attempt 1 must be ignored; the saved value is untouched.
@@ -139,18 +142,18 @@ func discardingCandidateIgnoresStaleAttemptAndLeavesSavedValueIntact() async thr
     let attempt1 = try Fixtures.attemptID(Fixtures.attempt1)
     let attempt2 = try Fixtures.attemptID(Fixtures.attempt2)
 
-    try await store.save(profileID: profile, descriptor: try Fixtures.descriptor(), secret: secret("saved"))
+    try await store.save(profileID: profile, descriptor: try Fixtures.descriptor(), binding: try Fixtures.binding(), secret: secret("saved"))
     try await store.stageCandidate(
         profileID: profile, descriptor: try Fixtures.descriptor(),
-        attemptID: attempt2, secret: secret("candidate"), remember: true
+        attemptID: attempt2, binding: try Fixtures.binding(), secret: secret("candidate"), remember: true
     )
 
     // Discarding a DIFFERENT attempt must not drop attempt 2's candidate.
     await store.discardCandidate(profileID: profile, slotID: slot, attemptID: attempt1)
-    #expect(try await store.currentState(profileID: profile, slotID: slot) == .pendingReplacement)
+    #expect(try await store.currentState(profileID: profile, slotID: slot, binding: try Fixtures.binding()) == .pendingReplacement)
 
     // Discarding the owning attempt drops the candidate; the saved item remains.
     await store.discardCandidate(profileID: profile, slotID: slot, attemptID: attempt2)
-    #expect(try await store.currentState(profileID: profile, slotID: slot) == .saved)
+    #expect(try await store.currentState(profileID: profile, slotID: slot, binding: try Fixtures.binding()) == .saved)
     #expect(try await readBytes(store, profile: profile, slot: slot) == Array("saved".utf8))
 }

@@ -22,7 +22,7 @@ Clicking the icon opens a popover:
 - Enter (credentials) and Answer (a question from the server) open the main window on that profile, where you type the answer. Try again re-reads the Keychain, Retry repeats an owed cleanup, and Details opens the main window on a profile that failed or whose credential was not saved.
 - A profile whose tunnel dropped and is being restored shows "Reconnecting…" and is not counted as connected. An attempt you cancel shows "Cancelled", not a failure.
 - "Show in menu bar popup" on a profile's page in the main window is on by default. Off hides the profile here while it is idle; it shows while it is connected or connecting, when it needs you or has failed, and while cleanup is owed. "2 hidden" below the rows says how many are left out, and opens the main window, which always lists every profile. The header counts the rows that show. The setting is kept on this Mac, outside the profile.
-- In a build with routes, a line below the rows says when two connected VPNs both have routes for some of the same addresses, and which of them is used. Details opens the first one's page, where "Same addresses as …" lists the addresses. "Don't show again" removes the line for these two until the shared addresses change; the page keeps the list. The app does not see routes of other programs, so single addresses can differ.
+- In a build with routes, a line below the rows says when two connected VPNs both have routes for some of the same addresses, and which of them is used. Details opens the first one's page, where "Same addresses as …" in the routes card lists the addresses. "Don't show again" removes the line for these two until the shared addresses change; the page keeps the list. The app does not see routes of other programs, so single addresses can differ.
 - "2 checks failed" below the rows opens the Checks page. It counts the last result of each check, also of one you ran yourself, like the badge on the icon and the sidebar. The notification for a failing check waits for two failed scheduled runs in a row, so the badge can show without a notification.
 - Without profiles the popover offers "Add a VPN". While profile storage cannot be read it shows "Profile storage needs attention" and an Open button instead of the rows.
 - Below the rows are the number of pending deletions, if any, the privileged-helper status ("Helper: not included in this build" in every unsigned build) with the application version, "Open Zeo VPN Bar…" (⌘O) and Quit (⌘Q).
@@ -64,6 +64,16 @@ when replacing an existing saved credential. Gateway challenges show
 second-factor answers are not saved. Connected profiles show host addresses
 and MTU separately from the routes and DNS settings **Reported by the VPN gateway**,
 which are received, not applied.
+
+In a build with routes, two cards show them instead. **Routes through this VPN**
+has the number of routes the helper installed, the ranges the gateway asked for,
+what the helper left out and why, and the addresses that another connected VPN
+has routes for too. **Names resolved by this VPN** has the state of DNS, the
+names the gateway asked for and what was left out. The helper reports how many
+routes and names are in use, not which ones, so the lists say what was asked for.
+Until it has reported, the page says that it waits for the report. After the
+connection ended, the cards show what the helper last reported about it.
+
 Diagnostics show the current attempt's bounded lines and clear when it ends.
 Those paths are verified in the separate [local lane](verification.md);
 the current Development app does not provide the helper needed to reach them.
@@ -78,7 +88,7 @@ the current Development app does not provide the helper needed to reach them.
 
 The expected result is optional. Without one, the check shows what it saw, without pass or fail. The form says where the check sends traffic, and **Try It Now** runs what you typed without saving it.
 
-A new check runs only when you ask. It can also run every 5, 15 or 60 minutes while the app is open; the first run comes after one interval, and after sleep a check that missed several times runs once.
+A new check runs only when you ask, unless you choose another "Schedule for new checks" in [Settings](#settings-and-notifications). It can also run every 5, 15 or 60 minutes while the app is open; the first run comes after one interval, and after sleep a check that missed several times runs once.
 
 A check with a schedule and an expected result can have "Notify me when this starts failing". You get a notification when two scheduled runs in a row failed. The check counts as failing until two scheduled runs in a row passed, and only then can it notify again; runs you start yourself do not count. While a check has this option, a version of the app from before the option runs no checks: it says that they were saved by a newer version, and leaves the file alone.
 
@@ -120,6 +130,7 @@ Settings, under This Mac in the main window's sidebar, has the app's own options
 - "A client certificate expires soon" notifies you when the warning on the profile's page starts, 45 days before the expiry, and again at 7 days. Each comes once per certificate, also if you restart the app, and none is new on the last day. A restart of the app removes it from Notification Center; the warning in the app stays.
 - "A check starts failing" notifies you about the [checks](#checks) that have the option for it. There is one notification for all of them. When another check starts failing, a new one takes its place, such as "2 checks are failing", also if you dismissed the first. The number is not changed when some of them recover, and the notification goes away when none is failing any more. It does not say which check, because a check's title contains a host or an address. After a restart of the app the counting starts again.
 - "Show profile names in notifications" is off by default, because notifications can show on the lock screen and while you share your screen. The app never puts a gateway's host, an address or text from the server into a notification. A profile's name is shown as you wrote it, so a profile named after a host shows that host once this option is on.
+- "Schedule for new checks" is "Only when I ask" by default. The form of a new check starts with it, and you can choose another there. The checks you already have keep theirs.
 
 Nothing is posted while the profile's own page is in front of you in the main window, with its status card, or for a certificate its warning, in full view. A failing check counts as seen when its row on the Checks page is in full view. A click on a notification opens the window on that profile or on the checks, and does nothing else. macOS asks for permission when the first notification is due. If you refused it, the page says so and opens System Settings.
 

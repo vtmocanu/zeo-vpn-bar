@@ -1,0 +1,91 @@
+#if ZEOVPN_ROUTE_SLICE
+import PrivilegedIPC
+import VPNCore
+
+/// The profile page's cards about routes and names (PRD #50). The helper
+/// reports how many routes it installed and what it skipped, but not which
+/// routes are there. So a range or a name is only ever shown as asked for.
+struct RouteCardsDisplay: Equatable, Sendable {
+    struct Part: Equatable, Sendable {
+        let title: String
+        let lines: [String]
+        var notes: [String] = []
+    }
+
+    struct Card: Equatable, Sendable {
+        let title: String
+        /// Beside the title.
+        var summary: String?
+        var problem: String?
+        var state: String?
+        var parts: [Part] = []
+        var notes: [String] = []
+    }
+
+    let routes: Card
+    let names: Card
+
+    /// While the attempt is up. `shared` are the addresses that other
+    /// connected VPNs have routes for too.
+    init(_ report: EngineNetworkReport, metadata: EngineNetworkMetadata?, shared: [SharedAddressesDisplay], profileNames: [ProfileID: String]) {
+        let texts = RouteReportDisplay(report, ended: false, profileNames: profileNames)
+        let overflow = metadata?.overflow ?? []
+        func received(_ title: String, _ lines: [String], always: Bool = false, isCut: Bool = false) -> Part? {
+            guard always || !lines.isEmpty else { return nil }
+            let shown = lines.map { GatewayDisplayText($0, maximumCharacters: 253).value }
+            return Part(title: title, lines: shown.isEmpty ? [isCut ? "No entries retained" : "None received"] : shown)
+        }
+
+        var routes = Self.routes(report, texts, title: "Routes through this VPN", summary: "\(report.installedRouteCount) applied")
+        var asked: [Part?] = []
+        if let metadata {
+            asked = [
+                received("Asked for by the gateway", (metadata.ipv4SplitInclude + metadata.ipv6SplitInclude).map(\.rawValue),
+                         always: true, isCut: overflow.contains(.routePrefixes)),
+                received("Excluded by the gateway", (metadata.ipv4SplitExclude + metadata.ipv6SplitExclude).map(\.rawValue)),
+            ]
+        }
+        routes.parts = asked.compactMap(\.self) + routes.parts + shared.map { Part(title: $0.title, lines: $0.lines, notes: $0.notes) }
+        routes.notes = (overflow.contains(.routePrefixes) ? ["The gateway sent more ranges than the app keeps."] : []) + ["The number can differ from the list: one range can need several routes, routes to the VPN's DNS servers count too, and a range that was left out adds none."]
+            + routes.notes + ["The helper removes what it installed when the connection ends."]
+        self.routes = routes
+
+        var names = Self.names(texts, title: "Names resolved by this VPN")
+        names.summary = report.dns == .configured ? report.dnsPlan.map { RouteReportDisplay.plural($0.matchDomainCount, "name") } : nil
+        if let metadata {
+            let split = metadata.splitDNSDomains.map(\.rawValue)
+            let standard = metadata.defaultDomain.map(\.rawValue).flatMap { split.contains($0) ? nil : $0 }
+            names.parts = [
+                received("Asked for by the gateway", split + [standard].compactMap(\.self), always: true, isCut: overflow.contains(.splitDNSDomains)),
+                received("DNS servers sent by the gateway", metadata.dnsServers.map(\.rawValue)),
+            ].compactMap(\.self) + names.parts
+        }
+        names.notes = overflow.subtracting(.routePrefixes).isEmpty ? [] : ["The gateway sent more DNS settings than the app keeps."]
+        self.names = names
+    }
+
+    /// The last report of an attempt that ended. What the gateway sent is gone.
+    init(ended report: EngineNetworkReport, profileNames: [ProfileID: String]) {
+        let texts = RouteReportDisplay(report, ended: true, profileNames: profileNames)
+        routes = Self.routes(report, texts, title: "Routes of the last attempt", summary: "\(report.installedRouteCount) were applied")
+        names = Self.names(texts, title: "Names of the last attempt")
+    }
+
+    private static func routes(_ report: EngineNetworkReport, _ texts: RouteReportDisplay, title: String, summary: String) -> Card {
+        let others = [(Int(report.protectionRouteCount), "protection route"), (Int(report.reusedHostRouteCount), "reused host route")]
+            .filter { $0.0 > 0 }.map { RouteReportDisplay.plural($0.0, $0.1) }
+        return Card(
+            title: title, summary: summary, problem: texts.failure,
+            parts: texts.skipped.isEmpty ? [] : [Part(title: "Left out by the helper", lines: texts.skipped)],
+            notes: others.isEmpty ? [] : ["Beside them: " + others.joined(separator: ", ") + "."]
+        )
+    }
+
+    private static func names(_ texts: RouteReportDisplay, title: String) -> Card {
+        Card(
+            title: title, state: texts.dnsState ?? texts.dnsNotApplied ?? "No DNS state reported",
+            parts: texts.dnsSkipped.isEmpty ? [] : [Part(title: "Left out by the helper", lines: texts.dnsSkipped)]
+        )
+    }
+}
+#endif

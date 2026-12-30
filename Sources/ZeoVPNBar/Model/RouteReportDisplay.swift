@@ -150,12 +150,12 @@ struct RouteReportDisplay: Equatable, Sendable {
 /// The ended attempt's route facts, plus the cleanup warning when the
 /// helper lease was not confirmed removed.
 struct EndedRouteDisplay: Equatable, Sendable {
-    let report: RouteReportDisplay?
+    let cards: RouteCardsDisplay?
     /// Nil once cleanup is confirmed.
     let cleanupWarning: String?
 
     init(_ summary: EndedNetworkSummary, profileNames: [ProfileID: String] = [:]) {
-        report = summary.report.map { RouteReportDisplay($0, ended: true, profileNames: profileNames) }
+        cards = summary.report.map { RouteCardsDisplay(ended: $0, profileNames: profileNames) }
         cleanupWarning = Self.cleanupWarning(summary)
     }
 

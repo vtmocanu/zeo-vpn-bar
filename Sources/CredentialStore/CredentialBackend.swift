@@ -24,18 +24,23 @@ public protocol CredentialBackend: Sendable {
     /// unlocked (it does not return protected data).
     func exists(_ key: CredentialItemKey) throws -> Bool
 
-    /// Reads the stored secret, moving it to the caller. Returns `nil` when no
-    /// item exists. Throws ``CredentialStoreError/interactionNotAllowed`` when the
-    /// Keychain is locked so the store can enter waiting-for-access.
-    func copy(_ key: CredentialItemKey) throws -> SecretBytes?
+    /// How the item for `key` relates to `binding`, or nil when none exists.
+    /// Reads the item's attributes, never its secret.
+    func match(_ key: CredentialItemKey, _ binding: CredentialBinding) throws -> CredentialBindingMatch?
+
+    /// Reads the stored secret and what it was saved for in one query. Only an
+    /// item saved for exactly `binding` gives its secret, moved to the caller.
+    /// Throws ``CredentialStoreError/interactionNotAllowed`` when the Keychain
+    /// is locked so the store can enter waiting-for-access.
+    func copy(_ key: CredentialItemKey, for binding: CredentialBinding) throws -> CredentialReadOutcome
 
     /// `SecItemAdd`. Throws ``CredentialStoreError/duplicateItem`` when an item
     /// already exists; never overwrites.
-    func add(_ key: CredentialItemKey, secret: borrowing SecretBytes) throws
+    func add(_ key: CredentialItemKey, secret: borrowing SecretBytes, binding: CredentialBinding) throws
 
     /// `SecItemUpdate`. Throws ``CredentialStoreError/itemNotFound`` when no item
-    /// exists; replaces the value in place.
-    func update(_ key: CredentialItemKey, secret: borrowing SecretBytes) throws
+    /// exists; replaces the value and its binding in place, in one step.
+    func update(_ key: CredentialItemKey, secret: borrowing SecretBytes, binding: CredentialBinding) throws
 
     /// `SecItemDelete` for one item. Returns `true` when an item was removed,
     /// `false` when none existed. Idempotent by contract.
@@ -46,4 +51,22 @@ public protocol CredentialBackend: Sendable {
     /// the exact slot set because slots are declared by engine adapters at
     /// runtime rather than persisted.
     func deleteAll(forProfile profileID: ProfileID) throws -> Int
+}
+
+/// How a stored item relates to the servers and pins it is wanted for.
+public enum CredentialBindingMatch: Equatable, Sendable {
+    case same
+    case otherServer
+    /// The item was saved before items said for which servers they are.
+    case withoutServer
+
+    /// `stored` is the item's fingerprint attribute. Anything that is not
+    /// exactly the wanted fingerprint is no match.
+    public init(stored: Data?, wanted: CredentialBinding) {
+        guard let stored, !stored.isEmpty else {
+            self = .withoutServer
+            return
+        }
+        self = stored == wanted.fingerprint ? .same : .otherServer
+    }
 }
