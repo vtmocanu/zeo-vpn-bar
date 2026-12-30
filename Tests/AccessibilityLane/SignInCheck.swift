@@ -63,6 +63,9 @@ final class SignInCheck {
     static let profileName = "Work VPN"
     static let fields = ["Password", "Certificate passphrase"]
     static let otherWindow = "Sign-in check, other app"
+    static let folderPrefix = "zs-"
+    /// Names the process that made the folder; only its child may use it.
+    static let makerFile = "maker"
     private static let letters = (first: 3, second: 4)
 
     private let c: LiveContext
@@ -71,6 +74,8 @@ final class SignInCheck {
     private let host: SignInChild
     private let other: SignInChild
     private let popover: PopoverDriver
+    /// The open popover's number in the window server's own list.
+    private var number: Int?
 
     init(c: LiveContext, o: LiveContext, host: SignInChild, other: SignInChild) {
         (self.c, self.o, self.host, self.other) = (c, o, host, other)
@@ -91,11 +96,48 @@ final class SignInCheck {
         return found.count == Self.fields.count ? found : nil
     }
 
-    /// What the window server shows, apart from what the app says.
+    private struct Shown {
+        let number: Int
+        let owner: pid_t
+        let layer: Int
+        let alpha: Double
+        let frame: CGRect
+    }
+
+    /// What the window server shows, front first, apart from what an app says.
+    private func shownWindows() throws -> [Shown] {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]], !list.isEmpty else { throw LiveStop.unreadable }
+        return try list.map { info in
+            guard let number = info[kCGWindowNumber as String] as? Int, let owner = info[kCGWindowOwnerPID as String] as? pid_t,
+                  let layer = info[kCGWindowLayer as String] as? Int, let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds) else { throw LiveStop.unreadable }
+            return Shown(number: number, owner: owner, layer: layer, alpha: info[kCGWindowAlpha as String] as? Double ?? 0, frame: frame)
+        }
+    }
+
+    /// Finds the open popover in that list by its owner and place, so that its
+    /// absence later means something. More than one match is no match.
+    private func findOnScreen() throws {
+        number = try need(3, "popover-not-found-on-screen") {
+            guard let frame = try window().flatMap(c.frame) else { return nil }
+            let found = try shownWindows().filter {
+                $0.owner == c.pid && abs($0.frame.minX - frame.minX) < 2 && abs($0.frame.minY - frame.minY) < 2
+                    && abs($0.frame.width - frame.width) < 2 && abs($0.frame.height - frame.height) < 2
+            }
+            return found.count == 1 ? found[0].number : nil
+        }
+    }
+
     private func isOnScreen() throws -> Bool {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]], !list.isEmpty,
-              let number = host.value("window") else { throw LiveStop.unreadable }
-        return list.contains { $0[kCGWindowNumber as String] as? Int == number && $0[kCGWindowOwnerPID as String] as? pid_t == c.pid }
+        guard let number else { throw LiveStop.blocked("popover-not-found-on-screen") }
+        return try shownWindows().contains { $0.number == number && $0.owner == c.pid }
+    }
+
+    /// One solid window of the other app lies in front of the whole popover.
+    private func isCovered() throws -> Bool {
+        let all = try shownWindows()
+        guard let index = all.firstIndex(where: { $0.number == number && $0.owner == c.pid }) else { return false }
+        return all[..<index].contains { $0.owner == o.pid && $0.alpha == 1 && $0.frame.contains(all[index].frame) }
     }
 
     /// Something the check itself needs; without it the app is not at fault.
@@ -165,6 +207,7 @@ final class SignInCheck {
         }
         _ = try need(3, "text-not-seen") { host.value("typed") == Self.letters.first + Self.letters.second ? true : nil }
         guard host.value("nothing-left") == 0 else { throw LiveStop.blocked("check-cannot-see-typed-text") }
+        try findOnScreen()
     }
 
     // MARK: One way of closing
@@ -203,11 +246,20 @@ final class SignInCheck {
         }
     }
 
-    /// Mission Control draws with windows of the Dock.
-    private func dockWindows() throws -> Set<Int> {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]], !list.isEmpty else { throw LiveStop.unreadable }
-        return Set(list.filter { $0[kCGWindowOwnerName as String] as? String == "Dock" }.compactMap { $0[kCGWindowNumber as String] as? Int })
+    /// While Mission Control is open, the Dock has an element of its own for it.
+    /// Its other windows, a menu for one, say nothing.
+    private func missionControlIsOpen() throws -> Bool {
+        guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else { throw LiveStop.unreadable }
+        return try c.children(AXUIElementCreateApplication(dock.processIdentifier)).contains { try c.identity($0, kAXIdentifierAttribute) == "mc" }
     }
+
+    /// Input events since login, of the given kinds, from the devices themselves.
+    private static func count(_ types: [CGEventType]) -> [UInt32] { types.map { CGEventSource.counterForEventType(.hidSystemState, eventType: $0) } }
+    private static let keys: [CGEventType] = [.keyDown, .keyUp, .flagsChanged]
+    private static let pointer: [CGEventType] = [
+        .mouseMoved, .leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .rightMouseUp, .rightMouseDragged,
+        .otherMouseDown, .otherMouseUp, .otherMouseDragged, .scrollWheel, .tabletPointer, .tabletProximity,
+    ]
 
     /// The process that has the keyboard, asked from the system.
     private func appWithKeyboard() -> pid_t? {
@@ -240,7 +292,8 @@ final class SignInCheck {
             try c.key(36)
             _ = try c.clock.wait(5, "return-sent-nothing") { host.said("engine-started").isEmpty ? nil : true }
             Thread.sleep(forTimeInterval: 0.5)
-            guard host.said("engine-started").count == 1, host.said("engine-secret-length") == [Self.letters.first + Self.letters.second] else {
+            guard host.said("engine-started").count == 1, host.said("engine-first-length") == [Self.letters.first],
+                  host.said("engine-second-length") == [Self.letters.second] else {
                 throw LiveStop.failed("wrong-answer-sent")
             }
         }
@@ -254,8 +307,7 @@ final class SignInCheck {
 
     /// Everything a program can do alone.
     var alone: [LiveStep] {
-        var dock: Set<Int> = []
-        func missionControlIsOpen() throws -> Bool { try !dockWindows().subtracting(dock).isEmpty }
+        var started = false
         return [
             ready,
             closing("closed-by-escape") { [self] in try c.key(53) },
@@ -287,9 +339,10 @@ final class SignInCheck {
                 }
             },
             closing("closed-by-other-app-in-front") { [self] in
-                // The other app may still be the active one from a step before.
+                // The step before left the keyboard with our app.
+                guard appWithKeyboard() == c.pid, other.value("active") != 1 else { throw LiveStop.blocked("other-app-already-in-front") }
                 setFront(o)
-                try seen("other-app-not-in-front") { appWithKeyboard() == o.pid && other.value("active") == 1 }
+                try seen("other-app-not-in-front") { appWithKeyboard() == o.pid && other.said("active").contains(1) }
             },
             closing("closed-by-hiding", undo: { [self] in
                 AXUIElementSetAttributeValue(c.app, kAXHiddenAttribute as CFString, kCFBooleanFalse)
@@ -302,20 +355,25 @@ final class SignInCheck {
                 other.tell("uncover")
                 _ = try c.clock.wait(3, "cover-did-not-go") { other.value("cover") == 0 ? true : nil }
             }) { [self] in
-                guard let window = try window(), let frame = c.frame(window) else { throw LiveStop.blocked("frame-unavailable") }
+                guard try !isCovered() else { throw LiveStop.blocked("popover-already-covered") }
+                guard let frame = try window().flatMap(c.frame) else { throw LiveStop.blocked("frame-unavailable") }
                 let cover = frame.insetBy(dx: -30, dy: -30)
                 other.tell("cover \(cover.minX) \(cover.minY) \(cover.width) \(cover.height)")
-                try seen("popover-not-covered") {
-                    other.said("cover").contains(1) && !c.isInside(at: CGPoint(x: frame.midX, y: frame.midY), window)
-                }
+                try seen("popover-not-covered") { try other.said("cover").contains(1) && isCovered() }
             },
             closing("emptied-by-mission-control", mayStay: true, undo: { [self] in
-                if try missionControlIsOpen() { try missionControl() }
-                _ = try c.clock.wait(5, "mission-control-stayed-open") { try missionControlIsOpen() ? nil : true }
-            }) { [self] in
-                dock = try dockWindows()
+                guard started else { return }
+                // The same command opens and closes it. Unless it was seen open,
+                // a second one could open it: then a person has to look.
+                _ = try c.clock.wait(3, "mission-control-state-unknown") { try missionControlIsOpen() ? true : nil }
                 try missionControl()
-                try seen("mission-control-did-not-open") { try missionControlIsOpen() }
+                _ = try c.clock.wait(5, "mission-control-stayed-open") { try missionControlIsOpen() ? nil : true }
+                started = false
+            }) { [self] in
+                guard try !missionControlIsOpen() else { throw LiveStop.blocked("mission-control-already-open") }
+                started = true
+                try missionControl()
+                try seen("mission-control-not-seen-open") { try missionControlIsOpen() }
             },
             connects,
         ]
@@ -329,19 +387,22 @@ final class SignInCheck {
                 let before = appWithKeyboard()
                 guard before != nil else { throw LiveStop.blocked("app-with-keyboard-unknown") }
                 try c.clock.withPerson {
-                    FileHandle.standardError.write(Data("\nPLEASE PRESS COMMAND-TAB ONCE, NOW (20 seconds)\n\n".utf8))
+                    let keysBefore = Self.count(Self.keys), pointerBefore = Self.count(Self.pointer)
+                    FileHandle.standardError.write(Data("\nPLEASE PRESS COMMAND-TAB ONCE, NOW (20 seconds). Do not touch the mouse.\n\n".utf8))
                     let end = Date().addingTimeInterval(20)
                     var pressed = false
                     while true {
                         try c.clock.check()
-                        let command = CGEventSource.flagsState(.combinedSessionState).contains(.maskCommand)
-                        if command, CGEventSource.keyState(.combinedSessionState, key: 48) { pressed = true }
-                        guard !CGEventSource.buttonState(.combinedSessionState, button: .left) else { throw LiveStop.blocked("mouse-was-used") }
+                        let command = CGEventSource.flagsState(.hidSystemState).contains(.maskCommand), tab = CGEventSource.keyState(.hidSystemState, key: 48)
+                        if command, tab { pressed = true }
+                        guard Self.count(Self.pointer) == pointerBefore else { throw LiveStop.blocked("mouse-was-used") }
                         // Both keys up again, and another app has the keyboard.
-                        if pressed, !command, let now = appWithKeyboard(), now != before { break }
+                        if pressed, !command, !tab, let now = appWithKeyboard(), now != before { break }
                         guard Date() < end else { throw LiveStop.blocked(pressed ? "command-tab-changed-nothing" : "command-tab-not-pressed") }
                         Thread.sleep(forTimeInterval: 0.005)
                     }
+                    // One key down and up, which was Tab, and Command down and up.
+                    guard zip(Self.count(Self.keys), keysBefore).map({ $0 &- $1 }) == [1, 1, 2] else { throw LiveStop.blocked("other-keys-were-pressed") }
                 }
             },
             connects,
@@ -360,10 +421,14 @@ extension LiveCheck {
         // Writing to a child that has ended must not end this program.
         signal(SIGPIPE, SIG_IGN)
         let clock = newClock()
-        let folder = RehearsalFolder(url: FileManager.default.temporaryDirectory.appendingPathComponent("zs-" + UUID().uuidString.prefix(8)))
+        let folder = RehearsalFolder(url: FileManager.default.temporaryDirectory.appendingPathComponent(SignInCheck.folderPrefix + UUID().uuidString.prefix(8)))
         guard let lane = Bundle.main.executableURL,
               (try? FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])) != nil
         else { return .notReady }
+        guard (try? Data("\(getpid())".utf8).write(to: folder.url.appendingPathComponent(SignInCheck.makerFile), options: .withoutOverwriting)) != nil else {
+            try? FileManager.default.removeItem(at: folder.url)
+            return .notReady
+        }
         // The end of the run and the hard stop can both come here; one does it.
         final class Children: @unchecked Sendable {
             private let lock = NSLock()

@@ -49,9 +49,9 @@ private struct SignInEngine: EngineAdapter {
             (events, continuation) = AsyncStream.makeStream()
         }
         func start(credentials: borrowing AttemptCredentials) async {
-            var length = 0
-            for slot in SignInEngine.slots { length += credentials.withSecret(slot.id) { $0.count } ?? 0 }
-            signInEvent("engine-secret-length", length)
+            for (index, slot) in SignInEngine.slots.enumerated() {
+                signInEvent(index == 0 ? "engine-first-length" : "engine-second-length", credentials.withSecret(slot.id) { $0.count } ?? -1)
+            }
             signInEvent("engine-started")
             continuation.yield(EngineEvent(attemptID: attemptID, kind: .failed(.gatewayUnreachable)))
         }
@@ -77,7 +77,6 @@ private final class SignInObserver {
     private var length = -1
     private var timer: Timer?
     private var tokens: [any NSObjectProtocol] = []
-    private var watched: NSWindow?
 
     init(model: AppModel, profileID: ProfileID) {
         self.model = model
@@ -114,10 +113,6 @@ private final class SignInObserver {
     /// Says how much is typed when that changed, and remembers where.
     private func look() {
         guard let (window, fields) = popover() else { return }
-        if window !== watched {
-            watched = window
-            signInEvent("window", window.windowNumber)
-        }
         let now = fields.map(Self.length).reduce(0, +)
         guard now != length else { return }
         length = now
@@ -182,8 +177,12 @@ private struct SignInApp: App {
 /// two secrets. The only program that switches sign-in in the popover on.
 @MainActor
 func runSignInHost(_ folder: RehearsalFolder) throws {
-    guard LiveCheck.isPrivateFolder(folder.url),
-          try FileManager.default.contentsOfDirectory(atPath: folder.url.path).isEmpty else { throw AXObservationFailure.identity }
+    // Checked before anything can remove the folder: only the run that made it,
+    // which is this program's parent, may name it, and it holds nothing else.
+    guard LiveCheck.isPrivateFolder(folder.url), folder.url.lastPathComponent.hasPrefix(SignInCheck.folderPrefix),
+          try FileManager.default.contentsOfDirectory(atPath: folder.url.path) == [SignInCheck.makerFile],
+          try String(contentsOf: folder.url.appendingPathComponent(SignInCheck.makerFile), encoding: .utf8) == "\(getppid())"
+    else { throw AXObservationFailure.identity }
     let gone = try endWithParent { try? FileManager.default.removeItem(at: folder.url) }
     final class Prepared { var result: Result<SignInObserver, any Error>? }
     let prepared = Prepared()
