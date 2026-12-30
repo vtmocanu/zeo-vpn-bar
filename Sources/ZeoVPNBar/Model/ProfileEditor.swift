@@ -73,8 +73,10 @@ final class ProfileEditor {
     private var savedIdentity: ClientIdentityID?
     /// Off when the editor opened or last saved: these rows stay in the list
     /// when switched on, also when the VPN does not report them now.
-    private var savedLeftOutRoutes: Set<IPPrefix>
+    private var savedLeftOutRoutes: Set<IPPrefix> = []
     @ObservationIgnored private var discarded = false
+    /// Ends the store call that checks a certificate file, while one runs.
+    @ObservationIgnored private var cancelCertificateCheck: (() -> Void)?
     /// A throwing write may already have installed a catalog referencing
     /// these IDs. The store's unsavedImports protects them until restart,
     /// when the on-disk catalog and startup sweep decide their ownership.
@@ -342,9 +344,9 @@ final class ProfileEditor {
 
     private func readDetails(of identity: ClientIdentityID, _ handoff: SecretHandoff) async {
         defer { importing = false }
-        guard let secret = handoff.take() else { return }
         do {
-            let result = try await model.profileStore.readDetails(of: identity, passphrase: secret)
+            let store = model.profileStore
+            let result = try await checking(handoff) { try await store.readDetails(of: identity, passphrase: $0) }
             if case .saved = result { await model.reloadCertificateDetails() }
             guard !discarded, draft.openConnect?.clientIdentityID == identity else { return }
             detailsRead[identity] = switch result {
@@ -354,6 +356,8 @@ final class ProfileEditor {
             }
             detailsRequested = false
             draftCertificateChanged()
+        } catch is CancellationError {
+            // Asked for; there is nothing to report.
         } catch let error as ClientIdentityError {
             if !discarded { formMessage = .clientIdentity(error) }
         } catch let error as ProfileStoreError {
@@ -446,14 +450,29 @@ final class ProfileEditor {
         return Task { _ = await runImport(from: source, handoff) }
     }
 
+    /// Runs one store call that checks a certificate file, so that ``discard()``
+    /// can end the check without ending the save it may be part of.
+    private func checking<Result: Sendable>(
+        _ handoff: SecretHandoff, _ call: @escaping @Sendable (borrowing SecretBytes) async throws -> Result
+    ) async throws -> Result {
+        guard !discarded else { throw CancellationError() }
+        let work = Task {
+            guard let secret = handoff.take() else { throw CancellationError() }
+            return try await call(secret)
+        }
+        cancelCertificateCheck = { work.cancel() }
+        defer { cancelCertificateCheck = nil }
+        return try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+    }
+
     /// Reads and validates one file. `importing` is already set by the caller.
     private func runImport(from source: URL, _ handoff: SecretHandoff) async -> Bool {
         defer { importing = false }
-        guard let secret = handoff.take() else { return false }
         let access = source.startAccessingSecurityScopedResource()
         defer { if access { source.stopAccessingSecurityScopedResource() } }
         do {
-            let imported = try await model.profileStore.importClientIdentity(from: source, passphrase: secret)
+            let store = model.profileStore
+            let imported = try await checking(handoff) { try await store.importClientIdentity(from: source, passphrase: $0) }
             let identity = imported.id
             guard !discarded, draft.backend == .openConnect, draft.openConnect?.engineProtocol == .anyConnect else {
                 await model.discardClientIdentity(identity)
@@ -474,6 +493,8 @@ final class ProfileEditor {
                 await discardImport(previous)
             }
             return true
+        } catch is CancellationError {
+            // Asked for; there is nothing to report.
         } catch let error as ClientIdentityError {
             if !discarded { formMessage = .clientIdentity(error) }
         } catch let error as ProfileStoreError {
@@ -497,6 +518,7 @@ final class ProfileEditor {
 
     func discard() async {
         discarded = true
+        cancelCertificateCheck?()
         model.setDraftCertificateExpiry(nil)
         pendingCertificateFile = nil
         // A save may already be persisting this ID. Let its outcome settle

@@ -27,6 +27,7 @@ struct SettingsPageView: View {
                 rows(display.notifications, display)
                 if let permission = display.permission { permissionRow(permission) }
             }
+            SettingsGroup("Checks") { newCheckSchedule(display) }
             SettingsGroup("Command line") { commandLine }
             Text(verbatim: "Zeo VPN Bar " + AppVersion.current)
                 .font(.caption)
@@ -71,6 +72,33 @@ struct SettingsPageView: View {
             if permission.offersSystemSettings {
                 Button("Open System Settings…") { openURL(SettingsDisplay.notificationSettings) }
             }
+        }
+        .settingsRow()
+    }
+
+    @ViewBuilder
+    private func newCheckSchedule(_ display: SettingsDisplay) -> some View {
+        Divider()
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: SettingsDisplay.newCheckScheduleTitle)
+                caption(SettingsDisplay.newCheckScheduleNote)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityHidden(true)
+            Spacer(minLength: 0)
+            // Follows the stored value, also after a failed change.
+            Picker(selection: Binding(get: { display.newCheckSchedule }, set: { schedule in
+                Task { failure = await model.setNewCheckSchedule(schedule) }
+            })) {
+                CheckScheduleChoices()
+            } label: {
+                Text(verbatim: SettingsDisplay.newCheckScheduleTitle)
+            }
+            .labelsHidden()
+            .fixedSize()
+            .accessibilityHint(Text(verbatim: SettingsDisplay.newCheckScheduleNote))
+            .disabled(!display.canChange)
         }
         .settingsRow()
     }

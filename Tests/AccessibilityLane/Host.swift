@@ -81,7 +81,7 @@ final class AXHost: NSObject, FixtureHost {
                 }
             }.padding(20))
             control.setFrameOrigin(NSPoint(x: 30, y: 30)); control.orderFront(nil)
-            for tab in ProfileEditorTab.allCases {
+            for tab in AXFixtures.editorTabs {
                 let editor = ProfileEditor(model: model, mode: .create)
                 editor.draft = AXFixtures.editorDraft()
                 let editorWindow = window(AXFixtures.editorTitles[tab]!, size: NSSize(width: 720, height: 680))

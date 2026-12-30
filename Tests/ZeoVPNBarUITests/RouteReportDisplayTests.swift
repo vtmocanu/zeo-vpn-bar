@@ -73,17 +73,22 @@ struct RouteReportDisplayTests {
             skippedOverflow: 0, dnsServersNotApplied: 1, dnsDomainsNotApplied: 1, failure: nil, dns: .configured, dnsPlan: plan,
             leftOutRoutes: [prefix("192.0.2.128/25"), prefix("198.51.100.0/24")])
         let shown = RouteReportDisplay(full, ended: false)
-        #expect(shown.leftOut == "Left out by you: 192.0.2.128/25, 198.51.100.0/24")
+        let byUser = RouteCardsDisplay.Part(title: "Left out by you", lines: ["192.0.2.128/25", "198.51.100.0/24"])
+        let skippedRoutes = RouteCardsDisplay.Part(title: "Skipped routes", lines: shown.skipped)
+        #expect(RouteCardsDisplay(full, metadata: nil, shared: [], profileNames: [:]).routes.parts == [byUser, skippedRoutes])
+        #expect(RouteCardsDisplay(ended: full, profileNames: [:]).routes.parts == [byUser, skippedRoutes])
         #expect(shown.skipped == ["198.51.100.0/25: left out by you", "203.0.113.0/24: excluded by the gateway"])
         #expect(shown.dnsSkipped == ["198.51.100.53: in a route you left out", "203.0.113.53: excluded by the gateway"])
-        #expect(RouteReportDisplay(try report(), ended: false).leftOut == nil)
+        #expect(RouteCardsDisplay(try report(), metadata: nil, shared: [], profileNames: [:]).routes.parts.isEmpty)
         for failure in [EngineNetworkReport.Failure.leftOutRouted, .unreadable, .routesUnverified] {
             let failed = try EngineNetworkReport(
                 installedRouteCount: 1, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0,
                 skipped: [.init(prefix: prefix("198.51.100.0/25"), reason: .excluded)], skippedOverflow: 0, dnsServersNotApplied: 0,
                 dnsDomainsNotApplied: 0, failure: failure, leftOutRoutes: [prefix("198.51.100.0/24")])
             let shown = RouteReportDisplay(failed, ended: true)
-            #expect(shown.leftOut == "Requested exclusions: 198.51.100.0/24" && shown.failure != nil)
+            let card = RouteCardsDisplay(ended: failed, profileNames: [:]).routes
+            #expect(card.parts == [.init(title: "You asked to leave out", lines: ["198.51.100.0/24"]), .init(title: "Skipped routes", lines: shown.skipped)])
+            #expect(card.problem != nil)
             #expect(shown.skipped == ["198.51.100.0/25: exclusion requested by you"])
         }
     }
@@ -137,7 +142,7 @@ struct RouteReportDisplayTests {
         let endedConfigured = RouteReportDisplay(try dnsReport(.configured, plan: plan), ended: true)
         #expect(endedConfigured.dnsState == "DNS last seen configured: 198.51.100.53, 2001:db8::53 · 1 domain")
         let summary = EndedNetworkSummary(attemptID: AttemptID(), report: try dnsReport(.configured, plan: plan), cleanupConfirmed: true)
-        #expect(EndedRouteDisplay(summary).report?.dnsState?.hasPrefix("DNS last seen configured: ") == true)
+        #expect(EndedRouteDisplay(summary).cards?.names.state?.hasPrefix("DNS last seen configured: ") == true)
         // A failure before any plan has only its label.
         #expect(RouteReportDisplay(try dnsReport(.failed), ended: false).dnsState == "DNS failed")
         let none = RouteReportDisplay(try dnsReport(.notApplied, skippedDomains: skips), ended: false)
@@ -165,7 +170,7 @@ struct RouteReportDisplayTests {
         // The ended attempt's report names the owner the same way.
         let ended = EndedRouteDisplay(EndedNetworkSummary(attemptID: AttemptID(), report: try report(skipped: [skipped[0]]), cleanupConfirmed: true),
                                       profileNames: [owner: "Work VPN"])
-        #expect(ended.report?.skipped == ["198.51.100.0/24: used by Work VPN"])
+        #expect(ended.cards?.routes.parts.map(\.lines) == [["198.51.100.0/24: used by Work VPN"]])
         #expect(RouteOwnerNames.of([]).isEmpty)
     }
 
@@ -174,7 +179,7 @@ struct RouteReportDisplayTests {
         // An attempt ended for its routes says which it was, beside the cleanup warning.
         for (failure, words) in [(EngineNetworkReport.Failure.routesLost, "removed or replaced"), (.routesUnverified, "could not be checked")] {
             let ended = EndedRouteDisplay(EndedNetworkSummary(attemptID: AttemptID(), report: try report(retained: 1, failure: failure), cleanupConfirmed: false))
-            #expect(ended.report?.failure?.contains(words) == true && ended.cleanupWarning != nil)
+            #expect(ended.cards?.routes.problem?.contains(words) == true && ended.cleanupWarning != nil)
         }
         let attempt = AttemptID()
         #expect(EndedRouteDisplay.cleanupWarning(EndedNetworkSummary(attemptID: attempt, report: try report(retained: 3), cleanupConfirmed: true)) == nil)

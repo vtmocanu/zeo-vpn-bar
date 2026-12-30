@@ -68,17 +68,6 @@ public struct IPPrefix: RawRepresentable, Hashable, Sendable {
     }
 
     /// Different address families never contain or overlap each other.
-    public func contains(_ candidate: IPAddressLiteral) -> Bool {
-        guard address.family == candidate.family else { return false }
-        let network = address.bytes, other = candidate.bytes
-        let wholeBytes = Int(length) / 8
-        guard network.prefix(wholeBytes).elementsEqual(other.prefix(wholeBytes)) else { return false }
-        let remainder = Int(length) % 8
-        guard remainder != 0 else { return true }
-        let mask = UInt8.max << (8 - remainder)
-        return network[wholeBytes] & mask == other[wholeBytes] & mask
-    }
-
     public func contains(_ other: IPPrefix) -> Bool { length <= other.length && contains(other.address) }
 
     public func overlaps(_ other: IPPrefix) -> Bool { contains(other) || other.contains(self) }

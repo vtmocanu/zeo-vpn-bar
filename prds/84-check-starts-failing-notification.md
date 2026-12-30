@@ -3,7 +3,7 @@
 - **Issue:** [#84](https://github.com/vtmocanu/zeo-vpn-bar/issues/84)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40), listed in [#55](https://github.com/vtmocanu/zeo-vpn-bar/issues/55)
 - **Priority:** Low
-- **Status:** In progress
+- **Status:** Implementation complete: one pull request (#90). Checks that need a delivered notification are open on [#52](https://github.com/vtmocanu/zeo-vpn-bar/issues/52).
 - **Depends on:** PRD #48 (checks), PRD #49 (notifications and the Settings page) and PRD #82 (the shared parts of the planner and the page probe).
 - **Design mock:** `prds/mockups/40-ux-redesign/editor-checks.html` (the option in the form) and `window-settings.html` (the checkbox).
 

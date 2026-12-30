@@ -333,12 +333,18 @@ final class LeaseStoreSandbox {
 
 // MARK: Requests
 
+/// The one connection of tests that do not care which connection sends, for
+/// leases and engines alike.
+let fixtureConnection = EngineConnectionToken(uid: 501)
+
 func send(
     _ coordinator: LeaseCoordinator,
     _ operation: PrivilegedIPCOperation,
-    _ payload: JSONValue
+    _ payload: JSONValue,
+    connection: EngineConnectionToken = fixtureConnection
 ) -> ResponseBody {
-    coordinator.handle(operation: operation, payload: payload, requestID: fixtureRequestID, negotiatedVersion: 1)
+    coordinator.handle(operation: operation, payload: payload, requestID: fixtureRequestID, negotiatedVersion: 1,
+                       connection: connection)
 }
 
 func capability(_ bytes: [UInt8]) -> LeaseCapability {

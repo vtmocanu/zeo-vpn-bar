@@ -846,8 +846,13 @@ struct RouteSliceScopedDNSTests {
         try rig.activate()
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed, leftOut: ["198.51.100.52/32"])
         #expect(rig.status(lease)?.engineState == .up && rig.status(lease)?.network?.dnsHold == .neighbourNotRouted)
-        #expect(rig.store.keys.isEmpty && rig.table.installs == 0 && rig.serverHostAdds == 0)
+        #expect(rig.store.keys.isEmpty && rig.table.installs == 0 && rig.status(lease)?.network?.installedRouteCount == splitRouteCount)
     }
+
+    /// The pushed /24, and the seven parts of the pushed /25 around one
+    /// left-out address. The part beside it is a single address too, so the
+    /// tunnel carries that one without a DNS pin; a pin would raise the count.
+    private var splitRouteCount: UInt16 { 8 }
 
     @Test("a server, or the address next to it, in a range the user leaves out: the VPN is up, no DNS, no pin and no proposal",
           arguments: ["198.51.100.53/32", "198.51.100.52/32"])
@@ -857,8 +862,10 @@ struct RouteSliceScopedDNSTests {
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed, leftOut: [leftOut])
         #expect(rig.status(lease)?.engineState == .up && rig.status(lease)?.network?.dns == .publicationHeld)
         #expect(rig.status(lease)?.network?.dnsHold == (leftOut == "198.51.100.52/32" ? .neighbourNotRouted : nil))
-        #expect(rig.store.keys.isEmpty && rig.table.installs == 0 && rig.serverHostAdds == 0)
-        #expect(!rig.fixture.harness.routes.operations.contains(.add(partnerHost)))
+        #expect(rig.store.keys.isEmpty && rig.table.installs == 0 && rig.status(lease)?.network?.installedRouteCount == splitRouteCount)
+        let left = leftOut == "198.51.100.52/32" ? partnerHost : serverHost, kept = left == serverHost ? partnerHost : serverHost
+        let operations = rig.fixture.harness.routes.operations
+        #expect(!operations.contains(.add(left)) && operations.filter { $0 == .add(kept) }.count == 1)
         let files = (try? FileManager.default.contentsOfDirectory(atPath: rig.fixture.sandbox.root + "/dns-pilot")) ?? []
         #expect(!files.contains(DNSPilotProposal.fileName(for: profileA.rawValue)))
     }

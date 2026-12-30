@@ -263,7 +263,7 @@ struct NetworkSectionSingleLeaseTests {
         let routes = fixture.harness.routes
         // The plan without any cross-lease context, from the same facts.
         let legacy = try RouteSlicePlan.make(.init(
-            leaseID: lease.leaseID, metadata: try routedMetadata(), tunnelIndex: 9, helperTunnelInterfaces: [9],
+            leaseID: lease.leaseID, metadata: try routedMetadata(), leftOutRoutes: [], tunnelIndex: 9, helperTunnelInterfaces: [9],
             helperTunnelHosts: [address("198.51.100.200")], localNetworks: [], systemResolvers: [],
             kernelRoutes: [RouteTableDouble.row(for: defaultRoute)], journaledProtections: []))
         #expect(adds(routes) == [defaultRoute] + legacy.protections.compactMap(\.request) + legacy.tunnelRoutes)

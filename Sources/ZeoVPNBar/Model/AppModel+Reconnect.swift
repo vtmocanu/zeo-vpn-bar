@@ -99,6 +99,7 @@ extension AppModel {
     func readLocalPreferences() async {
         let read = await profileStore.localPreferences
         localPreferences = read
+        checks?.newCheckSchedule = read.newCheckSchedule
         applyNotificationSettings(read)
     }
 }

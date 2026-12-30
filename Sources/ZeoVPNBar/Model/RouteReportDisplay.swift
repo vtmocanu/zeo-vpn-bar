@@ -11,9 +11,6 @@ struct RouteReportDisplay: Equatable, Sendable {
     /// "Routes applied: …" while up; "Last attempt applied: …" once ended.
     let applied: String
     let skipped: [String]
-    /// The ranges the user leaves out, as the helper was asked. After a
-    /// failure they are only named as requested: nothing proves the result.
-    let leftOut: String?
     /// Only when the helper sent no DNS state: the metadata counts alone.
     let dnsNotApplied: String?
     let dnsState: String?
@@ -29,7 +26,6 @@ struct RouteReportDisplay: Equatable, Sendable {
             + Self.plural(Int(report.reusedHostRouteCount), "reused host route")
         applied = (ended ? "Last attempt applied: " : "Routes applied: ") + counts
         let userRanges = report.leftOutRoutes
-        leftOut = userRanges.isEmpty ? nil : (report.failure == nil ? "Left out by you: " : "Requested exclusions: ") + userRanges.map(\.rawValue).joined(separator: ", ")
         var skipped = report.skipped.map { skip in
             let byUser = skip.reason == .excluded && userRanges.contains { $0.contains(skip.prefix) }
             return skip.prefix.rawValue + ": " + (byUser ? (report.failure == nil ? "left out by you" : "exclusion requested by you") : Self.reason(skip, profileNames: profileNames))
@@ -162,12 +158,12 @@ struct RouteReportDisplay: Equatable, Sendable {
 /// The ended attempt's route facts, plus the cleanup warning when the
 /// helper lease was not confirmed removed.
 struct EndedRouteDisplay: Equatable, Sendable {
-    let report: RouteReportDisplay?
+    let cards: RouteCardsDisplay?
     /// Nil once cleanup is confirmed.
     let cleanupWarning: String?
 
     init(_ summary: EndedNetworkSummary, profileNames: [ProfileID: String] = [:]) {
-        report = summary.report.map { RouteReportDisplay($0, ended: true, profileNames: profileNames) }
+        cards = summary.report.map { RouteCardsDisplay(ended: $0, profileNames: profileNames) }
         cleanupWarning = Self.cleanupWarning(summary)
     }
 

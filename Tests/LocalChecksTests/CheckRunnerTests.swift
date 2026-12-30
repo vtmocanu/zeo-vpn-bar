@@ -102,7 +102,7 @@ struct CheckRunnerTests {
         let check = try connectCheck()
         await runner.use([check, try connectCheck(Self.host(2), id: check.id)])
         #expect(await Self.all(runner, [check]) == [.cancelled])
-        let tooMany = try (1...17).map { try connectCheck(Self.host($0)) }
+        let tooMany = try (1...CheckRunner.maximumChecks + 1).map { try connectCheck(Self.host($0)) }
         await runner.use(tooMany)
         #expect(await Self.all(runner, tooMany).allSatisfy { $0 == .cancelled })
         #expect(await runner.load == (0, 0))

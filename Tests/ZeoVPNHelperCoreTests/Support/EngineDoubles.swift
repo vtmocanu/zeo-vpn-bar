@@ -220,6 +220,19 @@ final class FakeAddressTable: InterfaceAddressTable, @unchecked Sendable {
     }
 }
 
+final class FakeNetworkServices: NetworkServiceReader, @unchecked Sendable {
+    let lock = NSLock()
+    /// Written only inside `lock`.
+    var addressSet: Set<IPAddressLiteral> = []
+    var failure: NetworkServiceAddresses.Unreadable?
+
+    func addresses() throws(NetworkServiceAddresses.Unreadable) -> Set<IPAddressLiteral> {
+        let (addresses, failure) = lock.withLock { (addressSet, self.failure) }
+        if let failure { throw failure }
+        return addresses
+    }
+}
+
 final class FakeDirectory: EngineIdentityDirectory, @unchecked Sendable {
     let lock = NSLock()
     var answers: [UInt32: IdentityRecordLookup] = [:]
@@ -571,6 +584,7 @@ struct EngineHarness {
     let staging = FakeStaging()
     let interfaces = FakeInterfaces()
     let addresses = FakeAddressTable()
+    let services = FakeNetworkServices()
     let directory = FakeDirectory()
     let channels = FakeChannels()
     let processes: FakeProcesses
@@ -598,6 +612,7 @@ struct EngineHarness {
         environment.routes = routes
         environment.interfacePresence = presence
         environment.networkSnapshot = snapshot
+        environment.networkServices = services
         if let now { environment.now = now }
         return environment
     }
@@ -643,6 +658,7 @@ func startRequest(
 
 func metadata(
     ipv4 address: String = "198.51.100.10",
+    ipv6: String? = nil,
     dns: [String] = ["198.51.100.53"],
     gateway: IPAddressLiteral = fixtureGateway
 ) throws -> EngineNetworkMetadata {
@@ -651,7 +667,7 @@ func metadata(
             address: IPAddressLiteral(rawValue: address)!,
             netmask: IPAddressLiteral(rawValue: "255.255.255.0")!
         ),
-        ipv6: nil,
+        ipv6: try ipv6.map { try IPv6Assignment(address: IPAddressLiteral(rawValue: $0)!, prefixLength: 64) },
         mtu: 1_400,
         dnsServers: dns.map { IPAddressLiteral(rawValue: $0)! },
         defaultDomain: nil,

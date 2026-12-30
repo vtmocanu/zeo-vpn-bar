@@ -4,7 +4,7 @@ import PrivilegedIPC
 import VPNCore
 
 /// Identifies the connection whose router started an engine.
-struct EngineConnectionToken: Hashable, Sendable {
+public struct EngineConnectionToken: Hashable, Sendable {
     private let id = UUID()
     /// The client's effective user, as the kernel reported it for the
     /// accepted connection; nil when unknown.

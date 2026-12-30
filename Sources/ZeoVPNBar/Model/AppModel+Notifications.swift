@@ -135,6 +135,12 @@ extension AppModel {
         await changeLocalPreferences { try await $0.setAppPreference(preference, to: value) }
     }
 
+    /// Stores the schedule that a new check starts with. Checks that exist
+    /// keep theirs. Returns why it was refused, if it was.
+    func setNewCheckSchedule(_ schedule: CheckDefinition.Schedule?) async -> UIMessage? {
+        await changeLocalPreferences { try await $0.setNewCheckSchedule(schedule) }
+    }
+
     /// A click on a notification only navigates: to the profile's current
     /// state or the checks, or to the window alone when the notification is an
     /// old one.
