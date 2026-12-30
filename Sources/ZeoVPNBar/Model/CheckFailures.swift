@@ -10,17 +10,18 @@ struct CheckFailure: Hashable, Sendable {
 
 /// Which checks are failing, from the results of the scheduled runs. A check
 /// starts failing when two in a row failed, and stops when two in a row passed.
-struct CheckFailures: Equatable, Sendable {
-    private struct Row: Equatable {
+struct CheckFailures: Sendable {
+    private struct Row {
         let check: CheckDefinition
         var newest: UInt64 = 0
         var verdict = CheckVerdict.pass
         /// The last results in a row with that verdict, as many as are needed.
         var latest: [UInt64] = []
         var failure: CheckFailure?
-        /// The older of the last two failed results in a row, which the failure
-        /// rests on.
-        var basis: UInt64 = 0
+        /// The older result of the two that confirmed the failure.
+        var start: UInt64 = 0
+        /// The last two failed results in a row.
+        var lastFailed: (older: UInt64, newer: UInt64) = (0, 0)
     }
 
     private static let needed = 2
@@ -37,12 +38,17 @@ struct CheckFailures: Equatable, Sendable {
     mutating func forget(_ id: CheckID) { rows[id] = nil }
 
     /// The check was skipped: no result from before it counts any more. It can
-    /// arrive late or twice; later results and what they confirmed stay.
+    /// arrive late or twice; later results and what they confirmed stay. A
+    /// failure from before it that later results confirm again is a new one.
     mutating func skip(_ check: CheckDefinition, number: UInt64) {
         var row = rows[check.id].flatMap { $0.check == check ? $0 : nil } ?? Row(check: check)
         row.newest = max(row.newest, number)
         row.latest.removeAll { $0 < number }
-        if row.basis < number { row.failure = nil }
+        if row.failure != nil, row.start < number {
+            let isFailingAgain = row.lastFailed.older > number
+            row.failure = isFailingAgain ? CheckFailure(check: check.id, result: row.lastFailed.newer) : nil
+            row.start = row.lastFailed.older
+        }
         rows[check.id] = row
     }
 
@@ -59,8 +65,11 @@ struct CheckFailures: Equatable, Sendable {
             switch verdict {
             case .pass: row.failure = nil
             case .failed:
-                row.failure = row.failure ?? CheckFailure(check: check.id, result: result.number)
-                row.basis = row.latest[0]
+                row.lastFailed = (row.latest[0], result.number)
+                if row.failure == nil {
+                    row.failure = CheckFailure(check: check.id, result: result.number)
+                    row.start = row.latest[0]
+                }
             }
         }
         rows[check.id] = row

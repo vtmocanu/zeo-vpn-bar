@@ -262,7 +262,11 @@ struct VPNChecksTests {
         #expect(try Self.failures(after: [.result(6), .result(7), .skip(5)])?.result == 7)
         #expect(try Self.failures(after: [.result(6), .result(7), .result(-8), .skip(5)])?.result == 7)
         // Late, with failures on both sides.
-        #expect(try Self.failures(after: [.result(1), .result(2), .result(6), .result(7), .skip(5)])?.result == 2)
+        // The later ones are a new failure, to notify about again.
+        let both: [Event] = [.result(1), .result(2), .result(6), .result(7), .skip(5)]
+        #expect(try Self.failures(after: both)?.result == 7)
+        #expect(try Self.failures(after: both + [.skip(5)])?.result == 7)
+        #expect(try Self.failures(after: both + [.result(8), .skip(5)])?.result == 7)
         #expect(try Self.failures(after: [.result(1), .result(2), .result(6), .skip(5)]) == nil)
         // Late, between the two.
         #expect(try Self.failures(after: [.result(4), .result(6), .skip(5)]) == nil)
