@@ -13,9 +13,14 @@ import VPNCore
 @MainActor
 struct ReadmeRenderTests {
     /// Draws its controls as the window in front does. It is never shown.
+    /// Without the four `@objc` answers a switch that is on comes out grey.
     private final class FrontWindow: NSWindow {
         override var isKeyWindow: Bool { true }
         override var isMainWindow: Bool { true }
+        @objc(hasKeyAppearance) var drawsAsKey: Bool { true }
+        @objc(hasMainAppearance) var drawsAsMain: Bool { true }
+        @objc(_hasActiveAppearance) var drawsAsActive: Bool { true }
+        @objc(_hasActiveControls) var drawsActiveControls: Bool { true }
     }
 
     @Test("the popover below its icon, and the main window, with profiles in different states")
@@ -26,7 +31,8 @@ struct ReadmeRenderTests {
         defer { try? FileManager.default.removeItem(at: h.base) }
         let states: [ProfileRuntimeState] = [
             .connected(T.attempt), .waitingForAuthentication(T.attempt, .engineChallenge(try GatewayChallengeUITests.form())),
-            .failed(.gatewayUnreachable), .disconnected,
+            // Not `.disconnected`: its grey ring comes out white in the sidebar.
+            .failed(.gatewayUnreachable), .connecting(T.attempt),
         ]
         for (profile, state) in zip(profiles, states) { h.model.runtimeStates[profile.id] = state }
         h.model.connectionDetails[profiles[0].id] = try T.details()
