@@ -114,9 +114,9 @@ struct HonestyAndHygieneTests {
     /// The one view line that binds a stored name without rendering it.
     private static let editorNameBinding = #"TextField("Name", text: $editor.draft.displayName)"#
 
-    /// A button style's own label. Alone on its line it is a view, so it cannot
-    /// be a stored text; the texts in it are checked where the button is made.
-    private static let buttonStyleLabel = "configuration.label"
+    /// The label of the popover's button style, a view and no stored text. The
+    /// scan knows no types, so only that file may have this line.
+    private static let buttonStyleLabel = (path: "Views/PopoverSmallButtonStyle.swift", line: "configuration.label")
 
     /// A view line that shows a stored name or label without the sanitizer.
     private static func rendersUnsanitizedText(_ path: String, _ text: String) -> Bool {
@@ -126,7 +126,7 @@ struct HonestyAndHygieneTests {
             return !captures(storedText, in: line).isEmpty
                 && !line.contains("DisplayText.sanitize(")
                 && line.trimmingCharacters(in: .whitespaces) != editorNameBinding
-                && line.trimmingCharacters(in: .whitespaces) != buttonStyleLabel
+                && (path, line.trimmingCharacters(in: .whitespaces)) != buttonStyleLabel
         }
     }
 
@@ -283,6 +283,11 @@ struct HonestyAndHygieneTests {
         }
         #expect(Self.violations(["Views/Planted.swift": "Text(verbatim: DisplayText.sanitize(slot.label))"]) == [])
         #expect(Self.violations(["Views/Planted.swift": "    " + Self.editorNameBinding]) == [])
+        let label = Self.buttonStyleLabel
+        #expect(Self.violations([label.path: "    " + label.line]) == [])
+        for (path, line) in [("Views/Planted.swift", label.line), (label.path, "Text(\(label.line))"), (label.path, "Text(slot.label)")] {
+            #expect(Self.violations([path: line]) == ["\(path): unsanitized stored text in a view"])
+        }
         #expect(Self.violations(["Model/Planted.swift": "namesSeen[profile.id] = profile.displayName"]) == [])
         #expect(Self.violations(["Views/Planted.swift": "@State private var entry = \"\"\nSecureField(text: $entry)"]) == [])
     }
