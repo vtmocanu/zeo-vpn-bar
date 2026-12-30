@@ -31,8 +31,10 @@ struct ConcurrentProfilesTests {
         let backend = InMemoryCredentialBackend()
         let credentials = CredentialStore(backend: backend)
         let descriptor = try CredentialSlotDescriptor(id: OpenConnectAdapter.loginPassword, kind: .password, persistencePolicy: .allowed, label: "Password")
-        try await credentials.save(profileID: a.id, descriptor: descriptor, secret: SecretBytes(copying: Array("sentinel-profile-a".utf8)))
-        try await credentials.save(profileID: b.id, descriptor: descriptor, secret: SecretBytes(copying: Array("sentinel-profile-b".utf8)))
+        try await credentials.save(profileID: a.id, descriptor: descriptor, binding: CredentialBinding(profile: a),
+                                   secret: SecretBytes(copying: Array("sentinel-profile-a".utf8)))
+        try await credentials.save(profileID: b.id, descriptor: descriptor, binding: CredentialBinding(profile: b),
+                                   secret: SecretBytes(copying: Array("sentinel-profile-b".utf8)))
         let fixture = try DriverFixture.shared.get()
         let adapter = OpenConnectAdapter(profileStore: store, paths: paths, launcher: fixture.scripted)
         let engine = EngineRecorder()

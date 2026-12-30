@@ -106,7 +106,7 @@ struct CredentialJourneyAcceptanceTests {
         second.inject(EngineEvent(attemptID: a1, kind: .authenticated))
         second.inject(EngineEvent(attemptID: AttemptID(), kind: .authenticated))
         #expect(await Acceptance.holds { world.stored(Acceptance.idA) == Acceptance.savedA })
-        #expect(try await world.credentials.currentState(profileID: Acceptance.idA, slotID: Acceptance.loginPassword)
+        #expect(try await world.credentials.currentState(profileID: Acceptance.idA, slotID: Acceptance.loginPassword, binding: world.binding(Acceptance.idA))
             == .pendingReplacement)
 
         second.emit(.authenticated)
@@ -159,7 +159,7 @@ struct CredentialJourneyAcceptanceTests {
         world.backend.setWriteFailure(nil)
 
         #expect(await world.state(Acceptance.idA) == .disconnected)
-        #expect(try await world.credentials.currentState(profileID: Acceptance.idA, slotID: Acceptance.loginPassword) == .saved)
+        #expect(try await world.credentials.currentState(profileID: Acceptance.idA, slotID: Acceptance.loginPassword, binding: world.binding(Acceptance.idA)) == .saved)
         #expect(world.stored(Acceptance.idA) == Acceptance.savedA)
         let retry = await Acceptance.runtimeError {
             try await world.coordinator.retryCredentialPersistence(profileID: Acceptance.idA, attemptID: a)
@@ -186,7 +186,7 @@ struct CredentialJourneyAcceptanceTests {
 
         #expect(world.backend.itemCount == 0)
         #expect(world.writes().isEmpty)
-        #expect(try await world.credentials.currentState(profileID: Acceptance.idA, slotID: Acceptance.loginPassword) == .absent)
+        #expect(try await world.credentials.currentState(profileID: Acceptance.idA, slotID: Acceptance.loginPassword, binding: world.binding(Acceptance.idA)) == .absent)
     }
 
     @Test("remembering a forbidden slot is refused and nothing is staged or written")
@@ -199,7 +199,7 @@ struct CredentialJourneyAcceptanceTests {
         let refused = await Acceptance.runtimeError { try await submit(world, a, Acceptance.replacementA, remember: true) }
         #expect(refused == .runtime(.persistenceForbidden))
         #expect(await world.state(Acceptance.idA) == .waitingForAuthentication(a, .credentials([Acceptance.loginPassword])))
-        #expect(try await world.credentials.currentState(profileID: Acceptance.idA, slotID: Acceptance.loginPassword) == .absent)
+        #expect(try await world.credentials.currentState(profileID: Acceptance.idA, slotID: Acceptance.loginPassword, binding: world.binding(Acceptance.idA)) == .absent)
         #expect(world.writes().isEmpty)
     }
 

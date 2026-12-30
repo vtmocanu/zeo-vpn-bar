@@ -174,10 +174,19 @@ struct RuntimeHarness {
         )
     }
 
-    /// Saves a remembered credential directly into the fake Keychain.
+    /// The binding of the stored profile, or of a fixture once it is deleted.
+    func binding(_ id: ProfileID) async throws -> CredentialBinding {
+        if let profile = try await profileStore.profile(id: id) { return CredentialBinding(profile: profile) }
+        return CredentialBinding(profile: try RuntimeFixtures.profile(id, name: RuntimeFixtures.nameA))
+    }
+
+    /// Saves a remembered credential directly into the fake Keychain, for the
+    /// servers of the stored profile.
     func saveCredential(_ bytes: [UInt8], profileID: ProfileID, slot: CredentialSlotID) async throws {
         let descriptor = try CredentialSlotDescriptor(id: slot, kind: .password, persistencePolicy: .allowed, label: "Secret")
-        try await credentialStore.save(profileID: profileID, descriptor: descriptor, secret: SecretBytes(copying: bytes))
+        try await credentialStore.save(
+            profileID: profileID, descriptor: descriptor, binding: binding(profileID), secret: SecretBytes(copying: bytes)
+        )
     }
 
     /// Waits (real time) until the coordinator reports a state matching `match`.

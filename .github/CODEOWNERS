@@ -1,4 +1,9 @@
-# Changes to these paths need the owner's review: they run as root, decide what
+# Every change needs the owner's review. For a file, only the last matching line
+# counts, so every line below must name an owner too: a line without one would
+# remove the review for its paths.
+* @vtmocanu
+
+# These paths matter most: they run as root, decide what
 # runs as root, or change the checks themselves. This file is covered by /.github/.
 /.github/ @vtmocanu
 /Scripts/ @vtmocanu

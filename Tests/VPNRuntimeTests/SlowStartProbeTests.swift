@@ -29,6 +29,7 @@ func anAttemptEndedDuringAStartingEngineKeepsItsCredentialsUntilStartReturns() a
     try await credentialStore.save(
         profileID: profile.id,
         descriptor: descriptor,
+        binding: CredentialBinding(profile: profile),
         secret: SecretBytes(copying: RuntimeFixtures.secretA)
     )
 

@@ -33,6 +33,13 @@ import FixtureDNSRecord
 /// lease that owns an engine is removed only after the engine is gone:
 /// removal, recovery and unregister start the stop and answer a retryable
 /// failure meanwhile, without waiting under the lock.
+///
+/// Ownership is memory-only. The connection that created a lease, or later
+/// started its engine, owns it until that connection ends; a restored lease
+/// has no owner. While a lease has an owner, no other connection can recover
+/// it or begin an unregister. A complete unregister belongs to its connection
+/// in the same way, so no other one can reopen the helper just before the
+/// service is unregistered.
 public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHealthProviding, @unchecked Sendable {
     /// The single compiled-in storage root.
     static let productionRoot = "/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar.helper"
@@ -49,6 +56,12 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         var verifier: CapabilityVerifier?
         /// The journaled engine record, when the lease owns an engine.
         var engine: LeaseJournalSnapshot.Engine?
+        /// The live connection this lease belongs to; `nil` once it ended.
+        var owner: EngineConnectionToken?
+
+        func isOwnedByOther(than connection: EngineConnectionToken) -> Bool {
+            owner.map { $0 != connection } ?? false
+        }
     }
 
     private enum RemovalOutcome {
@@ -70,6 +83,8 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
     private var degradation: Degradation?
     private var mode: LeaseJournalSnapshot.Mode = .active
     private var leases: [TrackedLease] = []
+    /// The live connection whose unregister cleanup answered `complete`.
+    private var unregisterOwner: EngineConnectionToken?
     private var tombstones: [LeaseJournalSnapshot.Tombstone] = []
     private var quarantinedIdentities: [UInt32] = []
     /// Engines whose teardown or protection cleanup is unproven, by lease
@@ -82,16 +97,6 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         !cleanupPending.isEmpty
         #else
         false
-        #endif
-    }
-    /// Route-slice builds re-check the mode under the reservation lock, so
-    /// an unregister that begins after the lease check still refuses the
-    /// engine. Other builds keep the existing behaviour.
-    private static var reservationIgnoresMode: Bool {
-        #if ZEOVPN_ROUTE_SLICE
-        false
-        #else
-        true
         #endif
     }
     private static func pendingKey(_ leaseID: LeaseID, _ attemptID: AttemptID) -> String { leaseID.rawValue + "|" + attemptID.rawValue }
@@ -247,26 +252,27 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         operation: PrivilegedIPCOperation,
         payload: JSONValue,
         requestID: RequestID,
-        negotiatedVersion: UInt16
+        negotiatedVersion: UInt16,
+        connection: EngineConnectionToken
     ) -> ResponseBody {
         lock.lock()
         defer { lock.unlock() }
         do {
             switch operation {
             case .leaseCreate:
-                return try create(RequestPayloadDecoders.decodeLeaseCreate(payload))
+                return try create(RequestPayloadDecoders.decodeLeaseCreate(payload), connection: connection)
             case .leaseQuery:
                 return try query(RequestPayloadDecoders.decodeLeaseQuery(payload))
             case .leaseRemove:
                 return try remove(RequestPayloadDecoders.decodeLeaseRemove(payload))
             case .leaseRecover:
-                return try recover(RequestPayloadDecoders.decodeLeaseRecover(payload))
+                return try recover(RequestPayloadDecoders.decodeLeaseRecover(payload), connection: connection)
             case .lifecycleBeginUnregister:
                 _ = try RequestPayloadDecoders.decodeBeginUnregister(payload)
-                return beginUnregister()
+                return beginUnregister(connection: connection)
             case .lifecycleCancelUnregister:
                 _ = try RequestPayloadDecoders.decodeCancelUnregister(payload)
-                return cancelUnregister()
+                return cancelUnregister(connection: connection)
             case .negotiate, .health, .engineStart, .engineStatus, .engineStop, .error:
                 // Unreachable through the router: native and engine operations
                 // are never routed here.
@@ -279,9 +285,18 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         }
     }
 
+    public func connectionEnded(_ connection: EngineConnectionToken) {
+        lock.lock()
+        defer { lock.unlock() }
+        for index in leases.indices where leases[index].owner == connection {
+            leases[index].owner = nil
+        }
+        if unregisterOwner == connection { unregisterOwner = nil }
+    }
+
     // MARK: lease.create
 
-    private func create(_ request: LeaseCreateRequest) -> ResponseBody {
+    private func create(_ request: LeaseCreateRequest, connection: EngineConnectionToken) -> ResponseBody {
         guard let store = operationalStore() else { return failure(.quiescing) }
         guard mode == .active else { return failure(.quiescing) }
 
@@ -312,7 +327,8 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
             profileID: request.profileID,
             createOperationID: request.operationID,
             phase: .active,
-            verifier: verifier
+            verifier: verifier,
+            owner: connection
         ))
         guard persist(store) else {
             leases.removeLast()
@@ -332,7 +348,8 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
                     profileID: request.profileID,
                     createOperationID: request.operationID,
                     phase: .active,
-                    verifier: nil
+                    verifier: nil,
+                    owner: connection
                 ), at: index)
             }
             return failure(.internalFailure)
@@ -389,10 +406,13 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
 
     // MARK: lease.recover
 
-    private func recover(_ request: LeaseRecoverRequest) -> ResponseBody {
+    private func recover(_ request: LeaseRecoverRequest, connection: EngineConnectionToken) -> ResponseBody {
         guard let store = operationalStore() else { return failure(.quiescing) }
         if let lease = leases.first(where: { $0.createOperationID == request.operationID }) {
             guard lease.profileID == request.profileID else { return failure(.conflict) }
+            // Retryable: the caller's cleanup stays owed until the owner's
+            // connection ended.
+            guard !lease.isOwnedByOther(than: connection) else { return failure(.internalFailure) }
             switch remove(leaseID: lease.leaseID, in: store) {
             case .removed:
                 return success(PayloadEncoders.leaseRecoverResultPayload(LeaseRecoverResult(outcome: .removed)))
@@ -420,7 +440,7 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
 
     // MARK: lifecycle
 
-    private func beginUnregister() -> ResponseBody {
+    private func beginUnregister(connection: EngineConnectionToken) -> ResponseBody {
         let store: LeaseStore
         switch degradation {
         case .unverifiableStore:
@@ -442,6 +462,15 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
             guard let operational = self.store else { return failure(.internalFailure) }
             store = operational
         }
+
+        // Refused before anything changes while another live connection owns a
+        // lease or a finished unregister.
+        guard !leases.contains(where: { $0.isOwnedByOther(than: connection) }),
+              unregisterOwner == nil || unregisterOwner == connection
+        else {
+            return failure(.conflict)
+        }
+        unregisterOwner = nil
 
         // Quiesce in memory first so no create can slip in, then persist before
         // any cleanup. A failed persist stays quiesced and cleans nothing.
@@ -471,6 +500,7 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
                 failures.append(LeaseCleanupResult(leaseID: leaseID, outcome: .failed(code)))
             }
         }
+        if failures.isEmpty { unregisterOwner = connection }
         // Failures first so a truncated report still shows every reason the
         // outcome is partial.
         return unregisterResult(Array((failures + cleaned).prefix(Self.maximumLeases)))
@@ -486,16 +516,18 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         return success(PayloadEncoders.beginUnregisterResultPayload(result))
     }
 
-    private func cancelUnregister() -> ResponseBody {
+    private func cancelUnregister(connection: EngineConnectionToken) -> ResponseBody {
         guard let store = operationalStore(), !trustedCleanupPending else { return failure(.quiescing) }
         guard mode == .quiescing else {
             return success(PayloadEncoders.cancelUnregisterResultPayload(CancelUnregisterResult(outcome: .alreadyActive)))
         }
+        guard unregisterOwner == nil || unregisterOwner == connection else { return failure(.conflict) }
         mode = .active
         guard persist(store) else {
             mode = .quiescing
             return failure(.internalFailure)
         }
+        unregisterOwner = nil
         return success(PayloadEncoders.cancelUnregisterResultPayload(CancelUnregisterResult(outcome: .active)))
     }
 
@@ -673,6 +705,19 @@ extension LeaseCoordinator: EngineLeaseLedger {
         return .valid(acceptingStarts: mode == .active && !trustedCleanupPending)
     }
 
+    func claimLease(profileID: ProfileID, leaseID: LeaseID, for connection: EngineConnectionToken) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard operationalStore() != nil, mode == .active, !trustedCleanupPending,
+              let index = leases.firstIndex(where: { $0.leaseID == leaseID }),
+              leases[index].profileID == profileID, leases[index].phase == .active
+        else {
+            return false
+        }
+        leases[index].owner = connection
+        return true
+    }
+
     func occupiedEngineResources() -> (units: Set<Int>, identities: Set<UInt32>) {
         lock.lock()
         defer { lock.unlock() }
@@ -686,7 +731,7 @@ extension LeaseCoordinator: EngineLeaseLedger {
     func reserveEngine(_ intent: EngineIntent) -> EngineReservation {
         lock.lock()
         defer { lock.unlock() }
-        guard let store = operationalStore(), !trustedCleanupPending, Self.reservationIgnoresMode || mode == .active,
+        guard let store = operationalStore(), !trustedCleanupPending, mode == .active,
               let index = leases.firstIndex(where: { $0.leaseID == intent.leaseID }),
               leases[index].phase == .active
         else {
