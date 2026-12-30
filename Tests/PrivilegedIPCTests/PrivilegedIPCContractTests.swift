@@ -297,6 +297,74 @@ func codeRequirementsFreezeBilateralIdentifiersAndHardeningClauses() throws {
     }
 }
 
+private func expandedClientRequirement(appIdentifier: String) -> String {
+    PeerCodeSigningRequirements.authorizedClientTemplate
+        .replacingOccurrences(of: PeerCodeSigningRequirements.developmentTeamBuildSetting, with: "ABCDE12345")
+        .replacingOccurrences(
+            of: "\"\(PeerCodeSigningRequirements.appIdentifier)\"",
+            with: "\"\(appIdentifier)\""
+        )
+}
+
+@Test(arguments: [
+    "io.github.vtmocanu.zeo-vpn-bar", "com.example.my-zeo", "Com.Example.Zeo2",
+    "a." + String(repeating: "b", count: 153),
+])
+func clientRequirementAcceptsExactlyOneAppIdentifier(identifier: String) throws {
+    let value = expandedClientRequirement(appIdentifier: identifier)
+    #expect(value.contains("identifier \"\(identifier)\" and certificate leaf[subject.OU] = \"ABCDE12345\""))
+    #expect(try PeerCodeSigningRequirements.validateExpandedClientRequirement(value).value == value)
+}
+
+@Test(arguments: [
+    "", "single", ".com.example", "com.example.", "com..example", "-com.example", "com-.example", "com.-example",
+    "com.example-", "com.example.a b", "com.example.*", "com.example_zeo", "com.exämple.zeo", "com.example\nzeo",
+    "$(ZEO_APP_BUNDLE_IDENTIFIER)", "a." + String(repeating: "b", count: 154),
+    "io.github.vtmocanu.zeo-vpn-bar.helper", "io.github.vtmocanu.zeo-vpn-bar.openconnect-runner",
+    "io.github.vtmocanu.zeo-vpn-bar.cli", "io.github.vtmocanu.zeo-vpn-bar.other",
+    "IO.github.vtmocanu.zeo-vpn-bar", "IO.GITHUB.vtmocanu.zeo-vpn-bar.helper",
+])
+func clientRequirementRefusesAppIdentifier(identifier: String) {
+    #expect(throws: PeerCodeSigningRequirementError.invalidAppIdentifier) {
+        try PeerCodeSigningRequirements.validateExpandedClientRequirement(
+            expandedClientRequirement(appIdentifier: identifier)
+        )
+    }
+}
+
+@Test
+func clientRequirementRefusesAddedOrWeakenedClauses() {
+    let valid = expandedClientRequirement(appIdentifier: "com.example.my-zeo")
+    let changed = [
+        expandedClientRequirement(appIdentifier: "com.example.my-zeo\" or identifier \"com.example.other"),
+        valid + " or identifier \"com.example.other\"",
+        "identifier \"com.example.other\" or " + valid,
+        valid.replacingOccurrences(of: "anchor apple generic and ", with: ""),
+        valid.replacingOccurrences(of: " and ! entitlement[\"com.apple.security.get-task-allow\"] exists", with: ""),
+        valid + " ",
+    ]
+    for value in changed {
+        #expect(throws: PeerCodeSigningRequirementError.unexpectedRequirement) {
+            try PeerCodeSigningRequirements.validateExpandedClientRequirement(value)
+        }
+    }
+    #expect(throws: PeerCodeSigningRequirementError.invalidTeamID) {
+        try PeerCodeSigningRequirements.validateExpandedClientRequirement(
+            valid.replacingOccurrences(of: "ABCDE12345", with: "abcde12345")
+        )
+    }
+}
+
+@Test
+func helperRequirementKeepsItsFixedIdentifier() {
+    #expect(throws: PeerCodeSigningRequirementError.unexpectedRequirement) {
+        try PeerCodeSigningRequirements.validateExpandedRequirement(
+            expandedClientRequirement(appIdentifier: "com.example.my-zeo"),
+            template: PeerCodeSigningRequirements.authorizedHelperTemplate
+        )
+    }
+}
+
 @Test
 func bundleRequirementLoaderUsesValidatedInfoValues() throws {
     let fixtureTeamID = "ABCDE12345"

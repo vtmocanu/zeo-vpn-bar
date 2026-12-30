@@ -41,6 +41,12 @@ expect_rejected() {
         || fail "$label failed outside the expected assertion: $(cat "$log")"
 }
 
+# Another app identifier is refused unless the signed mode names it.
+other_app="$temp_dir/OtherIdentifier.app"
+cp -R "$app" "$other_app"
+/usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier com.example.my-zeo' "$other_app/Contents/Info.plist"
+expect_rejected "$other_app" 'app bundle identifier is incorrect' 'an unconfigured app identifier'
+
 daemon_plist_path='Contents/Library/LaunchDaemons/io.github.vtmocanu.zeo-vpn-bar.helper.plist'
 environment_app="$temp_dir/Environment.app"
 cp -R "$app" "$environment_app"

@@ -57,6 +57,7 @@ cp -P "$signing" "$snapshot"
 [[ -f "$snapshot" && ! -L "$snapshot" ]] || fail 'the local signing copy is not a regular file'
 values="$("$script_dir/check-live-app-snapshot.sh" --signing-values "$snapshot")" || fail 'invalid local signing grammar'
 team="$(sed -n 1p <<<"$values")"; current="$(sed -n 2p <<<"$values")"
+identifier="$("$script_dir/check-live-app-snapshot.sh" --app-identifier "$snapshot")" || fail 'invalid local app identifier'
 [[ "$team" =~ ^[A-Z0-9]{10}$ && -n "$current" ]] || fail 'local signing values are invalid'
 mkdir "$temporary/source"
 git -C "$root" archive HEAD | tar -x -C "$temporary/source"
@@ -74,6 +75,7 @@ xcodebuild \
     build 2>&1 | (set -C; cat >"$log") || true
 
 source "$script_dir/app-integration-provisioning.sh"
+[[ -z "$identifier" ]] || select_app_identifier "$identifier"
 # A profile is usable only if it authorizes a valid local Apple Development
 # identity of this team, as the signing validator requires.
 mkdir "$temporary/identities"

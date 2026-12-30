@@ -1,0 +1,128 @@
+# Build Zeo with your own Apple account
+
+There is no ready download of Zeo VPN Bar yet. To use it for real connections, you build it on your own Mac and sign it with your own Apple account. A free account is enough by design.
+
+The project's own builds are made this way with the project's account. **The steps with another account and another app identifier have not been tried yet.** Steps that rest on Apple's documentation or on our reading of the code are marked "not tried". If one of them fails, please open an issue.
+
+## Know this first
+
+- **A free Apple account means building again every 7 days.** Apple's permission for the app (its provisioning profile) then ends, and macOS no longer starts the app. See [Every 7 days, and to update](#every-7-days-and-to-update).
+- **The app is for the Mac that built it.** Do not pass it on to others.
+- **One Zeo per Mac.** The helper's name, the profile folder and the folder for the `zeovpn` tool are the same in every build. Do not run two copies.
+- **A normal build does not apply the VPN's routes or DNS.** It brings the tunnel up and shows what the gateway sent. A route build applies routes too. For DNS it also needs an approval by an administrator, and there is no guide for that yet.
+- **The helper runs as root.** Read what you build, and build only commits from this repository's `main` branch.
+
+## What you need
+
+- everything under [Requirements](installation.md#requirements): Xcode, `devbox`, and Rosetta 2 on Apple Silicon
+- an Apple account, added in Xcode under Settings > Accounts
+- an Apple Development certificate: in the same place, Manage Certificates, then add "Apple Development"
+- an administrator's password on this Mac, to approve the helper
+
+## 1. Get the source
+
+```bash
+git clone https://github.com/vtmocanu/zeo-vpn-bar.git
+cd zeo-vpn-bar
+devbox install
+export PATH="$PWD/.devbox/nix/profile/default/bin:$PATH"
+```
+
+## 2. Name your team and your app
+
+All your own values go into one file, which Git ignores:
+
+```bash
+cp Configurations/LocalSigning.xcconfig.example Configurations/LocalSigning.xcconfig
+```
+
+Edit `Configurations/LocalSigning.xcconfig` so that it has these three lines:
+
+```
+DEVELOPMENT_TEAM = ABCDE12345
+ZEO_APP_PROVISIONING_PROFILE = 11111111-2222-3333-4444-555555555555
+ZEO_APP_BUNDLE_IDENTIFIER = com.example.my-zeo
+```
+
+- `DEVELOPMENT_TEAM` is your team's 10 characters. This command shows them after `OU=`. The characters in brackets after your name are a different number.
+
+  ```bash
+  security find-certificate -c "Apple Development" -p | openssl x509 -noout -subject
+  ```
+
+- `ZEO_APP_PROVISIONING_PROFILE` can keep the example value for now. Step 3 fills it in.
+- `ZEO_APP_BUNDLE_IDENTIFIER` is the name of your app at Apple. Choose one that nobody else uses, for example your own domain backwards. Allowed are letters, digits, hyphens and dots, in two parts or more. Names that begin with `io.github.vtmocanu.zeo-vpn-bar` belong to this project. Keep your choice: with a free account Apple limits how many names you can register.
+
+Only the app gets your identifier. The helper, the OpenConnect runner and the `zeovpn` tool keep their names, because they need no permission from Apple. The checks between them are the same as in the project's own builds: your helper accepts only an app with exactly your identifier, signed by your team, and your app accepts only a helper signed by your team.
+
+## 3. Get the permission from Apple
+
+```bash
+task app:renew-profile UPDATE=1
+```
+
+Xcode asks Apple for the profile, and the task writes its number into your file.
+
+If it finds no valid profile, look into `.build/profile-renewal/xcodebuild.log`. On a new account, Apple may not know this Mac yet. This command asks Xcode to register it with your account (not tried). It may end with an error after that; then run the task above again.
+
+```bash
+xcodebuild -project ZeoVPNBar.xcodeproj -scheme ZeoVPNBar-SignedIntegration \
+  -configuration Integration -destination 'platform=macOS' -derivedDataPath .build/register-mac \
+  -allowProvisioningUpdates -allowProvisioningDeviceRegistration build
+```
+
+## 4. Build
+
+```bash
+export ZEOVPN_LIVE_SHA="$(git rev-parse HEAD)"
+export ZEOVPN_LIVE_RUN="run-$(date +%Y%m%d-%H%M)"
+task app:build-live
+```
+
+The first build takes longer, because it also builds OpenConnect. For a route build, put `ZEOVPN_ROUTE_SLICE=1` before `task`. The task checks the signatures, the identifiers and the profile, and stops if one does not fit. The finished app is here:
+
+```bash
+open ".build/live-app/$ZEOVPN_LIVE_SHA/$ZEOVPN_LIVE_RUN/DerivedData/Build/Products/Integration"
+```
+
+## 5. Install
+
+1. If a Zeo is already installed, [remove its helper first](#remove-the-helper).
+2. Copy `ZeoVPNBar.app` to `/Applications` and open it.
+3. In the main window, open Helper and choose Install Helper…. macOS asks an administrator to approve it in System Settings, under Login Items & Extensions.
+4. Go back to the app. If the helper is shown as paused, choose Resume Helper. That is normal after an earlier helper was removed.
+
+## Remove the helper
+
+Do this before you replace the app, change its identifier or team, or delete it.
+
+1. Disconnect every VPN in Zeo.
+2. With the **old** app still in its place, open Helper and choose Remove Helper. If the app says that a cleanup is not finished, finish that first.
+3. Check that the Helper page no longer shows a helper as installed.
+4. Turn off "Open Zeo VPN Bar when I log in" if it is on, and quit the app.
+5. Only now replace or delete the app.
+
+If the old app is deleted first, its helper can stay registered with macOS and keep running. An app with another team or identifier cannot use that helper, and that helper does not accept the app. This is safe, but you only see a helper that does not answer. Put the old app back and remove its helper there. If the old app no longer starts because its 7 days are over, build it again with the same identifier first.
+
+Removing the helper keeps its records in `/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar.helper`.
+
+## Every 7 days, and to update
+
+Remove the helper **before** the 7 days end, while the app still starts. Step 3 shows the date. Then:
+
+```bash
+git pull --ff-only          # only if you want the newest version
+task app:renew-profile UPDATE=1
+```
+
+Build again as in step 4 and install as in step 5. Profiles and saved passwords stay, as long as the team and the identifier stay the same.
+
+Do not go back to an older version after you used a newer one: the helper's records may then be too new for it.
+
+## When you change the identifier or the team
+
+[Remove the helper](#remove-the-helper) with the old app first. After that (not tried):
+
+- Your VPN profiles are still there.
+- Your saved passwords are not. macOS ties them to the identifier and the team, so you type them again.
+- macOS may ask again to approve the helper.

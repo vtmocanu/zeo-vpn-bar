@@ -62,6 +62,27 @@ mutate_profile 'not currently valid' -replace CreationDate -date 2099-01-01T00:0
 mutate_profile 'validity date is missing or invalid' -replace ExpirationDate -string 2099-01-01T00:00:00Z
 mutate_profile 'include the current Mac' -replace ProvisionedDevices -json '["22222222-1111-1111-1111-111111111111"]'
 mutate_profile 'private Keychain group' -replace Entitlements.keychain-access-groups -json '["ABCDE12345.*"]'
+# A builder's own app identifier: exactly that one name is then demanded.
+accept_identifier() { ( check_app_identifier "$1" ) || fail "rejected app identifier: $1"; }
+accept_identifier io.github.vtmocanu.zeo-vpn-bar
+accept_identifier com.example.my-zeo
+accept_identifier "a.$(printf 'b%.0s' {1..153})"
+for refused in '' single .com.example com.example. com..example -com.example com-.example com.-example com.example- \
+    'com.example.a b' 'com.example.*' 'com.example"' 'com.example" or identifier "com.example.other' \
+    $'com.example\nother' com.exämple.zeo com.example_zeo "a.$(printf 'b%.0s' {1..154})"; do
+    expect_failure 'app identifier is invalid' check_app_identifier "$refused"
+done
+for refused in io.github.vtmocanu.zeo-vpn-bar.helper io.github.vtmocanu.zeo-vpn-bar.openconnect-runner \
+    io.github.vtmocanu.zeo-vpn-bar.cli io.github.vtmocanu.zeo-vpn-bar.other \
+    IO.github.vtmocanu.zeo-vpn-bar IO.GITHUB.vtmocanu.zeo-vpn-bar.helper; do
+    expect_failure 'reserved for this project' check_app_identifier "$refused"
+done
+own_identifier() { select_app_identifier com.example.my-zeo; check_profile; }
+expect_failure 'exact app identifier' own_identifier
+plutil -replace 'Entitlements.com\.apple\.application-identifier' -string PREFIX1234.com.example.my-zeo "$APP_PROFILE_FIXTURE"
+( own_identifier ) || fail 'profile of the configured app identifier was rejected'
+expect_failure 'exact app identifier' check_profile
+cp "$temporary/original.plist" "$APP_PROFILE_FIXTURE"
 mv "$profile" "$temporary/profile.saved"
 expect_failure 'profile is not a regular file' check_profile
 ln -s "$temporary/profile.saved" "$profile"
@@ -174,6 +195,21 @@ expect_failure 'app signer differs from frozen configured team' verify_frozen
 printf 'DEVELOPMENT_TEAM = ABCDE12345\nZEO_APP_PROVISIONING_PROFILE = 99999999-2222-3333-4444-555555555555\n' >"$temporary/local.xcconfig"
 expect_failure 'UUID differs from selector' verify_frozen
 printf 'DEVELOPMENT_TEAM = ABCDE12345\nZEO_APP_PROVISIONING_PROFILE = 11111111-2222-3333-4444-555555555555\n' >"$temporary/local.xcconfig"
+# The signing file's identifier reaches the profile and entitlement checks.
+cp "$temporary/local.xcconfig" "$temporary/local.original"
+printf 'ZEO_APP_BUNDLE_IDENTIFIER = com.example.my-zeo\n' >>"$temporary/local.xcconfig"
+expect_failure 'exact app identifier' verify_frozen
+plutil -replace 'Entitlements.com\.apple\.application-identifier' -string PREFIX1234.com.example.my-zeo "$APP_PROFILE_FIXTURE"
+expect_failure 'app entitlement identifier differs from provisioning' verify_frozen
+plutil -replace 'com\.apple\.application-identifier' -string PREFIX1234.com.example.my-zeo "$APP_DISPATCH_ENTITLEMENTS"
+plutil -replace keychain-access-groups -json '["PREFIX1234.com.example.my-zeo"]' "$APP_DISPATCH_ENTITLEMENTS"
+if ! verify_frozen >"$temporary/result.log" 2>&1; then
+    cat "$temporary/result.log" >&2; fail 'valid frozen dispatch with a configured identifier rejected'
+fi
+cp "$temporary/local.original" "$temporary/local.xcconfig"
+expect_failure 'exact app identifier' verify_frozen
+cp "$temporary/original.plist" "$APP_PROFILE_FIXTURE"
+expect_failure 'app entitlement identifier differs from provisioning' verify_frozen
 printf 'ZEO_APP_PROVISIONING_PROFILE = 11111111-2222-3333-4444-555555555555\n' >>"$temporary/local.xcconfig"
 expect_failure 'invalid local signing grammar' verify_frozen
 # Xcode-generated script policies grant declared inputs literally, including
