@@ -84,7 +84,10 @@ private final class SignInObserver {
     }
 
     var probe: PopoverSignInProbe {
-        PopoverSignInProbe(shown: { [weak self] in self?.connect = ($0, $1) }, emptied: { [weak self] in self?.emptied($0, $1, $2) })
+        PopoverSignInProbe(shown: { [weak self] in
+            self?.connect = ($0, $1)
+            signInEvent("prompt-shown")
+        }, emptied: { [weak self] in self?.emptied($0, $1, $2) })
     }
 
     func start() {

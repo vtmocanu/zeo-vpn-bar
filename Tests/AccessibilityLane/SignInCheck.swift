@@ -193,14 +193,16 @@ final class SignInCheck {
             // Only the first time: later the prompt is still there.
             if try prompt() == nil {
                 let enter = try need(3, "enter-missing") { try window().flatMap { try c.find(kAXButtonRole, "Enter, " + Self.profileName, in: $0) } }
+                host.startLog()
                 try c.press(enter, "enter-not-pressable")
             }
         }
         let fields: [AXUIElement]
         do { fields = try need(3, "prompt-did-not-open") { try prompt() } } catch LiveStop.blocked {
-            // Enter was pressed and the list is there again: that is the app.
+            // The app showed the prompt after this press and has the list again.
+            // Without word of the prompt, the press may have done nothing.
             let isListed = try window().flatMap { try c.find(kAXButtonRole, "Enter, " + Self.profileName, in: $0) } != nil
-            throw isListed ? LiveStop.failed("prompt-did-not-stay-open") : .blocked("prompt-did-not-open")
+            throw isListed && !host.said("prompt-shown").isEmpty ? LiveStop.failed("prompt-did-not-stay-open") : .blocked("prompt-did-not-open")
         }
         for (index, wanted) in [Self.letters.first, Self.letters.second].enumerated() {
             let field = fields[index]
