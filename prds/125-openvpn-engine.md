@@ -41,7 +41,7 @@ Acceptance examples:
 | Who reads the file | The app, as the user. It turns the file into typed settings. The runner writes a fresh configuration from those settings | No text of the file reaches the helper or the library. The helper parses no configuration |
 | Options | A list of allowed options. Everything else is refused | See "Allowed options" |
 | Secrets | Keychain at rest. In transit only a private channel from the app to the runner. The helper passes the channel's end on and never reads from it | Password, one-time code, private key and TLS key never enter the helper, so the promise of PRD #3 holds here, too. Rejected: secrets inside the helper's messages. Never in arguments, environment, files or logs. The library's management interface is not used |
-| Routes and DNS | Only the helper sets them, from the runner's report | The library is built without its macOS tunnel code, which would run `route` and change DNS itself |
+| Routes and DNS | Only the helper sets them, from the runner's report | The library must be built with `USE_TUN_BUILDER`. Its normal macOS build takes its own tunnel code, which runs `route` and changes DNS itself |
 | Until it works | All code behind a build switch, `ZEOVPN_OPENVPN`, off by default | Every milestone can be merged alone. Without the switch "OpenVPN file" stays "Not available yet" |
 
 ### License duties
@@ -65,17 +65,28 @@ Each has a recommendation. The PRD is written as if it were accepted.
 
 ## Allowed options
 
-An option is matched by its exact name and number of arguments. An unknown one refuses the whole file and is shown with its name and line, never with its value. Options that the server pushes go through the library's own rules and then through the typed network report; a pushed option cannot start a program, because the library has no script or plugin support.
+An option is matched by its exact name and number of arguments. An unknown one refuses the whole file and is shown with its name and line, never with its value. The values are limited, too: `none` is refused for `cipher` and `auth`, and `auth` must be SHA1 or better. `peer-fingerprint` replaces the check of the authority in the library, so a file has either `peer-fingerprint` or `ca`, and one with both is refused. `auth-nocache` keeps its meaning: password and code are not kept for a renewal of the keys.
 
 | Group | Options | What Zeo does |
 |---|---|---|
-| Used | `client`, `tls-client`, `pull`, `dev tun`, `proto` (udp, tcp, also 4 and 6), `remote`, `port`, `<connection>` (only with the options of this group), `remote-random`, `cipher`, `data-ciphers`, `data-ciphers-fallback`, `ncp-ciphers`, `auth`, `float`, `tun-mtu`, `mssfix`, `reneg-sec`, `ping`, `ping-restart`, `keepalive`, `tls-version-min`, `key-direction`, `remote-cert-tls server`, `remote-cert-eku`, `verify-x509-name`, `peer-fingerprint`, `static-challenge`, `route`, `route-ipv6`, `dhcp-option DNS`, `DOMAIN` and `DOMAIN-SEARCH` | Becomes a typed setting with its own limits. The library ignores `keepalive` and the cipher lists in a file: Zeo turns `keepalive` into `ping` and `ping-restart`, and reads the lists only to see whether AES-CBC is needed |
+| Used | `client`, `tls-client`, `pull`, `dev tun`, `proto` (udp, tcp, also 4 and 6), `remote`, `port`, `<connection>` (only with the options of this group), `remote-random`, `cipher`, `data-ciphers`, `data-ciphers-fallback`, `ncp-ciphers`, `auth`, `float`, `tun-mtu`, `mssfix`, `reneg-sec`, `ping`, `ping-restart`, `keepalive`, `tls-version-min`, `key-direction`, `remote-cert-tls server`, `remote-cert-eku`, `verify-x509-name`, `peer-fingerprint`, `static-challenge`, `route`, `route-ipv6`, `dhcp-option DNS`, `DOMAIN` and `DOMAIN-SEARCH`, `auth-nocache` | Becomes a typed setting with its own limits. The library ignores `keepalive` and the cipher lists in a file: Zeo turns `keepalive` into `ping` and `ping-restart`, and reads the lists only to see whether AES-CBC is needed |
 | Certificates and keys | `ca`, `cert`, `key`, `pkcs12`, `tls-auth`, `tls-crypt`, `tls-crypt-v2`, embedded or as a file name | Embedded: read. A file name: Zeo asks the user to choose that file and never opens a path by itself |
 | Sign-in | `auth-user-pass` | Zeo asks. A file named there is not opened, and an embedded user name and password are not taken over |
 | Old | `ns-cert-type server`, `comp-lzo`, `compress` | See below |
-| Without effect here | `nobind`, `persist-key`, `persist-tun`, `resolv-retry`, `verb`, `mute`, `auth-nocache`, `explicit-exit-notify`, `user`, `group`, `connect-retry`, `connect-timeout`, `replay-window` | Left out. Import lists them under "Not needed" |
+| Without effect here | `nobind`, `persist-key`, `persist-tun`, `resolv-retry`, `verb`, `mute`, `disable-dco`, `explicit-exit-notify`, `user`, `group`, `connect-retry`, `connect-timeout`, `replay-window` | Left out. Import lists them under "Not needed" |
 | Shown, not applied | `redirect-gateway`, `block-outside-dns`, `register-dns` | Import says that Zeo does not do it |
 | Always refused | `up`, `down`, `route-up`, `route-pre-down`, `ipchange`, `tls-verify`, `auth-user-pass-verify`, `client-connect`, `learn-address`, `script-security`, `plugin`, `setenv`, `config`, `cd`, `chroot`, `daemon`, `log`, `log-append`, `status`, `writepid`, `management` and its variants, `dev-node`, `engine`, `providers`, `iproute`, `http-proxy`, `socks-proxy`, `secret`, `dev tap`, `fragment`, and everything not in this table | The file is refused |
+
+### What the server may push
+
+The library applies a pushed cipher, `auth` and compression before Zeo sees the routes and DNS. So the limits have to be inside the runner, not in Zeo's network report:
+
+- **Cipher and `auth`:** only what this profile allows. AES-CBC is possible only if the file needed it and the user accepted the warning. Anything else ends the attempt with "no common cipher".
+- **Compression:** if the file does not have it, the runner's own push filter refuses it, except for the empty frame types that compress nothing. The attempt ends with "This server wants to use compression", and the user can allow it for this profile.
+- **Routes, DNS, addresses, MTU:** as data to the helper, by the rules of PRD #4.
+- **Everything else** is ignored or ends the attempt. A pushed option cannot start a program, because the library has no script or plugin support.
+
+After the connection the runner reports the cipher, `auth` and compression in use, and refuses to go on if they are outside these limits.
 
 `setenv opt NAME` means "use this if you know it": Zeo treats NAME like any other option, except that an unknown one is listed and left out instead of refused. It is never a way around the last row.
 
@@ -87,7 +98,7 @@ Checked in the sources of OpenVPN 2.7 and of the library's release 3.11.9:
 |---|---|---|---|
 | `ns-cert-type server` | Deprecated, still works with OpenSSL | Works with OpenSSL: it asks whether the certificate may be used as a TLS server | Kept as it is, no warning. It does the job of point 2. It is not turned into `remote-cert-tls server`, because an old certificate may carry only the old mark |
 | `cipher AES-128-CBC` (also 192 and 256) without negotiation | The defaults no longer connect to servers of version 2.3 or older. `--data-ciphers` or `--compat-mode` allows it | Refused unless the host sets `enableNonPreferredDCAlgorithms` | Allowed for this profile only, with a warning. AES-CBC with HMAC is old, not broken. A server that can negotiate still picks a modern cipher, if its own list prefers one |
-| `comp-lzo`, `compress lzo`, `compress lz4` | Never compresses what it sends, still unpacks what it receives | The same with the mode `asym`. Its own LZO unpacking is part of the library, so no GPL library is needed | Allowed with a warning, `asym` only. What the server compresses can still leak something about the content. The library also unpacks when only the server asks for compression; then the same line is shown while connected |
+| `comp-lzo`, `compress lzo`, `compress lz4` | Never compresses what it sends, still unpacks what it receives | The same with the mode `asym`. Its own LZO unpacking is part of the library, so no GPL library is needed | Allowed with a warning, `asym` only. What the server compresses can still leak something about the content. |
 | `BF-CBC`, `DES`, or no `cipher` line with a server that needs `BF-CBC` | Off by default | Refused unless `enableLegacyAlgorithms` is set | Refused, with "Ask the administrator for a modern cipher". `enableLegacyAlgorithms` is never set |
 | TLS 1.0 and 1.1, certificates signed with MD5 | Off by default | Can be allowed by the host | Refused. The error says that the server is too old |
 
@@ -98,7 +109,10 @@ The warning is one sentence at import and one line on the profile's page: "This 
 - **`OpenVPNProfileImporter` (app, pure).** Bytes in, typed result out: settings, secrets, a list of notes, or the first refusals with their lines. It opens no path and starts nothing.
   - Bounds, checked before parsing: file 256 KiB, 2,000 lines, 1,024 bytes a line outside embedded blocks, 16 servers, 64 routes, 8 certificates in the authority, 32 KiB for all certificates and keys together. Over a bound the file is refused.
   - Certificates and keys are parsed for their type only and written out again. Text around them is dropped. A certificate and key that do not belong together are refused.
-- **`OpenVPNSettings` (VPNCore).** The typed, public part, stored as `backendExtension` of the profile: servers with their transport, the authority and client certificate, cipher settings, server check, and the notes. No free text that is passed on. A version of Zeo without this PRD already refuses a profile with such an extension; what it then does with the other profiles is measured in M2, before anything writes one.
+- **`OpenVPNSettings` (VPNCore) in a file of its own.** The typed, public part: servers with their transport, the authority and client certificate, cipher settings, server check, and the notes. No free text that is passed on.
+  - It is not stored in the shared profile file. One extension there that an older Zeo does not know makes the whole file unreadable for it, and all profiles would go into recovery (`ProfilesCodec.mapEnvelope`). The shared file gets only what every version already accepts: the profile with `backend: openVPN` and an empty extension. The settings lie beside it in one file per profile, named by the profile's ID, with today's rules for private files and atomic writes.
+  - An older Zeo, or one built without the switch, then shows the profile as "OpenVPN engine not installed", and every other profile works. It can rename and delete it.
+  - Settings, or Keychain items of this kind, whose profile is gone are removed at the next start of a version with this PRD, and only after the profile file was read without a fault. Settings that are missing or damaged make this one profile incomplete, with "Import the file again".
 - **Secrets.** The private key and the TLS key go straight into the Keychain at import, as one new kind of item bound to the profile. The user name is part of the settings. Password and key passphrase use today's Remember choices. One-time codes and session tokens live in memory only. The imported file is not copied. Import ends with: "Zeo has stored the key in your Keychain. The file still contains it; delete the file if you do not need it." Zeo does not delete it.
 - **`OpenVPNRunner` (new program).** It links the library through a small C interface. It gets a private socket and the tunnel descriptor, has an empty environment, and runs under an engine user ID.
   - It builds the configuration from the typed settings with one function per option, so a value cannot add a line.
@@ -113,8 +127,11 @@ The warning is one sentence at import and one line on the profile's page: "This 
 - **Helper protocol, a new version.** `engine.start` gets a second form for OpenVPN: server address, port, transport and the left-out routes, with no secret and no certificate. The runner may only connect to the address that the helper gave it, and refuses if the app's settings name another. An older helper refuses the request, and the app then says that the helper must be updated.
 - **Two runner programs.** Staging, code check, launch and clean-up take the kind of runner as a parameter from a fixed list of two. The app cannot name a program.
 - **Name lookup.** The app looks up the server's name before the start, as for a protected gateway today, and tries one address per start. A server that does not answer leads to the next address or `remote`. After a rejected sign-in no other server is tried.
-- **One-time codes.** `static-challenge`: the prompt has a field for the code before the connection starts. A challenge that the server sends after the password (`CRV1`) ends the attempt with a typed answer that holds the question. Zeo shows it and starts again with the user's response, so no message has to reach a running engine. The question is untrusted text and is cleaned and shortened like gateway text.
-- **Keeping the connection.** The library reconnects by itself, within the limits that the OpenConnect runner has. If it comes back with another address, the attempt ends and starts again. If the server wants a new code, Zeo asks; it never repeats an old one.
+- **One-time codes.** `static-challenge`: the prompt has a field for the code before the connection starts. A challenge that the server sends after the password (`CRV1`) ends the attempt with a typed answer. Zeo shows the question and starts again with the user's response.
+  - The answer holds the question, the server's opaque state and the user name that the server gave. The state is a secret in memory with a size limit; the question is untrusted text and is cleaned and shortened like gateway text.
+  - It is valid once, only for the same address, port, transport and settings, and only until the prompt closes. No other server is tried with it.
+  - The new start sends the state and the response, not the password and not an earlier code. A failure of any kind drops both, and the next attempt begins with a fresh sign-in.
+- **Keeping the connection.** The library reconnects by itself, within the limits that the OpenConnect runner has. A reconnect never sends an earlier one-time code or challenge response. If it comes back with another address, the attempt ends and starts again. If the server wants a new code, Zeo asks.
 - **Failures** are fixed codes with one plain sentence each: server not reachable, server certificate not accepted, sign-in rejected, client certificate rejected or expired, no common cipher, server too old, invalid network settings. The library's log lines pass today's redaction before they are shown.
 
 ## Testing decisions
@@ -145,8 +162,10 @@ Every milestone is safe to merge alone, with the switch off.
 **Blocked by:** none
 
 - [ ] The library, OpenSSL, Asio and LZ4 are pinned, their signatures checked once, and built by script for both processor types with macOS 14 as the oldest version. It is recorded which of the library's Asio patches are needed.
+- [ ] The descriptor from outside works in the form that a real `utun` needs, with its four-byte header before each packet. The finished program contains neither the library's macOS tunnel class nor its `route` and DNS commands; a check on the program proves it.
 - [ ] The runner connects to the fixture server with a certificate, carries packets both ways over a socket pair, and reports addresses, routes, DNS and MTU as typed data.
 - [ ] The old server works with exactly the settings of "Old options", and `BF-CBC` is refused.
+- [ ] A server that pushes a cipher, `auth` or compression outside the profile's limits is refused.
 - [ ] A wrong server certificate, a client certificate used as a server, and a wrong TLS key each end with their own code.
 - [ ] License files, bill of materials and dependency scan include the new parts. The app bundle does not contain the runner while the switch is off.
 
@@ -158,13 +177,15 @@ Every milestone is safe to merge alone, with the switch off.
 - [ ] Save stores the settings, and the keys only in the Keychain. Deleting the profile deletes them. A failed save leaves neither.
 - [ ] A refused file saves nothing and names each option with its line.
 - [ ] The profile's page and the editor show the server, the user name, the certificate's expiry and the old-settings line. Connect says that the engine is not included yet.
-- [ ] It is measured and written down what the last version without this PRD does with a file that holds an OpenVPN profile.
+- [ ] The last version without this PRD, and a build without the switch, open a profile file with an OpenVPN profile: all profiles are there, it can be renamed and deleted, and nothing goes into recovery. This is tested before the app can write such a profile. What was left behind after a delete there is removed later by the new version.
+- [ ] A build without the switch offers neither import nor Connect.
 
 ### M3: Connect with a certificate
 
 **Blocked by:** M1, M2
 
 - [ ] First, by a small trial: a socket from the signed app reaches a runner through the real helper, and a wrong descriptor (a file, a pipe, a network socket, none, two) is refused.
+- [ ] The largest possible start message, with all certificates, keys, settings and secrets in their encoded form, fits the channel's limit, and one byte more is refused.
 - [ ] Connect and disconnect work through the helper with the runner under its own user ID, routes and DNS by the existing code, also with an OpenConnect profile connected.
 - [ ] Left-out routes, the overlap card, checks, status and the command line's `status`, `connect` and `disconnect` work as for OpenConnect.
 - [ ] Quit, a crash of the app, the runner or the helper, and a stop during the start leave no route, resolver, interface or process.
@@ -176,6 +197,7 @@ Every milestone is safe to merge alone, with the switch off.
 
 - [ ] User name and password, with the Remember choices of today; an encrypted private key asks for its passphrase.
 - [ ] A code that the file announces and a code that the server asks for after the password.
+- [ ] The fixture server records what it receives: after a challenge, a retry and a reconnect it never sees an earlier password or code again.
 - [ ] A rejected sign-in forgets nothing by itself, tries no other server and does not repeat.
 - [ ] No secret is in arguments, environment, files, logs, crash reports or anything that the helper receives, shown by a test that searches for marker values.
 
@@ -201,7 +223,7 @@ M1 and M2 share no files except `Package.swift` and can run side by side. M4 and
 
 | Risk | Answer |
 |---|---|
-| The library is C++20, made of headers, and slow to build | One small C++ file behind a C interface; the result is cached by source hash like the OpenConnect stack |
+| The library is C++17, made of headers, and slow to build | One small C++ file behind a C interface; the result is cached by source hash like the OpenConnect stack |
 | A fault in the library or OpenSSL | The runner has no root, its own user ID and no secret but its own profile's. The dependency scan covers both. A new release changes one line of pins |
 | A server pushes hostile network settings | Same rules and limits as for any gateway (PRD #4) |
 | The user expects all traffic to be protected | The message at import and while connected; PRD #5 |
@@ -219,6 +241,7 @@ M1 and M2 share no files except `Package.swift` and can run side by side. M4 and
 | 2026-12-30 | OpenVPN 3 Core under MPL-2.0 instead of the classic program | Root is not needed for the engine, routes and DNS stay with the helper, and no GPL code is shipped | Lead; waits for the user's page |
 | 2026-12-30 | One runner, started by the helper | Sign-in and traffic are one session | Lead; the helper reads no secret |
 | 2026-12-30 | Secrets go from the app to the runner over their own channel | Keeps passwords, codes and private keys out of the helper, needs no larger helper message, and the user has one decision less | Lead, asked for by the coordinator |
+| 2026-12-30 | OpenVPN settings in files of their own, not in the shared profile file | An older version keeps working with all its profiles | Lead, from the buddy's review |
 | 2026-12-30 | A list of allowed options, unknown ones refuse the file | A file is instructions from someone else; scripts and paths must have no way in | Lead, from the user's order |
 | 2026-12-30 | `ns-cert-type server` stays as it is | Same check in the library; translating it could refuse a working old server | Lead |
 | 2026-12-30 | AES-CBC and received compression with a warning; `BF-CBC` and old TLS refused | Old against broken | Lead; decision 1 is the user's |
