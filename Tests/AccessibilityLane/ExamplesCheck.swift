@@ -295,7 +295,7 @@ final class ExamplesCheck {
                 let answer = AXUIElementPerformAction(confirm, kAXPressAction as CFString)
                 var worked = true
                 do { _ = try x.clock.wait(2, "still-asked") { try x.mainWindow().flatMap { try sheets(x, in: $0).isEmpty ? true : nil } } } catch LiveStop.failed { worked = false }
-                axReport("delete-check-press", worked ? "pass" : "fail", "\(worked ? "question-closed" : "no-effect") code \(answer.rawValue)")
+                axReport("delete-check-press", worked ? "pass" : "fail", "\(worked ? "question-closed" : "no-effect-within-2s") code \(answer.rawValue)")
                 if !worked {
                     guard try listed().hosts.contains(Self.failedHost) else { throw LiveStop.failed("deleted-but-the-question-stayed") }
                     let button = try x.clock.wait(3, "delete-check-gone-before-the-click") { try question().flatMap { try x.find(kAXButtonRole, "Delete Check", in: $0) } }
@@ -309,6 +309,8 @@ final class ExamplesCheck {
                 Thread.sleep(forTimeInterval: 0.3)
                 let left = try x.clock.wait(3, "checks-unreadable") { try listed() }
                 guard left.hosts == Set(Self.otherHosts), left.count == 2 else { throw LiveStop.failed("other-checks-changed") }
+                // After a click it stays open which of the two deleted it.
+                axReport("delete-check-result", "pass", worked ? "deleted-after-press" : "deleted-after-press-and-fallback-click")
                 // The mark goes with the check that failed.
                 _ = try x.clock.wait(3, "icon-still-says-it") { try iconSays("check failed") ? nil : true }
                 try picture("icon-without-badge") { try x.capture(area: popover.icon(), as: "icon-without-badge") }
