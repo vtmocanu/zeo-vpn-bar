@@ -12,9 +12,10 @@ import VPNCore
     @Test func aWholeFileGivesSettingsAndTheKeyApart() throws {
         let keys = try ImportKeys.shared.get()
         let result = try OpenVPNFile(SecretBytes(copying: Array(parts().utf8))).finish()
-        #expect(result.certificateName == "Example client")
-        #expect(try #require(result.certificateExpires) > .now)
-        #expect(!result.clientKeyNeedsPassphrase)
+        let (name, expires, isLocked) = (result.certificateName, result.certificateExpires, result.clientKeyNeedsPassphrase)
+        #expect(name == "Example client")
+        #expect(try #require(expires) > .now)
+        #expect(!isLocked)
         #expect(!String(describing: result.settings).contains("PRIVATE KEY"))
         let own = try #require(result.settings.clientCertificate)
         #expect(own.filter { !$0.isWhitespace } == keys["client.crt"].filter { !$0.isWhitespace })
@@ -46,7 +47,8 @@ import VPNCore
     @Test(arguments: ["client-locked.key", "client-old-locked.key"])
     func anEncryptedKeyAsksForItsPassphrase(key: String) throws {
         let result = try OpenVPNFile(SecretBytes(copying: Array(parts(key: key).utf8))).finish()
-        #expect(result.clientKeyNeedsPassphrase)
+        let isLocked = result.clientKeyNeedsPassphrase
+        #expect(isLocked)
     }
 
     @Test func aWeakCertificateIsRefusedWithItsReason() throws {

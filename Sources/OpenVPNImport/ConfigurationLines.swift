@@ -1,3 +1,4 @@
+import Foundation
 import VPNCore
 
 /// One option of the file with its words, or one embedded block.
@@ -59,7 +60,7 @@ struct ConfigurationLines {
                 refusals.append(OpenVPNRefusal(.unknownOption, line: number))
                 continue
             }
-            guard let text = String(validating: content, as: UTF8.self), !text.unicodeScalars.contains(where: Self.isControl)
+            guard let text = String(bytes: content, encoding: .utf8), !text.unicodeScalars.contains(where: Self.isControl)
             else { throw OpenVPNRefusal(.notText, line: number) }
             guard var words = Self.words(text) else {
                 refusals.append(OpenVPNRefusal(.brokenQuotes, line: number))

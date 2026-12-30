@@ -176,7 +176,7 @@ struct ProfileEditorView: View {
             if editor.mode == .create {
                 Picker("Engine", selection: $editor.draft.backend) {
                     // With the import, an OpenVPN profile comes only from a file.
-                    ForEach(VPNBackend.allCases.filter { $0 != .openVPN || !editor.model.importsOpenVPN }, id: \.self) { backend in
+                    ForEach(VPNBackend.allCases.filter { $0 != .openVPN || !editor.importsOpenVPN }, id: \.self) { backend in
                         Text(verbatim: UIText.backend(backend)).tag(backend)
                     }
                 }
@@ -187,7 +187,7 @@ struct ProfileEditorView: View {
             case .openConnect: OpenConnectSettingsSection(editor: editor)
             case .openVPN: EmptyView()
             }
-            if editor.draft.backend == .openVPN, editor.model.importsOpenVPN {
+            if editor.draft.backend == .openVPN, editor.importsOpenVPN {
                 OpenVPNServersNote(editor: editor)
             } else {
                 ServerListSection(editor: editor)

@@ -82,6 +82,8 @@ final class ProfileEditor {
     /// when the on-disk catalog and startup sweep decide their ownership.
     @ObservationIgnored private var uncertainImports: Set<ClientIdentityID> = []
     @ObservationIgnored private let model: AppModel
+    /// Then an OpenVPN profile comes only from a file.
+    var importsOpenVPN: Bool { model.importsOpenVPN }
     /// What the fields held when the editor opened or last saved the profile.
     private var baseline: Fields?
     /// Names this editor's server list in a drag, so a row dragged from

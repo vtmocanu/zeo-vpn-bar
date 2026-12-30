@@ -211,11 +211,3 @@ extension AppModel {
         return model
     }
 }
-
-extension View {
-    func openVPNFileDialog(isPresented: Binding<Bool>, types: [UTType], chosen: @escaping (URL) -> Void) -> some View {
-        fileImporter(isPresented: isPresented, allowedContentTypes: types) { result in
-            if case .success(let url) = result { chosen(url) }
-        }
-    }
-}

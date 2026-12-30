@@ -21,8 +21,13 @@ struct OptionReader {
     static let neverAllowed: Set = [
         "up", "down", "route-up", "route-pre-down", "ipchange", "tls-verify", "auth-user-pass-verify", "client-connect",
         "client-disconnect", "learn-address", "script-security", "plugin", "setenv", "setenv-safe", "config", "cd", "chroot",
-        "daemon", "log", "log-append", "status", "writepid", "management", "dev-node", "engine", "providers", "iproute",
-        "http-proxy", "socks-proxy", "secret", "fragment", "tls-export-cert", "tmp-dir", "askpass", "capath",
+        "daemon", "log", "log-append", "status", "writepid", "management", "management-client",
+        "management-client-auth", "management-client-group", "management-client-user", "management-external-cert",
+        "management-external-key", "management-forget-disconnect", "management-hold", "management-log-cache",
+        "management-query-passwords", "management-query-proxy", "management-query-remote", "management-signal",
+        "management-up-down", "dev-node", "engine", "providers", "iproute",
+        "http-proxy", "http-proxy-option", "http-proxy-override", "http-proxy-retry", "http-proxy-timeout",
+        "http-proxy-user-pass", "socks-proxy", "secret", "fragment", "tls-export-cert", "tmp-dir", "askpass", "capath",
     ]
     static let notNeeded: Set = [
         "nobind", "persist-key", "persist-tun", "resolv-retry", "verb", "mute", "disable-dco", "explicit-exit-notify", "user",

@@ -19,10 +19,12 @@ import Testing
 
     @Test func aFileAtTheLimitsIsReadAndOneOverIsNot() {
         func lines(_ bytes: [UInt8]) -> OpenVPNRefusal.Reason? {
-            do throws(OpenVPNRefusal) {
-                try bytes.withUnsafeBytes { bytes throws(OpenVPNRefusal) in _ = try ConfigurationLines(bytes) }
-                return nil
-            } catch { return error.reason }
+            bytes.withUnsafeBytes { bytes in
+                do throws(OpenVPNRefusal) {
+                    _ = try ConfigurationLines(bytes)
+                    return nil
+                } catch { return error.reason }
+            }
         }
         let newline = UInt8(ascii: "\n"), mark = UInt8(ascii: "#")
         #expect(lines(Array(repeating: newline, count: 2_000)) == nil)

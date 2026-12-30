@@ -29,12 +29,58 @@ public struct OpenVPNFile: ~Copyable {
 
     private var settings: OpenVPNSettings
     private var sources: [OptionReader.Part: OptionReader.PartSource]
-    private var authority: [ImportedCertificate] = []
-    private var certificate: ImportedCertificate?
-    private var clientKey: SecretBytes?
-    private var needsPassphrase = false
-    private var controlKey: SecretBytes?
-    private var partBytes = 0
+    private var parts: Parts
+
+    /// The certificates and keys read so far.
+    private struct Parts: ~Copyable {
+        var authority: [ImportedCertificate] = []
+        var certificate: ImportedCertificate?
+        var clientKey: SecretBytes?
+        var needsPassphrase = false
+        var controlKey: SecretBytes?
+        var bytes = 0
+
+        mutating func take(_ part: OptionReader.Part, _ contents: borrowing SecretBytes) throws(OpenVPNRefusal.Reason) {
+            guard contents.count <= OpenVPNFile.maximumPartBytes - bytes else { throw .certificatesTooLarge }
+            switch part {
+            case .ca:
+                let found = try OpenVPNFile.certificates(contents)
+                guard found.count <= OpenVPNSettings.maximumAuthorityCertificates else { throw .tooManyCertificates }
+                if let weakness = found.lazy.compactMap(\.weakness).first { throw weakness }
+                authority = found
+            case .cert:
+                // Certificates after the first belong to the authorities in
+                // between. The runner sends one certificate only.
+                let found = try OpenVPNFile.certificates(contents)
+                guard found.count == 1, let own = found.first else { throw .tooManyCertificates }
+                if let weakness = own.weakness { throw weakness }
+                certificate = own
+            case .key:
+                let key = try OpenVPNFile.secretBlock(contents, labels: PEMText.privateKeyLabels)
+                needsPassphrase = key.withUnsafeBytes { bytes in
+                    bytes.starts(with: "-----BEGIN ENCRYPTED".utf8)
+                        || bytes.split(separator: 0x0A, maxSplits: 2).dropFirst().first?.starts(with: "Proc-Type".utf8) == true
+                }
+                guard OpenVPNFile.isWholeKey(key) else { throw .invalidKey }
+                clientKey = consume key
+            case .tlsAuth, .tlsCrypt:
+                let key = try OpenVPNFile.secretBlock(contents, labels: PEMText.staticKeyLabels)
+                // 2048 bits as hex digits.
+                let digits = key.withUnsafeBytes { bytes in
+                    bytes.split(separator: 0x0A).dropFirst().dropLast().reduce(0) { sum, line in
+                        line.allSatisfy(PEMText.isHexDigit) ? sum + line.count : -1_000_000
+                    }
+                }
+                guard digits == 512 else { throw .invalidKey }
+                controlKey = consume key
+            case .tlsCryptV2:
+                let key = try OpenVPNFile.secretBlock(contents, labels: PEMText.cryptV2Labels)
+                guard OpenVPNFile.isWholeCryptV2(key) else { throw .invalidKey }
+                controlKey = consume key
+            }
+            bytes += contents.count
+        }
+    }
 
     /// Reads the options and the parts that the file holds itself.
     public init(_ contents: borrowing SecretBytes) throws(OpenVPNRefusals) {
@@ -50,8 +96,7 @@ public struct OpenVPNFile: ~Copyable {
             } catch { refusals = [error] }
         }
         guard let settings, let read else { throw OpenVPNRefusals(refusals) }
-        self.settings = settings
-        sources = read.parts
+        var parts = Parts()
         for (part, source) in read.parts.sorted(by: { $0.value.line < $1.value.line }) {
             guard let block = source.block else { continue }
             do throws(OpenVPNRefusal.Reason) {
@@ -59,10 +104,13 @@ public struct OpenVPNFile: ~Copyable {
                 // a chosen file.
                 let piece = contents.withUnsafeBytes { Self.copy($0, block) }
                 guard let piece = piece.value.take() else { throw .certificatesTooLarge }
-                try take(part, piece)
+                try parts.take(part, piece)
             } catch { refusals.append(OpenVPNRefusal(error, option: part.rawValue, line: source.line)) }
         }
         guard refusals.isEmpty else { throw OpenVPNRefusals(refusals) }
+        self.settings = settings
+        sources = read.parts
+        self.parts = parts
     }
 
     /// Takes a secret out of a closure that can return copyable values only.
@@ -85,10 +133,10 @@ public struct OpenVPNFile: ~Copyable {
 
     private func has(_ part: OptionReader.Part) -> Bool {
         switch part {
-        case .ca: !authority.isEmpty
-        case .cert: certificate != nil
-        case .key: clientKey != nil
-        case .tlsAuth, .tlsCrypt, .tlsCryptV2: controlKey != nil
+        case .ca: !parts.authority.isEmpty
+        case .cert: parts.certificate != nil
+        case .key: parts.clientKey != nil
+        case .tlsAuth, .tlsCrypt, .tlsCryptV2: parts.controlKey != nil
         }
     }
 
@@ -97,50 +145,9 @@ public struct OpenVPNFile: ~Copyable {
         guard let part = OptionReader.Part(rawValue: missing.option), sources[part]?.block == nil, sources[part] != nil else {
             throw OpenVPNRefusal(.unknownOption, option: missing.option)
         }
-        do throws(OpenVPNRefusal.Reason) { try take(part, contents) } catch {
+        do throws(OpenVPNRefusal.Reason) { try parts.take(part, contents) } catch {
             throw OpenVPNRefusal(error, option: missing.option, line: missing.line)
         }
-    }
-
-    private mutating func take(_ part: OptionReader.Part, _ contents: borrowing SecretBytes) throws(OpenVPNRefusal.Reason) {
-        guard contents.count <= Self.maximumPartBytes - partBytes else { throw .certificatesTooLarge }
-        switch part {
-        case .ca:
-            let found = try Self.certificates(contents)
-            guard found.count <= OpenVPNSettings.maximumAuthorityCertificates else { throw .tooManyCertificates }
-            if let weakness = found.lazy.compactMap(\.weakness).first { throw weakness }
-            authority = found
-        case .cert:
-            // Certificates after the first belong to the authorities in
-            // between. The runner sends one certificate only.
-            let found = try Self.certificates(contents)
-            guard found.count == 1, let own = found.first else { throw .tooManyCertificates }
-            if let weakness = own.weakness { throw weakness }
-            certificate = own
-        case .key:
-            let key = try Self.secretBlock(contents, labels: PEMText.privateKeyLabels)
-            needsPassphrase = key.withUnsafeBytes { bytes in
-                bytes.starts(with: "-----BEGIN ENCRYPTED".utf8)
-                    || bytes.split(separator: 0x0A, maxSplits: 2).dropFirst().first?.starts(with: "Proc-Type".utf8) == true
-            }
-            guard Self.isWholeKey(key) else { throw .invalidKey }
-            clientKey = key
-        case .tlsAuth, .tlsCrypt:
-            let key = try Self.secretBlock(contents, labels: PEMText.staticKeyLabels)
-            // 2048 bits as hex digits.
-            let digits = key.withUnsafeBytes { bytes in
-                bytes.split(separator: 0x0A).dropFirst().dropLast().reduce(0) { sum, line in
-                    line.allSatisfy(PEMText.isHexDigit) ? sum + line.count : -1_000_000
-                }
-            }
-            guard digits == 512 else { throw .invalidKey }
-            controlKey = key
-        case .tlsCryptV2:
-            let key = try Self.secretBlock(contents, labels: PEMText.cryptV2Labels)
-            guard Self.isWholeCryptV2(key) else { throw .invalidKey }
-            controlKey = key
-        }
-        partBytes += contents.count
     }
 
     private static func certificates(_ contents: borrowing SecretBytes) throws(OpenVPNRefusal.Reason) -> [ImportedCertificate] {
@@ -216,15 +223,15 @@ public struct OpenVPNFile: ~Copyable {
             throw OpenVPNRefusals(missing.map { OpenVPNRefusal(.missing, option: $0.option, line: $0.line) })
         }
         if case .authority(_, let mark, let name) = settings.trust {
-            settings.trust = .authority(authority.map(\.text).joined(), mark: mark, name: name)
+            settings.trust = .authority(parts.authority.map(\.text).joined(), mark: mark, name: name)
         }
-        settings.clientCertificate = certificate?.text
-        if let publicKey = certificate?.publicKey, !needsPassphrase, Self.matches(clientKey, publicKey) == false {
+        settings.clientCertificate = parts.certificate?.text
+        if let publicKey = parts.certificate?.publicKey, !parts.needsPassphrase, Self.matches(parts.clientKey, publicKey) == false {
             throw OpenVPNRefusals([OpenVPNRefusal(.keyDoesNotMatch, option: "key", line: sources[.key]?.line)])
         }
         return ImportedOpenVPN(
-            settings: settings, certificateName: certificate?.name, certificateExpires: certificate?.expires,
-            clientKey: clientKey, clientKeyNeedsPassphrase: needsPassphrase, controlKey: controlKey)
+            settings: settings, certificateName: parts.certificate?.name, certificateExpires: parts.certificate?.expires,
+            clientKey: parts.clientKey, clientKeyNeedsPassphrase: parts.needsPassphrase, controlKey: parts.controlKey)
     }
 
     private static func matches(_ key: borrowing SecretBytes?, _ publicKey: Data) -> Bool? {

@@ -1,7 +1,6 @@
 import CredentialStore
 import CredentialStoreTestSupport
 import Foundation
-import Synchronization
 import Testing
 import VPNCore
 @testable import ProfileStore
@@ -10,6 +9,18 @@ import VPNCore
 /// Saving, replacing and removing an imported profile, also when it is stopped
 /// after any of its writes.
 @Suite struct OpenVPNProfilesTests {
+    private final class Steps: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+
+        func next() -> Int {
+            lock.withLock {
+                count += 1
+                return count
+            }
+        }
+    }
+
     /// Zeo's files and Keychain, over several starts.
     private final class Rig: Sendable {
         let paths: ProfileStorePaths
@@ -28,11 +39,11 @@ import VPNCore
         func start(stop: Int? = nil) async throws -> (store: ProfileStore, openVPN: OpenVPNProfiles) {
             keychain.setWriteFailure(nil)
             keychain.setDeleteFailure(nil)
-            let steps = Mutex(0)
+            let steps = Steps()
             let keychain = keychain
             let writer = AtomicFileWriter { _ in
                 guard let stop else { return }
-                let step = steps.withLock { $0 += 1; return $0 }
+                let step = steps.next()
                 guard step >= stop else { return }
                 keychain.setWriteFailure(-1)
                 keychain.setDeleteFailure(-1)
@@ -102,8 +113,22 @@ import VPNCore
     @Test(arguments: 1...9)
     func aStoppedImportLeavesAllOrNothing(stop: Int) async throws {
         let rig = try Rig()
+        _ = try await rig.start().openVPN.add(imported("b.example.com"), name: "Other VPN")
         _ = try? await rig.start(stop: stop).openVPN.add(imported("a.example.com"), name: "Work VPN")
         let (store, openVPN) = try await rig.start()
+        try await openVPN.removeLeftovers()
+        try await expectNothingLeftOver(rig, store, openVPN)
+    }
+
+    /// A missing profile file may come back, so nothing is removed without it.
+    @Test func leftoversStayUntilThereIsAProfileFile() async throws {
+        let rig = try Rig()
+        _ = try? await rig.start(stop: 4).openVPN.add(imported("a.example.com"), name: "Work VPN")
+        let (store, openVPN) = try await rig.start()
+        try await openVPN.removeLeftovers()
+        #expect(rig.settingsFiles.count == 1)
+        #expect(rig.keychain.itemCount == 2)
+        _ = try await openVPN.add(imported("b.example.com"), name: "Other VPN")
         try await openVPN.removeLeftovers()
         try await expectNothingLeftOver(rig, store, openVPN)
     }

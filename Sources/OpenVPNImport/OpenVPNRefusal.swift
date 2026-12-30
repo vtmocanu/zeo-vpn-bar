@@ -1,7 +1,7 @@
 /// Why a file, or one line of it, was refused. It never holds text of the
 /// file: only the line, and the option's name if it is a known one.
 public struct OpenVPNRefusal: Error, Equatable, Sendable {
-    public enum Reason: Equatable, Sendable {
+    public enum Reason: Error, Equatable, Sendable {
         // The file as a whole.
         case fileTooLarge, tooManyLines, lineTooLong, notText, tooManyServers, tooManyRoutes, tooManyCertificates
         case certificatesTooLarge

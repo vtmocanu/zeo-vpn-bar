@@ -70,9 +70,10 @@ import VPNCore
 
     @Test func serversTakeTheCommonPortAndProtocol() throws {
         let found = try settings(file("remote a.example.com", "remote b.example.com 443 tcp", "port 1195", "proto tcp", "remote-random"))
-        #expect(found.servers.map { "\($0.endpoint.host) \($0.endpoint.port) \($0.transport.rawValue)" } == [
-            "vpn.example.com 1194 udp", "a.example.com 1195 tcp", "b.example.com 443 tcp",
+        #expect(found.servers.map { "\($0.endpoint.host) \($0.endpoint.port)" } == [
+            "vpn.example.com 1194", "a.example.com 1195", "b.example.com 443",
         ])
+        #expect(found.servers.map(\.transport) == [.udp, .tcp, .tcp])
         #expect(found.shufflesServers)
     }
 

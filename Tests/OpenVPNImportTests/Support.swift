@@ -46,7 +46,7 @@ struct ImportKeys {
         try openssl("rsa", "-in", "client.key", "-aes256", "-passout", "pass:example", "-out", "client-old-locked.key")
         try openssl("pkcs8", "-topk8", "-in", "client.key", "-v2", "aes-256-cbc", "-passout", "pass:example", "-out", "client-locked.key")
         try openssl("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", "ec.key")
-        try openssl("req", "-x509", "-key", "ec.key", "-sha256", "-days", "30", "-subj", "/CN=Example EC", "-out", "ec.crt")
+        try openssl("req", "-new", "-x509", "-key", "ec.key", "-sha256", "-days", "30", "-subj", "/CN=Example EC", "-out", "ec.crt")
 
         var texts: [String: String] = [:]
         for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
