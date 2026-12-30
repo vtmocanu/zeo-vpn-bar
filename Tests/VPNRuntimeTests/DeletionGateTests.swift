@@ -52,7 +52,7 @@ func theDeletionGateRefusesSubmitForTheEndedAttempt() async throws {
             remember: true
         )
     }
-    #expect(try await h.credentialStore.currentState(profileID: a.id, slotID: login) == .absent)
+    #expect(try await h.credentialStore.currentState(profileID: a.id, slotID: login, binding: h.binding(a.id)) == .absent)
 }
 
 @Test(.timeLimit(.minutes(1)))

@@ -95,7 +95,7 @@ func disconnectWithAPersistenceWarningDiscardsTheCandidate() async throws {
 
     await h.coordinator.disconnect(profileID: a.id)
     #expect(await h.coordinator.state(of: a.id) == .disconnected)
-    #expect(try await h.credentialStore.currentState(profileID: a.id, slotID: login) == .saved)
+    #expect(try await h.credentialStore.currentState(profileID: a.id, slotID: login, binding: h.binding(a.id)) == .saved)
     #expect(try await h.savedValueEquals(RuntimeFixtures.secretA, profileID: a.id, slot: login))
 }
 
@@ -195,7 +195,7 @@ func submitIsRefusedForAnUnpromptedSlotOrWrongPhase() async throws {
             remember: true
         )
     }
-    #expect(try await h.credentialStore.currentState(profileID: a.id, slotID: login) == .saved)
+    #expect(try await h.credentialStore.currentState(profileID: a.id, slotID: login, binding: h.binding(a.id)) == .saved)
 }
 
 /// W7: two concurrent remembered submits for one slot must not leave the

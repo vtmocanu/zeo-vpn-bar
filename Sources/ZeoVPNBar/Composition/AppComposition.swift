@@ -52,7 +52,10 @@ enum AppComposition {
     static func make(profileStorePaths: ProfileStorePaths) -> AppDependencies {
         let client = try? PrivilegedHelperClient(transport: transport())
         let leaseService: any HelperLeaseService = client ?? UnavailableHelperLeaseService()
-        let store = ProfileStore(paths: profileStorePaths)
+        let store = ProfileStore(
+            paths: profileStorePaths,
+            identityCheck: .separateProcess(executable: Bundle.main.executableURL)
+        )
         return AppDependencies(
             profileStore: store,
             credentialStore: CredentialStore(),

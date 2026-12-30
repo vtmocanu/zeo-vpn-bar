@@ -8,6 +8,8 @@ public struct RuntimeConnectionDetails: Equatable, Sendable {
     public internal(set) var interfaceName: TunnelInterfaceName?
     public internal(set) var metadata: EngineNetworkMetadata?
     public internal(set) var isReconnecting = false
+    /// Set before the attempt asks for credentials, and kept until it ends.
+    public internal(set) var credentialPrompt: CredentialPromptContext?
     public internal(set) var diagnostics: [EngineDiagnosticLine] = []
     /// The same diagnostics split by producer, for `logs --follow`.
     public internal(set) var diagnosticSources = EngineDiagnostics.empty
@@ -36,6 +38,26 @@ public struct EndedNetworkSummary: Equatable, Sendable {
     public internal(set) var cleanupConfirmed: Bool
 }
 #endif
+
+/// What a credential question has to say. It comes from the attempt that asks,
+/// not from the saved profile, which can have changed since.
+public struct CredentialPromptContext: Equatable, Sendable {
+    /// Why a saved value was not used for this attempt.
+    public enum Reason: Equatable, Sendable {
+        case savedForOtherServer
+        case savedWithoutServer
+    }
+
+    /// All servers of the attempt, in the profile's order.
+    public let endpoints: [VPNEndpoint]
+    /// A slot without an entry had nothing saved, or is asked for on request.
+    public let reasons: [CredentialSlotID: Reason]
+
+    public init(endpoints: [VPNEndpoint], reasons: [CredentialSlotID: Reason]) {
+        self.endpoints = endpoints
+        self.reasons = reasons
+    }
+}
 
 /// Runs in the profile runtime; observers enqueue rather than block its actor.
 public typealias RuntimeDetailsObserver = @Sendable (ProfileID, RuntimeConnectionDetails) -> Void

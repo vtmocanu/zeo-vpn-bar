@@ -266,7 +266,8 @@ struct ClientCertificateSaveTests {
         #expect(model.profiles.isEmpty)
         #expect(editor.importedIdentities.isEmpty)
         #expect(!editor.saving && !editor.importing)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: paths.identitiesDirectory.path).isEmpty)
+        let copies = try? FileManager.default.contentsOfDirectory(atPath: paths.identitiesDirectory.path)
+        #expect(interruption == .dismissal ? copies == nil : copies == [])
     }
 }
 

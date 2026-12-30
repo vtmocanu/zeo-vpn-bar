@@ -19,6 +19,7 @@ public final class InMemoryCredentialBackend: CredentialBackend, @unchecked Send
     /// One recorded backend call. Accounts and profile IDs are non-secret
     /// identifiers (UUIDs and slot IDs), never credential material.
     public enum Operation: Equatable, Sendable {
+        /// A query for existence or attributes, without the secret.
         case exists(account: String)
         case copy(account: String)
         case add(account: String)
@@ -29,14 +30,17 @@ public final class InMemoryCredentialBackend: CredentialBackend, @unchecked Send
 
     private let lock = NSLock()
     private var storage: [CredentialItemKey: [UInt8]] = [:]
+    /// The fingerprint attribute of each item; none for an item from before
+    /// items had one.
+    private var fingerprints: [CredentialItemKey: Data] = [:]
     private var log: [Operation] = []
 
-    /// When true, ``copy(_:)`` throws
+    /// When true, ``copy(_:for:)`` throws
     /// ``CredentialStore/CredentialStoreError/interactionNotAllowed`` to simulate a
     /// locked Keychain. Existence checks are unaffected, matching a
     /// data-less query that does not require unlock.
     private var readLocked = false
-    /// When set, ``add(_:secret:)`` and ``update(_:secret:)`` throw
+    /// When set, ``add(_:secret:binding:)`` and ``update(_:secret:binding:)`` throw
     /// ``CredentialStore/CredentialStoreError/keychainFailure(status:)`` with this status.
     private var writeFailure: Int32?
     /// When set, ``delete(_:)`` and ``deleteAll(forProfile:)`` throw
@@ -54,31 +58,45 @@ public final class InMemoryCredentialBackend: CredentialBackend, @unchecked Send
         return storage[key] != nil
     }
 
-    public func copy(_ key: CredentialItemKey) throws -> SecretBytes? {
+    public func match(_ key: CredentialItemKey, _ binding: CredentialBinding) throws -> CredentialBindingMatch? {
+        lock.lock()
+        defer { lock.unlock() }
+        log.append(.exists(account: key.account))
+        guard storage[key] != nil else { return nil }
+        return CredentialBindingMatch(stored: fingerprints[key], wanted: binding)
+    }
+
+    public func copy(_ key: CredentialItemKey, for binding: CredentialBinding) throws -> CredentialReadOutcome {
         lock.lock()
         defer { lock.unlock() }
         log.append(.copy(account: key.account))
         if readLocked { throw CredentialStoreError.interactionNotAllowed }
-        guard let bytes = storage[key] else { return nil }
-        return SecretBytes(copying: bytes)
+        guard let bytes = storage[key] else { return .absent }
+        switch CredentialBindingMatch(stored: fingerprints[key], wanted: binding) {
+        case .same: return .found(SecretBytes(copying: bytes))
+        case .otherServer: return .savedForOtherServer
+        case .withoutServer: return .savedWithoutServer
+        }
     }
 
-    public func add(_ key: CredentialItemKey, secret: borrowing SecretBytes) throws {
+    public func add(_ key: CredentialItemKey, secret: borrowing SecretBytes, binding: CredentialBinding) throws {
         lock.lock()
         defer { lock.unlock() }
         log.append(.add(account: key.account))
         if let writeFailure { throw CredentialStoreError.keychainFailure(status: writeFailure) }
         guard storage[key] == nil else { throw CredentialStoreError.duplicateItem }
         storage[key] = secret.withUnsafeBytes { Array($0) }
+        fingerprints[key] = binding.fingerprint
     }
 
-    public func update(_ key: CredentialItemKey, secret: borrowing SecretBytes) throws {
+    public func update(_ key: CredentialItemKey, secret: borrowing SecretBytes, binding: CredentialBinding) throws {
         lock.lock()
         defer { lock.unlock() }
         log.append(.update(account: key.account))
         if let writeFailure { throw CredentialStoreError.keychainFailure(status: writeFailure) }
         guard storage[key] != nil else { throw CredentialStoreError.itemNotFound }
         storage[key] = secret.withUnsafeBytes { Array($0) }
+        fingerprints[key] = binding.fingerprint
     }
 
     public func delete(_ key: CredentialItemKey) throws -> Bool {
@@ -86,6 +104,7 @@ public final class InMemoryCredentialBackend: CredentialBackend, @unchecked Send
         defer { lock.unlock() }
         log.append(.delete(account: key.account))
         if let deleteFailure { throw CredentialStoreError.keychainFailure(status: deleteFailure) }
+        fingerprints[key] = nil
         return storage.removeValue(forKey: key) != nil
     }
 
@@ -95,7 +114,10 @@ public final class InMemoryCredentialBackend: CredentialBackend, @unchecked Send
         log.append(.deleteAll(profile: profileID.rawValue))
         if let deleteFailure { throw CredentialStoreError.keychainFailure(status: deleteFailure) }
         let matching = storage.keys.filter { $0.profileID == profileID }
-        for key in matching { storage.removeValue(forKey: key) }
+        for key in matching {
+            storage.removeValue(forKey: key)
+            fingerprints[key] = nil
+        }
         return matching.count
     }
 
@@ -119,7 +141,22 @@ public final class InMemoryCredentialBackend: CredentialBackend, @unchecked Send
         deleteFailure = status
     }
 
+    /// Replaces an item's fingerprint attribute; nil is an item from before
+    /// items had one.
+    public func setFingerprint(_ fingerprint: Data?, for key: CredentialItemKey) {
+        lock.lock()
+        defer { lock.unlock() }
+        fingerprints[key] = fingerprint
+    }
+
     // MARK: Inspection (tests only)
+
+    /// The fingerprint attribute of an item.
+    public func fingerprint(_ key: CredentialItemKey) -> Data? {
+        lock.lock()
+        defer { lock.unlock() }
+        return fingerprints[key]
+    }
 
     /// A snapshot of the recorded operations in call order.
     public var operations: [Operation] {

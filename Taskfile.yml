@@ -364,6 +364,11 @@ tasks:
     cmds:
       - Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
 
+  app:certificate-check-mode:
+    desc: Run the built app's executable in its certificate check mode; not part of the gate, because a broken build would start the app
+    cmds:
+      - /usr/bin/python3 -I Scripts/test-certificate-check-mode.py DerivedData/Build/Products/Development/ZeoVPNBar.app
+
   scan:secrets:
     desc: Scan every commit on every ref for secrets with gitleaks, with its own controls
     cmds:
