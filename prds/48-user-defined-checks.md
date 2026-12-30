@@ -3,7 +3,7 @@
 - **Issue:** [#48](https://github.com/vtmocanu/zeo-vpn-bar/issues/48)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Medium
-- **Status:** In progress
+- **Status:** Implementation complete: all three milestones are merged, in two pull requests (#73, #75). Checks that need the real app, its Local Network prompt above all, are open on [#52](https://github.com/vtmocanu/zeo-vpn-bar/issues/52).
 - **Depends on:** Nothing unfinished. This PRD covers checks for this Mac. Checks that belong to a VPN profile are PRD #53, which waits for PRD #4.
 - **Design mock:** `prds/mockups/40-ux-redesign/window-health.html`, and the check form of `editor-checks.html` (static HTML; open in a browser, or start at `index.html`).
 
