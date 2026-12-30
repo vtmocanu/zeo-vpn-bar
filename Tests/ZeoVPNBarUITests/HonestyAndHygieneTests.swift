@@ -155,8 +155,8 @@ struct HonestyAndHygieneTests {
         token("removeCleanupEntry"),
         token("recordLeaseIntent"),
         token("clearLeaseIntent"),
-        token("SMAppService", allowedIn: ["Helper/LiveHelperStatusSource.swift"]),
-        token("ServiceManagement", allowedIn: ["Helper/LiveHelperStatusSource.swift"]),
+        token("SMAppService", allowedIn: ["Helper/LiveHelperStatusSource.swift", "Composition/SystemLoginItem.swift"]),
+        token("ServiceManagement", allowedIn: ["Helper/LiveHelperStatusSource.swift", "Composition/SystemLoginItem.swift"]),
         token(".utf8", allowedIn: ["Credentials/SecretEntry.swift"]),
         token("withUnsafeBytes", allowedIn: ["Credentials/SecretEntry.swift"]),
         token(".textContentType("),
@@ -200,6 +200,7 @@ struct HonestyAndHygieneTests {
         #expect(files.count > 10)
         #expect(files["Credentials/SecretEntry.swift"] != nil)
         #expect(files["Helper/LiveHelperStatusSource.swift"] != nil)
+        #expect(files["Composition/SystemLoginItem.swift"] != nil)
         #expect(Self.violations(files) == [])
     }
 
@@ -237,7 +238,9 @@ struct HonestyAndHygieneTests {
             #expect(found.contains("Views/Planted.swift: \(Self.rules[index].name)"), "rule did not fire: \(Self.rules[index].name)")
         }
         #expect(Self.violations(["Credentials/SecretEntry.swift": "Array(entry.utf8)"]) == [])
-        #expect(Self.violations(["Helper/LiveHelperStatusSource.swift": "import ServiceManagement\nSMAppService.mainApp"]) == [])
+        for file in ["Helper/LiveHelperStatusSource.swift", "Composition/SystemLoginItem.swift"] {
+            #expect(Self.violations([file: "import ServiceManagement\nSMAppService.mainApp"]) == [])
+        }
         #expect(Self.violations(["Views/Planted.swift": "extension Planted: EngineAdapter {}"]) == ["Views/Planted.swift: EngineAdapter conformance"])
         // The rendering rule also fires for labels and the name cache, and
         // spares the sanitizer, the editor binding, and non-view files.

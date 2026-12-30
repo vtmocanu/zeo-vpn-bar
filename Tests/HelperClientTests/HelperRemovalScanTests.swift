@@ -18,7 +18,13 @@ struct HelperRemovalScanTests {
         let liveOnly: Bool
         /// The most matches an allowed file may hold.
         var limit: Int?
+        /// One whole line that one other file may hold, once, in the live lane.
+        var exemptLine: (path: String, line: String)?
     }
+
+    /// The app's own login item. Its one call is exempt, not its file.
+    static let loginItem = "Sources/ZeoVPNBar/Composition/SystemLoginItem.swift"
+    static let loginItemCall = "func turnOff() async { try? await SMAppService.mainApp.unregister() }"
 
     static let rules: [Rule] = [
         Rule(
@@ -28,10 +34,21 @@ struct HelperRemovalScanTests {
             liveOnly: true
         ),
         Rule(
+            name: "daemon service",
+            // Whoever obtains the helper's service could unregister it under
+            // another name. The one allowed line holds both words.
+            pattern: #"\b(daemon|plistName)\b"#,
+            allowedIn: ["Sources/HelperClient/LiveXPCTransport.swift"],
+            liveOnly: true,
+            limit: 2
+        ),
+        Rule(
             name: "unregister call",
-            pattern: #"\bunregister\s*\("#,
+            // No parenthesis, so a method reference is caught too.
+            pattern: #"\bunregister\b"#,
             allowedIn: ["Sources/HelperClient/LiveXPCTransport.swift", "Sources/HelperClient/HelperRemoval.swift"],
-            liveOnly: true
+            liveOnly: true,
+            exemptLine: (loginItem, loginItemCall)
         ),
         Rule(
             name: "lifecycle call outside the removal actor",
@@ -136,7 +153,12 @@ struct HelperRemovalScanTests {
                 let allowed = rule.allowedIn.contains(file.relative)
                 var matches = 0
                 var hit = false
+                var exemptions = rule.exemptLine?.path == file.relative ? 1 : 0
                 for (line, live) in codeLines(file.text) {
+                    if exemptions > 0, live, line == rule.exemptLine?.line {
+                        exemptions -= 1
+                        continue
+                    }
                     let count = regex.numberOfMatches(in: line, range: NSRange(line.startIndex..., in: line))
                     guard count > 0 else { continue }
                     matches += count
@@ -163,6 +185,55 @@ struct HelperRemovalScanTests {
         #expect(Self.violations(files) == [])
     }
 
+    @Test("the login item may unregister the app itself, on one exact line of the live lane")
+    func loginItemException() throws {
+        let file = try #require(Self.swiftFiles().first { $0.relative == Self.loginItem })
+        #expect(Self.codeLines(file.text).filter { $0.line == Self.loginItemCall && $0.live }.count == 1)
+        #expect(Self.violations([file]) == [])
+
+        let call = "\(Self.loginItem): unregister call"
+        let daemon = "\(Self.loginItem): daemon service"
+        for (planted, caught) in [
+            (Self.loginItemCall, [call]),
+            ("try SMAppService.mainApp.unregister()", [call]),
+            ("try SMAppService.daemon(plistName: name).unregister()", [daemon, call]),
+            ("try service.unregister ()", [call]),
+            ("let remove = SMAppService.mainApp.unregister", [call]),
+            ("try HelperRegistration.unregister(after: result, health: health)", [call]),
+            (Self.loginItemCall + "; other.unregister()", [call]),
+        ] {
+            let text = file.text.replacingOccurrences(of: Self.loginItemCall, with: Self.loginItemCall + "\n" + planted)
+            #expect(Self.violations([(Self.loginItem, text)]) == caught, "\(planted)")
+        }
+        #expect(Self.violations([(Self.loginItem, Self.loginItemCall)]) == [call], "outside the live lane")
+        let other = "Sources/ZeoVPNBar/Model/Planted.swift"
+        #expect(Self.violations([(other, "#if ZEOVPN_LIVE_XPC\n\(Self.loginItemCall)\n#endif")]) == ["\(other): unregister call"])
+    }
+
+    @Test("control: the login item's exact line cannot be given another meaning by a type of the same name")
+    func controlShadowedService() throws {
+        let file = try #require(Self.swiftFiles().first { $0.relative == Self.loginItem })
+        let shadow = """
+        private enum SMAppService {
+            static var mainApp: ServiceManagement.SMAppService {
+                ServiceManagement.SMAppService.daemon(plistName: "helper.plist")
+            }
+        }
+        """
+        let text = file.text.replacingOccurrences(of: "import ServiceManagement\n", with: "import ServiceManagement\n" + shadow + "\n")
+        #expect(text != file.text && text.contains(Self.loginItemCall))
+        #expect(Self.violations([(Self.loginItem, text)]) == ["\(Self.loginItem): daemon service"])
+    }
+
+    @Test("control: the helper's service is obtained once, in the transport, inside the live lane")
+    func controlDaemonService() {
+        let transport = "Sources/HelperClient/LiveXPCTransport.swift"
+        let line = "SMAppService.daemon(plistName: name)"
+        #expect(Self.violations([(transport, "#if ZEOVPN_LIVE_XPC\n\(line)\n#endif")]).isEmpty)
+        #expect(Self.violations([(transport, "#if ZEOVPN_LIVE_XPC\n\(line)\n\(line)\n#endif")]) == ["\(transport): daemon service"])
+        #expect(Self.violations([(transport, line)]) == ["\(transport): daemon service"])
+    }
+
     @Test("control: each rule fires on a planted call outside the removal files", arguments: [
         "let s = HelperRegistration.service()",
         "try service.unregister()",
@@ -173,6 +244,8 @@ struct HelperRemovalScanTests {
         "let resume = client.cancelUnregister",
         "let r = try await client.beginUnregister (operationID: OperationID())",
         "try service.unregister ()",
+        "let remove = service.unregister",
+        "let helper = SMAppService.daemon",
         "let s = HelperRegistration.service( )",
         "let removal = HelperRemoval(lifecycle: fake, service: seam)",
         "let removal = HelperRemoval.init(lifecycle: fake, service: seam)",

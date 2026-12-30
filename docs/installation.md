@@ -55,3 +55,7 @@ under `Tests/`. Build them as the desktop user with `task privileged:build`;
 `task privileged:command` and `task privileged:accessibility` print the
 user-assisted run commands. They are verification tools and do not enable
 the shipped app's live helper. See [Verification](verification.md).
+
+## Before you move or delete the app
+
+If "Open Zeo VPN Bar when I log in" is on, turn it off on the Settings page first, so that macOS keeps no login item for an app that is gone. If the app is deleted already, look for it in System Settings, under Login Items. After moving the app, turn the setting on again from the new place.
