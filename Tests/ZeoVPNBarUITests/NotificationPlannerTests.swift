@@ -387,9 +387,9 @@ struct NotificationPlannerTests {
             rig.state(.connected(attempt))
             rig.end(attempt)
             let id = rig.shown[0].id
-            #expect(rig.planner.isWanted(id) && rig.planner.profile(of: id) == rig.id)
+            #expect(rig.planner.isWanted(id) && rig.planner.destination(of: id) == .profile(rig.id))
             rig.apply(quits ? rig.planner.shutDown() : rig.planner.profilesChanged([:]))
-            #expect(rig.shown.isEmpty && !rig.planner.isWanted(id) && rig.planner.profile(of: id) == nil)
+            #expect(rig.shown.isEmpty && !rig.planner.isWanted(id) && rig.planner.destination(of: id) == nil)
             // Still on their way when it happened.
             rig.state(.waitingForAuthentication(AttemptID(), Self.password))
             rig.end(attempt)
@@ -398,6 +398,125 @@ struct NotificationPlannerTests {
             rig.end(late)
             #expect(rig.posts == 1)
         }
+    }
+
+    // MARK: Checks
+
+    private static func failures(_ numbers: UInt64...) -> Set<CheckFailure> {
+        Set(numbers.map { CheckFailure(check: CheckID(), result: $0) })
+    }
+
+    /// Reports the checks, and lets the system take what is posted.
+    private static func report(_ failures: Set<CheckFailure>, to rig: inout Rig) {
+        rig.apply(rig.planner.checksChanged(failures))
+        takeNewest(&rig)
+    }
+
+    private static func takeNewest(_ rig: inout Rig) {
+        guard let id = rig.shown.last?.id, rig.planner.isStillNeeded(id, visible: .init()) else { return }
+        rig.apply(rig.planner.wasDelivered(id, true))
+    }
+
+    @Test("each failing check alerts once, in one notification, which goes with the last")
+    func checks() {
+        var rig = Rig()
+        let first = Self.failures(1), second = Self.failures(2), more = Self.failures(3, 4)
+        Self.report(first, to: &rig)
+        #expect(rig.titles == ["A check is failing"] && rig.posts == 1)
+        #expect(rig.planner.destination(of: rig.shown[0].id) == .checks)
+        Self.report(first, to: &rig)
+        #expect(rig.posts == 1)
+        // The same whether the user dismissed the first one: the app is not told.
+        Self.report(first.union(second), to: &rig)
+        #expect(rig.titles == ["2 checks are failing"] && rig.posts == 2)
+        Self.report(first.union(second).union(more), to: &rig)
+        #expect(rig.titles == ["4 checks are failing"] && rig.posts == 3)
+        Self.report(more, to: &rig)
+        #expect(rig.titles == ["4 checks are failing"] && rig.posts == 3)
+        Self.report([], to: &rig)
+        #expect(rig.shown.isEmpty && rig.posts == 3)
+        Self.report(Self.failures(9), to: &rig)
+        #expect(rig.titles == ["A check is failing"] && rig.posts == 4)
+    }
+
+    @Test("a failure in full view counts as seen, for that check only")
+    func checksInSight() {
+        var rig = Rig()
+        let first = Self.failures(1), second = Self.failures(2)
+        rig.apply(rig.planner.checksChanged(first))
+        let id = rig.shown[0].id
+        let isNews = rig.planner.isStillNeeded(id, visible: .init(checkFailures: first))
+        #expect(!isNews)
+        rig.shown = []
+        Self.report(first, to: &rig)
+        #expect(rig.posts == 1 && rig.shown.isEmpty)
+        rig.apply(rig.planner.checksChanged(first.union(second)))
+        #expect(rig.titles == ["2 checks are failing"])
+        let next = rig.shown[0].id
+        let nextIsNews = rig.planner.isStillNeeded(next, visible: .init(checkFailures: first))
+        #expect(nextIsNews)
+    }
+
+    @Test("the earlier notification stays until the system has taken the new one")
+    func checksReplaced() {
+        var rig = Rig()
+        let first = Self.failures(1), second = Self.failures(2)
+        Self.report(first, to: &rig)
+        let earlier = rig.shown[0].id
+        rig.apply(rig.planner.checksChanged(first.union(second)))
+        #expect(rig.shown.count == 2 && rig.planner.isWanted(earlier))
+        let refused = rig.shown[1].id
+        rig.apply(rig.planner.wasDelivered(refused, false))
+        #expect(rig.planner.isWanted(earlier) && !rig.planner.isWanted(refused))
+        rig.shown.removeAll { $0.id == refused }
+        // The new check recovers before the next try is taken.
+        rig.apply(rig.planner.checksChanged(first.union(second)))
+        #expect(rig.shown.count == 2)
+        rig.apply(rig.planner.checksChanged(first))
+        #expect(rig.shown.map(\.id) == [earlier])
+        Self.report(first.union(second), to: &rig)
+        #expect(rig.titles == ["2 checks are failing"] && !rig.planner.isWanted(earlier))
+    }
+
+    @Test("an answer that comes late does not count for a newer failure of the same check")
+    func checksLate() {
+        var rig = Rig()
+        let check = CheckID()
+        rig.apply(rig.planner.checksChanged([.init(check: check, result: 1)]))
+        let old = rig.shown[0].id
+        rig.apply(rig.planner.checksChanged([]))
+        rig.apply(rig.planner.checksChanged([.init(check: check, result: 9)]))
+        #expect(!rig.planner.isWanted(old) && rig.shown.count == 1)
+        rig.apply(rig.planner.wasDelivered(old, true))
+        #expect(rig.shown.count == 1 && rig.planner.isWanted(rig.shown[0].id))
+        let newest = rig.shown[0].id
+        let isNews = rig.planner.isStillNeeded(newest, visible: .init())
+        #expect(isNews)
+    }
+
+    @Test("the option withdraws and brings back what is news; a quit ends it")
+    func checksOption() {
+        var rig = Rig()
+        let first = Self.failures(1), second = Self.failures(2)
+        Self.report(first, to: &rig)
+        rig.apply(rig.planner.settingsChanged(.init(checks: false)))
+        #expect(rig.shown.isEmpty)
+        rig.apply(rig.planner.settingsChanged(.init()))
+        #expect(rig.shown.isEmpty && rig.posts == 1, "the user was told")
+        rig.apply(rig.planner.settingsChanged(.init(checks: false)))
+        Self.report(first.union(second), to: &rig)
+        #expect(rig.posts == 1)
+        rig.apply(rig.planner.settingsChanged(.init()))
+        Self.takeNewest(&rig)
+        #expect(rig.titles == ["2 checks are failing"] && rig.posts == 2)
+        // It names no profile, so neither names nor profiles matter to it.
+        rig.apply(rig.planner.settingsChanged(.init(showsNames: true)))
+        rig.apply(rig.planner.settingsChanged(.init()))
+        rig.apply(rig.planner.profilesChanged([:]))
+        #expect(rig.shown.count == 1)
+        rig.apply(rig.planner.shutDown())
+        Self.report(first.union(Self.failures(3)), to: &rig)
+        #expect(rig.shown.isEmpty && rig.posts == 2)
     }
 
     // MARK: Text
@@ -426,5 +545,7 @@ struct NotificationPlannerTests {
             "A VPN's client certificate expires soon | Open Zeo VPN Bar for details.",
             "A VPN's client certificate expires within 7 days | Open Zeo VPN Bar for details.",
         ])
+        #expect([1, 2, 16].map { NotificationText(failingChecks: $0).title } == ["A check is failing", "2 checks are failing", "16 checks are failing"])
+        #expect(NotificationText(failingChecks: 2).body == "Open Zeo VPN Bar for details.")
     }
 }

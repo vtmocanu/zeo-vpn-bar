@@ -43,11 +43,18 @@ struct NotificationText: Equatable, Sendable {
             body = "Open Zeo VPN Bar for details."
         }
     }
+
+    /// No check is named: what one tests contains a host or an address.
+    init(failingChecks count: Int) {
+        title = count == 1 ? "A check is failing" : "\(count) checks are failing"
+        body = "Open Zeo VPN Bar for details."
+    }
 }
 
 /// Decides which notifications exist. It holds at most one per profile and
 /// kind, and knows nothing about the system's notification centre: the caller
-/// carries out the returned changes, in order.
+/// carries out the returned changes, in order. The checks have one of their own
+/// for the whole app.
 ///
 /// Every notification has its own identifier, never reused, so withdrawing an
 /// old one cannot remove its replacement.
@@ -60,12 +67,15 @@ struct NotificationPlanner {
         /// The profile's client certificate expires soon. Stays until the
         /// notice does not fit any more.
         case certificate
+        /// Checks are failing. Stays until none is.
+        case checks
     }
 
     struct Settings: Equatable, Sendable {
         var needsUser = true
         var ended = true
         var certificate = true
+        var checks = true
         var showsNames = false
 
         func allows(_ kind: Kind) -> Bool {
@@ -73,6 +83,7 @@ struct NotificationPlanner {
             case .needsUser: return needsUser
             case .ended: return ended
             case .certificate: return certificate
+            case .checks: return checks
             }
         }
     }
@@ -110,6 +121,8 @@ struct NotificationPlanner {
         /// The profile whose page shows the current warning about its
         /// certificate.
         var certificateProfile: ProfileID?
+        /// The failures whose rows on the Checks page show them.
+        var checkFailures: Set<CheckFailure> = []
     }
 
     /// The notice that fits a profile's certificate now.
@@ -126,11 +139,14 @@ struct NotificationPlanner {
 
     struct Notification: Equatable, Sendable {
         let id: UUID
-        let profileID: ProfileID
+        /// Nil for ``Kind/checks``.
+        let profileID: ProfileID?
         let kind: Kind
         let text: NotificationText
         /// Only for ``Kind/certificate``.
         var certificate: CertificateNotice?
+        /// Only for ``Kind/checks``: the failures that are news.
+        var failures: Set<CheckFailure> = []
     }
 
     enum Change: Equatable, Sendable {
@@ -166,6 +182,14 @@ struct NotificationPlanner {
     private var toldCertificates: Set<ToldCertificate> = []
     /// Those that are not stored yet.
     private var unstoredCertificates: [ToldCertificate] = []
+    /// The checks that are failing now and have the option to notify.
+    private var checkFailures: Set<CheckFailure> = []
+    /// Those the user was notified of or had in full view.
+    private var toldFailures: Set<CheckFailure> = []
+    /// The notification about them that the system took last.
+    private var postedChecks: Notification?
+    /// The one on its way, which replaces it once the system took it.
+    private var pendingChecks: Notification?
     private var isShutDown = false
     private var live: [Key: Notification] = [:]
     private let makeID: @Sendable () -> UUID
@@ -241,12 +265,21 @@ struct NotificationPlanner {
         return changes + postDueCertificates()
     }
 
+    /// Call whenever the scheduled runs were counted, with the checks that are
+    /// failing now and have the option to notify.
+    mutating func checksChanged(_ failures: Set<CheckFailure>) -> [Change] {
+        checkFailures = failures
+        toldFailures.formIntersection(failures)
+        return failures.isEmpty ? withdrawChecks() : postUntoldFailures()
+    }
+
     /// Withdraws what the new settings do not allow. A notification that shows
     /// a name goes when names are turned off.
     mutating func settingsChanged(_ new: Settings) -> [Change] {
         let hidesNames = settings.showsNames && !new.showsNames
         settings = new
-        return withdrawAll { hidesNames || !new.allows($0.kind) } + postDueCertificates()
+        return withdrawAll { hidesNames || !new.allows($0.kind) } + (new.checks ? [] : withdrawChecks())
+            + postDueCertificates() + postUntoldFailures()
     }
 
     /// The profiles that exist, with their names. The others are forgotten.
@@ -254,30 +287,34 @@ struct NotificationPlanner {
         names = profiles
         records = records.filter { profiles[$0.key] != nil }
         dueCertificates = dueCertificates.filter { profiles[$0.key] != nil }
-        return withdrawAll { profiles[$0.profileID] == nil }
+        return withdrawAll { $0.profileID.flatMap { profiles[$0] } == nil }
     }
 
     /// For quitting: nothing is left to answer or to open, and nothing that
     /// still happens posts again.
     mutating func shutDown() -> [Change] {
         isShutDown = true
-        return withdrawAll { _ in true }
+        return withdrawAll { _ in true } + withdrawChecks()
     }
 
     // MARK: Questions
 
     /// Whether the reason for this notification still holds. Posting takes
     /// time, so ask before and after.
-    func isWanted(_ id: UUID) -> Bool { live.values.contains { $0.id == id } }
+    func isWanted(_ id: UUID) -> Bool { all.contains { $0.id == id } }
 
     /// As ``isWanted(_:)``, for one that was not shown yet: if the user has its
     /// reason on screen by now, it is given up.
     mutating func isStillNeeded(_ id: UUID, visible: Visible) -> Bool {
+        if let notification = [pendingChecks, postedChecks].compactMap(\.self).first(where: { $0.id == id }) {
+            return isNews(notification, visible: visible)
+        }
         guard let (key, _) = live.first(where: { $0.value.id == id }) else { return false }
         let isVisible = switch key.kind {
         case .needsUser: isShown(records[key.profileID], of: key.profileID, in: visible)
         case .ended: visible.endedProfile == key.profileID
         case .certificate: visible.certificateProfile == key.profileID
+        case .checks: false
         }
         if isVisible {
             userWasTold(id)
@@ -287,13 +324,23 @@ struct NotificationPlanner {
     }
 
     /// Call when the system took the notification, or when it did not. One that
-    /// it refused is given up, so that a later event can post it again.
-    mutating func wasDelivered(_ id: UUID, _ accepted: Bool) {
+    /// it refused is given up, so that a later event can post it again. Returns
+    /// what a new one has replaced.
+    @discardableResult
+    mutating func wasDelivered(_ id: UUID, _ accepted: Bool) -> [Change] {
+        if let pending = pendingChecks, pending.id == id {
+            pendingChecks = nil
+            guard accepted else { return [] }
+            defer { postedChecks = pending }
+            toldFailures.formUnion(pending.failures)
+            return postedChecks.map { [.withdraw($0.id)] } ?? []
+        }
         if accepted {
             userWasTold(id)
         } else if let key = live.first(where: { $0.value.id == id })?.key {
             live[key] = nil
         }
+        return []
     }
 
     /// The notices to store since the last call.
@@ -302,10 +349,42 @@ struct NotificationPlanner {
         return unstoredCertificates
     }
 
-    /// The profile to open for a notification that was clicked.
-    func profile(of id: UUID) -> ProfileID? { live.values.first { $0.id == id }?.profileID }
+    /// What to open for a notification that was clicked.
+    func destination(of id: UUID) -> WindowRequest? {
+        guard let notification = all.first(where: { $0.id == id }) else { return nil }
+        return notification.profileID.map { .profile($0) } ?? .checks
+    }
 
     // MARK: Parts
+
+    private var all: [Notification] { Array(live.values) + [pendingChecks, postedChecks].compactMap(\.self) }
+
+    /// Posts if a failure is news. What was posted before stays until the
+    /// system has taken the new one.
+    private mutating func postUntoldFailures() -> [Change] {
+        guard !isShutDown, settings.checks else { return [] }
+        let news = checkFailures.subtracting(toldFailures), text = NotificationText(failingChecks: checkFailures.count)
+        if let pendingChecks, pendingChecks.failures == news, pendingChecks.text == text { return [] }
+        let outdated = pendingChecks
+        pendingChecks = news.isEmpty ? nil : Notification(id: makeID(), profileID: nil, kind: .checks, text: text, failures: news)
+        return (outdated.map { [.withdraw($0.id)] } ?? []) + (pendingChecks.map { [.post($0)] } ?? [])
+    }
+
+    private mutating func withdrawChecks() -> [Change] {
+        defer { (pendingChecks, postedChecks) = (nil, nil) }
+        return [pendingChecks, postedChecks].compactMap { $0.map { .withdraw($0.id) } }
+    }
+
+    /// Whether one of its failures still lasts and is not in full view. If
+    /// none does, the user has seen them and it is given up.
+    private mutating func isNews(_ notification: Notification, visible: Visible) -> Bool {
+        let current = notification.failures.intersection(checkFailures)
+        guard current.isSubset(of: visible.checkFailures) else { return true }
+        toldFailures.formUnion(current)
+        if pendingChecks?.id == notification.id { pendingChecks = nil }
+        if postedChecks?.id == notification.id { postedChecks = nil }
+        return false
+    }
 
     private func isKnown(_ profileID: ProfileID) -> Bool { !isShutDown && names[profileID] != nil }
 
@@ -332,8 +411,8 @@ struct NotificationPlanner {
     }
 
     private mutating func userWasTold(_ id: UUID) {
-        guard let notification = live.values.first(where: { $0.id == id }), let notice = notification.certificate else { return }
-        let told = ToldCertificate(profileID: notification.profileID, notice: notice)
+        guard let (key, notification) = live.first(where: { $0.value.id == id }), let notice = notification.certificate else { return }
+        let told = ToldCertificate(profileID: key.profileID, notice: notice)
         if toldCertificates.insert(told).inserted { unstoredCertificates.append(told) }
     }
 

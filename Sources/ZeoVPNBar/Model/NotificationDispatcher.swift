@@ -68,11 +68,11 @@ final class NotificationDispatcher {
         self.settle = settle
     }
 
-    /// `open` gets the profile to show, or nil for the window alone. It only
+    /// `open` gets what to show, or nil for the window alone. It only
     /// navigates.
-    func activate(open: @escaping @MainActor (ProfileID?) -> Void) {
+    func activate(open: @escaping @MainActor (WindowRequest?) -> Void) {
         delivery.activate(
-            opened: { [weak self] id in open(id.flatMap { self?.planner.profile(of: $0) }) },
+            opened: { [weak self] id in open(id.flatMap { self?.planner.destination(of: $0) }) },
             isStillNeeded: { [weak self] id in self?.isStillNeeded(id) ?? false }
         )
         // What an earlier run left behind is about prompts that are gone.
@@ -85,7 +85,11 @@ final class NotificationDispatcher {
     /// Applies one event to the planner, with what is on screen, and carries
     /// out the changes.
     func handle(_ event: (inout NotificationPlanner, NotificationPlanner.Visible) -> [NotificationPlanner.Change]) {
-        for change in event(&planner, visible()) {
+        carryOut(event(&planner, visible()))
+    }
+
+    private func carryOut(_ changes: [NotificationPlanner.Change]) {
+        for change in changes {
             switch change {
             case .withdraw(let id): delivery.remove(id)
             case .post(let notification): Task { await post(notification) }
@@ -104,13 +108,13 @@ final class NotificationDispatcher {
         await settle()
         // Before asking too: no question for a reason that has ended.
         guard isStillNeeded(notification.id) else { return }
-        guard await isAllowed() else { return planner.wasDelivered(notification.id, false) }
+        guard await isAllowed() else { return carryOut(planner.wasDelivered(notification.id, false)) }
         if notification.kind == .certificate { refreshCertificates() }
         guard isStillNeeded(notification.id) else { return }
         let accepted = await delivery.add(notification.id, notification.text)
         // Withdrawn while the system took it: that removal came too early.
         guard planner.isWanted(notification.id) else { return delivery.remove(notification.id) }
-        planner.wasDelivered(notification.id, accepted)
+        carryOut(planner.wasDelivered(notification.id, accepted))
         storeToldCertificates()
     }
 

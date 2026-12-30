@@ -79,6 +79,22 @@ struct CheckDefinitionTests {
         }
     }
 
+    @Test("only a check with a schedule and an expected result can notify")
+    func notifies() throws {
+        let endpoint = try VPNEndpoint(host: "example.org", port: 443)
+        #expect(try Check(kind: .tcpConnect(endpoint, expect: .connects), schedule: .five, notifiesWhenFailing: true).notifiesWhenFailing)
+        #expect(try !Check(kind: .tcpConnect(endpoint, expect: .connects), schedule: .five).notifiesWhenFailing)
+        #expect(throws: CheckValidationError.cannotNotify) {
+            try Check(kind: .tcpConnect(endpoint, expect: .connects), notifiesWhenFailing: true)
+        }
+        #expect(throws: CheckValidationError.cannotNotify) {
+            try Check(kind: .tcpConnect(endpoint, expect: nil), schedule: .five, notifiesWhenFailing: true)
+        }
+        #expect(throws: CheckValidationError.cannotNotify) {
+            try Check(kind: .systemLookup(name: try Check.name("example.org"), expect: nil), schedule: .five, notifiesWhenFailing: true)
+        }
+    }
+
     @Test("an address and its bytes are the same thing")
     func addressBytes() throws {
         for text in ["192.0.2.1", "2001:db8::1", "::ffff:192.0.2.1"] {

@@ -320,6 +320,7 @@ final class AppModel {
         guard !started else { return }
         started = true
         // A file of its own: checks work in whatever state the profiles are.
+        checks?.failuresWereCounted = { [weak self] in self?.applyNotificationChecks() }
         await checks?.start()
         await loadStores()
         await refreshHelperStatus()

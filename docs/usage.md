@@ -73,6 +73,8 @@ The expected result is optional. Without one, the check shows what it saw, witho
 
 A new check runs only when you ask. It can also run every 5, 15 or 60 minutes while the app is open; the first run comes after one interval, and after sleep a check that missed several times runs once.
 
+A check with a schedule and an expected result can have "Notify me when this starts failing". You get a notification when two scheduled runs in a row failed. The check counts as failing until two scheduled runs in a row passed, and only then can it notify again; runs you start yourself do not count. While a check has this option, a version of the app from before the option runs no checks: it says that they were saved by a newer version, and leaves the file alone.
+
 What a result does not say:
 
 - Traffic goes out over this Mac's network at that moment. A pass does not prove which way it went, or that a VPN carried it.
@@ -108,9 +110,10 @@ Settings, under This Mac in the main window's sidebar, has the app's own options
 - "A VPN needs me to sign in" notifies you when a VPN waits for a password, an answer or a locked Keychain. The notification goes away when the question does.
 - "A VPN drops or fails to connect" notifies you when a connection ends without your doing. It stays until you connect again. While automatic reconnect tries again, that one notification stays and the tries add none; it goes away when a try connects or asks you something. If you were asked and that try then fails, you get a new one.
 - "A client certificate expires soon" notifies you when the warning on the profile's page starts, 45 days before the expiry, and again at 7 days. Each comes once per certificate, also if you restart the app, and none is new on the last day. A restart of the app removes it from Notification Center; the warning in the app stays.
+- "A check starts failing" notifies you about the [checks](#checks) that have the option for it. There is one notification for all of them. When another check starts failing, a new one takes its place, such as "2 checks are failing", also if you dismissed the first. The number is not changed when some of them recover, and the notification goes away when none is failing any more. It does not say which check, because a check's title contains a host or an address. After a restart of the app the counting starts again.
 - "Show profile names in notifications" is off by default, because notifications can show on the lock screen and while you share your screen. The app never puts a gateway's host, an address or text from the server into a notification. A profile's name is shown as you wrote it, so a profile named after a host shows that host once this option is on.
 
-Nothing is posted while the profile's own page is in front of you in the main window, with its status card, or for a certificate its warning, in full view. A click on a notification opens the window on that profile and does nothing else. macOS asks for permission when the first notification is due. If you refused it, the page says so and opens System Settings.
+Nothing is posted while the profile's own page is in front of you in the main window, with its status card, or for a certificate its warning, in full view. A failing check counts as seen when its row on the Checks page is in full view. A click on a notification opens the window on that profile or on the checks, and does nothing else. macOS asks for permission when the first notification is due. If you refused it, the page says so and opens System Settings.
 
 ## Command line
 
