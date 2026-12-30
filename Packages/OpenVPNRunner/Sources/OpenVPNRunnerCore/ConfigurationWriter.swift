@@ -14,9 +14,9 @@ enum ConfigurationWriter {
 
         if let certificate = start.clientCertificate {
             guard start.clientKey != nil else { throw OpenVPNConfigurationError.key }
-            try append("<cert>\n\(pem(certificate, labels: certificateLabels))</cert>", to: &output)
+            try append("<cert>\n\(pem(certificate, labels: PEMText.certificateLabels))</cert>", to: &output)
         }
-        if let key = start.clientKey.borrowedCheck({ isPEM($0, labels: privateKeyLabels) }) {
+        if let key = start.clientKey.borrowedCheck({ PEMText.isWhole($0, labels: PEMText.privateKeyLabels) }) {
             guard key, start.clientCertificate != nil else { throw OpenVPNConfigurationError.key }
             try appendBlock("key", start.clientKey, to: &output)
         }
@@ -24,15 +24,15 @@ enum ConfigurationWriter {
         case nil:
             guard start.controlKey == nil else { throw OpenVPNConfigurationError.key }
         case .tlsAuth(let direction):
-            try appendControlKey("tls-auth", labels: staticKeyLabels, start, to: &output)
+            try appendControlKey("tls-auth", labels: PEMText.staticKeyLabels, start, to: &output)
             if let direction {
                 guard direction <= 1 else { throw OpenVPNConfigurationError.key }
                 try append("key-direction \(direction)", to: &output)
             }
         case .tlsCrypt:
-            try appendControlKey("tls-crypt", labels: staticKeyLabels, start, to: &output)
+            try appendControlKey("tls-crypt", labels: PEMText.staticKeyLabels, start, to: &output)
         case .tlsCryptV2:
-            try appendControlKey("tls-crypt-v2", labels: cryptV2Labels, start, to: &output)
+            try appendControlKey("tls-crypt-v2", labels: PEMText.cryptV2Labels, start, to: &output)
         }
         return output.finish()
     }
@@ -47,7 +47,7 @@ enum ConfigurationWriter {
             "remote \(start.address.rawValue) \(start.port) \(start.transport.rawValue)",
             "cipher \(start.cipher.rawValue)",
             "auth \(start.digest.rawValue)",
-            "tls-version-min 1.2",
+            "tls-version-min \(start.requiresTLS13 ? "1.3" : "1.2")",
         ]
         lines += try trustLines(start.trust)
         if start.username != nil { lines.append("auth-user-pass") }
@@ -66,7 +66,7 @@ enum ConfigurationWriter {
         lines += start.excludedRoutes.map { routeLine($0, target: "net_gateway") }
         lines += start.dnsServers.map { "dhcp-option \($0.family == .ipv4 ? "DNS" : "DNS6") \($0.rawValue)" }
         lines += start.dnsDomains.map { "dhcp-option DOMAIN-SEARCH \($0.rawValue)" }
-        return lines + pushLimits(allowsCBC: start.allowsCBC, allowsCompression: start.compression != nil)
+        return lines + pushLimits(allowsCBC: start.allowsCBC, allowsCompression: start.compression?.needsConsent == true)
     }
 
     /// What the server may push. The first rule that fits decides, and the last
@@ -74,11 +74,11 @@ enum ConfigurationWriter {
     /// cipher, digest and compression before it reports anything, so this is
     /// the only place that can refuse them in time.
     static func pushLimits(allowsCBC: Bool, allowsCompression: Bool) -> [String] {
-        var lines = OpenVPNStart.Cipher.allCases
+        var lines = OpenVPN.Cipher.allCases
             .filter { allowsCBC || !$0.isCBC }
             .map { "pull-filter accept \"cipher \($0.rawValue)\"" }
         lines.append("pull-filter reject \"cipher\"")
-        lines += OpenVPNStart.Digest.allCases.map { "pull-filter accept \"auth \($0.rawValue)\"" }
+        lines += OpenVPN.Digest.allCases.map { "pull-filter accept \"auth \($0.rawValue)\"" }
         // Other options with the same beginning, not digests.
         lines += [
             "pull-filter accept \"auth-token\"", "pull-filter accept \"auth-nocache\"", "pull-filter reject \"auth\"",
@@ -93,10 +93,10 @@ enum ConfigurationWriter {
         return lines
     }
 
-    private static func trustLines(_ trust: OpenVPNStart.ServerTrust) throws -> [String] {
+    private static func trustLines(_ trust: OpenVPN.ServerTrust) throws -> [String] {
         switch trust {
         case .authority(let authority, let mark, let name):
-            var lines = ["<ca>\n\(try pem(authority, labels: certificateLabels))</ca>", mark.rawValue]
+            var lines = ["<ca>\n\(try pem(authority, labels: PEMText.certificateLabels))</ca>", mark.rawValue]
             switch name {
             case nil: break
             case .subject(let value): lines.append("verify-x509-name \"\(try quoted(value))\" subject")
@@ -108,7 +108,7 @@ enum ConfigurationWriter {
             guard (1...8).contains(values.count) else { throw OpenVPNConfigurationError.fingerprint }
             return try values.map { value in
                 let pairs = value.split(separator: ":", omittingEmptySubsequences: false)
-                guard pairs.count == 32, pairs.allSatisfy({ $0.utf8.count == 2 && $0.utf8.allSatisfy(isHex) }) else {
+                guard pairs.count == 32, pairs.allSatisfy({ $0.utf8.count == 2 && $0.utf8.allSatisfy(PEMText.isHexDigit) }) else {
                     throw OpenVPNConfigurationError.fingerprint
                 }
                 return "peer-fingerprint \(value)"
@@ -116,7 +116,7 @@ enum ConfigurationWriter {
         }
     }
 
-    private static func timingLines(_ timing: OpenVPNStart.Timing) throws -> [String] {
+    private static func timingLines(_ timing: OpenVPN.Timing) throws -> [String] {
         try [("ping", timing.ping), ("ping-restart", timing.pingRestart), ("reneg-sec", timing.renegotiate)]
             .compactMap { name, value in
                 guard let value else { return nil }
@@ -149,66 +149,12 @@ enum ConfigurationWriter {
 
     // MARK: Certificates and keys
 
-    private static let certificateLabels = ["CERTIFICATE"]
-    private static let privateKeyLabels = ["PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY"]
-    private static let staticKeyLabels = ["OpenVPN Static key V1"]
-    private static let cryptV2Labels = ["OpenVPN tls-crypt-v2 client key"]
-
     private static func pem(_ text: String, labels: [String]) throws -> String {
         var text = text
-        guard text.withUTF8({ isPEM(UnsafeRawBufferPointer($0), labels: labels) }) else {
+        guard text.withUTF8({ PEMText.isWhole(UnsafeRawBufferPointer($0), labels: labels) }) else {
             throw OpenVPNConfigurationError.certificate
         }
         return text
-    }
-
-    /// One or more blocks with one of these labels and nothing beside them:
-    /// lines of base64 or hex digits, each ended by a newline. A block with
-    /// header lines, as old encrypted keys have, is refused; the import turns
-    /// such a key into the current form.
-    static func isPEM(_ bytes: UnsafeRawBufferPointer, labels: [String]) -> Bool {
-        guard bytes.last == UInt8(ascii: "\n") else { return false }
-        var open: String?
-        var bodyLines = 0
-        var blocks = 0
-        var start = bytes.startIndex
-        while start < bytes.endIndex {
-            let end = bytes[start...].firstIndex(of: UInt8(ascii: "\n")) ?? bytes.endIndex
-            let line = bytes[start..<end]
-            start = end + 1
-            guard !line.isEmpty, line.count <= 76 else { return false }
-            if let label = open {
-                if line.elementsEqual("-----END \(label)-----".utf8) {
-                    guard bodyLines > 0 else { return false }
-                    open = nil
-                    blocks += 1
-                } else {
-                    guard line.allSatisfy(isBase64) else { return false }
-                    bodyLines += 1
-                }
-            } else {
-                guard let label = labels.first(where: { line.elementsEqual("-----BEGIN \($0)-----".utf8) }) else { return false }
-                open = label
-                bodyLines = 0
-            }
-        }
-        return open == nil && blocks > 0
-    }
-
-    private static func isBase64(_ byte: UInt8) -> Bool {
-        switch byte {
-        case UInt8(ascii: "A")...UInt8(ascii: "Z"), UInt8(ascii: "a")...UInt8(ascii: "z"),
-             UInt8(ascii: "0")...UInt8(ascii: "9"), UInt8(ascii: "+"), UInt8(ascii: "/"), UInt8(ascii: "="): true
-        default: false
-        }
-    }
-
-    private static func isHex(_ byte: UInt8) -> Bool {
-        switch byte {
-        case UInt8(ascii: "0")...UInt8(ascii: "9"), UInt8(ascii: "a")...UInt8(ascii: "f"),
-             UInt8(ascii: "A")...UInt8(ascii: "F"): true
-        default: false
-        }
     }
 
     // MARK: Output
@@ -216,7 +162,7 @@ enum ConfigurationWriter {
     private static func appendControlKey(
         _ name: String, labels: [String], _ start: borrowing OpenVPNStart, to output: inout SecretBytesBuilder
     ) throws {
-        guard start.controlKey.borrowedCheck({ isPEM($0, labels: labels) }) == true else {
+        guard start.controlKey.borrowedCheck({ PEMText.isWhole($0, labels: labels) }) == true else {
             throw OpenVPNConfigurationError.key
         }
         try appendBlock(name, start.controlKey, to: &output)

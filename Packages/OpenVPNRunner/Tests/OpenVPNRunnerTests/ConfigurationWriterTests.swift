@@ -11,7 +11,7 @@ private let certificate = block("CERTIFICATE")
 private let privateKey = block("PRIVATE KEY")
 
 private func start(
-    trust: OpenVPNStart.ServerTrust = .authority(certificate, mark: .extendedKeyUsage, name: nil)
+    trust: OpenVPN.ServerTrust = .authority(certificate, mark: .extendedKeyUsage, name: nil)
 ) throws -> OpenVPNStart {
     OpenVPNStart(address: try #require(IPAddressLiteral(rawValue: "192.0.2.1")), port: 1194, transport: .udp, trust: trust)
 }

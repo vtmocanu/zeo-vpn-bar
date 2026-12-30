@@ -32,9 +32,9 @@ public enum OpenVPNConnectionEnd: Equatable, Sendable {
 }
 
 public struct OpenVPNProtection: Equatable, Sendable {
-    public let cipher: OpenVPNStart.Cipher
+    public let cipher: OpenVPN.Cipher
     /// Nil when the cipher needs no digest.
-    public let digest: OpenVPNStart.Digest?
+    public let digest: OpenVPN.Digest?
     /// The server may send compressed packets.
     public let unpacksCompression: Bool
 }
@@ -85,7 +85,7 @@ public final class OpenVPNConnection: @unchecked Sendable {
 
     public func run(_ request: consuming OpenVPNStart) -> OpenVPNConnectionEnd {
         guard request.address == start.gateway, request.allowsCBC == start.allowsCBC,
-              (request.compression != nil) == start.allowsCompression,
+              (request.compression?.needsConsent == true) == start.allowsCompression,
               let configuration = try? ConfigurationWriter.write(request)
         else { return .invalidConfiguration }
         var username = request.username ?? ""
@@ -177,8 +177,8 @@ public final class OpenVPNConnection: @unchecked Sendable {
     static func protection(
         cipher: String, digest: String, compression: String, allowsCBC: Bool, allowsCompression: Bool
     ) -> OpenVPNProtection? {
-        guard let cipher = OpenVPNStart.Cipher(rawValue: cipher), allowsCBC || !cipher.isCBC else { return nil }
-        let knownDigest = OpenVPNStart.Digest(rawValue: digest)
+        guard let cipher = OpenVPN.Cipher(rawValue: cipher), allowsCBC || !cipher.isCBC else { return nil }
+        let knownDigest = OpenVPN.Digest(rawValue: digest)
         guard cipher.isCBC ? knownDigest != nil : digest.isEmpty else { return nil }
         let unpacks: Bool
         switch compression {

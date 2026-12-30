@@ -25,7 +25,7 @@ private final class Client: @unchecked Sendable {
         try change(&start)
         let box = Box()
         connection = try #require(OpenVPNConnection(
-            gateway: gateway, allowsCBC: start.allowsCBC, allowsCompression: start.compression != nil, tunnel: otherEnd,
+            gateway: gateway, allowsCBC: start.allowsCBC, allowsCompression: start.compression?.needsConsent == true, tunnel: otherEnd,
             onEvent: { box.client?.add($0) }))
         box.client = self
         if stopFirst { connection.stop() }
@@ -189,7 +189,7 @@ final class ConnectionTests {
     func aControlKeyWorksAndAWrongOneGetsNoAnswer(kind: String) throws {
         let server = try TestServer(keys, options: [kind == "tls-auth" ? "tls-auth control.key 0" : "tls-crypt control.key"])
         defer { server.stop() }
-        let controlKind: OpenVPNStart.ControlKeyKind = kind == "tls-auth" ? .tlsAuth(direction: 1) : .tlsCrypt
+        let controlKind: OpenVPN.ControlKeyKind = kind == "tls-auth" ? .tlsAuth(direction: 1) : .tlsCrypt
         for (file, works) in [("control.key", true), ("other-control.key", false)] {
             let key = try keys.bytes(file)
             let client = try Client(keys, server) {
