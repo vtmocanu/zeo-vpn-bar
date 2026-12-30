@@ -9,6 +9,8 @@ import VPNCore
 
 /// Gives each kind of check a result of its own, without a network.
 struct SampleTransport: CheckTransport {
+    func ask(for site: WebsiteAddress, at address: IPAddressLiteral) async -> AttemptOutcome { .observed(.answered(status: 302, redirect: .host("login.example.com"))) }
+
     func connect(to address: IPAddressLiteral, port: UInt16) async -> ConnectOutcome {
         port == 443 ? .connected : port == 22 ? .refused : .failed
     }
@@ -89,6 +91,9 @@ struct ChecksRenderTests {
             (form.host, form.port, form.connectExpectation) = (host, port, expect)
             forms.append(form)
         }
+        form.subject = .website
+        (form.website, form.websiteExpectation) = ("https://example.org/status", .successOrRedirect)
+        forms.append(form)
         for form in forms { #expect(await model.save(try form.definition()) == nil) }
         await model.runAll()
         try await Self.write(ScrollView { ChecksPageView(model: model) { _ in }.padding() }, "checks-results", size: size)

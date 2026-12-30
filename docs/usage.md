@@ -102,6 +102,7 @@ Both empty their fields when the screen locks or the Mac goes to sleep. If the a
 - **System lookup:** looks a name up with whichever resolver this Mac uses at that moment.
 - **Ask a resolver:** sends one unencrypted question to the resolver's address, port 53. It asks for IPv4 addresses, or for IPv6 when the network you expect is IPv6.
 - **Open a connection:** connects to a host and port, sends nothing, and closes.
+- **Website answers:** asks for one page and shows the status of the answer. See [Website answers](#website-answers).
 
 The expected result is optional. Without one, the check shows what it saw, without pass or fail. The form says where the check sends traffic, and **Try It Now** runs what you typed without saving it.
 
@@ -118,6 +119,27 @@ What a result does not say:
 While there is no sidebar, on the setup page and while the profiles need attention, **Checks…** at the bottom of the window opens the same page.
 
 A check only reads. It never connects or disconnects a VPN, and never changes DNS or routes.
+
+### Website answers
+
+This check is for this Mac only, not for a VPN. Type the address of a page, such as `https://example.org/status`. Without `https://` or `http://` it is `https`. An `http` address is asked for without encryption, and the form says so.
+
+An address with a user name, a password, a `?` or a `#` is refused, because those parts can hold a secret and checks are saved as plain text. The path is saved and shown as you typed it, so leave out a path that is itself a secret.
+
+It passes with:
+
+- **Success or redirect:** a status from 200 to 399. This is what a new check starts with.
+- **Success:** a status from 200 to 299.
+
+The check sends one request, directly and without a proxy. It sends no cookies and no sign-in, follows no redirect, and reads only the header of the answer. For a redirect it shows the host that the answer names.
+
+What a result does not say:
+
+- **Answered** says nothing about what the page shows. A sign-in page or an error page can also answer with 200.
+- **The server's certificate is not trusted** can differ from your browser: the check uses this Mac's trust settings, but fetches no missing certificate and does not ask whether a certificate was revoked. The page is then not asked for.
+- On a network that needs a proxy, the check can fail while your browser works.
+
+While such a check exists, a version of the app from before it runs no checks, and leaves the file alone.
 
 ### Checks of a VPN
 

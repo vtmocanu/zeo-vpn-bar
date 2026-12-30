@@ -444,11 +444,11 @@ struct VPNChecksTests {
 
     // MARK: The form
 
-    @Test("the form of a VPN's check offers no system lookup, and asks for a resolver only with a name")
+    @Test("the form of a VPN's check offers no system lookup and no website, and asks for a resolver only with a name")
     func form() throws {
         let scope = CheckDefinition.Scope.profile(Self.profile)
         var form = CheckForm(scope: scope)
-        #expect(form.subjects == [.resolver, .connection] && CheckForm().subjects.count == 3)
+        #expect(form.subjects == [.resolver, .connection] && CheckForm().subjects.count == 4)
         form.host = Self.host(1)
         #expect(!form.needsResolver)
         #expect(try form.definition().kind == .tcpConnect(VPNEndpoint(host: Self.host(1), port: 443), expect: .connects))

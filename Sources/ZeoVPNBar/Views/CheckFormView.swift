@@ -94,6 +94,8 @@ struct CheckFormView: View {
                 field("Name", text: $form.name, .name)
             case .systemLookup:
                 field("Name", text: $form.name, .name)
+            case .website:
+                field("Address of the page", text: $form.website, .website)
             }
             EditorGroup(title: "Expected result", note: "Optional") {
                 if form.subject == .connection {
@@ -103,6 +105,14 @@ struct CheckFormView: View {
                     }
                     .labelsHidden()
                     .fixedSize()
+                } else if form.subject == .website {
+                    Picker("Expected result", selection: $form.websiteExpectation) {
+                        ForEach(CheckDefinition.WebsiteExpectation.allCases, id: \.self) { Text(verbatim: CheckForm.title($0)).tag(Optional($0)) }
+                        Text(verbatim: CheckForm.title(nil as CheckDefinition.WebsiteExpectation?)).tag(nil as CheckDefinition.WebsiteExpectation?)
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    if form.websiteExpectation == .successOrRedirect { EditorNote("A redirect counts as an answer. It is not followed.") }
                 } else {
                     Picker("Expected result", selection: $form.lookupChoice) {
                         ForEach(CheckForm.LookupChoice.allCases, id: \.self) { Text(verbatim: $0.title).tag($0) }

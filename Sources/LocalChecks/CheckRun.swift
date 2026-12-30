@@ -80,10 +80,16 @@ enum CheckRun {
         guard !isOver() else { return .cutOff(.timedOut) }
         switch check.kind {
         case .tcpConnect(let endpoint, _):
-            if let address = IPAddressLiteral(rawValue: endpoint.host) {
-                return .decided(await connect(to: address, port: endpoint.port, transport))
-            }
-            return .decided(await connect(toHost: endpoint.host, port: endpoint.port, transport, isOver))
+            return .decided(await tryAddresses(ofHost: endpoint.host, transport, isOver) { address in
+                switch await transport.connect(to: address, port: endpoint.port) {
+                case .connected: .observed(.connected(address))
+                case .refused: .refused
+                case .failed, .notSent: .failed
+                case .interrupted: .interrupted
+                }
+            })
+        case .website(let site, _):
+            return .decided(await tryAddresses(ofHost: site.endpoint.host, transport, isOver) { await transport.ask(for: site, at: $0) })
         case .resolverQuery(let resolver, let name, _):
             let question = DNSQuestion(name: name, type: check.askedFamily == .ipv6 ? .aaaa : .a)
             let observation = await transport.query(question, resolver: resolver)
@@ -116,8 +122,8 @@ enum CheckRun {
             let answer = await ask(resolver, for: name, check, sockets)
             guard case .decided(.addresses(let addresses)) = answer else { return answer }
             return await connect(toAny: addresses, port: endpoint.port, in: check.scope, sockets, isOver)
-        case .systemLookup:
-            // The definition allows it for this Mac only.
+        case .systemLookup, .website:
+            // The definition allows them for this Mac only.
             return .skipped(.noRoute)
         }
     }
@@ -159,20 +165,21 @@ enum CheckRun {
         return .decided(failed == 0 ? .refused(candidates: refused) : .notConnected)
     }
 
-    private static func connect(to address: IPAddressLiteral, port: UInt16, _ transport: any CheckTransport) async -> CheckObservation {
-        switch await transport.connect(to: address, port: port) {
-        case .connected: return .connected(address)
-        case .refused: return .refused(candidates: 1)
-        case .failed, .notSent: return .notConnected
-        case .interrupted: return .timedOut
-        }
-    }
-
-    /// Tries a name's addresses in the order they arrive, while the lookup goes
-    /// on. "Refused" needs every address of a settled lookup to have refused.
-    private static func connect(
-        toHost host: String, port: UInt16, _ transport: any CheckTransport, _ isOver: @Sendable () -> Bool
+    /// Tries the one address that was typed, or a name's addresses in the order
+    /// they arrive, while the lookup goes on. "Refused" needs every address of a
+    /// settled lookup to have refused.
+    private static func tryAddresses(
+        ofHost host: String, _ transport: any CheckTransport, _ isOver: @Sendable () -> Bool,
+        _ attempt: (IPAddressLiteral) async -> AttemptOutcome
     ) async -> CheckObservation {
+        if let address = IPAddressLiteral(rawValue: host) {
+            switch await attempt(address) {
+            case .observed(let observation): return observation
+            case .refused: return .refused(candidates: 1)
+            case .failed: return .notConnected
+            case .interrupted: return .timedOut
+            }
+        }
         let lookup = transport.lookUp(host)
         var progress = LookupProgress()
         var isFinal = false
@@ -196,13 +203,13 @@ enum CheckRun {
                     _ = await lookup.finish()
                     return .timedOut
                 }
-                switch await transport.connect(to: address, port: port) {
-                case .connected:
+                switch await attempt(address) {
+                case .observed(let observation):
                     _ = await lookup.finish()
-                    return .connected(address)
+                    return observation
                 case .refused:
                     refused += 1
-                case .failed, .notSent:
+                case .failed:
                     break
                 case .interrupted:
                     _ = await lookup.finish()

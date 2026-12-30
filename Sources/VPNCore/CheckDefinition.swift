@@ -20,6 +20,11 @@ public enum CheckValidationError: Error, Equatable, Sendable {
     case invalidName
     case invalidResolver
     case invalidPrefix
+    case invalidWebsite
+    /// A page's address with a user name or a password in it.
+    case websiteHasSignIn
+    /// A page's address with a query or a fragment, which can hold a secret.
+    case websiteHasQuery
     /// An address no check may be sent to; see ``CheckDestination``.
     case destinationNotAllowed
     /// Only a check with a schedule and an expected result can start failing.
@@ -40,12 +45,16 @@ public struct CheckDefinition: Hashable, Sendable {
         /// A connection to a name, whose addresses come from the resolver at
         /// this address and from nowhere else. Only for a VPN's checks.
         case resolvedConnect(VPNEndpoint, resolver: IPAddressLiteral, expect: ConnectExpectation?)
+        /// One request for a page. Only for this Mac: it is not proven that it
+        /// stays inside a tunnel.
+        case website(WebsiteAddress, expect: WebsiteExpectation?)
 
         /// Without an expectation no run passes or fails.
         public var hasExpectation: Bool {
             switch self {
             case .tcpConnect(_, let expect), .resolvedConnect(_, _, let expect): expect != nil
             case .resolverQuery(_, _, let expect), .systemLookup(_, let expect): expect != nil
+            case .website(_, let expect): expect != nil
             }
         }
     }
@@ -53,6 +62,13 @@ public struct CheckDefinition: Hashable, Sendable {
     public enum ConnectExpectation: String, Hashable, Sendable, CaseIterable {
         case connects
         case isRefused
+    }
+
+    public enum WebsiteExpectation: String, Hashable, Sendable, CaseIterable {
+        /// A status from 200 to 399. A redirect is an answer; it is not followed.
+        case successOrRedirect
+        /// 200 to 299.
+        case success
     }
 
     public enum LookupExpectation: Hashable, Sendable {
@@ -118,6 +134,11 @@ public struct CheckDefinition: Hashable, Sendable {
             guard scope != .thisMac else { throw CheckValidationError.notForScope }
             guard CheckDestination.isAllowed(resolver, in: scope) else { throw CheckValidationError.destinationNotAllowed }
             guard try Self.name(endpoint.host).rawValue == endpoint.host else { throw CheckValidationError.invalidName }
+        case .website(let site, _):
+            guard scope == .thisMac else { throw CheckValidationError.notForScope }
+            if let address = IPAddressLiteral(rawValue: site.endpoint.host), !CheckDestination.isAllowed(address, in: scope) {
+                throw CheckValidationError.destinationNotAllowed
+            }
         }
         self.id = id
         self.revision = revision

@@ -15,6 +15,8 @@ import VPNCore
 struct ModelStopTests {
     /// Never answers unless its run is cancelled.
     private final class SilentTransport: CheckTransport, @unchecked Sendable {
+        func ask(for site: WebsiteAddress, at address: IPAddressLiteral) async -> AttemptOutcome { .failed }
+
         private let lock = NSLock()
         private var counts = (begun: 0, ended: 0)
         var begun: Int { lock.withLock { counts.begun } }

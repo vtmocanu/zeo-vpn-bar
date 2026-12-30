@@ -40,6 +40,17 @@ struct CheckDisplay: Equatable, Sendable {
             title = "Connect to \(endpoint.host):\(endpoint.port), asked of \(resolver.rawValue)"
             expectation = Self.text(expect, seconds)
             thisMacEgress = Self.tunnelEgress
+        case .website(let site, let expect):
+            title = "Ask for " + site.text
+            expectation = switch expect {
+            case .successOrRedirect?: "Expect success or a redirect within \(seconds) s"
+            case .success?: "Expect success within \(seconds) s"
+            case nil: Self.noExpectation
+            }
+            let isName = IPAddressLiteral(rawValue: site.endpoint.host) == nil
+            thisMacEgress = (isName ? "The name is looked up with this Mac's normal resolver, then the page" : "The page")
+                + " is asked for from this Mac's current network, directly and without a proxy."
+                + (site.isEncrypted ? "" : " The request is not encrypted.")
         }
         let sendsName = if case .tcpConnect = check.kind { false } else { true }
         let runs = check.schedule.map { " It runs \(CheckForm.title($0).lowercased()) while the app is open, also when this Mac is on another network." }
@@ -148,10 +159,35 @@ struct CheckResultDisplay: Equatable, Sendable {
         case .notSent:
             text = "The query could not be sent"
             detail = "The resolver may be unreachable, or macOS may not allow this app on the local network. The two cannot be told apart here."
+        case .answered(let status, let redirect):
+            text = "Answered with status \(status)" + Self.words(status, redirect) + time
+        case .certificateNotTrusted:
+            text = "The server's certificate is not trusted" + time
+            detail = "It may have expired, be for another name, or come without the certificate of its issuer, which a browser would fetch. The page was not asked for."
+        case .encryptionFailed:
+            text = "No encrypted connection" + time
+            detail = "The server may not use encryption on this port, or only an old version of it."
+        case .noResponse:
+            text = "The server ended the connection without an answer" + time
+        case .invalidResponse:
+            text = "Not a valid answer" + time
+            detail = "What the server sent is not the beginning of a web page's answer."
         case .timedOut:
             text = "Timed out after \(check.timeout.rawValue) s"
         }
         self.detail = detail
+    }
+
+    private static func words(_ status: Int, _ redirect: CheckObservation.Redirect?) -> String {
+        switch (redirect, status) {
+        case (.host(let host)?, _): return ", a redirect to \(host) that was not followed"
+        case (.unnamed?, _): return ", a redirect that was not followed"
+        case (nil, 401): return ", the page needs a sign-in"
+        case (nil, 403): return ", the page is not allowed"
+        case (nil, 404): return ", the page was not found"
+        case (nil, 500...): return ", a server error"
+        default: return ""
+        }
     }
 
     /// At most four, with one that met the expectation first.

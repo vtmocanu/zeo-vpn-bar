@@ -9,6 +9,8 @@ import VPNCore
 
 /// Refuses the connections it is told to, and holds them all when asked.
 private final class SwitchedTransport: CheckTransport, @unchecked Sendable {
+    func ask(for site: WebsiteAddress, at address: IPAddressLiteral) async -> AttemptOutcome { .failed }
+
     let held = HeldDelays()
     private let lock = NSLock()
     private var refused: Set<String> = []

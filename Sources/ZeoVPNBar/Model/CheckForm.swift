@@ -7,12 +7,14 @@ struct CheckForm: Equatable, Sendable {
         case systemLookup
         case resolver
         case connection
+        case website
 
         var title: String {
             switch self {
             case .systemLookup: return "System lookup"
             case .resolver: return "Ask a resolver"
             case .connection: return "Open a connection"
+            case .website: return "Website answers"
             }
         }
     }
@@ -37,6 +39,7 @@ struct CheckForm: Equatable, Sendable {
         case resolver
         case name
         case prefix
+        case website
     }
 
     struct Problem: Error, Equatable, Sendable {
@@ -48,6 +51,14 @@ struct CheckForm: Equatable, Sendable {
         switch expect {
         case .connects?: return "Connects"
         case .isRefused?: return "Is refused"
+        case nil: return "No expectation, show the result"
+        }
+    }
+
+    static func title(_ expect: CheckDefinition.WebsiteExpectation?) -> String {
+        switch expect {
+        case .successOrRedirect?: return "Success or redirect"
+        case .success?: return "Success"
         case nil: return "No expectation, show the result"
         }
     }
@@ -68,8 +79,10 @@ struct CheckForm: Equatable, Sendable {
     var port = "443"
     var resolver = ""
     var name = ""
+    var website = ""
     var connectExpectation: CheckDefinition.ConnectExpectation? = .connects
     var lookupChoice = LookupChoice.anyAddress
+    var websiteExpectation: CheckDefinition.WebsiteExpectation? = .successOrRedirect
     var prefix = ""
     var timeout = CheckDefinition.Timeout.three
     var schedule: CheckDefinition.Schedule?
@@ -78,10 +91,16 @@ struct CheckForm: Equatable, Sendable {
     /// Whether the option to notify fits what is chosen. Kept while it does
     /// not, but not saved.
     var canNotify: Bool {
-        schedule != nil && (subject == .connection ? connectExpectation != nil : lookupChoice != .none)
+        guard schedule != nil else { return false }
+        switch subject {
+        case .connection: return connectExpectation != nil
+        case .website: return websiteExpectation != nil
+        case .resolver, .systemLookup: return lookupChoice != .none
+        }
     }
 
-    /// What can be kept inside a VPN's tunnel: not a lookup by this Mac.
+    /// What can be kept inside a VPN's tunnel: not a lookup by this Mac, and a
+    /// website not yet.
     var subjects: [Subject] { scope == .thisMac ? Subject.allCases : [.resolver, .connection] }
 
     /// A VPN's check asks for a name only at the resolver it is given.
@@ -120,6 +139,10 @@ struct CheckForm: Equatable, Sendable {
         case .systemLookup(let domain, let expectation):
             subject = .systemLookup
             (name, expect) = (domain.rawValue, expectation)
+        case .website(let site, let expectation):
+            subject = .website
+            (website, websiteExpectation) = (site.text, expectation)
+            return
         }
         switch expect {
         case .anyAddress?: lookupChoice = .anyAddress
@@ -158,6 +181,8 @@ struct CheckForm: Equatable, Sendable {
             )
         case .systemLookup:
             return .systemLookup(name: try CheckDefinition.name(trimmed(name)), expect: try lookupExpectation())
+        case .website:
+            return .website(try WebsiteAddress(trimmed(website)), expect: websiteExpectation)
         }
     }
 
@@ -180,8 +205,11 @@ struct CheckForm: Equatable, Sendable {
         case .invalidName: return Problem(field: subject == .connection ? .host : .name, text: "Enter a host name, such as example.org.")
         case .invalidResolver: return Problem(field: .resolver, text: "Enter the resolver's IP address.")
         case .invalidPrefix: return Problem(field: .prefix, text: "Enter a network, such as 198.51.100.0/24.")
+        case .invalidWebsite: return Problem(field: .website, text: "Enter the address of a page, such as https://example.org/status.")
+        case .websiteHasSignIn: return Problem(field: .website, text: "Leave out the user name and the password. A check does not sign in.")
+        case .websiteHasQuery: return Problem(field: .website, text: "Leave out everything from the first ? or #. It can hold a secret, and checks are saved as plain text.")
         case .destinationNotAllowed:
-            return Problem(field: subject == .resolver || needsResolver ? .resolver : .host, text: "A check cannot go to this address. Enter the address of one host.")
+            return Problem(field: subject == .website ? .website : subject == .resolver || needsResolver ? .resolver : .host, text: "A check cannot go to this address. Enter the address of one host.")
         }
     }
 }
