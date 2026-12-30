@@ -628,6 +628,9 @@ extension AppModel {
         do {
             try await profileStore.discardCorruptManifest()
             storeMessage = nil
+        } catch ProfileStoreError.notInRecovery {
+            // The file turned out to be good, so nothing was discarded.
+            storeMessage = nil
         } catch let error as ProfileStoreError {
             storeMessage = .profileStore(error)
             return
