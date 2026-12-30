@@ -144,10 +144,13 @@ final class NotificationDispatcher {
     /// A connection never asks for the permission: that would interrupt what
     /// the user connects for. A drop that asks is not played, because the
     /// answer can come much later.
-    private func canPlay(_ sound: VPNSound) async -> Bool {
+    private func canPlay(_ next: @MainActor () -> VPNSound?) async -> Bool {
+        guard next() != nil else { return false }
         let current = await delivery.permission()
-        if current == .notAsked, sound == .dropped, !isHolding, !isShutDown { _ = await isAllowed() }
-        guard current == .allowed else { return false }
+        // What is due now, not what was before the wait. A hold and a quit
+        // leave nothing.
+        if current == .notAsked, next() == .dropped { _ = await isAllowed() }
+        guard current == .allowed, next() != nil else { return false }
         return await delivery.canPlay()
     }
 

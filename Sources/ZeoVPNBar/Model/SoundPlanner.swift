@@ -200,8 +200,9 @@ struct SoundPlanner {
 @MainActor
 final class SoundDispatcher {
     private var planner = SoundPlanner()
-    /// Returns whether macOS plays one now.
-    private let isReady: @MainActor (VPNSound) async -> Bool
+    /// Returns whether macOS plays one now. It gets a way to look at what is
+    /// due, because that can change while it waits.
+    private let isReady: @MainActor (_ next: @MainActor () -> VPNSound?) async -> Bool
     /// Returns whether macOS took it.
     private let play: @MainActor (VPNSound) async -> Bool
     /// How long a lost connection can take to come back in silence. Time
@@ -212,7 +213,7 @@ final class SoundDispatcher {
     /// The newest wait, with what follows it.
     private(set) var lastWait: Task<Void, Never>?
 
-    init(isReady: @escaping @MainActor (VPNSound) async -> Bool, play: @escaping @MainActor (VPNSound) async -> Bool) {
+    init(isReady: @escaping @MainActor (_ next: @MainActor () -> VPNSound?) async -> Bool, play: @escaping @MainActor (VPNSound) async -> Bool) {
         (self.isReady, self.play) = (isReady, play)
     }
 
@@ -226,8 +227,7 @@ final class SoundDispatcher {
                 handle { $0.dropHeld(profileID, attemptID) }
             case .gathering:
                 try? await untilGathered()
-                var ready = false
-                if let next = planner.next { ready = await isReady(next) }
+                let ready = await isReady { planner.next }
                 guard let cue = planner.gathered(), ready else { return }
                 if await play(cue.sound) { planner.wasPlayed(cue) }
             }

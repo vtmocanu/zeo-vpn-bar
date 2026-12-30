@@ -238,6 +238,40 @@ struct SoundPlannerTests {
         #expect(delivery.questions == 1 && delivery.shown.isEmpty)
     }
 
+    @Test("only a drop that is still due when macOS has answered asks for the permission", arguments: [true, false])
+    func changedWhileReading(recovers: Bool) async throws {
+        let delivery = FakeDelivery()
+        let dispatcher = NotificationDispatcher(delivery: delivery, settle: {})
+        var planner = SoundPlanner()
+        let (a, b, lost, retry) = (ProfileID(), ProfileID(), AttemptID(), AttemptID())
+        planner.settings = .init()
+        planner.profilesChanged([a, b])
+        #expect(planner.stateChanged(a, .connecting(lost)) == nil)
+        let report = AttemptEndReport(attemptID: lost, cause: .gatewayUnreachable, connectedFor: .seconds(9), cleanup: .confirmed)
+        #expect(planner.attemptEnded(a, report) != nil)
+        // A drop that is repaired while the permission is read, or a drop that
+        // joins a connection meanwhile.
+        #expect((recovers ? planner.dropHeld(a, lost) : planner.stateChanged(b, .connected(AttemptID()))) == .gathering)
+        dispatcher.sounds.untilGathered = {}
+        dispatcher.sounds.handle {
+            $0 = planner
+            return .gathering
+        }
+        var read = false
+        delivery.whileReading = {
+            guard !read else { return }
+            read = true
+            if recovers {
+                dispatcher.automaticTryWillStart(a, retry)
+                dispatcher.sounds.handle { $0.stateChanged(a, .connected(retry)) }
+            } else {
+                dispatcher.sounds.handle { $0.dropHeld(a, lost) }
+            }
+        }
+        await dispatcher.sounds.lastWait?.value
+        #expect(read && delivery.questions == (recovers ? 0 : 1) && delivery.taken.isEmpty)
+    }
+
     @Test("a sound on its way to macOS is not played once demo mode or a quit has begun", arguments: [true, false], [true, false])
     func overtaken(byQuit: Bool, whileTaking: Bool) async {
         let delivery = FakeDelivery()
