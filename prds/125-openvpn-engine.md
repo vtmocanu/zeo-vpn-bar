@@ -282,7 +282,15 @@ M1 and M2 share no files except `Package.swift` and can run side by side. M4 and
 ## Open points
 
 - Which fixture server (M1), and whether the new OpenSSL accepts very old certificates at its normal security level. Zeo does not lower that level; if Profile C needs it, the user decides then.
-- The signature of the library's release tag is good. It was made on 2026-12-22 with the signing subkey `9F29547C78504DBD031DD3788876DD803369EF14` of the key `690DB606E838182FA8F9018C755A3AB945307622`, fetched from keys.openpgp.org. The GitHub account of the release's tagger lists the same key ID, `755A3AB945307622`. OpenVPN's own signature page names only another key, the one for its 2.x source packages, so there is no official page that confirms this one. M1 pins the commit and the SHA-256 of the archive.
+- The signature of the library's release tag is good. It was made on 2026-12-22 with the signing subkey `9F29547C78504DBD031DD3788876DD803369EF14` of the key `690DB606E838182FA8F9018C755A3AB945307622`, fetched from keys.openpgp.org. The GitHub account of the release's tagger lists the same key ID, `755A3AB945307622`. OpenVPN's own signature page names only another key, the one for its 2.x source packages, so there is no official page that confirms this one. The contents of GitHub's archive for this tag are the same as the signed commit. Sources for the pin file, downloaded on 2026-12-30:
+
+  | Part | Version | SHA-256 of the archive | Checked against |
+  |---|---|---|---|
+  | OpenVPN 3 Core | 3.11.9 | `18cff8ea50407d0c48aa4826d118ac6bd9a5a932bf21aff8874ecf769b395bbe` | The signed tag, file by file |
+  | OpenSSL | 3.5.10 | `809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03` | Its signature. The key `B146647E45A7B33947AB226B2A2C87D161692D40` is on the project's own list and page |
+  | Asio | 1.24.0 | `cbcaaba0f66722787b1a7c33afe1befb3a012b5af3ad7da7ff0f6b8c9b7a8a5b` | The SHA-512 that the OpenVPN library itself names for it |
+  | LZ4 | 1.12.0 | `90da509d3f0e5d4c6457ab1046a32c986a8e0785ab899086df1cffbcc2220954` | The project's published sum only; its Sigstore signature is not checked |
+
 - The library brings seven patches for Asio 1.24.0. From reading, one matters for Apple systems (NAT64 addresses), one for a socket class that only its web code uses, and one for the kernel offload of another system. M1 finds out by building with none of them. JsonCpp and xxHash are optional and left out, if the build confirms it.
 
 ## Decision log
