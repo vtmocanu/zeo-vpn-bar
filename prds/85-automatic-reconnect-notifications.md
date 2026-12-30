@@ -3,7 +3,7 @@
 - **Issue:** [#85](https://github.com/vtmocanu/zeo-vpn-bar/issues/85)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40), listed in [#55](https://github.com/vtmocanu/zeo-vpn-bar/issues/55)
 - **Priority:** Low
-- **Status:** In progress
+- **Status:** Implementation complete: one pull request (#91). Checks that need a delivered notification are open on [#52](https://github.com/vtmocanu/zeo-vpn-bar/issues/52).
 - **Depends on:** PRD #47 (automatic reconnect), PRD #49 (notifications and the Settings page) and PRD #84 (the shared parts of the planner).
 - **Design mock:** `prds/mockups/40-ux-redesign/window-settings.html`, which shows "A VPN connects or reconnects", off. `Mock deviation`: the checkbox is "A VPN reconnects by itself", on, and there is none for a connection the user made.
 
