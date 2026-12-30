@@ -65,11 +65,13 @@ jobs:
         run: |
           set -euo pipefail
           key="$(Scripts/build-openconnect.sh --print-key)"
+          [[ "$key" =~ ^[0-9a-f]{32}$ ]]
           entry="openconnect-stack-$key"
-          if [ "$FORK" = true ]; then entry="$entry-$(uuidgen)"; fi
+          if [ "$FORK" = true ]; then entry="openconnect-stack-fork-$(uuidgen)-$key"; fi
           printf 'key=%s\nentry=%s\n' "$key" "$entry" >> "$GITHUB_OUTPUT"
       - name: Restore the OpenConnect stack
         id: cache
+        if: github.event.pull_request.head.repo.fork != true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ steps.key.outputs.key }}
@@ -91,6 +93,8 @@ jobs:
     needs: openconnect-stack
     runs-on: xcode-27
     timeout-minutes: 60
+    outputs:
+      tests: ${{ steps.tests.outputs.tests }}
     # A test's time limit runs while it waits for a processor, and this Mac has 3.
     env:
       SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 8
@@ -107,6 +111,7 @@ jobs:
       - name: Build modules
         run: task build
       - name: Run unit tests
+        id: tests
         run: Scripts/run-checked-tests.py test
 
   route-slice-tests:
@@ -135,6 +140,8 @@ jobs:
     needs: openconnect-stack
     runs-on: xcode-27
     timeout-minutes: 60
+    outputs:
+      tests: ${{ steps.tests.outputs.tests }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -148,6 +155,7 @@ jobs:
       # A red run with a ThreadSanitizer report is a data race: fix it, never retry it away.
       # Without one, diagnose readiness timeouts or sanitizer/process stalls before any retry.
       - name: Run unit tests under Thread Sanitizer
+        id: tests
         run: Scripts/run-checked-tests.py test:tsan
 
   # What must compile, and what must not.
@@ -261,8 +269,15 @@ jobs:
     timeout-minutes: 5
     env:
       RESULTS: ${{ toJSON(needs) }}
+      TESTS: ${{ needs.unit-tests.outputs.tests }}
+      TSAN_TESTS: ${{ needs.thread-sanitizer.outputs.tests }}
     steps:
       - name: Require every job
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
           jq -e 'length > 0 and all(.[]; .result == "success")' <<<"$RESULTS" >/dev/null
+      # Both jobs run the whole suite, so a part that one of them lost shows here.
+      - name: Compare the test counts
+        run: |
+          echo "unit tests: $TESTS, under Thread Sanitizer: $TSAN_TESTS"
+          [[ "$TESTS" =~ ^[1-9][0-9]*$ && "$TESTS" = "$TSAN_TESTS" ]]

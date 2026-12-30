@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Fails when `task gate` has a step that no job of the test workflow runs.
 
-A target that only calls others counts as run when CI runs all of those. A
-step with an `if:` does not count, and a test target counts only when
-run-checked-tests.py runs it. It also fails when a step or job may fail, or
+A target that only calls others counts as run when CI runs all of those. Only
+a step that has nothing but a name, an id and a one-line `run:` counts, and a
+test target counts only when run-checked-tests.py runs it. It also fails when a step or job may fail, or
 when the job `gate` does not wait for every other job and require its success.
 It does not check the order of the steps.
 """
@@ -36,8 +36,9 @@ def main():
     workflow = (ROOT / ".github/workflows/test.yml").read_text()
     workflow = "\n".join(line for line in workflow.splitlines() if not line.lstrip().startswith("#"))
     body = workflow[workflow.index("\njobs:\n"):]
-    steps = [step for step in re.split(r"(?m)^(?=      - |  \S)", body) if not re.search(r"(?m)^(?:      - |        )if:", step)]
-    ran = [pair for step in steps for pair in re.findall(rf"^ +(?:- )?(?:run: +)?(task|Scripts/run-checked-tests\.py) ({TASK})$", step, re.M)]
+    plain_step = rf"      - name: .+\n(?:        id: .+\n)?        run: (task|Scripts/run-checked-tests\.py) ({TASK})\s*"
+    steps = [re.fullmatch(plain_step, step) for step in re.split(r"(?m)^(?=      - |  \S)", body)]
+    ran = [step.groups() for step in steps if step]
     run = {name for tool, name in ran if name not in CHECKED or tool != "task"}
 
     def covered(name):
@@ -56,8 +57,7 @@ def main():
     also = {value for name in run & known.keys() for kind, value in known[name] if kind == "task"}
     problems += [f"no CI job runs {name}" for name in gate if not covered(name) and name not in also]
 
-    if "continue-on-error" in workflow:
-        problems.append("a step or job may fail: continue-on-error")
+    problems += [f"the workflow uses {word}" for word in ("continue-on-error", "defaults:") if word in workflow]
     jobs = set(re.findall(r"^  ([\w-]+):", body, re.M))
     needs = re.search(r"^  gate:\n(?:    .*\n)*?    needs: \[(.*)\]$", workflow, re.M)
     waited = set(re.split(r",\s*", needs[1])) if needs else set()

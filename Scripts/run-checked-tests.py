@@ -6,9 +6,11 @@ Usage: Scripts/run-checked-tests.py test|test:route-slice|test:tsan
 Swift Testing reports success when a condition skips a test, when a test
 cancels itself, and when a filter matches nothing. So this fails when a test is
 skipped or cancelled that is not listed in Tests/allowed-skips.txt, when a run
-has no test, or when a run is missing. After a failure it repeats the lines of
+has no test, or when a run is missing. In a workflow it passes on the number of
+tests, so that two jobs can be compared. After a failure it repeats the lines of
 the failed tests at the end.
 """
+import os
 import re
 import subprocess
 import sys
@@ -37,6 +39,9 @@ def problems(lines, target, may_skip):
     if 0 in counts:
         result.append("a test run had no tests")
     print(f"{target}: {counts} tests, {len(skipped)} of them or their suites skipped")
+    if output := os.environ.get("GITHUB_OUTPUT"):
+        with open(output, "a") as handle:
+            handle.write(f"tests={sum(counts)}\n")
     return result
 
 

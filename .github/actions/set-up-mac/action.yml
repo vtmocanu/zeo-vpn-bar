@@ -30,9 +30,17 @@ runs:
           exit 1
         fi
     - name: Restore the OpenConnect stack
+      id: stack
       if: inputs.stack-key != ''
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ inputs.stack-key }}
         key: ${{ inputs.stack-entry }}
         fail-on-cache-miss: true
+    # GitHub also finds an entry whose name only begins with the key.
+    - name: Require exactly that entry
+      if: inputs.stack-key != '' && steps.stack.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        echo "::error::The restored OpenConnect stack is not the one this run asked for"
+        exit 1
