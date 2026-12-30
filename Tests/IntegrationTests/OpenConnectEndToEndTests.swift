@@ -220,6 +220,14 @@ struct OpenConnectEndToEndTests {
         #expect(!world.sandbox.wire.exchanges.contains { $0.operation == .engineStart })
         #expect(world.sandbox.health.activeLeaseCount == 0)
         try await world.auditSentinels()
+        // The audit's own control: with a planted secret it must fail this
+        // test, before the test ends and for no other reason.
+        try Data(EngineGateway.password.utf8).write(to: URL(fileURLWithPath: world.sandbox.base).appendingPathComponent("planted"))
+        try await withKnownIssue("a planted secret is found") {
+            try await world.auditSentinels()
+        } matching: { issue in
+            issue.comments.contains { $0.rawValue == "Secret in persistent file" }
+        }
         try gateway.finish()
     }
 
