@@ -167,7 +167,8 @@ struct LoginConnectTests {
     }
 
     /// A connection of A by hand that ended and still owes cleanup.
-    private static func owing(_ w: World, _ failure: HelperFailure = .unavailable) async throws {
+    /// The default is what the helper answers while its teardown still runs.
+    private static func owing(_ w: World, _ failure: HelperFailure = .protocolError(.internalFailure)) async throws {
         await w.model.connect(w.a)
         let old = try await session(w, w.a)
         w.h.rig.helper.setReleaseReply(.failed(failure))
