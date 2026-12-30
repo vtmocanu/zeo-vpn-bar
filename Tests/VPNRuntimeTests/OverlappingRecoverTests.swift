@@ -17,7 +17,8 @@ struct OverlappingRecoverTests {
         _ = try await h.connectToConnected(profile.id, saved: RuntimeFixtures.secretA)
         h.helper.scriptRemove(.failed(.protocolError(.quiescing)))
         await h.coordinator.disconnect(profileID: profile.id)
-        let operation = try #require(OperationID(rawValue: try #require(try await h.intents().first)))
+        let recorded = try #require(try await h.intents().first)
+        let operation = try #require(OperationID(rawValue: recorded))
         return (h, profile.id, operation)
     }
 
