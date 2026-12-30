@@ -1,5 +1,6 @@
 import Foundation
 import ProfileStore
+import VPNCore
 
 /// The Settings page's content.
 struct SettingsDisplay: Equatable {
@@ -20,11 +21,15 @@ struct SettingsDisplay: Equatable {
 
     let general: [Row]
     let notifications: [Row]
+    let sounds: [Row]
+    /// The user turned the app's sounds off in System Settings.
+    let isSoundOff: Bool
+    let newCheckSchedule: CheckDefinition.Schedule?
     let permission: PermissionNote?
     /// False until the settings were read: a checkbox must not show a guess.
     let canChange: Bool
 
-    init(preferences: LocalPreferences?, permission: NotificationPermission) {
+    init(preferences: LocalPreferences?, permission: NotificationPermission, isSoundOff: Bool = false) {
         func row(_ preference: AppPreference, _ title: String, _ note: String? = nil) -> Row {
             Row(preference: preference, title: title, note: note, isOn: preferences?.isOn(preference) ?? preference.defaultValue)
         }
@@ -43,10 +48,17 @@ struct SettingsDisplay: Equatable {
             row(.showProfileNamesInNotifications, "Show profile names in notifications",
                 "Notifications can show on the lock screen and while you share your screen."),
         ]
+        sounds = [
+            row(.playSoundWhenDropped, "Play a sound when a VPN drops"),
+            row(.playSoundWhenConnected, "Play a sound when a VPN connects"),
+        ]
+        // Without the permission the note about it says this too.
+        self.isSoundOff = isSoundOff && permission == .allowed
+        newCheckSchedule = preferences?.newCheckSchedule
         self.permission = switch permission {
         case .allowed: nil
-        case .notAsked: .init(text: "macOS asks for your permission when the first notification is due.", offersSystemSettings: false)
-        case .denied: .init(text: "Notifications for Zeo VPN Bar are turned off in System Settings, so none are shown.", offersSystemSettings: true)
+        case .notAsked: .init(text: "macOS asks for your permission when the first notification is due. Until then no sound is played.", offersSystemSettings: false)
+        case .denied: .init(text: "Notifications for Zeo VPN Bar are turned off in System Settings, so none are shown and no sound is played.", offersSystemSettings: true)
         }
         canChange = preferences != nil
     }
@@ -55,9 +67,13 @@ struct SettingsDisplay: Equatable {
     /// After any other failure the new value can be on disk.
     static func saveProblem(_ failure: UIMessage) -> String {
         if case .localPreferences = failure { return "The setting was not saved. " + failure.text }
-        return "Saving the setting could not be confirmed. Look at the checkbox, and set it again. " + failure.text
+        return "Saving the setting could not be confirmed. Look at the page, and set it again. " + failure.text
     }
 
+    static let soundsNote = "Sounds follow macOS notification and Focus settings."
+    static let soundIsOff = "Sounds for Zeo VPN Bar are turned off in System Settings, so none are played."
+    static let newCheckScheduleTitle = "Schedule for new checks"
+    static let newCheckScheduleNote = "Each check can have another. The checks you already have keep theirs."
     static let toolSummary = "The zeovpn tool: status, logs, connect, disconnect, add or show a profile, install, remove or resume the helper, quit"
     static let toolPath = "ZeoVPNBar.app/Contents/Helpers/zeovpn"
     static let notificationSettings = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!

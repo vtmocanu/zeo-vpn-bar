@@ -11,6 +11,15 @@ func liveCheckControls() throws {
     }
     func status(_ profiles: [LiveStatus.Profile]) -> LiveStatus { LiveStatus(app: .init(helper: "ready", store: "ready"), profiles: profiles) }
 
+    // A folder for a stand-in is never taken from somebody else.
+    let there = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-controls-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: there) }
+    try LiveCheck.makeOwnFolder(there)
+    try expect(LiveCheck.isPrivateFolder(there))
+    try Data("kept".utf8).write(to: there.appendingPathComponent("file"))
+    try expect((try? LiveCheck.makeOwnFolder(there)) == nil)
+    try expect((try? String(contentsOf: there.appendingPathComponent("file"), encoding: .utf8)) == "kept")
+
     // The runner, on a clock that only moves when something waits.
     var time = ContinuousClock.now
     var signalled = false
@@ -134,6 +143,27 @@ func liveCheckControls() throws {
     time = time.advanced(by: .seconds(2))
     idle = 1
     try expect(last.noticeOthers())
+    // Input that a person was asked for does not count; any after it does.
+    idle = 1000
+    let supervised = watched()
+    try supervised.withPerson {
+        time = time.advanced(by: .seconds(5))
+        idle = 1
+        try supervised.check()
+    }
+    try expect(!supervised.noticeOthers())
+    time = time.advanced(by: .seconds(5))
+    idle = 1
+    try expect(supervised.noticeOthers())
+    idle = 1000
+    // Nor may it hide input that came before the request.
+    let early = watched()
+    time = time.advanced(by: .seconds(5))
+    idle = 1
+    var ran = false
+    do { try early.withPerson { ran = true } } catch LiveStop.interrupted {}
+    try expect(!ran && early.isUsedByOthers)
+    idle = 1000
     try expect(LiveExit.passed.ending(clean: true, disturbed: false) == .passed && LiveExit.checksFailed.ending(clean: true, disturbed: false) == .checksFailed)
     try expect(LiveExit.passed.ending(clean: true, disturbed: true) == .stopped && LiveExit.checksFailed.ending(clean: true, disturbed: true) == .stopped)
     try expect(LiveExit.passed.ending(clean: false, disturbed: true) == .notClean && LiveExit.passed.ending(clean: false, disturbed: false) == .notClean)
@@ -168,6 +198,15 @@ func liveCheckControls() throws {
         return value
     })
     try expect(retried == ("0 of 4 connected", "Zeo VPN Bar: 0 of 4 connected, 1 connecting, 2 reconnecting"))
+    let own = Bundle.main.executableURL?.lastPathComponent ?? ""
+    try expect(LiveTarget.processes(named: own).contains(getpid()) && LiveTarget.processes(named: own + "-not-there").isEmpty)
+    let resting = [profile("x", "disconnected"), profile("y", "failed", cause: "z"), profile("z", "disconnecting"), profile("w", "cleanupPending")]
+    var retry = profile("e", "failed", cause: "z")
+    retry.reconnect = .init(limit: 5)
+    try expect(LiveExpectation.iconIsBare(resting) && !LiveExpectation.iconIsBare(resting + [retry]))
+    for state in ["connected", "connecting", "waitingForChallenge", "waitingForKeychain"] {
+        try expect(!LiveExpectation.iconIsBare(resting + [profile("a", state)]))
+    }
     try expect(LiveExpectation.inOrder(["A", "B"], in: [["x A"], [], ["B"]]))
     try expect(!LiveExpectation.inOrder(["A", "B"], in: [["B"], ["A"]]) && !LiveExpectation.inOrder(["A", "B"], in: [["A B"]]))
     let screen = CGRect(x: 0, y: 0, width: 1000, height: 800), icon = CGRect(x: 900, y: 0, width: 30, height: 24)

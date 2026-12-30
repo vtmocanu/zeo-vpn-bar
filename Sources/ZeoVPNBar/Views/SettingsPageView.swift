@@ -6,10 +6,10 @@ import VPNCore
 struct SettingsPageView: View {
     let model: AppModel
     @State private var failure: UIMessage?
-    @Environment(\.openURL) private var openURL
+    @Environment(ShownModel.self) private var shown: ShownModel?
 
     var body: some View {
-        let display = SettingsDisplay(preferences: model.localPreferences, permission: model.notifications.permission)
+        let display = SettingsDisplay(preferences: model.localPreferences, permission: model.notifications.permission, isSoundOff: model.notifications.isSoundOff)
         VStack(alignment: .leading, spacing: 20) {
             Text("Settings")
                 .font(.title.bold())
@@ -27,7 +27,15 @@ struct SettingsPageView: View {
                 rows(display.notifications, display)
                 if let permission = display.permission { permissionRow(permission) }
             }
+            SettingsGroup("Sounds") {
+                rows(display.sounds, display)
+                permissionRow(display.isSoundOff
+                    ? .init(text: SettingsDisplay.soundIsOff, offersSystemSettings: true)
+                    : .init(text: SettingsDisplay.soundsNote, offersSystemSettings: false))
+            }
+            SettingsGroup("Checks") { newCheckSchedule(display) }
             SettingsGroup("Command line") { commandLine }
+            if let shown { DemoSettingsGroup(shown: shown) }
             Text(verbatim: "Zeo VPN Bar " + AppVersion.current)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -69,8 +77,35 @@ struct SettingsPageView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if permission.offersSystemSettings {
-                Button("Open System Settings…") { openURL(SettingsDisplay.notificationSettings) }
+                NotificationSettingsButton(actions: model.dependencies.systemActions)
             }
+        }
+        .settingsRow()
+    }
+
+    @ViewBuilder
+    private func newCheckSchedule(_ display: SettingsDisplay) -> some View {
+        Divider()
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: SettingsDisplay.newCheckScheduleTitle)
+                caption(SettingsDisplay.newCheckScheduleNote)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityHidden(true)
+            Spacer(minLength: 0)
+            // Follows the stored value, also after a failed change.
+            Picker(selection: Binding(get: { display.newCheckSchedule }, set: { schedule in
+                Task { failure = await model.setNewCheckSchedule(schedule) }
+            })) {
+                CheckScheduleChoices()
+            } label: {
+                Text(verbatim: SettingsDisplay.newCheckScheduleTitle)
+            }
+            .labelsHidden()
+            .fixedSize()
+            .accessibilityHint(Text(verbatim: SettingsDisplay.newCheckScheduleNote))
+            .disabled(!display.canChange)
         }
         .settingsRow()
     }
@@ -101,7 +136,7 @@ struct SettingsPageView: View {
 }
 
 /// A titled group of settings with a border.
-private struct SettingsGroup<Content: View>: View {
+struct SettingsGroup<Content: View>: View {
     let title: String
     let content: Content
 

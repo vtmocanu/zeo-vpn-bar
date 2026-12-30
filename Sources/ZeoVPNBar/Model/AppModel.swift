@@ -56,9 +56,22 @@ final class AppModel {
     /// The Checks page and its schedule.
     @ObservationIgnored let checks: ChecksModel?
     @ObservationIgnored private var drain: Task<Void, Never>?
-    @ObservationIgnored private var unlockObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var endEvents: () -> Void = {}
+    /// See ``stop()``.
+    @ObservationIgnored private var stopping: Task<Void, Never>?
+    /// Actions on the helper or the login item that are under way.
+    @ObservationIgnored private var actionsUnderWay = 0
+    @ObservationIgnored private var actionsEnded: [CheckedContinuation<Void, Never>] = []
+    /// The last write of a certificate's mark.
+    @ObservationIgnored var certificateMark: Task<Void, Never>?
+    var isStopped: Bool { stopping != nil }
     /// The open surfaces that may hold typed text; see ``watch(_:)``.
     @ObservationIgnored var promptSessions: [WeakPromptSession] = []
+    /// Whether the system tells the app about sleep; see ``offersPopoverSignIn(in:)``.
+    var sleepIsReported = false
+    /// Off until every way of closing the popover is proven to empty its fields
+    /// (PRD #45). Nothing in the app sets it.
+    var popoverSignInIsProven = false
     @ObservationIgnored private var started = false
 
     // MARK: Store
@@ -74,7 +87,7 @@ final class AppModel {
     /// failed; see `showPendingDeletions`.
     var settledSidebar: SettledSidebar?
     /// The last read of the profiles succeeded.
-    @ObservationIgnored var catalogIsCurrent = false
+    var catalogIsCurrent = false
     /// The store's revision of the last answer about the profiles that counted.
     @ObservationIgnored var catalogRevision: UInt64 = 0
     /// Reads of the pending deletions: begun, and the latest one shown.
@@ -105,7 +118,17 @@ final class AppModel {
     /// Advanced each time a profile's state changes, so a caller can tell that
     /// a state ended even if an equal one follows later.
     var runtimeStateRevisions: [ProfileID: UInt64] = [:]
-    var connectionDetails: [ProfileID: RuntimeConnectionDetails] = [:]
+    var connectionDetails: [ProfileID: RuntimeConnectionDetails] = [:] {
+        didSet {
+            for (id, details) in connectionDetails {
+                guard let metadata = details.metadata else { continue }
+                let reported = ReportedNetwork(metadata)
+                if reportedNetworks[id] != reported { reportedNetworks[id] = reported }
+            }
+        }
+    }
+    /// What each VPN reported last, also after it disconnected.
+    private(set) var reportedNetworks: [ProfileID: ReportedNetwork] = [:]
     @ObservationIgnored var detailsGeneration: [ProfileID: UInt64] = [:]
     /// The tunnels that the VPNs' checks may use now.
     @ObservationIgnored var usableTunnels: [ProfileID: UsableTunnel] = [:]
@@ -197,6 +220,8 @@ final class AppModel {
     @ObservationIgnored lazy var notifications = makeNotifications()
     /// The time a window gets to draw what just happened; tests replace it.
     @ObservationIgnored var notificationSettle: @MainActor () async -> Void = { try? await Task.sleep(for: .milliseconds(500)) }
+    /// See ``NotificationDispatcher``; tests replace it.
+    @ObservationIgnored var notificationUntilShown: @MainActor () async -> Void = { try? await Task.sleep(for: .seconds(10)) }
     /// Nothing is posted about the checks before: they start on their own, and
     /// the user can have turned that off.
     @ObservationIgnored var knowsNotificationSettings = false
@@ -216,6 +241,8 @@ final class AppModel {
 
     // MARK: Open at login
 
+    /// See ``LaunchMark``.
+    @ObservationIgnored var openedAtLogin: Bool?
     /// What macOS reported last; nil before the first read.
     var loginItemStatus: LoginItemStatus?
     var loginItemIsChanging = false
@@ -346,6 +373,7 @@ final class AppModel {
                 continuation.yield(.ended(profileID, report))
             }
         )
+        endEvents = { continuation.finish() }
         drain = Task { [weak self] in
             for await event in events {
                 guard let self else { return }
@@ -370,14 +398,61 @@ final class AppModel {
         await loadStores()
         await refreshHelperStatus()
         await refreshLoginItem()
-        unlockObserver = DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name("com.apple.screenIsUnlocked"),
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in await self?.keychainMayHaveUnlocked() }
-        }
         observeCertificateDates()
+    }
+
+    /// Ends everything this model does, for good: attempts, reconnects, checks,
+    /// timers and observers. Once this returns, for every caller, nothing of it
+    /// runs or writes a file any more. An action of the user that is still in the
+    /// middle of its steps is refused by the closed store at the next one.
+    /// Call it after ``start()`` has returned, when no view shows the model.
+    func stop() async {
+        if stopping == nil { stopping = Task { await end() } }
+        await stopping?.value
+    }
+
+    /// Does work that reaches a service outside this model. After ``stop()`` it
+    /// does nothing and returns nil; what began before is waited for.
+    func unlessStopped<T>(_ work: () async -> T) async -> T? {
+        guard !isStopped else { return nil }
+        actionsUnderWay += 1
+        let result = await work()
+        actionsUnderWay -= 1
+        if actionsUnderWay == 0 {
+            for waiting in actionsEnded { waiting.resume() }
+            actionsEnded = []
+        }
+        return result
+    }
+
+    private func end() async {
+        coordinator.markQuitting()
+        reconnect.disarmAll()
+        finishControlFollows()
+        notifications.shutDown()
+        for observer in certificateObservers { certificateNotices.removeObserver(observer) }
+        certificateObservers = []
+        await checks?.stop()
+        await withTaskGroup(of: Void.self) { [coordinator] group in
+            for profileID in Set(profiles.map(\.id)).union(runtimeStates.keys) {
+                group.addTask { await coordinator.disconnect(profileID: profileID) }
+            }
+        }
+        endEvents()
+        await drain?.value
+        if actionsUnderWay > 0 { await withCheckedContinuation { actionsEnded.append($0) } }
+        _ = await helperRegistration?.value
+        await helperRefresh?.task.value
+        // After the final states, which can have set these.
+        var waits = [certificateTimer, helperWaitLoop, helperUnresponsiveCheck].compactMap(\.self)
+        #if ZEOVPN_ROUTE_SLICE
+        if let wait = overlapReading?.wait { waits.append(wait) }
+        #endif
+        for wait in waits { wait.cancel() }
+        advanceHelperPhase()
+        for wait in waits { await wait.value }
+        await certificateMark?.value
+        await profileStore.endUse()
     }
 
     /// Loads both stores. Cleanup resumes only when the profiles and the
@@ -401,10 +476,12 @@ final class AppModel {
         await removeChecks(ofMissing: withChecks)
     }
 
-    /// The checks still run and can notify, so their setting has to hold.
+    /// The checks still run and can notify, so their settings have to hold.
     private func profilesAreUnreadable(_ message: UIMessage) async {
         storeStatus = .unreadable(message)
-        applyNotificationSettings(await profileStore.localPreferences)
+        let read = await profileStore.localPreferences
+        checks?.newCheckSchedule = read.newCheckSchedule
+        applyNotificationSettings(read)
     }
 
     /// Reads both states and the preferences before publishing either state,
@@ -452,6 +529,7 @@ final class AppModel {
         case .ended(let id, let report):
             reconnect.attemptEnded(id, report)
             notifications.handle { $0.attemptEnded(id, report, visible: $1) }
+            notifications.sounds.handle { $0.attemptEnded(id, report) }
             return
         case .state(let id, let value, let breaks):
             tunnelBreaks[id] = breaks

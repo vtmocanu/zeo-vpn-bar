@@ -1,0 +1,97 @@
+import Foundation
+import Testing
+import VPNCore
+@testable import ProfileStore
+
+private func policyJSON(_ exclude: String, schemaVersion: String = "1") -> String {
+    "{\"payload\":{\"routes\":{\"exclude\":\(exclude)}},\"schemaVersion\":\(schemaVersion)}"
+}
+
+private func fileJSON(_ networkPolicyExtension: String) -> Data {
+    Data(rootJSON(profiles: [profileObjectJSON(id: Fixtures.idA, networkPolicyExtension: networkPolicyExtension)]).utf8)
+}
+
+private func profile(leavingOut routes: [String]) throws -> VPNProfile {
+    try VPNProfile(
+        id: #require(ProfileID(rawValue: Fixtures.idA)),
+        displayName: "Work VPN",
+        backend: .openConnect,
+        endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443)],
+        networkPolicyExtension: NetworkPolicy.leavingOut(routes.map { try #require(IPPrefix(rawValue: $0)) })
+    )
+}
+
+@Suite("ProfileStore: the network policy of a profile")
+struct NetworkPolicyExtensionTests {
+    @Test("a policy is written as its versioned envelope, in address order, and read back")
+    func goldenBytes() throws {
+        let catalog = try Fixtures.catalog(profile(leavingOut: ["198.51.100.0/24", "192.0.2.0/25"]))
+        let data = try ProfilesCodec.encode(catalog)
+        #expect(data == fileJSON(policyJSON(#"["192.0.2.0/25","198.51.100.0/24"]"#)))
+        #expect(try ProfilesCodec.decodeStrict(data).get() == catalog)
+    }
+
+    @Test("clearing the last route gives the bytes of a profile that never had a policy")
+    func clearing() throws {
+        #expect(try ProfilesCodec.encode(Fixtures.catalog(profile(leavingOut: []))) == fileJSON("null"))
+    }
+
+    @Test("an unknown version is refused, whatever the payload", arguments: ["0", "2", "1.0", "\"1\"", "null"])
+    func unknownVersion(version: String) {
+        #expect(ProfilesCodec.decodeStrict(fileJSON(policyJSON(#"["192.0.2.0/24"]"#, schemaVersion: version))).failureReason
+            == .validationFailed(.unsupportedExtension))
+    }
+
+    @Test("a list that is empty, repeated, not canonical or not a list is refused", arguments: [
+        "[]", "null", #""192.0.2.0/24""#, "[1]", #"["192.0.2.1/24"]"#, #"["192.0.2.0"]"#, #"["192.0.2.0/024"]"#,
+        #"["192.0.2.0/24","192.0.2.0/24"]"#, #"["2001:DB8::/32"]"#,
+    ])
+    func invalidList(list: String) {
+        #expect(ProfilesCodec.decodeStrict(fileJSON(policyJSON(list))).failureReason == .validationFailed(.invalidExtension))
+    }
+
+    @Test("65 routes are refused, 64 are read")
+    func bound() throws {
+        func list(_ count: Int) -> String { "[" + (0..<count).map { "\"198.51.100.\($0)/32\"" }.joined(separator: ",") + "]" }
+        #expect(ProfilesCodec.decodeStrict(fileJSON(policyJSON(list(65)))).failureReason == .validationFailed(.invalidExtension))
+        #expect(try ProfilesCodec.decodeStrict(fileJSON(policyJSON(list(64)))).get().profiles.first?
+            .networkPolicyExtension?.excludedRoutes.count == 64)
+    }
+
+    @Test("an unknown key is refused at every level, never dropped", arguments: [
+        #"{"payload":{"routes":{"exclude":["192.0.2.0/24"]}},"schemaVersion":1,"extra":1}"#,
+        #"{"payload":{"routes":{"exclude":["192.0.2.0/24"]},"dns":{}},"schemaVersion":1}"#,
+        #"{"payload":{"routes":{"exclude":["192.0.2.0/24"],"include":[]}},"schemaVersion":1}"#,
+        #"{"payload":{},"schemaVersion":1}"#,
+        #"{"payload":{"routes":{}},"schemaVersion":1}"#,
+    ])
+    func unknownKeys(policy: String) {
+        #expect(ProfilesCodec.decodeStrict(fileJSON(policy)).failureReason == .unknownKeys)
+    }
+
+    @Test("a payload of another shape is refused", arguments: [
+        #"{"payload":"AA","schemaVersion":1}"#, #"{"payload":{"routes":[]},"schemaVersion":1}"#, "[]", "1",
+    ])
+    func otherShapes(policy: String) {
+        #expect(ProfilesCodec.decodeStrict(fileJSON(policy)).failureReason == .validationFailed(.invalidExtension))
+    }
+
+    @Test("the store writes a policy, reloads it, and is back at the earlier bytes once it is cleared")
+    func storeRoundTrip() async throws {
+        let files = StoreFiles(base: Fixtures.makeBase())
+        let store = ProfileStore(paths: files.paths)
+        try await store.load()
+        let plain = try profile(leavingOut: [])
+        try await store.upsert(plain)
+        let before = try Data(contentsOf: files.paths.profilesFile)
+
+        let changed = try profile(leavingOut: ["192.0.2.0/24"])
+        try await store.upsert(changed)
+        let reloaded = ProfileStore(paths: files.paths)
+        try await reloaded.load()
+        #expect(try await reloaded.profile(id: plain.id) == changed)
+
+        try await reloaded.upsert(plain)
+        #expect(try Data(contentsOf: files.paths.profilesFile) == before)
+    }
+}

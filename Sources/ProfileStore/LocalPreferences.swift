@@ -57,6 +57,10 @@ public struct LocalPreferences: Equatable, Sendable {
         tree.appPreference(preference)
     }
 
+    /// The schedule that the form of a new check starts with. Nil, the
+    /// default, runs a check only when asked.
+    public var newCheckSchedule: CheckDefinition.Schedule? { tree.newCheckSchedule }
+
     /// The last notice the user got about this profile's certificate, which
     /// can be one that has been replaced since.
     public func certificateNotice(of profileID: ProfileID) -> CertificateNotice? {
@@ -95,6 +99,7 @@ struct LocalPreferencesTree: Equatable, Sendable {
         static let profiles = "profiles"
         static let app = "app"
         static let automatic = "automatic"
+        static let newCheckSchedule = "newCheckSchedule"
         static let menuBarLabel = "menuBarLabel"
         static let hiddenInPopup = "hiddenInPopup"
         static let dismissedOverlaps = "dismissedOverlaps"
@@ -169,6 +174,19 @@ struct LocalPreferencesTree: Equatable, Sendable {
         var app = Self.object(root[Key.app])
         app[preference.rawValue] = .bool(value)
         root[Key.app] = .object(app)
+    }
+
+    /// In minutes. A value that this build does not know reads as absent.
+    var newCheckSchedule: CheckDefinition.Schedule? {
+        get {
+            guard case .number(let token)? = Self.object(root[Key.app])[Key.newCheckSchedule] else { return nil }
+            return integerValue(from: token).flatMap { CheckDefinition.Schedule(rawValue: $0) }
+        }
+        set {
+            var app = Self.object(root[Key.app])
+            app[Key.newCheckSchedule] = newValue.map { .number(String($0.rawValue)) }
+            root[Key.app] = .object(app)
+        }
     }
 
     /// As it is in the file. A value of the wrong type reads as absent.

@@ -37,7 +37,7 @@ struct SecretPathAcceptanceTests {
         }
     }
 
-    static let dependencyLabels = ["dependencies", "coordinator", "drain", "unlockObserver", "observationRegistrar"]
+    static let dependencyLabels = ["dependencies", "coordinator", "drain", "observationRegistrar"]
 
     /// A dump of each property the model owns for the UI, by label.
     static func uiOwnedDump(_ model: AppModel) -> (labels: [String], text: String) {

@@ -1,6 +1,7 @@
 import CredentialStore
 import CredentialStoreTestSupport
 import Foundation
+import OpenConnectEngine
 @testable import ProfileStore
 import Testing
 import VPNCore
@@ -30,7 +31,8 @@ struct ClientIdentityUITests {
     static func observedModel(paths: ProfileStorePaths, store: ProfileStore,
                               adapter: any EngineAdapter = M8EngineAdapter(),
                               notifications: FakeDelivery? = nil,
-                              helper: (any HelperLeaseService)? = nil) -> (AccRig, AppModel) {
+                              helper: (any HelperLeaseService)? = nil,
+                              server: ServerKeyReport? = nil) -> (AccRig, AppModel) {
         let rig = AccRig.make(paths: paths)
         let dependencies = rig.dependencies
         var observed = AppDependencies(profileStore: store,
@@ -38,10 +40,14 @@ struct ClientIdentityUITests {
             helperStatusSource: dependencies.helperStatusSource, adapters: EngineAdapterRegistry(adapters: [adapter]),
             clock: dependencies.clock, timeouts: dependencies.timeouts)
         if let notifications { observed.notifications = { notifications } }
+        if let server { observed.lookAtServerKey = { _ in .success(server) } }
         let model = AppModel(dependencies: observed)
-        if notifications != nil {
+        if let notifications {
             // As the app does at launch.
             model.notificationSettle = {}
+            model.notificationUntilShown = {
+                while notifications.isLate, (try? await Task.sleep(for: .milliseconds(5))) != nil {}
+            }
             model.notifications.activate { [weak model] in model?.openFromNotification($0) }
         }
         return (rig, model)

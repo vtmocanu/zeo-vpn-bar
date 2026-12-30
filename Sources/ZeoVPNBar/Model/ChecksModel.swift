@@ -42,6 +42,8 @@ final class ChecksModel {
     /// Checks with a run that was asked for here or by the schedule.
     private(set) var running: [CheckID: Int] = [:]
     private(set) var problem: Problem?
+    /// What the form of a new check starts with, from the Settings page.
+    var newCheckSchedule: CheckDefinition.Schedule?
     private var failures = CheckFailures()
     /// The checks that are failing by their scheduled runs, with or without
     /// the option to notify. Other than the last result, a run that the user
@@ -61,6 +63,7 @@ final class ChecksModel {
     @ObservationIgnored private var due: [CheckDefinition: ContinuousClock.Instant] = [:]
     /// The last operation on the list; they run one after the other.
     @ObservationIgnored private var lastOperation: Task<Void, Never>?
+    @ObservationIgnored private var isStopped = false
     @ObservationIgnored private var lastTrial: UInt64 = 0
     @ObservationIgnored private var timer: Task<Void, Never>?
     /// The runner hears of the tunnels in this order. A VPN's run waits for it,
@@ -142,6 +145,18 @@ final class ChecksModel {
         await serially { await self.take(self.store.load()) }
     }
 
+    /// Ends the schedule and every run, for good, and returns when none is left.
+    func stop() async {
+        isStopped = true
+        timer?.cancel()
+        await lastOperation?.value
+        tunnelRounds = []
+        await lastTunnel?.value
+        await runner.stop()
+        await lastRound?.value
+        await tunnelRound?.value
+    }
+
     /// Adds a check, or puts it in the place of `original` if that is still
     /// what the file holds. Returns what went wrong with this change.
     @discardableResult
@@ -174,6 +189,7 @@ final class ChecksModel {
 
     /// Puts an unreadable file aside and begins with no checks.
     func startOver() async {
+        guard !isStopped else { return }
         await serially {
             do {
                 try await self.store.startOver()
@@ -198,7 +214,8 @@ final class ChecksModel {
     }
 
     private func change(_ edit: @escaping @Sendable (inout [CheckDefinition]) throws -> Void) async -> Problem? {
-        await serially {
+        guard !isStopped else { return .notSaved }
+        return await serially {
             var problem: Problem?
             do {
                 try await self.store.update(edit)
@@ -225,6 +242,7 @@ final class ChecksModel {
 
     /// Shows and runs only what the file holds.
     private func take(_ new: CheckStore.State) async {
+        guard !isStopped else { return }
         state = new
         let checks = checks
         lastRuns = lastRuns.filter { checks.contains($0.value.check) }
@@ -240,7 +258,7 @@ final class ChecksModel {
         }
         due = next
         await runner.use(checks)
-        setTimer()
+        if !isStopped { setTimer() }
     }
 
     // MARK: Tunnels
@@ -253,7 +271,7 @@ final class ChecksModel {
     /// its result but does not count towards a failure to notify about: names
     /// and routes can need a moment.
     func use(_ state: TunnelState, for profile: ProfileID, breaks: UInt64 = 0) {
-        guard tunnel(of: profile) != state else { return }
+        guard !isStopped, tunnel(of: profile) != state else { return }
         tunnels[profile] = state
         let checks = checks(of: .profile(profile))
         // Nothing of the earlier period holds any more, also in a new one.
@@ -386,6 +404,7 @@ final class ChecksModel {
     }
 
     private func runDue() {
+        guard !isStopped else { return }
         let now = now()
         var round: [CheckDefinition] = []
         for check in checks {
@@ -437,10 +456,13 @@ final class ChecksModel {
         let counts: Bool
     }
 
-    /// The VPNs take turns in the order in which they were due. There is no
-    /// more than one round of a VPN per interval, so few can wait.
+    /// The VPNs take turns in the order in which they were due. Slow rounds can
+    /// last longer than an interval: a check that still waits is not added again.
     private func add(_ round: TunnelRound) {
-        tunnelRounds.append(round)
+        let waiting = tunnelRounds.filter { $0.path == round.path }.flatMap(\.checks)
+        let checks = round.checks.filter { !waiting.contains($0) }
+        guard !isStopped, !checks.isEmpty else { return }
+        tunnelRounds.append(TunnelRound(path: round.path, checks: checks, counts: round.counts))
         guard tunnelRound == nil else { return }
         tunnelRound = Task {
             while !tunnelRounds.isEmpty {

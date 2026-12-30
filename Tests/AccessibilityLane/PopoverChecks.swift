@@ -112,6 +112,15 @@ enum LiveExpectation {
         return (header, parts.joined(separator: "; "))
     }
 
+    /// Whether the menu bar icon is the shield alone. Then the first profile
+    /// that connects always makes it wider, with its letter, or with "+1" if
+    /// no letter was free for it.
+    static func iconIsBare(_ profiles: [LiveStatus.Profile]) -> Bool {
+        let active: Set<String> = ["connected", "connectedWithPersistenceWarning", "connecting", "finalizingCredentials",
+                                   "waitingForCredentials", "waitingForChallenge", "waitingForKeychain"]
+        return !profiles.contains { active.contains($0.state) || $0.reconnect != nil }
+    }
+
     /// Whether each text appears in an element after the one before it.
     static func inOrder(_ expected: [String], in elements: [[String]]) -> Bool {
         var next = elements.startIndex
@@ -163,6 +172,19 @@ final class PopoverDriver {
         let item = try icon()
         guard let frame = c.frame(item), LiveExpectation.isInMenuBar(frame, screens: LiveExpectation.screens()) else { return false }
         return c.isInside(at: CGPoint(x: frame.midX, y: frame.midY), item)
+    }
+
+    /// Where the icon is, for a person who asks why it could not be clicked.
+    /// On standard error: the answers on standard output stay as they are.
+    func noteIconPlace() {
+        // Another process gives these numbers; not every one fits an Int.
+        func n(_ v: CGFloat) -> String { Int(exactly: v.rounded()).map(String.init) ?? "?" }
+        func text(_ r: CGRect) -> String { "\(n(r.origin.x)),\(n(r.origin.y)) \(n(r.width))x\(n(r.height))" }
+        let item = try? icon(), frame = item.flatMap(c.frame)
+        let onTop = item.map { item in frame.map { c.isInside(at: CGPoint(x: $0.midX, y: $0.midY), item) } == true } ?? false
+        let line = "icon-place: " + (item == nil ? "no-icon" : frame.map(text) ?? "no-frame") + " on-top=\(onTop) screens: "
+            + LiveExpectation.screens().map(text).joined(separator: "; ") + "\n"
+        FileHandle.standardError.write(Data(line.utf8))
     }
 
     /// The window that has the popover's own Quit and New profile buttons.
@@ -246,6 +268,14 @@ final class PopoverDriver {
         try c.click(at: centre) { c.isInside(at: centre, element) }
     }
 
+    func openMainWindow() throws {
+        try click(kAXButtonRole, "Open Zeo VPN Bar…", "open-button-missing")
+        try waitClosed("popover-stayed-open-after-open")
+        _ = try c.clock.wait(8, "window-not-in-front") {
+            try c.mainWindow() != nil && c.isInFront ? true : nil
+        }
+    }
+
     @discardableResult
     func press(_ name: String, _ reason: StaticString) throws -> Bool {
         _ = try open()
@@ -286,15 +316,36 @@ func popoverSteps(_ c: LiveContext, fixtures: LiveFixtureProfiles, gateways: Liv
             return try c.descendants(window, skipping: sidebar).contains { c.names($0).contains(profile.name) } ? true : nil
         }
     }
-    func select(_ profile: LiveStatus.Profile) throws {
-        guard let window = try c.mainWindow(), let list = try c.descendants(window).first(where: { sidebar.contains(c.role($0)) }),
-              let row = try c.descendants(list).first(where: { element in
-                  try c.role(element) == kAXRowRole && c.descendants(element).contains { c.names($0).contains(profile.name) }
-              }),
+    /// The app's own pages come last in the sidebar, after a profile that may
+    /// have the same name.
+    func selectRow(_ name: String, last: Bool = false) throws {
+        guard let window = try c.mainWindow(), let list = try c.descendants(window).first(where: { sidebar.contains(c.role($0)) }) else {
+            throw LiveStop.failed("sidebar-missing")
+        }
+        let rows = try c.descendants(list).filter { element in
+            try c.role(element) == kAXRowRole && c.descendants(element).contains { c.names($0).contains(name) }
+        }
+        guard let row = last ? rows.last : rows.first,
               AXUIElementSetAttributeValue(row, kAXSelectedAttribute as CFString, kCFBooleanTrue) == .success else {
             throw LiveStop.failed("sidebar-row-not-selectable")
         }
+    }
+    func select(_ profile: LiveStatus.Profile) throws {
+        try selectRow(profile.name)
         try waitSelected(profile, "sidebar-selection-not-shown")
+    }
+    /// Selects one of the app's own pages and waits for something only it has.
+    /// Presses nothing on it.
+    func showPage(_ name: String, has part: String, _ reason: StaticString) throws {
+        try selectRow(name, last: true)
+        _ = try c.clock.wait(5, reason) { () -> Bool? in
+            guard let window = try c.mainWindow() else { return nil }
+            return try c.descendants(window, skipping: sidebar).contains { c.names($0).contains(part) } ? true : nil
+        }
+    }
+    func iconWidth() throws -> CGFloat {
+        guard let width = c.frame(try popover.icon())?.width else { throw LiveStop.unreadable }
+        return width
     }
     /// Opens a new-profile editor. The returned action cancels that editor
     /// and no other, also when it appears late.
@@ -359,13 +410,7 @@ func popoverSteps(_ c: LiveContext, fixtures: LiveFixtureProfiles, gateways: Liv
         do { try take(); axReport("screenshot-" + id, "pass", "ok") }
         catch LiveStop.blocked(let reason) { axReport("screenshot-" + id, "blocked", "\(reason)") }
     }
-    func openWindow() throws {
-        try popover.click(kAXButtonRole, "Open Zeo VPN Bar…", "open-button-missing")
-        try popover.waitClosed("popover-stayed-open-after-open")
-        _ = try c.clock.wait(8, "window-not-in-front") {
-            try c.mainWindow() != nil && c.isInFront ? true : nil
-        }
-    }
+    func openWindow() throws { try popover.openMainWindow() }
 
     return [
         LiveStep(id: "popover-open", seconds: 12, needed: true) {
@@ -400,6 +445,21 @@ func popoverSteps(_ c: LiveContext, fixtures: LiveFixtureProfiles, gateways: Liv
             try openWindow()
             guard try c.editor() == nil else { throw LiveStop.failed("open-showed-an-editor") }
         },
+        LiveStep(id: "window-pages", seconds: 36) {
+            if try c.mainWindow() == nil || !c.isInFront { try openWindow() }
+            func capture(_ name: StaticString) throws {
+                try picture("\(name)") {
+                    guard let window = try c.mainWindow() else { throw LiveStop.blocked("window-missing") }
+                    try c.capture(window: window, as: name)
+                }
+            }
+            try showPage("Helper", has: "Helper status", "helper-page-not-shown")
+            try capture("page-helper")
+            try showPage("Checks", has: "New Check…", "checks-page-not-shown")
+            try capture("page-checks")
+            try showPage("Settings", has: "Open Zeo VPN Bar when I log in", "settings-page-not-shown")
+            try capture("page-settings")
+        },
         LiveStep(id: "popover-add", seconds: 20) {
             let undo = try openEditor()
             guard let editor = try c.editor(), let name = try c.find(kAXTextFieldRole, "Name", in: editor) else { throw LiveStop.failed("editor-name-missing") }
@@ -408,18 +468,25 @@ func popoverSteps(_ c: LiveContext, fixtures: LiveFixtureProfiles, gateways: Liv
         },
         // Ends with A disconnected, so the failure in the next step is a new one.
         LiveStep(id: "popover-connect", seconds: 35) {
+            let bare = LiveExpectation.iconIsBare(try c.status().profiles)
+            let width = bare ? try c.clock.wait(3, "icon-frame-unavailable") { try iconWidth() } : 0
             let attempt = try start(a, "fixture-a-settle", "fixture-a-switch")
             let up = try c.waitForState(a.id, ["connected"], seconds: 20, "fixture-a-did-not-connect")
             guard let interface = up.connection?.interface else { throw LiveStop.failed("no-interface-reported") }
             try popover.waitRow(a, ["Connected", interface, "192.0.2.10"], "connected-row-text")
             let toggle = try popover.waitSwitch(a, on: true, "switch-not-on")
             try waitIcon("icon-label-connected")
+            // The letter cannot be read, only that something stands beside the shield.
+            if bare { _ = try c.clock.wait(3, "icon-not-wider") { try iconWidth() >= width + 10 ? true : nil } }
             try picture("popover-connected") { try c.capture(window: popover.open(), as: "popover-connected") }
             try picture("icon-connected") { try c.capture(area: popover.icon(), as: "icon-connected") }
             attempt.asked = try c.press(toggle, "fixture-a-switch-off")
             try c.waitForState(a.id, ["disconnected"], seconds: 12, "fixture-a-did-not-disconnect")
             attempt.ended = true
             try popover.waitSwitch(a, on: false, "switch-not-off")
+            // The shield's own variants may differ by a point or two.
+            if bare { _ = try c.clock.wait(3, "icon-stayed-wider") { try abs(iconWidth() - width) <= 3 ? true : nil } }
+            axReport("icon-wider-while-connected", bare ? "pass" : "blocked", bare ? "ok" : "another-profile-is-active")
         },
         LiveStep(id: "popover-failed-details", seconds: 40, required: gateways.control != nil) {
             guard let control = gateways.control else { throw LiveStop.blocked("no-gateway-commands") }
@@ -470,7 +537,7 @@ func popoverSteps(_ c: LiveContext, fixtures: LiveFixtureProfiles, gateways: Liv
             guard let kept = try c.editor(), CFEqual(kept, editor), let field = try c.find(kAXTextFieldRole, "Name", in: kept),
                   c.string(field, kAXValueAttribute) == draft else { throw LiveStop.failed("draft-lost") }
             _ = try c.clock.wait(3, "editor-lost-the-keyboard") {
-                try c.isInFront && c.focused().map { c.isInside($0, kept) } == true ? true : nil
+                c.isInFront && c.focused().map { c.isInside($0, kept) } == true ? true : nil
             }
             try cancel.run()
             try waitQuestion("question-not-shown-after-editor")

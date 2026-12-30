@@ -69,6 +69,7 @@ public struct CheckDefinition: Hashable, Sendable {
 
     /// Minutes between two runs.
     public enum Schedule: Int, Hashable, Sendable, CaseIterable {
+        case one = 1
         case five = 5
         case fifteen = 15
         case sixty = 60

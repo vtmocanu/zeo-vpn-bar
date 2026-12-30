@@ -6,8 +6,8 @@ trap 'rm -rf "$temporary"' EXIT
 fail() { printf 'live snapshot failed: %s\n' "$1" >&2; exit 1; }
 
 validate_signing() {
-    local file="$1" line stripped team_count=0 profile_count=0
-    signing_team=''; signing_profile=''
+    local file="$1" line stripped team_count=0 profile_count=0 identifier_count=0
+    signing_team=''; signing_profile=''; signing_identifier=''
     [[ -f "$file" && ! -L "$file" && ! -L "$(dirname "$file")" ]] || fail 'signing copy is not a regular file'
     while IFS= read -r line || [[ -n "$line" ]]; do
         stripped="${line%%//*}"
@@ -16,11 +16,18 @@ validate_signing() {
             signing_team="${BASH_REMATCH[1]}"; team_count=$((team_count + 1))
         elif [[ "$stripped" =~ ^[[:space:]]*ZEO_APP_PROVISIONING_PROFILE[[:space:]]*=[[:space:]]*([A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12})[[:space:]]*$ ]]; then
             signing_profile="${BASH_REMATCH[1]}"; profile_count=$((profile_count + 1))
+        elif [[ "$stripped" =~ ^[[:space:]]*ZEO_APP_BUNDLE_IDENTIFIER[[:space:]]*=[[:space:]]*([^[:space:]]+)[[:space:]]*$ ]]; then
+            signing_identifier="${BASH_REMATCH[1]}"; identifier_count=$((identifier_count + 1))
         else
             fail 'invalid local signing grammar'
         fi
     done <"$file"
-    [[ "$team_count" -eq 1 && "$profile_count" -eq 1 ]] || fail 'invalid local signing grammar'
+    [[ "$team_count" -eq 1 && "$profile_count" -eq 1 && "$identifier_count" -le 1 ]] \
+        || fail 'invalid local signing grammar'
+    if [[ "$identifier_count" -eq 1 ]]; then
+        source "$(dirname "${BASH_SOURCE[0]}")/app-integration-provisioning.sh"
+        check_app_identifier "$signing_identifier"
+    fi
 }
 
 check_tree() {
@@ -97,10 +104,13 @@ case "${1:-}" in
     --check-signing) [[ "$#" -eq 2 ]] || fail 'signing check requires file'; validate_signing "$2" ;;
     # Prints the validated team and profile UUID, one per line.
     --signing-values) [[ "$#" -eq 2 ]] || fail 'signing values require file'; validate_signing "$2"; printf '%s\n%s\n' "$signing_team" "$signing_profile" ;;
+    # Prints the app identifier the file names, or nothing for the project's own.
+    --app-identifier) [[ "$#" -eq 2 ]] || fail 'app identifier requires file'; validate_signing "$2"; printf '%s' "$signing_identifier" ;;
     --copy-profile)
         [[ "$#" -eq 3 ]] || fail 'profile copy requires signing config and destination'
         validate_signing "$2"
         source "$(dirname "${BASH_SOURCE[0]}")/app-integration-provisioning.sh"
+        [[ -z "$signing_identifier" ]] || select_app_identifier "$signing_identifier"
         app_profile_cache_path "$signing_profile"
         [[ ! -e "$3" && ! -L "$3" && ! -L "$(dirname "$3")" ]] || fail 'profile destination is unsafe'
         cp -P "$app_profile_cached" "$3" || fail 'could not freeze app provisioning profile'

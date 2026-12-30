@@ -223,7 +223,7 @@ struct ChecksModelTests {
         await model.startOver()
         #expect(model.state == .ready([]) && model.problem == nil)
 
-        let newer = Data(#"{"schemaVersion":4}"#.utf8)
+        let newer = Data(#"{"schemaVersion":5}"#.utf8)
         try newer.write(to: file)
         await model.start()
         #expect(model.state == .newerVersion)

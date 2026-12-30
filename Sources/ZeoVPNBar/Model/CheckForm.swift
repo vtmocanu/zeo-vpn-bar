@@ -54,7 +54,7 @@ struct CheckForm: Equatable, Sendable {
 
     static func title(_ schedule: CheckDefinition.Schedule?) -> String {
         guard let schedule else { return "Only when I ask" }
-        return "Every \(schedule.rawValue) minutes"
+        return schedule == .one ? "Every minute" : "Every \(schedule.rawValue) minutes"
     }
 
     static func title(_ timeout: CheckDefinition.Timeout) -> String {
@@ -91,7 +91,11 @@ struct CheckForm: Equatable, Sendable {
         return !host.isEmpty && IPAddressLiteral(rawValue: host) == nil
     }
 
-    init(scope: CheckDefinition.Scope = .thisMac) { self.scope = scope }
+    /// A new check.
+    init(scope: CheckDefinition.Scope = .thisMac, schedule: CheckDefinition.Schedule? = nil) {
+        self.scope = scope
+        self.schedule = schedule
+    }
 
     init(_ check: CheckDefinition) {
         scope = check.scope

@@ -119,7 +119,7 @@ extension AppModel {
         if fresh, case .ready(let count) = helperStatus { leases = Int(count) }
         let app = ControlAppStatus(
             store: Self.controlToken(storeStatus), helperText: helperStatus.summary, helper: Self.controlToken(helperStatus),
-            helperFresh: fresh ? true : nil, helperLeases: leases
+            helperFresh: fresh ? true : nil, helperLeases: leases, openedAtLogin: openedAtLogin
         )
         var frames: [ControlResponse] = [.statusBegin(app, profileCount: profiles.count)]
         for profile in profiles {
@@ -127,6 +127,11 @@ extension AppModel {
         }
         frames.append(.end(profileCount: profiles.count))
         return ControlAnswer(frames: frames)
+    }
+
+    /// The command line cannot show or trust a key, so it points to the app.
+    static func controlStateText(_ state: ProfileRuntimeState) -> String {
+        RuntimeText.state(state) + (state == .failed(.pinMismatch) ? "; review the server's trust in the app" : "")
     }
 
     func controlStatus(of profile: VPNProfile) -> ControlProfileStatus {
@@ -145,7 +150,7 @@ extension AppModel {
             name: DisplayText.sanitize(profile.displayName),
             backend: profile.backend.rawValue,
             state: Self.controlToken(state),
-            stateText: RuntimeText.state(state),
+            stateText: Self.controlStateText(state),
             failureCause: cause,
             cleanup: cleanup,
             connection: connectionDetails[profile.id].flatMap(Self.controlConnection),

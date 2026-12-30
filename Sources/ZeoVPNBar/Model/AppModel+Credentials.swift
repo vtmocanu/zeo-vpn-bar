@@ -117,6 +117,10 @@ extension AppModel {
     /// Deletes one saved credential. Gone is shown only when the store
     /// confirms it; otherwise the failure stays visible with Retry.
     func forget(_ profileID: ProfileID, _ slotID: CredentialSlotID) async {
+        _ = await unlessStopped { await forgetNow(profileID, slotID) }
+    }
+
+    private func forgetNow(_ profileID: ProfileID, _ slotID: CredentialSlotID) async {
         let key = CredentialKey(profileID: profileID, slotID: slotID)
         guard !forgetting.contains(key) else { return }
         forgetting.insert(key)

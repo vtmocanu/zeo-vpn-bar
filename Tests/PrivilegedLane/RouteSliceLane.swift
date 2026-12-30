@@ -93,13 +93,21 @@ enum RouteSliceLaneGate {
         try RouteSliceDriftFault.selfTest()
         try RouteSlicePilotBatch.selfTest()
         try BoundCheckPlan.selfTest()
+        try LeaveOutTable.selfTest()
+        try LeaveOutOutcome.selfTest()
 #endif
-        // Only the typed inconclusive outcome escapes the fail records.
-        guard routeSliceCaseEnding(RouteSliceMultiFailure.inconclusive) == .inconclusive,
-              [RouteSliceMultiFailure.routes, .foreignChanged, .setup].allSatisfy({ routeSliceCaseEnding($0) == .failed }),
-              routeSliceCaseEnding(RouteSliceCaseFailure.unavailable) == .failed,
-              routeSliceCaseEnding(RootRunFailure.interrupted) == .failed,
-              routeSliceCaseEnding(RootResourceFailure.interfaceRemains) == .failed,
+        // Only a case's own grade ends as clean. Whatever a cleanup throws does not.
+        guard routeSliceCleanEnding(RouteSliceMultiFailure.inconclusive)
+                == .init(status: "inconclusive", reason: "case-inconclusive-owned-resource-cleanup-complete", exit: 75),
+              routeSliceCleanEnding(RouteSliceMultiFailure.exposed)
+                == .init(status: "exposed", reason: "case-exposed-owned-resource-cleanup-complete", exit: 70),
+              routeSliceCleanEnding(RouteSliceMultiFailure.caseFailed)
+                == .init(status: "fail", reason: "case-failed-owned-resource-cleanup-complete", exit: 70),
+              [RouteSliceMultiFailure.routes, .foreignChanged, .setup, .journal].allSatisfy({ routeSliceCleanEnding($0) == nil }),
+              routeSliceCleanEnding(RouteSliceCaseFailure.unavailable) == nil,
+              routeSliceCleanEnding(RootRunFailure.interrupted) == nil,
+              routeSliceCleanEnding(RootJourneyFailure.engineTeardown) == nil,
+              routeSliceCleanEnding(RootResourceFailure.interfaceRemains) == nil,
               ![0, 69, 70, 77, 130].contains(routeSliceInconclusiveExit) else { throw GuardFailure.executableUnsafe }
         // The feth address selector is closed, and stays root-only.
         guard zeovpn_lane_feth_address_id(4096, 1, 3) == -1, errno == EINVAL,
@@ -324,18 +332,27 @@ enum RouteSliceCaseFailure: String, Error {
     case baseline, routesMissing, routesUnexpected, routesRemained, journal, foreignChanged, unavailable
 }
 
-/// How a route-slice case that threw ends. Only the typed inconclusive
-/// outcome (incomplete evidence, no observed violation, cleanup done) keeps
-/// the case's own `inconclusive` record without a `fail` beside it; every
-/// other error, including violations and cleanup failures, is a failure.
-enum RouteSliceCaseEnding: Equatable { case failed, inconclusive }
-func routeSliceCaseEnding(_ error: any Error) -> RouteSliceCaseEnding {
-    (error as? RouteSliceMultiFailure) == .inconclusive ? .inconclusive : .failed
-}
 /// The lane's exit status for an inconclusive route-slice run: nonzero and
 /// distinct from a pass (0), a failure (70), a guard refusal (77), an
 /// interruption (130) and a blocked or unrestored run (69).
 let routeSliceInconclusiveExit: Int32 = 75
+
+/// The lane's last record and exit status when a case graded itself and
+/// everything was cleaned up. Nil for every other error, a failed cleanup
+/// included: a cleanup throws its own error in place of the case's.
+struct RouteSliceCleanEnding: Equatable {
+    let status: String
+    let reason: String
+    let exit: Int32
+}
+func routeSliceCleanEnding(_ error: any Error) -> RouteSliceCleanEnding? {
+    switch error as? RouteSliceMultiFailure {
+    case .exposed: .init(status: "exposed", reason: "case-exposed-owned-resource-cleanup-complete", exit: 70)
+    case .caseFailed: .init(status: "fail", reason: "case-failed-owned-resource-cleanup-complete", exit: 70)
+    case .inconclusive: .init(status: "inconclusive", reason: "case-inconclusive-owned-resource-cleanup-complete", exit: routeSliceInconclusiveExit)
+    default: nil
+    }
+}
 
 /// Kernel and journal evidence for the S7 cases, from the production route
 /// reader. IPv4 documentation prefixes only.
@@ -734,6 +751,8 @@ enum RouteSliceOptIn {
     case pilot(RouteSlicePilotBatch)
     /// PRD #53: whether a check's sockets stay in their VPN's tunnel.
     case boundCheck
+    /// PRD #4 M4: the routes a profile leaves out.
+    case leaveOut
 #endif
 }
 
@@ -762,8 +781,8 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
         if cancellation.isRequested { throw RootRunFailure.interrupted }
         do { try operation() }
         catch {
-            // An exposed grade already has its own record; it is not a harness failure.
-            if routeSliceCaseEnding(error) == .failed, (error as? RouteSliceMultiFailure) != .exposed {
+            // A case that graded itself already has its own record.
+            if routeSliceCleanEnding(error) == nil {
                 report(name, "fail", "route-slice-case-failed")
             }
             throw error
@@ -819,6 +838,17 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
             }
             try cleanup()
             report("route-slice-cases", "pass", "network-bound-check-and-owned-resource-cleanup")
+            return
+        }
+        if case .leaveOut? = selection {
+            try run("network-leave-out") {
+                try rootRouteSliceMultiJourney(invoking: invoking, source: source, owner: resources, fixture: fixture, runner: runner,
+                    identity: identity, cancellation: cancellation, members: RootRouteSliceMultiCases.leaveOut) { lane in
+                    try rootRouteSliceLeaveOut(lane, cancellation: cancellation)
+                }
+            }
+            try cleanup()
+            report("route-slice-cases", "pass", "network-leave-out-and-owned-resource-cleanup")
             return
         }
         if case .readiness(let readiness)? = selection {

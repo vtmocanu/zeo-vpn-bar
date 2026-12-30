@@ -213,6 +213,49 @@ struct VPNChecksTests {
         #expect(rig.tunnel.tried == [Self.host(1), Self.host(2)])
     }
 
+    @Test("a check that runs every minute waits at most once while a slow round lasts")
+    func slowRound() async throws {
+        let check = try Self.check(1, every: .one), rig = await Rig([check])
+        try await rig.connect()
+        rig.tunnel.hold(true)
+        for minute in 1...4 {
+            let waits = rig.time.count
+            rig.time.advance(minutes: 1)
+            #expect(await eventually { rig.time.count > waits })
+            if minute == 1 { #expect(await eventually { rig.tunnel.held.requested.count == 1 }) }
+        }
+        #expect(rig.tunnel.tried.count == 2)
+        let before = rig.counted
+        rig.tunnel.hold(false)
+        rig.tunnel.held.release()
+        #expect(await eventually { rig.counted == before + 2 })
+        for _ in 0..<50 { await Task.yield() }
+        #expect(rig.tunnel.tried.count == 3)
+    }
+
+    @Test("nothing runs once the model has stopped, also for a VPN that connects then")
+    func stopped() async throws {
+        let check = try Self.check(1), rig = await Rig([check])
+        try await rig.connect()
+        await rig.model.stop()
+        rig.model.use(.usable(try #require(TunnelPath(interfaceName: "lo0"))), for: Self.other)
+        rig.time.advance(minutes: 60)
+        for _ in 0..<50 { await Task.yield() }
+        #expect(rig.tunnel.tried == [Self.host(1)])
+    }
+
+    @Test("each VPN and this Mac have a result of their own")
+    func groupSummary() async throws {
+        let own = try ChecksModelTests.check(1), first = try Self.check(1, every: nil), second = try Self.check(2, every: nil)
+        let rig = await Rig([own, first, second, try Self.check(3, of: Self.other, every: nil)])
+        rig.tunnel.answer(.failed, at: Self.host(2))
+        try await rig.connect(hasRound: false)
+        await rig.model.runAll()
+        func text(_ scope: CheckDefinition.Scope?) -> String? { ChecksSummary(rig.model, scope: scope).text }
+        #expect(text(.profile(Self.profile)) == "1 pass, 1 failed" && text(.profile(Self.other)) == "1 skipped")
+        #expect(text(.thisMac) == "1 pass" && text(nil) == "2 pass, 1 failed, 1 skipped")
+    }
+
     @Test("a round of this Mac that is due goes before the next VPN's")
     func thisMacFirst() async throws {
         let own = try ChecksModelTests.check(1, every: .five), first = try Self.check(1), second = try Self.check(2, of: Self.other)

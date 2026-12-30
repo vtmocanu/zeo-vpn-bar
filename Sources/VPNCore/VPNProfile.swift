@@ -28,14 +28,6 @@ public enum VPNProfileValidationError: Error, Equatable, Sendable {
     case unsupportedExtension
 }
 
-public struct ProfileExtensionEnvelope: Equatable, Sendable {
-    init() {}
-
-    public init(schemaVersion: UInt16, payload: Data) throws {
-        throw VPNProfileValidationError.unsupportedExtension
-    }
-}
-
 /// A profile's typed backend extension. Only OpenConnect defines one; on disk
 /// it keeps the `{"payload": …, "schemaVersion": …}` envelope.
 public enum BackendExtension: Equatable, Sendable {
@@ -56,7 +48,9 @@ public struct VPNProfile: Identifiable, Equatable, Sendable {
     /// OpenConnect settings, or nil. An OpenConnect profile with nil loads and
     /// is incomplete; its adapter reports that at connect.
     public let backendExtension: BackendExtension?
-    public let networkPolicyExtension: ProfileExtensionEnvelope?
+    /// What the user changed about the reported networks, or nil. It does not
+    /// depend on the backend.
+    public let networkPolicyExtension: NetworkPolicy?
 
     public init(
         id: ProfileID = ProfileID(),
@@ -64,15 +58,12 @@ public struct VPNProfile: Identifiable, Equatable, Sendable {
         backend: VPNBackend,
         endpoints: [VPNEndpoint],
         backendExtension: BackendExtension? = nil,
-        networkPolicyExtension: ProfileExtensionEnvelope? = nil
+        networkPolicyExtension: NetworkPolicy? = nil
     ) throws {
         switch (backend, backendExtension) {
         case (_, nil), (.openConnect, .openConnect?):
             break
         case (.openVPN, _?):
-            throw VPNProfileValidationError.unsupportedExtension
-        }
-        guard networkPolicyExtension == nil else {
             throw VPNProfileValidationError.unsupportedExtension
         }
 
@@ -103,6 +94,28 @@ public struct VPNProfile: Identifiable, Equatable, Sendable {
         self.endpoints = endpoints
         self.backendExtension = backendExtension
         self.networkPolicyExtension = networkPolicyExtension
+    }
+
+    /// Whether two versions of one profile differ at most in the name. It
+    /// compares the whole profile, and both ways: a later field that
+    /// ``renamed(to:)`` forgets to copy can then only make them differ.
+    public func hasSameSettings(as other: Self) -> Bool {
+        (try? renamed(to: other.displayName)) == other && (try? other.renamed(to: displayName)) == self
+    }
+
+    /// The same profile with other pins; nil settings have none to replace.
+    public func replacingServerPins(_ pins: [ServerPin]) throws -> Self {
+        guard case .openConnect(let settings)? = backendExtension else {
+            throw VPNProfileValidationError.unsupportedExtension
+        }
+        return try Self(
+            id: id, displayName: displayName, backend: backend, endpoints: endpoints,
+            backendExtension: .openConnect(OpenConnectSettings(
+                engineProtocol: settings.engineProtocol, gpEntry: settings.gpEntry, authGroup: settings.authGroup,
+                username: settings.username, serverPins: pins, clientIdentityID: settings.clientIdentityID
+            )),
+            networkPolicyExtension: networkPolicyExtension
+        )
     }
 
     public func renamed(to displayName: String) throws -> Self {

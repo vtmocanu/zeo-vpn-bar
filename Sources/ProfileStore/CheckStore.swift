@@ -204,11 +204,11 @@ extension ProfileStorePaths {
 /// The checks file: strict in both directions, so what cannot be understood
 /// completely is not run at all.
 ///
-/// Version 2 added the option to notify, and version 3 the checks of a VPN. A
-/// file is written in the lowest version that can hold it, which older versions
-/// of the app can use.
+/// Version 2 added the option to notify, version 3 the checks of a VPN, and
+/// version 4 the schedule of every minute. A file is written in the lowest
+/// version that can hold it, which older versions of the app can use.
 enum CheckFile {
-    private static let versions = 1...3
+    private static let versions = 1...4
 
     private struct Entry: Encodable {
         var id: String
@@ -245,7 +245,9 @@ enum CheckFile {
     static func encode(_ checks: [CheckDefinition]) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes]
-        let version = checks.contains { $0.scope != .thisMac } ? 3 : checks.contains(where: \.notifiesWhenFailing) ? 2 : 1
+        let version = if checks.contains(where: { $0.schedule == .one }) { 4 }
+            else if checks.contains(where: { $0.scope != .thisMac }) { 3 }
+            else if checks.contains(where: \.notifiesWhenFailing) { 2 } else { 1 }
         return try encoder.encode(Root(schemaVersion: version, checks: checks.map(entry)))
     }
 
@@ -305,7 +307,7 @@ enum CheckFile {
         else { return nil }
         var schedule: CheckDefinition.Schedule?
         if let minutes = fields.removeValue(forKey: "everyMinutes") {
-            guard let known = integer(minutes).flatMap(CheckDefinition.Schedule.init) else { return nil }
+            guard let known = integer(minutes).flatMap(CheckDefinition.Schedule.init), known != .one || version >= 4 else { return nil }
             schedule = known
         }
         var notifies = false

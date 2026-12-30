@@ -9,14 +9,27 @@ struct ProfileDetailView: View {
     let profile: VPNProfile
     let onEdit: () -> Void
     @State private var confirmingDelete = false
+    @State private var keyReview: ServerKeyReview?
 
     private var state: ProfileRuntimeState { model.runtimeStates[profile.id] ?? .disconnected }
     private var details: RuntimeConnectionDetails? {
         ProfileStatusDisplay.current(model.connectionDetails[profile.id], for: state)
     }
 
+    private func display(of details: RuntimeConnectionDetails) -> ConnectionDetailsDisplay {
+        var display = ConnectionDetailsDisplay(details)
+        #if ZEOVPN_ROUTE_SLICE
+        display.cards = details.network.map {
+            RouteCardsDisplay($0, metadata: details.metadata, shared: model.sharedAddresses(of: profile.id), profileNames: profileNames)
+        }
+        #endif
+        return display
+    }
+
+    #if ZEOVPN_ROUTE_SLICE
     /// Display names by profile, for a route another profile holds.
     private var profileNames: [ProfileID: String] { RouteOwnerNames.of(model.profiles) }
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -37,17 +50,14 @@ struct ProfileDetailView: View {
             }
             PopupSwitch(model: model, profileID: profile.id).id(profile.id)
             if let details {
-                let display = ConnectionDetailsDisplay(details, profileNames: profileNames)
+                let display = display(of: details)
                 ConnectionDetailsView(details: display)
-                #if ZEOVPN_ROUTE_SLICE
-                ForEach(model.sharedAddresses(of: profile.id)) { SharedAddressesView(shared: $0).pageCard() }
-                #endif
                 DiagnosticsView(lines: display.diagnostics).pageCard()
             }
             #if ZEOVPN_ROUTE_SLICE
             // Read from the model: `details` is nil once the attempt ended.
             if let last = model.connectionDetails[profile.id], last.attemptID == nil, let ended = last.endedNetwork {
-                EndedRouteView(ended: EndedRouteDisplay(ended, profileNames: profileNames)).pageCard()
+                EndedRouteView(ended: EndedRouteDisplay(ended, profileNames: profileNames))
             }
             #endif
             if let checks = model.checks, checks.profiles.contains(profile.id) {
@@ -64,6 +74,10 @@ struct ProfileDetailView: View {
                 .padding(.top, 8)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .sheet(item: $keyReview) { review in
+            ServerKeyReviewView(review: review, editProfile: onEdit)
+                .modifier(QuitQuestionSheet(model: model))
+        }
         .confirmationDialog(
             Text(verbatim: "Delete " + DisplayText.sanitize(profile.displayName) + "?"), isPresented: $confirmingDelete
         ) {
@@ -100,7 +114,7 @@ struct ProfileDetailView: View {
             display: StatusCardDisplay(
                 state: state, control: model.connectControl(for: profile), details: details,
                 reconnect: model.shownReconnect(profile.id), message: model.profileMessages[profile.id],
-                offersReplacement: model.offersReplacement(profile.id)
+                offersReplacement: model.offersReplacement(profile.id), offersKeyReview: model.offersKeyReview(profile)
             ),
             perform: { action in Task { await perform(action) } },
             retryTitle: { ReconnectStatusView(model: model, profileID: profile.id) },
@@ -118,6 +132,7 @@ struct ProfileDetailView: View {
         case .retryCredentialAccess: await model.retryCredentialAccess(profile.id)
         case .retrySave: await model.retryCredentialSave(profile.id)
         case .replaceSavedCredential: await model.replaceSavedCredential(profile.id)
+        case .reviewServerKey: keyReview = ServerKeyReview(model: model, profile: profile)
         }
     }
 }

@@ -192,7 +192,7 @@ cat >"$temp_dir/verifier/verify-app-bundle.sh" <<'STUB'
 #!/bin/bash
 printf '%s\n' "$*" >"$CHILD_ARGS"
 [[ "$1" == --route-slice ]] && shift
-[[ "$1" == --signed && "$#" -eq 3 ]]
+[[ "$1" == --signed && "$#" -eq 4 ]]
 STUB
 export CHILD_ARGS="$temp_dir/child-args"
 cat >"$temp_dir/tools/codesign" <<'STUB'
@@ -281,7 +281,7 @@ done
 PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing" normal >"$temp_dir/pass.log"
 grep -Fx 'Signed-artifact requirements, flags, and entitlements verification passed (build mode: normal).' "$temp_dir/pass.log" >/dev/null \
     || fail 'normal dispatch did not report success'
-[[ "$(cat "$CHILD_ARGS")" == "--signed ABCDE12345 $toy" ]] || fail 'normal dispatch did not ask the child for the default mode'
+[[ "$(cat "$CHILD_ARGS")" == "--signed ABCDE12345 io.github.vtmocanu.zeo-vpn-bar $toy" ]] || fail 'normal dispatch did not ask the child for the default mode'
 write_log HelperClient x86_64 missing-live
 expect_failure 'HelperClient x86_64 compiler invocation omits ZEOVPN_LIVE_XPC' \
     env PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing" normal
@@ -306,7 +306,7 @@ PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log" "
 # The positive path must reach its final report, not stop early.
 grep -Fx 'Signed-artifact requirements, flags, and entitlements verification passed (build mode: route-slice).' "$temp_dir/pass.log" >/dev/null \
     || fail 'route-slice dispatch did not report success'
-[[ "$(cat "$CHILD_ARGS")" == "--route-slice --signed ABCDE12345 $toy" ]] || fail 'route-slice dispatch did not ask the child for route-slice mode'
+[[ "$(cat "$CHILD_ARGS")" == "--route-slice --signed ABCDE12345 io.github.vtmocanu.zeo-vpn-bar $toy" ]] || fail 'route-slice dispatch did not ask the child for route-slice mode'
 cp "$temp_dir/live" "$toy/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper"
 expect_failure 'route-slice helper arm64 slice omits the route-slice marker' \
     env PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing" route-slice

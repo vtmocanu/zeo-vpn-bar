@@ -19,6 +19,14 @@ final class FakeDelivery: NotificationDelivery {
     /// Whether the system asks before `add` returns. It can also ask later:
     /// then the test does it, with ``presentation``.
     var asksWhileAdding = true
+    /// While true, it cannot be assumed yet that what the system took is shown.
+    var isLate = false
+    /// While true, the system has taken it and not shown it.
+    var keepsWaiting = false
+    func isWaiting(_ id: UUID) async -> Bool {
+        try? await Task.sleep(for: .milliseconds(5))
+        return keepsWaiting
+    }
     var opened: (@MainActor (UUID?) -> Void)?
     var presentation: (@MainActor (UUID) -> NotificationPresentation)?
     /// Runs while the system "takes" a notification.
@@ -50,10 +58,33 @@ final class FakeDelivery: NotificationDelivery {
         removals.append(id)
         shown[id] = nil
     }
+    /// While false, what was removed is still on screen.
+    var removesAtOnce = true
     func removeAll() {
         clearings += 1
-        shown = [:]
+        if removesAtOnce { shown = [:] }
     }
+    func present() async -> Set<UUID> { Set(shown.keys) }
+    var played: [VPNSound] = []
+    var canPlaySounds = true
+    /// The sounds the system was given, played or not.
+    var taken: [UUID] = []
+    /// Runs while the system "answers" about a sound or "takes" it.
+    var beforePlaying: (@MainActor () async -> Void)?
+    var whilePlaying: (@MainActor () async -> Void)?
+    func canPlay() async -> Bool {
+        await beforePlaying?()
+        return canPlaySounds
+    }
+    func play(_ id: UUID, _ sound: VPNSound) async -> Bool {
+        taken.append(id)
+        await whilePlaying?()
+        if asksWhileAdding, presentation?(id) == .nothing { return true }
+        played.append(sound)
+        return true
+    }
+    var soundOff = false
+    func isSoundOff() async -> Bool { soundOff }
 }
 
 /// PRD #49: the planner's decisions reach the system, also when it is slow.

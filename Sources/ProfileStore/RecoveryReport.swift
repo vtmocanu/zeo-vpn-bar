@@ -11,8 +11,8 @@ public enum ValidationFailureKind: Equatable, Sendable {
     case invalidPort
     case invalidProfileID
     case invalidBackend
-    /// The OpenConnect extension payload failed a type, grammar or settings
-    /// rule.
+    /// The payload of an OpenConnect or network-policy extension failed a
+    /// type, grammar or settings rule.
     case invalidExtension
     /// Two profiles reference the same imported client identity.
     case duplicateClientIdentity

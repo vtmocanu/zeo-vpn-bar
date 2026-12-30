@@ -45,7 +45,7 @@ struct ProfileCheckRestoreTests {
     }
 
     @Test("a checks file that cannot be cleared refuses the restore, and nothing changes", arguments: [
-        ("not json", CheckClearingError.unreadable), (#"{"schemaVersion":4}"#, .newerVersion),
+        ("not json", CheckClearingError.unreadable), (#"{"schemaVersion":5}"#, .newerVersion),
         (String(repeating: " ", count: CheckStore.maximumFileBytes + 1), .blocked),
     ])
     func refused(text: String, error: CheckClearingError) async throws {

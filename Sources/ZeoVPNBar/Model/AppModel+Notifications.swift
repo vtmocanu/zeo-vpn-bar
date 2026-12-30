@@ -6,7 +6,8 @@ import VPNRuntime
 extension AppModel {
     func makeNotifications() -> NotificationDispatcher {
         let dispatcher = NotificationDispatcher(
-            delivery: dependencies.notifications(), settle: { [weak self] in await self?.notificationSettle() }
+            delivery: dependencies.notifications(), settle: { [weak self] in await self?.notificationSettle() },
+            untilShown: { [weak self] in await self?.notificationUntilShown() }
         )
         dispatcher.visible = { [weak self] in
             guard let self else { return .init() }
@@ -19,7 +20,10 @@ extension AppModel {
         dispatcher.certificateWasTold = { [weak self] told in
             guard let self else { return }
             // Not stored: the notice can come once more after a restart.
-            Task { [profileStore] in try? await profileStore.recordCertificateNotice(told.notice, for: told.profileID) }
+            certificateMark = Task { [profileStore, previous = certificateMark] in
+                await previous?.value
+                try? await profileStore.recordCertificateNotice(told.notice, for: told.profileID)
+            }
         }
         return dispatcher
     }
@@ -51,6 +55,7 @@ extension AppModel {
     func notifyOfState(_ profileID: ProfileID, _ state: ProfileRuntimeState) {
         let earlier = notifications.restoredConnection(of: profileID)
         notifications.handle { $0.stateChanged(profileID, state, visible: $1) }
+        notifications.sounds.handle { $0.stateChanged(profileID, state) }
         guard let attemptID = notifications.restoredConnection(of: profileID), attemptID != earlier else { return }
         Task { [weak self, reconnectionHold] in
             guard (try? await reconnectionHold()) != nil else { return }
@@ -120,6 +125,9 @@ extension AppModel {
                 showsNames: localPreferences.isOn(.showProfileNamesInNotifications)
             ))
         }
+        notifications.sounds.note {
+            $0.settings = .init(dropped: localPreferences.isOn(.playSoundWhenDropped), connected: localPreferences.isOn(.playSoundWhenConnected))
+        }
         knowsNotificationSettings = true
         applyNotificationChecks()
     }
@@ -128,11 +136,18 @@ extension AppModel {
     func applyNotificationProfiles() {
         let names = Dictionary(profiles.map { ($0.id, $0.displayName) }) { first, _ in first }
         notifications.handle { planner, _ in planner.profilesChanged(names) }
+        notifications.sounds.note { $0.profilesChanged(Set(names.keys)) }
     }
 
     /// Stores one setting of the app. Returns why it was refused, if it was.
     func setAppPreference(_ preference: AppPreference, to value: Bool) async -> UIMessage? {
         await changeLocalPreferences { try await $0.setAppPreference(preference, to: value) }
+    }
+
+    /// Stores the schedule that a new check starts with. Checks that exist
+    /// keep theirs. Returns why it was refused, if it was.
+    func setNewCheckSchedule(_ schedule: CheckDefinition.Schedule?) async -> UIMessage? {
+        await changeLocalPreferences { try await $0.setNewCheckSchedule(schedule) }
     }
 
     /// A click on a notification only navigates: to the profile's current

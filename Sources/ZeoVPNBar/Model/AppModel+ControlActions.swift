@@ -163,6 +163,7 @@ extension AppModel {
             // Also when the state shows no attempt: a retry can be waiting,
             // or on its way to the runtime.
             let cancelled = reconnect.disarm(profile.id) ? "The waiting automatic reconnect was cancelled." : nil
+            notifications.sounds.note { $0.userDisconnected(profile.id) }
             switch current {
             case .disconnected: return immediate(.reached, message: cancelled)
             case .failed: return immediate(.failed, message: cancelled)
@@ -196,6 +197,7 @@ extension AppModel {
                 return immediate(.staleAttempt, message: Self.staleAttemptMessage)
             }
             reconnect.disarm(profile.id, onlyIfArmed: attempt)
+            notifications.sounds.note { $0.userDisconnected(profile.id, only: attempt) }
             watch = ControlActionWatch(kind: .disconnect, profileID: profile.id, name: name, queue: queue, owned: attempt)
             register(watch)
             if case .disconnecting = current { break }
@@ -306,7 +308,7 @@ extension AppModel {
             }
         }
         return ControlStateEvent(
-            id: id.rawValue, name: name, state: controlToken(state), stateText: RuntimeText.state(state),
+            id: id.rawValue, name: name, state: controlToken(state), stateText: controlStateText(state),
             failureCause: cause, inputRequest: request, attempt: attempt?.rawValue
         )
     }

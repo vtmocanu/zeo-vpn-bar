@@ -8,22 +8,101 @@ struct PopoverView: View {
     @State private var actions: PopoverActions
     /// Quit was chosen and may still need the user's answer.
     @State private var asksToQuit = false
+    /// The profile that is signed in to here, if one is; its prompt replaces
+    /// the list.
+    @State private var session: PromptSession
+    @State private var watcher: PopoverWindowWatcher
+    private let probe: PopoverSignInProbe?
     /// Why the line about shared addresses could not be turned off.
     @State private var sameAddressesFailure: String?
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
 
-    init(model: AppModel) {
+    init(model: AppModel, probe: PopoverSignInProbe? = nil) {
         self.model = model
+        self.probe = probe
         _actions = State(initialValue: PopoverActions(model: model))
+        let watcher = PopoverWindowWatcher()
+        let session = PromptSession(surface: .popover) { [weak watcher] in watcher?.emptyFields() }
+        watcher.dismissed = { [weak session, weak watcher] trigger in
+            guard let session else { return }
+            session.clear(trigger)
+            probe?.emptied(trigger, session, watcher?.window)
+        }
+        watcher.attached = { [weak session] isWatched in
+            session?.closingIsWatched = isWatched
+            if !isWatched { session?.show(nil) }
+            if let session { probe?.attached(isWatched, session) }
+        }
+        _session = State(initialValue: session)
+        _watcher = State(initialValue: watcher)
     }
 
     var body: some View {
+        // One container, not a Group: in the menu bar the prompt did not appear
+        // with a Group (seen on a real screen, not in a hosted view). A reader
+        // that goes away counts as losing the window.
+        VStack(spacing: 0) {
+            if let prompt { signIn(prompt) } else { list }
+        }
+        .background(PopoverWindowReader(watcher: watcher))
+        .onChange(of: isCurrent) { model.followPopoverPrompt(session) }
+        .onAppear { model.followPopoverPrompt(session) }
+        // An old question must come back neither in a popover that is opened
+        // again nor with the next connection.
+        .onDisappear {
+            asksToQuit = false
+            sameAddressesFailure = nil
+            session.clear(.dismissed)
+        }
+        .onChange(of: model.quitQuestion == nil) { asksToQuit = false }
+    }
+
+    private struct Prompt {
+        let key: PromptSession.Key
+        let profile: VPNProfile
+        let slots: [CredentialSlotDescriptor]
+        let explanations: [CredentialSlotID: String]
+        let serverChanged: Bool
+        let remembered: Set<CredentialSlotID>
+    }
+
+    /// The prompt still is the one its attempt waits for.
+    private var isCurrent: Bool {
+        guard case .credentials(let id, _)? = session.identity else { return false }
+        return model.offersPopoverSignIn(in: session) && model.popoverPromptIdentity(id) == session.identity
+    }
+
+    private var prompt: Prompt? {
+        guard isCurrent, let key = session.key, case .credentials(let id, let attempt) = key.identity,
+              let profile = model.profiles.first(where: { $0.id == id }) else { return nil }
+        let slots = model.promptedSlots(id, of: attempt)
+        return Prompt(key: key, profile: profile, slots: slots, explanations: model.promptExplanations(id, of: attempt),
+                      serverChanged: model.promptFollowsServerChange(id, of: attempt),
+                      remembered: Set(slots.filter { model.remembersByDefault(attempt, $0) }.map(\.id)))
+    }
+
+    private func signIn(_ prompt: Prompt) -> some View {
+        PopoverPromptView(
+            name: DisplayText.sanitize(prompt.profile.displayName), slots: prompt.slots, explanations: prompt.explanations,
+            serverChanged: prompt.serverChanged, remembered: prompt.remembered, session: session, promptKey: prompt.key,
+            submit: { model.submitPopover(&$0, for: prompt.slots, remember: $1, from: prompt.key, in: session) },
+            cancel: { model.cancelTyped(from: prompt.key, in: session) },
+            back: { model.leavePopoverPrompt(from: prompt.key, in: session) },
+            shown: { probe?.shown(prompt.key, $0) }
+        )
+        .id(prompt.key)
+        .frame(width: PopoverContentView.width)
+    }
+
+    private var list: some View {
         PopoverContentView(
             display: model.popoverDisplay,
+            notice: session.notice?.text,
             refusal: actions.refusal(for:),
             perform: { action, id in Task { await actions.perform(action, on: id) } },
             open: open,
+            enter: { if !model.openPopoverPrompt($0, in: session) { open(.profile($0)) } },
             quit: { if model.quitQuestion == nil { model.quitFromMenu() } else { asksToQuit = true } },
             confirmQuit: model.quitFromMenu,
             quitQuestion: asksToQuit ? model.quitQuestion : nil,
@@ -32,10 +111,6 @@ struct PopoverView: View {
             hideSameAddresses: { pair in Task { sameAddressesFailure = await model.hideSameAddresses(pair)?.text } },
             sameAddressesFailure: sameAddressesFailure
         )
-        // An old question must come back neither in a popover that is opened
-        // again nor with the next connection.
-        .onDisappear { asksToQuit = false; sameAddressesFailure = nil }
-        .onChange(of: model.quitQuestion == nil) { asksToQuit = false }
     }
 
     private func open(_ request: WindowRequest?) {
@@ -74,10 +149,14 @@ struct PopoverContentView: View {
     static let width: CGFloat = 320
 
     let display: PopoverDisplay
+    /// Above the list: why a press on a prompt that has gone sent nothing.
+    var notice: String?
     let refusal: (ProfileID) -> String?
     let perform: (PopoverActions.Action, ProfileID) -> Void
     /// Opens the main window, on what is asked for when given.
     let open: (WindowRequest?) -> Void
+    /// Enter in a row; opens the main window unless it is given.
+    var enter: ((ProfileID) -> Void)?
     let quit: () -> Void
     var confirmQuit: () -> Void = {}
     /// Replaces the footer while Quit waits for an answer.
@@ -91,6 +170,15 @@ struct PopoverContentView: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
+            if let notice {
+                Text(verbatim: notice)
+                    .font(.caption)
+                    .foregroundStyle(StatusColor.bad)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                Divider()
+            }
             content
             if let shared = display.sameAddresses {
                 Divider()
@@ -99,8 +187,7 @@ struct PopoverContentView: View {
             if let hidden = display.hidden {
                 Divider()
                 Button { open(nil) } label: { Text(verbatim: hidden) }
-                    .buttonStyle(.link)
-                    .font(.caption)
+                    .buttonStyle(PopoverSmallButtonStyle())
                     .accessibilityHint("Opens the main window, which lists every VPN")
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
@@ -110,8 +197,7 @@ struct PopoverContentView: View {
                 Button { open(.checks) } label: {
                     Label { Text(verbatim: failed) } icon: { Image(systemName: "xmark.circle.fill").foregroundStyle(StatusColor.bad) }
                 }
-                .buttonStyle(.link)
-                .font(.caption)
+                .buttonStyle(PopoverSmallButtonStyle())
                 .accessibilityLabel(Text(verbatim: failed))
                 .accessibilityHint("Opens the Checks page")
                 .padding(.horizontal, 16)
@@ -157,10 +243,11 @@ struct PopoverContentView: View {
                     .accessibilityLabel("Details about the shared addresses")
                 if let pair = shared.pair {
                     Button("Don't show again") { hideSameAddresses(pair) }
+                        .buttonStyle(PopoverSmallButtonStyle(opensWindow: false))
                         .accessibilityHint("Comes back when the shared addresses change")
                 }
             }
-            .buttonStyle(.link)
+            .buttonStyle(PopoverSmallButtonStyle())
         }
         .font(.caption)
         .fixedSize(horizontal: false, vertical: true)
@@ -237,7 +324,8 @@ struct PopoverContentView: View {
         VStack(spacing: 0) {
             ForEach(rows) { row in
                 if row.id != rows.first?.id { Divider() }
-                PopoverRowView(row: row, refusal: refusal(row.id), perform: { perform($0, row.id) }, open: { open(.profile(row.id)) })
+                PopoverRowView(row: row, refusal: refusal(row.id), perform: { perform($0, row.id) }, open: { open(.profile(row.id)) },
+                               enter: { if let enter { enter(row.id) } else { open(.profile(row.id)) } })
             }
         }
     }
@@ -274,6 +362,7 @@ struct PopoverRowView: View {
     let perform: (PopoverActions.Action) -> Void
     /// Opens the main window on this profile.
     let open: () -> Void
+    let enter: () -> Void
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 8) {
@@ -283,8 +372,7 @@ struct PopoverRowView: View {
                     text
                     if row.secondary == .details {
                         Button("Details") { run(.details) }
-                            .buttonStyle(.link)
-                            .font(.caption)
+                            .buttonStyle(PopoverSmallButtonStyle())
                             .accessibilityLabel(Text(verbatim: "Details for " + row.name))
                     }
                 }
@@ -304,7 +392,7 @@ struct PopoverRowView: View {
         .background(row.mark == .needsUser ? StatusColor.warning.opacity(0.1) : .clear)
     }
 
-    /// Details is a link under the text, not a control of its own.
+    /// Details is a small button under the text, not a control of its own.
     private var hasTwoControls: Bool { row.secondary != nil && row.secondary != .details }
 
     private var text: some View {
@@ -364,7 +452,7 @@ struct PopoverRowView: View {
     }
 
     private func run(_ kind: PopoverRowDisplay.Secondary) {
-        if let action = kind.action { perform(action) } else { open() }
+        if let action = kind.action { perform(action) } else if kind == .enter { enter() } else { open() }
     }
 
     @ViewBuilder

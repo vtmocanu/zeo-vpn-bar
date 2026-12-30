@@ -54,6 +54,8 @@ public actor ProfileStore {
         let after: Data
         let catalogAfter: ProfileCatalog
     }
+    /// See ``endUse()``.
+    private var closed = false
     /// True when the manifest on disk failed to decode; the corrupt file is kept
     /// byte-identical and the in-memory manifest stays empty until recovery.
     private var manifestCorrupt = false
@@ -136,6 +138,7 @@ public actor ProfileStore {
     /// into recovery without blocking access to healthy profiles. The local
     /// preferences are read even when this throws.
     public func load() throws {
+        guard !closed else { throw ProfileStoreError.notLoaded }
         loadLocalPreferences()
         try loadProfiles()
         loadManifest()
@@ -304,6 +307,23 @@ public actor ProfileStore {
         if let identity = profile.clientIdentityID {
             unsavedImports.remove(identity)
         }
+    }
+
+    /// Changes a stored profile only if it is still `expected`, apart from its
+    /// name; otherwise throws `profileChanged` and writes nothing. `change`
+    /// gets the stored version, in the same step that writes the result.
+    public func update(
+        _ expected: VPNProfile, _ change: @Sendable (VPNProfile) throws -> VPNProfile
+    ) throws -> VPNProfile {
+        try requireLoaded()
+        try requireReady()
+        try confirmLastWrite()
+        guard let stored = catalog.profiles.first(where: { $0.id == expected.id }) else { throw ProfileStoreError.profileNotFound }
+        guard stored.hasSameSettings(as: expected) else { throw ProfileStoreError.profileChanged }
+        let changed = try change(stored)
+        guard changed.id == stored.id else { throw ProfileStoreError.profileChanged }
+        try upsert(changed)
+        return changed
     }
 
     /// Changes only the name of a profile, on what is stored now. Both stores
@@ -668,8 +688,18 @@ public actor ProfileStore {
 
     // MARK: Helpers
 
+    /// Refuses every later operation as not loaded, for good, also the next step
+    /// of one that is suspended. Nothing is written once this has returned, so
+    /// the folder can then be removed.
+    public func endUse() { closed = true }
+
     func requireLoaded() throws {
-        guard loaded else { throw ProfileStoreError.notLoaded }
+        guard loaded, !closed else { throw ProfileStoreError.notLoaded }
+    }
+
+    /// For the preferences, which can be used without the profiles.
+    func requireOpen() throws {
+        guard !closed else { throw ProfileStoreError.notLoaded }
     }
 
     func requireReady() throws {

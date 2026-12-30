@@ -27,6 +27,14 @@ struct AppDependencies: Sendable {
     /// Quits the app, as the menu's Quit does. Injected graphs default to
     /// doing nothing, so no test can end its own process.
     var terminate: @MainActor @Sendable () -> Void = {}
+    /// Looks at a server's key for the editor. Injected graphs default to a
+    /// failure, so no test opens a connection.
+    var lookAtServerKey: @Sendable (VPNEndpoint) async -> Result<ServerKeyReport, ServerKeyLookFailure> = { _ in
+        .failure(.runnerFailed)
+    }
+    /// Asked instead of the model's own question before quitting, if given: for
+    /// a model whose connections are not the user's.
+    var quitQuestion: (@MainActor @Sendable () -> String?)?
     /// The user's checks. Without them the window has no Checks page.
     var checks: (@MainActor @Sendable () -> ChecksModel)?
     /// Injected graphs default to one that shows nothing, so no test asks for
@@ -34,6 +42,8 @@ struct AppDependencies: Sendable {
     var notifications: @MainActor @Sendable () -> any NotificationDelivery = { NoNotificationDelivery() }
     /// Injected graphs default to none, so no test registers a login item.
     var loginItem: any LoginItemService = LoginItemNotIncluded()
+    /// Injected graphs default to none, so no test opens a dialog.
+    var systemActions: any SystemActions = NoSystemActions()
 }
 
 /// Builds the production dependency graph. Construction performs no I/O; the
@@ -42,6 +52,7 @@ enum AppComposition {
     static func production() -> AppDependencies {
         var dependencies = make(profileStorePaths: .production)
         dependencies.notifications = { SystemNotificationDelivery() }
+        dependencies.systemActions = LiveSystemActions()
         #if ZEOVPN_LIVE_XPC
         dependencies.loginItem = SystemLoginItem()
         #endif
@@ -56,6 +67,8 @@ enum AppComposition {
             paths: profileStorePaths,
             identityCheck: .separateProcess(executable: Bundle.main.executableURL)
         )
+        // One for the whole app, so only one look runs at a time.
+        let looker = ServerKeyLooker()
         return AppDependencies(
             profileStore: store,
             credentialStore: CredentialStore(),
@@ -70,6 +83,7 @@ enum AppComposition {
                 NSApplication.shared.letModalWindowsEnd()
                 NSApplication.shared.terminate(nil)
             },
+            lookAtServerKey: { await looker.look(at: $0) },
             checks: { ChecksModel(store: CheckStore(paths: profileStorePaths), runner: CheckRunner()) }
         )
     }

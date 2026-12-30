@@ -102,6 +102,20 @@ struct CheckStoreTests {
         #expect(await CheckStore(paths: paths).load() == .unreadable)
     }
 
+    @Test("the file is version 4 only while a check runs every minute, and an older version cannot have one")
+    func everyMinute() async throws {
+        let store = CheckStore(paths: paths)
+        let checks = [try Self.profileCheck(ProfileID(), schedule: .one), try Self.profileCheck(ProfileID(), schedule: .five)]
+        try await store.save(checks)
+        let text = String(decoding: try #require(contents), as: UTF8.self)
+        #expect(text.contains(#""schemaVersion" : 4"#))
+        #expect(await CheckStore(paths: paths).load() == .ready(checks))
+        try write(text.replacingOccurrences(of: #""schemaVersion" : 4"#, with: #""schemaVersion" : 3"#))
+        #expect(await CheckStore(paths: paths).load() == .unreadable)
+        try await store.save([checks[1]])
+        #expect(String(decoding: try #require(contents), as: UTF8.self).contains(#""schemaVersion" : 3"#))
+    }
+
     @Test("the largest full file fits: sixteen checks for a VPN, 48 for all VPNs, and this Mac's sixteen beside them")
     func profileLimits() async throws {
         let store = CheckStore(paths: paths)
@@ -250,7 +264,7 @@ struct CheckStoreTests {
     func newerVersion() async throws {
         let store = CheckStore(paths: paths)
         await store.load()
-        let text = #"{"schemaVersion":4,"checks":{}}"#
+        let text = #"{"schemaVersion":5,"checks":{}}"#
         try write(text)
         await #expect(throws: CheckStoreError.unavailable) { try await store.save([]) }
         #expect(await store.state == .newerVersion)
@@ -296,7 +310,7 @@ struct CheckStoreTests {
     @Test("a file that changed meanwhile is not replaced, by a save or a reset", arguments: [true, false])
     func changedMeanwhile(isReset: Bool) async throws {
         try write(isReset ? "broken" : Self.file(Self.good))
-        let newer = Data(#"{"schemaVersion":4}"#.utf8)
+        let newer = Data(#"{"schemaVersion":5}"#.utf8)
         let file = paths.checksFile
         let store = CheckStore(paths: paths, writer: AtomicFileWriter(failureHook: { if $0 == .afterTempWrite { try newer.write(to: file) } }))
         await #expect(throws: ProfileStoreError.writeVerificationFailed) {

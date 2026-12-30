@@ -28,7 +28,7 @@ The engine must reproduce what that workflow achieves while keeping login passwo
 | Tunnel interface | Helper-created `utun` with unit 256...1023, held open by the helper for the engine's life and shared with the tunnel runner by descriptor |
 | Session cookie | Memory only; never persisted; re-authentication (including second factor) after app restart or cookie expiry |
 | Client certificate | PKCS#12 imported as an app-owned copy (import requires macOS 15); passphrase in Keychain; the tunnel runner reads a helper-written file, owned by the engine's UID with mode 0400 inside the root-only lease directory, through an inherited descriptor |
-| Server trust | Only the profile's full-length public-key pins; system trust disabled in both runners |
+| Server trust | Only the profile's full-length public-key pins; system trust disabled in both runners. A pin comes from the user, or from a key the user approved in the app (PRD #118) |
 | Network metadata | Captured and reported; only the host address (`/32`, `/128`) and MTU are applied. A host address that is a DNS server or a router of this Mac is refused, in every build |
 | App exit | The helper stops every engine started over an XPC connection when that connection is invalidated (quit, crash, logout) |
 | Host integrity (HIP/CSD) | Not supported; no wrapper is shipped |
@@ -340,7 +340,7 @@ Every gateway-derived string shown in the app (form messages, banners, labels, o
 - The app sends no secret to an auth runner whose running code has not been verified.
 - Each tunnel runner has its own UID and GID with no directory record and a single supplementary group.
 - No shell, script hook, command-line argument or environment variable carries configuration or secrets.
-- System trust is disabled; only full-length pins are accepted, on every TLS connection including reconnects; failover never crosses a pin, authentication or SAML failure.
+- System trust is disabled in the runners; only full-length pins, typed or approved by the user (PRD #118), are accepted, on every TLS connection including reconnects; failover never crosses a pin, authentication or SAML failure.
 - All gateway- and runner-derived data is bounded and validated before display or use, and only host-length addresses are applied as root.
 - Every helper engine action is scoped by the lease tuple and journaled in two phases, intent before creation and process identity right after launch.
 - The helper never follows a path or traverses a directory the runner can write.

@@ -21,6 +21,8 @@ on:
 permissions:
   contents: read
 
+cache-mode: none
+
 concurrency:
   group: scan-deps-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true

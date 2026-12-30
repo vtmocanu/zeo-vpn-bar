@@ -665,9 +665,9 @@ a rerun after an interrupted first run (issue #22).
 
 ## Live popover check
 
-`ZeoVPNAccessibilityLane --live-check` clicks through the menu bar popover
-and the profile editor of the running app and reads the result through the
-Accessibility API. It asks no questions. Run it on the installed app only with
+`ZeoVPNAccessibilityLane --live-check` clicks through the menu bar popover,
+the main window's pages and the profile editor of the running app and reads the
+result through the Accessibility API. It asks no questions. Run it on the installed app only with
 somebody at the Mac, hands off the mouse and keyboard, and with other windows
 closed or hidden, for at most 3 minutes. Any key, click or pointer move that is
 not its own ends the run with status `75`, unless it comes within 0.3 seconds of
@@ -716,6 +716,12 @@ fixture state directory. The evidence folder must be yours with mode 0700.
   rehearsal tries it, with a certificate it makes in a temporary folder. A failed
   import alone does not fail the rehearsal; if its dialog, editor or files cannot
   be put back, the exit status is still 2.
+- **The main window:** it selects Helper, Checks and Settings in the sidebar and
+  presses nothing on them. The window's selection is not put back.
+- **The letter in the menu bar:** it has no text to read. If no other profile is
+  active, the check expects the icon to be wider while the fixture profile is
+  connected, and as wide as before afterwards; otherwise the
+  `icon-wider-while-connected` line says `blocked`.
 - **How it ends:** also after a failure, a time limit or an interrupt, it
   cancels its editor, ends its attempts and starts the gateways again. Both
   fixture profiles must then be `disconnected` or `failed` with no connection
@@ -749,15 +755,63 @@ without their names.
 `--live-rehearsal [/absolute/private/folder]` runs the same checks against a
 stand-in app that it starts and ends itself: the production popover and main
 window in a real menu bar item, with a scripted engine and helper. Its stores
-and control socket are in a temporary folder. It does not use the installed
-app, its profiles, the Keychain, the helper or any network, but it opens
-windows and needs the same permissions and an untouched Mac. Only the rehearsal
+and control socket are in a temporary folder. It does not use the installed app,
+its profiles, the Keychain, the helper or any network, but it opens windows and
+needs the same permissions and an untouched Mac. Only the rehearsal
 drags a server to another place: nothing can promise where a drag ends once
 another window gets in the way.
 
+If the icon is not visible, a line on standard error says where it is
+(`icon-place`).
+
+`--live-reopen` starts such a stand-in as an app bundle of its own
+(`io.github.vtmocanu.zeo-vpn-bar.rehearsal`; macOS may keep a preferences file
+with that name), closes its window, sees it stay gone for two seconds, opens the running app once more
+with `/usr/bin/open`, and expects the window in front and no second process at
+the end. If the stand-in started without a window, it is first opened again as
+it is (`window-open-first`); if no window comes, that is a failure of its own, and
+one click on the popover's button gets the window for the rest. Then it puts the
+window in the Dock and opens the app again (`window-from-dock`), and last it opens
+the app in the background (`open -g`, `window-open-in-background`): the window has
+to come, and the app that was in front before the run has to stay in front.
+`--live-reopen --app PATH` does the first two on the installed app, while no VPN is on.
+It does not use `open`, which would start the app if it had just ended: it sends the
+running process the event that macOS sends, and does not send it where macOS would first
+ask for a permission (`open-event-not-allowed`, blocked). It expects the window back, but
+does not judge whether it is in front. At the end the window must be open or closed as it
+was, and every VPN as it was; otherwise the run ends with `2`.
+
+`--sign-in-check` is for sign-in inside the popover (PRD #45), which the app does
+not offer until this check has passed. It starts two programs of its own: a
+stand-in with the production popover and window, where one invented profile waits
+for two secrets, and another app with a window and a menu bar item. It types into
+the prompt and closes the popover by Escape, its own icon, another menu bar icon,
+another app's window, the app's own window and hiding the app; it also covers the
+popover, which may then stay on screen. Each time, in the same turn as the system's signal, no
+field and no text editor may hold a character, and the Connect button of the
+emptied prompt, pressed then, must be refused. The next opening must show the same
+prompt at once, empty and with the cursor. At the end Return must send both answers
+once. `--sign-in-check person` checks another app coming to the front, by Command-Tab,
+which a person presses when the terminal asks for it, and Mission Control. Somebody must be there for that one: if
+the check does not recognise it on this macOS, it does not touch it again, says so,
+and ends with `2`. Both need Accessibility, an untouched Mac and a visible menu
+bar icon, and use the exit statuses above. Neither touches the installed app, the
+Keychain, the helper or a network.
+
+`--examples-check [FOLDER]` needs a build with routes. It starts two stand-ins with the
+demo mode's invented VPNs and checks. In one without a VPN it opens a check form above
+the sheet with the checks, types a host, and presses ⌘Q: the question must appear once,
+in the form; Escape and Return must keep the form with its text and the cursor, a second
+⌘Q must not count as an answer, and Quit must quit once (the stand-in only says so). In
+the other it shows and hides a VPN in the popover, follows the line about shared
+addresses to the page and turns the line off, and follows the line about a failed check,
+deletes that check, and expects the icon's text to change with it. Whether the badge
+itself can be seen on the icon is for a person to judge from the two pictures in FOLDER,
+which must be private and need Screen Recording. It ends with the exit statuses above.
+
 Not covered on the installed app: importing a certificate, dragging a server, ⌘Q, ⌘O, tab order, many
-profiles, Enter, reconnecting, a credential that could not be saved, the letters on the icon,
-and cleanup owed.
+profiles, Enter, reconnecting, a credential that could not be saved, which letter the icon shows
+and its frame, the question before quitting, the setup page, and cleanup owed.
 
 ## Unattended live sessions
 

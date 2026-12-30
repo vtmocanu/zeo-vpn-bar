@@ -16,7 +16,8 @@ private func capability() throws -> LeaseCapability {
 private func startRequest(
     engineProtocol: OpenConnectProtocol = .anyConnect,
     cookie: [UInt8] = Array("sentinel-cookie".utf8),
-    identity: consuming EngineClientIdentity? = nil
+    identity: consuming EngineClientIdentity? = nil,
+    excludedRoutes: [IPPrefix] = []
 ) throws -> EngineStartRequest {
     try EngineStartRequest(
         profileID: ProfileID(),
@@ -28,7 +29,8 @@ private func startRequest(
         gatewayAddress: gateway,
         serverPin: pin,
         cookie: SecretBytes(copying: cookie),
-        clientIdentity: identity
+        clientIdentity: identity,
+        excludedRoutes: excludedRoutes
     )
 }
 
@@ -45,6 +47,26 @@ func engineOperationKeyListsAreExact() {
     #expect(PrivilegedIPCOperation.engineStatus.successResultKeys == [
         "diagnostics", "engineState", "exitReason", "interfaceName", "metadata",
     ])
+}
+
+@Test("only engine.start on a route-slice session has excludedRoutes")
+func routeSliceRequestKeys() {
+    let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion
+    for operation in PrivilegedIPCOperation.allCases {
+        #expect(operation.requestPayloadKeys(protocolVersion: 2) == operation.requestPayloadKeys)
+        let added = Set(operation.requestPayloadKeys(protocolVersion: slice) ?? []).subtracting(operation.requestPayloadKeys ?? [])
+        #expect(added == (operation == .engineStart ? ["excludedRoutes"] : []))
+    }
+}
+
+@Test("a start request orders the ranges left out and refuses a list no profile can hold")
+func excludedRoutes() throws {
+    func routes(_ texts: [String]) throws -> [IPPrefix] { try texts.map { try #require(IPPrefix(rawValue: $0)) } }
+    let request = try startRequest(excludedRoutes: routes(["198.51.100.0/24", "192.0.2.0/24"]))
+    #expect(try request.excludedRoutes == routes(["192.0.2.0/24", "198.51.100.0/24"]))
+    for bad in [["192.0.2.0/24", "192.0.2.0/24"], (0..<65).map { "198.51.100.\($0)/32" }, ["0.0.0.0/0"]] {
+        #expect(throws: EngineRequestError.invalidExcludedRoutes) { _ = try startRequest(excludedRoutes: routes(bad)) }
+    }
 }
 
 @Test

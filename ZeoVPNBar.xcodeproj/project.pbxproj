@@ -639,7 +639,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = "io.github.vtmocanu.zeo-vpn-bar";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ZEO_APP_BUNDLE_IDENTIFIER)";
 				PRODUCT_NAME = ZeoVPNBar;
 				SKIP_INSTALL = NO;
 			};

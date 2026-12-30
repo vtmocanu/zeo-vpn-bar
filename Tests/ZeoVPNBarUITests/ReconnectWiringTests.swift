@@ -161,6 +161,36 @@ struct ReconnectWiringTests {
         #expect(delivery.presented == 2 && hold.requested.isEmpty)
     }
 
+    /// #127: the runtime's events reach the sounds.
+    @Test("a drop sounds only after its wait, and the connection after it then too", arguments: [true, false])
+    func sounds(lasts: Bool) async throws {
+        let (w, delivery, hold) = try await Self.notifying()
+        let drop = HeldDelays()
+        defer { hold.release(); drop.release(); w.cleanUp() }
+        let preferences = try #require(w.model.localPreferences)
+        w.model.applyNotificationSettings(preferences)
+        w.model.notifications.sounds.untilGathered = {}
+        w.model.notifications.sounds.untilDropHeld = { await drop.sleep(.seconds(5)) }
+        let first = try await Self.dropped(w)
+        #expect(await eventually { drop.requested == [.seconds(5)] && delivery.played == [.connected] })
+        if lasts {
+            drop.release()
+            #expect(await eventually { delivery.played == [.connected, .dropped] })
+        }
+        w.delays.release()
+        _ = try await Self.bringUp(w, after: first.attemptID)
+        if lasts {
+            #expect(await eventually { delivery.played == [.connected, .dropped, .connected] })
+        } else {
+            drop.release()
+            await Self.settle()
+            #expect(delivery.played == [.connected])
+        }
+        await w.model.disconnect(w.id)
+        await Self.settle()
+        #expect(delivery.played.count == (lasts ? 3 : 1))
+    }
+
     @Test("a restored connection is told after its minute, and not if it dropped before", arguments: [true, false])
     func reconnectedNotification(holds: Bool) async throws {
         let (w, delivery, hold) = try await Self.notifying()
@@ -334,6 +364,47 @@ struct ReconnectWiringTests {
         await Self.settle()
         #expect(w.attempts == 2)
         #expect(w.model.runtimeStates[w.id] == .connected(second.attemptID))
+    }
+
+    @Test("while the app shows examples, the user's VPN drops, reconnects and reports as usual, and the examples do not notice")
+    func duringDemo() async throws {
+        let w = try await Self.world()
+        defer { w.cleanUp() }
+        let place = UIFixtures.makeBase()
+        defer { try? FileManager.default.removeItem(at: place) }
+        let shown = ShownModel(own: w.model) { try await DemoComposition.start(in: place, quit: $0) }
+        #expect(await w.model.connect(w.id) != nil)
+        let first = try await Self.bringUp(w)
+        await shown.turnOn()
+        #expect(shown.phase == .on)
+        let demo = shown.model
+        // What `zeovpn status` gets from the running app, over its own socket.
+        let base = try ShortTemporaryDirectory()
+        defer { base.remove() }
+        let location = ControlEndpointLocation(directory: base.path + "/ep")
+        var limits = ControlServer.Limits.standard
+        limits.requestTimeoutSeconds = 60
+        let server = ControlServer(listener: try ControlListener(location: location), handler: AppControlHandler(model: shown.own), limits: limits)
+        try server.start()
+        defer { _ = server.stop(timeout: 1, waitingFor: .followers) }
+        func reported() async throws -> [ControlProfileStatus] {
+            try await Task.detached { try ControlSocketClient(location: location, answerTimeoutSeconds: 60).status().profiles }.value
+        }
+        first.emit(.failed(.gatewayUnreachable))
+        #expect(await eventually { !w.delays.requested.isEmpty })
+        #expect(await eventually { shown.ownTrouble == .init(disconnected: 1) })
+        let failed = try await reported()
+        #expect(failed.map(\.name) == [w.profile.displayName] && failed.first?.state == "failed" && failed.first?.reconnect?.number == 1)
+        w.delays.release()
+        let second = try await Self.bringUp(w, after: first.attemptID)
+        #expect(await eventually { shown.ownTrouble == .init() })
+        let connected = try await reported()
+        #expect(connected.map(\.name) == [w.profile.displayName] && connected.first?.state == "connected")
+        #expect(shown.model === demo && demo.runtimeStates[w.id] == nil && !demo.profiles.contains { $0.id == w.id })
+        shown.turnOff()
+        await shown.ending?.value
+        #expect(shown.model === w.model && w.model.runtimeStates[w.id] == .connected(second.attemptID))
+        await w.model.disconnect(w.id)
     }
 
     @Test("status reports the waiting retry, and zeovpn disconnect says that it cancelled it")

@@ -33,6 +33,8 @@ export_team_identities() {
     [[ "$1" == ABCDE12345 ]] || fail 'stub identity team differs'
     team_identity_count="${ZEO_TEST_IDENTITIES:-1}"
 }
+select_app_identifier() { printf '%s\n' "$1" >"$ZEO_TEST_SELECTED"; }
+check_app_identifier() { :; }
 app_profile_authorizes_team_identity() { [[ "$(sed -n 3p "$stub_profile")" == authorized ]]; }
 STUB
 printf 'Configurations/LocalSigning.xcconfig\n.build/\n' >"$fixture/.gitignore"
@@ -100,6 +102,14 @@ ZEO_TEST_NEW_PROFILE=55555555-2222-3333-4444-555555555555 "$renew" --update >"$t
 expected="$(sed "s/$old/55555555-2222-3333-4444-555555555555/" "$temp_dir/signing.original")"
 [[ "$(cat "$signing")" == "$expected" ]] || fail "update changed bytes outside the UUID token: $(cat "$signing")"
 [[ "$(stat -f %Lp "$signing")" == 600 ]] || fail 'updated local signing is not owner-only'
+cp "$temp_dir/signing.original" "$signing"
+
+# A builder's own app identifier reaches the checks, and --update keeps its line.
+printf 'ZEO_APP_BUNDLE_IDENTIFIER = com.example.my-zeo // own\n' >>"$signing"
+ZEO_TEST_SELECTED="$temp_dir/selected" "$renew" --update >"$temp_dir/out.log" 2>&1 \
+    || fail "update with an own identifier failed: $(cat "$temp_dir/out.log")"
+[[ "$(cat "$temp_dir/selected")" == com.example.my-zeo ]] || fail 'the own identifier did not reach the profile checks'
+[[ "$(tail -1 "$signing")" == 'ZEO_APP_BUNDLE_IDENTIFIER = com.example.my-zeo // own' ]] || fail 'update changed the identifier line'
 cp "$temp_dir/signing.original" "$signing"
 
 # No local identity of the team: nothing is selected.

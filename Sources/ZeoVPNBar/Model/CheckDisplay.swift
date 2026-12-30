@@ -6,6 +6,12 @@ import VPNCore
 /// A check in words: what it tries, what it expects, and where it sends
 /// traffic. All of it comes from the definition.
 struct CheckDisplay: Equatable, Sendable {
+    /// The empty Checks page, with the schedule a new check starts with.
+    static func noChecks(newCheckSchedule schedule: CheckDefinition.Schedule?) -> String {
+        guard let schedule else { return "No checks of this Mac yet. A new check runs only when you ask, unless you give it a schedule." }
+        return "No checks of this Mac yet. A new check runs \(CheckForm.title(schedule).lowercased()), unless you choose something else."
+    }
+
     let title: String
     let expectation: String
     /// Shown before saving and before a run.
@@ -221,17 +227,19 @@ struct CheckRowDisplay: Equatable, Sendable {
     }
 }
 
-/// The line above the lists: how many checks passed, failed and were skipped.
+/// How many checks passed, failed and were skipped: the line above the lists,
+/// and the result of one VPN's checks or of this Mac's.
 struct ChecksSummary: Equatable, Sendable {
     /// Nil while there is nothing to count.
     let text: String?
 
     @MainActor
-    init(_ model: ChecksModel) {
-        let verdicts = model.lastRuns.values.compactMap(\.result.verdict)
+    init(_ model: ChecksModel, scope: CheckDefinition.Scope? = nil) {
+        let checks = scope.map { model.checks(of: $0) } ?? model.checks
+        let verdicts = checks.compactMap { model.lastRuns[$0.id]?.result.verdict }
         self.init(
             passed: verdicts.count { $0 == .pass }, failed: verdicts.count { $0 == .failed },
-            skipped: model.checks.count { model.skip(of: $0) != nil }
+            skipped: checks.count { model.skip(of: $0) != nil }
         )
     }
 

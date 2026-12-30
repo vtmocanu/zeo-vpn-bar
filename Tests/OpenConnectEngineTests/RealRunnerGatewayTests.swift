@@ -10,6 +10,8 @@ private struct GatewayStep: Sendable {
     let xml: String
     var expected: [String] = []
     var status: Int32 = 200
+    /// Answers with a redirect to this address, without a body.
+    var location: String?
 }
 
 private let loginXML = """
@@ -70,7 +72,11 @@ private final class PasswordGateway: @unchecked Sendable {
                     if marker.withCString({ fake_gateway_request_contains(self.pointer, $0) }) != 1 { result = -EINVAL; break }
                 }
                 if result != 0 { break }
-                result = step.xml.withCString { fake_gateway_respond_status(self.pointer, step.status, $0) }
+                if let location = step.location {
+                    result = fake_gateway_cstp_response(self.pointer, 302, "Location: \(location)\r\nContent-Length: 0\r\nConnection: close\r\n")
+                } else {
+                    result = step.xml.withCString { fake_gateway_respond_status(self.pointer, step.status, $0) }
+                }
                 if result != 0 { break }
             }
             self.lock.withLock { self.outcome = result }
@@ -152,6 +158,27 @@ struct RealRunnerGatewayTests {
         #expect(await world.service.starts == 0)
         try wrong.finish()
         #expect(try standby.finishMonitor() == 0)
+        try await world.close()
+    }
+
+    /// PRD #118: a host with the approved key passes the pin check and gets
+    /// the password, but no tunnel starts to a host the profile does not have.
+    @Test(arguments: [false, true])
+    func aRedirectWithTheApprovedKeyStartsNoTunnelToAnotherHost(afterThePassword: Bool) async throws {
+        let fixture = try DriverFixture.shared.get()
+        let gateway = try PasswordGateway()
+        let world = try await SessionWorld.make(launcher: fixture.real, endpoint: gateway.endpoint, pin: gateway.pin)
+        // The same server under a name that is not in the profile.
+        let redirect = "https://localhost:\(gateway.endpoint.port)/"
+        let signIn = GatewayStep(xml: successXML, expected: ["Host: localhost", "fixture-password"])
+        gateway.serve(script: afterThePassword
+            ? [GatewayStep(xml: loginXML), GatewayStep(xml: "", expected: ["fixture-password"], location: redirect), signIn]
+            : [GatewayStep(xml: "", location: redirect), GatewayStep(xml: loginXML, expected: ["Host: localhost"]), signIn])
+        await world.start()
+        #expect(await eventually { world.recorder.kinds.contains(.failed(.invalidAuthResult)) })
+        #expect(!world.recorder.kinds.contains(.authenticated))
+        #expect(await world.service.starts == 0)
+        try gateway.finish()
         try await world.close()
     }
 

@@ -320,8 +320,8 @@ Every command lives in `Taskfile.yml`; name targets here, never command lines. R
 - format: none (gap)
 - lint: none (gap)
 - typecheck: `task build`
-- release build: `task build:release` (`swift build -c release`; type-checks the signed-path code; CI job `swiftpm-release`)
-- toolchain record: `task toolchain:version` (CI logs `swift --version` and `xcodebuild -version` in every macOS job; CI is pinned to `macos-26` with Xcode 26.5; the package floor is `swift-tools-version: 6.3`)
+- release build: `task build:release` (`swift build -c release`; type-checks the signed-path code; CI job `compile-checks`)
+- toolchain record: `task toolchain:version` (CI logs `swift --version` and `xcodebuild -version` in every macOS job; CI is pinned to the `xcode-27` image with Xcode 27.2; the package floor is `swift-tools-version: 6.3`)
 - test: `task test` (Swift Testing)
 - thread sanitizer: `task test:tsan` (launch-shim suite then its exact complement in separate sanitized processes; red with a ThreadSanitizer report = real race: fix it, never retry; without one, diagnose readiness timeouts or sanitizer/process stalls rather than assuming a cause, one diagnosed rerun at most, say so; PRD #3 M7 A5 raised the shared waits from 5 s)
 - live-lane compile: `task build:live-xpc` (type check only, never run)
@@ -377,5 +377,5 @@ codex [fork <thread-uuid>] \
 - Release flow: none (gap); an initial tag exists, but no release workflow or release guide
 - Spec dir: `prds/`; supporting design docs are `docs/architecture.md` and `docs/prd-plan.md`
 - Authoring rules: `CONTRIBUTING.md`; no committed root `CLAUDE.md`
-- CI: GitHub Actions, `.github/workflows/test.yml`, parallel SwiftPM and unsigned universal Xcode bundle jobs on GitHub-hosted `macos-26`; `.github/workflows/scan-deps.yml`, the dependency scan on `ubuntu-latest`, also weekly
+- CI: GitHub Actions, `.github/workflows/test.yml`, `task gate` split into parallel jobs on the GitHub-hosted `xcode-27` image, with the job `gate` as the one to require; `.github/workflows/scan-deps.yml`, the dependency scan on `ubuntu-latest`, also weekly
 - Slash commands the orchestrator may invoke between delegations: `/prd-create`, `/prd-start`, `/prd-update-progress`, `/prd-update-decisions`, `/prd-done`, `/code-review`, `/security-review`, `/simplify`

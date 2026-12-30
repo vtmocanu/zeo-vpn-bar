@@ -53,6 +53,9 @@ public struct EngineNetworkReport: Equatable, Sendable {
         /// A connected attempt's split routes could not be read twice in a
         /// row, so nothing is claimed about them; the attempt ended.
         case routesUnverified
+        /// A range the user leaves out was on the attempt's tunnel; the
+        /// attempt ended.
+        case leftOutRouted
     }
 
     /// Why an attempt's DNS was not published, as `network.dns.hold`
@@ -210,6 +213,11 @@ public struct EngineNetworkReport: Equatable, Sendable {
     /// In plan order, then owner and foreign-route skips; at most
     /// `maximumSkipped`.
     public let skipped: [Skipped]
+    /// The ranges the user leaves out that this attempt was started with, in
+    /// address order. The helper keeps them out of every plan of the attempt,
+    /// whatever the profile says by now. Not a claim about other programs'
+    /// routes.
+    public let leftOutRoutes: [IPPrefix]
     /// Skipped entries omitted beyond `maximumSkipped`.
     public let skippedOverflow: UInt32
     public let dnsServersNotApplied: UInt16
@@ -234,7 +242,7 @@ public struct EngineNetworkReport: Equatable, Sendable {
     public init(installedRouteCount: Int, protectionRouteCount: Int, reusedHostRouteCount: Int, retainedProtectionCount: Int,
                 skipped: [Skipped], skippedOverflow: Int, dnsServersNotApplied: Int, dnsDomainsNotApplied: Int,
                 failure: Failure?, dns: DNSState? = nil, dnsPlan: DNSPlan? = nil, dnsSkippedDomains: [SkippedDNSDomain] = [],
-                dnsDiagnosis: DNSDiagnosis? = nil, dnsHold: DNSHold? = nil) throws {
+                dnsDiagnosis: DNSDiagnosis? = nil, dnsHold: DNSHold? = nil, leftOutRoutes: [IPPrefix] = []) throws {
         let counts = [installedRouteCount, protectionRouteCount, reusedHostRouteCount, retainedProtectionCount,
                       dnsServersNotApplied, dnsDomainsNotApplied]
         guard counts.allSatisfy({ (0...Self.maximumCount).contains($0) }), skipped.count <= Self.maximumSkipped,
@@ -242,13 +250,15 @@ public struct EngineNetworkReport: Equatable, Sendable {
               skippedOverflow == 0 || skipped.count == Self.maximumSkipped,
               skipped.allSatisfy(\.isConsistent),
               Self.dnsConsistent(dns, plan: dnsPlan, skippedDomains: dnsSkippedDomains),
-              Self.diagnosisConsistent(dns, dnsDiagnosis), dnsHold == nil || dns == .publicationHeld
+              Self.diagnosisConsistent(dns, dnsDiagnosis), dnsHold == nil || dns == .publicationHeld,
+              (try? NetworkPolicy.validated(leftOutRoutes)) == leftOutRoutes
         else { throw EngineResultError.inconsistentStatus }
         self.installedRouteCount = UInt16(installedRouteCount); self.protectionRouteCount = UInt16(protectionRouteCount)
         self.reusedHostRouteCount = UInt16(reusedHostRouteCount); self.retainedProtectionCount = UInt16(retainedProtectionCount)
         self.skipped = skipped; self.skippedOverflow = UInt32(skippedOverflow)
         self.dnsServersNotApplied = UInt16(dnsServersNotApplied); self.dnsDomainsNotApplied = UInt16(dnsDomainsNotApplied)
         self.failure = failure
+        self.leftOutRoutes = leftOutRoutes
         self.dns = dns
         self.dnsPlan = dnsPlan
         self.dnsSkippedDomains = dnsSkippedDomains

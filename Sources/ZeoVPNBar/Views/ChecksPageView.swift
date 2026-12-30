@@ -78,7 +78,7 @@ struct ChecksPageView: View {
         } else if groups.isEmpty, !own.isEmpty {
             CheckListView(model: model, scope: .thisMac) { openForm(CheckFormRequest(check: $0)) }
         } else if own.isEmpty {
-            CheckNote("No checks of this Mac yet. A new check runs only when you ask, unless you give it a schedule.")
+            CheckNote(CheckDisplay.noChecks(newCheckSchedule: model.newCheckSchedule))
         }
         if groups.isEmpty, !vpns.isEmpty {
             CheckNote("A VPN can have checks of its own, which use only its tunnel. Add them under Checks when you edit the VPN.")
@@ -96,6 +96,7 @@ struct ChecksPageView: View {
                     .accessibilityAddTraits(.isHeader)
                 Text(verbatim: "· " + when)
                     .foregroundStyle(.secondary)
+                if let summary = ChecksSummary(model, scope: scope).text { Text(verbatim: "· " + summary).fontWeight(.medium) }
                 Spacer(minLength: 0)
                 if let add {
                     Button("New Check…", action: add)
