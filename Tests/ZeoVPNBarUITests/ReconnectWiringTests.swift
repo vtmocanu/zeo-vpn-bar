@@ -233,7 +233,7 @@ struct ReconnectWiringTests {
         await w.model.connectionHeld(w.id, second.attemptID)
         #expect(w.model.notifications.restoredConnection(of: w.id) == second.attemptID)
 
-        second.emit(.connected)
+        second.emit(.metadataReceived(try ConnectionDetailsUITests.metadata()))
         #expect(await eventually { w.model.connectionDetails[w.id]?.isReconnecting == false })
         #expect(w.model.visible(onPage: .init(profileID: w.id, state: state, isRepairing: true)) == .init())
         #expect(hold.requested.count == 1)
