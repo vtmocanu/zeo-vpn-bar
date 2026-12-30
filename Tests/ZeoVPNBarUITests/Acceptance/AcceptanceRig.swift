@@ -277,9 +277,8 @@ struct AccRig {
 
     /// Submits one typed secret for the current prompt and waits for it.
     func type(_ text: String, into slot: CredentialSlotID, of id: ProfileID, remember: Bool) async {
-        let task = model.submitCredential(profileID: id, slotID: slot, secret: accSecret(text), remember: remember)
-        precondition(task != nil, "no prompt for the slot")
-        await task?.value
+        let result = await model.answer(id, slot: slot, secret: accSecret(text), remember: remember)
+        precondition(result.refusal != .promptNoLongerActive, "no prompt for the slot")
     }
 
     /// Connects through the model and answers every prompt with the fixture

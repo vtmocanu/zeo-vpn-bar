@@ -10,6 +10,7 @@ public enum CLICommand: Equatable, Sendable {
     case disconnect(profile: String, json: Bool)
     case profileAdd(spec: ControlProfileSpec, json: Bool)
     case profileShow(profile: String, json: Bool)
+    case profileRename(profile: String, newName: String, json: Bool)
     case helperRemove(json: Bool)
     case helperResume(json: Bool)
     case helperInstall(json: Bool, timeoutSeconds: Int, noWait: Bool)
@@ -37,8 +38,8 @@ public enum CLIExit: Int32, CaseIterable, Sendable {
     /// install: approval is needed in System Settings.
     case endedDisconnected = 4
     /// connect or disconnect: the app would not start the action. profile
-    /// add: the app will not create a profile now. helper: the app will not
-    /// do it now.
+    /// add, rename: the app will not do it now. helper: the app will not do
+    /// it now.
     case actionRefused = 5
     /// connect or disconnect: the profile was deleted while waiting.
     case profileDeleted = 6
@@ -56,7 +57,8 @@ public enum CLIExit: Int32, CaseIterable, Sendable {
     /// A system call failed (EX_OSERR).
     case osError = 71
     /// profile add: the app could not save the profile, which may or may
-    /// not exist (EX_CANTCREAT).
+    /// not exist. profile rename: the name may or may not have changed
+    /// (EX_CANTCREAT).
     case saveFailed = 73
     /// The app is busy, still loading, or slow to answer; retry. quit: the
     /// app did not quit in time (EX_TEMPFAIL).
@@ -181,8 +183,9 @@ public enum CLIParser {
             switch rest.first {
             case "add": return parseProfileAdd(Array(rest.dropFirst()))
             case "show": return parseProfileShow(Array(rest.dropFirst()))
+            case "rename": return parseProfileRename(Array(rest.dropFirst()))
             default:
-                return .failure(CLIUsageError(rest.isEmpty ? "profile needs a subcommand: add or show" : "unknown profile subcommand: " + CLIText.clean(rest[0])))
+                return .failure(CLIUsageError(rest.isEmpty ? "profile needs a subcommand: add, show or rename" : "unknown profile subcommand: " + CLIText.clean(rest[0])))
             }
         default:
             return .failure(CLIUsageError("unknown command: " + CLIText.clean(verb)))
@@ -208,6 +211,30 @@ public enum CLIParser {
             return .failure(CLIUsageError("profile name or ID is empty or too long"))
         }
         return .success(.profileShow(profile: profile, json: json))
+    }
+
+    /// `profile rename [--json] PROFILE NEW-NAME`. The app checks the name as
+    /// the editor does.
+    static func parseProfileRename(_ arguments: [String]) -> Result<CLICommand, CLIUsageError> {
+        var rest = arguments
+        let separator = rest.firstIndex(of: "--")
+        let operands = separator.map { Array(rest[($0 + 1)...]) } ?? []
+        if let separator { rest = Array(rest[..<separator]) }
+        let json = take("--json", from: &rest)
+        if let option = rest.first(where: { $0.hasPrefix("-") }) {
+            return .failure(CLIUsageError("unknown option: " + CLIText.clean(option)))
+        }
+        rest += operands
+        guard rest.count == 2 else {
+            return .failure(CLIUsageError("profile rename takes one profile and its new name"))
+        }
+        guard !rest[0].isEmpty, rest[0].utf8.count <= ControlContract.maximumSelectorBytes else {
+            return .failure(CLIUsageError("profile name or ID is empty or too long"))
+        }
+        guard !rest[1].isEmpty, rest[1].utf8.count <= ControlContract.maximumSpecFieldBytes else {
+            return .failure(CLIUsageError("the new name is empty or too long"))
+        }
+        return .success(.profileRename(profile: rest[0], newName: rest[1], json: json))
     }
 
     /// `profile add [options] NAME`. Values are passed as typed; the app
@@ -337,6 +364,7 @@ public enum CLIRunner {
                   [--gp-entry portal|gateway] [--group GROUP] [--username USER]
                   --endpoint HOST[:PORT]... --pin pin-sha256:...  NAME
            zeovpn profile show [--json] PROFILE
+           zeovpn profile rename [--json] PROFILE NEW-NAME
            zeovpn helper install [--json] [--timeout SECONDS] [--no-wait]
            zeovpn helper remove [--json]
            zeovpn helper resume [--json]
@@ -355,6 +383,9 @@ public enum CLIRunner {
     certificates are added in the app, never here.
     profile show prints a profile's settings that are not secret; it never
     says whether a password is saved.
+    profile rename changes only the name, also while the profile is connected.
+    It stops an automatic reconnect that is waiting for its next try, and is
+    refused while the profile is open in the editor (exit 5).
     helper install does what the app's Install Helper does and waits until the
     helper is ready; approval, if macOS asks for it, is given in System
     Settings. --no-wait stops at that point instead (exit 4). A helper that
@@ -416,6 +447,8 @@ public enum CLIRunner {
                 return addProfile(spec, json: json, transport: transport, output: output)
             case .profileShow(let profile, let json):
                 return showProfile(profile, json: json, transport: transport, output: output)
+            case .profileRename(let profile, let newName, let json):
+                return renameProfile(profile, to: newName, json: json, transport: transport, output: output)
             case .helperRemove(let json), .helperResume(let json):
                 let operation: ControlRequest.Operation
                 if case .helperRemove = command { operation = .helperRemove } else { operation = .helperResume }
@@ -455,7 +488,7 @@ public enum CLIRunner {
         do {
             let created = try transport.createProfile(spec)
             output.out(json ? CLIRender.json(created) : CLIRender.text(created))
-            if created.nameShared { output.err(CLIRender.sharedNameNotice(created)) }
+            if created.nameShared { output.err(CLIRender.sharedNameNotice(name: created.name, id: created.id)) }
             return .success
         } catch {
             if case .refused(let refusal) = error, refusal.code == .invalidProfile {
@@ -480,6 +513,59 @@ public enum CLIRunner {
             let (exit, message) = describe(error)
             output.err("zeovpn: " + message + "\n")
             return exit
+        }
+    }
+
+    static func renameProfile(
+        _ selector: String, to newName: String, json: Bool, transport: any ControlTransport, output: any CLIOutput
+    ) -> CLIExit {
+        do throws(ControlClientError) {
+            let renamed = try transport.renameProfile(selector, to: newName)
+            output.out(json ? CLIRender.json(renamed) : CLIRender.text(renamed))
+            if renamed.nameShared { output.err(CLIRender.sharedNameNotice(name: renamed.name, id: renamed.id)) }
+            return .success
+        } catch {
+            if case .refused(let refusal) = error, refusal.code == .invalidProfile {
+                if json {
+                    output.out(CLIRender.json(refusal))
+                } else {
+                    output.err(CLIRender.text(fieldErrors: refusal.fieldErrors ?? [], heading: "the profile was not renamed"))
+                }
+                return .unknownProfile
+            }
+            let (exit, message) = describeRename(error)
+            output.err("zeovpn: " + message + "\n")
+            return exit
+        }
+    }
+
+    /// A rename that may have reached the store says how to find out. The ID,
+    /// because the profile may have either name.
+    static let checkRenameBeforeRetry = " The name may or may not have changed: look the profile up by its ID in zeovpn status before trying again."
+
+    static func describeRename(_ error: ControlClientError) -> (CLIExit, String) {
+        switch error {
+        case .refused(let refusal):
+            switch refusal.code {
+            case .profileRenameRefused:
+                return (.actionRefused, "the app will not rename the profile now: " + CLIText.clean(refusal.message ?? "no reason given."))
+            case .profileSaveFailed:
+                return (.saveFailed, "the app could not save the new name: " + CLIText.clean(refusal.message ?? "no reason given.") + checkRenameBeforeRetry)
+            case .timedOut:
+                return (.tryAgain, "the app did not finish in time." + checkRenameBeforeRetry)
+            default:
+                return describe(error)
+            }
+        case .versionMismatch:
+            return (.protocolFailure, "the running app cannot rename profiles; it is a different version. Use the tool inside the running app.")
+        case .timedOut:
+            return (.tryAgain, "the app did not answer in time." + checkRenameBeforeRetry)
+        case .protocolFailure:
+            return (.protocolFailure, "the app's answer could not be read." + checkRenameBeforeRetry)
+        case .posix(let code):
+            return (.osError, "a system call failed (errno \(code))." + checkRenameBeforeRetry)
+        default:
+            return describe(error)
         }
     }
 
@@ -714,7 +800,7 @@ public enum CLIRunner {
             case .busy, .timedOut:
                 return (.tryAgain, "the app is busy. Try again.")
             case .malformedRequest, .requestTooLarge, .unsupportedVersion, .unknownOperation,
-                 .invalidProfile, .profileCreationRefused, .profileSaveFailed:
+                 .invalidProfile, .profileCreationRefused, .profileSaveFailed, .profileRenameRefused:
                 return (.protocolFailure, "the app refused the request (\(refusal.code.rawValue)).")
             }
         }
