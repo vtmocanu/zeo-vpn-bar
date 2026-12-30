@@ -16,16 +16,19 @@ final class FakeDelivery: NotificationDelivery {
     var presented = 0
     /// Whether the system takes what it is given.
     var accepts = true
+    /// Whether the system asks before `add` returns. It can also ask later:
+    /// then the test does it, with ``presentation``.
+    var asksWhileAdding = true
     var opened: (@MainActor (UUID?) -> Void)?
-    var isStillNeeded: (@MainActor (UUID) -> Bool)?
+    var presentation: (@MainActor (UUID) -> NotificationPresentation)?
     /// Runs while the system "takes" a notification.
     var whileAdding: (@MainActor () async -> Void)?
     var whileAsking: (@MainActor () async -> Void)?
 
     init(answer: NotificationPermission = .allowed) { self.answer = answer }
 
-    func activate(opened: @escaping @MainActor (UUID?) -> Void, isStillNeeded: @escaping @MainActor (UUID) -> Bool) {
-        (self.opened, self.isStillNeeded) = (opened, isStillNeeded)
+    func activate(opened: @escaping @MainActor (UUID?) -> Void, presentation: @escaping @MainActor (UUID) -> NotificationPresentation) {
+        (self.opened, self.presentation) = (opened, presentation)
     }
     func permission() async -> NotificationPermission { current }
     func requestPermission() async -> NotificationPermission {
@@ -38,7 +41,7 @@ final class FakeDelivery: NotificationDelivery {
         await whileAdding?()
         guard accepts else { return false }
         // As the system does while the app is active.
-        if isStillNeeded?(id) == false { return true }
+        if asksWhileAdding, presentation?(id) == .nothing { return true }
         shown[id] = text
         presented += 1
         return true
@@ -141,7 +144,7 @@ struct NotificationDispatcherTests {
         Self.prompt(dispatcher, id, attempt)
         #expect(await eventually { dispatcher.permission == .allowed })
         for _ in 0..<20 { await Task.yield() }
-        #expect(delivery.shown.isEmpty && delivery.isStillNeeded?(UUID()) == false)
+        #expect(delivery.shown.isEmpty && delivery.presentation?(UUID()) == .nothing)
     }
 
     @Test("a prompt the user opened while the system took the notification gets no banner")

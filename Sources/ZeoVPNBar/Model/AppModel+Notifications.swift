@@ -12,6 +12,7 @@ extension AppModel {
             guard let self else { return .init() }
             var visible = profilePage?.shown.map { self.visible(onPageOf: $0.profileID, drawn: $0.state) } ?? .init()
             visible.certificateProfile = certificateLine?.shown.flatMap { self.certificateProfile(onPageOf: $0) }
+            visible.checkFailures = checks?.failuresInSight ?? []
             return visible
         }
         dispatcher.refreshCertificates = { [weak self] in self?.refreshCertificateExpiry() }
@@ -70,17 +71,25 @@ extension AppModel {
         notifications.handle { planner, _ in planner.certificatesChanged(due, told: told) }
     }
 
+    /// Call whenever the scheduled runs of the checks were counted.
+    func applyNotificationChecks() {
+        guard let checks, knowsNotificationSettings else { return }
+        notifications.handle { planner, _ in planner.checksChanged(checks.failuresToNotify) }
+    }
+
     /// Call whenever the preferences were read.
-    func applyNotificationSettings() {
-        guard let localPreferences else { return }
+    func applyNotificationSettings(_ localPreferences: LocalPreferences) {
         notifications.handle { planner, _ in
             planner.settingsChanged(.init(
                 needsUser: localPreferences.isOn(.notifyWhenNeeded),
                 ended: localPreferences.isOn(.notifyWhenEnded),
                 certificate: localPreferences.isOn(.notifyBeforeCertificateExpires),
+                checks: localPreferences.isOn(.notifyWhenCheckFails),
                 showsNames: localPreferences.isOn(.showProfileNamesInNotifications)
             ))
         }
+        knowsNotificationSettings = true
+        applyNotificationChecks()
     }
 
     /// Call whenever the list of profiles was read.
@@ -95,9 +104,10 @@ extension AppModel {
     }
 
     /// A click on a notification only navigates: to the profile's current
-    /// state, or to the window alone when the notification is an old one.
-    func openFromNotification(_ profileID: ProfileID?) {
-        if let profileID { requestWindow(.profile(profileID)) }
+    /// state or the checks, or to the window alone when the notification is an
+    /// old one.
+    func openFromNotification(_ request: WindowRequest?) {
+        if let request { requestWindow(request) }
         opensMainWindow = true
     }
 }

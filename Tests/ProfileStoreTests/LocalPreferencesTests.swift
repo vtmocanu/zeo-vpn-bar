@@ -361,7 +361,7 @@ func appSettingsHaveDefaultsAndAreKeptAcrossAReload() async throws {
         try await store.setAppPreference(preference, to: !preference.defaultValue)
     }
     #expect(try h.text() == """
-    {"app":{"confirmQuitWhileConnected":false,"notifyBeforeCertificateExpires":false,"notifyWhenEnded":false,"notifyWhenNeeded":false,\
+    {"app":{"confirmQuitWhileConnected":false,"notifyBeforeCertificateExpires":false,"notifyWhenCheckFails":false,"notifyWhenEnded":false,"notifyWhenNeeded":false,\
     "showMenuBarLetters":false,"showProfileNamesInNotifications":true},"profiles":{},"schemaVersion":1}
     """)
     store = try await h.open()

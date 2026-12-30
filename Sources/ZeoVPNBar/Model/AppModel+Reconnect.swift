@@ -94,7 +94,8 @@ extension AppModel {
     }
 
     func readLocalPreferences() async {
-        localPreferences = await profileStore.localPreferences
-        applyNotificationSettings()
+        let read = await profileStore.localPreferences
+        localPreferences = read
+        applyNotificationSettings(read)
     }
 }

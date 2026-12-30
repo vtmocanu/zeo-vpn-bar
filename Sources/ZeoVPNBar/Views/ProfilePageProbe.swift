@@ -69,6 +69,36 @@ struct ProfilePageProbe: NSViewRepresentable {
     }
 }
 
+/// Lies behind one row of the Checks page.
+struct CheckRowProbe: NSViewRepresentable {
+    let model: ChecksModel
+    /// The result the row shows. Nil while it shows none.
+    let run: ChecksModel.LastRun?
+
+    class RowView: SightView {
+        var run: ChecksModel.LastRun?
+        weak var model: ChecksModel?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil { model?.rows.add(self) }
+        }
+
+        var shown: ChecksModel.LastRun? { isInSight ? run : nil }
+    }
+
+    func makeNSView(context: Context) -> RowView {
+        let view = RowView()
+        updateNSView(view, context: context)
+        return view
+    }
+
+    func updateNSView(_ view: RowView, context: Context) {
+        view.model = model
+        view.run = run
+    }
+}
+
 /// Lies behind the page's warning that the client certificate expires.
 struct CertificateWarningProbe: NSViewRepresentable {
     struct Content: Equatable {

@@ -26,7 +26,7 @@ private final class InstantTransport: CheckTransport, @unchecked Sendable {
 
 /// The model's time: a wait ends when the test moves the clock past it.
 @MainActor
-private final class Timeline {
+final class Timeline {
     private(set) var now = ContinuousClock.now
     private var waits: [(until: ContinuousClock.Instant, continuation: AsyncStream<Void>.Continuation)] = []
     /// Waits asked for so far.
@@ -35,8 +35,9 @@ private final class Timeline {
 
     func wait(until instant: ContinuousClock.Instant) async throws {
         let (stream, continuation) = AsyncStream.makeStream(of: Void.self)
-        waits.append((instant, continuation))
         count += 1
+        guard instant > now else { return }
+        waits.append((instant, continuation))
         for await _ in stream { return }
         throw CancellationError()
     }
@@ -218,7 +219,7 @@ struct ChecksModelTests {
         await model.startOver()
         #expect(model.state == .ready([]) && model.problem == nil)
 
-        let newer = Data(#"{"schemaVersion":2}"#.utf8)
+        let newer = Data(#"{"schemaVersion":3}"#.utf8)
         try newer.write(to: file)
         await model.start()
         #expect(model.state == .newerVersion)
@@ -262,6 +263,22 @@ struct ChecksModelTests {
     }
 
     // MARK: The form
+
+    @Test("the option to notify is kept in the form and saved only where it fits")
+    func formNotifies() throws {
+        var form = CheckForm()
+        (form.host, form.notifiesWhenFailing) = ("example.org", true)
+        #expect(try !form.canNotify && !form.definition().notifiesWhenFailing)
+        form.schedule = .five
+        #expect(try form.canNotify && form.definition().notifiesWhenFailing)
+        #expect(try CheckForm(form.definition()) == form)
+        form.connectExpectation = nil
+        #expect(try !form.canNotify && !form.definition().notifiesWhenFailing)
+        (form.subject, form.name) = (.systemLookup, "example.org")
+        #expect(form.canNotify)
+        form.lookupChoice = .none
+        #expect(!form.canNotify)
+    }
 
     @Test("a check comes back from the form as it was, with a new revision")
     func formRoundTrip() throws {

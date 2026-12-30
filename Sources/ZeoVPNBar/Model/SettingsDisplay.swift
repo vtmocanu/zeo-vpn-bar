@@ -38,6 +38,7 @@ struct SettingsDisplay: Equatable {
             row(.notifyWhenNeeded, "A VPN needs me to sign in"),
             row(.notifyWhenEnded, "A VPN drops or fails to connect"),
             row(.notifyBeforeCertificateExpires, "A client certificate expires soon"),
+            row(.notifyWhenCheckFails, "A check starts failing", "Only for checks that have this option."),
             row(.showProfileNamesInNotifications, "Show profile names in notifications",
                 "Notifications can show on the lock screen and while you share your screen."),
         ]

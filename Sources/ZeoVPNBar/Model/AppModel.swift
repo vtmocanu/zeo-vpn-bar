@@ -162,6 +162,9 @@ final class AppModel {
     @ObservationIgnored lazy var notifications = makeNotifications()
     /// The time a window gets to draw what just happened; tests replace it.
     @ObservationIgnored var notificationSettle: @MainActor () async -> Void = { try? await Task.sleep(for: .milliseconds(500)) }
+    /// Nothing is posted about the checks before: they start on their own, and
+    /// the user can have turned that off.
+    @ObservationIgnored var knowsNotificationSettings = false
     /// The profile page in the main window, while there is one.
     @ObservationIgnored weak var profilePage: ProfilePageProbe.CardView?
     /// The page's warning about the client certificate, while it shows one.
@@ -320,6 +323,7 @@ final class AppModel {
         guard !started else { return }
         started = true
         // A file of its own: checks work in whatever state the profiles are.
+        checks?.failuresWereCounted = { [weak self] in self?.applyNotificationChecks() }
         await checks?.start()
         await loadStores()
         await refreshHelperStatus()
@@ -340,15 +344,21 @@ final class AppModel {
         do {
             try await profileStore.load()
         } catch let error as ProfileStoreError {
-            storeStatus = .unreadable(.profileStore(error))
+            await profilesAreUnreadable(.profileStore(error))
             return
         } catch {
-            storeStatus = .unreadable(.unexpected)
+            await profilesAreUnreadable(.unexpected)
             return
         }
         await readStoreState()
         await resumeCleanupIfReady()
         await reloadLists()
+    }
+
+    /// The checks still run and can notify, so their setting has to hold.
+    private func profilesAreUnreadable(_ message: UIMessage) async {
+        storeStatus = .unreadable(message)
+        applyNotificationSettings(await profileStore.localPreferences)
     }
 
     /// Reads both states and the preferences before publishing either state,
