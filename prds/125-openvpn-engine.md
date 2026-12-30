@@ -282,7 +282,8 @@ M1 and M2 share no files except `Package.swift` and can run side by side. M4 and
 ## Open points
 
 - Which fixture server (M1), and whether the new OpenSSL accepts very old certificates at its normal security level. Zeo does not lower that level; if Profile C needs it, the user decides then.
-- The signing key of the library's release tag is not checked yet. M1 does that before it pins the archive.
+- The signature of the library's release tag is good. It was made on 2026-12-22 with the signing subkey `9F29547C78504DBD031DD3788876DD803369EF14` of the key `690DB606E838182FA8F9018C755A3AB945307622`, fetched from keys.openpgp.org. The GitHub account of the release's tagger lists the same key ID, `755A3AB945307622`. OpenVPN's own signature page names only another key, the one for its 2.x source packages, so there is no official page that confirms this one. M1 pins the commit and the SHA-256 of the archive.
+- The library brings seven patches for Asio 1.24.0. From reading, one matters for Apple systems (NAT64 addresses), one for a socket class that only its web code uses, and one for the kernel offload of another system. M1 finds out by building with none of them. JsonCpp and xxHash are optional and left out, if the build confirms it.
 
 ## Decision log
 
