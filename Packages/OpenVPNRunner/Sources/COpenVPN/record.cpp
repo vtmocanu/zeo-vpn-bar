@@ -41,5 +41,8 @@ bool copenvpn_record_read(copenvpn_record *record, const char *line) {
 bool copenvpn_record_take(copenvpn_record *record, copenvpn_record *taken) {
     *taken = *record;
     copenvpn_record_clear(record);
+    record->taken = true;
     return taken->complete;
 }
+
+bool copenvpn_record_begin(const copenvpn_record *record) { return !record->taken; }

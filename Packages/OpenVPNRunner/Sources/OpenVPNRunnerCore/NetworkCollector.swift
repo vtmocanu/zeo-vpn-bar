@@ -55,8 +55,9 @@ struct NetworkCollector {
         guard let value = IPPrefix(rawValue: "\(text)/\(prefix)"), (value.address.family == .ipv6) == isIPv6 else {
             return false
         }
-        // A route to everything is the same wish as redirect-gateway.
-        if value.length == 0 {
+        // A route to everything, or to a large part of it, is the same wish as
+        // redirect-gateway. The helper takes no wider route than this.
+        if value.length < (isIPv6 ? 16 : 8) {
             if !isExcluded { wantsAllTraffic = true }
             return true
         }

@@ -8,7 +8,7 @@ public enum OpenVPNConnectionEnd: Equatable, Sendable {
     /// Nothing came back. A wrong TLS key looks the same from here.
     case noAnswer
     case serverCertificate, clientCertificate, signInRejected, challenge, noCommonCipher, compression
-    case serverTooOld, invalidNetworkSettings, endedByServer, handshake, other
+    case serverTooOld, invalidNetworkSettings, settingsChanged, endedByServer, handshake, other
 
     init(_ end: copenvpn_end) {
         self = switch end {
@@ -24,6 +24,7 @@ public enum OpenVPNConnectionEnd: Equatable, Sendable {
         case COPENVPN_END_COMPRESSION: .compression
         case COPENVPN_END_SERVER_TOO_OLD: .serverTooOld
         case COPENVPN_END_NETWORK_SETTINGS: .invalidNetworkSettings
+        case COPENVPN_END_SETTINGS_CHANGED: .settingsChanged
         case COPENVPN_END_SERVER_ENDED: .endedByServer
         case COPENVPN_END_HANDSHAKE: .handshake
         default: .other
@@ -206,7 +207,7 @@ public final class OpenVPNConnection: @unchecked Sendable {
     /// ends, and a new start gets them through all checks again.
     private func establish() -> Int32 {
         guard let protection, let report = try? collector.report() else { return -1 }
-        if let accepted, accepted != report { return -1 }
+        if let accepted, accepted != report { return COPENVPN_CHANGED }
         // First the descriptor: settings are announced only for a tunnel that exists.
         let descriptor = fcntl(tunnel, F_DUPFD_CLOEXEC, 3)
         guard descriptor >= 0 else { return -1 }

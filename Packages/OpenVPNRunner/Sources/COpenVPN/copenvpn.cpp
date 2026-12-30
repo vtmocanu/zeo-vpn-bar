@@ -74,6 +74,9 @@ class Session final : public ClientAPI::OpenVPNClient {
         config.compressionMode = options.allow_compression ? "asym" : "no";
         config.enableNonPreferredDCAlgorithms = options.allow_cbc;
         config.tlsVersionMinOverride = "tls_1_2";
+        // OpenSSL's own level 2, for RSA keys at least 2048 bits. Without this
+        // line the library lowers it to 1.
+        config.tlsCertProfileOverride = "preferred";
         config.clockTickMS = 200;
         const ClientAPI::EvalConfig evaluated = eval_config(config);
         wipe(config.content);
@@ -93,6 +96,10 @@ class Session final : public ClientAPI::OpenVPNClient {
         const ClientAPI::Status status = connect();
         if (ended_) return end_;
         if (stop_requested_) return COPENVPN_END_STOPPED;
+        // OpenSSL does not load an own certificate that is below its level.
+        if (status.error && status.message.find("SSL_CTX_use_certificate failed") != std::string::npos) {
+            return COPENVPN_END_CLIENT_CERTIFICATE;
+        }
         // The library refused the configuration only when it built the client.
         return status.error ? COPENVPN_END_INVALID_CONFIGURATION : COPENVPN_END_OTHER;
     }
@@ -165,7 +172,13 @@ class Session final : public ClientAPI::OpenVPNClient {
         }
     }
 
+    // A server can send new settings into a running connection. The library
+    // then makes the tunnel again without a negotiation.
     bool tun_builder_new() override {
+        if (!copenvpn_record_begin(&record_)) {
+            end_with(COPENVPN_END_SETTINGS_CHANGED);
+            return false;
+        }
         return callbacks_.begin(callbacks_.context);
     }
 
@@ -250,7 +263,12 @@ class Session final : public ClientAPI::OpenVPNClient {
             end_with(COPENVPN_END_CIPHER);
             return -1;
         }
-        return callbacks_.establish(callbacks_.context);
+        const int descriptor = callbacks_.establish(callbacks_.context);
+        if (descriptor == COPENVPN_CHANGED) {
+            end_with(COPENVPN_END_SETTINGS_CHANGED);
+            return -1;
+        }
+        return descriptor;
     }
 
     bool keep(bool accepted) {

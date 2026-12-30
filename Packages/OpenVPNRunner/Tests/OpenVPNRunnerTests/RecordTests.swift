@@ -45,6 +45,19 @@ import Testing
         #expect(take(&record) == nil)
     }
 
+    /// The test server is too old to send new settings into a connection, so
+    /// only the rule itself is tested here.
+    @Test func newSettingsWithoutANegotiationAreNoticed() {
+        var record = copenvpn_record()
+        #expect(copenvpn_record_begin(&record))
+        _ = copenvpn_record_read(&record, Self.current)
+        #expect(copenvpn_record_begin(&record))
+        #expect(take(&record) != nil)
+        #expect(!copenvpn_record_begin(&record))
+        copenvpn_record_clear(&record)
+        #expect(copenvpn_record_begin(&record))
+    }
+
     @Test(arguments: [
         "PROTOCOL OPTIONS:\n", "PROTOCOL OPTIONS:\n  data channel: cipher , digest SHA1\n",
         "PROTOCOL OPTIONS:\n  data channel: cipher AES-128-CBC, digest \n",

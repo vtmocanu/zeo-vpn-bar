@@ -35,7 +35,9 @@ enum copenvpn_end {
     COPENVPN_END_NETWORK_SETTINGS = 11,
     COPENVPN_END_SERVER_ENDED = 12,
     COPENVPN_END_HANDSHAKE = 13,
-    COPENVPN_END_OTHER = 14
+    COPENVPN_END_OTHER = 14,
+    /* The server sent other network settings than at the start. */
+    COPENVPN_END_SETTINGS_CHANGED = 15
 };
 
 enum copenvpn_state {
@@ -44,6 +46,9 @@ enum copenvpn_state {
     COPENVPN_STATE_CONNECTED = 2,
     COPENVPN_STATE_RECONNECTING = 3
 };
+
+/* The settings differ from those that the tunnel was made with. */
+#define COPENVPN_CHANGED (-2)
 
 /* What the server sent and the library or this interface left out. */
 enum copenvpn_omission {
@@ -74,8 +79,9 @@ struct copenvpn_callbacks {
      * empty digest means that the cipher needs none, and an empty compression
      * that there is no compression frame. */
     bool (*protection)(void *context, const char *cipher, const char *digest, const char *compression);
-    /* Returns a descriptor that the library then owns and closes, or -1. Each
-     * packet on it has the four-byte header of a macOS utun. */
+    /* Returns a descriptor that the library then owns and closes, -1 for
+     * settings that cannot be used, or COPENVPN_CHANGED. Each packet on the
+     * descriptor has the four-byte header of a macOS utun. */
     int (*establish)(void *context);
 };
 
@@ -120,6 +126,8 @@ const char *copenvpn_library_version(void);
  * a later negotiation without a readable record of its own gets no tunnel. */
 struct copenvpn_record {
     bool complete;
+    /* This negotiation already has its tunnel. */
+    bool taken;
     char cipher[32];
     char digest[32];
     char compression[32];
@@ -128,6 +136,9 @@ struct copenvpn_record {
 void copenvpn_record_clear(struct copenvpn_record *record);
 /* True when the line is such a record, readable or not. It replaces the old one. */
 bool copenvpn_record_read(struct copenvpn_record *record, const char *line);
+/* False when this negotiation already has a tunnel. Then the server changes the
+ * settings of a running connection. */
+bool copenvpn_record_begin(const struct copenvpn_record *record);
 /* False when there is no complete record. */
 bool copenvpn_record_take(struct copenvpn_record *record, struct copenvpn_record *taken);
 
