@@ -134,6 +134,9 @@ let package = Package(
         // of the libraries does not.
         .target(
             name: "COpenConnect",
+            cSettings: [
+                .unsafeFlags(["-I\(Context.packageDirectory)/.deps/openconnect/active/include"]),
+            ],
             linkerSettings: [
                 .unsafeFlags(["-L\(Context.packageDirectory)/.deps/openconnect/active/lib"]),
                 .linkedLibrary("openconnect"),

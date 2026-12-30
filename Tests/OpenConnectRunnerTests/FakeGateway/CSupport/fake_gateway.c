@@ -28,6 +28,9 @@ struct fake_gateway {
     gnutls_x509_privkey_t ca_key;
     gnutls_x509_crt_t ca;
     int require_client, client_authenticated;
+    const char *priorities; /* NULL uses the library's default */
+    gnutls_x509_privkey_t second_key;
+    gnutls_x509_crt_t second_cert;
     gnutls_certificate_credentials_t credentials;
     gnutls_session_t session;
     char request[32769];
@@ -63,6 +66,8 @@ void fake_gateway_free(fake_gateway *g)
     if (g->credentials) gnutls_certificate_free_credentials(g->credentials);
     if (g->cert) gnutls_x509_crt_deinit(g->cert);
     if (g->key) gnutls_x509_privkey_deinit(g->key);
+    if (g->second_cert) gnutls_x509_crt_deinit(g->second_cert);
+    if (g->second_key) gnutls_x509_privkey_deinit(g->second_key);
     if (g->ca) gnutls_x509_crt_deinit(g->ca);
     if (g->ca_key) gnutls_x509_privkey_deinit(g->ca_key);
     free(g);
@@ -199,7 +204,8 @@ int fake_gateway_read_request(fake_gateway *g)
         setsockopt(g->client, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) ||
         setsockopt(g->client, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on))) return -errno;
     if ((r = gnutls_init(&g->session, GNUTLS_SERVER)) < 0) return r;
-    if ((r = gnutls_set_default_priority(g->session)) < 0) return r;
+    r = g->priorities ? gnutls_priority_set_direct(g->session, g->priorities, NULL) : gnutls_set_default_priority(g->session);
+    if (r < 0) return r;
     if ((r = gnutls_credentials_set(g->session, GNUTLS_CRD_CERTIFICATE, g->credentials)) < 0) return r;
     if (g->require_client) gnutls_certificate_server_set_request(g->session, GNUTLS_CERT_REQUIRE);
     gnutls_transport_set_int(g->session, g->client);
@@ -604,6 +610,25 @@ int fake_gateway_data_send(fake_gateway *g, const unsigned char *bytes, unsigned
     /* A send that completed late, or after the stop, earns nothing. */
     test_point(2);
     return stop_or_late(stop_fd, deadline);
+}
+
+void fake_gateway_request_client_certificate(fake_gateway *g) { g->require_client = 1; }
+
+int fake_gateway_only_tls(fake_gateway *g, int minor)
+{
+    if (minor != 2 && minor != 3) return -EINVAL;
+    g->priorities = minor == 2 ? "NORMAL:-VERS-ALL:+VERS-TLS1.2" : "NORMAL:-VERS-ALL:+VERS-TLS1.3";
+    return 0;
+}
+
+int fake_gateway_add_rsa_certificate(fake_gateway *g)
+{
+    int result = gnutls_x509_privkey_init(&g->second_key);
+    if (result < 0) return result;
+    if ((result = gnutls_x509_privkey_generate(g->second_key, GNUTLS_PK_RSA, 2048, 0)) < 0) return result;
+    if ((result = make_certificate(&g->second_cert, g->second_key, "CN=localhost", g->ca, g->ca_key, 0)) < 0) return result;
+    gnutls_x509_crt_t chain[] = {g->second_cert, g->ca};
+    return gnutls_certificate_set_x509_key(g->credentials, chain, 2, g->second_key);
 }
 
 int fake_gateway_rotate_server_key(fake_gateway *g)

@@ -216,6 +216,65 @@ struct RunnerFrameCodecGoldenTests {
     }
 
     @Test
+    func serverKeyLookCarriesOnlyHostAndPort() throws {
+        let endpoint = try VPNEndpoint(host: "vpn.example.com", port: 8443)
+        let frame = try RunnerFrameCodec.encode(AuthRunnerRequest.serverKeyLook(endpoint))
+        #expect(text(frame) == envelope("serverKeyLook", "{\"host\":\"vpn.example.com\",\"port\":8443}"))
+        guard case .serverKeyLook(let decoded) = try decodeAuthRequest(frame) else {
+            Issue.record("expected serverKeyLook")
+            return
+        }
+        #expect(decoded == endpoint)
+        for body in [
+            "{\"host\":\"vpn.example.com\"}",
+            "{\"host\":\"VPN.example.com\",\"port\":443}",
+            "{\"host\":\"vpn.example.com\",\"port\":0}",
+            "{\"host\":\"vpn.example.com\",\"port\":443,\"username\":\"a\"}",
+            "{\"host\":\"vpn.example.com\",\"loginPassword\":[\"\(b64(Array("secret".utf8)))\"],\"port\":443}",
+        ] {
+            #expect(throws: RunnerProtocolError.invalidBody) { _ = try decodeAuthRequest(envelope("serverKeyLook", body)) }
+        }
+    }
+
+    @Test
+    func serverKeyAtEveryBoundFitsItsFrame() throws {
+        let sizes = [8_192, 8_192] + Array(repeating: 512, count: 8)
+        #expect(sizes.reduce(0, +) == ServerKeySighting.maximumChainBytes)
+        let certificates = sizes.enumerated().map { index, size in [UInt8](repeating: UInt8(index + 1), count: size) }
+        let sighting = try ServerKeySighting(pin: pin(), certificates: certificates, chainOmitted: false)
+        let frame = try RunnerFrameCodec.encode(AuthRunnerEvent.serverKey(sighting))
+        #expect(frame.count <= RunnerStream.authToApp.maximumFrameBytes)
+        guard case .serverKey(let decoded) = try decodeAuthEvent(frame) else {
+            Issue.record("expected serverKey")
+            return
+        }
+        #expect(decoded == sighting)
+    }
+
+    @Test
+    func serverKeyOutsideItsBoundsIsRefused() throws {
+        let good = [UInt8](repeating: 1, count: 100)
+        func make(_ certificates: [[UInt8]], omitted: Bool = false, pin value: ServerPin? = nil) throws {
+            _ = try ServerKeySighting(pin: value ?? pin(), certificates: certificates, chainOmitted: omitted)
+        }
+        try make([good])
+        try make([good], omitted: true)
+        #expect(throws: RunnerProtocolError.invalidBody) { try make([]) }
+        #expect(throws: RunnerProtocolError.invalidBody) { try make([[]]) }
+        #expect(throws: RunnerProtocolError.invalidBody) { try make(Array(repeating: good, count: 11)) }
+        #expect(throws: RunnerProtocolError.invalidBody) { try make([[UInt8](repeating: 1, count: 8_193)]) }
+        #expect(throws: RunnerProtocolError.invalidBody) { try make(Array(repeating: [UInt8](repeating: 1, count: 8_192), count: 3)) }
+        #expect(throws: RunnerProtocolError.invalidBody) { try make([good, good], omitted: true) }
+        let zeros = try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "="))
+        #expect(throws: RunnerProtocolError.invalidBody) { try make([good], pin: zeros) }
+        // A chunk that is not the last must be full, and none may be empty.
+        for chunks in ["[]", "[\"\"]", "[\"AQE\",\"AQE\"]", "\"AQE\""] {
+            let body = "{\"certificates\":[\(chunks)],\"chainOmitted\":false,\"pin\":\"\(try pin().rawValue)\"}"
+            #expect(throws: RunnerProtocolError.invalidBody) { _ = try decodeAuthEvent(envelope("serverKey", body)) }
+        }
+    }
+
+    @Test
     func secretFreeFrames() throws {
         #expect(text(try RunnerFrameCodec.encode(AuthRunnerRequest.cancel)) == envelope("cancel", "{}"))
         #expect(text(try RunnerFrameCodec.encode(TunnelRunnerCommand.stop)) == envelope("stop", "{}"))

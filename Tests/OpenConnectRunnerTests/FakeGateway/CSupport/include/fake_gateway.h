@@ -36,6 +36,12 @@ int fake_gateway_stop_listening(fake_gateway *gateway);
 void fake_gateway_emit_progress(void *callbacks, int message_class, const char *secret);
 int fake_gateway_stage(const fake_gateway *gateway);
 int fake_gateway_rotate_server_key(fake_gateway *gateway);
+/* Asks for a client certificate; a client without one is refused. */
+void fake_gateway_request_client_certificate(fake_gateway *gateway);
+/* Offers only TLS 1.2 or 1.3; `minor` is 2 or 3. */
+int fake_gateway_only_tls(fake_gateway *gateway, int minor);
+/* A second certificate with an RSA key, beside the ECDSA one. */
+int fake_gateway_add_rsa_certificate(fake_gateway *gateway);
 int fake_gateway_respond(fake_gateway *gateway, const char *xml);
 int fake_gateway_respond_status(fake_gateway *gateway, int status, const char *body);
 /* In-tunnel phase: nonblocking client; each wait also watches stop_fd.

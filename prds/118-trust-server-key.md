@@ -38,7 +38,7 @@ Acceptance examples:
 
 ## Modules and seams
 
-- **The look (auth runner, new mode).** The existing unprivileged auth runner gets a second first message beside `authStart`. It carries host, port and protocol, and nothing else, so no secret is in that process.
+- **The look (auth runner, new mode).** The existing unprivileged auth runner gets a second first message beside `authStart`. It carries host and port, and nothing else, so no secret is in that process.
   - **It speaks TLS only.** The look does not use openconnect. It is a small piece of code that opens one connection with the GnuTLS library that the runner already contains, does the handshake, and closes. It has no code that sends or reads application data, so it cannot send an HTTP request, whatever the certificate check says. The runner starts as it does today, with an empty environment and only its own socket.
   - In GnuTLS's own certificate callback, which runs for every certificate, it copies the chain and always refuses. The handshake ends there, before a client certificate could be sent. None is configured either. If a handshake is ever completed, the look closes the connection and reports a failure.
   - It uses openconnect's TLS settings (versions, ciphers and server name), so that a server with two certificates shows the same one to the look and to the connection that follows. If it still shows another, that connection is refused, as for any wrong key.
