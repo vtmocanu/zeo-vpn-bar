@@ -332,6 +332,46 @@ struct DemoModeTests {
 
     // MARK: Pictures
 
+    /// Runs only when asked, like ``PopoverRenderTests``: `demo-menu`,
+    /// `demo-window`, `demo-checks` and `demo-settings`.
+    @Test("demo mode images", .enabled(if: renderDirectory != nil))
+    func images() async throws {
+        let w = try await World()
+        await w.shown.turnOn()
+        let model = w.shown.model, work = try Self.id("Work VPN", in: model), client = try Self.id("Client Portal", in: model)
+        #expect(await eventually {
+            if case .waitingForAuthentication(_, .engineChallenge)? = model.runtimeStates[client] { true } else { false }
+        })
+        for name in ["Work VPN", "Lab"] {
+            let id = try Self.id(name, in: model)
+            #expect(await eventually { model.runtimeStates[id]?.isConnected == true })
+        }
+        let staging = try Self.id("Staging", in: model), office = try Self.id("Office", in: model)
+        #expect(await eventually { !model.promptedSlots(staging).isEmpty })
+        #expect(await eventually { if case .failed? = model.runtimeStates[office] { true } else { false } })
+        let menu = VStack(alignment: .leading, spacing: 8) {
+            Image(nsImage: MenuBarIcon.image(model.menuBarIcon)).padding(.leading, 16)
+            PopoverView(model: model)
+                .background(Color(nsColor: .controlBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.separator))
+        }.padding(20)
+        try await PictureWindow.write(menu, "demo-menu")
+        // The window pictures cannot show the ring of a profile that is off, so
+        // the two that are off at the start connect first.
+        for name in ["Data Centre", "Backup Site"] {
+            let id = try Self.id(name, in: model)
+            await model.connect(id)
+            #expect(await eventually { model.runtimeStates[id]?.isConnected == true })
+        }
+        let window = MainWindowView(model: model).environment(w.shown).frame(width: 960, height: 640)
+        for (name, request) in [("demo-window", WindowRequest.profile(work)), ("demo-checks", .checks)] {
+            try await PictureWindow.write(window, name, prepare: { model.requestWindow(request) }, until: { model.windowRequest == nil })
+        }
+        try await PictureWindow.write(SettingsPageView(model: model).environment(w.shown).frame(width: 720), "demo-settings")
+        await w.cleanUp()
+    }
+
     private static func picture(_ view: some View) throws -> Data {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
