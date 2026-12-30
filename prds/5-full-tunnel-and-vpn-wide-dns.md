@@ -3,7 +3,7 @@
 - **Issue:** [#5](https://github.com/vtmocanu/zeo-vpn-bar/issues/5)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** Medium
-- **Status:** Draft, changed on 2026-12-30: one choice for the whole app instead of a switch in each profile. Waits for the user's answers under "Decisions for the user", and for PRD #4.
+- **Status:** Draft, changed on 2026-12-30: one choice for the whole app instead of a switch in each profile. The user's four decisions are recorded. Waits for PRD #4 and for the repository to be public.
 - **Depends on:** PRD #4 (policy, planner, network actor, applier, protection routes, journal v3, monitor) and its M1a measurement of the default-resolver mechanism. Do not start until PRD #4 is finished.
 - **Related:** PRD #53 (checks bound to a tunnel), PRD #47 (automatic reconnect), and the OpenVPN engine, whose servers often offer to carry all traffic.
 
@@ -95,12 +95,14 @@ The app says this where the user picks "No internet until it is back", in short 
 - In the popover, only what the helper has verified, not what was chosen. While it applies: "Internet: through A". While the choice waits: "Internet: normal connection (A is not connected)". While blocked: "No internet: waiting for A", with the action "Use normal connection".
 - Instead of "needs a full tunnel": "A offers to carry all internet traffic", with a way to the choice.
 
-## Decisions for the user
+## Decided by the user
 
-1. **When the chosen VPN drops.** Recommended: back to the normal connection with a notification, and "No internet until it is back" as the other choice. Accepted in principle on 2026-12-30; new is the list of cases in which the second one does not hold, and that it is offered only if the measurement supports it.
-2. **The test.** Recommended: ask Apple's page, named in the text before the first switch, with the choice of another address or none. The alternative is no test, and then Zeo cannot tell a VPN that lets nothing through from one that works.
-3. **When the VPN comes back.** Recommended: the traffic goes through it again by itself, with a notification. The alternative is to ask each time.
-4. **Names.** Recommended: ship the internet traffic first and leave the names as they are, with that said in the text. Someone who wants to hide visited sites from the local network needs M4, too.
+All four on 2026-12-30, as recommended:
+
+1. **When the chosen VPN drops:** back to the normal connection, with a notification. "No internet until it is back" is the other choice, offered only if the measurement in M1 shows that it holds at the moment of the drop, and with its limits named.
+2. **The test:** Zeo asks Apple's page. The text before the first switch names the address; the user can enter another one or turn the test off.
+3. **When the VPN comes back:** the traffic goes through it again by itself, with a notification.
+4. **Names:** they stay as they are at first, and the app says so. Sending them through the VPN as well (M4) is to follow soon after M2.
 
 ## Decision log
 
@@ -118,7 +120,9 @@ The app says this where the user picks "No internet until it is back", in short 
 | 2026-12-30 | Only VPNs whose server offered all traffic | Without the offer the server usually drops such traffic | The offer becomes a fact in the runner's report | User |
 | 2026-12-30 | Quarter routes instead of half routes, as a candidate | A reject route can lie below them and should apply by itself when the interface goes | Replaces "Half-default routes"; needs a measurement | Lead |
 | 2026-12-30 | A block is offered, with its limits named | A choice the user asked for; more than this would be a promise that a crash could break | Kill switch stays out of scope | User and lead |
-| 2026-12-30 | Test through the tunnel before the traffic moves | A path that lets nothing through is noticed before the traffic uses it | Two requests to a named address, changeable, can be turned off | Lead, waits for the user |
+| 2026-12-30 | Test through the tunnel before the traffic moves | A path that lets nothing through is noticed before the traffic uses it | Two requests to a named address, changeable, can be turned off | User |
+| 2026-12-30 | When the VPN is back after a drop, the traffic goes through it again by itself, with a notification | The user chose that VPN for the traffic; asking each time would leave it on the normal connection unnoticed | The test runs once before the traffic moves back | User |
+| 2026-12-30 | Names stay as they are at first, and the app says so; M4 follows soon after M2 | The internet traffic is useful on its own, and M4 has open questions | M4 stays in this PRD | User |
 | 2026-10-07 | Guarantee scoped to the routing table | More specific routes override `/1` routes by design | Exceptions listed in details | Lead and buddy |
 
 ## Modules and seams
@@ -146,7 +150,7 @@ The app says this where the user picks "No internet until it is back", in short 
 | M1 | [ ] **Measure.** In the root lane, for IPv4 and IPv6, with route lookups and a capture on the physical interface: quarter routes over reject halves; the moment the interface goes, a killed helper with and without a living runner, a network change, a change that stops half way; a default route for bound sockets only, with both controls. In the pinned OpenConnect source and with fixtures: how AnyConnect and GlobalProtect each say "everything" | PRD #4 | Results recorded with the macOS version; the decisions above changed where they are contradicted. Nothing of M2 starts before |
 | M2 | [ ] **Internet through one VPN.** The offer in the report, the setting, the operation, the routes, the test, the texts, back to the normal connection on a drop | M1 | Acceptance examples 1 to 4, 6 and 7 |
 | M3 | [ ] **No internet until it is back.** | M2 | Acceptance example 5; every row of "What this choice cannot do" shown by a test or a recorded run |
-| M4 | [ ] **All names through one VPN.** The Open questions decided first | M2 | Acceptance example 8; default route and primary interface unchanged; `scutil --dns` as before after a disconnect and a killed helper |
+| M4 | [ ] **All names through one VPN.** Soon after M2. The Open questions decided first | M2 | Acceptance example 8; default route and primary interface unchanged; `scutil --dns` as before after a disconnect and a killed helper |
 
 ## Risks and mitigations
 
