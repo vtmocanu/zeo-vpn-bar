@@ -55,7 +55,7 @@ struct SystemPauseTests {
         session.closingIsWatched = true
         #expect(!h.model.offersPopoverSignIn(in: session))
         for reported in [true, false] {
-            let observer = SystemPauseObserver { _ in }
+            let observer = SystemPauseObserver(report: { _ in }, unlocked: {})
             h.model.sleepIsReported = observer.start(registerForSleep: { _ in reported })
             #expect(h.model.offersPopoverSignIn(in: session) == reported)
         }

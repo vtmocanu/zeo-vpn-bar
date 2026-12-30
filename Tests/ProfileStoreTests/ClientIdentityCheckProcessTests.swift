@@ -256,7 +256,10 @@ struct ClientIdentityCheckWiringTests {
     @Test
     func theAppsStoreUsesItsOwnExecutable() throws {
         let makers = try Self.sources(under: "Sources").filter { $0.value.contains("ProfileStore(") && $0.key != "ProfileStore.swift" }
-        #expect(Set(makers.keys) == ["AppComposition.swift"])
+        #expect(Set(makers.keys) == ["AppComposition.swift", "DemoComposition.swift"])
+        // The demo's stores take example certificates only, and check none.
+        let demo = try #require(makers["DemoComposition.swift"])
+        #expect(demo.components(separatedBy: "ProfileStore(").count == demo.components(separatedBy: "ProfileStore(paths: paths, exampleCertificate: ").count)
         let text = try #require(makers["AppComposition.swift"])
         #expect(text.components(separatedBy: "ProfileStore(\n").count == 2)
         #expect(text.contains("identityCheck: .separateProcess(executable: Bundle.main.executableURL)"))

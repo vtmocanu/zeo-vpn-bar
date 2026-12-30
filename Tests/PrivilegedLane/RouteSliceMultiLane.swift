@@ -20,6 +20,8 @@ struct RootRouteSliceMember {
     let slot: Int
     let includes: [String]
     let tunnelAddress: String
+    /// The ranges its profile leaves out.
+    var leftOut: [String] = []
 
     var profileID: ProfileID { AuthAgentSetup.profiles[slot]!.id }
 }
@@ -28,6 +30,9 @@ enum RouteSliceMultiFailure: String, Error {
     case setup, connect, interface, disconnect, report, journal, routes, foreignChanged, baseline, inconclusive
     /// Measurement 18: a graded case proved exposure (its own record says so).
     case exposed
+    /// The case saw something wrong other than an exposure; its own record
+    /// says what. Thrown before the cleanup, whose failure replaces it.
+    case caseFailed
 }
 
 /// The live parts of one connected member. Owned by the journey's resources.
@@ -99,6 +104,7 @@ final class RootRouteSliceMulti {
         var setup = AuthAgentSetup(directory: files.desktopPath, runner: runner.path, arm64Hash: arm.hex, x86Hash: x86.hex,
                                    host: ready.host, port: ready.port, pin: ready.pin, identityFile: nil)
         setup.profileSlot = member.slot
+        if !member.leftOut.isEmpty { setup.leftOut = member.leftOut }
         let recorder = participant.recorder
         let relay = RootAgentRelay(descriptor: agent.channel, router: HelperServiceFactory.makeRouter(sharing: helper),
                                    observeReply: { try recorder.observe($0) })

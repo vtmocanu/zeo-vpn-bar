@@ -52,7 +52,7 @@ enum DemoComposition {
     }
 
     private static func fill(_ paths: ProfileStorePaths, with examples: DemoExamples) async throws {
-        let store = ProfileStore(paths: paths)
+        let store = ProfileStore(paths: paths, exampleCertificate: nil)
         try await store.load()
         for profile in examples.profiles { try await store.upsert(profile) }
         try await store.setHiddenInPopup(true, for: examples.hidden)
