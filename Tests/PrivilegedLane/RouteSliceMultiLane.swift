@@ -75,8 +75,9 @@ final class RootRouteSliceMulti {
         let participant = participants[index]
         let member = participant.member
         let files = participant.files
-        try files.copyProbe(from: source, invokingUID: invoking.uid)
-        let interfacesBefore = Set(resources.interfaceNames)
+        // A member that connects again has its probe already.
+        if participant.launch == nil { try files.copyProbe(from: source, invokingUID: invoking.uid) }
+        let interfacesBefore = resources.interfaceNames.count
         let launchesBefore = environment.processes.launched.count
         let gateway = try spawnLaneDesktopChild(agent: false, files: files, resources: resources, invoking: invoking, source: source,
                                                 fixture: fixture)
@@ -121,7 +122,8 @@ final class RootRouteSliceMulti {
         try RunnerVerifier.installed().verifyRunningProcess(launch.pid)
         try verifyRootStagedGeneration(launch.path, root: root)
         participant.launch = launch
-        let added = Set(resources.interfaceNames).subtracting(interfacesBefore)
+        // By position: a member that connects again can get its old name.
+        let added = resources.interfaceNames.dropFirst(interfacesBefore)
         guard added.count == 1, let name = added.first, if_nametoindex(name) != 0 else { throw RouteSliceMultiFailure.interface }
         try KernelInterfaceSnapshot.read(name).requireHostAddresses([IPAddressLiteral(rawValue: member.tunnelAddress)!], mtu: 1400)
         participant.interface = name

@@ -92,6 +92,7 @@ enum RouteSliceLaneGate {
         try RouteSliceReadinessEgress.selfTest()
         try RouteSliceDriftFault.selfTest()
         try RouteSlicePilotBatch.selfTest()
+        try BoundCheckPlan.selfTest()
 #endif
         // Only the typed inconclusive outcome escapes the fail records.
         guard routeSliceCaseEnding(RouteSliceMultiFailure.inconclusive) == .inconclusive,
@@ -731,6 +732,8 @@ enum RouteSliceOptIn {
     case readiness(RouteSliceReadinessEntry.Selection)
 #if ZEOVPN_ROUTE_SLICE
     case pilot(RouteSlicePilotBatch)
+    /// PRD #53: whether a check's sockets stay in their VPN's tunnel.
+    case boundCheck
 #endif
 }
 
@@ -796,6 +799,26 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
             }
             try cleanup()
             report("route-slice-cases", "pass", batch.rawValue + "-cases-and-owned-resource-cleanup")
+            return
+        }
+        if case .boundCheck? = selection {
+            try run("network-bound-check") {
+                // Another program's filter can take a connection over before
+                // it reaches an interface.
+                let before = RouteSliceQuiescence.check(policy)
+                guard before != nil else {
+                    report("network-bound-check", "inconclusive", "interception-blocked")
+                    throw RouteSliceMultiFailure.inconclusive
+                }
+                try rootRouteSliceMultiJourney(invoking: invoking, source: source, owner: resources, fixture: fixture, runner: runner,
+                    identity: identity, cancellation: cancellation, members: RootRouteSliceMultiCases.twoProfiles) { lane in
+                    try rootRouteSliceBoundCheck(lane, invoking: invoking, source: source, isUnchanged: {
+                        RouteSliceQuiescence.held(before: before, after: RouteSliceQuiescence.check(policy))
+                    })
+                }
+            }
+            try cleanup()
+            report("route-slice-cases", "pass", "network-bound-check-and-owned-resource-cleanup")
             return
         }
         if case .readiness(let readiness)? = selection {

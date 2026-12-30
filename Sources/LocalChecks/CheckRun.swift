@@ -8,19 +8,57 @@ enum CheckRun {
         case decided(CheckObservation)
         /// What was already known when the deadline came.
         case cutOff(CheckObservation)
+        /// Nothing could be sent through the tunnel.
+        case skipped(CheckSkip)
     }
 
+    enum End: Equatable, Sendable {
+        case result(CheckResult)
+        case skipped(CheckSkip)
+    }
+
+    private enum Seen: Sendable {
+        case observation(CheckObservation)
+        case skipped(CheckSkip)
+    }
+
+    /// A check of this Mac.
     static func result(of check: CheckDefinition, transport: any CheckTransport, clock: some Clock<Duration>) async -> CheckResult {
+        let (seen, elapsed) = await run(check, clock) { await observe(check, transport, $0) }
+        // Only a VPN's check is skipped.
+        guard case .observation(let observation) = seen else { return result(of: check, .notSent, elapsed) }
+        return result(of: check, observation, elapsed)
+    }
+
+    /// A VPN's check, over sockets that use nothing but its tunnel.
+    static func end(of check: CheckDefinition, sockets: any CheckSockets, clock: some Clock<Duration>) async -> End {
+        let (seen, elapsed) = await run(check, clock) { await observe(check, throughTunnel: sockets, $0) }
+        switch seen {
+        case .observation(let observation): return .result(result(of: check, observation, elapsed))
+        case .skipped(let reason): return .skipped(reason)
+        }
+    }
+
+    private static func result(of check: CheckDefinition, _ observation: CheckObservation, _ elapsed: Duration) -> CheckResult {
+        CheckResult(
+            id: check.id, revision: check.revision, observation: observation, verdict: check.verdict(for: observation), elapsed: elapsed
+        )
+    }
+
+    private static func run(
+        _ check: CheckDefinition, _ clock: some Clock<Duration>, _ work: @escaping @Sendable (@Sendable () -> Bool) async -> Finding
+    ) async -> (Seen, Duration) {
         // Fixed before anything starts, so no delay in starting moves it.
         let start = clock.now
         let deadline = start.advanced(by: .seconds(check.timeout.rawValue))
         let isOver: @Sendable () -> Bool = { clock.now >= deadline }
-        let observation = await withTaskGroup(of: CheckObservation?.self) { group in
+        let seen = await withTaskGroup(of: Seen?.self) { group in
             group.addTask {
-                switch await observe(check, transport, isOver) {
-                case .cutOff(let observation): return observation
+                switch await work(isOver) {
+                case .cutOff(let observation): return .observation(observation)
                 // The transport can answer late, also with a success.
-                case .decided(let observation): return isOver() ? .timedOut : observation
+                case .decided(let observation): return .observation(isOver() ? .timedOut : observation)
+                case .skipped(let reason): return .skipped(reason)
                 }
             }
             group.addTask {
@@ -31,12 +69,9 @@ enum CheckRun {
             group.cancelAll()
             if let first { return first }
             // The work returns once its sockets are closed.
-            return (await group.next() ?? nil) ?? .timedOut
+            return (await group.next() ?? nil) ?? .observation(.timedOut)
         }
-        return CheckResult(
-            id: check.id, revision: check.revision, observation: observation,
-            verdict: check.verdict(for: observation), elapsed: start.duration(to: clock.now)
-        )
+        return (seen, start.duration(to: clock.now))
     }
 
     private static func observe(_ check: CheckDefinition, _ transport: any CheckTransport, _ isOver: @Sendable () -> Bool) async -> Finding {
@@ -56,14 +91,79 @@ enum CheckRun {
             return observation == .noMatchingReply ? .cutOff(observation) : .decided(observation)
         case .systemLookup(let name, _):
             return await lookUp(name.rawValue, for: check, transport, isOver)
+        case .resolvedConnect:
+            // The definition allows it for a VPN only.
+            return .cutOff(.notSent)
         }
+    }
+
+    // MARK: Through a tunnel
+
+    private static func observe(
+        _ check: CheckDefinition, throughTunnel sockets: any CheckSockets, _ isOver: @Sendable () -> Bool
+    ) async -> Finding {
+        guard !isOver() else { return .cutOff(.timedOut) }
+        switch check.kind {
+        case .tcpConnect(let endpoint, _):
+            // The definition allows no name here.
+            guard let address = IPAddressLiteral(rawValue: endpoint.host) else { return .skipped(.noRoute) }
+            guard address.family == .ipv4 else { return .skipped(.ipv6) }
+            return await connect(toAny: [address], port: endpoint.port, in: check.scope, sockets, isOver)
+        case .resolverQuery(let resolver, let name, _):
+            return await ask(resolver, for: name, check, sockets)
+        case .resolvedConnect(let endpoint, let resolver, _):
+            guard let name = DNSDomain(rawValue: endpoint.host) else { return .skipped(.noRoute) }
+            let answer = await ask(resolver, for: name, check, sockets)
+            guard case .decided(.addresses(let addresses)) = answer else { return answer }
+            return await connect(toAny: addresses, port: endpoint.port, in: check.scope, sockets, isOver)
+        case .systemLookup:
+            // The definition allows it for this Mac only.
+            return .skipped(.noRoute)
+        }
+    }
+
+    private static func ask(
+        _ resolver: IPAddressLiteral, for name: DNSDomain, _ check: CheckDefinition, _ sockets: any CheckSockets
+    ) async -> Finding {
+        guard resolver.family == .ipv4 else { return .skipped(.ipv6) }
+        let question = DNSQuestion(name: name, type: check.askedFamily == .ipv6 ? .aaaa : .a)
+        let observation = await sockets.query(question, resolver: resolver)
+        switch observation {
+        case .notSent: return .skipped(.noRoute)
+        case .noMatchingReply: return .cutOff(observation)
+        default: return .decided(observation)
+        }
+    }
+
+    /// One after the other. An address that the tunnel does not take was not
+    /// tried, so only what the others said is left, and "refused" needs all.
+    private static func connect(
+        toAny addresses: [IPAddressLiteral], port: UInt16, in scope: CheckDefinition.Scope, _ sockets: any CheckSockets,
+        _ isOver: @Sendable () -> Bool
+    ) async -> Finding {
+        var (refused, failed, notSent) = (0, 0, 0)
+        for address in addresses.prefix(CheckRunner.maximumCandidates) {
+            // An answer can hold an address the form would refuse.
+            guard CheckDestination.isAllowed(address, in: scope) else { continue }
+            guard !isOver() else { return .cutOff(.timedOut) }
+            switch await sockets.connect(to: address, port: port) {
+            case .connected: return .decided(.connected(address))
+            case .refused: refused += 1
+            case .failed: failed += 1
+            case .notSent: notSent += 1
+            case .interrupted: return .decided(.timedOut)
+            }
+        }
+        if notSent == addresses.count { return .skipped(.noRoute) }
+        guard refused + failed == addresses.count else { return .decided(.incomplete) }
+        return .decided(failed == 0 ? .refused(candidates: refused) : .notConnected)
     }
 
     private static func connect(to address: IPAddressLiteral, port: UInt16, _ transport: any CheckTransport) async -> CheckObservation {
         switch await transport.connect(to: address, port: port) {
         case .connected: return .connected(address)
         case .refused: return .refused(candidates: 1)
-        case .failed: return .notConnected
+        case .failed, .notSent: return .notConnected
         case .interrupted: return .timedOut
         }
     }
@@ -102,7 +202,7 @@ enum CheckRun {
                     return .connected(address)
                 case .refused:
                     refused += 1
-                case .failed:
+                case .failed, .notSent:
                     break
                 case .interrupted:
                     _ = await lookup.finish()
