@@ -11,6 +11,7 @@ final class ExamplesCheck {
     private static let question = "Quit Zeo VPN Bar? Any unsaved changes will be lost."
     private static let failed = "1 check failed"
     private static let failedHost = "db.example.com"
+    private static let otherHosts = [host, "wiki.example.com"]
     private static let hidden = "Backup Site"
     private static let shared = ["Work VPN", "Lab"]
     private static let sidebar: Set<String> = [kAXOutlineRole, kAXListRole]
@@ -239,7 +240,19 @@ final class ExamplesCheck {
                 try picture("icon-with-badge") { try x.capture(area: popover.icon(), as: "icon-with-badge") }
                 try follow(Self.failed, "failed-check-line-missing")
                 try waitPage("New Check…", "checks-page-did-not-open")
-                // The mark goes with the check that failed.
+                /// The checks on the page, from one look: which hosts are
+                /// named, and how many checks have a button to delete them.
+                func listed() throws -> (hosts: Set<String>, count: Int) {
+                    guard let window = try x.mainWindow() else { throw LiveStop.unreadable }
+                    let seen = try x.descendants(window, skipping: Self.sidebar.union([kAXSheetRole]))
+                    let names = seen.flatMap(x.names)
+                    return (Set((Self.otherHosts + [Self.failedHost]).filter { host in names.contains { $0.contains(host) } }),
+                            seen.filter { x.role($0) == kAXButtonRole && x.names($0).contains("Delete…") }.count)
+                }
+                _ = try x.clock.wait(3, "not-the-three-example-checks") {
+                    let now = try listed()
+                    return now.hosts.count == 3 && now.count == 3 ? true : nil
+                }
                 let delete = try x.clock.wait(3, "failed-check-row-missing") { () -> AXUIElement? in
                     guard let window = try x.mainWindow() else { return nil }
                     // Known by the host, and with one check's buttons only.
@@ -276,6 +289,13 @@ final class ExamplesCheck {
                     return button
                 }
                 try x.press(confirm, "delete-check-press-refused")
+                _ = try x.clock.wait(3, "delete-question-stayed") { try x.mainWindow().flatMap { try sheets(x, in: $0).isEmpty ? true : nil } }
+                // That check is gone, and only that one.
+                _ = try x.clock.wait(3, "failed-check-stayed") { try listed().hosts.contains(Self.failedHost) ? nil : true }
+                Thread.sleep(forTimeInterval: 0.3)
+                let left = try x.clock.wait(3, "checks-unreadable") { try listed() }
+                guard left.hosts == Set(Self.otherHosts), left.count == 2 else { throw LiveStop.failed("other-checks-changed") }
+                // The mark goes with the check that failed.
                 _ = try x.clock.wait(3, "icon-still-says-it") { try iconSays("check failed") ? nil : true }
                 try picture("icon-without-badge") { try x.capture(area: popover.icon(), as: "icon-without-badge") }
                 guard try link(Self.failed, in: popover.open()) == nil else { throw LiveStop.failed("failed-check-line-stayed") }
