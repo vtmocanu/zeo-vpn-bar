@@ -46,7 +46,7 @@ task deps:openconnect
 swift test
 ```
 
-There is no SwiftPM application executable. A packaged, notarized application is not available yet.
+There is no SwiftPM application executable. A packaged, notarized application is not available yet. For real connections, [build and sign it with your own Apple account](build-it-yourself.md).
 
 The debug root and Accessibility harnesses are separate SwiftPM executables
 under `Tests/`. Build them as the desktop user with `task privileged:build`;

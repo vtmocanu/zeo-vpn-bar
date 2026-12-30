@@ -15,6 +15,6 @@
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>ZeoVPNAuthorizedClientRequirement</key>
-	<string>anchor apple generic and identifier "io.github.vtmocanu.zeo-vpn-bar" and certificate leaf[subject.OU] = "$(DEVELOPMENT_TEAM)" and ! entitlement["com.apple.security.get-task-allow"] exists and ! entitlement["com.apple.security.cs.disable-library-validation"] exists and ! entitlement["com.apple.security.cs.allow-dyld-environment-variables"] exists and ! entitlement["com.apple.security.cs.allow-unsigned-executable-memory"] exists and ! entitlement["com.apple.security.cs.disable-executable-page-protection"] exists and ! entitlement["com.apple.security.cs.allow-jit"] exists</string>
+	<string>anchor apple generic and identifier "$(ZEO_APP_BUNDLE_IDENTIFIER)" and certificate leaf[subject.OU] = "$(DEVELOPMENT_TEAM)" and ! entitlement["com.apple.security.get-task-allow"] exists and ! entitlement["com.apple.security.cs.disable-library-validation"] exists and ! entitlement["com.apple.security.cs.allow-dyld-environment-variables"] exists and ! entitlement["com.apple.security.cs.allow-unsigned-executable-memory"] exists and ! entitlement["com.apple.security.cs.disable-executable-page-protection"] exists and ! entitlement["com.apple.security.cs.allow-jit"] exists</string>
 </dict>
 </plist>

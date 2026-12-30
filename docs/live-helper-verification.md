@@ -383,8 +383,9 @@ Choose a new run name to retry a failed build. The app is
 No task installs the app or registers its helper.
 
 The local signing copy allows only blank lines, `//` comments, exactly one
-`DEVELOPMENT_TEAM =` assignment with a canonical ten-character value and exactly
-one UUID-valued `ZEO_APP_PROVISIONING_PROFILE =` assignment. Includes, other
+`DEVELOPMENT_TEAM =` assignment with a canonical ten-character value, exactly
+one UUID-valued `ZEO_APP_PROVISIONING_PROFILE =` assignment and at most one
+`ZEO_APP_BUNDLE_IDENTIFIER =` assignment. Includes, other
 settings, duplicate assignments and symlinked signing paths are rejected.
 Validation examines the copy used by the build. The UUID asserts the expected
 app profile in Xcode's standard cache, not an explicit Xcode signing selection.
