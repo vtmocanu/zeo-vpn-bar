@@ -263,6 +263,70 @@ func runRehearsalTool(_ folder: RehearsalFolder, _ arguments: [String]) -> Int32
     } catch { return 1 }
 }
 
+/// The app that was in front before a run.
+private struct FormerApp {
+    let pid: pid_t
+    private let launched: Date
+    private let element: AXUIElement
+
+    init?() {
+        guard let app = NSWorkspace.shared.frontmostApplication, let launched = app.launchDate else { return nil }
+        (pid, self.launched) = (app.processIdentifier, launched)
+        element = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(element, 1)
+    }
+
+    /// The same process, not a later one with its number.
+    var isStillRunning: Bool { NSRunningApplication(processIdentifier: pid)?.launchDate == launched }
+    var isInFront: Bool { isFrontmost(element) == true }
+    func bringToFront() { AXUIElementSetAttributeValue(element, kAXFrontmostAttribute as CFString, kCFBooleanTrue) }
+}
+
+private func isFrontmost(_ app: AXUIElement) -> Bool? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(app, kAXFrontmostAttribute as CFString, &value) == .success else { return nil }
+    return value as? Bool
+}
+
+/// Asks an app about a hundred times a second whether it is in front, on a
+/// thread of its own, so that a short moment there is seen too.
+private final class FrontWatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private let app: AXUIElement
+    private var wasInFront = false, ended = false
+    private var last = Date(), gap = 0.0
+
+    init(_ app: AXUIElement) {
+        self.app = app
+        Thread.detachNewThread { [self] in
+            while look() { Thread.sleep(forTimeInterval: 0.01) }
+        }
+    }
+
+    private func look() -> Bool {
+        let answer = isFrontmost(app)
+        return lock.withLock {
+            guard !ended else { return false }
+            if let answer {
+                wasInFront = wasInFront || answer
+                gap = max(gap, Date().timeIntervalSince(last))
+                last = Date()
+            }
+            return true
+        }
+    }
+
+    /// Whether the app was seen in front, and the longest time without an answer.
+    @discardableResult
+    func end() -> (inFront: Bool, gap: Double) {
+        lock.withLock {
+            if !ended { gap = max(gap, Date().timeIntervalSince(last)) }
+            ended = true
+            return (wasInFront, gap)
+        }
+    }
+}
+
 extension LiveCheck {
     /// Runs the whole live check against the stand-in app.
     static func rehearse(evidence: URL?) -> LiveExit {
@@ -277,11 +341,11 @@ extension LiveCheck {
     /// front stays there. Never for the installed app: had that just ended, this
     /// would start it.
     static func reopen() -> LiveExit {
-        withStandIn(bundled: true) { folder, host, lane, clock in
+        // Read before the stand-in exists; it gets that place back below.
+        let former = FormerApp()
+        return withStandIn(bundled: true) { folder, host, lane, clock in
             guard started(folder, host: host) else { return .notReady }
             let c = LiveContext(target(folder, host: host, lane: lane), evidence: nil, clock: clock, cleanUp: LiveCleanUp())
-            // The app in front before the stand-in was; it gets that place back below.
-            let former = NSWorkspace.shared.frontmostApplication?.processIdentifier
             var firstFailed = false
             c.cleanUp.add("popover-left-open") { try PopoverDriver(c: c).leaveClosed() }
             func closeWindow() throws {
@@ -319,27 +383,41 @@ extension LiveCheck {
             }
             let fromDock = LiveStep(id: "window-from-dock", seconds: 40) {
                 if try c.mainWindow() == nil { try PopoverDriver(c: c).openMainWindow() }
-                func isInDock() throws -> Bool? { try c.mainWindow().flatMap { c.value($0, kAXMinimizedAttribute) as? Bool } }
-                guard try isInDock() == false, let window = try c.mainWindow(),
+                guard let window = try c.mainWindow() else { throw LiveStop.blocked("no-window-for-the-dock") }
+                // This very window throughout: another one would prove nothing.
+                func isInDock() -> Bool? { c.value(window, kAXMinimizedAttribute) as? Bool }
+                func hasKeyboard() -> Bool { c.isInFront && c.value(c.app, kAXFocusedWindowAttribute).map { CFEqual($0, window) } == true }
+                guard isInDock() == false,
                       AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success else {
                     throw LiveStop.blocked("window-cannot-go-to-the-dock")
                 }
-                _ = try c.clock.wait(5, "window-did-not-go-to-the-dock") { try isInDock() == true ? true : nil }
+                _ = try c.clock.wait(5, "window-did-not-go-to-the-dock") { isInDock() == true ? true : nil }
                 // Its way there is drawn for a moment.
                 Thread.sleep(forTimeInterval: 1)
-                try openAgain("window-stayed-in-the-dock") { try isInDock() == false && c.isInFront }
+                guard isInDock() == true else { throw LiveStop.blocked("window-left-the-dock-early") }
+                try openAgain("window-stayed-in-the-dock") { isInDock() == false && hasKeyboard() }
             }
             let inBackground = LiveStep(id: "window-open-in-background", seconds: 40) {
-                guard let former, former != c.pid else { throw LiveStop.blocked("no-other-app-was-in-front") }
-                let other = AXUIElementCreateApplication(former)
-                func otherIsInFront() -> Bool { c.value(other, kAXFrontmostAttribute) as? Bool == true && !c.isInFront }
+                guard let former, former.pid != c.pid else { throw LiveStop.blocked("no-other-app-was-in-front") }
+                func otherIsInFront() -> Bool { former.isInFront && !c.isInFront }
                 if try c.mainWindow() != nil { try closeWindow() }
-                if !otherIsInFront() { AXUIElementSetAttributeValue(other, kAXFrontmostAttribute as CFString, kCFBooleanTrue) }
+                if !otherIsInFront() {
+                    // Right before: its number could belong to another app by now.
+                    guard former.isStillRunning else { throw LiveStop.blocked("other-app-ended") }
+                    former.bringToFront()
+                }
                 do { _ = try c.clock.wait(4, "other-app-not-in-front") { otherIsInFront() ? true : nil } } catch LiveStop.failed(let reason) { throw LiveStop.blocked(reason) }
+                let watch = FrontWatch(c.app)
+                defer { watch.end() }
                 try openAgain(inBackground: true, "no-window-in-background") { try c.mainWindow() != nil }
                 // Bringing the window forward waits up to a second for the app.
                 Thread.sleep(forTimeInterval: 1)
-                guard otherIsInFront() else { throw LiveStop.failed("keyboard-taken-from-the-other-app") }
+                let seen = watch.end()
+                guard !seen.inFront else { throw LiveStop.failed("keyboard-taken-from-the-other-app") }
+                guard seen.gap < 0.1 else { throw LiveStop.blocked("front-app-not-watched-closely") }
+                guard try c.mainWindow() != nil else { throw LiveStop.failed("window-did-not-stay") }
+                // The user can have changed to a third app.
+                guard otherIsInFront() else { throw LiveStop.blocked("another-app-came-to-the-front") }
             }
             let result = LiveRunner.run([again, fromDock, inBackground], clock: clock, cleanUp: c.cleanUp, secondsEach: cleanUpSecondsEach, report: { axReport("\($0)", $1, $2) })
             let clean = c.cleanUp.runAll(clock: clock, secondsEach: cleanUpSecondsEach) { axReport("\($0)", $1, $2) }
