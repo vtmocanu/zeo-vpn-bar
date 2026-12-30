@@ -286,6 +286,30 @@ teardown, without attributing its removal. Right after startup recovery no
 fixture row of either family remains, the journal is engine-free v2, and
 defaults and marked rows of both families are unchanged.
 
+### Left-out routes lane case (not yet run)
+
+`Scripts/print-privileged-lane-command.sh --route-slice-cases network-leave-out`
+runs one case alone (PRD #4 M4). Profile A's gateway pushes `198.51.100.0/24`
+and `203.0.113.0/24`; A leaves out the first and `203.0.113.0/26`, which is
+exactly what profile B's gateway pushes. The case reads the routing table and
+asks the kernel which interface it picks for an address in each range:
+
+- With A alone, only the rest of A's second network is on A's tunnel. No
+  left-out address goes there.
+- With both up, B carries the two ranges and A keeps the rest.
+- For three seconds after B's release is confirmed, no read shows that A took
+  the ranges over. A change between two reads, or later, is not ruled out.
+- After A left, no route of the case remains and the default routes and
+  helper-marked rows are as before.
+
+It shows what the kernel selected at those moments, not that packets arrive.
+It sends none, so it needs no list of allowed filters. It exits with 0 for a
+pass, 70 for a failure (last record `exposed` for a left-out range on A's
+tunnel, `fail` for anything else that is wrong) and 75 (`inconclusive`) when it
+could not look, for example because a connection did not come up. In each of
+these the last record says that the cleanup is complete. Any other end says
+nothing about the cleanup. IPv4 only.
+
 ### Scoped-DNS lane cases (not yet run)
 
 The route-slice lane also runs two scoped-DNS cases (PRD #4 M3 D3c). The lane
