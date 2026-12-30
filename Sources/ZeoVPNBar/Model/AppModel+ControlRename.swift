@@ -41,34 +41,46 @@ extension AppModel {
 
         let renamed: VPNProfile
         do {
-            guard let written = try await profileStore.rename(id, to: newName, ifStill: stillWanted) else {
-                return .refusal(ControlError(.timedOut))
+            let written = try await profileStore.rename(id, to: newName) { listed in
+                guard stillWanted() else { return false }
+                // The list here may have been older than the store: the
+                // selector must still mean this profile, and only it.
+                switch AppModel.resolve(selector, in: listed) {
+                case .found(let found) where found.id == id: return true
+                case .found: throw SelectorChanged(refusal: ControlError(.unknownProfile))
+                case .refused(let error): throw SelectorChanged(refusal: error)
+                }
             }
+            guard let written else { return .refusal(ControlError(.timedOut)) }
             renamed = written
+        } catch let error as SelectorChanged {
+            return .refusal(error.refusal)
         } catch let error as ProfileStoreError {
             switch error {
             case .profileNotFound, .profileDeletionPending: return .refusal(ControlError(.unknownProfile))
             case .notLoaded, .recoveryRequired, .manifestRecoveryRequired:
                 return Self.renameRefusal(UIMessage.profileStore(error).text)
             default:
+                // The name may have changed all the same; show what the store has.
+                await reloadCatalog()
                 return .refusal(ControlError(.profileSaveFailed, message: UIMessage.profileStore(error).text))
             }
         } catch is VPNProfileValidationError {
             return Self.invalidName
         } catch {
+            await reloadCatalog()
             return .refusal(ControlError(.profileSaveFailed, message: UIMessage.unexpected.text))
         }
         // As a Save does: a retry that waits is stopped, a connection is not.
         reconnect.endSequence(id)
         await reloadCatalog()
-        // A settings check drops its result when its profile changed meanwhile,
-        // so one that is running starts again. The answer does not wait for it.
-        if settledReadinessGeneration != readinessGeneration { Task { await reloadReadiness() } }
         let shared = profiles.contains { $0.id != id && $0.displayName == renamed.displayName }
         return ControlAnswer(frames: [.profileRenamed(ControlProfileRenamed(
             id: id.rawValue, name: renamed.displayName, nameShared: shared
         ))])
     }
+
+    private struct SelectorChanged: Error { let refusal: ControlError }
 
     private static func renameRefusal(_ reason: String) -> ControlAnswer {
         .refusal(ControlError(.profileRenameRefused, message: reason))

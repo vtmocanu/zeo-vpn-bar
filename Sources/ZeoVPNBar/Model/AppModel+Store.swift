@@ -135,10 +135,7 @@ extension AppModel {
     /// Reads the profiles again, and nothing else about them.
     func reloadCatalog() async {
         do {
-            profiles = try await profileStore.profiles()
-            catalogIsCurrent = true
-            applyNotificationProfiles()
-            endControlActionsForRemovedProfiles()
+            showCatalog(try await profileStore.listing())
         } catch let error as ProfileStoreError {
             catalogReadFailed()
             storeMessage = .profileStore(error)
@@ -149,6 +146,23 @@ extension AppModel {
         for profile in profiles {
             namesSeen[profile.id] = profile.displayName
         }
+    }
+
+    /// Refuses a read that is older than the one shown: reads overlap, and an
+    /// older one that ends later would bring old names and settings back.
+    func showCatalog(_ read: (revision: UInt64, profiles: [VPNProfile])) {
+        guard read.revision >= catalogRevision else { return }
+        catalogRevision = read.revision
+        profiles = read.profiles
+        catalogIsCurrent = true
+        applyNotificationProfiles()
+        endControlActionsForRemovedProfiles()
+    }
+
+    /// Whether two versions of one profile differ at most in the name, which
+    /// neither a settings check nor a connection depends on.
+    nonisolated static func sameSettings(_ a: VPNProfile, _ b: VPNProfile) -> Bool {
+        (try? a.renamed(to: b.displayName)) == b
     }
 
     /// Reloads pending deletions and outstanding lease records. Nothing is
@@ -365,7 +379,7 @@ extension AppModel {
                     result = try await coordinator.readiness(profileID: profile.id) == .ready ? .ready : .incomplete
                 }
             } catch { result = .unavailable }
-            guard readinessGeneration == generation, profiles.contains(profile) else { return }
+            guard readinessGeneration == generation, profiles.contains(where: { Self.sameSettings($0, profile) }) else { return }
             profileReadiness[profile.id] = result
             reconnect.readinessChanged(profile.id)
             if profileMessages[profile.id] == .connectUnavailable(.checkingSettings) {
@@ -385,18 +399,19 @@ extension AppModel {
 
     /// Connects `saved` once its settings check has a result, through the
     /// ordinary ``connect(_:attemptID:)`` and its checks. Starts nothing if
-    /// the profile was deleted or changed again meanwhile, or the store
-    /// stopped being ready.
+    /// the profile was deleted or changed again meanwhile, except for its
+    /// name, or the store stopped being ready.
     func connectOnceChecked(_ saved: VPNProfile) async -> AttemptStart? {
         // Announced now, so a Disconnect during the check withdraws it.
         let attemptID = AttemptID()
         let begun = beginManualConnect(saved.id, attemptID)
-        while storeStatus == .ready, profiles.contains(saved) {
+        var isListed: Bool { profiles.contains { Self.sameSettings($0, saved) } }
+        while storeStatus == .ready, isListed {
             if profileReadiness[saved.id] != nil {
                 // The list can be older than the store while another save
                 // finishes, and a new check can start during this read.
-                guard let stored = try? await profileStore.profile(id: saved.id), stored == saved else { break }
-                if storeStatus == .ready, profiles.contains(saved), profileReadiness[saved.id] != nil {
+                guard let stored = try? await profileStore.profile(id: saved.id), Self.sameSettings(stored, saved) else { break }
+                if storeStatus == .ready, isListed, profileReadiness[saved.id] != nil {
                     return await connect(saved.id, attemptID: attemptID, begun: begun)
                 }
             } else if settledReadinessGeneration == readinessGeneration {

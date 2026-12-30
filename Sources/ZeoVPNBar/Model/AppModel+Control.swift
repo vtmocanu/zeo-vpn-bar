@@ -81,7 +81,9 @@ extension AppModel {
 
     /// An exact profile ID, else an exact display name that only one
     /// profile has.
-    func resolveControlProfile(_ selector: String) -> ControlProfileResolution {
+    func resolveControlProfile(_ selector: String) -> ControlProfileResolution { Self.resolve(selector, in: profiles) }
+
+    nonisolated static func resolve(_ selector: String, in profiles: [VPNProfile]) -> ControlProfileResolution {
         if let id = ProfileID(rawValue: selector), let profile = profiles.first(where: { $0.id == id }) {
             return .found(profile)
         }

@@ -106,14 +106,48 @@ struct AppControlRenameTests {
         }
     }
 
-    @Test("a settings check that was running for the old name runs again")
-    func readinessRunsAgain() async throws {
+    @Test("a settings check that runs during the rename keeps its results")
+    func readinessSurvives() async throws {
+        try await Self.with { h, a, b in
+            let held = HeldWrite()
+            defer { held.release() }
+            let renaming = Task { await h.model.controlRenameProfile(a.id.rawValue, to: "New") { held.stillWanted() } }
+            #expect(await eventually { held.isHeld })
+            // It started with the old name and needs the store, which is held.
+            let checking = Task { await h.model.reloadReadiness() }
+            #expect(await eventually { h.model.settledReadinessGeneration != h.model.readinessGeneration })
+            held.release()
+            #expect(Self.renamed(await renaming.value) != nil)
+            await checking.value
+            #expect(h.model.profileReadiness == [a.id: .ready, b.id: .ready])
+        }
+    }
+
+    @Test("Save and connect that still waits for the settings check connects after a rename")
+    func saveAndConnectSurvives() async throws {
         try await Self.with { h, a, _ in
-            // As while a check runs: a newer one was begun than has ended.
+            // A check that has started and has no result yet.
+            h.model.profileReadiness[a.id] = nil
             h.model.readinessGeneration &+= 1
-            h.model.profileReadiness = [:]
+            let connecting = Task { await h.model.connectOnceChecked(a) }
+            #expect(await eventually { !h.model.readinessWaiters.isEmpty })
             #expect(Self.renamed(await h.model.controlRenameProfile(a.id.rawValue, to: "New")) != nil)
-            #expect(await eventually { h.model.profileReadiness[a.id] == .ready })
+            await h.model.reloadReadiness()
+            guard case .started? = await connecting.value else {
+                Issue.record("no attempt was started")
+                return
+            }
+            await h.model.disconnect(a.id)
+        }
+    }
+
+    @Test("a read of the profiles that ends after a newer one does not bring the old name back")
+    func olderRead() async throws {
+        try await Self.with { h, a, _ in
+            let older = try await h.model.profileStore.listing()
+            #expect(Self.renamed(await h.model.controlRenameProfile(a.id.rawValue, to: "New")) != nil)
+            h.model.showCatalog(older)
+            #expect(h.model.profiles.first?.displayName == "New")
         }
     }
 
@@ -177,6 +211,20 @@ struct AppControlRenameTests {
         }
     }
 
+    @Test("a name that another profile got meanwhile is ambiguous, although the list does not show it yet; the ID still works")
+    func sharedMeanwhile() async throws {
+        try await Self.with { h, a, _ in
+            let twin = try UIFixtures.profile(a.displayName)
+            try await h.model.profileStore.upsert(twin)
+            #expect(!h.model.profiles.contains(twin))
+            let error = Self.refusal(await h.model.controlRenameProfile(a.displayName, to: "New"))
+            #expect(error?.code == .ambiguousProfile)
+            #expect(error?.candidates == [a.id.rawValue, twin.id.rawValue])
+            #expect(try await AppControlCreateTests.persisted(h).contains(a))
+            #expect(Self.renamed(await h.model.controlRenameProfile(a.id.rawValue, to: "New")) != nil)
+        }
+    }
+
     @Test("a tool that stopped waiting before the write leaves the old name")
     func abandonedBeforeTheWrite() async throws {
         try await Self.with { h, a, b in
@@ -198,6 +246,20 @@ struct AppControlRenameTests {
             #expect(Self.refusal(await h.model.controlRenameProfile(a.id.rawValue, to: "New"))?.code == .profileSaveFailed)
             #expect(h.model.renaming.isEmpty)
         }
+    }
+
+    @Test("a write that fails after the new file is in place is possibly done, and the app shows the new name")
+    func failsInPlace() async throws {
+        let a = try UIFixtures.profile(UIFixtures.nameA)
+        let paths = AccFixtures.temporaryPaths()
+        defer { try? FileManager.default.removeItem(at: paths.baseDirectory) }
+        try await AccFixtures.seed(paths, profiles: [a])
+        let writer = AtomicFileWriter { if $0 == .afterRename { throw ProfileStoreError.ioFailure(code: EIO) } }
+        let (_, model) = ClientIdentityUITests.observedModel(paths: paths, store: ProfileStore(paths: paths, migrators: [], writer: writer))
+        await model.start()
+        #expect(Self.refusal(await model.controlRenameProfile(a.id.rawValue, to: "New"))?.code == .profileSaveFailed)
+        #expect(model.profiles.map(\.displayName) == ["New"])
+        #expect(model.renaming.isEmpty)
     }
 
     // MARK: Editors

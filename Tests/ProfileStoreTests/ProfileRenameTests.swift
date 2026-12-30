@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 import VPNCore
 @testable import ProfileStore
@@ -11,10 +12,10 @@ struct ProfileRenameTests {
         let files: StoreFiles
         let store: ProfileStore
 
-        init(_ profiles: VPNProfile...) async throws {
+        init(_ profiles: VPNProfile..., writer: AtomicFileWriter = AtomicFileWriter()) async throws {
             base = FileManager.default.temporaryDirectory.appendingPathComponent("zeovpnbar-rename-\(UUID().uuidString)", isDirectory: true)
             files = StoreFiles(base: base)
-            store = ProfileStore(paths: files.paths)
+            store = ProfileStore(paths: files.paths, migrators: [], writer: writer)
             try await store.load()
             for profile in profiles { try await store.upsert(profile) }
         }
@@ -46,7 +47,7 @@ struct ProfileRenameTests {
         let other = try VPNProfile(displayName: "Other", backend: .openConnect, endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443)])
         let bench = try await Bench(profile, other)
         defer { bench.remove() }
-        let renamed = try await bench.store.rename(profile.id, to: "  Cafe\u{301}  ") { true }
+        let renamed = try await bench.store.rename(profile.id, to: "  Cafe\u{301}  ") { _ in true }
         #expect(renamed?.displayName == "Caf\u{E9}")
         #expect(renamed == (try profile.renamed(to: "Caf\u{E9}")))
         #expect(try await bench.store.profiles() == [try profile.renamed(to: "Caf\u{E9}"), other])
@@ -59,8 +60,44 @@ struct ProfileRenameTests {
         defer { bench.remove() }
         let newer = try Fixtures.profile(endpoints: [("192.0.2.9", 8443)])
         try await bench.store.upsert(newer)
-        let renamed = try await bench.store.rename(newer.id, to: "New") { true }
+        let renamed = try await bench.store.rename(newer.id, to: "New") { _ in true }
         #expect(renamed?.endpoints == newer.endpoints)
+    }
+
+    @Test("after a failed write the store has the name that is on disk, and a later save keeps it", arguments: [true, false])
+    func failedWrite(isInPlace: Bool) async throws {
+        let failing = OSAllocatedUnfairLock(initialState: false)
+        let writer = AtomicFileWriter { phase in
+            if phase == (isInPlace ? .afterRename : .beforeRename), failing.withLock({ $0 }) { throw ProfileStoreError.ioFailure(code: EIO) }
+        }
+        let profile = try Fixtures.profile()
+        let bench = try await Bench(profile, writer: writer)
+        defer { bench.remove() }
+        failing.withLock { $0 = true }
+        await #expect(throws: ProfileStoreError.ioFailure(code: EIO)) { try await bench.store.rename(profile.id, to: "New") { _ in true } }
+        failing.withLock { $0 = false }
+        let name = isInPlace ? "New" : "Work VPN"
+        #expect(try await bench.store.profiles().map(\.displayName) == [name])
+        try await bench.store.upsert(VPNProfile(displayName: "Other", backend: .openConnect, endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443)]))
+        #expect(try await bench.onDisk().map(\.displayName) == [name, "Other"])
+    }
+
+    @Test("the write is admitted with the profiles as they are then, and every change gives a newer listing")
+    func admissionAndRevision() async throws {
+        struct Refused: Error {}
+        let profile = try Fixtures.profile()
+        let bench = try await Bench(profile)
+        defer { bench.remove() }
+        let before = try await bench.store.listing()
+        await #expect(throws: Refused.self) {
+            try await bench.store.rename(profile.id, to: "New") { listed in
+                #expect(listed == [profile])
+                throw Refused()
+            }
+        }
+        #expect(try await bench.store.listing().revision == before.revision)
+        _ = try await bench.store.rename(profile.id, to: "New") { _ in true }
+        #expect(try await bench.store.listing().revision > before.revision)
     }
 
     @Test("a request nobody waits for any more writes nothing")
@@ -69,7 +106,7 @@ struct ProfileRenameTests {
         defer { bench.remove() }
         let before = try bench.files.readProfiles()
         let id = try Fixtures.profile().id
-        #expect(try await bench.store.rename(id, to: "New") { false } == nil)
+        #expect(try await bench.store.rename(id, to: "New") { _ in false } == nil)
         #expect(try bench.files.readProfiles() == before)
         #expect(try await bench.store.profiles().map(\.displayName) == ["Work VPN"])
     }
@@ -82,13 +119,13 @@ struct ProfileRenameTests {
         let before = try bench.files.readProfiles()
         for name in ["", "   ", "a\nb", String(repeating: "a", count: 81), String(repeating: "\u{1F600}", count: 65)] {
             await #expect(throws: VPNProfileValidationError.invalidDisplayName) {
-                try await bench.store.rename(profile.id, to: name) { Issue.record("asked"); return true }
+                try await bench.store.rename(profile.id, to: name) { _ in Issue.record("asked"); return true }
             }
         }
-        await #expect(throws: ProfileStoreError.profileNotFound) { try await bench.store.rename(ProfileID(), to: "New") { true } }
+        await #expect(throws: ProfileStoreError.profileNotFound) { try await bench.store.rename(ProfileID(), to: "New") { _ in true } }
         #expect(try bench.files.readProfiles() == before)
         try await bench.store.deleteProfile(id: profile.id, cleanupSteps: [.credentialSweep(slot: nil, status: .pending)])
-        await #expect(throws: ProfileStoreError.profileDeletionPending) { try await bench.store.rename(profile.id, to: "New") { true } }
+        await #expect(throws: ProfileStoreError.profileDeletionPending) { try await bench.store.rename(profile.id, to: "New") { _ in true } }
     }
 
     @Test("a store that is not loaded, or whose profiles or cleanup records are damaged, refuses")
@@ -97,12 +134,12 @@ struct ProfileRenameTests {
         let bench = try await Bench(profile)
         defer { bench.remove() }
         let fresh = ProfileStore(paths: bench.files.paths)
-        await #expect(throws: ProfileStoreError.notLoaded) { try await fresh.rename(profile.id, to: "New") { true } }
+        await #expect(throws: ProfileStoreError.notLoaded) { try await fresh.rename(profile.id, to: "New") { _ in true } }
         try bench.files.writeManifest(Data("{".utf8))
         try await fresh.load()
-        await #expect(throws: ProfileStoreError.manifestRecoveryRequired) { try await fresh.rename(profile.id, to: "New") { true } }
+        await #expect(throws: ProfileStoreError.manifestRecoveryRequired) { try await fresh.rename(profile.id, to: "New") { _ in true } }
         try bench.files.writeProfiles("{")
         try await fresh.load()
-        await #expect(throws: ProfileStoreError.recoveryRequired) { try await fresh.rename(profile.id, to: "New") { true } }
+        await #expect(throws: ProfileStoreError.recoveryRequired) { try await fresh.rename(profile.id, to: "New") { _ in true } }
     }
 }

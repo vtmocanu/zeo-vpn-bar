@@ -34,8 +34,10 @@ public actor ProfileStore {
 
     private var loaded = false
     private var recovery: RecoveryReport?
-    private(set) var catalog = ProfileCatalog()
-    private(set) var manifest = CleanupManifest()
+    private(set) var catalog = ProfileCatalog() { didSet { revision &+= 1 } }
+    private(set) var manifest = CleanupManifest() { didSet { revision &+= 1 } }
+    /// Advanced by every change of what ``profiles()`` answers from.
+    private var revision: UInt64 = 0
     /// True when the manifest on disk failed to decode; the corrupt file is kept
     /// byte-identical and the in-memory manifest stays empty until recovery.
     private var manifestCorrupt = false
@@ -233,6 +235,12 @@ public actor ProfileStore {
         return catalog.profiles.filter { !tombstoned.contains($0.id.rawValue) }
     }
 
+    /// ``profiles()`` with the order of this read among the others: a higher
+    /// revision is newer.
+    public func listing() throws -> (revision: UInt64, profiles: [VPNProfile]) {
+        (revision, try profiles())
+    }
+
     public func profile(id: ProfileID) throws -> VPNProfile? {
         try profiles().first { $0.id == id }
     }
@@ -263,11 +271,11 @@ public actor ProfileStore {
     }
 
     /// Changes only the name of a profile, on what is stored now. Both stores
-    /// must be ready, so a pending deletion is always known. `isWanted` is
-    /// asked right before the write; if it says no, nothing is written and the
-    /// result is nil.
+    /// must be ready, so a pending deletion is always known. `admit` gets the
+    /// profiles listed at that moment, right before the write; if it says no or
+    /// throws, nothing is written, and after a no the result is nil.
     public func rename(
-        _ id: ProfileID, to displayName: String, ifStill isWanted: @Sendable () -> Bool
+        _ id: ProfileID, to displayName: String, admit: @Sendable ([VPNProfile]) throws -> Bool
     ) throws -> VPNProfile? {
         try requireLoaded()
         try requireReady()
@@ -277,10 +285,23 @@ public actor ProfileStore {
         let renamed = try stored.renamed(to: displayName)
         var next = catalog
         try next.upsert(renamed)
-        guard isWanted() else { return nil }
-        try persistProfiles(next)
+        guard try admit(profiles()) else { return nil }
+        do {
+            try persistProfiles(next)
+        } catch {
+            // The write can fail after the new file is in place. The next save
+            // must not then put the old name back.
+            if primaryHolds(next) { catalog = next }
+            throw error
+        }
         catalog = next
         return renamed
+    }
+
+    private func primaryHolds(_ expected: ProfileCatalog) -> Bool {
+        guard case .data(let data)? = try? POSIXFile.read(at: paths.profilesFile, cap: ProfileStoreLimits.maximumProfilesFileBytes),
+              case .success(let found) = ProfilesCodec.decodeStrict(data) else { return false }
+        return found == expected
     }
 
     /// Deletes a profile tombstone-first: the cleanup entry is persisted (and
