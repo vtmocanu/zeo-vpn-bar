@@ -68,7 +68,7 @@ struct TunnelCheckTests {
         let check = try Self.connect()
         await runner.use([check])
         await runner.use(.usable(try Self.path()), for: Self.profile)
-        #expect(try CheckRunnerTests.finished(await runner.run(check)).observation == .connected)
+        #expect(try CheckRunnerTests.finished(await runner.run(check)).observation == .connected(address("192.0.2.1")))
         await runner.stop()
     }
 
