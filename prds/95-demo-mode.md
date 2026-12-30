@@ -42,7 +42,7 @@ Acceptance examples:
 | Work VPN | Connected, with interface and address |
 | Client Portal | Waits for an answer to the server's question |
 | Staging | Needs a password |
-| Lab | Connected; its routes overlap with those of Work VPN |
+| Lab | Connected; its routes overlap with those of Work VPN, until one of them is switched off in the example |
 | Office | Failed: the server's certificate is not the expected one |
 | Data Centre | Not connected; Connect works and asks for nothing |
 | Backup Site | Not connected; not shown in the popover while idle |

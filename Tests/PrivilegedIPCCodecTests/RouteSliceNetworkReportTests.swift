@@ -112,7 +112,7 @@ struct RouteSliceNetworkReportTests {
                       .init(prefix: prefix("198.51.100.128/25"), reason: .takeoverFailed)],
             skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: .takeoverFailed)
         let bytes = String(decoding: CanonicalJSONWriter.data(from: EngineNetworkReportCodec.payload(network)), as: UTF8.self)
-        #expect(bytes == #"{"dns":null,"dnsDomainsNotApplied":0,"dnsServersNotApplied":0,"failure":"takeoverFailed","installedRouteCount":1,"#
+        #expect(bytes == #"{"dns":null,"dnsDomainsNotApplied":0,"dnsServersNotApplied":0,"failure":"takeoverFailed","installedRouteCount":1,"leftOutRoutes":[],"#
             + #""protectionRouteCount":0,"retainedProtectionCount":0,"reusedHostRouteCount":0,"#
             + #""skipped":[{"owner":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","prefix":"198.51.100.0/24","reason":"ownedByOtherProfile"},"#
             + #"{"prefix":"203.0.113.0/24","reason":"foreignRoute"},{"prefix":"198.51.100.128/25","reason":"takeoverFailed"}],"#
@@ -364,6 +364,29 @@ struct RouteSliceNetworkReportTests {
         for bad in [missing, upper, nilUUID, null, other, failed, extra] { #expect(EngineNetworkReportCodec.decode(with(bad)) == nil) }
     }
 
+    @Test("leftOutRoutes round-trips in address order; repeated, unordered, too many or non-canonical ranges are refused")
+    func leftOutRoutes() throws {
+        func with(_ routes: [IPPrefix]) throws -> EngineNetworkReport {
+            try EngineNetworkReport(installedRouteCount: 0, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0,
+                                    skipped: [], skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: nil,
+                                    leftOutRoutes: routes)
+        }
+        let routes = [prefix("192.0.2.0/24"), prefix("198.51.100.0/24"), prefix("2001:db8::/32")]
+        let network = try with(routes)
+        #expect(network.leftOutRoutes == routes)
+        #expect(EngineNetworkReportCodec.decode(EngineNetworkReportCodec.payload(network)) == network)
+        #expect(throws: (any Error).self) { try with(routes.reversed()) }
+        #expect(throws: (any Error).self) { try with([routes[0], routes[0]]) }
+        #expect(throws: (any Error).self) { try with((0..<65).map { prefix("198.51.100.\($0)/32") }) }
+        guard case .object(var members) = EngineNetworkReportCodec.payload(network) else { Issue.record("not an object"); return }
+        for bad in [JSONValue.null, .array([.string("192.0.2.1/24")]), .array([.number("1")]), .array([.string("198.51.100.0/24"), .string("192.0.2.0/24")])] {
+            members["leftOutRoutes"] = bad
+            #expect(EngineNetworkReportCodec.decode(.object(members)) == nil)
+        }
+        members.removeValue(forKey: "leftOutRoutes")
+        #expect(EngineNetworkReportCodec.decode(.object(members)) == nil)
+    }
+
     @Test("a maximal status (metadata, diagnostics and network) encodes and decodes within the unchanged frame limits")
     func maximalFrame() throws {
         let v4 = (0..<EngineNetworkMetadata.maximumPrefixesPerList).map { prefix("198.51.\($0).0/24") }
@@ -398,7 +421,11 @@ struct RouteSliceNetworkReportTests {
             dnsSkippedDomains: domains.map { .init(domain: $0, reason: .requiresVPNWideDNS) },
             // M3 D3c: the longest diagnosis, every reason and count at its bound.
             dnsDiagnosis: try diagnosis(.activationRevoked, graded: 1_024, misses: 1_024, ungraded: 1_024,
-                                        lastPoll: .failed(EngineNetworkReport.DNSDiagnosis.ReadinessReason.allCases)))
+                                        lastPoll: .failed(EngineNetworkReport.DNSDiagnosis.ReadinessReason.allCases)),
+            // M4: as many ranges left out as a profile holds, at their longest.
+            leftOutRoutes: (0..<NetworkPolicy.maximumExcludedRoutes).map {
+                prefix("2001:db8:ffff:ffff:ffff:ffff:ffff:\(String(0xff00 + $0, radix: 16))/128")
+            })
         let result = try EngineStatusResult(engineState: .exited, interfaceName: TunnelInterfaceName(rawValue: "utun1023"), metadata: metadata,
                                             exitReason: .engineExited, diagnostics: diagnostics, network: network)
         let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion

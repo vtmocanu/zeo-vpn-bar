@@ -48,6 +48,10 @@ enum RouteSlicePlan {
     struct Input: Sendable {
         let leaseID: LeaseID
         let metadata: EngineNetworkMetadata
+        /// The ranges the user leaves out, fixed when the attempt started.
+        /// Kept apart from the gateway's own facts in `metadata`, and without
+        /// a default: no plan may forget them.
+        let leftOutRoutes: [IPPrefix]
         let tunnelIndex: UInt32
         /// Every helper tunnel, including retained or stale ones; contains
         /// `tunnelIndex`.
@@ -123,7 +127,7 @@ enum RouteSlicePlan {
         let decisions: [RoutePreprocessing.Decision]
         do {
             decisions = try RoutePreprocessing.preprocess(
-                includes: includes, excludes: metadata.ipv4SplitExclude + metadata.ipv6SplitExclude,
+                includes: includes, excludes: LeftOutRoutes.excludes(metadata, leftOut: input.leftOutRoutes),
                 families: .init(ipv4: metadata.ipv4 != nil, ipv6: metadata.ipv6 != nil),
                 tunnelHosts: input.helperTunnelHosts, localNetworks: localNetworks, workLimit: preprocessingWorkLimit)
         } catch { throw .limitExceeded }
@@ -135,6 +139,14 @@ enum RouteSlicePlan {
             // Different includes can leave identical fragments: keep the first.
             for route in decision.routes where seen.insert(route).inserted { candidates.append(route) }
         }
+        /// Cutting a range out of a wide route makes several, which can push
+        /// routes the user kept over the cap. Dropping those would send their
+        /// addresses outside the VPN, so a plan with user ranges is refused
+        /// when anything is over the cap.
+        func checked(_ plan: Plan) throws(Refusal) -> Plan {
+            guard input.leftOutRoutes.isEmpty || !plan.skipped.contains(where: { $0.reason == .overCap }) else { throw .limitExceeded }
+            return plan
+        }
 
         // 2. Protection of the gateway and covered system resolvers.
         let rows = KernelRouteSnapshot.routes(kernelRoutes)
@@ -143,10 +155,10 @@ enum RouteSlicePlan {
         do { budget = try .init(limit: operationLimit) } catch { throw .invalidInput }
         let owned = try helperOwnedRowIDs(kernelRoutes, rows: rows, requests: requests, budget: &budget)
         if let context = input.crossLease {
-            return try crossLeasePlan(
+            return try checked(crossLeasePlan(
                 input, context: context, candidates: candidates, skipped: skipped,
                 facts: .init(kernelRoutes: kernelRoutes, rows: rows, owned: owned, resolvers: resolvers),
-                cap: cap, helperRouteLimit: helperRouteLimit, budget: &budget)
+                cap: cap, helperRouteLimit: helperRouteLimit, budget: &budget))
         }
         let snapshot = ProtectedRouteModel.Snapshot(
             routes: rows, helperOwnedRouteIDs: owned, helperTunnelInterfaces: input.helperTunnelInterfaces,
@@ -177,8 +189,8 @@ enum RouteSlicePlan {
             throw protections.count > LeaseJournalSnapshot.maximumProtectionRoutesPerEngine ? .tooManyProtections : .invalidInput
         }
         let tunnelRoutes = capped.map { RouteRequest(prefix: $0, gateway: .link(index: input.tunnelIndex), interfaceIndex: input.tunnelIndex, scoped: false) }
-        return Plan(outcome: .planned, tunnelRoutes: tunnelRoutes, protections: protections, reusedHostRoutes: reused, skipped: skipped,
-                    dnsServersNotApplied: dnsServers, dnsDomainsNotApplied: dnsDomains)
+        return try checked(Plan(outcome: .planned, tunnelRoutes: tunnelRoutes, protections: protections, reusedHostRoutes: reused, skipped: skipped,
+                                dnsServersNotApplied: dnsServers, dnsDomainsNotApplied: dnsDomains))
     }
 
     /// Each journaled record as the journal would validate it (one record at

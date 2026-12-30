@@ -29,8 +29,8 @@ private func metadata(v4: [String] = [], v4Exclude: [String] = [], v6: [String] 
 private func input(_ metadata: EngineNetworkMetadata, routes: [KernelRoute]? = [defaultV4, defaultV6], lans: [IPPrefix]? = [],
                    resolvers: [IPAddressLiteral]? = [], journaled: [LeaseJournalSnapshot.ProtectionRoute] = [],
                    hosts: [IPAddressLiteral] = [address("198.51.100.200"), address("2001:db8:9::2")],
-                   tunnel: UInt32 = 9, helperTunnels: Set<UInt32> = [9]) -> RouteSlicePlan.Input {
-    .init(leaseID: syntheticLeaseID(1), metadata: metadata, tunnelIndex: tunnel, helperTunnelInterfaces: helperTunnels, helperTunnelHosts: hosts,
+                   tunnel: UInt32 = 9, helperTunnels: Set<UInt32> = [9], leftOut: [String] = []) -> RouteSlicePlan.Input {
+    .init(leaseID: syntheticLeaseID(1), metadata: metadata, leftOutRoutes: leftOut.map(prefix), tunnelIndex: tunnel, helperTunnelInterfaces: helperTunnels, helperTunnelHosts: hosts,
           localNetworks: lans, systemResolvers: resolvers, kernelRoutes: routes, journaledProtections: journaled)
 }
 

@@ -192,7 +192,7 @@ extension WireEnvelopeCodec {
             return secrets.anyPresent() ? refused(.invalidRequest) : .generic(frame)
         case .known:
             do {
-                let request = try decodeEngineStart(frame.payload, secrets: secrets)
+                let request = try decodeEngineStart(frame.payload, protocolVersion: frame.protocolVersion, secrets: secrets)
                 return .engineStart(
                     EngineStartFrame(requestID: frame.requestID, protocolVersion: frame.protocolVersion, request: request)
                 )
@@ -209,10 +209,11 @@ extension WireEnvelopeCodec {
     /// (`invalidArgument`).
     private static func decodeEngineStart(
         _ payload: JSONValue,
+        protocolVersion: UInt16,
         secrets: consuming RequestSecrets
     ) throws -> EngineStartRequest {
         guard case .object(let members) = payload,
-              let expected = PrivilegedIPCOperation.engineStart.requestPayloadKeys,
+              let expected = PrivilegedIPCOperation.engineStart.requestPayloadKeys(protocolVersion: protocolVersion),
               Set(members.keys).union(secrets.presentKeys()) == Set(expected)
         else {
             throw CodecSemanticError(.invalidRequest)
@@ -231,6 +232,14 @@ extension WireEnvelopeCodec {
         let urlText = try text("connectURL")
         let gatewayText = try text("gatewayAddress")
         let pinText = try text("serverPin")
+        var excludedTexts: [String] = []
+        if let value = members["excludedRoutes"] {
+            guard case .array(let elements) = value else { throw CodecSemanticError(.invalidRequest) }
+            for element in elements {
+                guard let text = CodecScalars.string(from: element) else { throw CodecSemanticError(.invalidRequest) }
+                excludedTexts.append(text)
+            }
+        }
         guard secrets.cookiePresence == .string,
               secrets.passphrasePresence == .string || secrets.passphrasePresence == .null,
               secrets.pkcs12Presence == .array || secrets.pkcs12Presence == .null,
@@ -250,6 +259,8 @@ extension WireEnvelopeCodec {
         else {
             throw CodecSemanticError(.invalidArgument)
         }
+        let excludedRoutes = excludedTexts.compactMap(IPPrefix.init(rawValue:))
+        guard excludedRoutes.count == excludedTexts.count else { throw CodecSemanticError(.invalidArgument) }
         let capability: LeaseCapability
         do {
             capability = try LeaseCapability(
@@ -287,7 +298,8 @@ extension WireEnvelopeCodec {
                 gatewayAddress: gatewayAddress,
                 serverPin: serverPin,
                 cookie: cookie,
-                clientIdentity: identity.take()
+                clientIdentity: identity.take(),
+                excludedRoutes: excludedRoutes
             )
         } catch {
             throw CodecSemanticError(.invalidArgument)

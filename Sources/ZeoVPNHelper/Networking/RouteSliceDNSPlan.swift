@@ -58,6 +58,8 @@ enum RouteSliceDNSPlan {
 
     struct Input: Sendable {
         let metadata: EngineNetworkMetadata
+        /// As in `RouteSlicePlan.Input`: a server in one of them is not used.
+        let leftOutRoutes: [IPPrefix]
         let tunnelIndex: UInt32
         /// The tunnel routes the lease installs (planned, or actually
         /// installed after conflicts and skips).
@@ -106,7 +108,7 @@ enum RouteSliceDNSPlan {
 
     static func make(_ input: Input) throws(Refusal) -> Plan {
         let metadata = input.metadata
-        // Server routes use the pushed excludes, so truncated routes refuse
+        // Server routes use the excludes, so truncated routes refuse
         // too. Only an extra search suffix (never used: search domains are
         // user-specified) leaves the DNS input complete.
         guard metadata.overflow.subtracting(.searchDomains).isEmpty else { throw .invalidInput }
@@ -141,7 +143,7 @@ enum RouteSliceDNSPlan {
         do {
             local = try DNSCandidateSelection.select(
                 servers: metadata.dnsServers, families: .init(ipv4: metadata.ipv4 != nil, ipv6: metadata.ipv6 != nil),
-                systemResolvers: input.systemResolvers, excludes: metadata.ipv4SplitExclude + metadata.ipv6SplitExclude,
+                systemResolvers: input.systemResolvers, excludes: LeftOutRoutes.excludes(metadata, leftOut: input.leftOutRoutes),
                 localNetworks: input.localNetworks, inputLimit: RouteSlicePlan.preprocessingWorkLimit)
         } catch { throw .invalidInput }
         var skipped = local.rejected.map { SkippedServer(server: $0.server, reason: reason($0.reason)) }
