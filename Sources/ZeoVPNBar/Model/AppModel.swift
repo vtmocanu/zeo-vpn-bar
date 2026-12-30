@@ -70,6 +70,8 @@ final class AppModel {
     var settledSidebar: SettledSidebar?
     /// The last read of the profiles succeeded.
     @ObservationIgnored var catalogIsCurrent = false
+    /// The store's revision of the last answer about the profiles that counted.
+    @ObservationIgnored var catalogRevision: UInt64 = 0
     /// Reads of the pending deletions: begun, and the latest one shown.
     @ObservationIgnored var cleanupReadsBegun: UInt64 = 0
     @ObservationIgnored var cleanupReadShown: UInt64 = 0
@@ -127,6 +129,12 @@ final class AppModel {
     /// Held through identity persistence and cleanup, independently of queries.
     var identitySaves: Set<ProfileID> = []
     var identityCleanupFailures: [ClientIdentityID: UIMessage] = [:]
+
+    /// Every editor made and not yet gone; see ``isBeingEdited(_:)``.
+    @ObservationIgnored var openEditors: [OpenEditor] = []
+    /// Profiles whose new name is being saved for `zeovpn profile rename`. No
+    /// editor opens for them: it would show, and later save, the old name.
+    var renaming: Set<ProfileID> = []
 
     // MARK: Client certificates
 

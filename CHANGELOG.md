@@ -43,6 +43,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 - First-run setup: without profiles, the main window shows three steps with their real state: install the helper, add your first VPN (GlobalProtect or AnyConnect compatible), and connect from the menu bar. See [Usage](docs/usage.md#first-run).
 - Helper page and storage recovery: Helper in the sidebar opens a page with the privileged helper's state, what it means and the next step; it replaces the lines above every profile. A profile's page mentions the helper only while it prevents connecting. Damaged or unreadable storage is shown as one block per problem, with the same actions as before. See [Usage](docs/usage.md).
 - Checks that you define for this Mac: look a name up, ask a resolver, or open a connection, with an optional expected result and an optional schedule. They run without privileges and change nothing. See [Usage](docs/usage.md#checks).
+- `zeovpn profile rename [--json] PROFILE NEW-NAME` changes a profile's name and nothing else, also while it is connected. It is refused while the profile is open in the editor. See [Usage](docs/usage.md#command-line).
 
 ### Changed
 

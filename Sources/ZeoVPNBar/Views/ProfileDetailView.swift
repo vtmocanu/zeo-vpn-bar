@@ -75,7 +75,7 @@ struct ProfileDetailView: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 Button("Edit…", action: onEdit)
-                    .disabled(model.profileEditingBlock != nil)
+                    .disabled(model.profileEditingBlock != nil || model.renaming.contains(profile.id))
             }
             Text(verbatim: ProfileSummary.text(profile))
                 .foregroundStyle(.secondary)
