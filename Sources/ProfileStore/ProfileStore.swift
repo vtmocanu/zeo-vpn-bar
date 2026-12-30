@@ -583,7 +583,7 @@ public actor ProfileStore {
         }
 
         do {
-            try writeManifest(restored)
+            try writeManifest(restored, over: damaged)
         } catch {
             // It can fail after the good file is in place.
             try? readCorruptManifestAgain()
@@ -716,7 +716,7 @@ public actor ProfileStore {
 
         pendingMigrationBackup = false
         do {
-            try writeProfiles(restored)
+            try writeProfiles(restored, over: damaged)
         } catch {
             // It can fail after the good file is in place.
             try? readCorruptProfilesAgain()
@@ -828,7 +828,9 @@ public actor ProfileStore {
         return WriteFailure(cause: cause, outcome: nil)
     }
 
-    private func writeProfiles(_ catalog: ProfileCatalog) throws {
+    /// With `damaged`, fails if the file holds something else just before it is
+    /// replaced: another copy of the app, or a person, may have repaired it.
+    private func writeProfiles(_ catalog: ProfileCatalog, over damaged: POSIXFile.ReadOutcome? = nil) throws {
         let data = try ProfilesCodec.encode(catalog)
         try writer.writeAtomically(
             data,
@@ -838,7 +840,9 @@ public actor ProfileStore {
             preserveExistingPrimaryAsBackup: pendingMigrationBackup,
             readCap: ProfileStoreLimits.maximumProfilesFileBytes,
             verify: { written in
-                guard case .success(let decoded) = ProfilesCodec.decodeStrict(written), decoded == catalog else {
+                guard case .success(let decoded) = ProfilesCodec.decodeStrict(written), decoded == catalog,
+                      try damaged == nil || readProfilesFile() == damaged
+                else {
                     throw ProfileStoreError.writeVerificationFailed
                 }
             }
@@ -846,7 +850,8 @@ public actor ProfileStore {
         pendingMigrationBackup = false
     }
 
-    private func writeManifest(_ manifest: CleanupManifest) throws {
+    /// `damaged` as in ``writeProfiles(_:over:)``.
+    private func writeManifest(_ manifest: CleanupManifest, over damaged: POSIXFile.ReadOutcome? = nil) throws {
         let data = try CleanupManifestCodec.encode(manifest)
         try writer.writeAtomically(
             data,
@@ -856,7 +861,9 @@ public actor ProfileStore {
             preserveExistingPrimaryAsBackup: false,
             readCap: ProfileStoreLimits.maximumManifestFileBytes,
             verify: { written in
-                guard let decoded = try? CleanupManifestCodec.decode(written), decoded == manifest else {
+                guard let decoded = try? CleanupManifestCodec.decode(written), decoded == manifest,
+                      try damaged == nil || readManifestFile() == damaged
+                else {
                     throw ProfileStoreError.writeVerificationFailed
                 }
             }

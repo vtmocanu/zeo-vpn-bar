@@ -87,6 +87,21 @@ struct ProfileCheckRestoreTests {
         #expect(try await store.leaseIntents().map(\.operation) == [operation])
     }
 
+    @Test("a file that was repaired while the restore prepared its own is used, not replaced")
+    func repairedMeanwhile() async throws {
+        _ = try await damaged([])
+        let repaired = ProfileStore(paths: StoreFiles(base: Fixtures.makeBase()).paths)
+        try await repaired.load()
+        try await repaired.upsert(Fixtures.profile(id: Fixtures.idB, name: "Repaired"))
+        let good = try Data(contentsOf: repaired.paths.profilesFile)
+        let file = files.paths.profilesFile
+        let store = ProfileStore(paths: files.paths, migrators: [], writer: AtomicFileWriter { if $0 == .afterTempWrite { try good.write(to: file) } })
+        try await store.load()
+        try await store.restoreFromValidatedBackup(clearing: CheckStore(paths: files.paths))
+        #expect(try await store.profiles().map(\.displayName) == ["Repaired"])
+        #expect(try files.readProfiles() == good)
+    }
+
     @Test("a damaged file that is gone by now is restored, not taken for an empty list")
     func missingFile() async throws {
         let (store, _) = try await damaged([])
