@@ -82,7 +82,11 @@ func readBytes(
     switch consume outcome {
     case .found(let found):
         return found.withUnsafeBytes { Array($0) }
-    case .absent, .savedForOtherServer, .savedWithoutServer:
+    case .absent:
+        return nil
+    case .savedForOtherServer:
+        return nil
+    case .savedWithoutServer:
         return nil
     case .waitingForCredentialAccess:
         return nil

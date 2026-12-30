@@ -224,10 +224,21 @@ struct UIHarness {
 
     /// Saves a remembered secret straight into the Keychain double.
     func saveCredential(_ text: String, profileID: ProfileID, slot: CredentialSlotID) async throws {
-        let profile = try #require(try await model.profileStore.profile(id: profileID))
+        let profile = try #require(try await storedProfile(profileID))
         let descriptor = try CredentialSlotDescriptor(id: slot, kind: .password, persistencePolicy: .allowed, label: "Secret")
         try await credentialStore.save(profileID: profileID, descriptor: descriptor, binding: CredentialBinding(profile: profile),
                                        secret: SecretBytes(copying: Array(text.utf8)))
+    }
+
+    /// Also before the model has started, when its own store is not loaded yet.
+    private func storedProfile(_ id: ProfileID) async throws -> VPNProfile? {
+        do {
+            return try await model.profileStore.profile(id: id)
+        } catch ProfileStoreError.notLoaded {
+            let store = ProfileStore(paths: paths)
+            try await store.load()
+            return try await store.profile(id: id)
+        }
     }
 
     /// The model's mirrored state for a profile.
