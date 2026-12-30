@@ -64,6 +64,24 @@ struct TunnelStatusTests {
         try await world.close()
     }
 
+    @Test func metadataPrecedesTheFirstTunnelUpFromAnUpStatus() async throws {
+        let fixture = try DriverFixture.shared.get()
+        let world = try await SessionWorld.make(launcher: fixture.scripted)
+        await world.start()
+        do {
+            try #require(await eventually { world.recorder.kinds.contains { if case .tunnelUp = $0 { true } else { false } } })
+            let events = world.recorder.kinds
+            let up = try #require(events.firstIndex { if case .tunnelUp = $0 { true } else { false } })
+            let metadata = try #require(events.firstIndex { if case .metadataReceived = $0 { true } else { false } })
+            #expect(metadata < up)
+            #expect(events.filter { if case .tunnelUp = $0 { true } else { false } }.count == 1)
+            try await world.close()
+        } catch {
+            try await world.close()
+            throw error
+        }
+    }
+
     @Test func duplicateStatusIsQuietAndReconnectRecoveryPublishesMetadataAgain() async throws {
         let fixture = try DriverFixture.shared.get()
         let world = try await SessionWorld.make(launcher: fixture.scripted)

@@ -10,7 +10,7 @@ private func elapsedSeconds(since start: ContinuousClock.Instant) -> Double {
 }
 
 /// Logs in, opens the tunnel and returns the client holding it.
-private func openTunnel(_ harness: LiveHarness) throws -> LiveTestClient? {
+func openTunnel(_ harness: LiveHarness) throws -> LiveTestClient? {
     guard let token = try login(harness.port)?.sessionToken else { return nil }
     let client = try LiveTestClient(port: harness.port)
     try client.send(connectRequest(token: token))
@@ -100,6 +100,46 @@ struct LiveSlotBTests {
         #expect(client.send(LiveCSTPHeader.encode(.disconnect, length: 1) + [0xb0]) == 0)
         #expect(client.closedByServer())
         #expect(harness.stop() == .requested)
+    }
+}
+
+@Suite("Live fixture: pushed DNS", .serialized, .offCooperativePool, .timeLimit(.minutes(2)))
+struct LiveSlotDNSTests {
+    @Test func slotAWithPushDNSSendsItsServerAndSplitDomain() throws {
+        let harness = try LiveHarness(slot: LiveSlotConfiguration.slotA.pushingDNS())
+        let form = try #require(try exchange(harness.port, post(initBody)))
+        let cookie = try #require(form.loginCookie)
+        let complete = try #require(try exchange(harness.port, post(replyBody(username: "fixture-user", password: "fixture-password"), cookie: cookie)))
+        let token = try #require(complete.sessionToken)
+        let client = try LiveTestClient(port: harness.port)
+        try client.send(connectRequest(token: token))
+        var head: [UInt8] = []
+        while !head.suffix(4).elementsEqual(Array("\r\n\r\n".utf8)) { head += try #require(client.receive(max: 1)) }
+        let lines = try #require(HTTPResponse(head)).head.components(separatedBy: "\r\n")
+        #expect(lines.filter { $0.hasPrefix("X-CSTP-DNS") } == ["X-CSTP-DNS: 192.0.2.53"])
+        #expect(lines.filter { $0.hasPrefix("X-CSTP-Split-DNS") } == ["X-CSTP-Split-DNS: a.fixture.test"])
+        #expect(lines.filter { $0.hasPrefix("X-CSTP-Split-Include:") } == ["X-CSTP-Split-Include: 192.0.2.0/255.255.255.0"])
+        #expect(!lines.contains { $0.hasPrefix("X-CSTP-Default-Domain") })
+        #expect(client.send(LiveCSTPHeader.encode(.disconnect, length: 1) + [0xb0]) == 0)
+        #expect(harness.stop() == .requested)
+    }
+
+    @Test func eachPushedServerLiesInItsSlotsSplitAndAvoidsTheSlotAddress() {
+        for slot in LiveGatewayMain.slots {
+            let dns = try? #require(slot.pushingDNS().dns)
+            #expect(dns?.server.hasPrefix(String(slot.address.split(separator: ".").prefix(3).joined(separator: ".")) + ".") == true)
+            #expect(dns?.server != slot.address && dns?.domain.hasSuffix(".test") == true)
+            #expect(slot.dns == nil)
+        }
+    }
+
+    @Test func aReadyLineWithDNSNamesTheServerAndDomain() {
+        let pin = "pin-sha256:" + String(repeating: "A", count: 43) + "="
+        let dns = LiveSlotConfiguration.pushedDNS["B"]
+        #expect(LiveGatewayOutput.readyLine(slot: "B", port: 18444, pin: pin, dns: dns)
+            == "{\"dnsDomains\":[\"b.fixture.test\"],\"dnsServers\":[\"198.51.100.53\"],\"event\":\"ready\",\"pin\":\"\(pin)\",\"port\":18444,\"slot\":\"B\"}")
+        #expect(LiveGatewayOutput.readyLine(slot: "B", port: 18444, pin: pin)
+            == "{\"event\":\"ready\",\"pin\":\"\(pin)\",\"port\":18444,\"slot\":\"B\"}")
     }
 }
 
@@ -324,12 +364,15 @@ struct LiveSlotServerTests {
         let holder = try LiveTestClient(port: harness.port)
         var competitors: [Int32] = []
         defer { competitors.forEach { close($0) } }
-        for _ in 0..<10 {
-            let descriptor = live_gateway_tcp_connect(harness.port, 1_000)
-            if descriptor >= 0 { competitors.append(descriptor) }
+        // One competitor at a time, each accepted before the next, so a
+        // loaded host never meets a full listen queue. Setup is bounded.
+        try #require(eventually(seconds: 5) { harness.server.attempts == 1 }, "the holder was not accepted")
+        for index in 1...10 {
+            let descriptor = live_gateway_tcp_connect(harness.port, 2_000)
+            try #require(descriptor >= 0, "competitor \(index) did not connect: errno \(-descriptor)")
+            competitors.append(descriptor)
+            try #require(eventually(seconds: 5) { harness.server.attempts == index + 1 }, "competitor \(index) was not accepted")
         }
-        #expect(competitors.count == 10)
-        #expect(eventually(seconds: 5) { harness.server.attempts == 11 })
         let start = ContinuousClock.now
         #expect(harness.stop() == .requested)
         #expect(elapsedSeconds(since: start) < 2)

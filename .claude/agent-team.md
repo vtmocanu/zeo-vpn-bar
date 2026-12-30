@@ -323,7 +323,7 @@ Every command lives in `Taskfile.yml`; name targets here, never command lines. R
 - release build: `task build:release` (`swift build -c release`; type-checks the signed-path code; CI job `swiftpm-release`)
 - toolchain record: `task toolchain:version` (CI logs `swift --version` and `xcodebuild -version` in every macOS job; CI is pinned to `macos-26` with Xcode 26.5; the package floor is `swift-tools-version: 6.3`)
 - test: `task test` (Swift Testing)
-- thread sanitizer: `task test:tsan` (red with a ThreadSanitizer report = real race: fix it, never retry; red without one = a 30 s readiness wait timed out under host load: investigate, one rerun at most, say so; PRD #3 M7 A5 raised the shared waits from 5 s)
+- thread sanitizer: `task test:tsan` (launch-shim suite then its exact complement in separate sanitized processes; red with a ThreadSanitizer report = real race: fix it, never retry; without one, diagnose readiness timeouts or sanitizer/process stalls rather than assuming a cause, one diagnosed rerun at most, say so; PRD #3 M7 A5 raised the shared waits from 5 s)
 - live-lane compile: `task build:live-xpc` (type check only, never run)
 - move-only secrets: `task check:move-only-secrets`
 - forged removal evidence: `task check:forged-removal`
@@ -342,7 +342,7 @@ Every command lives in `Taskfile.yml`; name targets here, never command lines. R
 - dead code: none (gap)
 - coverage: none (gap)
 - signed fixture: Apple Development may validate requirements, flags, entitlements, and future non-daemon XPC only; no debugger attachment
-- live daemon integration: explicit signed local task; registration, trusted health, Keychain read/query and one AnyConnect tunnel/teardown measured; concurrent profiles, Remember and remaining negative/dedicated-account controls untested; distribution notarization separate, never substitute ad hoc signing
+- live daemon integration: explicit signed local task; registration, trusted health, Keychain read/query, concurrent GlobalProtect/AnyConnect tunnels and sequential independent teardown measured. Earlier Remember failed with `-34018`; app-only provisioning is implemented at combined DNS-branch commit `7782a13`. The user reported successful Remember, retrieval across app relaunch, and Forget for one GlobalProtect login credential only, not an independent Keychain item query or OSStatus measurement. See the canonical [dated evidence and gaps](../docs/live-helper-verification.md#provisioned-login-credential-lifecycle-2026-10-15). Certificate-passphrase saving, locked access, replacement/update, failure/retry recovery, reverse disconnect order, remaining negative/dedicated-account controls, other OS and distribution acceptance stay unverified live. The seven-day profile expires `2026-10-22T10:27:29Z` and needs renewal. Future work uses `feature/prd-4-split-routing-and-scoped-dns` in `../zeo-vpn-bar-prd-4`, not the old live-helper worktree; no main merge or push is implied. PRD #4's approved harness remains root-measurement PENDING; production DNS/routes are not implemented. Distribution notarization is separate, never substitute ad hoc signing
 - pre-commit: none (gap) in the tracked repository
 - long-running: `task gate` (~16 min measured), `task test:private-content-scanner` (about 2-4 min, load-dependent)
 

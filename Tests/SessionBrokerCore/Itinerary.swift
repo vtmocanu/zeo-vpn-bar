@@ -22,6 +22,14 @@ public enum WaitPurpose: String, Sendable {
     case fixtureChecks = "fixture-checks"
 }
 
+/// The scoped-DNS fixture case's own steps (PRD #4 M3 D2c-3).
+public enum FixtureAction: String, Sendable {
+    case start = "fixture-start"
+    case activateDNS = "fixture-dns-activate"
+    case withdrawDNS = "fixture-dns-withdraw"
+    case stop = "fixture-stop"
+}
+
 /// One root step of a session, in the order the broker enforces.
 public enum SessionStep: Equatable, Sendable {
     case quiescence(QuiescencePoint)
@@ -30,6 +38,7 @@ public enum SessionStep: Equatable, Sendable {
     case verifyLane(LaneInvocation)
     case snapshot(Baseline)
     case wait(WaitPurpose)
+    case fixture(FixtureAction)
     case cleanup
 
     /// The token a `next` command names. Unique within an itinerary.
@@ -41,6 +50,7 @@ public enum SessionStep: Equatable, Sendable {
         case .verifyLane(let lane): return "verify-" + lane.id
         case .snapshot(let b): return "snapshot-" + b.tokenSuffix
         case .wait(let purpose): return "wait-" + purpose.rawValue
+        case .fixture(let action): return action.rawValue
         case .cleanup: return "cleanup"
         }
     }
@@ -56,7 +66,7 @@ public enum SessionStep: Equatable, Sendable {
         case .takeBaseline(let b), .snapshot(let b): return .baseline(b)
         case .lane, .verifyLane: return .baseline(.root)
         case .quiescence(.app), .wait(.appAndHelperInstall): return .none
-        case .quiescence(.final), .wait(.fixtureChecks): return .baseline(.app)
+        case .quiescence(.final), .wait(.fixtureChecks), .fixture: return .baseline(.app)
         // `next cleanup` is accepted only after the final snapshot.
         case .cleanup: return .baseline(.app)
         }
@@ -98,7 +108,13 @@ public struct Itinerary: Equatable, Sendable {
         steps.append(.wait(.appAndHelperInstall))
         steps.append(.quiescence(.app))
         steps.append(.takeBaseline(.app))
-        if manifest.phases == .all { steps.append(.wait(.fixtureChecks)) }
+        if manifest.phases == .all {
+            if manifest.fixtureDNS != nil {
+                steps += [.fixture(.start), .fixture(.activateDNS), .wait(.fixtureChecks), .fixture(.withdrawDNS), .fixture(.stop)]
+            } else {
+                steps.append(.wait(.fixtureChecks))
+            }
+        }
         steps.append(.quiescence(.final))
         steps.append(.snapshot(.app))
         steps.append(.cleanup)

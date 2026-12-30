@@ -17,6 +17,19 @@ open DerivedData/Build/Products/Development/ZeoVPNBar.app
 
 `open` hands launch to LaunchServices and does not attach to your terminal's stdio, and the app itself writes no console, stdio, or log output by design. If the icon still does not appear, check Console.app for a crash report instead.
 
+## The menu bar icon disappears when a VPN connects
+
+The icon gets wider while profiles are connected or connecting, because it shows their letters. When the menu bar has no room, for example beside a camera housing or with many other icons, macOS or a menu bar manager can hide it. The connection is not affected, and the app is not told that its icon is hidden.
+
+You can still see and end connections from a terminal, with the tool inside the app bundle:
+
+```bash
+ZeoVPNBar.app/Contents/Helpers/zeovpn status
+ZeoVPNBar.app/Contents/Helpers/zeovpn disconnect "Profile A"
+```
+
+To bring the icon back, make room in the menu bar: quit or hide other menu bar apps, or switch to an app with fewer menus. The icon is as narrow as before once nothing is connected or connecting.
+
 ## The package does not build
 
 Confirm the active Swift toolchain:
@@ -44,7 +57,7 @@ The embedded helper binary exits immediately unless it was built with `ZEOVPN_LI
 
 ## The helper is not responding
 
-The helper section shows "Helper: not responding", `zeovpn status --json` reports `notResponding`, and `zeovpn helper install` ends refused (exit 5) when the helper was already registered as it started. The helper is registered and enabled, but it has not answered for 60 seconds: at least two failed reads, at least 5 seconds apart, the last one a fresh read at or after the 60 seconds. An install that registers the helper itself keeps waiting instead, up to its own timeout (exit 75), since a freshly registered helper can be slow to start.
+The Helper page in the main window shows "Not responding", the popover shows "Helper: not responding", `zeovpn status --json` reports `notResponding`, and `zeovpn helper install` ends refused (exit 5) when the helper was already registered as it started. The helper is registered and enabled, but it has not answered for 60 seconds: at least two failed reads, at least 5 seconds apart, the last one a fresh read at or after the 60 seconds. An install that registers the helper itself keeps waiting instead, up to its own timeout (exit 75), since a freshly registered helper can be slow to start.
 
 One possible cause is an app update. macOS does not restart the helper daemon when the app bundle is replaced, so the replaced build's helper keeps running. When that bundle has also been deleted, as a drag-to-replace update does, the app cannot verify the running helper and never reaches it; `codesign --verify <helper pid>` then fails for that process. Other causes, such as a helper that is running but not serving requests, look the same to the app.
 
@@ -58,13 +71,32 @@ Then choose Check Again. On start, the new helper attempts to tear down the VPN 
 
 ## The helper is paused after it was installed again
 
-The helper section shows "Helper: paused", `zeovpn status --json` reports `paused`, and `zeovpn helper install` ends refused (exit 5). Removing the helper pauses it first, and the paused mode is kept on disk with the helper's records, which removal does not delete. A helper registered again later starts in that mode, so it refuses new connections until someone resumes it: resuming is always an explicit step. Choose Resume Helper in the app, or run `zeovpn helper resume`; either one leaves the paused mode, and the helper then reads as ready. If the helper refuses because its records need manual recovery, the app says so and offers Check Again; see the helper section's message.
+The Helper page in the main window shows "Paused", the popover shows "Helper: paused", `zeovpn status --json` reports `paused`, and `zeovpn helper install` ends refused (exit 5). Removing the helper pauses it first, and the paused mode is kept on disk with the helper's records, which removal does not delete. A helper registered again later starts in that mode, so it refuses new connections until someone resumes it: resuming is always an explicit step. Choose Resume Helper in the app, or run `zeovpn helper resume`; either one leaves the paused mode, and the helper then reads as ready. If the helper refuses because its records need manual recovery, the app says so and offers Check Again; see the message on the Helper page.
+
+## The window says "Your profiles need attention"
+
+A file that the app keeps on this Mac could not be used. The app does not replace a damaged file by itself. Each problem has its own block, and more than one can show at the same time:
+
+- **Profiles could not be read.** The app could not open the profile list, for example because of its permissions. Fix the cause named in the block, then choose Try Again.
+- **The profile list is damaged.** With a valid backup, Restore from Backup brings the profiles back and keeps a copy of the damaged file. Without one, only Export Diagnostic… is offered; the exported report has no secrets.
+- **Your profiles were saved by a newer version.** Update the app. Restore is not offered, and the file stays as it is.
+- **Cleanup records are damaged.** Until they are restored or discarded, profiles cannot be changed, deleted or connected, and Restore from Backup is not offered for a damaged profile list. Try Restore Cleanup Records first. Discard… loses pending deletions and helper lease records: saved credentials of deleted profiles may stay in the Keychain, and helper leases may stay until the helper is removed. If only the cleanup records are damaged, this block shows above the profile's page instead.
+
+A restore keeps a copy of the damaged file. Once the normal window with your profiles is back, "A copy of the damaged file is kept" offers to remove it. This works only until you quit the app.
 
 ## VPN connections
 
 OpenConnect profiles can be configured, but current builds have no live helper
 and Connect is unavailable. OpenVPN reports that its engine is not installed.
 An incomplete OpenConnect profile needs its marked settings saved first.
+
+The status card on a failed profile's page gives the cause and a next step:
+
+- **Connection failed.** The connection could not be made, or one that was up ended. The card names the cause, for example a gateway that could not be reached.
+- **The server's public key failed this profile's pin check.** Ask your VPN administrator for the full public-key pin and compare it before you change the profile. Zeo VPN Bar never accepts a different key on its own.
+- **Sign-in rejected.** The sign-in was not accepted. If a saved credential was used, Replace Saved Credential… asks for a new one and saves it only if the sign-in succeeds.
+- **Waiting for the Keychain.** Unlock this Mac and choose Try again. It does not mean that the saved credential is wrong.
+- **Can't connect yet**, or an engine that is not installed: the card gives the reason instead of a Connect button.
 
 In the verification lane, terminal failures distinguish a wrong pin, rejected
 authentication, unreachable gateway, unusable gateway route, unsupported SAML
@@ -73,6 +105,13 @@ a pin failure by removing the pin check. Portal profiles must list every
 returned gateway host as an endpoint. If cleanup is still pending, use Retry
 Cleanup and wait before changing the certificate or starting another attempt.
 
+If a certificate profile's sign-in is rejected although the password is right,
+look for a warning that the client certificate expired, on the profile's page
+or under its name in the popover. An expired certificate is rejected like a
+wrong password. Get a new certificate from its issuer and choose **Replace…**
+in the profile editor. "Details not available" on the certificate card means
+that the app does not know the date; choose **Show details** there.
+
 Connection details separate the applied host addresses/MTU from received
 routes, DNS and domains. **Received, not applied** does not establish that VPN
 destinations are routed or names resolve through the tunnel. Diagnostics are
@@ -80,6 +119,14 @@ bounded to the current attempt and clear when it ends; they contain fixed
 engine messages, not gateway credentials or raw response bodies. The
 [verification guide](verification.md) records measured results and pending
 root, real-gateway and accessibility checks.
+
+## A check of a local address fails
+
+macOS 15 and later ask before an app may contact devices on your local network. Without that permission, a check of a local address may fail, for example with "Could not connect" or "The query could not be sent", the same as for a host that is not there. The app cannot tell the two apart. Look in System Settings, Privacy & Security, Local Network, and turn on Zeo VPN Bar.
+
+## The checks file is damaged
+
+The Checks page then shows no checks and runs none, and the file stays as it is. **Start Over** keeps a copy beside it, named `checks.corrupt-` and an ID, and begins with an empty list. It is not offered when the file was saved by a newer version, or when it is too large or not a plain file, because the app cannot know what is in it.
 
 ## Automatic reconnect stopped
 

@@ -83,9 +83,16 @@ struct OpenConnectRuntimeStack {
     let tunnelFrames: TunnelFrameCapture
     let identityFiles: LaneIdentityFileSystem
     let sentinels: LaneProfileSentinels
+    #if ZEOVPN_ROUTE_SLICE
+    /// The route-slice helper's in-memory routing table.
+    var routes: IntegrationRouteTable?
+    #endif
 
     @MainActor
-    static func make(gateway: EngineGateway) async throws -> OpenConnectRuntimeStack {
+    static func make(
+        gateway: EngineGateway,
+        makeProfileStore: (ProfileStorePaths) -> ProfileStore = { ProfileStore(paths: $0) }
+    ) async throws -> OpenConnectRuntimeStack {
         let interfaces = LaneInterfaces()
         let arguments = ChildArgumentCapture()
         let events = EngineEventCapture()
@@ -96,6 +103,9 @@ struct OpenConnectRuntimeStack {
         final class ProcessBox: @unchecked Sendable {
             var value: LaneProcesses?
             var fixture: LaneRunnerFixture?
+            #if ZEOVPN_ROUTE_SLICE
+            var routes: IntegrationRouteTable?
+            #endif
         }
         let box = ProcessBox()
         let sandbox = try HelperSandbox(fileSystem: identityFiles, engineEnvironment: { base in
@@ -107,7 +117,7 @@ struct OpenConnectRuntimeStack {
             let anchor = directory.appendingPathComponent("stage")
             try FileManager.default.createDirectory(at: anchor, withIntermediateDirectories: false,
                 attributes: [.posixPermissions: NSNumber(value: 0o755)])
-            return EngineEnvironment(
+            var environment = EngineEnvironment(
                 staging: RunnerStager(source: fixture.executable.path,
                     directory: anchor.appendingPathComponent("runners").path,
                     owner: getuid(), group: getgid(), anchor: anchor.path,
@@ -115,6 +125,17 @@ struct OpenConnectRuntimeStack {
                 interfaces: interfaces, addresses: LaneAddressTable(), directory: LaneIdentityDirectory(),
                 processes: processes, channels: CapturingTunnelChannels(capture: tunnelFrames), scheduler: ThreadEngineScheduler()
             )
+            #if ZEOVPN_ROUTE_SLICE
+            // A route-slice helper proves its gateway's route and applies
+            // pushed routes before it reports up.
+            let presence = IntegrationInterfacePresence(interfaces: interfaces)
+            let routes = IntegrationRouteTable(isOpen: { presence.isOpen(index: $0) })
+            box.routes = routes
+            environment.routes = routes
+            environment.interfacePresence = presence
+            environment.networkSnapshot = IntegrationNetworkSnapshot()
+            #endif
+            return environment
         })
         let processes = try #require(box.value)
         let base = URL(fileURLWithPath: sandbox.base)
@@ -122,7 +143,7 @@ struct OpenConnectRuntimeStack {
         let launcher = AuthRunnerLauncher(executable: fixture.executable, verifier: fixture.verifier,
             didSpawn: { arguments.capture($0, role: "auth") })
         let paths = ProfileStorePaths(baseDirectory: base.appendingPathComponent("app"))
-        let store = ProfileStore(paths: paths)
+        let store = makeProfileStore(paths)
         try await store.load()
         let credentials = CredentialStore(backend: InMemoryCredentialBackend())
         let adapter = OpenConnectAdapter(profileStore: store, paths: paths, launcher: launcher)
@@ -133,11 +154,14 @@ struct OpenConnectRuntimeStack {
             helperStatusSource: LaneHelperStatusSource(client: client),
             adapters: EngineAdapterRegistry(adapters: [CapturingAdapter(wrapped: adapter, capture: events)]),
             clock: ContinuousClock(), timeouts: .default, engineService: client))
-        let world = OpenConnectRuntimeStack(sandbox: sandbox, processes: processes, interfaces: interfaces,
+        var world = OpenConnectRuntimeStack(sandbox: sandbox, processes: processes, interfaces: interfaces,
             profileStore: store, coordinator: model.coordinator, profileID: IntegrationFixtures.idA,
             credentials: credentials, adapter: adapter, paths: paths, client: client, model: model,
             arguments: arguments, events: events, tunnelFrames: tunnelFrames, identityFiles: identityFiles,
             sentinels: LaneProfileSentinels())
+        #if ZEOVPN_ROUTE_SLICE
+        world.routes = box.routes
+        #endif
         try await world.addProfile(gateway: gateway, id: world.profileID)
         await model.start()
         return world
@@ -166,9 +190,13 @@ struct OpenConnectRuntimeStack {
         await model.reloadReadiness()
     }
 
-    @MainActor
-    func auditSentinels(encryptedCopies: [URL: Data] = [:]) throws {
-        let values = Array(sentinels.profiles.values)
+    /// Not on the main actor: the search takes seconds under the sanitizer, and
+    /// every UI test would wait for it. Only the app's own state is read there.
+    func auditSentinels(encryptedCopies: [URL: Data] = [:]) async throws {
+        let (profiles, viewState) = await MainActor.run {
+            (sentinels.profiles, SentinelScanner.text((model.runtimeStates, model.connectionDetails)))
+        }
+        let values = Array(profiles.values)
         let logins = values.map(\.login)
         let passphrases = values.map(\.passphrase)
         let cookies = values.map(\.cookie)
@@ -185,7 +213,7 @@ struct OpenConnectRuntimeStack {
                 let document = try #require(try JSONSerialization.jsonObject(with: exchange.request) as? [String: Any])
                 let payload = try #require(document["payload"] as? [String: Any])
                 let id = try #require((payload["profileID"] as? String).flatMap(ProfileID.init(rawValue:)))
-                let expected = try #require(sentinels.profiles[id])
+                let expected = try #require(profiles[id])
                 #expect(SentinelScanner.carries(exchange.request, expected.cookie))
                 for other in cookies where other != expected.cookie {
                     #expect(!SentinelScanner.carries(exchange.request, other))
@@ -236,8 +264,7 @@ struct OpenConnectRuntimeStack {
         }
         try #require(!events.events.isEmpty)
         try SentinelScanner.check(SentinelScanner.text(events.events), absent: all, name: "runtime engine events")
-        try SentinelScanner.check(SentinelScanner.text((model.runtimeStates, model.connectionDetails)),
-                                  absent: all, name: "app view-state mirrors")
+        try SentinelScanner.check(viewState, absent: all, name: "app view-state mirrors")
         let diagnosticEvents = events.events.compactMap { event -> [EngineDiagnosticLine]? in
             if case .diagnosticsUpdated(let diagnostics) = event.kind { return diagnostics.localWindow + diagnostics.helperWindow }
             return nil
@@ -265,6 +292,9 @@ struct OpenConnectRuntimeStack {
                 try SentinelScanner.check(bytes, absent: all, name: "persistent file")
             }
         }
+        // The app goes on during the search, so its state may have changed.
+        let lastViewState = await MainActor.run { SentinelScanner.text((model.runtimeStates, model.connectionDetails)) }
+        try SentinelScanner.check(lastViewState, absent: all, name: "app view-state mirrors after the search")
         #expect(files > 0)
         #expect(checkedEncrypted == Set(encryptedCopies.keys))
         #expect(processes.unknownPIDPolls.isEmpty)

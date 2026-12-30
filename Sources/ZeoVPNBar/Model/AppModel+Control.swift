@@ -177,7 +177,8 @@ extension AppModel {
     /// The details view's rows; nil when the current attempt has reported
     /// no interface or settings.
     static func controlConnection(_ details: RuntimeConnectionDetails) -> ControlConnection? {
-        guard details.interfaceName != nil || details.metadata != nil || details.isReconnecting else { return nil }
+        let dns = controlDNS(details)
+        guard details.interfaceName != nil || details.metadata != nil || details.isReconnecting || dns != nil else { return nil }
         let display = ConnectionDetailsDisplay(details)
         func rows(_ group: String, _ rows: [ConnectionDisplayRow]) -> [ControlSettingRow] {
             rows.map { ControlSettingRow(group: group, id: $0.id, title: $0.title, values: $0.values.map(\.value)) }
@@ -186,8 +187,22 @@ extension AppModel {
             interface: display.interface?.value,
             reconnecting: display.isReconnecting,
             settings: rows("host", display.hostRows) + rows("received", display.receivedRows),
-            settingsOverflow: display.overflow
+            settingsOverflow: display.overflow,
+            dns: dns
         )
+    }
+
+    /// The details view's DNS lines plus the helper's own tokens. Nil without
+    /// a reported state, and in builds that do not apply DNS.
+    private static func controlDNS(_ details: RuntimeConnectionDetails) -> ControlDNS? {
+        #if ZEOVPN_ROUTE_SLICE
+        guard let report = details.network, let state = report.dns else { return nil }
+        let display = RouteReportDisplay(report, ended: false)
+        guard let text = display.dnsState else { return nil }
+        return ControlDNS(state: state.rawValue, hold: report.dnsHold?.rawValue, text: text, skipped: display.dnsSkipped)
+        #else
+        return nil
+        #endif
     }
 
     // MARK: Logs
@@ -313,6 +328,10 @@ extension AppModel {
         case .ipChangedOnReconnect: return "ipChangedOnReconnect"
         case .sessionRejected: return "sessionRejected"
         case .invalidAuthResult: return "invalidAuthResult"
+        #if ZEOVPN_ROUTE_SLICE
+        case .networkApplyFailed: return "networkApplyFailed"
+        case .routeSliceBusy: return "routeSliceBusy"
+        #endif
         }
     }
 }

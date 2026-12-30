@@ -10,7 +10,7 @@ import VPNRuntime
 
 /// Holds every retry delay until the test releases it. A delay whose timer was
 /// cancelled still ends then, as one that had just fired would.
-private final class HeldDelays: @unchecked Sendable {
+final class HeldDelays: @unchecked Sendable {
     private let lock = NSLock()
     private var log: [Duration] = []
     private var held: [CheckedContinuation<Void, Never>] = []

@@ -261,6 +261,26 @@ struct CLITests {
         """)
     }
 
+    @Test("text status shows the DNS state and what was left out, cleaned; --json gives the tokens and omits an absent state")
+    func dnsStatus() {
+        func status(_ dns: ControlDNS?) -> ControlStatus {
+            ControlStatus(app: Fixture.app, profiles: [ControlProfileStatus(
+                id: "p-1", name: "Profile A", backend: "openConnect", state: "connected", stateText: "Connected",
+                connection: ControlConnection(interface: "utun7", reconnecting: false, settings: [], settingsOverflow: false, dns: dns)
+            )])
+        }
+        let held = status(ControlDNS(state: "publicationHeld", hold: "notApproved", text: "DNS held: not approved\u{1B}[2J",
+                                     skipped: ["192.0.2.54: over the route limit"]))
+        let text = CLIRender.text(held)
+        #expect(text.contains("\n  DNS held: not approved") && !text.contains("\u{1B}"))
+        #expect(text.contains("\n    not used: 192.0.2.54: over the route limit\n"))
+        let json = CLIRender.json(held)
+        #expect(json.contains("\"state\" : \"publicationHeld\"") && json.contains("\"hold\" : \"notApproved\""))
+        #expect(!CLIRender.json(status(nil)).contains("\"dns\"") && !CLIRender.text(status(nil)).contains("DNS"))
+        // Without a hold reason the key is absent, not null.
+        #expect(!CLIRender.json(status(ControlDNS(state: "configured", text: "DNS configured"))).contains("\"hold\""))
+    }
+
     @Test("text status reports storage trouble and an empty catalog")
     func textStatusStorage() {
         let status = ControlStatus(app: ControlAppStatus(store: "recovery", helperText: "Helper ready"), profiles: [])

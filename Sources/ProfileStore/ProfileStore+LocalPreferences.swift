@@ -31,6 +31,36 @@ extension ProfileStore {
         try persistLocalPreferences(tree)
     }
 
+    /// A failure can still leave the new value on disk, as with
+    /// ``setReconnectAutomatically(_:for:)``.
+    public func setAppPreference(_ preference: AppPreference, to value: Bool) throws {
+        var tree = pruned(try editableLocalPreferences())
+        tree.setAppPreference(preference, to: value)
+        try persistLocalPreferences(tree)
+    }
+
+    /// Stores the profile's menu bar label, normalized; nil removes it. No two
+    /// profiles can have the same one. A failure can still leave the new value
+    /// on disk, as with ``setReconnectAutomatically(_:for:)``.
+    public func setMenuBarLabel(_ text: String?, for profileID: ProfileID) throws {
+        // Without profiles that are being deleted: nobody can see their labels.
+        let order = try profiles().map(\.id)
+        guard order.contains(profileID) else { throw ProfileStoreError.profileNotFound }
+        let label = try text.map { text in
+            guard let label = ProfileLabel.normalized(text) else { throw LocalPreferencesError.invalidLabel }
+            return label
+        }
+        var tree = pruned(try editableLocalPreferences())
+        if let label {
+            // Over all profiles: of two with the same label in the file, the
+            // first owns it and can still be saved.
+            let labels = LocalPreferences(condition: .ready, tree: tree).menuBarLabels(for: order)
+            if let holder = order.first(where: { $0 != profileID && labels[$0] == label }) { throw LocalPreferencesError.labelInUse(by: holder) }
+        }
+        tree.setMenuBarLabel(label, of: profileID)
+        try persistLocalPreferences(tree)
+    }
+
     /// Reads the file without ever writing it.
     func loadLocalPreferences() {
         let outcome = try? POSIXFile.read(

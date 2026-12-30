@@ -23,8 +23,8 @@
 #   deps:openconnect keeps its cache check in Scripts/build-openconnect.sh,
 #   which names the cached stack it reuses.
 # - No dotenv and no dynamic (sh) vars: nothing from a local env file reaches
-#   a gate, and listing targets runs no shell. No variable is spliced into a
-#   command.
+#   a gate, and listing targets runs no shell. User-supplied scalar arguments
+#   use shellQuote before command interpolation.
 # - Serial: composed targets call members through cmds, not deps. The Swift
 #   suites have finite readiness waits (30 s) that host CPU contention
 #   stretches (see the thread-sanitizer note in the workflow), so running them concurrently would
@@ -37,6 +37,8 @@
 #   names one failure and later members have not run. Fix it and rerun, or run
 #   the remaining targets by name. In CI the jobs run independently, so one
 #   failing job does not stop the others.
+# - check:public-content scans the staged index, not unstaged/new worktree files.
+#   Stage the intended publication snapshot before claiming this check covers it.
 # - scan:secrets run locally scans every local ref, including unpushed
 #   branches and branches checked out in other worktrees, so it is stricter
 #   than CI, which sees only the refs its checkout fetched.
@@ -62,6 +64,7 @@ tasks:
       - sh: 'case "${DEVELOPER_DIR:-}" in /nix/store/*) exit 1 ;; esac'
         msg: DEVELOPER_DIR points into the Nix store; run the gate outside devbox run or devbox shell (see the Taskfile header)
     cmds:
+      - task: test:public-content-scanner
       - task: check:public-content
       - task: scan:secrets
       - task: check:integration-settings
@@ -69,15 +72,18 @@ tasks:
       - task: test:private-content-scanner
       - task: test:scan-deps
       - task: test:openconnect-build-lock
+      - task: privileged:network-spike:launcher-controls
       - task: build
       - task: build:release
       - task: test
       - task: check:move-only-secrets
       - task: check:forged-removal
       - task: build:live-xpc
+      - task: test:route-slice
       - task: test:tsan
       - task: privileged:self-test:checks
       - task: app:build
+      - task: privileged:route-slice:self-test
       - task: app:verifier-controls
       - task: app:verify
 
@@ -116,16 +122,30 @@ tasks:
       - task: test:live-session-runner
 
   test:tsan:
-    desc: Run the unit tests under Thread Sanitizer (about two minutes)
+    desc: Run the forking suites and the remaining unit tests in separate Thread Sanitizer processes
+    vars:
+      TSAN_FORK_SELECTOR: '^(ZeoVPNHelperCoreTests[.]LaunchShimTests|SessionBrokerTests[.]FixtureLaunchTests)/'
+    # Fork under TSan can deadlock against a thread holding a libSystem
+    # at-fork lock, so the suites that fork run serially, apart from the
+    # parallel rest. That rest runs at most 8 tests at once: unbounded, they
+    # queue for the main actor and the CPU while their own readiness limits
+    # run. A toolchain without this setting ignores it.
     cmds:
       - task: test:engine-driver
-      - swift test --sanitize=thread
+      - swift test --sanitize=thread --no-parallel --filter {{.TSAN_FORK_SELECTOR | shellQuote}}
+      - SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8 swift test --skip-build --sanitize=thread --skip {{.TSAN_FORK_SELECTOR | shellQuote}}
 
   test:engine-driver:
     desc: Build the unprivileged auth runner fixture for tests
     cmds:
       - task: deps:openconnect
       - swift build --package-path Tests/OpenConnectEngineTests/Fixtures/Driver --scratch-path .build/engine-test-driver --product OpenConnectEngineTestDriver
+
+  test:route-slice:
+    desc: Build with the opt-in route slice compiled in and run its suites plus the journal and coordinator suites it changes
+    cmds:
+      - task: test:engine-driver
+      - swift test --scratch-path .build/route-slice -Xswiftc -DZEOVPN_ROUTE_SLICE --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenConnectEngineTests|ZeoVPNBarUITests|AppControlTests|OpenConnectEndToEndTests|OpenConnectRunnerTests'
 
   build:live-xpc:
     desc: Build modules and tests with the live XPC lane compiled in
@@ -143,8 +163,13 @@ tasks:
     cmds:
       - Scripts/check-forged-removal-evidence.sh
 
+  test:public-content-scanner:
+    desc: Prove exact public-literal exceptions and fail-closed index scanning
+    cmds:
+      - python3 -B Scripts/test-public-content-check.py
+
   check:public-content:
-    desc: Scan tracked content for private-looking endpoints, routes, and local paths
+    desc: Scan the staged index for unapproved endpoints, routes, and local paths
     cmds:
       - Scripts/check-public-content.sh
 
@@ -163,6 +188,7 @@ tasks:
     desc: Test signed entitlements, signing order and live app build guards
     cmds:
       - Scripts/test-signed-artifact-verifier.sh
+      - Scripts/test-app-provisioning.sh
       - task: check:live-app-controls
 
   check:live-app-controls:
@@ -171,9 +197,19 @@ tasks:
       - Scripts/test-live-app-verifier.sh
       - Scripts/test-live-app-builder.sh
       - Scripts/test-live-app-snapshot.sh
+      - Scripts/test-renew-app-profile.sh
+      - Scripts/test-helper-journal-check.sh
+
+  app:renew-profile:
+    desc: Ask Xcode to fetch or create the app's Mac Development profile and report the newest valid one (UPDATE=1 writes its UUID to the local signing file)
+    preconditions:
+      - sh: test {{.UPDATE | default "0" | shellQuote}} = 0 || test {{.UPDATE | default "0" | shellQuote}} = 1
+        msg: UPDATE must be 0 or 1
+    cmds:
+      - Scripts/renew-app-profile.sh {{if eq (.UPDATE | default "0") "1"}}--update{{end}}
 
   app:build-live:
-    desc: Build and verify a frozen signed live app from ZEOVPN_LIVE_SHA (host only)
+    desc: Build and verify a frozen signed live app from ZEOVPN_LIVE_SHA (host only; ZEOVPN_ROUTE_SLICE=1 for a route-slice run)
     cmds:
       - Scripts/build-live-app.sh
 
@@ -204,6 +240,92 @@ tasks:
     cmds:
       - task: deps:openconnect
       - Scripts/build-privileged-lane.sh
+
+  privileged:route-slice:build:
+    desc: Build the standalone route-slice test lane (PRD #4 S7) into its own path as the desktop user
+    cmds:
+      - task: deps:openconnect
+      - Scripts/build-privileged-lane.sh --route-slice
+
+  privileged:route-slice:self-test:
+    desc: Verify the route-slice lane and the normal lane refuse each other's entry roles (run app:build first)
+    cmds:
+      - task: privileged:build
+      - task: privileged:route-slice:build
+      - Scripts/check-route-slice-lane.sh
+
+  privileged:route-slice:command:
+    desc: Print the route-slice lane staging and run commands without executing sudo
+    cmds:
+      - Scripts/print-privileged-lane-command.sh --route-slice-cases
+
+  privileged:network-spike:build:
+    desc: Build and sign the entitlement-free test spike as the desktop user
+    cmds:
+      - task: deps:openconnect
+      - Scripts/build-network-measurement-spike.sh
+
+  privileged:network-spike:command:
+    desc: Print user-owned staging, run, recovery and removal commands without executing sudo
+    preconditions:
+      - sh: test -z {{.CLI_ARGS | shellQuote}}
+        msg: Use the named BATCHES variable, not arguments after --
+      - sh: test {{.ONLINE_PREFLIGHT_CONFIRMED | default "0" | shellQuote}} = 0 || test {{.ONLINE_PREFLIGHT_CONFIRMED | default "0" | shellQuote}} = 1
+        msg: ONLINE_PREFLIGHT_CONFIRMED must be 0 or 1
+    cmds:
+      - Scripts/print-network-measurement-spike-command.sh {{if .BATCHES}}--batches {{.BATCHES | shellQuote}}{{end}} {{if eq (.ONLINE_PREFLIGHT_CONFIRMED | default "0") "1"}}--online-preflight-confirmed{{end}}
+
+  privileged:network-spike:verify-command:
+    desc: Print the verify command for the nonce printed by the root lane
+    requires:
+      vars: [NONCE]
+    cmds:
+      - Scripts/print-network-measurement-spike-recovery.sh verify {{.NONCE | shellQuote}}
+
+  privileged:network-spike:run:
+    desc: User-operated approved online batches with private retained output (real terminal only)
+    requires:
+      vars: [BATCHES, ONLINE_PREFLIGHT_CONFIRMED]
+    preconditions:
+      - sh: test -z {{.CLI_ARGS | shellQuote}}
+        msg: Use named BATCHES and ONLINE_PREFLIGHT_CONFIRMED variables
+      - sh: test {{.ONLINE_PREFLIGHT_CONFIRMED | shellQuote}} = 1
+        msg: Mandatory online prerequisites must be checked and explicitly asserted
+    cmds:
+      - python3 Scripts/run-network-measurement-spike.py --batches {{.BATCHES | shellQuote}} --online-preflight-confirmed
+
+  privileged:network-spike:launcher-controls:
+    desc: Test private online launcher orchestration without sudo or network changes
+    cmds:
+      - python3 -B Scripts/test-network-measurement-launcher.py
+
+  privileged:network-spike:cleanup-command:
+    desc: Print guarded cleanup for the nonce printed by the root lane
+    requires:
+      vars: [NONCE]
+    cmds:
+      - Scripts/print-network-measurement-spike-recovery.sh cleanup {{.NONCE | shellQuote}}
+
+  privileged:network-spike:selection-controls:
+    desc: Check desktop-only plan output and selection CLI refusals using a built lane
+    cmds:
+      - /bin/bash Scripts/check-network-spike-selection.sh {{.LANE_BIN | default ".build/privileged-lane/debug/ZeoVPNPrivilegedLane" | shellQuote}}
+
+  privileged:network-spike:terminal-controls:
+    desc: Check background and foreground terminal preflight behavior without root or network operations
+    cmds:
+      - /bin/bash Scripts/check-network-spike-terminal.sh {{.LANE_BIN | default ".build/privileged-lane/debug/ZeoVPNPrivilegedLane" | shellQuote}}
+
+  privileged:network-spike:self-test:
+    desc: Test network measurement records, packet fixtures and read-only route controls without root
+    cmds:
+      - task: privileged:network-spike:route-controls
+      - swift test --filter NetworkSpike
+
+  privileged:network-spike:route-controls:
+    desc: Check native route echo delivery and ACK guards as desktop user without route mutations
+    cmds:
+      - /bin/bash Scripts/check-network-spike-route.sh
 
   privileged:command:
     desc: Print the absolute built-product sudo command (never executes sudo)

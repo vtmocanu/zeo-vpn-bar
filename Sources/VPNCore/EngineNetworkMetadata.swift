@@ -9,6 +9,8 @@ public enum EngineNetworkMetadataError: Error, Equatable, Sendable {
     case addressEqualsGateway
     case tooManyEntries
     case familyMismatch
+    /// An overflow bit outside the known kinds, which no wire form could carry.
+    case unknownOverflowKind
 }
 
 /// A pushed IPv4 host address and its contiguous netmask.
@@ -54,6 +56,49 @@ public struct IPv6Assignment: Equatable, Sendable {
     }
 }
 
+/// What an engine dropped because the gateway pushed more than
+/// ``EngineNetworkMetadata``'s bounds. Empty when nothing was dropped.
+public struct EngineNetworkOverflow: OptionSet, Hashable, Sendable {
+    public let rawValue: UInt8
+    public init(rawValue: UInt8) { self.rawValue = rawValue }
+
+    /// More DNS servers than ``EngineNetworkMetadata/maximumDNSServers``, or
+    /// the pushed-option scan that counts them hit its bound.
+    public static let dnsServers = Self(rawValue: 1 << 0)
+    /// More split DNS domains than ``EngineNetworkMetadata/maximumSplitDNSDomains``.
+    public static let splitDNSDomains = Self(rawValue: 1 << 1)
+    /// A split include or exclude list, of either family, was truncated: the
+    /// received routes are incomplete.
+    public static let routePrefixes = Self(rawValue: 1 << 2)
+    /// More than one search suffix; only the first is kept.
+    public static let searchDomains = Self(rawValue: 1 << 3)
+
+    /// Every known kind.
+    public static let known: Self = [.dnsServers, .splitDNSDomains, .routePrefixes, .searchDomains]
+
+    /// Every kind with its wire token, sorted by token bytes.
+    public static let wireTokens: [(kind: Self, token: String)] = [
+        (.dnsServers, "dnsServers"), (.routePrefixes, "routePrefixes"),
+        (.searchDomains, "searchDomains"), (.splitDNSDomains, "splitDNSDomains"),
+    ]
+
+    /// The set's tokens, sorted by bytes.
+    public var tokens: [String] { Self.wireTokens.filter { contains($0.kind) }.map(\.token) }
+
+    /// The set named by strictly sorted, unique, known tokens; nil otherwise.
+    public init?(tokens: [String]) {
+        var set: Self = []
+        var previous: String?
+        for token in tokens {
+            guard previous.map({ Array($0.utf8).lexicographicallyPrecedes(Array(token.utf8)) }) ?? true,
+                  let kind = Self.wireTokens.first(where: { $0.token == token })?.kind else { return nil }
+            set.insert(kind)
+            previous = token
+        }
+        self = set
+    }
+}
+
 /// The network settings a gateway pushed for one tunnel, validated
 /// structurally. Cross-engine checks (another tunnel's address, another
 /// interface's address) belong to the helper.
@@ -89,8 +134,9 @@ public struct EngineNetworkMetadata: Equatable, Sendable {
     public let ipv6SplitInclude: [IPPrefix]
     public let ipv6SplitExclude: [IPPrefix]
     public let gatewayAddress: IPAddressLiteral
-    /// Set when the engine had more entries than these bounds and dropped them.
-    public let overflow: Bool
+    /// What the engine dropped because the gateway pushed more entries than
+    /// these bounds; empty when nothing was dropped.
+    public let overflow: EngineNetworkOverflow
 
     public init(
         ipv4: IPv4Assignment?,
@@ -104,8 +150,10 @@ public struct EngineNetworkMetadata: Equatable, Sendable {
         ipv6SplitInclude: [IPPrefix],
         ipv6SplitExclude: [IPPrefix],
         gatewayAddress: IPAddressLiteral,
-        overflow: Bool
+        overflow: EngineNetworkOverflow
     ) throws {
+        // An unknown bit would encode as no token and reach the helper as [].
+        guard EngineNetworkOverflow.known.isSuperset(of: overflow) else { throw EngineNetworkMetadataError.unknownOverflowKind }
         guard ipv4 != nil || ipv6 != nil else { throw EngineNetworkMetadataError.noAddress }
         guard ipv4?.address != gatewayAddress, ipv6?.address != gatewayAddress else {
             throw EngineNetworkMetadataError.addressEqualsGateway

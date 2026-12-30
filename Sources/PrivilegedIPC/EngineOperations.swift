@@ -39,6 +39,20 @@ public enum EngineExitReason: String, CaseIterable, Sendable {
     case engineCrashed
     case engineExited
     case helperStopped
+    #if ZEOVPN_ROUTE_SLICE
+    /// The route plan was refused or applying it failed. Route-slice sessions
+    /// only.
+    case networkApplyFailed
+    #endif
+
+    /// Values that exist only on route-slice sessions.
+    public var isRouteSliceOnly: Bool {
+        #if ZEOVPN_ROUTE_SLICE
+        self == .networkApplyFailed
+        #else
+        false
+        #endif
+    }
 }
 
 /// A helper-created tunnel interface name, `utun256` through `utun1023`, with
@@ -248,6 +262,8 @@ public struct EngineStatusResult: Equatable, Sendable {
     public let exitReason: EngineExitReason?
     /// At most 16 lines.
     public let diagnostics: [EngineDiagnosticLine]
+    /// Route-slice sessions only.
+    public let network: EngineNetworkReport?
 
     /// An exit reason requires `exited`; metadata is absent while `starting`.
     public init(
@@ -255,7 +271,8 @@ public struct EngineStatusResult: Equatable, Sendable {
         interfaceName: TunnelInterfaceName?,
         metadata: EngineNetworkMetadata?,
         exitReason: EngineExitReason?,
-        diagnostics: [EngineDiagnosticLine]
+        diagnostics: [EngineDiagnosticLine],
+        network: EngineNetworkReport? = nil
     ) throws {
         guard exitReason == nil || engineState == .exited,
               metadata == nil || engineState != .starting
@@ -270,5 +287,6 @@ public struct EngineStatusResult: Equatable, Sendable {
         self.metadata = metadata
         self.exitReason = exitReason
         self.diagnostics = diagnostics
+        self.network = network
     }
 }

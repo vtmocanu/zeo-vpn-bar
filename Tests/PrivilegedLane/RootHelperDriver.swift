@@ -26,12 +26,13 @@ func runRootHelperDriver() throws {
           desktopInfo.st_mode & 0o7777 == 0o700 else { throw LaneFileFailure.unsafe }
     _ = try installDevelopmentRunnerIdentity(at: installed.runner)
     let resources = try RootResources()
-    let runtime = RootRuntimeEnvironment(runner: installed.runner, root: setup.root, resources: resources)
+    let runtime = RootRuntimeEnvironment(runner: installed.runner, root: setup.root, resources: resources,
+                                         routeSlice: setup.routeSlice == true, fixtureDNS: setup.fixtureDNS == true)
     try RootPreflight.check()
     let coordinator = LeaseCoordinator(root: setup.root + "/store", expectedOwnerUID: 0,
         random: SystemCapabilityRandomSource(), fileSystem: POSIXLeaseFileSystem(), engineEnvironment: runtime.environment)
     guard coordinator.currentHealth().mode == .active else { throw RootJourneyFailure.connection }
-    let router = HelperServiceFactory.makeRouter(sharing: coordinator)
+    let router = HelperServiceFactory.makeRouter(sharing: coordinator, clientUID: setup.uid)
     defer { router.connectionInvalidated() }
     try LaneMessage(kind: .progress, body: Data("driver-ready".utf8)).write(to: 3)
     let deadline = ContinuousClock.now.advanced(by: .seconds(180))
@@ -43,7 +44,7 @@ func runRootHelperDriver() throws {
             guard error == nil, let reply else { throw LaneMessageError.ioFailure }
             try LaneMessage(kind: .helperReply, body: reply).write(to: 3)
         case .setup:
-            guard request.body == Data("snapshot".utf8), runtime.channels.startCount == 1,
+            guard [Data("snapshot".utf8), Data("network-spike-addresses".utf8)].contains(request.body), runtime.channels.startCount == 1,
                   runtime.processes.launched.count == 1, let launch = runtime.processes.launched.first,
                   let process = runtime.processes.inspect(launch.pid), process.realUID == launch.uid,
                   process.effectiveUID == launch.uid, process.executablePath == launch.path,
@@ -55,6 +56,7 @@ func runRootHelperDriver() throws {
                   engine.process == process.identity, engine.engineUID == launch.uid else { throw RootJourneyFailure.runnerIdentity }
             let snapshot = RootDriverSnapshot(p: launch.pid, u: launch.uid, s: process.identity.startSeconds,
                 m: process.identity.startMicroseconds, t: engine.interfaceUnit, l: lease.leaseID.rawValue)
+            if request.body == Data("network-spike-addresses".utf8) { try resources.configureNetworkSpikeInterface(snapshot) }
             try LaneMessage(kind: .progress, body: JSONEncoder().encode(snapshot)).write(to: 3)
         default: throw LaneMessageError.unknownKind
         }

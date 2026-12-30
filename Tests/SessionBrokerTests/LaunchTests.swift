@@ -90,6 +90,12 @@ private func runBroker(_ arguments: [String], extra: Int32? = nil) -> (status: I
         }
         #expect(InvokingUser.validate(uidText: "501", gidText: "20", lookup: { _, _ in false }) == nil)
         #expect(InvokingUser.accountExists(uid: getuid(), gid: getgid()))
+        // The first stage keeps only the invoking user of what sudo passed on.
+        #expect(BrokerEnvironment.reduced([
+            "SUDO_UID": "501", "SUDO_GID": "20", "SUDO_USER": "someone", "PATH": "/elsewhere", "LC_ALL": "xx", "HOME": "/Users/someone",
+            "SSH_AUTH_SOCK": "/tmp/agent", "DYLD_INSERT_LIBRARIES": "/tmp/x.dylib", "EDITOR": "vi",
+        ]) == InvokingUser(uid: 501, gid: 20).laneEnvironment)
+        #expect(BrokerEnvironment.reduced([:]) == ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"])
         #expect(InvokingUser(uid: 501, gid: 20).laneEnvironment == [
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C", "SUDO_UID": "501", "SUDO_GID": "20",
         ])

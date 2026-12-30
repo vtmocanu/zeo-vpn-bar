@@ -17,6 +17,11 @@ enum UIMessage: Equatable, Sendable {
     indirect case reconnectOptionNotSaved(UIMessage)
     /// The profile itself was saved; the option can be on disk or not.
     indirect case reconnectOptionUnconfirmed(UIMessage)
+    /// The profile itself was saved.
+    indirect case menuBarLabelNotSaved(UIMessage)
+    /// The profile itself was saved; the letter can be on disk or not.
+    indirect case menuBarLabelUnconfirmed(UIMessage)
+    indirect case several([UIMessage])
     case certificateNeedsIdle
     case profileSaveBusy
     case helperRegistrationFailed
@@ -50,6 +55,11 @@ enum UIMessage: Equatable, Sendable {
             return "The profile was saved, but the automatic reconnect option was not. " + reason.text
         case .reconnectOptionUnconfirmed(let reason):
             return "The profile was saved, but saving the automatic reconnect option could not be confirmed. Save again. " + reason.text
+        case .menuBarLabelNotSaved(let reason):
+            return "The profile was saved, but its menu bar letter was not. " + reason.text
+        case .menuBarLabelUnconfirmed(let reason):
+            return "The profile was saved, but saving its menu bar letter could not be confirmed. Save again. " + reason.text
+        case .several(let messages): return messages.map(\.text).joined(separator: "\n")
         case .certificateNeedsIdle: return "The client certificate can change only while this profile is disconnected."
         case .profileSaveBusy: return "A client certificate change is already being saved for this profile."
         case .helperRegistrationFailed: return "The helper could not be registered. Check its status in System Settings."
@@ -128,6 +138,8 @@ enum UIText {
             return "A newer version of Zeo VPN Bar wrote this Mac's settings file. Update the app and try again. Nothing was changed."
         case .tooLarge:
             return "This Mac's settings file would become too large. Nothing was changed."
+        case .labelInUse: return "Another VPN already has it."
+        case .invalidLabel: return "It has no letter or digit."
         }
     }
 
@@ -292,6 +304,9 @@ enum UIText {
         case .notFound: return "not found"
         case .quiescing: return "helper paused"
         case .internalFailure: return "helper internal failure"
+        #if ZEOVPN_ROUTE_SLICE
+        case .routeSliceBusy: return "an incompatible connection or helper recovery is active"
+        #endif
         }
     }
 

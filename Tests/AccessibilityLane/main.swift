@@ -7,7 +7,21 @@ import Foundation
 enum AccessibilityRole: String {
     case selfTest = "--self-test"
     case host = "--ui-host"
+    /// Only the main window, light and dark; the argument names the active one.
+    case mainWindow = "--main-window"
+    /// Shows a window for a few seconds and checks the editor's sheet by itself.
+    /// With the argument "data" it only prepares the data and shows no window.
+    case setupSheet = "--setup-sheet"
+    /// Checks by itself that a quit ends the app while the editor is open with a
+    /// sheet of its own. Its window is transparent and off the screen.
+    /// With the argument "system" it quits as macOS asks at logout.
+    case quitSheet = "--quit-sheet"
     case client = "--ax-client"
+    case livePermissions = "--live-permissions"
+    case liveCheck = "--live-check"
+    case liveRehearsal = "--live-rehearsal"
+    case rehearsalHost = "--rehearsal-host"
+    case rehearsalTool = "--rehearsal-tool"
 }
 
 func axReport(_ caseID: String, _ status: String, _ reason: String) {
@@ -32,10 +46,22 @@ do {
         guard CommandLine.arguments.count == 2 else { exit(64) }
         try AXTextPolicy.selfTest()
         try axObservationControls()
+        try liveCheckControls()
         axReport("self-test", "pass", "fixture-types-and-attribute-policy-controls")
     case .host:
         guard CommandLine.arguments.count == 2 else { exit(64) }
-        try runAXHost()
+        try runAXHost(AXHost.init)
+    case .mainWindow:
+        guard CommandLine.arguments.count == 3, let active = MainWindowAppearance(rawValue: CommandLine.arguments[2]) else { exit(64) }
+        try runAXHost { MainWindowHost(directory: $0, active: active) }
+    case .setupSheet:
+        let dataOnly = CommandLine.arguments.dropFirst(2) == ["data"]
+        guard CommandLine.arguments.count == 2 || dataOnly else { exit(64) }
+        try runAXHost { SetupSheetHost(directory: $0, dataOnly: dataOnly) }
+    case .quitSheet:
+        let system = CommandLine.arguments.dropFirst(2) == ["system"]
+        guard CommandLine.arguments.count == 2 || system else { exit(64) }
+        try runAXHost(policy: .accessory) { QuitSheetHost(directory: $0, system: system) }
     case .client:
         guard (3...4).contains(CommandLine.arguments.count), let pid = Int32(CommandLine.arguments[2]), pid > 1 else { exit(64) }
         let appPID: Int32?
@@ -44,6 +70,24 @@ do {
             appPID = value
         } else { appPID = nil }
         try runAXClient(hostPID: pid, developmentPID: appPID)
+    case .livePermissions:
+        guard CommandLine.arguments.count == 2 else { exit(64) }
+        exit(LiveCheck.permissions().rawValue)
+    case .liveCheck:
+        guard let arguments = LiveArguments(Array(CommandLine.arguments.dropFirst(2))) else { exit(LiveExit.usage.rawValue) }
+        // One line per check as it ends, also into a pipe.
+        setvbuf(stdout, nil, _IOLBF, 0)
+        exit(LiveCheck.run(arguments).rawValue)
+    case .liveRehearsal:
+        guard CommandLine.arguments.count == 2 || CommandLine.arguments.count == 3 && CommandLine.arguments[2].hasPrefix("/") else { exit(64) }
+        setvbuf(stdout, nil, _IOLBF, 0)
+        exit(LiveCheck.rehearse(evidence: CommandLine.arguments.count == 3 ? URL(fileURLWithPath: CommandLine.arguments[2]) : nil).rawValue)
+    case .rehearsalHost:
+        guard CommandLine.arguments.count == 3, CommandLine.arguments[2].hasPrefix("/") else { exit(64) }
+        try runRehearsalHost(RehearsalFolder(url: URL(fileURLWithPath: CommandLine.arguments[2])))
+    case .rehearsalTool:
+        guard CommandLine.arguments.count > 3, CommandLine.arguments[2].hasPrefix("/") else { exit(64) }
+        exit(runRehearsalTool(RehearsalFolder(url: URL(fileURLWithPath: CommandLine.arguments[2])), Array(CommandLine.arguments.dropFirst(3))))
     }
 } catch AXObservationFailure.untrusted { exit(77) }
 catch { axReport("accessibility", "fail", axFailureReason(error)); exit(70) }

@@ -2,6 +2,7 @@
 import Darwin
 import Foundation
 import RunnerTrust
+import VPNCore
 @testable import ZeoVPNHelperCore
 
 /// Observe the production operations without substituting kernel identities,
@@ -109,6 +110,17 @@ struct RootRuntimeInterfaces: TunnelInterfaceProvider {
     }
 }
 
+#if ZEOVPN_ROUTE_SLICE
+/// The production snapshot, with lane-chosen resolvers first. Empty extras
+/// read exactly as the production reader.
+struct LaneResolverSnapshot: NetworkSnapshotReader {
+    let extra: [IPAddressLiteral]
+    private let system = SystemNetworkSnapshotReader()
+    func localNetworks() -> [IPPrefix]? { system.localNetworks() }
+    func systemResolvers() -> [IPAddressLiteral]? { system.systemResolvers().map { extra + $0.filter { !extra.contains($0) } } }
+}
+#endif
+
 struct RootRuntimeEnvironment {
     let environment: EngineEnvironment
     let processes: RootRuntimeProcesses
@@ -116,16 +128,42 @@ struct RootRuntimeEnvironment {
     init(runner: URL, files: RootLaneFiles, resources: RootResources) {
         self.init(runner: runner, root: files.path, resources: resources)
     }
-    init(runner: URL, root: String, resources: RootResources) {
+    /// `routeSlice` gives the S7 cases the production route seams. Only a
+    /// route-slice build has them; elsewhere the request is refused.
+    /// `extraResolvers` (M2 cases only) are documentation addresses the plan
+    /// treats as system resolvers ahead of the real ones, so a protection
+    /// route can be exercised without touching the machine's DNS.
+    /// `fixtureDNS` (M3 D3c cases only, beside `routeSlice`) adds the
+    /// production resolver store and guard table, as the root helper has.
+    init(runner: URL, root: String, resources: RootResources, routeSlice: Bool = false, extraResolvers: [IPAddressLiteral] = [],
+         fixtureDNS: Bool = false) {
         let processes = RootRuntimeProcesses(resources: resources, root: root)
         let channels = RootRuntimeChannels()
         self.processes = processes
         self.channels = channels
-        environment = EngineEnvironment(
+        var environment = EngineEnvironment(
             staging: RunnerStager(source: runner.path, directory: root + "/runners", owner: 0, group: 0),
             interfaces: RootRuntimeInterfaces(resources: resources), addresses: POSIXInterfaceAddressTable(),
             directory: POSIXEngineIdentityDirectory(), processes: processes,
             channels: channels, scheduler: ThreadEngineScheduler())
+#if ZEOVPN_ROUTE_SLICE
+        if routeSlice {
+            environment.routes = POSIXRouteTable()
+            environment.interfacePresence = POSIXInterfacePresenceObserver()
+            environment.networkSnapshot = LaneResolverSnapshot(extra: extraResolvers)
+        }
+        precondition(!fixtureDNS || routeSlice, "fixture DNS runs only beside the route seams")
+        if fixtureDNS {
+            environment.resolverStore = { () -> any ResolverStoreSession in
+                if let session = SystemResolverStoreSession() { return session }
+                return UnavailableResolverStoreSession()
+            }
+            environment.guardTable = SystemResolverGuardTable()
+        }
+#else
+        precondition(!routeSlice && extraResolvers.isEmpty && !fixtureDNS, "route seams exist only in a route-slice lane build")
+#endif
+        self.environment = environment
     }
 }
 #endif

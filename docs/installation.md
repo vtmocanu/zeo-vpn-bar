@@ -31,6 +31,8 @@ Launch it with:
 open DerivedData/Build/Products/Development/ZeoVPNBar.app
 ```
 
+With no profiles yet, the main window shows a setup page with three steps. This build has no usable helper, so step 1 says that it is not included; you can still add and edit profiles. See [First run](usage.md#first-run).
+
 The Development bundle contains `arm64` and `x86_64` app and helper binaries. The helper is embedded at `Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper`, with its launch-daemon property list under `Contents/Library/LaunchDaemons`.
 The separately verified OpenConnect runner is embedded under `Contents/Helpers`.
 OpenConnect profile editing, certificate import and credential UI are present;
@@ -53,3 +55,7 @@ under `Tests/`. Build them as the desktop user with `task privileged:build`;
 `task privileged:command` and `task privileged:accessibility` print the
 user-assisted run commands. They are verification tools and do not enable
 the shipped app's live helper. See [Verification](verification.md).
+
+## Before you move or delete the app
+
+If "Open Zeo VPN Bar when I log in" is on, turn it off on the Settings page first, so that macOS keeps no login item for an app that is gone. If the app is deleted already, look for it in System Settings, under Login Items. After moving the app, turn the setting on again from the new place.

@@ -1,4 +1,5 @@
 import AppControl
+import ProfileStore
 import VPNCore
 import VPNRuntime
 
@@ -19,6 +20,37 @@ extension AppModel {
         return acceptedQuit()
     }
 
+    /// What Quit in the popover and in the app's menu asks first, or nil when
+    /// it quits at once. Never asked for `zeovpn quit`, a logout, a restart or
+    /// a shutdown: those do not come through either button. The setting is
+    /// about the VPNs only, not about unsaved changes.
+    var quitQuestion: String? {
+        var losses: [String] = []
+        if localPreferences?.isOn(.confirmQuitWhileConnected) ?? AppPreference.confirmQuitWhileConnected.defaultValue {
+            let names = profiles.filter { runtimeStates[$0.id]?.isConnected == true }.map { DisplayText.sanitize($0.displayName) }
+            if !names.isEmpty { losses.append("This disconnects " + names.joined(separator: ", ") + ".") }
+        }
+        if hasUnsavedChanges { losses.append("Any unsaved changes will be lost.") }
+        return losses.isEmpty ? nil : (["Quit Zeo VPN Bar?"] + losses).joined(separator: " ")
+    }
+
+    /// Quit in the app's own menu. Without a question it quits as macOS would
+    /// have done. False, with nothing changed, when the question is due but a
+    /// dialog covers the place that would show it.
+    func quitFromAppMenu(questionIsCovered: Bool) -> Bool {
+        guard quitQuestion != nil else {
+            terminateApp()
+            return true
+        }
+        guard !questionIsCovered else { return false }
+        if let sheet = quitSheets.last { sheet.rememberFocus() } else { opensMainWindow = true }
+        asksToQuit = true
+        return true
+    }
+
+    /// An open form would lose something that was typed or chosen in it.
+    var hasUnsavedChanges: Bool { quitSheets.contains(where: \.hasUnsavedChanges) }
+
     /// The menu's Quit: the same acceptance as `zeovpn quit`, so a guarded
     /// quit's check in progress loses to it and nothing is admitted after
     /// it, then the terminate at once.
@@ -34,6 +66,7 @@ extension AppModel {
     func acceptQuit() -> Bool {
         coordinator.markQuitting()
         reconnect.disarmAll()
+        notifications.shutDown()
         guard !controlQuitRequested else { return false }
         controlQuitRequested = true
         return true
@@ -85,6 +118,7 @@ extension AppModel {
             switch await coordinator.commitGuardedQuit(hold, stillWanted: stillWanted) {
             case .accepted:
                 reconnect.disarmAll()
+                notifications.shutDown()
                 // A plain quit answered while the commit ran found the app
                 // already quitting and requested its own terminate; this one
                 // joins it.

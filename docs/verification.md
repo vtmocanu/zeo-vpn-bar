@@ -602,6 +602,19 @@ request or end of input; `75` its run lifetime (4 hours) or a slot's attempt
 limit (64 connections) ended it; `78` the state directory or a key file was
 refused; `69` a port is in use; `77` run as root.
 
+### Slots for more questions
+
+`--serve-live-questions DIR` serves two other slots instead, for sign-in
+screens that A and B do not produce. It takes the same options and prints the
+same kinds of lines. Give it a state directory of its own. The setup below does
+not know these slots: create a profile for one with `zeovpn profile add`, using
+the port and pin from its readiness line.
+
+| Slot | Listens on | Login | Pushes |
+|---|---|---|---|
+| C | IPv4 loopback, port 18445 | username and password, then the code `first-code`, then a second question with the code `second-code` | 203.0.113.17/28, split-include 203.0.113.16/28 |
+| D | IPv4 loopback, port 18446 | username and password, then a list, where only "Fixture message" is accepted, and the code `fixture-code` | 203.0.113.33/28, split-include 203.0.113.32/28 |
+
 ### One-time setup
 
 Start Zeo VPN Bar, then run this once from a terminal, as yourself:
@@ -650,6 +663,102 @@ Measured so far: the stub-based setup tests, an end-to-end run of the built
 setup role against a stub `zeovpn`, and a run against the real app, including
 a rerun after an interrupted first run (issue #22).
 
+## Live popover check
+
+`ZeoVPNAccessibilityLane --live-check` clicks through the menu bar popover
+and the profile editor of the running app and reads the result through the
+Accessibility API. It asks no questions. Run it on the installed app only with
+somebody at the Mac, hands off the mouse and keyboard, and with other windows
+closed or hidden, for at most 3 minutes. Any key, click or pointer move that is
+not its own ends the run with status `75`, unless it comes within 0.3 seconds of
+one of its own. It makes real clicks on the app's menu bar icon and on the
+popover's New profile, Open, Details and Answer, because macOS 27 opens nothing
+on an accessibility press of the icon and may leave the app behind others after
+one of the rest. It
+puts the pointer back after each click, and clicks only what is on top there. A
+window that appears in the moment between that look and the click could still
+get the click. Keys go only to the app itself. If
+the popover does not open at all, the later checks are not tried. A
+click elsewhere closes the popover; that check is then reported as `blocked`
+and tried once more.
+
+Before it starts: the app is running with a ready helper, no profile editor is
+open, the fixture gateways are being served, and `Scripts/setup-live-fixtures`
+has been completed. It checks all of this first, and that both fixture
+profiles still point at this Mac's own gateways, that automatic reconnect is
+off for both, and that `zeovpn` talks to the
+app it clicks. No window but the main one may be open. The app's icon must also
+be visible in the menu bar and not covered; the check waits up to 15 seconds
+for it. If anything is wrong it stops before the first click, with the reason
+in the `ready` line. `icon-not-visible`
+means that the icon must be moved into the visible part of the menu bar, for
+example because a menu bar manager hides it. Then start the check again.
+
+```bash
+ZeoVPNAccessibilityLane --live-permissions
+ZeoVPNAccessibilityLane --live-check --pin-a PIN --pin-b PIN \
+    --app /Applications/ZeoVPNBar.app --evidence /absolute/private/folder \
+    --stop-gateways /absolute/stop --start-gateways /absolute/start
+```
+
+`--pin-a` and `--pin-b` are required: the pins the running fixture gateways
+printed in their start lines. Both profiles must trust exactly those. Every
+other option may be left out. `--stop-gateways` and `--start-gateways` name
+two executables, called without arguments, that return when done; without them
+the failed-connection check is skipped. `--fixture-state` names another
+fixture state directory. The evidence folder must be yours with mode 0700.
+
+- **What it touches:** only "Fixture Gateway A" and "Fixture Gateway B",
+  matched by name and by the recorded ID. It saves and deletes no profile,
+  never enters the one-time code and never quits the app. An editor it opens
+  is cancelled. It imports no certificate: that step says `by-hand`, because the
+  check has not found the path field of the system's open dialog yet. Only the
+  rehearsal tries it, with a certificate it makes in a temporary folder. A failed
+  import alone does not fail the rehearsal; if its dialog, editor or files cannot
+  be put back, the exit status is still 2.
+- **How it ends:** also after a failure, a time limit or an interrupt, it
+  cancels its editor, ends its attempts and starts the gateways again. Both
+  fixture profiles must then be `disconnected` or `failed` with no connection
+  and no cleanup owed, and every other profile must be as it was. If a step
+  cannot be put back, no later step runs. The hard limit of 3 minutes ends the
+  run without clean-up.
+- **Permissions:** the terminal app that starts it needs Accessibility.
+  Screen Recording is only used for screenshots, which never decide a result.
+  Neither command makes macOS ask. Screenshots show one window or the icon,
+  but the popover lists all profile names: never commit or share them.
+- **Output:** one JSON line per check with fixed words, never text read from
+  the app.
+
+| Exit | Meaning |
+|---|---|
+| `0` | Every required check passed; for `--live-permissions`, both are granted |
+| `1` | A required check failed or stayed blocked; the state is clean |
+| `2` | Something may be left over, or the hard limit of 3 minutes was reached |
+| `64` | Wrong arguments |
+| `69` | Not ready; nothing was clicked |
+| `75` | The time limit, an interrupt or input by somebody else ended it; the state is clean |
+| `77` | Accessibility is not granted |
+| `78` | `--live-permissions` only: Screen Recording is not granted |
+
+If a step does not pass, the evidence folder gets a `tree-<step>.txt` with
+the roles, labels and frames the app reported, never what is in a field or an
+open dialog. It holds profile names too. If the open dialog shows no field for a
+path, a `focus-go-to-folder.txt` lists which kinds of elements had the keyboard,
+without their names.
+
+`--live-rehearsal [/absolute/private/folder]` runs the same checks against a
+stand-in app that it starts and ends itself: the production popover and main
+window in a real menu bar item, with a scripted engine and helper. Its stores
+and control socket are in a temporary folder. It does not use the installed
+app, its profiles, the Keychain, the helper or any network, but it opens
+windows and needs the same permissions and an untouched Mac. Only the rehearsal
+drags a server to another place: nothing can promise where a drag ends once
+another window gets in the way.
+
+Not covered on the installed app: importing a certificate, dragging a server, ⌘Q, ⌘O, tab order, many
+profiles, Enter, reconnecting, a credential that could not be saved, the letters on the icon,
+and cleanup owed.
+
 ## Unattended live sessions
 
 One command checks a reviewed build on this Mac with a single sudo password:
@@ -675,16 +784,18 @@ the password.
 - For the checks (`ZEOVPN_SESSION_PHASES=all`), run the
   [fixture setup](#one-time-setup) once, so both fixture profiles exist with
   their passwords saved.
-- Turn off every VPN configuration and stop any other VPN, proxy or filter
-  agent. Before the password, the runner refuses a running `openconnect` or
-  `openvpn`, a checkout that is not the reviewed commit, leftover app staging
-  from an earlier run, less than 2 GiB free, a locked screen, or no
-  foreground terminal. After the password, the broker's quiescence check
-  runs before any root lane and fails closed: an active network extension,
-  DNS or app proxy, VPN configuration, unknown content filter, a known agent
-  process, or anything listening on local port 53 stops the session. A
-  firewall filter you trust can be allowlisted in
-  `~/.config/zeo-vpn-bar/session-quiescence.json` (mode 0600 or 0644):
+- Disconnect every VPN and turn off any proxy or firewall filter. Before the
+  password, the runner refuses a running `openconnect` or `openvpn`, a
+  checkout that is not the reviewed commit, leftover app staging from an
+  earlier run, less than 2 GiB free, a locked screen, or no foreground
+  terminal. After the password, the broker's quiescence check runs before any
+  root lane and fails closed: an enabled content filter or DNS proxy, an
+  enabled VPN or app proxy that is on demand or not proven idle, a tunnel
+  interface with an address, a known agent process, or anything listening on
+  local port 53 stops the session. An installed network extension with no
+  enabled configuration does not. A firewall filter you trust can be
+  allowlisted in `~/.config/zeo-vpn-bar/session-quiescence.json` (mode 0600
+  or 0644):
   `{"filters": [{"bundle": "<bundle ID>", "team": "<team ID>"}], "agents": []}`.
   The check repeats before the app baseline and with the final snapshot.
 - The runner keeps the Mac awake while it runs.
@@ -755,6 +866,89 @@ are `INFO`: their connect and disconnect exit statuses never change the
 session's exit status. A gateway the runner cannot settle (an attempt that is
 not its own, a profile left active, a lease left) still stops the session
 with exit 9.
+
+### Scoped-DNS fixture case (optional)
+
+`--dns-fixture` (or `ZEOVPN_LIVE_DNS_FIXTURE=1`, with `--phases all`, never
+with `--real-gateways`) runs the fixture checks against a fixture the broker
+starts as you, from its staged copy, and publishes the fixture's resolvers
+for the two fixture profiles only. The live app must be a route-slice build
+(`ZEOVPN_ROUTE_SLICE=1 task app:build-live`); the runner verifies the
+recorded build mode before the password. The fixture state directory and
+both profile IDs from `Scripts/setup-live-fixtures` are written into the
+manifest and shown with its digest before the password.
+
+```sh
+Scripts/run-live-session --phases all --dns-fixture
+```
+
+Around the broker's fixture steps the runner checks:
+
+- Before the fixture starts and before activation: a fresh read with the
+  helper ready, no lease, every profile settled, and no fixture domain or
+  server in either `scutil --dns` section.
+- After the fixture starts: both profiles match their slots and the pins the
+  broker's fixture reported; otherwise nothing is activated (exit 1).
+- During the checks: with A connected, exactly one resolver in the ordinary
+  `scutil --dns` section with A's domain and server only, on the default
+  port and bound to no interface, nothing in the scoped section, and A's
+  `/31` guard on `lo0`. Then a delivery check: `dscacheutil` looks up a
+  fresh `n<16 hex>.a.fixture.test` name, which must answer A's fixed
+  documentation address only, and A's fixture must report receiving that
+  exact name (its receipt), all within one 30-second deadline. B, which
+  only waits for its challenge, publishes nothing and is never queried (B
+  publication and delivery are not exercised unattended). Cancelling B
+  leaves A's resolver, and A still resolves a fresh name; after A
+  disconnects both are gone. At each check point the aggregate helper lease
+  count must lie between the connected and the active fixture profiles,
+  with every other profile settled.
+- Every receipt up to the fixture stop must be for a name the runner asked,
+  from the slot it asked: an unknown or wrong-slot receipt fails "fixture
+  query delivery", even after its lookup passed. Delivery shows the query
+  reached the fixture through the published resolver; it does not show that
+  a fallback to ordinary DNS was impossible.
+- Before the withdrawal and again after it, before the fixture stops: the
+  same quiet read as before the start. A miss ends the session with exit 9
+  and the evidence kept (`dns-unconfirmed`, `dns-unconfirmed-after-revoke`).
+- The broker's fixture events must arrive numbered 1, 2, … without a gap,
+  and the fixture stop's count must equal the last one seen; a lost fixture
+  is exit 9 (`fixture-lost`).
+
+#### Supervised two-profile run
+
+`--dns-supervised` (only with `--dns-fixture`, and only from a terminal)
+changes one check, `check two at once`: instead of cancelling B, it waits
+for a person to answer B's challenge. That is the one step that needs a
+person: the challenge can only be answered in the app, never from the
+command line. Check A, check B (cancelled) and the guarded quit are
+unchanged.
+
+```sh
+Scripts/run-live-session --phases all --dns-fixture --dns-supervised
+```
+
+- A connects; B's tracked connect waits for its challenge, with A's
+  resolver published alone. The runner then prints one instruction: answer
+  fixture profile B's challenge in the app with `fixture-code` (the
+  fixture's public test value). Nothing is typed in the terminal.
+- One deadline covers the wait through B's exit: 5 minutes, cut short so
+  10 minutes remain before the activation record expires and before the
+  broker's 2-hour fixture-check window ends. It is checked again before
+  the prompt; with under a second left, the check fails and the person is
+  never asked. A result read, or an exit, at or after the deadline does not
+  count.
+- Only B's own tracked connect counts: its reached result for its own
+  attempt token with B connected, then exit 0. A cancel in the app fails
+  the check. A result for another attempt is exit 9 at once, and nothing
+  more is sent to the app.
+- With both connected: exactly A's and B's resolvers in the ordinary
+  section (nothing scoped), both `/31` guards on `lo0`, two helper leases,
+  then a fresh name through each, answered with its slot's documentation
+  address and received by that slot's fixture.
+- Disconnecting B leaves A's resolver and guard exactly, and A still
+  resolves a fresh name; then A disconnects and nothing is left. The run
+  needs four lookups in all: A alone in check A, A and B with both
+  connected, and A after B's disconnect.
 
 ### Results
 

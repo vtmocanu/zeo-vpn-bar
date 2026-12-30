@@ -14,6 +14,21 @@ struct PendingCleanupStep: Equatable, Sendable {
     let kind: Kind
     let status: CleanupStepStatus
 
+    /// How far the step is, for its symbol.
+    enum Outcome: Equatable, Sendable {
+        case done
+        case pending
+        case failed
+    }
+
+    var outcome: Outcome {
+        switch status {
+        case .completed: return .done
+        case .pending: return .pending
+        case .failed: return .failed
+        }
+    }
+
     var isPermanentFailure: Bool {
         if case .failed(retryable: false, _) = status { return true }
         return false
@@ -63,6 +78,18 @@ struct PendingDeletion: Identifiable, Equatable, Sendable {
     }
 }
 
+/// One read of the pending deletions: its order, and the profiles then listed.
+struct CleanupRead: Equatable, Sendable {
+    let number: UInt64
+    let profiles: [ProfileID]
+}
+
+/// The profiles and the pending deletions that were read for them.
+struct SettledSidebar: Equatable, Sendable {
+    let profiles: [ProfileID]
+    let pending: [ProfileID]
+}
+
 /// How a profile edit ended.
 enum ProfileSaveOutcome: Equatable, Sendable {
     case saved(ProfileID)
@@ -84,25 +111,33 @@ extension AppModel {
     func reloadLists() async {
         storeMessage = nil
         guard storeStatus == .ready else {
+            catalogReadFailed()
             profiles = []
+            applyNotificationProfiles()
             pendingDeletions = []
             profilesWithLeaseRecords = []
             profileReadiness = [:]
             connectionDetails = [:]
+            await reloadCertificateDetails()
             settleReadiness()
             return
         }
         do {
             profiles = try await profileStore.profiles()
+            catalogIsCurrent = true
+            applyNotificationProfiles()
             endControlActionsForRemovedProfiles()
         } catch let error as ProfileStoreError {
+            catalogReadFailed()
             storeMessage = .profileStore(error)
         } catch {
+            catalogReadFailed()
             storeMessage = .unexpected
         }
         for profile in profiles {
             namesSeen[profile.id] = profile.displayName
         }
+        await reloadCertificateDetails()
         await reloadCleanupLists()
         await reloadCredentialSlots()
         await reloadReadiness()
@@ -115,28 +150,68 @@ extension AppModel {
     /// listed while the cleanup records need recovery: they cannot be read.
     func reloadCleanupLists() async {
         manifestInRecovery = await profileStore.manifestState == .recovery
+        let read = beginCleanupRead()
         guard storeStatus == .ready, !manifestInRecovery else {
+            cleanupReadFailed(read)
             pendingDeletions = []
             profilesWithLeaseRecords = []
             return
         }
         do {
             let entries = try await profileStore.cleanupEntries()
-            pendingDeletions = entries.map { entry in
+            let rows = entries.map { entry in
                 PendingDeletion(
                     id: entry.profileID,
                     name: namesSeen[entry.profileID],
                     steps: entry.steps.map(Self.step)
                 )
             }
+            guard showPendingDeletions(rows, from: read) else { return }
             let pending = Set(entries.map(\.profileID))
-            profilesWithLeaseRecords = Set(try await profileStore.leaseIntents().map(\.profileID))
-                .subtracting(pending)
+            let leased = Set(try await profileStore.leaseIntents().map(\.profileID))
+            guard cleanupReadShown == read.number else { return }
+            profilesWithLeaseRecords = leased.subtracting(pending)
         } catch let error as ProfileStoreError {
+            cleanupReadFailed(read)
             storeMessage = .profileStore(error)
         } catch {
+            cleanupReadFailed(read)
             storeMessage = .unexpected
         }
+    }
+
+    /// The profiles listed are not known to be the stored ones, so no pair is
+    /// settled until they are read again.
+    func catalogReadFailed() {
+        catalogIsCurrent = false
+        settledSidebar = nil
+    }
+
+    /// Counts as shown, so that an older read that succeeds later cannot
+    /// settle the lists again. An older failure changes nothing.
+    func cleanupReadFailed(_ read: CleanupRead) {
+        guard read.number >= cleanupReadShown else { return }
+        cleanupReadShown = read.number
+        settledSidebar = nil
+    }
+
+    /// Call right before reading the pending deletions.
+    func beginCleanupRead() -> CleanupRead {
+        cleanupReadsBegun &+= 1
+        return CleanupRead(number: cleanupReadsBegun, profiles: profiles.map(\.id))
+    }
+
+    /// Shows the rows of one read and settles the sidebar with them. Refuses a
+    /// read that ends after a newer one was shown, or that began before the
+    /// profiles changed; the reload that changed them reads again. A deleted
+    /// profile's row can then not be lost to an older read. Without a current
+    /// catalog the rows are shown, but nothing is settled.
+    func showPendingDeletions(_ rows: [PendingDeletion], from read: CleanupRead) -> Bool {
+        guard read.number > cleanupReadShown, read.profiles == profiles.map(\.id) else { return false }
+        cleanupReadShown = read.number
+        pendingDeletions = rows
+        settledSidebar = catalogIsCurrent ? SettledSidebar(profiles: read.profiles, pending: rows.map(\.id)) : nil
+        return true
     }
 
     private static func step(_ step: CleanupStep) -> PendingCleanupStep {
@@ -246,7 +321,7 @@ extension AppModel {
         }
     }
 
-    private static func clientIdentity(_ backendExtension: BackendExtension?) -> ClientIdentityID? {
+    static func clientIdentity(_ backendExtension: BackendExtension?) -> ClientIdentityID? {
         switch backendExtension {
         case .openConnect(let settings)?: settings.clientIdentityID
         case nil: nil

@@ -27,7 +27,7 @@ public final class HelperRequestRouter: @unchecked Sendable {
     private let coordinator: PrivilegedOperationCoordinating?
     private let engineSupervisor: EngineSupervisor?
     /// The connection this router serves.
-    let connection = EngineConnectionToken()
+    let connection: EngineConnectionToken
     private let lock = NSLock()
     private var negotiatedVersion = PrivilegedIPCWireContract.negotiationProtocolVersion
     /// Set once the connection is invalidated; a later start is refused, so
@@ -45,8 +45,10 @@ public final class HelperRequestRouter: @unchecked Sendable {
     init(
         healthProvider: HelperHealthProviding,
         coordinator: PrivilegedOperationCoordinating?,
-        engineSupervisor: EngineSupervisor?
+        engineSupervisor: EngineSupervisor?,
+        clientUID: UInt32? = nil
     ) {
+        connection = EngineConnectionToken(uid: clientUID)
         // The helper's supported list is frozen in the wire contract and is a
         // valid non-empty ascending set, so construction cannot fail.
         self.helperVersions = (try? SupportedProtocolVersions(
@@ -257,7 +259,7 @@ public final class HelperRequestRouter: @unchecked Sendable {
         guard frame.protocolVersion == negotiatedVersion else {
             return failure(frame, operation: operation, version: negotiatedVersion, code: .protocolVersionMismatch)
         }
-        guard negotiatedVersion >= operation.introducedInProtocolVersion else {
+        guard PrivilegedIPCWireContract.operationProfile(of: negotiatedVersion) >= operation.introducedInProtocolVersion else {
             // Byte-identical to an older helper's answer to an unknown token.
             return failure(frame, operation: .error, version: negotiatedVersion, code: .unknownOperation)
         }
@@ -281,7 +283,8 @@ public final class HelperRequestRouter: @unchecked Sendable {
         guard !invalidated, let engineSupervisor else {
             return failure(frame, operation: .engineStart, version: negotiatedVersion, code: .internalFailure)
         }
-        switch engineSupervisor.start(request, connection: connection) {
+        let routeSlice = PrivilegedIPCWireContract.isRouteSlice(negotiatedVersion)
+        switch engineSupervisor.start(request, connection: connection, routeSlice: routeSlice) {
         case .success(let result):
             return success(frame, operation: .engineStart, version: negotiatedVersion, result: PayloadEncoders.engineStartResultPayload(result))
         case .failure(let code):
@@ -302,12 +305,15 @@ public final class HelperRequestRouter: @unchecked Sendable {
             return failure(frame, operation: .engineStatus, version: negotiatedVersion, code: .internalFailure)
         }
         let (profileID, leaseID, attemptID) = (request.profileID, request.leaseID, request.attemptID)
+        let routeSliceSession = PrivilegedIPCWireContract.isRouteSlice(negotiatedVersion)
         let answer = request.withCapabilityBytes {
-            engineSupervisor.status(profileID: profileID, leaseID: leaseID, attemptID: attemptID, capability: $0)
+            engineSupervisor.status(profileID: profileID, leaseID: leaseID, attemptID: attemptID, capability: $0,
+                                    routeSliceSession: routeSliceSession)
         }
         switch answer {
         case .success(let result):
-            return success(frame, operation: .engineStatus, version: negotiatedVersion, result: PayloadEncoders.engineStatusResultPayload(result))
+            return success(frame, operation: .engineStatus, version: negotiatedVersion,
+                           result: PayloadEncoders.engineStatusResultPayload(result, routeSlice: routeSliceSession))
         case .failure(let code):
             return failure(frame, operation: .engineStatus, version: negotiatedVersion, code: code)
         }

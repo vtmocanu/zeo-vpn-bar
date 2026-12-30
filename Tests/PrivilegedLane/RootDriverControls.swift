@@ -15,12 +15,31 @@ func rootDriverControls() throws {
         do { _ = try RootDriverSetup.decode(JSONSerialization.data(withJSONObject: invalid)); throw LaneMessageError.ioFailure }
         catch LaneMessageError.malformedHeader {}
     }
+    // Fixture DNS (M3 D3c): only `true`, only beside the route seams.
+    for extra in [["fixtureDNS": true], ["routeSlice": true, "fixtureDNS": false]] as [[String: Any]] {
+        let invalid = fields.merging(extra) { $1 }
+        do { _ = try RootDriverSetup.decode(JSONSerialization.data(withJSONObject: invalid)); throw LaneMessageError.ioFailure }
+        catch LaneMessageError.malformedHeader {}
+    }
+    let dnsSetup = try JSONSerialization.data(withJSONObject: fields.merging(["routeSlice": true, "fixtureDNS": true]) { $1 })
+    if laneRouteSliceBuild {
+        guard try RootDriverSetup.decode(dnsSetup).fixtureDNS == true else { throw LaneMessageError.ioFailure }
+    } else {
+        do { _ = try RootDriverSetup.decode(dnsSetup); throw LaneMessageError.ioFailure } catch LaneMessageError.malformedHeader {}
+    }
     let snapshot = RootDriverSnapshot(p: 123, u: 34000, s: 1, m: 2, t: 256, l: "00000000-0000-4000-8000-000000000009")
     let bytes = try JSONEncoder().encode(snapshot)
     guard bytes.count <= LaneMessageKind.progress.maximumBytes else { throw LaneMessageError.oversized }
     _ = try RootDriverSnapshot.decode(bytes)
     let snapshotFields = try JSONSerialization.jsonObject(with: bytes) as! [String: Any]
-    for (key, value) in [("p", 0 as Any), ("u", 501), ("s", -1), ("m", 1_000_000), ("t", 255), ("l", "invalid"), ("extra", true)] {
+    // Production allocates helper tunnels; the driver accepts its whole unit range.
+    for unit in [383, 463, 768, 1_023] {
+        var accepted = snapshotFields; accepted["t"] = unit
+        guard try RootDriverSnapshot.decode(JSONSerialization.data(withJSONObject: accepted)).interface == "utun\(unit)" else {
+            throw LaneMessageError.ioFailure
+        }
+    }
+    for (key, value) in [("p", 0 as Any), ("u", 501), ("s", -1), ("m", 1_000_000), ("t", 255), ("t", 1_024), ("l", "invalid"), ("extra", true)] {
         var invalid = snapshotFields; invalid[key] = value
         do { _ = try RootDriverSnapshot.decode(JSONSerialization.data(withJSONObject: invalid)); throw LaneMessageError.ioFailure }
         catch LaneMessageError.malformedHeader {}

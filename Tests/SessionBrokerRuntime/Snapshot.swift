@@ -101,7 +101,9 @@ public enum SnapshotParsers {
     /// trailing columns are dropped. Rows the kernel adds and ages by itself
     /// are excluded: cloned (flag `W`) and link-layer (flag `L`) rows, unless
     /// they are static (flag `S`), which are always kept. Duplicates are kept.
-    public static func routes(_ text: String) throws -> [RouteRow] {
+    /// `keepingKernelRows` keeps those rows too: a check for leftovers must
+    /// see every row.
+    public static func routes(_ text: String, keepingKernelRows: Bool = false) throws -> [RouteRow] {
         guard text.hasSuffix("\n") else { throw SnapshotFailure.routeTable("truncated (no final newline)") }
         var rows: [RouteRow] = []
         var families: [String] = []
@@ -137,7 +139,7 @@ public enum SnapshotParsers {
             rawRows += 1
             let flags = fields[2]
             guard flags.allSatisfy({ $0.isLetter || $0.isNumber }) else { throw SnapshotFailure.routeTable("flags") }
-            if (flags.contains("W") || flags.contains("L")) && !flags.contains("S") { continue }
+            if !keepingKernelRows && (flags.contains("W") || flags.contains("L")) && !flags.contains("S") { continue }
             rows.append(RouteRow(family: family, destination: fields[0], gateway: fields[1], flags: flags, interface: fields[3]))
         }
         try closeSection()

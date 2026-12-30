@@ -1,12 +1,19 @@
 import AppControl
 import AppKit
+#if ZEOVPN_ROUTE_SLICE
+import PrivilegedIPC
+#endif
 import SwiftUI
 
 public struct ZeoVPNBarApplication: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     /// Performs no I/O: the model loads its stores once the app has launched.
-    public init() {}
+    public init() {
+        #if ZEOVPN_ROUTE_SLICE
+        RouteSliceBuild.retain()
+        #endif
+    }
 
     public var body: some Scene {
         MenuBarExtra {
@@ -16,14 +23,11 @@ public struct ZeoVPNBarApplication: App {
         }
         .menuBarExtraStyle(.window)
 
-        Window("Zeo VPN Bar", id: MainWindow.id) {
+        Window(MainWindow.title, id: MainWindow.id) {
             MainWindowView(model: appDelegate.model)
         }
+        .commands { QuitCommand(model: appDelegate.model) }
     }
-}
-
-enum MainWindow {
-    static let id = "main"
 }
 
 /// Owns the app model and starts it after launch.
@@ -34,6 +38,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var pauses = SystemPauseObserver { [model] in model.emptyTypedText(for: $0) }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApplication.shared.letEverySheetEnd()
+        model.notifications.activate { [model] in model.openFromNotification($0) }
         control = AppControlEndpoint.start(model: model, location: ControlEndpointLocation.standard())
         model.sleepIsReported = pauses.start()
         Task { await model.start() }
@@ -45,5 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         Task { await model.refreshHelperStatus() }
+        Task { await model.notifications.refreshPermission() }
+        Task { await model.refreshLoginItem() }
     }
 }

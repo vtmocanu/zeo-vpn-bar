@@ -63,14 +63,36 @@ verify_effective_entitlements() {
         entitlements="$(codesign -d --entitlements - --xml --arch "$arch" "$binary" 2>/dev/null)" \
             || fail "$binary entitlement inspection failed"
         verify_entitlements_data "$binary" "$entitlements"
+        if [[ "$binary" == "$app" ]]; then
+            check_app_entitlements "$entitlements" "$app_team" "$provisioning_temporary"
+            codesign -d --arch "$arch" --extract-certificates="$provisioning_temporary/app-leaf-" "$binary" >/dev/null 2>&1 \
+                || fail 'app signing leaf extraction failed'
+            app_profile_allows_certificate "$provisioning_temporary/app-leaf-0" "$provisioning_temporary" \
+                || fail 'actual app signing leaf is not authorized by the profile'
+        elif [[ "$binary" == "$helper" && -n "$entitlements" ]]; then
+            [[ "$(printf '%s' "$entitlements" | plutil -convert json -o - -)" == '{}' ]] \
+                || fail 'helper effective entitlements must remain empty'
+        elif [[ "$binary" == "$runner" ]]; then
+            [[ -z "$entitlements" ]] || fail 'runner must have no entitlement blob'
+        fi
     done
+}
+
+# Modules that contain route-slice code. RunnerTrust contains none: the
+# global define may reach it unused and is not checked there.
+route_slice_modules=(HelperClient ZeoVPNBarUI ZeoVPNHelperCore VPNRuntime OpenConnectEngine PrivilegedIPC OpenConnectRunnerCore)
+route_slice_marker='ZEOVPN-ROUTE-SLICE-BUILD-v1'
+
+require_live_mode() {
+    [[ "$1" == normal || "$1" == route-slice ]] || fail "unknown live build mode: $1"
 }
 
 # Read compiler invocations, rather than showBuildSettings: project settings
 # alone do not establish which flags reached the package targets.
 verify_live_build_log() {
-    local log="$1" module arch line normalized found
-    [[ -f "$log" ]] || fail 'live build compiler log is missing'
+    local log="$1" mode="$2" module arch line normalized found
+    require_live_mode "$mode"
+    [[ -f "$log" && ! -L "$log" ]] || fail 'live build compiler log is missing'
     for module in HelperClient ZeoVPNBarUI RunnerTrust ZeoVPNHelperCore; do
         for arch in arm64 x86_64; do
             found=NO
@@ -88,6 +110,46 @@ verify_live_build_log() {
             done <"$log"
             [[ "$found" == YES ]] || fail "$module $arch compiler invocation is missing"
         done
+    done
+    if [[ "$mode" == route-slice ]]; then
+        for module in "${route_slice_modules[@]}"; do
+            for arch in arm64 x86_64; do
+                found=NO
+                while IFS= read -r line; do
+                    [[ "$line" == *'swiftc '* && "$line" == *" -module-name $module "* \
+                        && "$line" == *" -target $arch-apple-macos"* ]] || continue
+                    found=YES
+                    normalized=" ${line//-D /-D} "
+                    [[ "$normalized" == *' -DZEOVPN_ROUTE_SLICE '* ]] \
+                        || fail "$module $arch compiler invocation omits ZEOVPN_ROUTE_SLICE"
+                done <"$log"
+                [[ "$found" == YES ]] || fail "$module $arch compiler invocation is missing"
+            done
+        done
+    else
+        # Normal mode: no compiler invocation of any module may carry it.
+        while IFS= read -r line; do
+            [[ "$line" == *'swiftc '* ]] || continue
+            normalized=" ${line//-D /-D} "
+            [[ "$normalized" != *' -DZEOVPN_ROUTE_SLICE '* ]] \
+                || fail 'a normal live build compiler invocation enables ZEOVPN_ROUTE_SLICE'
+        done <"$log"
+    fi
+}
+
+# The route-slice marker is required in both slices of a route-slice run's
+# app and helper, and rejected in every other build.
+verify_route_slice_marker() {
+    local executable="$1" label="$2" mode="$3" arch text
+    require_live_mode "$mode"
+    [[ -f "$executable" ]] || fail "$label executable is missing"
+    for arch in arm64 x86_64; do
+        text="$(strings -a -arch "$arch" "$executable")" || fail "cannot read $label $arch slice"
+        if grep -F "$route_slice_marker" <<<"$text" >/dev/null; then
+            [[ "$mode" == route-slice ]] || fail "$label $arch slice includes the route-slice marker"
+        else
+            [[ "$mode" == normal ]] || fail "route-slice $label $arch slice omits the route-slice marker"
+        fi
     done
 }
 
@@ -109,14 +171,20 @@ verify_live_code() {
 }
 
 if [[ "${1:-}" == '--check-live-build-log' ]]; then
-    [[ "$#" -eq 2 ]] || fail 'usage: --check-live-build-log LOG'
-    verify_live_build_log "$2"
-    printf '%s\n' 'Live package compiler flags verified for both architectures.'
+    [[ "$#" -eq 3 ]] || fail 'usage: --check-live-build-log LOG MODE'
+    verify_live_build_log "$2" "$3"
+    printf '%s\n' "Live package compiler flags verified for both architectures ($3 mode)."
+    exit 0
+fi
+if [[ "${1:-}" == '--check-route-slice-marker' ]]; then
+    [[ "$#" -eq 4 ]] || fail 'usage: --check-route-slice-marker EXECUTABLE LABEL MODE'
+    verify_route_slice_marker "$2" "$3" "$4"
+    printf '%s\n' "Route-slice marker verified for both architectures ($4 mode)."
     exit 0
 fi
 if [[ "${1:-}" == '--check-live-code' ]]; then
     [[ "$#" -eq 2 ]] || fail 'usage: --check-live-code EXECUTABLE'
-    verify_live_code "$2" app SystemKeychainBackend LiveXPCTransport LazyLiveTransport LiveHelperStatusSource
+    verify_live_code "$2" app SystemKeychainBackend LiveXPCTransport ReopeningTransport LiveHelperStatusSource
     printf '%s\n' 'Live app code presence verified for both architectures.'
     exit 0
 fi
@@ -145,8 +213,8 @@ fi
 require_signing_order() {
     local bundle="$1"
     local nested="$2"
-    codesign --verify --strict "$nested" 2>/dev/null || fail "$nested does not verify"
-    codesign --verify --strict "$bundle" 2>/dev/null \
+    codesign --verify --strict --all-architectures "$nested" 2>/dev/null || fail "$nested does not verify"
+    codesign --verify --strict --all-architectures "$bundle" 2>/dev/null \
         || fail "$bundle does not verify; nested code was signed after the bundle or modified"
 }
 
@@ -157,14 +225,23 @@ if [[ "${1:-}" == '--check-signing-order' ]]; then
     exit 0
 fi
 
-live_log=''
+live_log=''; selected_profile=''; signing_config=''; live_mode=normal
 if [[ "${1:-}" == '--live' ]]; then
-    [[ "$#" -eq 3 ]] || fail 'usage: verify-signed-artifacts.sh --live APP BUILD_LOG'
+    [[ "$#" -eq 6 ]] || fail 'usage: verify-signed-artifacts.sh --live APP BUILD_LOG FROZEN_PROFILE SIGNING_CONFIG MODE'
     app="$2"
     live_log="$3"
+    selected_profile="$4"
+    signing_config="$5"
+    live_mode="$6"
+    require_live_mode "$live_mode"
 else
-    app="${1:?usage: verify-signed-artifacts.sh /path/to/ZeoVPNBar.app}"
+    [[ "$#" -eq 1 ]] || fail 'usage: verify-signed-artifacts.sh APP'
+    app="$1"
 fi
+umask 077
+provisioning_temporary="$(mktemp -d "${TMPDIR:-/tmp}/zeo-app-profile.XXXXXX")"
+trap 'rm -rf "$provisioning_temporary"' EXIT
+source "$script_dir/app-integration-provisioning.sh"
 helper="$app/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper"
 runner="$app/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"
 cli="$app/Contents/Helpers/zeovpn"
@@ -173,8 +250,8 @@ cli="$app/Contents/Helpers/zeovpn"
 [[ -x "$helper" ]] || fail 'embedded helper is missing'
 [[ -x "$runner" ]] || fail 'embedded runner is missing'
 [[ -x "$cli" ]] || fail 'embedded command-line tool is missing'
-codesign --verify --strict "$app"
-codesign --verify --strict "$helper"
+codesign --verify --strict --all-architectures "$app"
+codesign --verify --strict --all-architectures "$helper"
 require_signing_order "$app" "$runner"
 require_signing_order "$app" "$cli"
 
@@ -196,14 +273,55 @@ helper_team="$(team_identifier "$helper_details")"
 [[ "$(team_identifier "$runner_details")" == "$app_team" ]] || fail 'app and runner Team IDs differ'
 [[ "$(team_identifier "$cli_details")" == "$app_team" ]] || fail 'app and command-line tool Team IDs differ'
 
-"$script_dir/verify-app-bundle.sh" --signed "$app_team" "$app"
+for binary in "$app" "$helper" "$runner" "$cli"; do
+    for arch in arm64 x86_64; do
+        details="$(codesign -dv --verbose=4 --arch "$arch" "$binary" 2>&1)" \
+            || fail 'per-architecture signature inspection failed'
+        [[ "$(team_identifier "$details")" == "$app_team" ]] || fail 'per-architecture signer team differs'
+        [[ "$details" != *'Signature=adhoc'* && "$details" == *'flags='*'runtime'* \
+            && "$details" == *'Authority=Apple Development:'* ]] \
+            || fail 'per-architecture signature is not hardened Apple Development'
+    done
+done
+if [[ "$live_mode" == route-slice ]]; then
+    "$script_dir/verify-app-bundle.sh" --route-slice --signed "$app_team" "$app"
+else
+    "$script_dir/verify-app-bundle.sh" --signed "$app_team" "$app"
+fi
+embedded_profile="$app/Contents/embedded.provisionprofile"
+if [[ -n "$selected_profile" ]]; then
+    "$script_dir/check-live-app-snapshot.sh" --check-signing "$signing_config"
+    expected_team=''; profile_uuid=''
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%%//*}"
+        if [[ "$line" =~ ^[[:space:]]*DEVELOPMENT_TEAM[[:space:]]*=[[:space:]]*([A-Z0-9]{10})[[:space:]]*$ ]]; then
+            expected_team="${BASH_REMATCH[1]}"
+        elif [[ "$line" =~ ^[[:space:]]*ZEO_APP_PROVISIONING_PROFILE[[:space:]]*=[[:space:]]*([A-Fa-f0-9-]+)[[:space:]]*$ ]]; then
+            profile_uuid="${BASH_REMATCH[1]}"
+        fi
+    done <"$signing_config"
+    [[ "$expected_team" == "$app_team" ]] || fail 'app signer differs from frozen configured team'
+    [[ -f "$embedded_profile" && ! -L "$embedded_profile" ]] || fail 'embedded app profile is missing or unsafe'
+    cmp -s "$selected_profile" "$embedded_profile" || fail 'embedded app profile differs from frozen selected profile'
+else
+    [[ -f "$embedded_profile" && ! -L "$embedded_profile" ]] || fail 'embedded app profile is missing or unsafe'
+    security cms -D -i "$embedded_profile" -o "$provisioning_temporary/selection.plist" >/dev/null 2>&1 \
+        || fail 'app provisioning CMS decode failed'
+    profile_uuid="$(plutil -extract UUID raw -o - "$provisioning_temporary/selection.plist" 2>/dev/null)" \
+        || fail 'app provisioning UUID is missing'
+    selected_profile="$embedded_profile"
+fi
+check_app_profile "$selected_profile" "$app_team" "$profile_uuid" "$provisioning_temporary"
 verify_effective_entitlements "$app"
 verify_effective_entitlements "$helper"
 verify_effective_entitlements "$runner"
 verify_effective_entitlements "$cli"
 if [[ -n "$live_log" ]]; then
-    verify_live_build_log "$live_log"
-    verify_live_code "$app/Contents/MacOS/ZeoVPNBar" app SystemKeychainBackend LiveXPCTransport LazyLiveTransport LiveHelperStatusSource
+    verify_live_build_log "$live_log" "$live_mode"
+    verify_live_code "$app/Contents/MacOS/ZeoVPNBar" app SystemKeychainBackend LiveXPCTransport ReopeningTransport LiveHelperStatusSource
     verify_live_code "$helper" helper LeaseCoordinator LiveHelperListener
 fi
-printf '%s\n' 'Signed-artifact requirements, flags, and entitlements verification passed.'
+# Outside a route-slice live run, live_mode is normal and the marker is refused.
+verify_route_slice_marker "$app/Contents/MacOS/ZeoVPNBar" app "$live_mode"
+verify_route_slice_marker "$helper" helper "$live_mode"
+printf '%s\n' "Signed-artifact requirements, flags, and entitlements verification passed (build mode: $live_mode)."

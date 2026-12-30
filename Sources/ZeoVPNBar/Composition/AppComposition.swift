@@ -2,6 +2,7 @@ import AppKit
 import CredentialStore
 import Foundation
 import HelperClient
+import LocalChecks
 import OpenConnectEngine
 import PrivilegedIPC
 import ProfileStore
@@ -26,13 +27,25 @@ struct AppDependencies: Sendable {
     /// Quits the app, as the menu's Quit does. Injected graphs default to
     /// doing nothing, so no test can end its own process.
     var terminate: @MainActor @Sendable () -> Void = {}
+    /// The user's checks. Without them the window has no Checks page.
+    var checks: (@MainActor @Sendable () -> ChecksModel)?
+    /// Injected graphs default to one that shows nothing, so no test asks for
+    /// the permission or posts a real notification.
+    var notifications: @MainActor @Sendable () -> any NotificationDelivery = { NoNotificationDelivery() }
+    /// Injected graphs default to none, so no test registers a login item.
+    var loginItem: any LoginItemService = LoginItemNotIncluded()
 }
 
 /// Builds the production dependency graph. Construction performs no I/O; the
 /// model loads the stores when it starts.
 enum AppComposition {
     static func production() -> AppDependencies {
-        make(profileStorePaths: .production)
+        var dependencies = make(profileStorePaths: .production)
+        dependencies.notifications = { SystemNotificationDelivery() }
+        #if ZEOVPN_LIVE_XPC
+        dependencies.loginItem = SystemLoginItem()
+        #endif
+        return dependencies
     }
 
     /// The production graph over the given profile-store location.
@@ -50,13 +63,21 @@ enum AppComposition {
             timeouts: .default,
             helperRemoval: removalSource(client: client),
             engineService: client ?? UnavailableHelperEngineService(),
-            terminate: { NSApplication.shared.terminate(nil) }
+            terminate: {
+                NSApplication.shared.letModalWindowsEnd()
+                NSApplication.shared.terminate(nil)
+            },
+            checks: { ChecksModel(store: CheckStore(paths: profileStorePaths), runner: CheckRunner()) }
         )
     }
 
     private static func transport() -> any PrivilegedIPCTransport {
         #if ZEOVPN_LIVE_XPC
-        return LazyLiveTransport()
+        // Without a valid helper requirement every send fails as a missing helper.
+        return ReopeningTransport { invalidated in
+            guard let requirement = try? ClientPeerTrust.authorizedHelperRequirement() else { return nil }
+            return LiveXPCTransport(helperRequirement: requirement, invalidated: invalidated)
+        }
         #else
         return UnavailableHelperTransport()
         #endif
@@ -89,34 +110,6 @@ struct UnavailableHelperTransport: PrivilegedIPCTransport {
     }
 }
 
-#if ZEOVPN_LIVE_XPC
-/// Opens the live connection on the first send, so building the graph opens
-/// nothing. Without a valid helper requirement every send fails as a missing
-/// helper.
-final class LazyLiveTransport: PrivilegedIPCTransport, @unchecked Sendable {
-    private let lock = NSLock()
-    private var resolved: (any PrivilegedIPCTransport)?
-
-    func send(_ request: Data) async throws -> Data {
-        try await transport().send(request)
-    }
-
-    private func transport() -> any PrivilegedIPCTransport {
-        lock.withLock {
-            if let resolved { return resolved }
-            let made: any PrivilegedIPCTransport
-            if let requirement = try? ClientPeerTrust.authorizedHelperRequirement() {
-                made = LiveXPCTransport(helperRequirement: requirement)
-            } else {
-                made = UnavailableHelperTransport()
-            }
-            resolved = made
-            return made
-        }
-    }
-}
-#endif
-
 /// Used only if the helper client cannot be constructed: every lease call
 /// fails as unavailable.
 struct UnavailableHelperLeaseService: HelperLeaseService {
@@ -134,5 +127,27 @@ struct UnavailableHelperLeaseService: HelperLeaseService {
 
     func leaseRecover(profileID: ProfileID, operationID: OperationID) async -> LeaseReleaseOutcome {
         .failed(.unavailable)
+    }
+}
+
+extension NSApplication {
+    /// macOS ignores a request to quit while a window with an open sheet has
+    /// not allowed it. An accepted quit is not taken back, so no window may
+    /// keep the app running after it.
+    func letModalWindowsEnd() {
+        for window in windows + [modalWindow].compactMap({ $0 }) {
+            window.preventsApplicationTerminationWhenModal = false
+        }
+    }
+
+    /// Does the same for every sheet and dialog as it opens: a logout, a
+    /// restart or a shutdown asks the app to quit without coming through the
+    /// app's own Quit. It does not reach a request in the turn in which a sheet
+    /// opens, nor a panel that runs without a sheet. Lasts as long as the app.
+    func letEverySheetEnd() {
+        NotificationCenter.default.addObserver(forName: NSWindow.willBeginSheetNotification, object: nil, queue: nil) { _ in
+            // The sheet is attached only after this notification.
+            Task { @MainActor in NSApplication.shared.letModalWindowsEnd() }
+        }
     }
 }

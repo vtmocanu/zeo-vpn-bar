@@ -167,7 +167,7 @@ struct RunnerFrameIOTests {
     @Test
     func aFrameRoundTripsWithABigEndianPrefix() throws {
         let pair = try SocketPair()
-        let body: [UInt8] = Array("{\"body\":{},\"frameVersion\":1,\"type\":\"stop\"}".utf8)
+        let body: [UInt8] = Array("{\"body\":{},\"frameVersion\":2,\"type\":\"stop\"}".utf8)
         try RunnerFrameIO.writeFrame(SecretBytes(copying: body), to: pair.left, stream: .helperToTunnel)
         var raw = [UInt8](repeating: 0, count: 4 + body.count)
         #expect(Darwin.read(pair.right, &raw, raw.count) == raw.count)

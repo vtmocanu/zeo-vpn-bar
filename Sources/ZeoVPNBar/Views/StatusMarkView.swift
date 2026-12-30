@@ -37,10 +37,12 @@ extension ProfileStatusDisplay.Mark {
 /// ring, diamond, filled circle, dashed ring with a centre, and cross.
 struct StatusMarkView: View {
     let mark: ProfileStatusDisplay.Mark
+    /// Replaces the mark's colour, for a selected row.
+    var color: Color?
 
     var body: some View {
         shape
-            .foregroundStyle(mark.color)
+            .foregroundStyle(color ?? mark.color)
             .frame(width: 10, height: 10)
             .accessibilityHidden(true)
     }

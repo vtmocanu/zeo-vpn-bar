@@ -21,7 +21,7 @@ enum ProfileEditorTab: CaseIterable, Hashable {
     /// The tab that shows `field`.
     init(showing field: ProfileField) {
         switch field {
-        case .displayName, .endpointCount, .host, .port, .duplicate, .username, .gpEntry: self = .general
+        case .displayName, .menuBarLabel, .endpointCount, .host, .port, .duplicate, .username, .gpEntry: self = .general
         case .authGroup, .serverPinCount, .serverPin, .clientIdentity: self = .signInAndTrust
         }
     }
@@ -39,6 +39,7 @@ struct ProfileEditorView: View {
     /// Called with the saved profile when Save and connect succeeds.
     private let onSaveAndConnect: (ProfileID) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(QuitSheet.self) private var quitSheet: QuitSheet?
 
     init(editor: ProfileEditor, tab: ProfileEditorTab = .general,
          onSaveAndConnect: @escaping (ProfileID) -> Void = { _ in }) {
@@ -72,6 +73,9 @@ struct ProfileEditorView: View {
         }
         .frame(minWidth: 620, idealWidth: 720, minHeight: 480, idealHeight: 680)
         .interactiveDismissDisabled(editor.saving)
+        .onChange(of: editor.hasUnsavedChanges || !certificatePassphrase.isEmpty, initial: true) { _, unsaved in
+            quitSheet?.hasUnsavedChanges = unsaved
+        }
         .onChange(of: editor.pendingCertificateFile) { _, file in
             if file != nil { certificatePassphraseFocused = true }
         }
@@ -151,11 +155,19 @@ struct ProfileEditorView: View {
 
     private var general: some View {
         VStack(alignment: .leading, spacing: 22) {
-            EditorGroup(title: "Name") {
-                TextField("Name", text: $editor.typedName)
-                    .accessibilityLabel("Name")
-                    .markedInvalid(editor.fieldErrors[.displayName])
-                FieldErrorText(error: editor.fieldErrors[.displayName])
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .top, spacing: 16) {
+                    EditorGroup(title: "Name") {
+                        TextField("Name", text: $editor.typedName)
+                            .accessibilityLabel("Name")
+                            .markedInvalid(editor.fieldErrors[.displayName])
+                        FieldErrorText(error: editor.fieldErrors[.displayName])
+                    }
+                    EditorGroup(title: "Menu bar letter") { menuBarLetter }
+                        .frame(width: 150)
+                }
+                FieldErrorText(error: editor.fieldErrors[.menuBarLabel])
+                EditorNote("1 or 2 characters. Shown next to the shield while this VPN is connected.")
             }
             if editor.mode == .create {
                 Picker("Engine", selection: $editor.draft.backend) {
@@ -175,6 +187,23 @@ struct ProfileEditorView: View {
             EditorGroup(title: "If the connection drops") {
                 Toggle("Start a new connection automatically if this one ends", isOn: $editor.reconnectAutomatically)
                 EditorNote(Self.reconnectNote)
+            }
+        }
+    }
+
+    /// The default is the placeholder: filled in, it would be stored by the
+    /// next save and then kept from every other profile.
+    private var menuBarLetter: some View {
+        HStack(spacing: 10) {
+            TextField(text: $editor.typedMenuBarLabel, prompt: Text(verbatim: editor.defaultMenuBarLabel ?? "")) {
+                Text("Menu bar letter")
+            }
+            .multilineTextAlignment(.center)
+            .accessibilityLabel("Menu bar letter")
+            .markedInvalid(editor.fieldErrors[.menuBarLabel])
+            .frame(width: 56)
+            if let label = editor.menuBarLabelPreview {
+                Image(nsImage: MenuBarIcon.badge(label)).accessibilityHidden(true)
             }
         }
     }

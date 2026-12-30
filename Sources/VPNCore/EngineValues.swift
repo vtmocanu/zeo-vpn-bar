@@ -85,6 +85,12 @@ public struct DNSDomain: RawRepresentable, Hashable, Sendable {
         }
         self.rawValue = rawValue
     }
+
+    /// Names no VPN may answer for: local, loopback and reverse-lookup names.
+    public var isSpecialPurpose: Bool {
+        ["local", "localhost", "home.arpa"].contains { rawValue == $0 || rawValue.hasSuffix("." + $0) }
+            || ["arpa", "in-addr.arpa", "ip6.arpa"].contains(rawValue)
+    }
 }
 
 /// The gateway URL an engine connects to after authentication.

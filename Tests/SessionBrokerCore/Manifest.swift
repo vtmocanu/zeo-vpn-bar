@@ -77,6 +77,38 @@ public struct ManifestQuiescence: Equatable, Sendable {
     }
 }
 
+/// The default-off scoped-DNS fixture case (PRD #4 M3 D2c-3): the desktop
+/// user's fixture state directory and the two fixture profile IDs, bound by
+/// the digest shown before the password. Data only; the broker checks the
+/// directory and the IDs against the state file when the fixture starts.
+public struct ManifestFixtureDNS: Equatable, Sendable {
+    public let stateDirectory: String
+    /// Canonical lowercase UUIDs, distinct.
+    public let profileA: String
+    public let profileB: String
+
+    public init(stateDirectory: String, profileA: String, profileB: String) {
+        self.stateDirectory = stateDirectory
+        self.profileA = profileA
+        self.profileB = profileB
+    }
+
+    /// 8-4-4-4-12 lowercase hex digits, not the nil UUID: the form profile
+    /// IDs are stored in.
+    public static func isCanonicalProfileID(_ text: String) -> Bool {
+        let bytes = Array(text.utf8)
+        guard bytes.count == 36 else { return false }
+        for (index, byte) in bytes.enumerated() {
+            if [8, 13, 18, 23].contains(index) {
+                guard byte == UInt8(ascii: "-") else { return false }
+            } else {
+                guard isLowerHex(byte) else { return false }
+            }
+        }
+        return text != "00000000-0000-0000-0000-000000000000"
+    }
+}
+
 /// The runner's description of one session's build. It comes from the
 /// user-writable tree, so it can only choose among compiled-in invocations and
 /// gives copy integrity, never trust in the build.
@@ -84,8 +116,10 @@ public struct ManifestQuiescence: Equatable, Sendable {
 /// Wire form (one JSON object, at most 64 KiB, duplicate keys refused):
 /// `{"version":1,"sha":"<40 hex>","phases":"all"|"root,helper",
 ///   "lanes":["root-cases"],"files":{"<file name>":{"path":…,"size":…,"sha256":…}},
-///   "quiescence":{"filters":[{"bundle":…,"team":…}],"agents":[…]}}`
-/// where `quiescence` is optional and, when present, has exactly both keys.
+///   "quiescence":{"filters":[{"bundle":…,"team":…}],"agents":[…]},
+///   "fixtureDNS":{"stateDirectory":…,"profiles":{"A":…,"B":…}}}`
+/// where `quiescence` is optional and, when present, has exactly both keys,
+/// and `fixtureDNS` is optional, exact, and only with phases `all`.
 public struct SessionManifest: Equatable, Sendable {
     public static let version = 1
     public static let maximumBytes = 65_536
@@ -98,6 +132,13 @@ public struct SessionManifest: Equatable, Sendable {
     public let lanes: [LaneInvocation]
     public let files: [SessionFile: ManifestEntry]
     public let quiescence: ManifestQuiescence
+    /// The scoped-DNS fixture case; nil (the default) leaves the session
+    /// exactly as without it.
+    public let fixtureDNS: ManifestFixtureDNS?
+    /// The broker implements the case (PRD #4 M3 D2c-3). Only the runner's
+    /// explicit `--dns-fixture` writes the key, and the person approves the
+    /// manifest digest that names it before the one sudo prompt.
+    public static let fixtureDNSSupported = true
 
     public enum Failure: Error, Equatable, Sendable {
         case oversize
@@ -109,6 +150,8 @@ public struct SessionManifest: Equatable, Sendable {
         case unexpectedFile(String)
         case badEntry(String)
         case badQuiescence(String)
+        case badFixtureDNS(String)
+        case fixtureDNSUnsupported
     }
 
     /// The files the session needs: the broker and every included lane's files.
@@ -116,14 +159,34 @@ public struct SessionManifest: Equatable, Sendable {
         lanes.reduce(into: [SessionFile.broker]) { $0.formUnion($1.files) }
     }
 
+    /// The private quiescence file on its own (`{"filters":[…],"agents":[…]}`),
+    /// under the manifest's own rules, for a lane that receives it on its
+    /// standard input from the unprivileged launcher.
+    public static let maximumQuiescenceBytes = 64 * 1_024
+    public static func parseQuiescencePolicy(_ bytes: [UInt8]) throws -> ManifestQuiescence {
+        guard bytes.count <= maximumQuiescenceBytes else { throw Failure.oversize }
+        let root: JSONValue
+        do { root = try StrictJSONBridge.parse(bytes) } catch { throw Failure.malformed("json") }
+        return try parseQuiescence(root)
+    }
+
     public static func parse(_ bytes: [UInt8]) throws -> SessionManifest {
+        try parse(bytes, allowFixtureDNS: fixtureDNSSupported)
+    }
+
+    /// `allowFixtureDNS` false refuses a manifest naming the case after its
+    /// shape is checked. Every production path calls `parse(_:)`, which
+    /// passes `fixtureDNSSupported`; tests pass either value.
+    public static func parse(_ bytes: [UInt8], allowFixtureDNS: Bool) throws -> SessionManifest {
         guard bytes.count <= maximumBytes else { throw Failure.oversize }
         let root: JSONValue
         do { root = try StrictJSONBridge.parse(bytes) } catch { throw Failure.malformed("json") }
         guard case .object(let top) = root else { throw Failure.malformed("top level") }
         let keys = Set(top.keys)
-        guard keys == ["version", "sha", "phases", "lanes", "files"]
-            || keys == ["version", "sha", "phases", "lanes", "files", "quiescence"] else { throw Failure.malformed("keys") }
+        guard keys.isSuperset(of: ["version", "sha", "phases", "lanes", "files"]),
+              keys.isSubset(of: ["version", "sha", "phases", "lanes", "files", "quiescence", "fixtureDNS"]) else {
+            throw Failure.malformed("keys")
+        }
 
         guard case .number(let versionToken)? = top["version"], let version = integerValue(from: versionToken) else {
             throw Failure.malformed("version")
@@ -161,7 +224,28 @@ public struct SessionManifest: Equatable, Sendable {
             throw Failure.missingFile(missing)
         }
         let quiescence = try top["quiescence"].map(parseQuiescence) ?? ManifestQuiescence()
-        return SessionManifest(sha: sha, phases: phases, lanes: lanes, files: files, quiescence: quiescence)
+        let fixtureDNS = try top["fixtureDNS"].map(parseFixtureDNS)
+        if fixtureDNS != nil {
+            guard phases == .all else { throw Failure.badFixtureDNS("phases") }
+            guard allowFixtureDNS else { throw Failure.fixtureDNSUnsupported }
+        }
+        return SessionManifest(sha: sha, phases: phases, lanes: lanes, files: files, quiescence: quiescence,
+                               fixtureDNS: fixtureDNS)
+    }
+
+    private static func parseFixtureDNS(_ value: JSONValue) throws -> ManifestFixtureDNS {
+        guard case .object(let fields) = value, Set(fields.keys) == ["stateDirectory", "profiles"],
+              case .string(let directory)? = fields["stateDirectory"],
+              case .object(let profiles)? = fields["profiles"], Set(profiles.keys) == ["A", "B"],
+              case .string(let a)? = profiles["A"], case .string(let b)? = profiles["B"] else {
+            throw Failure.badFixtureDNS("shape")
+        }
+        guard isSafeAbsolutePath(directory) else { throw Failure.badFixtureDNS("state directory") }
+        guard ManifestFixtureDNS.isCanonicalProfileID(a), ManifestFixtureDNS.isCanonicalProfileID(b) else {
+            throw Failure.badFixtureDNS("profile")
+        }
+        guard a != b else { throw Failure.badFixtureDNS("duplicate profile") }
+        return ManifestFixtureDNS(stateDirectory: directory, profileA: a, profileB: b)
     }
 
     private static func parseQuiescence(_ value: JSONValue) throws -> ManifestQuiescence {

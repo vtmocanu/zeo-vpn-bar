@@ -3,7 +3,7 @@
 - **Issue:** [#48](https://github.com/vtmocanu/zeo-vpn-bar/issues/48)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Medium
-- **Status:** Not started
+- **Status:** Implementation complete: all three milestones are merged, in two pull requests (#73, #75). Checks that need the real app, its Local Network prompt above all, are open on [#52](https://github.com/vtmocanu/zeo-vpn-bar/issues/52).
 - **Depends on:** Nothing unfinished. This PRD covers checks for this Mac. Checks that belong to a VPN profile are PRD #53, which waits for PRD #4.
 - **Design mock:** `prds/mockups/40-ux-redesign/window-health.html`, and the check form of `editor-checks.html` (static HTML; open in a browser, or start at `index.html`).
 
@@ -98,3 +98,21 @@ Blocked by: M1.
 - **A bounded DNS client of our own for `resolverQuery`.** System lookups cannot be aimed at a chosen resolver. Rejected: shelling out to a lookup tool.
 - **Separate storage file.** Checks change often and are not connection settings.
 - **Egress is stated per check.** A lookup can send a private name to a resolver the user did not intend.
+- **Two PRs.** First everything behind the page, which nothing in the app can start; then the page, the schedule and Run all now. The part that faces the network is reviewed and gated on its own.
+- **A module of its own, `LocalChecks`, for the runner.** It depends on the domain types only, so it cannot reach the helper or a credential. `CheckDefinition` stays in `VPNCore`, the file in `ProfileStore`, the wording in the app.
+- **Ignored or malformed.** A datagram whose header cannot be read, or that is not a response to this question (transaction ID, response bit, one question with the same name, type and class), is ignored, and the run goes on to its deadline. One that does match and is then larger than 512 bytes or breaks any other rule is "malformed answer". Otherwise one stray or forged packet could turn a good check red. At most 64 datagrams are ignored; then the run ends as "no matching reply".
+- **One query asks for one record type:** IPv4 addresses, or IPv6 when the expected prefix is IPv6. The egress text and the result name the type, so "no address" does not read as "no such name".
+- **Only the end of the alias chain counts.** An address record under any other name in the answer is not a result, and aliases that do not form one chain make the answer malformed.
+- **"Refused" for a name means every address returned during this check refused.** The system's lookup has no final signal, so both address families must have reported and the lookup stays open while addresses are tried. An address that was skipped or not tried, or a family that failed, makes the run "incomplete".
+- **A result belongs to one saved version, and the runner knows which one that is.** Every save makes a new revision, also when it brings back older content. The runner is given the saved list; a request for any other revision changes nothing. So a check has at most one run waiting, and the list of 16 bounds the queue for single requests and Run all now alike. At most 16 requests may wait for one run.
+- **Checks are run only on request by default.** A schedule is set per check; its first run comes one interval after the check is saved or the app starts, so opening the app contacts nothing.
+- **The app states why it may need the local network.** `Info.plist` has the usage text Apple recommends, and the page says that macOS may ask. How a refusal looks in a run still needs a live check (#52).
+- **Try it now in the form runs a draft.** The form offers it before a check is saved. The runner has one place for a draft: it runs under an ID of its own with the same limits and deadline, before what waits, and the next draft or a changed or closed form cancels it. Test runs are numbered, so a late end or a late start cannot touch a newer one.
+- **The checks can be reached without a profile.** The setup page and the recovery pages have no sidebar, but checks can run there, so a bar at the bottom opens the page as a sheet.
+- **Only the newest result of a check shows.** The runner numbers and dates the runs as they end, because results can reach the page in another order.
+- **An edit or a delete applies only to the version the user saw.** If the file holds another one by then, nothing is written and the page says so.
+- **The deadline applies to what was seen, not to when the work returns.** A success that arrives after it is "timed out". A lookup that is cut off passes only if an address it already had meets the expectation.
+- **The whole answer must be valid.** All sections are read to their exact end, and a compression pointer must lead to a part of a name read before. An OPT record makes the answer malformed: the query never offers it, and it can carry an error code of its own.
+- **A checks file that is too large or not a plain file is left alone.** Its version cannot be known, so the app does not offer to start over.
+- **Typed and looked-up addresses follow one rule:** a single host; no multicast, reserved, unspecified or link-local IPv6 address, also not as IPv4 written as IPv6.
+- **"Could not connect" says that its cause is open.** macOS may refuse the app access to the local network, which cannot be told apart from an unreachable host. It is never shown as "refused". Scheduled checks need a live look at that prompt first (#52).

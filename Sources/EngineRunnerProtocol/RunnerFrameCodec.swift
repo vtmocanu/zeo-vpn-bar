@@ -10,7 +10,7 @@ import VPNCore
 /// 512 nodes) with `limitExceeded`. Each decoder, for its stream: a frame of 0
 /// bytes or above the cap is `frameLengthInvalid`; a parser limit is
 /// `limitExceeded`; any other strict-JSON error or a wrong envelope is
-/// `malformedFrame`; a `frameVersion` other than 1 is
+/// `malformedFrame`; a `frameVersion` other than 2 is
 /// `unsupportedFrameVersion`; a type not sent on this stream is
 /// `unknownFrameType`; a body with the wrong keys, types or values is
 /// `invalidBody`; and a secret that is not canonical SecretChunks within its
@@ -130,9 +130,9 @@ public enum RunnerFrameCodec {
         case .reconnecting:
             try frame("reconnecting", [], stream: .tunnelToHelper)
         case .up(let metadata):
-            try frame("up", [("metadata", .json(EngineMetadataCodec.payload(metadata)))], stream: .tunnelToHelper)
+            try frame("up", [("metadata", .json(EngineMetadataCodec.payload(metadata, overflow: .kinds)))], stream: .tunnelToHelper)
         case .metadata(let metadata):
-            try frame("metadata", [("metadata", .json(EngineMetadataCodec.payload(metadata)))], stream: .tunnelToHelper)
+            try frame("metadata", [("metadata", .json(EngineMetadataCodec.payload(metadata, overflow: .kinds)))], stream: .tunnelToHelper)
         case .diagnostic(let line):
             try frame("diagnostic", [("line", .json(.string(line.rawValue)))], stream: .tunnelToHelper)
         case .exited(let code):
@@ -155,7 +155,7 @@ public enum RunnerFrameCodec {
             return .reconnecting
         case "up", "metadata":
             try decoded.requireKeys(["metadata"])
-            let metadata = try decoded.body.value("metadata") { EngineMetadataCodec.decode($0) }
+            let metadata = try decoded.body.value("metadata") { EngineMetadataCodec.decode($0, overflow: .kinds) }
             return decoded.type == "up" ? .up(metadata) : .metadata(metadata)
         case "diagnostic":
             try decoded.requireKeys(["line"])
@@ -277,7 +277,7 @@ public enum RunnerFrameCodec {
         return try unwrap(body.take())
     }
 
-    /// One envelope `{"body":…,"frameVersion":1,"type":…}` within the stream cap.
+    /// One envelope `{"body":…,"frameVersion":2,"type":…}` within the stream cap.
     private static func frame(
         _ type: String,
         _ body: [(key: String, value: SecretJSON.Value)],

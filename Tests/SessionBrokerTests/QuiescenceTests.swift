@@ -3,6 +3,7 @@ import Foundation
 import SessionBrokerCore
 @testable import SessionBrokerRuntime
 import Testing
+import XPC
 
 // MARK: Archive fixtures
 
@@ -274,18 +275,22 @@ enum StoreFixture {
             "00000000-0000-0000-0000-000000000006": F.configuration(["VPN": F.vpn()]),
             "00000000-0000-0000-0000-000000000007": F.configuration(["VPN": F.vpn(protocol: FixtureIKEv2Protocol([:]))]),
             "00000000-0000-0000-0000-000000000008": F.configuration(["VPN": F.vpn(protocol: FixtureSection([:]))]),
+            "00000000-0000-0000-0000-000000000009": F.configuration(["VPN": F.vpn(tunnelType: 0)]),
+            "00000000-0000-0000-0000-00000000000A": F.configuration(["VPN": F.vpn(onDemand: true, tunnelType: 0)]),
         ])
         #expect(result.blockers == [
-            "configuration 00000000-0000-0000-0000-000000000001: enabled app-layer tunnel provider (com.example.tunnel)",
             "configuration 00000000-0000-0000-0000-000000000002: enabled on-demand packet tunnel (com.example.tunnel)",
             "configuration 00000000-0000-0000-0000-000000000003: enabled VPN with unknown tunnel type 3 (com.example.tunnel)",
             "configuration 00000000-0000-0000-0000-000000000004: enabled VPN unreadable",
             "configuration 00000000-0000-0000-0000-000000000005: enabled VPN provider unreadable",
             "configuration 00000000-0000-0000-0000-000000000008: enabled VPN with unrecognized protocol NEFixtureSection",
+            "configuration 00000000-0000-0000-0000-00000000000A: enabled on-demand tunnel of unset type (com.example.tunnel)",
         ])
         #expect(result.tunnels == [
+            TunnelCandidate(configuration: "00000000-0000-0000-0000-000000000001", provider: "com.example.tunnel", kind: .appProxy),
             TunnelCandidate(configuration: "00000000-0000-0000-0000-000000000006", provider: "com.example.tunnel"),
             TunnelCandidate(configuration: "00000000-0000-0000-0000-000000000007", provider: "built-in NEVPNProtocolIKEv2"),
+            TunnelCandidate(configuration: "00000000-0000-0000-0000-000000000009", provider: "com.example.tunnel", kind: .untyped),
         ])
     }
 
@@ -464,8 +469,10 @@ final class FakeQuiescenceSources: QuiescenceSources, @unchecked Sendable {
     var status: [String: String] = [:]
     var bundles: [String: [String]] = [:]
     var signature: (String, FilterIdentity) throws -> Bool = { _, _ in true }
-    var processList: [(pid: pid_t, path: String)]? = [(1, "/sbin/launchd")]
+    var processList: [RunningProcess]? = [RunningProcess(pid: 1, path: "/sbin/launchd")]
+    var sessions: [String: NetworkSessionRecord] = [:]
     var port53: [(pid: pid_t, path: String)]? = []
+    var tunnelInterfaces: [String]? = []
 
     func networkExtensionStore() throws -> [UInt8] { try store() }
     func systemExtensionList() throws -> String {
@@ -479,8 +486,17 @@ final class FakeQuiescenceSources: QuiescenceSources, @unchecked Sendable {
     }
     func extensionBundles(_ bundle: String) throws -> [String] { bundles[bundle] ?? [] }
     func signatureMatches(path: String, identity: FilterIdentity) throws -> Bool { try signature(path, identity) }
-    func processes() -> [(pid: pid_t, path: String)]? { processList }
+    var appExtensions: () throws -> [String] = { [] }
+    var signatureName: (String, String) throws -> Bool = { _, _ in true }
+    func appExtensionBundles(_ bundle: String) throws -> [String] { try appExtensions() }
+    func signatureNames(path: String, identifier: String) throws -> Bool { try signatureName(path, identifier) }
+    func processes() -> [RunningProcess]? { processList }
+    func networkSession(_ id: String) throws -> NetworkSessionRecord {
+        guard let record = sessions[id] else { throw QuiescenceFailure("no record") }
+        return record
+    }
     func port53Owners() -> [(pid: pid_t, path: String)]? { port53 }
+    func addressedTunnelInterfaces() -> [String]? { tunnelInterfaces }
 }
 
 @Suite struct SystemQuiescenceTests {
@@ -555,13 +571,37 @@ final class FakeQuiescenceSources: QuiescenceSources, @unchecked Sendable {
         }
     }
 
-    @Test func networkExtensionsInUseBlockUnlessTheyAreTheVerifiedFilter() {
+    @Test func anInstalledExtensionWithNoEnabledConfigurationIsIdle() {
         let sources = FakeQuiescenceSources()
         sources.extensions = Self.extensions([
             Self.row,
             "\t\tFGHIJ67890\tcom.example.old (2.0/2)\tOld\t[terminated waiting to uninstall on reboot]",
         ])
-        #expect(blockers(check(sources)) == ["network system extension com.example.filter.data (team ABCDE12345) is activated enabled"])
+        // Its process running changes nothing: no configuration gives it traffic.
+        sources.processList = [RunningProcess(pid: 20, path: Self.bundlePath + "/Contents/MacOS/com.example.filter.data")]
+        #expect(check(sources) == .quiet)
+        sources.store = { F.archive([F.first: F.configuration(["ContentFilter": F.filter(enabled: false)])]) }
+        #expect(check(sources) == .quiet)
+    }
+
+    @Test func anExtensionBlocksWithoutAReadableStoreOrInAnUnsettledState() {
+        let label = "network system extension com.example.filter.data (team ABCDE12345) is "
+        let unreadable = FakeQuiescenceSources()
+        unreadable.extensions = Self.extensions([Self.row])
+        unreadable.store = { throw QuiescenceFailure("denied") }
+        #expect(blockers(check(unreadable)) == ["network extension store unreadable: denied", label + "activated enabled"])
+        unreadable.store = { Array("nonsense".utf8) }
+        #expect(blockers(check(unreadable)).contains(label + "activated enabled"))
+        let waiting = FakeQuiescenceSources()
+        waiting.extensions = Self.extensions([Self.row.replacingOccurrences(of: "[activated enabled]", with: "[activated waiting for user]")])
+        #expect(blockers(check(waiting)) == [label + "activated waiting for user"])
+    }
+
+    @Test func anEnabledFilterStillBlocksUnlessAllowlisted() {
+        let sources = filtered()
+        #expect(blockers(check(sources, policy: QuiescencePolicy())) == [
+            "configuration \(F.first): content filter \(F.filterBundle) (team \(F.filterTeam)) is not allowlisted",
+        ])
     }
 
     @Test func unreadableExtensionListsBlock() {
@@ -579,46 +619,298 @@ final class FakeQuiescenceSources: QuiescenceSources, @unchecked Sendable {
         #expect(blockers(check(sources)) == ["network extension store unreadable: denied"])
     }
 
-    @Test func enabledPacketTunnelsBlockWithTheirEvidenceRecorded() {
-        let label = "enabled packet tunnel \(F.first) (com.example.tunnel)"
-        let cases: [(String?, String?, [String])] = [
-            // Even a confirmed disconnected tunnel blocks until utun and
-            // route attribution is established.
-            ("Disconnected", "Disconnected\n", ["\(label): reported disconnected, but enabled VPN configurations must be "
-                + "disabled before a session (utun and route attribution not yet established)"]),
-            ("Connected", "Connected\n", ["\(label): Connected"]),
-            (nil, nil, ["\(label): no service state"]),
-            ("Disconnected", "Disconnected\n  InterfaceName : utun9\n", ["\(label): status shows it in use"]),
-            ("Disconnected", "", ["\(label): status not understood"]),
-            ("Disconnected", nil, ["\(label): status unreadable: no status"]),
-        ]
-        for (state, status, expected) in cases {
-            let sources = FakeQuiescenceSources()
-            sources.store = { F.archive([F.first: F.configuration(["VPN": F.vpn()])]) }
-            if let state {
-                sources.services += "* (\(state))   \(F.first) VPN (com.example.tunnel) \"Example\"   [VPN:com.example.tunnel]\n"
-            }
-            if let status { sources.status[F.first] = status }
-            #expect(blockers(check(sources)) == expected, "\(String(describing: state)) \(String(describing: status))")
+    private func tunnel(type: Int = 1, state: String? = "Disconnected", status: String? = "Disconnected\n") -> FakeQuiescenceSources {
+        let sources = FakeQuiescenceSources()
+        sources.store = { F.archive([F.first: F.configuration(["VPN": F.vpn(tunnelType: type)])]) }
+        if let state {
+            sources.services += "* (\(state))   \(F.first) VPN (com.example.tunnel) \"Example\"   [VPN:com.example.tunnel]\n"
         }
-        let garbled = FakeQuiescenceSources()
-        garbled.store = { F.archive([F.first: F.configuration(["VPN": F.vpn()])]) }
-        garbled.services = "nonsense\n"
-        #expect(blockers(check(garbled)) == ["network service list not understood; 1 enabled packet tunnel(s) unverified"])
+        if let status { sources.status[F.first] = status }
+        sources.sessions[F.first] = Self.idle
+        return sources
+    }
+    private static let idle = NetworkSessionRecord(status: 1, values: ["Status": 0, "NEStatus": 1, "SessionState": 1, "VPN.LastCause": 0])
+    private static let tunnelRow = "*\t*\tABCDE12345\tcom.example.tunnel (1.0/1)\tExample Tunnel\t[activated enabled]"
+    private static let tunnelProcess = "/Library/SystemExtensions/AAAAAAAA-0000-0000-0000-000000000000/"
+        + "com.example.tunnel.systemextension/Contents/MacOS/com.example.tunnel"
+
+    @Test func anEnabledPacketTunnelProvenIdlePasses() {
+        #expect(check(tunnel()) == .quiet)
+        // The service list does not cover every kind; the session record does.
+        #expect(check(tunnel(state: nil, status: nil)) == .quiet)
+    }
+
+    @Test func anEnabledPacketTunnelNotProvenIdleBlocks() {
+        let label = "enabled packet tunnel \(F.first) (com.example.tunnel)"
+        let cases: [(FakeQuiescenceSources, [String])] = [
+            (tunnel(state: "Connected", status: "Connected\n"), ["\(label): Connected"]),
+            (tunnel(state: "Connecting"), ["\(label): Connecting"]),
+            (tunnel(status: "Disconnected\n  InterfaceName : utun9\n"), ["\(label): status shows it in use"]),
+            (tunnel(status: ""), ["\(label): status not understood"]),
+            (tunnel(status: nil), ["\(label): status unreadable: no status"]),
+        ]
+        for (sources, expected) in cases { #expect(blockers(check(sources)) == expected) }
+        let garbled = tunnel(); garbled.services = "nonsense\n"
+        #expect(blockers(check(garbled)) == ["network service list not understood; 1 enabled tunnel(s) unverified"])
+        let up = tunnel(); up.tunnelInterfaces = ["utun9"]
+        #expect(blockers(check(up)) == ["tunnel interface utun9 holds an address"])
+        let unknown = tunnel(); unknown.tunnelInterfaces = nil
+        #expect(blockers(check(unknown)) == ["tunnel interfaces unreadable"])
+        let blind = tunnel(); blind.processList = nil
+        #expect(blockers(check(blind)) == ["\(label): process list unreadable", "process list unreadable"])
+    }
+
+    @Test(arguments: [0, 1, 2]) func aTunnelWithoutADisconnectedSessionRecordBlocks(type: Int) {
+        func with(_ record: NetworkSessionRecord?) -> [String] {
+            // Unlisted by the service list, so only the record speaks; one of unset type must be listed.
+            let sources = type == 0 ? tunnel(type: type) : tunnel(type: type, state: nil, status: nil)
+            sources.extensions = Self.extensions([Self.tunnelRow])
+            sources.sessions[F.first] = record
+            return blockers(check(sources))
+        }
+        let label = "enabled \(Self.kindName(type)) \(F.first) (com.example.tunnel)"
+        #expect(with(Self.idle) == [])
+        #expect(with(nil) == ["\(label): session unreadable: no record"])
+        #expect(with(NetworkSessionRecord(status: 3, values: ["Status": 2, "NEStatus": 3, "SessionState": 5]))
+            == ["\(label): its session does not read disconnected"])
+    }
+
+    @Test func extensionDiscoveryFailsClosedOnAnythingUnreadable() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.path + "/zeo-appex-" + UUID().uuidString
+        defer { _ = chmod(root + "/B.app/Contents/PlugIns", 0o755); try? manager.removeItem(atPath: root) }
+        func add(_ app: String, _ name: String, _ info: Data) throws -> String {
+            let path = "\(root)/\(app).app/Contents/PlugIns/\(name).appex"
+            try manager.createDirectory(atPath: path + "/Contents", withIntermediateDirectories: true)
+            try info.write(to: URL(fileURLWithPath: path + "/Contents/Info.plist"))
+            #expect(chmod(path + "/Contents/Info.plist", 0o644) == 0)
+            return path
+        }
+        func plist(_ id: String) throws -> Data {
+            try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": id], format: .xml, options: 0)
+        }
+        func find(owner: uid_t = getuid()) throws -> [String] {
+            try SystemQuiescenceSources.appExtensionBundles("com.example.tunnel", under: root, owner: owner)
+        }
+        // An app without a plug-in directory simply has none.
+        try manager.createDirectory(atPath: root + "/None.app/Contents", withIntermediateDirectories: true)
+        let match = try add("A", "Tunnel", plist("com.example.tunnel"))
+        let other = try add("B", "Other", plist("com.example.other"))
+        #expect(try find() == [match])
+        // A match that somebody else could change is refused, not skipped.
+        #expect(throws: QuiescenceFailure.self) { try find(owner: getuid() + 1) }
+        // One readable match beside a candidate that cannot be read: malformed, missing, unreadable, hidden.
+        let info = other + "/Contents/Info.plist"
+        try Data("not a plist".utf8).write(to: URL(fileURLWithPath: info))
+        #expect(throws: QuiescenceFailure.self) { try find() }
+        try manager.removeItem(atPath: info)
+        #expect(throws: QuiescenceFailure.self) { try find() }
+        _ = try add("B", "Other", plist("com.example.other"))
+        #expect(chmod(info, 0) == 0)
+        #expect(throws: QuiescenceFailure.self) { try find() }
+        #expect(chmod(info, 0o644) == 0)
+        #expect(try find() == [match])
+        #expect(chmod(root + "/B.app/Contents/PlugIns", 0) == 0)
+        #expect(throws: (any Error).self) { try find() }
+    }
+
+    static func kindName(_ type: Int) -> String {
+        [0: "tunnel of unset type", 1: "packet tunnel", 2: "app-layer proxy"][type] ?? "unknown"
+    }
+
+    @Test func aTunnelOfUnsetTypeNeedsTheProofOfBothKinds() {
+        let path = "/Applications/Example.app/Contents/PlugIns/Tunnel.appex"
+        func untyped(state: String? = "Disconnected", status: String? = "Disconnected\n",
+                     _ change: (FakeQuiescenceSources) -> Void = { _ in }) -> [String] {
+            let sources = tunnel(type: 0, state: state, status: status)
+            sources.appExtensions = { [path] }
+            sources.signatureName = { $0 == path && $1 == "com.example.tunnel" }
+            change(sources)
+            return blockers(check(sources))
+        }
+        let label = "enabled tunnel of unset type \(F.first) (com.example.tunnel)"
+        #expect(untyped() == [])
+        // An installed system extension is the other known packaging.
+        #expect(untyped { $0.appExtensions = { [] }; $0.extensions = Self.extensions([Self.tunnelRow]) } == [])
+        // Listed and disconnected, by name: a missing row or status proves nothing.
+        #expect(untyped(state: nil, status: nil) == ["\(label): not in the network service list"])
+        #expect(untyped(status: nil) == ["\(label): status unreadable: no status"])
+        #expect(untyped(state: "Connected", status: "Connected\n") == ["\(label): Connected"])
+        #expect(untyped { $0.tunnelInterfaces = ["utun9"] } == ["tunnel interface utun9 holds an address"])
+        #expect(untyped { $0.processList = [RunningProcess(pid: 40, path: "/x", identity: "com.example.tunnel")] }
+            == ["\(label): its provider runs as 40"])
+        // A provider that cannot be tied to that identity.
+        #expect(untyped { $0.appExtensions = { [] } } == ["\(label): expected its provider as one installed extension, found 0"])
+        #expect(untyped { $0.appExtensions = { [path, path + "2"] } } == ["\(label): expected its provider as one installed extension, found 2"])
+        #expect(untyped { $0.appExtensions = { throw QuiescenceFailure("denied") } } == ["\(label): its provider is unreadable: denied"])
+        #expect(untyped { $0.signatureName = { _, _ in false } } == ["\(label): its provider's code signature does not match"])
+        #expect(untyped { $0.signatureName = { _, _ in throw QuiescenceFailure("boom") } } == ["\(label): its provider is unreadable: boom"])
+    }
+
+    @Test func onlyTheKnownDisconnectedShapeIsIdle() {
+        let values = Self.idle.values
+        #expect(Self.idle.isDisconnected)
+        // The status alone, or any one value missing or different, is no proof.
+        #expect(!NetworkSessionRecord(status: 3, values: values).isDisconnected)
+        #expect(!NetworkSessionRecord(status: 1, values: [:]).isDisconnected)
+        for key in ["Status", "NEStatus", "SessionState"] {
+            var changed = values
+            changed[key] = 2
+            #expect(!NetworkSessionRecord(status: 1, values: changed).isDisconnected)
+            changed[key] = nil
+            #expect(!NetworkSessionRecord(status: 1, values: changed).isDisconnected)
+        }
+        // As read from a connected app-layer proxy, and the built-in IPSec client's own shape.
+        #expect(!NetworkSessionRecord(status: 1, values: ["Status": 2, "NEStatus": 3, "SessionState": 4]).isDisconnected)
+        #expect(!NetworkSessionRecord(status: 1, values: ["Status": 0, "IPSec.Status": 0]).isDisconnected)
+    }
+
+    @Test func aLateAnswerStillReleasesAndNothingNewIsAskedMeanwhile() async throws {
+        let requests = DeadlineRequests(), released = ResultBox<Bool>()
+        nonisolated(unsafe) var late: DispatchGroup?
+        #expect(throws: QuiescenceFailure.self) {
+            try requests.run(timeout: .milliseconds(10)) { group in
+                group.enter()
+                late = group
+                return { released.set(true) }
+            }
+        }
+        #expect(released.wait(.zero) == nil)
+        #expect(throws: QuiescenceFailure.self) {
+            try requests.run(timeout: .seconds(5)) { _ in Issue.record("made while one is unanswered"); return {} }
+        }
+        late?.leave()
+        #expect(released.wait(.seconds(5)) == true)
+        try await Task.sleep(for: .milliseconds(50))
+        // A request that could not be made gives its slot back.
+        #expect(throws: QuiescenceFailure.self) {
+            try requests.run(timeout: .seconds(5)) { _ in throw QuiescenceFailure("no session") }
+        }
+        let done = ResultBox<Bool>()
+        try requests.run(timeout: .seconds(5)) { _ in { done.set(true) } }
+        #expect(done.wait(.zero) == true)
+    }
+
+    @Test func theSessionManagerHasNoRecordForAnUnknownConfiguration() {
+        #expect(throws: QuiescenceFailure.self) { try NetworkSessions.record(UUID().uuidString) }
+        #expect(throws: QuiescenceFailure.self) { try NetworkSessions.record("nonsense") }
+    }
+
+    @Test func recordNumbersAreFlattened() {
+        let inner = xpc_dictionary_create(nil, nil, 0), outer = xpc_dictionary_create(nil, nil, 0)
+        xpc_dictionary_set_int64(inner, "Status", 3)
+        xpc_dictionary_set_value(outer, "IPSec", inner)
+        xpc_dictionary_set_uint64(outer, "Status", 7)
+        xpc_dictionary_set_string(outer, "Name", "x")
+        #expect(NetworkSessions.numbers(in: outer) == ["IPSec.Status": 3, "Status": 7])
+        #expect(NetworkSessions.numbers(in: xpc_int64_create(1)) == nil)
+    }
+
+    @Test(arguments: [0, 1, 2]) func aRunningProviderBlocks(type: Int) {
+        let label = "enabled \(Self.kindName(type)) \(F.first) (com.example.tunnel)"
+        func with(_ process: RunningProcess) -> [String] {
+            let sources = tunnel(type: type)
+            sources.extensions = Self.extensions([Self.tunnelRow])
+            sources.processList = [process]
+            return blockers(check(sources))
+        }
+        let runs = ["\(label): its provider runs as 40"]
+        #expect(with(RunningProcess(pid: 40, path: Self.tunnelProcess)) == runs)
+        // Running from elsewhere, the identity names it; unreadable, nothing rules it out.
+        #expect(with(RunningProcess(pid: 40, path: "/x", identity: "com.example.tunnel")) == runs)
+        #expect(with(RunningProcess(pid: 40, path: "/x", identity: nil)) == ["process 40 /x: signing identity unreadable"])
+        #expect(with(RunningProcess(pid: 40, path: "/x", identity: "com.example.other")) == [])
+        // Replaced while it runs: only the identity can name it.
+        #expect(with(RunningProcess(pid: 40, path: nil, identity: "com.example.tunnel", command: "x")) == runs)
+        #expect(with(RunningProcess(pid: 40, path: nil, identity: nil, command: "x")) == ["process 40 x: signing identity unreadable"])
+    }
+
+    @Test func anEnabledAppLayerProxyNeedsAnInstalledProviderAndNoOnDemand() {
+        let label = "enabled app-layer proxy \(F.first) (com.example.tunnel)"
+        let elsewhere = tunnel(type: 2)
+        #expect(blockers(check(elsewhere)) == ["\(label): its provider is not an installed system extension"])
+        let connected = tunnel(type: 2, state: "Connected"); connected.extensions = Self.extensions([Self.tunnelRow])
+        #expect(blockers(check(connected)) == ["\(label): Connected"])
+        let onDemand = tunnel(type: 2)
+        onDemand.store = { F.archive([F.first: F.configuration(["VPN": F.vpn(onDemand: true, tunnelType: 2)])]) }
+        #expect(blockers(check(onDemand)) == ["configuration \(F.first): enabled on-demand app-layer proxy (com.example.tunnel)"])
+    }
+
+    @Test func aProcessWhoseExecutableIsGoneIsStillIdentified() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("quiescence-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let copy = directory.appendingPathComponent("example-agent")
+        try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: copy.path)
+        // The system refuses to run a copy that keeps Apple's signature.
+        let signing = try ToolCommand.run("/usr/bin/codesign", ["--force", "--sign", "-", "--identifier", "com.example.agent", copy.path],
+                                          timeout: .seconds(30))
+        try #require(signing.status == .exited(0))
+        let process = Process()
+        process.executableURL = copy
+        process.arguments = ["60"]
+        try process.run()
+        defer { process.terminate(); process.waitUntilExit() }
+        // Started for good (its image loaded) before the file goes.
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(process.isRunning)
+        try FileManager.default.removeItem(at: copy)
+        let pid = process.processIdentifier
+        #expect(ProcessPath.read(pid) == .replaced)
+        let listed = try #require(SystemQuiescenceSources().processes()?.first { $0.pid == pid })
+        #expect(listed == RunningProcess(pid: pid, path: nil, identity: "com.example.agent", command: "example-agent"))
+        // The restoration scan knows a staged file by its identity alone, and clears any other.
+        func matches(_ staged: String) throws -> [String] {
+            try #require(SystemProcessScanner(staged: [staged]).scan(under: "/nonexistent", sparing: nil)).matches
+        }
+        #expect(try matches("com.example.agent") == ["\(pid) com.example.agent (its file is gone)"])
+        #expect(try matches("com.example.other") == [])
+    }
+
+    @Test func stagedIdentitiesAreExactlyTheStagedFiles() {
+        let scanner = SystemProcessScanner()
+        for file in SessionFile.allCases {
+            #expect(scanner.isStaged(file.rawValue) && scanner.isStaged(file.rawValue + "-5555494456ed4291"))
+        }
+        for other in ["", "node", "ZeoVPN", "com.example.agent"] { #expect(!scanner.isStaged(other)) }
+    }
+
+    @Test func tunnelInterfaceNames() {
+        for name in ["utun0", "utun12", "ppp0", "ipsec1", "tun3", "tap0"] { #expect(SystemQuiescenceSources.isTunnelName(name)) }
+        for name in ["utun", "lo0", "en5", "bridge100", "utunx", "feth0"] { #expect(!SystemQuiescenceSources.isTunnelName(name)) }
+        #expect(SystemQuiescenceSources().addressedTunnelInterfaces() != nil)
     }
 
     @Test func agentProcessesBlock() {
         let sources = FakeQuiescenceSources()
-        sources.processList = [(10, "/usr/local/bin/openvpn"), (11, "/opt/example/bin/example-agent"), (12, "/bin/sh")]
+        sources.processList = [
+            RunningProcess(pid: 10, path: "/usr/local/bin/openvpn"), RunningProcess(pid: 11, path: "/opt/example/bin/example-agent"),
+            RunningProcess(pid: 12, path: "/bin/sh"),
+        ]
         let policy = QuiescencePolicy(agentNames: ["example-agent"])
         #expect(blockers(check(sources, policy: policy)) == [
             "agent process 10 /usr/local/bin/openvpn", "agent process 11 /opt/example/bin/example-agent",
         ])
     }
 
+    @Test func anAgentWhoseExecutableIsGoneBlocks() {
+        func with(_ command: String?) -> [String] {
+            let sources = FakeQuiescenceSources()
+            sources.processList = [RunningProcess(pid: 10, path: nil, identity: "x", command: command)]
+            return blockers(check(sources, policy: QuiescencePolicy(agentNames: ["example-long-agent"])))
+        }
+        #expect(with("openvpn") == ["agent process 10 openvpn"])
+        #expect(with("example-long-ag") == ["agent process 10 example-long-ag"])
+        #expect(with(nil) == ["agent process 10 (unnamed)"])
+        #expect(with("example-long") == [])
+    }
+
     @Test func theVerifiedFiltersOwnProcessIsSpared() {
         let sources = filtered()
-        sources.processList = [(20, Self.bundlePath + "/Contents/MacOS/example-agent"), (21, "/elsewhere/example-agent")]
+        sources.processList = [
+            RunningProcess(pid: 20, path: Self.bundlePath + "/Contents/MacOS/example-agent"),
+            RunningProcess(pid: 21, path: "/elsewhere/example-agent"),
+        ]
         let policy = QuiescencePolicy(filters: [F.allowed], agentNames: ["example-agent"])
         #expect(blockers(check(sources, policy: policy)) == ["agent process 21 /elsewhere/example-agent"])
     }

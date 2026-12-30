@@ -1,6 +1,7 @@
-// The only file in this target allowed to name the platform service-management
-// API. It compiles only with the live helper flag, supplied explicitly by the
-// signed local build task and omitted by the default configurations.
+// Only this file and Composition/SystemLoginItem.swift may name the platform
+// service-management API in this target. Both compile only with the live helper
+// flag, supplied explicitly by the signed local build task and omitted by the
+// default configurations.
 #if ZEOVPN_LIVE_XPC
 import HelperClient
 import PrivilegedIPC

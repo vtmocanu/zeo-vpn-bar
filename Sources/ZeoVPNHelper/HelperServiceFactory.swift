@@ -13,11 +13,12 @@ public enum HelperServiceFactory {
     /// A per-connection router that uses the shared coordinator for lease and
     /// lifecycle operations, as its health source, and for its engine
     /// supervisor.
-    public static func makeRouter(sharing coordinator: LeaseCoordinator) -> HelperRequestRouter {
+    public static func makeRouter(sharing coordinator: LeaseCoordinator, clientUID: UInt32? = nil) -> HelperRequestRouter {
         HelperRequestRouter(
             healthProvider: coordinator,
             coordinator: coordinator,
-            engineSupervisor: coordinator.engineSupervisor
+            engineSupervisor: coordinator.engineSupervisor,
+            clientUID: clientUID
         )
     }
 }

@@ -3,7 +3,35 @@ import Foundation
 public enum PrivilegedIPCWireContract {
     public static let wireEnvelopeVersion: UInt16 = 1
     public static let negotiationProtocolVersion: UInt16 = 0
+    /// Provisional "v2 plus route slice" (PRD #4 route-only slice). Reserved
+    /// identifier: its numeric value implies no later protocol's features;
+    /// `operationProfile(of:)` maps it to the v2 operation set. Offered only by
+    /// route-slice builds. Bumped from 0x7F01 when the network report gained
+    /// the owner skip and the takeover failure (M2), from 0x7F02 when it
+    /// gained `dns` (M3 D2b), from 0x7F03 when `dns` gained its plan and
+    /// skipped domains and the `notApplied` state (M3 D5), from 0x7F04 when
+    /// it gained `diagnosis` (M3 D3c), from 0x7F05 when it gained `hold`
+    /// and the `routeLost` failure (the DNS pilot), and from 0x7F06 when it
+    /// gained the `routesLost` and `routesUnverified` failures, so mismatched slice builds refuse at
+    /// negotiation instead of at a status decode. Only the current value is
+    /// offered, so an app and helper from different slice builds negotiate
+    /// v2. The helper then serves an ordinary v2 session (no `network`, a
+    /// slice engine's status is a conflict, v2 stop still cleans up), and a
+    /// slice app does not fall back: it starts no engine on that session.
+    public static let routeSliceProtocolVersion: UInt16 = 0x7F07
+    #if ZEOVPN_ROUTE_SLICE
+    public static let supportedProtocolVersions: [UInt16] = [1, 2, routeSliceProtocolVersion]
+    #else
     public static let supportedProtocolVersions: [UInt16] = [1, 2]
+    #endif
+
+    /// The operation-protocol version whose operations a negotiated version
+    /// speaks.
+    public static func operationProfile(of version: UInt16) -> UInt16 {
+        version == routeSliceProtocolVersion ? 2 : version
+    }
+
+    public static func isRouteSlice(_ version: UInt16) -> Bool { version == routeSliceProtocolVersion }
     public static let maximumFrameBytes = 65_536
     public static let maximumNestingDepth = 8
     public static let maximumObjectMembers = 32
@@ -92,6 +120,15 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
         }
     }
 
+    /// The success keys on a session negotiated at `protocolVersion`: a
+    /// route-slice session's `engine.status` adds `network`.
+    public func successResultKeys(protocolVersion: UInt16) -> [String]? {
+        guard self == .engineStatus, PrivilegedIPCWireContract.isRouteSlice(protocolVersion), let keys = successResultKeys else {
+            return successResultKeys
+        }
+        return (keys + ["network"]).sorted()
+    }
+
     public var successResultKeys: [String]? {
         switch self {
         case .negotiate:
@@ -132,6 +169,21 @@ public enum PrivilegedIPCErrorCode: String, CaseIterable, Sendable {
     case notFound
     case quiescing
     case internalFailure
+    #if ZEOVPN_ROUTE_SLICE
+    /// A route-slice start beside an engine of the other kind, one being
+    /// recovered, or a journaled engine not admitted as a slice engine.
+    /// Route-slice sessions only.
+    case routeSliceBusy
+    #endif
+
+    /// Values that exist only on route-slice sessions.
+    public var isRouteSliceOnly: Bool {
+        #if ZEOVPN_ROUTE_SLICE
+        self == .routeSliceBusy
+        #else
+        false
+        #endif
+    }
 }
 
 public struct PrivilegedIPCErrorPayload: Equatable, Sendable {

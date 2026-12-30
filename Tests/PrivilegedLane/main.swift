@@ -20,16 +20,27 @@ enum LaneRole: String {
     case survivor = "--survivor"
     case selfTest = "--self-test"
     case helperKillDriver = "--helper-kill-driver"
+    case networkSpike = "--network-spike"
+    case networkSpikePlan = "--network-spike-plan"
+    case networkSpikePromptControl = "--network-spike-prompt-control"
+    case networkSpikeProgressControl = "--network-spike-progress-control"
+    case networkSpikeVerify = "--network-spike-verify"
+    case networkSpikeCleanup = "--network-spike-cleanup"
+    case networkSpikeWorker = "--network-spike-worker"
+    case networkSpikeClient = "--network-spike-client"
     case liveTemplate = "--live-template"
     case liveAgent = "--live-agent"
     case publicPin = "--public-pin"
     case routeStability = "--route-stability-probe"
+    /// The standalone route-slice lane's cases; only a route-slice build accepts it.
+    case routeSliceCases = "--route-slice-cases"
 
-    var requiresRoot: Bool { self == .rootCases || self == .live || self == .helperKillDriver }
+    var requiresRoot: Bool { self == .rootCases || self == .live || self == .helperKillDriver || self == .networkSpikeWorker || self == .networkSpike || self == .networkSpikeVerify || self == .networkSpikeCleanup || self == .routeSliceCases }
 }
 
 enum GuardFailure: String, Error {
     case rootRequired, desktopRequired, invokingIdentity, executableUnsafe, buildProductMissing, signalHandlers
+    case backgroundTerminal, terminalOwnership
 }
 
 struct InvokingIdentity {
@@ -111,6 +122,7 @@ extension LaneReportableFailure where Self: RawRepresentable, Self.RawValue == S
     var laneLabel: String { "\(Self.self).\(rawValue)" }
 }
 extension GuardFailure: LaneReportableFailure {}
+extension RootDNSFailure: LaneReportableFailure {}
 extension RootJourneyFailure: LaneReportableFailure {}
 extension RootResourceFailure: LaneReportableFailure {}
 extension RootProbeFailure: LaneReportableFailure {}
@@ -149,6 +161,30 @@ func laneFailureLabel(_ error: any Error) -> String {
         case .unexpectedName: return "TunnelInterfaceError.unexpectedName"
         case .failed(let code): return "TunnelInterfaceError.failed-" + RootScopedRoute.errnoName(code)
         }
+    case let failure as RunnerVerificationFailure:
+        switch failure {
+        case .identityNotInstalled: return "RunnerVerificationFailure.identityNotInstalled"
+        case .teamIDMissing: return "RunnerVerificationFailure.teamIDMissing"
+        case .requirementInvalid: return "RunnerVerificationFailure.requirementInvalid"
+        case .codeInvalid: return "RunnerVerificationFailure.codeInvalid"
+        case .hardenedRuntimeMissing: return "RunnerVerificationFailure.hardenedRuntimeMissing"
+        case .entitlementsPresent: return "RunnerVerificationFailure.entitlementsPresent"
+        case .processUnavailable: return "RunnerVerificationFailure.processUnavailable"
+        }
+    case let failure as NetworkSpikeOwnershipError:
+        switch failure {
+        case .digest: return "NetworkSpikeOwnershipError.digest"
+        case .interface: return "NetworkSpikeOwnershipError.interface"
+        case .route: return "NetworkSpikeOwnershipError.route"
+        case .storeSlot: return "NetworkSpikeOwnershipError.storeSlot"
+        case .schema: return "NetworkSpikeOwnershipError.schema"
+        case .bounds: return "NetworkSpikeOwnershipError.bounds"
+        case .sequence: return "NetworkSpikeOwnershipError.sequence"
+        case .baseline: return "NetworkSpikeOwnershipError.baseline"
+        case .transition: return "NetworkSpikeOwnershipError.transition"
+        case .duplicate: return "NetworkSpikeOwnershipError.duplicate"
+        case .targetChanged: return "NetworkSpikeOwnershipError.targetChanged"
+        }
     case is DecodingError: return "DecodingError"
     case is EncodingError: return "EncodingError"
     case is CocoaError: return "CocoaError"
@@ -168,9 +204,14 @@ func failureLabelControls() throws {
         laneFailureLabel(RootPreflightFailure.processInspection), laneFailureLabel(GuardFailure.rootRequired),
         laneFailureLabel(LaneMessageError.truncated), laneFailureLabel(TunnelInterfaceError.failed(errno: EEXIST)),
         laneFailureLabel(CarriesValue.value("sentinel-payload")), laneFailureLabel(Hidden()),
+        laneFailureLabel(RunnerVerificationFailure.identityNotInstalled), laneFailureLabel(RunnerVerificationFailure.codeInvalid(status: -67_050)),
+        laneFailureLabel(NetworkSpikeOwnershipError.targetChanged),
     ]
     guard labels == ["RootPreflightFailure.processInspection", "GuardFailure.rootRequired", "LaneMessageError.truncated",
-                     "TunnelInterfaceError.failed-errno-EEXIST", "unexpected-error", "unexpected-error"],
+                     "TunnelInterfaceError.failed-errno-EEXIST", "unexpected-error", "unexpected-error",
+                     "RunnerVerificationFailure.identityNotInstalled", "RunnerVerificationFailure.codeInvalid",
+                     "NetworkSpikeOwnershipError.targetChanged"],
+          !labels.contains(where: { $0.contains("67050") || $0.contains("-67") }),
           !labels.contains(where: { $0.contains("sentinel") }) else { throw LaneMessageError.ioFailure }
 }
 
@@ -226,14 +267,25 @@ func selfTest() async throws {
         }
     }
     try await control("framing-controls") { try LaneMessage.selfTest() }
+    try await control("route-slice-lane-controls") { try RouteSliceLaneGate.selfTest() }
     try await control("framing-cap-controls") { try framingCapControls() }
     try await control("report-controls") { try reportControls() }
     try await control("failure-label-controls") { try failureLabelControls() }
+    try await control("network-worker-failure-controls") { try networkSpikeWorkerFailureControls() }
+    try await control("network-lookup-parent-controls") { try networkSpikeDesktopParentControls() }
+    try await control("network-lookup-departure-controls") { try networkSpikeLookupClientDepartureControls() }
+    try await control("network-lookup-session-exit-controls") { try networkSpikeLookupSessionExitControls() }
+    try await control("network-route-conflict-controls") { try networkSpikeRouteConflictControls() }
+    try await control("network-lan-removal-controls") { try networkSpikeLANRemovalControls() }
+    try await control("network-lan-collision-controls") { try networkSpikeLANCollisionControls() }
     try await control("failure-cause-controls") { try LaneFailureCause.selfTest() }
     try await control("agent-failure-controls") { try LaneAgentFailure.selfTest() }
     try await control("host-route-report-controls") { try hostRouteReportControls() }
     try await control("core-limit-controls") { try disableLaneCoreDumps() }
     try await control("signal-handler-controls") { try LaneSignalHandlers.selfTest() }
+    try await control("network-read-process-controls") {
+        _ = try NetworkSpikeBuild(RootNetworkSpikeRead.output("/usr/bin/sw_vers", ["-buildVersion"]).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
     try await control("installed-products-controls") { try RootInstalledProducts.selfTest() }
     try await control("fixture-exec-controls") { try desktopFixtureControl() }
     try await control("relay-controls") { try await relayControls() }
@@ -244,8 +296,13 @@ func selfTest() async throws {
     try await control("route-parser-controls") { try LaneRoutes.selfTest() }
     try await control("route-delta-controls") { try LaneRoutes.deltaControls() }
     try await control("ipv6-attach-controls") { try LaneRoutes.attachControls() }
+    try await control("neighbour-controls") { try LaneRoutes.neighbourControls() }
     try await control("reject-flag-controls") { try LaneRoutes.rejectFlagControls() }
     try await control("agent-setup-controls") { try AuthAgentSetup.selfTest() }
+    try await control("agent-status-sampler-controls") { try await AgentStatusSampler.selfTest() }
+    try await control("status-sample-log-controls") { try RouteSliceStatusSampleLog.selfTest() }
+    try await control("relay-exchange-controls") { try RelayExchange.selfTest() }
+    try await control("fixture-receipt-controls") { try FixtureReceiptLog.selfTest() }
     try await control("gateway-setup-controls") { try RootGatewayReady.selfTest() }
     try await control("kernel-interface-controls") { try KernelInterfaceSnapshot.selfTest() }
     try await control("desktop-route-probe-controls") { try desktopRouteProbeControls() }
@@ -272,16 +329,23 @@ func selfTest() async throws {
     try refuses(.rootRequired) { try RootPreflight.check() }
     try refuses(.rootRequired) { _ = try RootLaneLock() }
     try refuses(.rootRequired) { _ = try RootResources() }
+    try refuses(.rootRequired) { _ = try RootNetworkSpikeWorkerChannel() }
+    try refuses(.rootRequired) {
+        _ = try RootNetworkSpikeManifestFile(nonce: NetworkSpikeNonce(hex: "0123456789abcdef"), create: true)
+    }
+    guard zeovpn_lane_spawn_root_network_spike("/fixture/lane", -1) == -1, errno == EPERM else {
+        throw LaneMessageError.ioFailure
+    }
     try refuses(.rootRequired) { _ = try RootLaneFiles(identity: InvokingIdentity(uid: getuid(), gid: getgid())) }
     try refuses(.rootRequired) { try rootInterfaceCases() }
     do {
         try await runRootCases(invoking: InvokingIdentity(uid: getuid(), gid: getgid()), runner: URL(fileURLWithPath: "/fixture/runner"), cancellation: LaneCancellation())
         throw GuardFailure.buildProductMissing
     } catch GuardFailure.rootRequired {}
-    for role in [LaneRole.rootCases, .live, .helperKillDriver] {
+    for role in [LaneRole.rootCases, .live, .helperKillDriver, .networkSpikeWorker, .networkSpike, .networkSpikeVerify, .networkSpikeCleanup, .routeSliceCases] {
         try refuses(.rootRequired) { try validateRole(role, euid: 501) }
     }
-    for role in [LaneRole.authAgent, .selfTest, .isolationProbe, .survivor] {
+    for role in [LaneRole.authAgent, .selfTest, .isolationProbe, .survivor, .networkSpikePlan, .networkSpikePromptControl, .networkSpikeProgressControl] {
         try refuses(.desktopRequired) { try validateRole(role, euid: 0) }
     }
     let accepts: (UInt32, UInt32) -> Bool = { $0 == 501 && $1 == 20 }
@@ -406,13 +470,80 @@ do {
           let role = LaneRole(rawValue: CommandLine.arguments[1]) else {
         report("entry", "fail", "invalid-role"); exit(64)
     }
+    // A route-slice build runs only S7; a normal build never runs it.
+    guard RouteSliceLaneGate.allowed(role, routeSliceBuild: laneRouteSliceBuild) else {
+        report("entry", "fail", laneRouteSliceBuild ? "role-not-in-route-slice-lane" : "route-slice-lane-only"); exit(64)
+    }
+    var spikeSelection: NetworkSpikeBatchSelection?
+    if role == .networkSpike || role == .networkSpikePlan {
+        do { spikeSelection = try NetworkSpikeBatchSelection(arguments: Array(CommandLine.arguments.dropFirst(2))) }
+        catch { report("entry", "fail", "invalid-network-spike-selection"); exit(64) }
+    }
+#if ZEOVPN_ROUTE_SLICE
+    // Measurement 18's opt-in batch, its arguments checked before the role's root guard.
+    var selection: RouteSliceOptIn?
+    // The private quiescence policy arrives on standard input from the
+    // unprivileged launcher (`--quiescence-policy-stdin`); without it the
+    // policy is empty and any active content filter blocks. The launcher
+    // first validates the same bytes without root (`--quiescence-policy-check`).
+    var policyOnStdin = false
+    if role == .routeSliceCases && (CommandLine.arguments.count == 3 || CommandLine.arguments.count == 4) {
+        let readiness = RouteSliceReadinessEntry.parse(CommandLine.arguments[2])
+        // The DNS pilot's batches take no quiescence policy.
+        if CommandLine.arguments.count == 3, let batch = RouteSlicePilotBatch(rawValue: CommandLine.arguments[2]) { selection = .pilot(batch) }
+        else if let readiness { selection = .readiness(readiness) }
+        else { report("entry", "fail", "invalid-arguments"); exit(64) }
+        if CommandLine.arguments.count == 4 {
+            switch CommandLine.arguments[3] {
+            case "--quiescence-policy-stdin": policyOnStdin = true
+            case "--quiescence-policy-check":
+                guard geteuid() != 0 else { report("quiescence-policy", "fail", "desktopRequired"); exit(77) }
+                guard RouteSliceQuiescence.readPolicy(from: 0) != nil else { report("quiescence-policy", "fail", "quiescence-policy-unreadable"); exit(65) }
+                report("quiescence-policy", "pass", "valid"); exit(0)
+            case "--quiescence-preview":
+                // The same check as the desktop user, its reasons printed for
+                // the person: other users' port 53 sockets need root, so a
+                // clean preview is no pass.
+                guard geteuid() != 0 else { report("quiescence-preview", "fail", "desktopRequired"); exit(77) }
+                guard let policy = RouteSliceQuiescence.readPolicy(from: 0) else {
+                    report("quiescence-preview", "fail", "quiescence-policy-unreadable"); exit(65)
+                }
+                let reasons = RouteSliceQuiescence.preview(policy)
+                for reason in reasons { print("blocks: \(reason)") }
+                report("quiescence-preview", reasons.isEmpty ? "pass" : "fail", reasons.isEmpty ? "nothing-seen-sockets-not-read" : "blocked")
+                exit(reasons.isEmpty ? 0 : 1)
+            default: report("entry", "fail", "invalid-arguments"); exit(64)
+            }
+        }
+    }
+#endif
     try validateRole(role, euid: geteuid())
+    if role == .networkSpikePlan {
+        guard let spikeSelection else { exit(64) }
+        try networkSpikePrint(spikeSelection.record); exit(0)
+    }
+    if role == .networkSpikeProgressControl {
+        guard CommandLine.arguments.count == 2 else { exit(64) }
+        try networkSpikeProgressControl(); exit(0)
+    }
+    if role == .networkSpikePromptControl {
+        guard CommandLine.arguments.count == 3 else { exit(64) }
+        let scenario = CommandLine.arguments[2]
+        guard ["interactive", "cancelled", "acknowledged"].contains(scenario) else { exit(64) }
+        let cancellation = LaneCancellation()
+        if scenario == "cancelled" { cancellation.request() }
+        let arguments = scenario == "acknowledged" ? ["--batches", "store-lifetime,detach", "--online-preflight-confirmed"] : []
+        try networkSpikePreflight(selection: .init(arguments: arguments), cancellation: cancellation)
+        report("network-spike-prompt-control", "pass", "preflight-returned"); exit(0)
+    }
     if role == .routeStability {
         guard CommandLine.arguments.count == 2 else { exit(64) }
         try routeStabilityProbe(); exit(0)
     }
     if role.requiresRoot { try disableLaneCoreDumps() }
     if role == .helperKillDriver { try runRootHelperDriver(); exit(0) }
+    if role == .networkSpikeWorker { try runRootNetworkSpikeWorker(); exit(0) }
+    if role == .networkSpikeClient { try runNetworkSpikeLookupClient(); exit(0) }
     if role == .liveTemplate {
         guard CommandLine.arguments.count == 3 else { throw LiveConfigurationFailure.location }
         try LiveConfiguration.writeTemplate(CommandLine.arguments[2])
@@ -438,6 +569,24 @@ do {
         guard CommandLine.arguments.count == 2 else { report("entry", "fail", "invalid-arguments"); exit(64) }
         try await selfTest(); exit(0)
     }
+    if role == .networkSpike || role == .networkSpikeVerify || role == .networkSpikeCleanup {
+        guard role == .networkSpike || CommandLine.arguments.count == 3 else { exit(64) }
+        rootCancellation = try RootCancellationScope(); await rootCancellation?.start()
+        let products = try RootInstalledProducts()
+        // Keep the trusted staged executables for subsequent recovery/verify.
+        // The handoff prints an exact explicit-path removal command.
+        let environment = ProcessInfo.processInfo.environment
+        let identity = try InvokingIdentity.validate(uidText: environment["SUDO_UID"], gidText: environment["SUDO_GID"], lookup: InvokingIdentity.accountMatches)
+        try executableIsSafe(for: identity.uid)
+        if role == .networkSpike {
+            guard let cancellation = rootCancellation?.cancellation, let spikeSelection else { throw GuardFailure.signalHandlers }
+            let restored = try runRootNetworkSpike(invoking: identity, runner: products.runner, cancellation: cancellation, selection: spikeSelection)
+            finishLane(restored ? 0 : 69)
+        } else {
+            try networkSpikeRecoveryCommand(nonce: .init(hex: CommandLine.arguments[2]), cleanup: role == .networkSpikeCleanup)
+        }
+        finishLane(0)
+    }
     if role.requiresRoot {
         rootCancellation = try RootCancellationScope()
         await rootCancellation?.start()
@@ -447,9 +596,29 @@ do {
             uidText: environment["SUDO_UID"], gidText: environment["SUDO_GID"], lookup: InvokingIdentity.accountMatches
         )
         try executableIsSafe(for: identity.uid)
-        guard CommandLine.arguments.count == (role == .live ? 4 : 2), let runner = installedProducts?.runner,
+#if ZEOVPN_ROUTE_SLICE
+        let extra = selection == nil ? 0 : (policyOnStdin ? 2 : 1)
+#else
+        let extra = 0
+#endif
+        guard CommandLine.arguments.count == (role == .live ? 4 : 2) + extra, let runner = installedProducts?.runner,
               let cancellation = rootCancellation?.cancellation else {
             throw GuardFailure.buildProductMissing
+        }
+        if role == .routeSliceCases {
+#if ZEOVPN_ROUTE_SLICE
+            var policy = RouteSliceQuiescence.Policy.empty
+            if policyOnStdin {
+                guard let read = RouteSliceQuiescence.readPolicy(from: 0) else {
+                    report("production-readiness", "fail", "quiescence-policy-unreadable"); exit(64)
+                }
+                policy = read
+            }
+            try runRouteSliceCases(invoking: identity, runner: runner, cancellation: cancellation, selection: selection, policy: policy)
+#else
+            try runRouteSliceCases(invoking: identity, runner: runner, cancellation: cancellation)
+#endif
+            finishLane(0)
         }
         if role == .rootCases {
             try await runRootCases(invoking: identity, runner: runner, cancellation: cancellation)
@@ -475,6 +644,14 @@ do {
     report("root-cases", "fail", "interrupted-owned-resource-cleanup-complete"); finishLane(130)
 } catch let failure as GuardFailure {
     report("entry", "fail", failure.rawValue); finishLane(77)
+} catch RouteSliceMultiFailure.exposed {
+    // Measurement 18: a case proved exposure, and the owned-resource cleanup
+    // after it completed (a failed cleanup throws its own error instead).
+    report("route-slice-cases", "exposed", "case-exposed-owned-resource-cleanup-complete"); finishLane(70)
+} catch let failure where routeSliceCaseEnding(failure) == .inconclusive {
+    // The case already recorded `inconclusive` and its cleanup completed.
+    report("route-slice-cases", "inconclusive", "case-inconclusive-owned-resource-cleanup-complete")
+    finishLane(routeSliceInconclusiveExit)
 } catch {
     report("entry", "fail", "lane-operation-failed:" + laneFailureLabel(error)); finishLane(70)
 }

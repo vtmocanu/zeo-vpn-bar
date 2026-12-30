@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 @testable import ProfileStore
 import Testing
@@ -21,7 +22,7 @@ struct EngineSecretSnapshotTests {
 
     private func snapshot(_ model: AppModel, _ editor: ProfileEditor, _ actions: PopoverActions? = nil) {
         let owned = SecretPathAcceptanceTests.uiOwnedDump(model)
-        #expect(!owned.labels.isEmpty)
+        #expect(owned.labels.contains(where: { $0.contains("checks") }))
         #expect(Self.leaks(owned.text).isEmpty)
         // The editor's model reference leads into stores/test dependencies;
         // its own fields, including the entire draft, remain in scope.
@@ -123,7 +124,7 @@ struct EngineSecretSnapshotTests {
             }
         }
         #expect(declarations == names.count)
-        #expect(Set(names) == ["AppModel", "ProfileEditor", "PopoverActions", "PromptSession", "ReconnectSupervisor"])
+        #expect(Set(names) == ["AppModel", "ProfileEditor", "PopoverActions", "PromptSession", "ReconnectSupervisor", "ChecksModel", "NotificationDispatcher", "QuitSheet"])
     }
 
     @Test("a chosen certificate file keeps the passphrase out of the editor before, during, and after a failed and a good import")
@@ -148,6 +149,27 @@ struct EngineSecretSnapshotTests {
         snapshot(h.model, editor)
     }
 
+    /// It remembers which field had the keyboard, never what is in it.
+    @Test("a sheet that can ask before quitting keeps nothing of a passphrase that is being typed")
+    func quitSheetSnapshot() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 100, height: 24))
+        window.contentView?.addSubview(field)
+        field.stringValue = Self.sentinels[0]
+        #expect(window.makeFirstResponder(field) && field.currentEditor() != nil)
+        let sheet = QuitSheet()
+        sheet.window = window
+        sheet.hasUnsavedChanges = true
+        sheet.rememberFocus()
+        #expect(Self.leaks(accDeepDump(sheet)).isEmpty)
+        #expect(window.makeFirstResponder(nil) && field.currentEditor() == nil)
+        sheet.returnFocus()
+        #expect(field.currentEditor() != nil)
+        #expect(Self.leaks(accDeepDump(sheet)).isEmpty)
+    }
+
     /// The supervisor is handed no secret, but it sees every runtime state,
     /// and a sign-in state carries the gateway's form. It must keep none of it.
     @Test("the reconnect supervisor keeps nothing of a gateway sign-in form")
@@ -167,6 +189,20 @@ struct EngineSecretSnapshotTests {
         supervisor.stateChanged(profile, state)
         let dump = accDeepDump(supervisor)
         // The dump reaches the private record, so an empty result means something.
+        #expect(dump.contains(attempt.rawValue))
+        #expect(Self.leaks(dump).isEmpty)
+        #expect(!dump.contains("Enter answers"))
+    }
+
+    /// It sees the same states, and its text must be the app's own.
+    @Test("the notification dispatcher keeps nothing of a gateway sign-in form")
+    func notificationDispatcherSnapshot() throws {
+        let dispatcher = NotificationDispatcher(delivery: NoNotificationDelivery())
+        let (profile, attempt) = (ProfileID(), AttemptID())
+        let form = try GatewayChallengeUITests.form(error: Self.sentinels[0])
+        dispatcher.handle { planner, _ in planner.profilesChanged([profile: "Work VPN"]) }
+        dispatcher.handle { $0.stateChanged(profile, .waitingForAuthentication(attempt, .engineChallenge(form)), visible: $1) }
+        let dump = accDeepDump(dispatcher)
         #expect(dump.contains(attempt.rawValue))
         #expect(Self.leaks(dump).isEmpty)
         #expect(!dump.contains("Enter answers"))

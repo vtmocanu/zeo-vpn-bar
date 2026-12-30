@@ -6,6 +6,8 @@ import VPNCore
 struct PopoverView: View {
     let model: AppModel
     @State private var actions: PopoverActions
+    /// Quit was chosen and may still need the user's answer.
+    @State private var asksToQuit = false
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
 
@@ -20,22 +22,33 @@ struct PopoverView: View {
             refusal: actions.refusal(for:),
             perform: { action, id in Task { await actions.perform(action, on: id) } },
             open: open,
-            quit: model.quitFromMenu
+            quit: { if model.quitQuestion == nil { model.quitFromMenu() } else { asksToQuit = true } },
+            confirmQuit: model.quitFromMenu,
+            quitQuestion: asksToQuit ? model.quitQuestion : nil,
+            keepsEditing: model.hasUnsavedChanges,
+            keepRunning: { asksToQuit = false }
         )
+        // An old question must come back neither in a popover that is opened
+        // again nor with the next connection.
+        .onDisappear { asksToQuit = false }
+        .onChange(of: model.quitQuestion == nil) { asksToQuit = false }
     }
 
     private func open(_ request: WindowRequest?) {
         if let request { model.requestWindow(request) }
+        // Asked first: a window opened by an app that is not active may stay
+        // behind the windows of the one that is.
+        NSApp.activate()
         dismiss()
         openWindow(id: MainWindow.id)
-        NSApp.activate()
+        MainWindow.bringForward()
     }
 }
 
 /// As high as its content wants to be, up to a maximum, whatever height is
 /// offered. Without it the list had no height in the menu bar window: the scroll
 /// view was taken, and that can shrink to nothing.
-private struct CappedHeight: Layout {
+struct CappedHeight: Layout {
     let maximum: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -54,12 +67,19 @@ private struct CappedHeight: Layout {
 /// The popover's content. It reads values only, so it can be shown without a
 /// running model.
 struct PopoverContentView: View {
+    static let width: CGFloat = 320
+
     let display: PopoverDisplay
     let refusal: (ProfileID) -> String?
     let perform: (PopoverActions.Action, ProfileID) -> Void
     /// Opens the main window, on what is asked for when given.
     let open: (WindowRequest?) -> Void
     let quit: () -> Void
+    var confirmQuit: () -> Void = {}
+    /// Replaces the footer while Quit waits for an answer.
+    var quitQuestion: String?
+    var keepsEditing = false
+    var keepRunning: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -85,9 +105,13 @@ struct PopoverContentView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
             Divider()
-            footer
+            if let quitQuestion {
+                QuitQuestionView(question: quitQuestion, returnQuits: true, keepsEditing: keepsEditing, confirm: confirmQuit, cancel: keepRunning)
+            } else {
+                footer
+            }
         }
-        .frame(width: 372)
+        .frame(width: Self.width)
     }
 
     private var header: some View {
@@ -191,25 +215,36 @@ struct PopoverRowView: View {
     let open: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
-            StatusMarkView(mark: row.mark)
-            VStack(alignment: .leading, spacing: 3) {
-                text
-                if row.secondary == .details {
-                    Button("Details") { run(.details) }
-                        .buttonStyle(.link)
-                        .font(.caption)
-                        .accessibilityLabel(Text(verbatim: "Details for " + row.name))
+        VStack(alignment: .trailing, spacing: 8) {
+            HStack(spacing: 12) {
+                StatusMarkView(mark: row.mark)
+                VStack(alignment: .leading, spacing: 3) {
+                    text
+                    if row.secondary == .details {
+                        Button("Details") { run(.details) }
+                            .buttonStyle(.link)
+                            .font(.caption)
+                            .accessibilityLabel(Text(verbatim: "Details for " + row.name))
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if !hasTwoControls { primary }
+            }
+            // Beside the text, two controls would leave it too little width.
+            if hasTwoControls {
+                HStack(spacing: 12) {
+                    secondary
+                    primary
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            secondary
-            primary
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
         .background(row.mark == .needsUser ? StatusColor.warning.opacity(0.1) : .clear)
     }
+
+    /// Details is a link under the text, not a control of its own.
+    private var hasTwoControls: Bool { row.secondary != nil && row.secondary != .details }
 
     private var text: some View {
         VStack(alignment: .leading, spacing: 3) {

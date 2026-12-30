@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
+#include <string.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
@@ -28,7 +29,10 @@ static pid_t spawn_desktop(const char *path, uid_t uid, gid_t gid, int channel,
     if (getdtablesize() > bound) bound = getdtablesize();
     int source = fcntl(channel, F_DUPFD_CLOEXEC, 6);
     if (source < 0) return -1;
-    char *const arguments[] = {name, role, 0};
+    int cache_query = !strcmp(role, "--network-spike-dscacheutil");
+    char *const lane_arguments[] = {name, role, 0};
+    char *const cache_arguments[] = {"dscacheutil", "-q", "host", "-a", "name", name, 0};
+    char *const *arguments = cache_query ? cache_arguments : lane_arguments;
     char *const environment[] = {0};
     sigset_t previous, all;
     sigfillset(&all);
@@ -57,6 +61,7 @@ static pid_t spawn_desktop(const char *path, uid_t uid, gid_t gid, int channel,
     for (int descriptor = 0; descriptor < 3; ++descriptor) {
         if (dup2(null_fd, descriptor) < 0) _exit(203);
     }
+    if (cache_query) { if (dup2(3, STDOUT_FILENO) < 0) _exit(203); close(3); }
     for (int descriptor = 4; descriptor < bound; ++descriptor) close(descriptor);
     struct rlimit no_core = { .rlim_cur = 0, .rlim_max = 0 };
     if (setrlimit(RLIMIT_CORE, &no_core) != 0) _exit(204);
@@ -87,6 +92,24 @@ pid_t zeovpn_lane_spawn_root_helper(const char *path, int channel) {
     return spawn_desktop(path, 0, 0, channel, "ZeoVPNPrivilegedLane", "--helper-kill-driver", 1);
 }
 
+pid_t zeovpn_lane_spawn_root_network_spike(const char *path, int channel) {
+    return spawn_desktop(path, 0, 0, channel, "ZeoVPNPrivilegedLane", "--network-spike-worker", 1);
+}
+
+pid_t zeovpn_lane_spawn_desktop_network_lookup(const char *path, uid_t uid, gid_t gid, int channel) {
+    return spawn_desktop(path, uid, gid, channel, "ZeoVPNPrivilegedLane", "--network-spike-client", 0);
+}
+
 pid_t zeovpn_lane_spawn_desktop_live_agent(const char *path, uid_t uid, gid_t gid, int channel) {
     return spawn_desktop(path, uid, gid, channel, "ZeoVPNPrivilegedLane", "--live-agent", 0);
+}
+
+/* The tool itself is the owned desktop lookup child, so terminating that
+ * client cannot leave a nested dscacheutil process behind. */
+pid_t zeovpn_lane_spawn_desktop_dscacheutil(const char *name, uid_t uid, gid_t gid, int output) {
+    if (!name || !*name || name[0] == '-' || strnlen(name, 256) >= 256) { errno = EINVAL; return -1; }
+    for (const char *p = name; *p; ++p) {
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '-' || *p == '.')) { errno = EINVAL; return -1; }
+    }
+    return spawn_desktop("/usr/bin/dscacheutil", uid, gid, output, (char *)name, "--network-spike-dscacheutil", 0);
 }

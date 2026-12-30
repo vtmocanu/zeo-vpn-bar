@@ -3,8 +3,8 @@
 - **Issue:** [#51](https://github.com/vtmocanu/zeo-vpn-bar/issues/51)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Medium
-- **Status:** Not started
-- **Depends on:** Nothing unfinished.
+- **Status:** Implementation complete: M1 and M2 are in one pull request. Checks that need a usable helper or a displayed window are open on [#52](https://github.com/vtmocanu/zeo-vpn-bar/issues/52).
+- **Depends on:** PRD #42 (the main window) and PRD #44 (`HelperControls`). Both must be merged first.
 - **Design mock:** `prds/mockups/40-ux-redesign/window-helper.html`, `window-recovery.html` (static HTML; open in a browser, or start at `index.html`).
 
 Mock contract:
@@ -43,6 +43,11 @@ Acceptance examples:
   - "Show file in Finder", and "Try reading again" as a new action: the unreadable block keeps the existing Try Again only.
   - "A backup from yesterday with 4 profiles", unless the store already exposes the backup's time and count.
   - `unavailable` has no card in the mock; it uses the neutral card style with its own text and actions.
+  - The ready card has no "Check again", and some states show more buttons than the mock: the buttons are exactly `HelperStatus.actions`, with their titles of today.
+  - "This page updates when you return to the app" instead of "updates by itself".
+  - "Paused" names no cause, and "Removal needs attention" has one text for each of its three causes. The status does not say more.
+  - "Not responding" keeps today's instructions for a restart and the warning about tunnels.
+  - The install dialog keeps today's words, because the setup page shows the same dialog.
 
 ## Modules and seams
 
@@ -82,3 +87,6 @@ Blocked by: M1 (same file).
 - **Restyle recovery, change no behaviour and add no action.** These paths protect user data and are already tested; the outcome here is clarity.
 - **"Start empty" dropped.** An escape hatch that abandons credentials and leases needs its own design.
 - **Split from PRD #42** to keep both PRs reviewable.
+- **The page reuses `HelperControls` from PRD #44** for the buttons, questions and errors, so the setup page and this page cannot differ. Only this page makes the next step the main button and draws removal in red.
+- **An error of the last helper action marks the sidebar item in every state.** A ready helper can have one too, and the page may not be open.
+- **M1 and M2 in one pull request.** Both edit the same file, and the recovery blocks are small.

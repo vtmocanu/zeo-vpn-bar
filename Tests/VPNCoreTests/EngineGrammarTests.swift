@@ -251,7 +251,8 @@ struct EngineNetworkMetadataTests {
         domains: [DNSDomain] = [],
         v4Include: [IPPrefix] = [],
         v6Include: [IPPrefix] = [],
-        gateway: String = "203.0.113.1"
+        gateway: String = "203.0.113.1",
+        overflow: EngineNetworkOverflow = []
     ) throws -> EngineNetworkMetadata {
         try EngineNetworkMetadata(
             ipv4: ipv4,
@@ -265,8 +266,25 @@ struct EngineNetworkMetadataTests {
             ipv6SplitInclude: v6Include,
             ipv6SplitExclude: [],
             gatewayAddress: address(gateway),
-            overflow: false
+            overflow: overflow
         )
+    }
+
+    @Test("overflow accepts exactly the known kinds; an unknown bit is refused, never encoded as none")
+    func overflowKinds() throws {
+        for kind in EngineNetworkOverflow.wireTokens.map(\.kind) + [EngineNetworkOverflow.known, []] {
+            #expect(try metadata(ipv4: v4(), overflow: kind).overflow == kind)
+        }
+        #expect(EngineNetworkOverflow.wireTokens.reduce(into: EngineNetworkOverflow()) { $0.insert($1.kind) } == .known)
+        for raw: UInt8 in [1 << 4, 1 << 7, 0xFF] {
+            #expect(throws: EngineNetworkMetadataError.unknownOverflowKind) {
+                try metadata(ipv4: v4(), overflow: EngineNetworkOverflow(rawValue: raw))
+            }
+        }
+        // Every constructible nonempty set names at least one token.
+        for raw in UInt8(1)...UInt8(EngineNetworkOverflow.known.rawValue) where EngineNetworkOverflow.known.isSuperset(of: .init(rawValue: raw)) {
+            #expect(!EngineNetworkOverflow(rawValue: raw).tokens.isEmpty)
+        }
     }
 
     private func v4(_ raw: String = "198.51.100.7") throws -> IPv4Assignment {

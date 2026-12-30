@@ -155,8 +155,8 @@ struct HonestyAndHygieneTests {
         token("removeCleanupEntry"),
         token("recordLeaseIntent"),
         token("clearLeaseIntent"),
-        token("SMAppService", allowedIn: ["Helper/LiveHelperStatusSource.swift"]),
-        token("ServiceManagement", allowedIn: ["Helper/LiveHelperStatusSource.swift"]),
+        token("SMAppService", allowedIn: ["Helper/LiveHelperStatusSource.swift", "Composition/SystemLoginItem.swift"]),
+        token("ServiceManagement", allowedIn: ["Helper/LiveHelperStatusSource.swift", "Composition/SystemLoginItem.swift"]),
         token(".utf8", allowedIn: ["Credentials/SecretEntry.swift"]),
         token("withUnsafeBytes", allowedIn: ["Credentials/SecretEntry.swift"]),
         token(".textContentType("),
@@ -200,6 +200,7 @@ struct HonestyAndHygieneTests {
         #expect(files.count > 10)
         #expect(files["Credentials/SecretEntry.swift"] != nil)
         #expect(files["Helper/LiveHelperStatusSource.swift"] != nil)
+        #expect(files["Composition/SystemLoginItem.swift"] != nil)
         #expect(Self.violations(files) == [])
     }
 
@@ -237,7 +238,9 @@ struct HonestyAndHygieneTests {
             #expect(found.contains("Views/Planted.swift: \(Self.rules[index].name)"), "rule did not fire: \(Self.rules[index].name)")
         }
         #expect(Self.violations(["Credentials/SecretEntry.swift": "Array(entry.utf8)"]) == [])
-        #expect(Self.violations(["Helper/LiveHelperStatusSource.swift": "import ServiceManagement\nSMAppService.mainApp"]) == [])
+        for file in ["Helper/LiveHelperStatusSource.swift", "Composition/SystemLoginItem.swift"] {
+            #expect(Self.violations([file: "import ServiceManagement\nSMAppService.mainApp"]) == [])
+        }
         #expect(Self.violations(["Views/Planted.swift": "extension Planted: EngineAdapter {}"]) == ["Views/Planted.swift: EngineAdapter conformance"])
         // The rendering rule also fires for labels and the name cache, and
         // spares the sanitizer, the editor binding, and non-view files.
@@ -260,6 +263,62 @@ struct HonestyAndHygieneTests {
             let texts = Self.captures(literal, in: try #require(files[path]))
             #expect(!texts.isEmpty, "\(path)")
             #expect(texts.filter(PopoverDisplayTests.overclaims) == [], "\(path)")
+        }
+    }
+
+    // MARK: Failure copy (PRD #42)
+
+    /// Claims the runtime's failure cause cannot back, each with a sentence
+    /// that makes it.
+    private static let bannedFailureClaims: [(pattern: String, planted: String)] = [
+        // Why a server's key is different.
+        (#"\b(renewed|rotated|replaced its|new (key|certificate)|key changed|changed its key)\b"#, "The server renewed its certificate."),
+        (#"\b(attack\w*|intercept\w*|man.in.the.middle|impersonat\w*|not safe)\b"#, "Someone may intercept this connection."),
+        // When in the attempt it happened, and what had been sent by then.
+        (#"\b(before|after|during|while) (\w+ ){0,3}(password|sign-in|signing in|handshake|connecting|connected)\b"#,
+         "Stopped before any password was sent."),
+        (#"\b(nothing|no password|no credential)s? (was|were) sent\b"#, "Nothing was sent."),
+        (#"\b(couldn't|could not) connect\b"#, "Couldn't connect"),
+        (#"\bno saved pin\b|\bany (saved )?pin\b"#, "The key matches no saved pin."),
+        (#"\b(certificate|key|pin) (has |is |was )?(expired|out of date)\b"#, "The server's certificate has expired."),
+        // What was done with the gateway's settings, and what cleanup did.
+        (#"\b(routes?|dns|names?|settings) (\w+ ){0,3}applied\b"#, "Routes and DNS were applied."),
+        (#"\b(released|removed|cleaned up) (everything|all)\b"#, "The helper released everything."),
+        (#"\bcleanup (is )?(finished|complete)"#, "Cleanup finished."),
+        // Facts the model does not hold.
+        (#"\b(first|next|backup) server\b"#, "The first server did not answer."),
+        (#"\b\d+ (s|seconds|minutes|h) ago\b"#, "Last tried 20 s ago"),
+    ]
+
+    private static func failureClaims(_ text: String) -> [String] {
+        bannedFailureClaims.map(\.pattern).filter {
+            text.range(of: $0, options: [.regularExpression, .caseInsensitive]) != nil
+        }
+    }
+
+    @Test("no failure text guesses a reason, a phase of the attempt or a finished cleanup")
+    func failureCopyClaims() throws {
+        for (pattern, planted) in Self.bannedFailureClaims {
+            #expect(Self.failureClaims(planted).contains(pattern), "\(planted)")
+        }
+        for cause in PopoverDisplayTests.failures + [.userCancelled] {
+            let retries: [ReconnectStatus] = [
+                .waiting(number: 1, next: .now), .trying(number: 1), .stopped(.policy(.triesUsed)),
+                .stopped(.policy(.hourlyLimit(.tries))), .stopped(.policy(.hourlyLimit(.signInAttempts))),
+                .stopped(.policy(.causeNotEligible(cause))), .stopped(.connectUnavailable(.unavailable(.helperNotReady))), .stopped(.refused),
+            ]
+            for retry in retries {
+                for text in StatusCardDisplayTests.texts(try StatusCardDisplayTests.card(.failed(cause), .connect, reconnect: retry)) {
+                    #expect(Self.failureClaims(text) == [], "\(text)")
+                }
+            }
+            for offersReplacement in [false, true] {
+                let copy = FailureCopy(cause, offersReplacement: offersReplacement)
+                let card = try StatusCardDisplayTests.card(.failed(cause), .connect, offersReplacement: offersReplacement)
+                for text in [copy.title, copy.explanation, copy.nextStep ?? ""] + StatusCardDisplayTests.texts(card) {
+                    #expect(Self.failureClaims(text) == [], "\(text)")
+                }
+            }
         }
     }
 

@@ -15,13 +15,15 @@ public enum ClientIdentityContract {
 /// reach the refusal taken on macOS 14 and to count validation calls.
 protocol ClientIdentityValidating: Sendable {
     var isAvailable: Bool { get }
-    func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws
+    /// Returns what the certificate shows about itself, or nil when that
+    /// cannot be read. Missing details are never an error.
+    func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails?
 }
 
 struct SystemClientIdentityValidator: ClientIdentityValidating {
     var isAvailable: Bool { PKCS12Validation.isAvailable }
 
-    func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws {
+    func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails? {
         try PKCS12Validation.validate(contents, passphrase: passphrase)
     }
 }
@@ -33,7 +35,7 @@ struct SystemClientIdentityValidator: ClientIdentityValidating {
 /// import. Nothing here stores a secret.
 extension ProfileStore {
     /// Imports the PKCS#12 file at `source` as a new identity and returns its
-    /// ID.
+    /// ID with the certificate's display details.
     ///
     /// Refused on macOS 14 before the source is opened. The source is read
     /// with ``ClientIdentityFileReader``'s rules, validated with
@@ -45,10 +47,13 @@ extension ProfileStore {
     /// Validation runs off the actor, so other store calls are served while
     /// it runs; the store's state is checked again before the copy is
     /// written.
+    ///
+    /// The details are stored with the copy, before it is flushed. Failing to
+    /// read or store them does not fail the import.
     public func importClientIdentity(
         from source: URL,
         passphrase: borrowing SecretBytes
-    ) async throws -> ClientIdentityID {
+    ) async throws -> ImportedClientIdentity {
         try requireLoaded()
         try requireReady()
         guard identityValidator.isAvailable else { throw ClientIdentityError.importRequiresMacOS15 }
@@ -56,7 +61,7 @@ extension ProfileStore {
             throw ClientIdentityError.passphraseTooLong
         }
         let contents = try ClientIdentityFileReader.read(at: source)
-        try await Self.validate(contents, passphrase: passphrase, with: identityValidator)
+        let details = try await Self.validate(contents, passphrase: passphrase, with: identityValidator)
         try requireLoaded()
         try requireReady()
 
@@ -65,8 +70,11 @@ extension ProfileStore {
         try POSIXFile.ensureDirectory(paths.storeDirectory)
         try POSIXFile.ensureDirectory(paths.identitiesDirectory)
         try POSIXFile.fsyncDirectory(paths.storeDirectory)
+        var stored = false
         try contents.withUnsafeBytes { bytes in
-            try POSIXFile.writeNewFile(bytes: bytes, to: target)
+            try POSIXFile.writeNewFile(bytes: bytes, to: target) { file in
+                if let details { stored = detailsStorage.write(details, file) }
+            }
         }
         do {
             try POSIXFile.fsyncDirectory(paths.identitiesDirectory)
@@ -75,7 +83,65 @@ extension ProfileStore {
             throw error
         }
         unsavedImports.insert(identity)
-        return identity
+        guard let details else { return ImportedClientIdentity(id: identity, details: .unreadable) }
+        return ImportedClientIdentity(id: identity, details: stored ? .saved(details) : .notSaved(details))
+    }
+
+    /// The stored details of every certificate a profile references. One
+    /// without readable details is left out. Refused while the profiles need recovery.
+    public func clientIdentityDetails() throws -> [ClientIdentityID: ClientIdentityDetails] {
+        try requireLoaded()
+        try requireReady()
+        var found: [ClientIdentityID: ClientIdentityDetails] = [:]
+        for identity in catalog.profiles.compactMap(\.clientIdentityID) {
+            guard let file = try? ClientIdentityFileReader.open(
+                inDirectory: paths.identitiesDirectory, name: identity.rawValue
+            ) else { continue }
+            defer { close(file) }
+            found[identity] = ClientIdentityDetailsStorage.read(file)
+        }
+        return found
+    }
+
+    /// Reads the details of an identity imported without them and stores them
+    /// with its copy, whose bytes do not change.
+    ///
+    /// One descriptor is held from the read, through validation, to the write,
+    /// so the details go to the file that was validated. Before the write the
+    /// store must still be ready and the name must still lead to that file;
+    /// a removal or replacement by this store in between is refused with
+    /// `fileNotFound`. Bytes that another program changes in place are not
+    /// noticed. There is no suspension between that check and the write.
+    public func readDetails(
+        of identity: ClientIdentityID,
+        passphrase: borrowing SecretBytes
+    ) async throws -> ClientIdentityDetailsResult {
+        try requireLoaded()
+        try requireReady()
+        guard identityValidator.isAvailable else { throw ClientIdentityError.importRequiresMacOS15 }
+        guard passphrase.count <= ClientIdentityContract.maximumPassphraseBytes else {
+            throw ClientIdentityError.passphraseTooLong
+        }
+        let directory = paths.identitiesDirectory
+        let file = try ClientIdentityFileReader.open(inDirectory: directory, name: identity.rawValue)
+        defer { close(file) }
+        let contents = try ClientIdentityFileReader.read(file)
+        let details = try await Self.validate(contents, passphrase: passphrase, with: identityValidator)
+
+        try requireLoaded()
+        try requireReady()
+        guard try ClientIdentityFileReader.isCurrent(file, inDirectory: directory, name: identity.rawValue) else {
+            throw ClientIdentityError.fileNotFound
+        }
+        guard let details else { return .unreadable }
+        guard detailsStorage.write(details, file) else { return .notSaved(details) }
+        // After a failed flush the details may still be visible, and a reload
+        // would show them. Reading them back settles that; it does not prove
+        // that they are durable.
+        guard detailsStorage.flush(file) || ClientIdentityDetailsStorage.read(file) == details else {
+            return .notSaved(details)
+        }
+        return .saved(details)
     }
 
     /// Runs validation on the generic executor rather than the actor.
@@ -84,7 +150,7 @@ extension ProfileStore {
         _ contents: borrowing SecretBytes,
         passphrase: borrowing SecretBytes,
         with validator: any ClientIdentityValidating
-    ) async throws {
+    ) async throws -> ClientIdentityDetails? {
         try validator.validate(contents, passphrase: passphrase)
     }
 

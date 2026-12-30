@@ -13,16 +13,16 @@ import VPNRuntime
 struct PopoverHeightTests {
     /// The height the content takes when it is offered none, and the list's
     /// scroll view at that height, if it has one. The header is always the same.
-    private static func measure(_ rows: [PopoverRowDisplay], content: PopoverDisplay.Content? = nil, pending: String? = nil) -> (minimum: CGFloat, scroll: NSScrollView?) {
+    private static func measure(_ rows: [PopoverRowDisplay], content: PopoverDisplay.Content? = nil, pending: String? = nil, question: String? = nil) -> (minimum: CGFloat, scroll: NSScrollView?) {
         let host = NSHostingController(rootView: PopoverContentView(
             display: PopoverDisplay(
                 header: MenuBarIconDisplay(storeStatus: .ready, rows: Self.rows(1)).header, content: content ?? .rows(rows), pendingDeletions: pending,
                 helper: HelperStatus.ready(activeLeaseCount: 0).title, version: AppVersion.current, canAddProfile: true
             ),
-            refusal: { _ in nil }, perform: { _, _ in }, open: { _ in }, quit: {}
+            refusal: { _ in nil }, perform: { _, _ in }, open: { _ in }, quit: {}, quitQuestion: question
         ))
-        let minimum = host.sizeThatFits(in: NSSize(width: 372, height: 0)).height
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 372, height: minimum), styleMask: [.borderless], backing: .buffered, defer: false)
+        let minimum = host.sizeThatFits(in: NSSize(width: PopoverContentView.width, height: 0)).height
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: PopoverContentView.width, height: minimum), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host.view
         window.layoutIfNeeded()
@@ -69,8 +69,47 @@ struct PopoverHeightTests {
         #expect(Self.measure([failed]).minimum > Self.measure(Self.rows(1)).minimum)
     }
 
+    @Test("a certificate warning adds its full line to the row")
+    func certificateWarning() {
+        let warning = ClientIdentityExpiry.expires(inDays: 45, on: Date(timeIntervalSince1970: 1_800_000_000)).warning(in: .gmt)
+        #expect(warning != nil)
+        let warned = Self.measure([PopoverDisplayTests.row(.disconnected, .connect, name: "VPN 0", warning: warning)])
+        // The height of a caption line.
+        #expect(warned.minimum - Self.measure(Self.rows(1)).minimum >= 13)
+        #expect(warned.scroll == nil)
+    }
+
+    @Test("the question before quitting shows a short text whole and scrolls a long one")
+    func quitQuestion() throws {
+        let short = Self.measure(Self.rows(1), question: "Quit Zeo VPN Bar? This disconnects Work VPN.")
+        #expect(short.scroll == nil)
+        let names = (0..<30).map { "A profile with a long name \($0)" }.joined(separator: ", ")
+        let long = Self.measure(Self.rows(1), question: "Quit Zeo VPN Bar? This disconnects " + names + ".")
+        let scroll = try #require(long.scroll)
+        #expect(abs(scroll.frame.height - 96) <= 1)
+        #expect(try #require(scroll.documentView).frame.height > 96)
+        #expect(long.minimum - short.minimum < 96)
+    }
+
     @Test("without profiles the popover offers to add one")
     func noProfiles() {
         #expect(Self.measure([], content: .empty).minimum - frame >= 60)
+    }
+
+    @Test("a warning about unconfirmed route cleanup gets its own line, also when it wraps or the row has other text")
+    func routeCleanupWarning() {
+        func height(_ state: ProfileRuntimeState, _ warning: String?) -> CGFloat {
+            Self.measure([PopoverDisplayTests.row(state, .connect, name: "VPN 0", warning: warning)]).minimum
+        }
+        let short = "Route cleanup not confirmed", long = short + " (last seen: 2 protection routes)"
+        for state in [ProfileRuntimeState.disconnected, .failed(.pinMismatch)] {
+            let without = height(state, nil)
+            #expect(height(state, short) - without >= 12)
+            #expect(height(state, long) >= height(state, short))
+            // Twice the text needs more lines, and none of them is cut off.
+            #expect(height(state, long + " " + long) > height(state, short))
+            // A certificate warning below it keeps its own line.
+            #expect(height(state, long + "\nCertificate expires in 45 days") - height(state, long) >= 12)
+        }
     }
 }

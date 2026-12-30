@@ -32,6 +32,7 @@ extension AppModel {
             },
             connect: { [weak self] profileID, attemptID, permit in
                 guard let self else { return .refused }
+                notifications.automaticTryWillStart(profileID, attemptID)
                 switch await startAttempt(
                     profileID, promptingFor: [], attemptID: attemptID, permit: permit, automatic: true
                 ) {
@@ -65,9 +66,15 @@ extension AppModel {
                 reconnectOffRequests[profileID] = remaining > 0 ? remaining : nil
             }
         }
+        return await changeLocalPreferences { try await $0.setReconnectAutomatically(value, for: profileID) }
+    }
+
+    /// Runs one change of this Mac's preferences and reads them back. Returns
+    /// why it failed, if it did.
+    func changeLocalPreferences(_ change: (ProfileStore) async throws -> Void) async -> UIMessage? {
         var refusal: UIMessage?
         do {
-            try await profileStore.setReconnectAutomatically(value, for: profileID)
+            try await change(profileStore)
         } catch let error as ProfileStoreError {
             refusal = .profileStore(error)
         } catch let error as LocalPreferencesError {
@@ -88,5 +95,6 @@ extension AppModel {
 
     func readLocalPreferences() async {
         localPreferences = await profileStore.localPreferences
+        applyNotificationSettings()
     }
 }

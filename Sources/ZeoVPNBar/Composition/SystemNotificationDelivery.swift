@@ -1,0 +1,70 @@
+import Foundation
+import UserNotifications
+
+/// The only place that uses the system's notification centre. The centre
+/// needs an app bundle, so only the production graph creates this.
+@MainActor
+final class SystemNotificationDelivery: NSObject, NotificationDelivery, UNUserNotificationCenterDelegate {
+    private var opened: (@MainActor (UUID?) -> Void)?
+    private var isStillNeeded: (@MainActor (UUID) -> Bool)?
+
+    override nonisolated init() { super.init() }
+
+    private var center: UNUserNotificationCenter { .current() }
+
+    func activate(opened: @escaping @MainActor (UUID?) -> Void, isStillNeeded: @escaping @MainActor (UUID) -> Bool) {
+        self.opened = opened
+        self.isStillNeeded = isStillNeeded
+        center.delegate = self
+    }
+
+    func permission() async -> NotificationPermission {
+        switch await center.notificationSettings().authorizationStatus {
+        case .notDetermined: return .notAsked
+        case .authorized, .provisional: return .allowed
+        case .denied: return .denied
+        // Unknown to this build: nothing is posted.
+        @unknown default: return .denied
+        }
+    }
+
+    func requestPermission() async -> NotificationPermission {
+        _ = try? await center.requestAuthorization(options: [.alert])
+        return await permission()
+    }
+
+    func add(_ id: UUID, _ text: NotificationText) async {
+        let content = UNMutableNotificationContent()
+        content.title = text.title
+        content.body = text.body
+        // Refused by the system: nothing else depends on it.
+        try? await center.add(UNNotificationRequest(identifier: id.uuidString, content: content, trigger: nil))
+    }
+
+    func remove(_ id: UUID) {
+        center.removePendingNotificationRequests(withIdentifiers: [id.uuidString])
+        center.removeDeliveredNotifications(withIdentifiers: [id.uuidString])
+    }
+
+    func removeAll() {
+        center.removeAllPendingNotificationRequests()
+        center.removeAllDeliveredNotifications()
+    }
+
+    /// Shown while the app is active too, unless its reason ended or came on
+    /// screen while the system took it.
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        guard let id = UUID(uuidString: notification.request.identifier), await isStillNeeded?(id) == true else { return [] }
+        return [.banner, .list]
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
+    ) async {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        let id = UUID(uuidString: response.notification.request.identifier)
+        await opened?(id)
+    }
+}

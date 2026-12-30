@@ -4,7 +4,7 @@ import VPNCore
 
 /// Checks that bytes are a PKCS#12 file the passphrase opens and that it holds
 /// a certificate with its private key, without importing anything into a
-/// keychain.
+/// keychain. Returns the display details of that certificate, if it can.
 ///
 /// `kSecImportToMemoryOnly` exists from macOS 15; the SDK documents that
 /// without it `SecPKCS12Import` imports into the default keychain. On macOS 14
@@ -30,7 +30,7 @@ enum PKCS12Validation {
         return false
     }
 
-    static func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws {
+    static func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails? {
         guard #available(macOS 15, *) else { throw ClientIdentityError.importRequiresMacOS15 }
         try contents.withUnsafeBytes { try PKCS12IterationBound.check($0) }
         let password = try passphrase.withUnsafeBytes { bytes -> CFString in
@@ -70,8 +70,22 @@ enum PKCS12Validation {
             throw ClientIdentityError.validationFailed(status: status)
         }
         let entries = (items as? [[String: Any]]) ?? []
-        guard entries.contains(where: { $0[kSecImportItemIdentity as String] != nil }) else {
-            throw ClientIdentityError.noIdentity
-        }
+        let identities = entries.compactMap { $0[kSecImportItemIdentity as String] }
+        guard let identity = identities.first else { throw ClientIdentityError.noIdentity }
+        // With several identities the app cannot say which one is used.
+        guard identities.count == 1 else { return nil }
+        return details(of: identity as! SecIdentity)
+    }
+
+    /// Only for display, so a value that cannot be read is missing and never
+    /// an error: the file already passed validation.
+    @available(macOS 15, *)
+    private static func details(of identity: SecIdentity) -> ClientIdentityDetails? {
+        var certificate: SecCertificate?
+        guard SecIdentityCopyCertificate(identity, &certificate) == errSecSuccess, let certificate else { return nil }
+        return ClientIdentityDetails(
+            name: SecCertificateCopySubjectSummary(certificate) as String?,
+            expires: SecCertificateCopyNotValidAfterDate(certificate) as Date?
+        )
     }
 }

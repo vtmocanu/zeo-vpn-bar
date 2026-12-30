@@ -19,7 +19,7 @@ struct ProductionSourceScanAcceptanceTests {
         Rule(name: "in-process helper transport", pattern: #"InProcessTransport"#, allowedIn: []),
         Rule(name: "debug-only branch", pattern: #"#if\s+DEBUG"#, allowedIn: []),
         Rule(name: "engine conformance", pattern: #"(class|struct|enum|actor|extension)\s+\w+[^{\n]*:[^{\n]*\bEngine(Adapter|Session)\b"#, allowedIn: []),
-        Rule(name: "service management", pattern: #"SMAppService|ServiceManagement"#, allowedIn: ["Helper/LiveHelperStatusSource.swift"]),
+        Rule(name: "service management", pattern: #"SMAppService|ServiceManagement"#, allowedIn: ["Helper/LiveHelperStatusSource.swift", "Composition/SystemLoginItem.swift"]),
         Rule(name: "logging", pattern: #"\bprint\(|\bNSLog\b|\bos_log\b|\bLogger\b"#, allowedIn: []),
         Rule(name: "preferences", pattern: #"UserDefaults|@AppStorage"#, allowedIn: []),
         Rule(name: "direct manifest mutation", pattern: #"cleanupSteps:|markCleanupStep|removeCleanupEntry|recordLeaseIntent|clearLeaseIntent"#, allowedIn: []),
@@ -99,6 +99,7 @@ struct ProductionSourceScanAcceptanceTests {
     @Test("control: the allowlist exempts only the named file")
     func controlAllowlist() {
         #expect(Self.violations([("Helper/LiveHelperStatusSource.swift", "import ServiceManagement")]).isEmpty)
+        #expect(Self.violations([("Composition/SystemLoginItem.swift", "import ServiceManagement")]).isEmpty)
         #expect(Self.violations([("Helper/HelperStatus.swift", "import ServiceManagement")]) == ["Helper/HelperStatus.swift: service management"])
         #expect(Self.violations([("Helper/LiveHelperStatusSource.swift", "print(x)")]) == ["Helper/LiveHelperStatusSource.swift: logging"])
     }

@@ -29,13 +29,29 @@ let package = Package(
         .package(path: "Tests/PrivilegedLaneProtocol"),
     ],
     targets: [
-        .target(name: "PrivilegedLaneSupport", path: "Tests/PrivilegedLaneSupport"),
+        .target(name: "PrivilegedLaneSupport", path: "Tests/PrivilegedLaneSupport", linkerSettings: [.linkedLibrary("pcap"), .linkedLibrary("resolv")]),
         // PRD #20's session broker: manifest, allowlist, itinerary and input
         // framing. Pure logic, so it is tested without root.
         .target(name: "SessionBrokerCore", dependencies: ["StrictJSON"], path: "Tests/SessionBrokerCore"),
         // The broker's file-system and process side, with the root paths and
         // owner injected so it is tested as the desktop user.
-        .target(name: "SessionBrokerRuntime", dependencies: ["SessionBrokerCore"], path: "Tests/SessionBrokerRuntime"),
+        // The broker's one credential-dropping launcher: the scoped-DNS
+        // fixture as the desktop user (PRD #4 M3 D2c-3).
+        .target(name: "SessionBrokerSupport", path: "Tests/SessionBrokerSupport"),
+        // The fixture DNS activation file's locked writer, withdrawer and
+        // sweeper, shared by the broker and the privileged lane (M3 D3c).
+        .target(name: "FixtureDNSActivationStore", dependencies: ["FixtureDNSRecord"],
+                path: "Tests/FixtureDNSActivationStore"),
+        .target(name: "SessionBrokerRuntime",
+                dependencies: ["SessionBrokerCore", "SessionBrokerSupport", "FixtureDNSRecord", "FixtureDNSActivationStore"],
+                path: "Tests/SessionBrokerRuntime"),
+        // The DNS pilot's administrative command (PRD #4): run by the user
+        // through sudo, never shipped in the app.
+        .target(name: "DNSPilotAdminCore", dependencies: ["FixtureDNSRecord", "VPNCore"], path: "Tests/DNSPilotAdminCore"),
+        .executableTarget(name: "dns-pilot-admin", dependencies: ["DNSPilotAdminCore"], path: "Tests/DNSPilotAdmin"),
+        // One table of activation-file layouts that the helper's reader and
+        // the broker's reader must refuse alike (PRD #4 M3 D2c-3).
+        .target(name: "FixtureRecordFileCases", path: "Tests/FixtureRecordFileCases"),
         // The broker executable: started once with sudo, it stages itself and
         // re-executes the staged copy (see prds/20).
         .executableTarget(name: "ZeoVPNSessionBroker", dependencies: ["SessionBrokerRuntime"], path: "Tests/SessionBroker"),
@@ -45,19 +61,32 @@ let package = Package(
                 "ZeoVPNHelperCore", "ZeoVPNHelperLaunch", "PrivilegedIPC", "PrivilegedIPCCodec",
                 "EngineRunnerProtocol", "RunnerTrust", "HelperClient", "VPNRuntime", "OpenConnectEngine",
                 "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "PrivilegedLaneSupport",
+                "FixtureDNSRecord", "FixtureDNSActivationStore", "DNSPilotAdminCore",
+                // Measurement 18's interception check: the session broker's own.
+                "SessionBrokerCore", "SessionBrokerRuntime",
                 .product(name: "PrivilegedLaneProtocol", package: "PrivilegedLaneProtocol"),
             ],
-            path: "Tests/PrivilegedLane"
+            path: "Tests/PrivilegedLane",
+            linkerSettings: [.linkedFramework("SystemConfiguration")]
         ),
         .executableTarget(
             name: "ZeoVPNAccessibilityLane",
-            dependencies: ["ZeoVPNBarUI", "VPNCore", "VPNRuntime", "ProfileStore", "CredentialStore"],
+            dependencies: [
+                "ZeoVPNBarUI", "VPNCore", "VPNRuntime", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport",
+                "PrivilegedIPC", "AppControl",
+            ],
             path: "Tests/AccessibilityLane"
         ),
         .target(name: "VPNCore"),
+        // Runs the user's own checks of this Mac (PRD #48). It depends on the
+        // domain types only, so it cannot reach the helper or a credential.
+        .target(name: "LocalChecks", dependencies: ["VPNCore"]),
         // A strict, bounded JSON scanner that rejects duplicate keys: the
         // profile store and the control channel's create request. Foundation only.
         .target(name: "StrictJSON"),
+        // The fixture DNS activation record (PRD #4 M3): pure decoding, shared
+        // by the helper that reads it and the session broker that writes it.
+        .target(name: "FixtureDNSRecord", dependencies: ["VPNCore", "StrictJSON"]),
         // The app control channel (PRD #8): frames, socket, server and
         // client. Foundation only, so the command-line tool stays small.
         .target(name: "AppControl", dependencies: ["StrictJSON"]),
@@ -140,10 +169,12 @@ let package = Package(
         .target(
             name: "ZeoVPNHelperCore",
             dependencies: [
-                "VPNCore", "PrivilegedIPC", "PrivilegedIPCCodec", "EngineRunnerProtocol", "RunnerTrust",
-                "ZeoVPNHelperLaunch",
+                "VPNCore", "PrivilegedIPC", "PrivilegedIPCCodec", "EngineRunnerProtocol", "RunnerTrust", "StrictJSON",
+                "ZeoVPNHelperLaunch", "FixtureDNSRecord",
             ],
-            path: "Sources/ZeoVPNHelper"
+            path: "Sources/ZeoVPNHelper",
+            // Read-only use: the system resolvers in State:/Network/Global/DNS.
+            linkerSettings: [.linkedFramework("SystemConfiguration")]
         ),
         .target(
             name: "VPNRuntime",
@@ -160,7 +191,7 @@ let package = Package(
             name: "ZeoVPNBarUI",
             dependencies: [
                 "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "HelperClient", "VPNRuntime",
-                "OpenConnectEngine", "AppControl",
+                "OpenConnectEngine", "AppControl", "LocalChecks",
             ],
             path: "Sources/ZeoVPNBar"
         ),
@@ -172,6 +203,7 @@ let package = Package(
             name: "VPNCoreTests",
             dependencies: ["VPNCore"]
         ),
+        .testTarget(name: "LocalChecksTests", dependencies: ["LocalChecks", "VPNCore"]),
         .testTarget(
             name: "PrivilegedIPCTests",
             dependencies: ["PrivilegedIPC"]
@@ -221,7 +253,7 @@ let package = Package(
             name: "ZeoVPNHelperCoreTests",
             dependencies: [
                 "ZeoVPNHelperCore", "EngineRunnerProtocol", "RunnerTrust", "PrivilegedIPC", "PrivilegedIPCCodec",
-                "VPNCore",
+                "VPNCore", "FixtureDNSRecord", "FixtureRecordFileCases",
             ]
         ),
         .testTarget(
@@ -239,9 +271,14 @@ let package = Package(
         ),
         .testTarget(
             name: "ZeoVPNBarUITests",
-            dependencies: ["ZeoVPNBarUI", "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "HelperClient", "VPNRuntime", "AppControl"]
+            dependencies: ["ZeoVPNBarUI", "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "HelperClient", "VPNRuntime", "AppControl", "LocalChecks"]
         ),
-        .testTarget(name: "SessionBrokerTests", dependencies: ["SessionBrokerCore", "SessionBrokerRuntime", "RunnerTrust", "PrivilegedIPC"]),
+        .testTarget(
+            name: "SessionBrokerTests",
+            dependencies: ["SessionBrokerCore", "SessionBrokerRuntime", "RunnerTrust", "PrivilegedIPC", "FixtureDNSRecord",
+                           "FixtureRecordFileCases", "FixtureDNSActivationStore"]
+        ),
+        .testTarget(name: "DNSPilotAdminTests", dependencies: ["DNSPilotAdminCore", "FixtureDNSRecord", "VPNCore"]),
         .testTarget(
             name: "IntegrationTests",
             dependencies: [

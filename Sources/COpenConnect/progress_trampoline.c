@@ -71,6 +71,12 @@ int copenconnect_classify_format(const char *format)
      * cached peer address prints neither message above unless an attempt
      * fails; GlobalProtect also opens sessions for HIP checks. */
     if (!strcmp(format, "SSL negotiation with %s\n")) return COPENCONNECT_TLS_NEGOTIATION;
+    /* The four causes of a GlobalProtect TLS tunnel reconnect, each printed
+     * right before it. A HIP check prints none of them. */
+    if (!strcmp(format, "GPST Dead Peer Detection detected dead peer!\n") ||
+        !strcmp(format, "GlobalProtect rekey due\n") ||
+        !strcmp(format, "Read error on %s session: %s\n") ||
+        !strcmp(format, "Write error on %s session: %s\n")) return COPENCONNECT_RECONNECT_DUE;
     if (!strcmp(format, "Reconnect gave different Legacy IP address (%s != %s)\n") ||
         !strcmp(format, "Reconnect gave different Legacy IP netmask (%s != %s)\n") ||
         !strcmp(format, "Reconnect gave different IPv6 address (%s != %s)\n") ||

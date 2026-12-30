@@ -66,7 +66,7 @@ func sampleMetadata() throws -> EngineNetworkMetadata {
         ipv6SplitInclude: [prefix("2001:db8::/32")],
         ipv6SplitExclude: [prefix("2001:db8:1::/48")],
         gatewayAddress: literal("203.0.113.1"),
-        overflow: false
+        overflow: []
     )
 }
 
@@ -260,7 +260,7 @@ struct EngineResultPayloadTests {
         #expect(throws: malformed) { try decode(["exitReason": .string("bogus")]) }
         // An exit reason requires `exited`; metadata is absent while `starting`.
         #expect(throws: malformed) { try decode(["exitReason": .string("engineCrashed")]) }
-        let metadata = EngineMetadataCodec.payload(try sampleMetadata())
+        let metadata = EngineMetadataCodec.payload(try sampleMetadata(), overflow: .aggregate)
         #expect(throws: malformed) { try decode(["engineState": .string("starting"), "metadata": metadata]) }
         #expect(throws: Never.self) { try decode(["metadata": metadata]) }
         #expect(throws: malformed) { try decode(["metadata": .object([:])]) }
@@ -284,7 +284,7 @@ struct EngineResultPayloadTests {
 @Suite("Codec: engine network metadata wire form")
 struct EngineMetadataCodecTests {
     private func members() throws -> [String: JSONValue] {
-        guard case .object(let members) = EngineMetadataCodec.payload(try sampleMetadata()) else {
+        guard case .object(let members) = EngineMetadataCodec.payload(try sampleMetadata(), overflow: .aggregate) else {
             Issue.record("expected an object")
             return [:]
         }
@@ -295,27 +295,27 @@ struct EngineMetadataCodecTests {
         var members = try members()
         for (key, value) in overrides { members[key] = value }
         if let removing { members[removing] = nil }
-        return EngineMetadataCodec.decode(.object(members)) != nil
+        return EngineMetadataCodec.decode(.object(members), overflow: .aggregate) != nil
     }
 
     @Test
     func roundTripsWithEveryKeyPresent() throws {
         let metadata = try sampleMetadata()
-        let payload = EngineMetadataCodec.payload(metadata)
+        let payload = EngineMetadataCodec.payload(metadata, overflow: .aggregate)
         #expect(payload.objectKeys == Set(EngineNetworkMetadata.wireKeys))
-        #expect(EngineMetadataCodec.decode(payload) == metadata)
+        #expect(EngineMetadataCodec.decode(payload, overflow: .aggregate) == metadata)
         #expect(text(CanonicalJSONWriter.data(from: payload)) == sampleMetadataJSON)
 
         let ipv4Only = try EngineNetworkMetadata(
             ipv4: IPv4Assignment(address: literal("198.51.100.2"), netmask: literal("255.255.255.255")),
             ipv6: nil, mtu: 576, dnsServers: [], defaultDomain: nil, splitDNSDomains: [],
             ipv4SplitInclude: [prefix("0.0.0.0/0")], ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [],
-            gatewayAddress: literal("2001:db8::1"), overflow: true
+            gatewayAddress: literal("2001:db8::1"), overflow: .routePrefixes
         )
-        let ipv4Payload = EngineMetadataCodec.payload(ipv4Only)
+        let ipv4Payload = EngineMetadataCodec.payload(ipv4Only, overflow: .aggregate)
         #expect(ipv4Payload.member("ipv6") == .null)
         #expect(ipv4Payload.member("defaultDomain") == .null)
-        #expect(EngineMetadataCodec.decode(ipv4Payload) == ipv4Only)
+        #expect(EngineMetadataCodec.decode(ipv4Payload, overflow: .aggregate) == ipv4Only)
     }
 
     /// Two entries per list keep their order on the wire and back (A4 item 2).
@@ -333,9 +333,9 @@ struct EngineMetadataCodecTests {
             ipv6SplitInclude: [prefix("2001:db8:2::/48"), prefix("2001:db8:1::/48")],
             ipv6SplitExclude: [prefix("2001:db8:2:2::/64"), prefix("2001:db8:1:1::/64")],
             gatewayAddress: literal("203.0.113.1"),
-            overflow: false
+            overflow: []
         )
-        let payload = EngineMetadataCodec.payload(metadata)
+        let payload = EngineMetadataCodec.payload(metadata, overflow: .aggregate)
         let wire = text(CanonicalJSONWriter.data(from: payload))
         #expect(wire.contains(#""dnsServers":["198.51.100.54","198.51.100.53"]"#))
         #expect(wire.contains(#""splitDNSDomains":["zeta.example.com","alpha.example.com"]"#))
@@ -343,7 +343,7 @@ struct EngineMetadataCodecTests {
         #expect(wire.contains(#""ipv4SplitExclude":["198.51.100.128/25","203.0.113.0/25"]"#))
         #expect(wire.contains(#""ipv6SplitInclude":["2001:db8:2::/48","2001:db8:1::/48"]"#))
         #expect(wire.contains(#""ipv6SplitExclude":["2001:db8:2:2::/64","2001:db8:1:1::/64"]"#))
-        #expect(EngineMetadataCodec.decode(payload) == metadata)
+        #expect(EngineMetadataCodec.decode(payload, overflow: .aggregate) == metadata)
 
         let lines = try ["second line", "first line"].map { try #require(EngineDiagnosticLine(rawValue: $0)) }
         let status = try EngineStatusResult(engineState: .up, interfaceName: nil, metadata: metadata, exitReason: nil, diagnostics: lines)
@@ -369,7 +369,61 @@ struct EngineMetadataCodecTests {
         #expect(try decodes(["ipv6": .object(["address": .string("2001:db8::2"), "prefixLength": .number("64")])]))
         #expect(!(try decodes(["ipv6": .object(["address": .string("2001:db8::2"), "prefixLength": .string("64")])])))
         #expect(!(try decodes(["gatewayAddress": .null])))
-        #expect(EngineMetadataCodec.decode(.array([])) == nil)
+        #expect(EngineMetadataCodec.decode(.array([]), overflow: .aggregate) == nil)
+    }
+
+    private func sample(overflow: EngineNetworkOverflow) throws -> EngineNetworkMetadata {
+        let base = try sampleMetadata()
+        return try EngineNetworkMetadata(
+            ipv4: base.ipv4, ipv6: base.ipv6, mtu: base.mtu, dnsServers: base.dnsServers, defaultDomain: base.defaultDomain,
+            splitDNSDomains: base.splitDNSDomains, ipv4SplitInclude: base.ipv4SplitInclude, ipv4SplitExclude: base.ipv4SplitExclude,
+            ipv6SplitInclude: base.ipv6SplitInclude, ipv6SplitExclude: base.ipv6SplitExclude, gatewayAddress: base.gatewayAddress,
+            overflow: overflow)
+    }
+
+    /// Runner frames name the kinds; engine.status keeps the Boolean every
+    /// app version reads, and a Boolean true never decodes as harmless.
+    @Test
+    func overflowFormPerBoundary() throws {
+        let kinds: [EngineNetworkOverflow] = [[], .dnsServers, .splitDNSDomains, .routePrefixes, .searchDomains,
+                                              [.dnsServers, .routePrefixes, .searchDomains, .splitDNSDomains]]
+        for overflow in kinds {
+            let metadata = try sample(overflow: overflow)
+            let typed = EngineMetadataCodec.payload(metadata, overflow: .kinds)
+            #expect(typed.member("overflow") == .array(overflow.tokens.map { .string($0) }))
+            #expect(EngineMetadataCodec.decode(typed, overflow: .kinds) == metadata)
+            let aggregate = EngineMetadataCodec.payload(metadata, overflow: .aggregate)
+            #expect(aggregate.member("overflow") == .bool(!overflow.isEmpty))
+            let decoded = try #require(EngineMetadataCodec.decode(aggregate, overflow: .aggregate))
+            #expect(decoded.overflow == (overflow.isEmpty ? [] : .routePrefixes))
+            // Neither boundary reads the other's form.
+            #expect(EngineMetadataCodec.decode(aggregate, overflow: .kinds) == nil)
+            #expect(EngineMetadataCodec.decode(typed, overflow: .aggregate) == nil)
+        }
+        guard case .object(var members) = EngineMetadataCodec.payload(try sampleMetadata(), overflow: .kinds) else { return }
+        for bad: [String] in [["routePrefixes", "dnsServers"], ["dnsServers", "dnsServers"], ["unknown"],
+                              ["dnsServers", "routePrefixes", "searchDomains", "splitDNSDomains", "zzz"]] {
+            members["overflow"] = .array(bad.map { .string($0) })
+            #expect(EngineMetadataCodec.decode(.object(members), overflow: .kinds) == nil)
+        }
+        members["overflow"] = .array([.number("1")])
+        #expect(EngineMetadataCodec.decode(.object(members), overflow: .kinds) == nil)
+    }
+
+    /// A new helper's engine.status reply, carrying metadata whose overflow
+    /// names a kind, is byte-identical to the Boolean form the app already
+    /// decodes on the current IPC version.
+    @Test
+    func engineStatusKeepsTheBooleanOverflowOnTheCurrentVersion() throws {
+        let metadata = try sample(overflow: .searchDomains)
+        let status = try EngineStatusResult(engineState: .up, interfaceName: nil, metadata: metadata, exitReason: nil, diagnostics: [])
+        let payload = PayloadEncoders.engineStatusResultPayload(status)
+        let wire = text(CanonicalJSONWriter.data(from: payload))
+        #expect(wire.contains(sampleMetadataJSON.replacingOccurrences(of: #""overflow":false"#, with: #""overflow":true"#)))
+        let read = try ResultPayloadDecoders.decodeEngineStatus(payload)
+        #expect(read.metadata?.overflow == .routePrefixes)
+        let none = try EngineStatusResult(engineState: .up, interfaceName: nil, metadata: try sampleMetadata(), exitReason: nil, diagnostics: [])
+        #expect(text(CanonicalJSONWriter.data(from: PayloadEncoders.engineStatusResultPayload(none))).contains(sampleMetadataJSON))
     }
 
     @Test

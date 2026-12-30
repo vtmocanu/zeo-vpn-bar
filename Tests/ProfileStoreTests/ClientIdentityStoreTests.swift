@@ -43,8 +43,9 @@ private final class CountingValidator: ClientIdentityValidating, @unchecked Send
 
     var count: Int { lock.withLock { calls } }
 
-    func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws {
+    func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails? {
         lock.withLock { calls += 1 }
+        return nil
     }
 }
 
@@ -85,7 +86,7 @@ struct PKCS12ValidationTests {
         let store = try await loadedStore(files)
         let source = try writeSource(ClientIdentityFixtures.withIdentity, in: base)
 
-        let identity = try await store.importClientIdentity(from: source, passphrase: fixturePassphrase())
+        let identity = try await store.importClientIdentity(from: source, passphrase: fixturePassphrase()).id
 
         let copy = files.paths.identityFile(identity)
         #expect(try Data(contentsOf: copy) == ClientIdentityFixtures.withIdentity)
@@ -176,7 +177,7 @@ struct ClientIdentityImportTests {
         let atCap = try writeSource(Data(repeating: 7, count: cap), in: base, name: "at-cap.p12")
         let overCap = try writeSource(Data(repeating: 7, count: cap + 1), in: base, name: "over-cap.p12")
 
-        let identity = try await store.importClientIdentity(from: atCap, passphrase: fixturePassphrase())
+        let identity = try await store.importClientIdentity(from: atCap, passphrase: fixturePassphrase()).id
         #expect(try Data(contentsOf: files.paths.identityFile(identity)).count == cap)
         await #expect(throws: ClientIdentityError.fileTooLarge) {
             _ = try await store.importClientIdentity(from: overCap, passphrase: fixturePassphrase())
@@ -235,7 +236,7 @@ struct ClientIdentityImportTests {
         let files = StoreFiles(base: base)
         let store = try await loadedStore(files, validator: CountingValidator())
         let source = try writeSource(Data([1, 2, 3]), in: base)
-        let imported = try await store.importClientIdentity(from: source, passphrase: fixturePassphrase())
+        let imported = try await store.importClientIdentity(from: source, passphrase: fixturePassphrase()).id
         #expect(bytes(of: try await store.readClientIdentity(imported)) == Data([1, 2, 3]))
 
         let oversized = ClientIdentityID()
@@ -252,11 +253,14 @@ struct ClientIdentityImportTests {
 }
 
 /// A validator that blocks until released, to hold one validation open.
-private final class BlockingValidator: ClientIdentityValidating, @unchecked Sendable {
+final class BlockingValidator: ClientIdentityValidating, @unchecked Sendable {
     private let condition = NSCondition()
     private var entered = false
     private var released = false
+    private let details: ClientIdentityDetails?
     let isAvailable = true
+
+    init(details: ClientIdentityDetails? = nil) { self.details = details }
 
     var hasEntered: Bool { condition.withLock { entered } }
 
@@ -267,12 +271,13 @@ private final class BlockingValidator: ClientIdentityValidating, @unchecked Send
         }
     }
 
-    func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws {
+    func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails? {
         condition.withLock {
             entered = true
             let deadline = Date().addingTimeInterval(30)
             while !released, condition.wait(until: deadline) {}
         }
+        return details
     }
 }
 
@@ -288,7 +293,7 @@ struct ClientIdentityValidationIsolationTests {
         let source = try writeSource(Data([1, 2, 3]), in: base)
 
         let importing = Task {
-            try await store.importClientIdentity(from: source, passphrase: fixturePassphrase())
+            try await store.importClientIdentity(from: source, passphrase: fixturePassphrase()).id
         }
         while !validator.hasEntered {
             try await Task.sleep(for: .milliseconds(10))
@@ -316,7 +321,7 @@ extension ClientIdentityValidationIsolationTests {
         let source = try writeSource(Data([1, 2, 3]), in: base)
 
         let importing = Task {
-            try await store.importClientIdentity(from: source, passphrase: fixturePassphrase())
+            try await store.importClientIdentity(from: source, passphrase: fixturePassphrase()).id
         }
         while !validator.hasEntered {
             try await Task.sleep(for: .milliseconds(10))
@@ -341,7 +346,7 @@ struct ClientIdentityRemovalTests {
         let identity = try await store.importClientIdentity(
             from: writeSource(Data([1]), in: base),
             passphrase: fixturePassphrase()
-        )
+        ).id
         let holder = try profile(id: Fixtures.idA, name: "Profile A", identity: identity)
         try await store.upsert(holder)
 
@@ -365,7 +370,7 @@ struct ClientIdentityRemovalTests {
         let identity = try await store.importClientIdentity(
             from: writeSource(Data([1]), in: base),
             passphrase: fixturePassphrase()
-        )
+        ).id
         let holder = try profile(id: Fixtures.idA, name: "Profile A", identity: identity)
         let other = try profile(id: Fixtures.idB, name: "Profile B", identity: nil)
         try await store.upsert(holder)
@@ -436,12 +441,12 @@ struct ClientIdentityRemovalTests {
         let referenced = try await store.importClientIdentity(
             from: writeSource(Data([1]), in: base),
             passphrase: fixturePassphrase()
-        )
+        ).id
         try await store.upsert(profile(id: Fixtures.idA, name: "Profile A", identity: referenced))
         let unsaved = try await store.importClientIdentity(
             from: writeSource(Data([2]), in: base, name: "second.p12"),
             passphrase: fixturePassphrase()
-        )
+        ).id
 
         let directory = files.paths.identitiesDirectory
         let orphan = ClientIdentityID()
@@ -478,7 +483,7 @@ struct ClientIdentityRemovalTests {
         let identity = try await store.importClientIdentity(
             from: writeSource(Data([1]), in: base),
             passphrase: fixturePassphrase()
-        )
+        ).id
         try await store.upsert(profile(id: Fixtures.idA, name: "Profile A", identity: identity))
         try await store.upsert(profile(id: Fixtures.idA, name: "Profile A", identity: nil))
         #expect(try await store.removeUnreferencedClientIdentities() == [identity])

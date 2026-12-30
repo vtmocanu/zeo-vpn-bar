@@ -1,0 +1,216 @@
+import LocalChecks
+import SwiftUI
+import VPNCore
+
+/// Creates or edits one check. Try it now runs what is typed and saves
+/// nothing.
+struct CheckFormView: View {
+    let model: ChecksModel
+    let check: CheckDefinition?
+    @State private var form: CheckForm
+    @State private var problem: CheckForm.Problem?
+    /// The run of what is typed; any change of the form ends it.
+    @State private var trial = Trial.none
+    /// Nil when no test run of this form is open.
+    @State private var trialNumber: UInt64?
+    @State private var saving = false
+    @State private var failure: ChecksModel.Problem?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(QuitSheet.self) private var quitSheet: QuitSheet?
+    private let opened: CheckForm
+
+    private enum Trial: Equatable {
+        case none
+        case running
+        case ended(CheckResultDisplay)
+    }
+
+    init(model: ChecksModel, check: CheckDefinition?) {
+        self.model = model
+        self.check = check
+        opened = check.map(CheckForm.init) ?? CheckForm()
+        _form = State(initialValue: opened)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(check == nil ? "New check" : "Edit check")
+                .font(.title2.bold())
+                .accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, 28)
+                .padding(.vertical, 18)
+            Divider()
+            ScrollView {
+                fields
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 20)
+            }
+            Divider()
+            footer
+        }
+        .frame(minWidth: 520, idealWidth: 560, minHeight: 420, idealHeight: 520)
+        .onChange(of: form) {
+            problem = nil
+            failure = nil
+            endTrial()
+        }
+        .onChange(of: saving || form != opened, initial: true) { _, unsaved in quitSheet?.hasUnsavedChanges = unsaved }
+        .onDisappear { endTrial() }
+    }
+
+    private var fields: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            EditorGroup(title: "What to test") {
+                Picker("What to test", selection: $form.subject) {
+                    ForEach(CheckForm.Subject.allCases, id: \.self) { Text(verbatim: $0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+            switch form.subject {
+            case .connection:
+                HStack(alignment: .top, spacing: 16) {
+                    field("Host", text: $form.host, .host)
+                    field("Port", text: $form.port, .port)
+                        .frame(width: 110)
+                }
+            case .resolver:
+                field("Resolver address", text: $form.resolver, .resolver)
+                field("Name", text: $form.name, .name)
+            case .systemLookup:
+                field("Name", text: $form.name, .name)
+            }
+            EditorGroup(title: "Expected result", note: "Optional") {
+                if form.subject == .connection {
+                    Picker("Expected result", selection: $form.connectExpectation) {
+                        ForEach(CheckDefinition.ConnectExpectation.allCases, id: \.self) { Text(verbatim: CheckForm.title($0)).tag(Optional($0)) }
+                        Text(verbatim: CheckForm.title(nil as CheckDefinition.ConnectExpectation?)).tag(nil as CheckDefinition.ConnectExpectation?)
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                } else {
+                    Picker("Expected result", selection: $form.lookupChoice) {
+                        ForEach(CheckForm.LookupChoice.allCases, id: \.self) { Text(verbatim: $0.title).tag($0) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    if form.lookupChoice == .within { field("Network", text: $form.prefix, .prefix) }
+                }
+            }
+            HStack(alignment: .top, spacing: 24) {
+                EditorGroup(title: "Give up after") {
+                    Picker("Give up after", selection: $form.timeout) {
+                        ForEach(CheckDefinition.Timeout.allCases, id: \.self) { Text(verbatim: CheckForm.title($0)).tag($0) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                }
+                EditorGroup(title: "Run") {
+                    Picker("Run", selection: $form.schedule) {
+                        Text(verbatim: CheckForm.title(nil as CheckDefinition.Schedule?)).tag(nil as CheckDefinition.Schedule?)
+                        ForEach(CheckDefinition.Schedule.allCases, id: \.self) { Text(verbatim: CheckForm.title($0)).tag(Optional($0)) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                }
+            }
+            if let typed = try? form.definition() { EditorNote(CheckDisplay(typed).egress) }
+            trialResult
+        }
+    }
+
+    private func field(_ title: String, text: Binding<String>, _ field: CheckForm.Field) -> some View {
+        let shown = problem.flatMap { $0.field == field ? $0.text : nil }
+        return EditorGroup(title: title) {
+            TextField(title, text: text)
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel(Text(verbatim: title))
+                .accessibilityHint(Text(verbatim: shown ?? ""))
+            if let shown {
+                Text(verbatim: shown)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var trialResult: some View {
+        switch trial {
+        case .none:
+            EmptyView()
+        case .running:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Test run…")
+            }
+        case .ended(let result):
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: "Test run: " + CheckRowDisplay.verdict(result))
+                    .foregroundStyle(result.mark == .failed ? StatusColor.bad : .primary)
+                if let detail = result.detail { EditorNote(detail) }
+            }
+        }
+    }
+
+    private var footer: some View {
+        HStack {
+            Button("Try It Now") { tryOut() }
+                .disabled(trial == .running)
+            if let failure {
+                Text(verbatim: failure.text)
+                    .foregroundStyle(.red)
+            }
+            Spacer()
+            Button("Cancel", role: .cancel) { dismiss() }
+                .keyboardShortcut(.cancelAction)
+            Button(check == nil ? "Add Check" : "Save") { save() }
+                .keyboardShortcut(.defaultAction)
+                .disabled(saving)
+        }
+        .padding(.horizontal, 28)
+        .padding(.vertical, 14)
+    }
+
+    /// The typed check, or its problem beside the field.
+    private func typed() -> CheckDefinition? {
+        do throws(CheckForm.Problem) {
+            return try form.definition(id: check?.id ?? CheckID())
+        } catch {
+            problem = error
+            return nil
+        }
+    }
+
+    private func tryOut() {
+        guard let draft = typed() else { return }
+        let number = model.newTrial()
+        trialNumber = number
+        trial = .running
+        Task {
+            let result = await model.tryOut(draft, trial: number)
+            // Not the result of an older form.
+            guard number == trialNumber else { return }
+            trial = result.map { .ended(CheckResultDisplay(draft, observation: $0.observation, elapsed: $0.elapsed)) } ?? .none
+        }
+    }
+
+    private func endTrial() {
+        guard let number = trialNumber else { return }
+        trialNumber = nil
+        trial = .none
+        Task { await model.endTrial(number) }
+    }
+
+    private func save() {
+        guard let new = typed() else { return }
+        saving = true
+        Task {
+            failure = await model.save(new, replacing: check)
+            saving = false
+            if failure == nil { dismiss() }
+        }
+    }
+}

@@ -6,6 +6,8 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Added
 
+- Open at login: an option on the Settings page starts the app in the menu bar after you log in. It shows the state that macOS reports, also after a change in System Settings. See [Settings and notifications](docs/usage.md#settings-and-notifications).
+- Notifications when a VPN needs you to sign in, or drops or fails to connect, and a question before Quit in the popover or ⌘Q disconnects a VPN. A Settings page turns each of them on or off; profile names in notifications are off by default. See [Settings and notifications](docs/usage.md#settings-and-notifications).
 - Menu bar app that builds profile storage, Keychain-backed credential storage, and profile-scoped runtime coordination at launch. See [Architecture](docs/architecture.md).
 - Profile create, edit, endpoint validation, and delete UI in a main window, plus connect/disconnect controls that report an engine-not-installed state until a VPN engine ships.
 - Keychain credential remember, forget, and attempt-scoped replacement UI, including a locked-Keychain wait state; no current build reaches it, since no shipped engine declares a credential slot.
@@ -16,6 +18,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 - CI repository secret scan: a pinned, checksum-verified `gitleaks` binary scans full history, including merge resolutions, with its own planted-key self-controls (`Scripts/scan-secrets.sh`).
 - A local, name-free private-content scanner (`Scripts/check-private-content.sh`) that checks file contents, paths, commit messages, and author/committer identities against a pattern file kept outside the repository, ahead of the repository going public; its self-test also runs in CI with fake literals only (`private-content-scanner` job).
 - A `zeovpn` command-line tool in `Contents/Helpers` reads the running app's state from a terminal: `zeovpn status [--json]`, `zeovpn logs [--follow] [--json] [PROFILE]`, and `zeovpn connect` / `zeovpn disconnect PROFILE`, which wait for the final state, with distinct exit statuses. It talks only to the running app over a same-user socket and never to the privileged helper. See [Usage](docs/usage.md#command-line).
+- In builds that apply VPN DNS, `zeovpn status` shows each connection's DNS state, why it is held, and which pushed servers or domains were left out. See [Usage](docs/usage.md#command-line).
 - `zeovpn profile add` creates an OpenConnect profile from settings that are not secret (name, protocol, endpoints, username, server pins), through the editor's own checks and Save; passwords and certificates are still added in the app. See [Usage](docs/usage.md#command-line).
 - `zeovpn helper install` and `zeovpn helper remove` install and remove the privileged helper exactly as the app's Install Helper and Remove Helper do, and wait for the result with distinct exit statuses for scripts: `install --no-wait` exits 4 when macOS needs approval in System Settings, and removal is refused while any profile has an attempt. `zeovpn status --json` reports the helper state as a machine token. Concurrent installs from the window and commands now register once. See [Usage](docs/usage.md#command-line).
 - `zeovpn helper resume` resumes a paused helper exactly as the app's Resume Helper does. A helper installed again after a removal comes back paused, so `zeovpn helper install` now ends refused (exit 5) with the helper `paused` and names the resume command, instead of failing. See [Usage](docs/usage.md#command-line) and issue #31.
@@ -27,6 +30,12 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 - `zeovpn status --refresh` has the app read the helper again before it answers, instead of reporting its last reading; it only reads and never registers, installs or removes the helper. A read the app cannot finish in time exits 75, never reports the earlier reading. See [Usage](docs/usage.md#command-line).
 
 - Automatic reconnect: a profile option, off by default, that starts a new connection when an established one ends because the network failed. It makes up to 5 tries with a growing pause, and at most 10 tries and 2 sign-in attempts in an hour. The popover and the profile page show the retry with Cancel, or why it stopped. `zeovpn status` reports it too, and `zeovpn disconnect` cancels a waiting one. See [Usage](docs/usage.md#automatic-reconnect).
+- The profile editor shows the name and expiry date of the client certificate. From 45 days before it expires, the editor, the profile page and the popover show a warning. For a certificate imported earlier, choose Show details and enter its passphrase once. See [Usage](docs/usage.md).
+- The menu bar icon shows a letter for each connected profile: solid when the tunnel is up, dashed while it connects or reconnects, at most three and then a count. The letter can be chosen in the profile editor. The icon is wider while something is connected; see [Troubleshooting](docs/troubleshooting.md#the-menu-bar-icon-disappears-when-a-vpn-connects) if the menu bar has no room for it. See [Usage](docs/usage.md).
+- Redesigned main window: the sidebar shows each profile's status mark and state, and a profile's page opens with a status card that says what is happening, why and what to do next. A failed connection shows its cause with a next step, and pending deletions show the outcome of each cleanup step. New Profile moved from the toolbar to the end of the sidebar. See [Usage](docs/usage.md).
+- First-run setup: without profiles, the main window shows three steps with their real state: install the helper, add your first VPN (GlobalProtect or AnyConnect compatible), and connect from the menu bar. See [Usage](docs/usage.md#first-run).
+- Helper page and storage recovery: Helper in the sidebar opens a page with the privileged helper's state, what it means and the next step; it replaces the lines above every profile. A profile's page mentions the helper only while it prevents connecting. Damaged or unreadable storage is shown as one block per problem, with the same actions as before. See [Usage](docs/usage.md).
+- Checks that you define for this Mac: look a name up, ask a resolver, or open a connection, with an optional expected result and an optional schedule. They run without privileges and change nothing. See [Usage](docs/usage.md#checks).
 
 ### Changed
 
@@ -38,6 +47,10 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 - Once the app accepts a quit (the menu's Quit or `zeovpn quit`), it starts no new connection from the menu or the tool until it exits; the menu says the app is quitting.
 - The cleanup manifest schema moved to v2 to add a lease-intent ledger. An older build reads a v2 manifest as corrupt.
 - Display names and credential-slot labels reject U+2028 and U+2029. A schema-v1 store that already holds such a name now loads in recovery; if its backup holds the same name, diagnostic export is the only recovery path.
+
+### Fixed
+
+- Quit in the popover and `zeovpn quit` end the app also while a form, a sheet or a dialog is open. Before, the app could keep running and refuse every new connection until it was restarted. A quit request from macOS is no longer ignored because of a sheet or a confirmation dialog that is already open; the panel for exporting a diagnostic file is not covered. Quit and ⌘Q now ask first if a form has unsaved changes. See [Settings and notifications](docs/usage.md#settings-and-notifications).
 
 ### Known limitations
 

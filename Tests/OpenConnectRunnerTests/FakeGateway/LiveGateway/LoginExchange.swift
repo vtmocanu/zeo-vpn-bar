@@ -21,7 +21,7 @@ public final class LiveLoginExchange {
     static let loginCookie = "webvpnlogin"
     static let sessionCookie = "webvpn"
 
-    private enum Round { case password, challenge }
+    private enum Round { case password, challenge, question(Int) }
     private struct PendingLogin {
         let startedAt: Int64
         var round: Round = .password
@@ -67,15 +67,26 @@ public final class LiveLoginExchange {
             if slot.challengeAnswer != nil {
                 return form(PendingLogin(startedAt: login.startedAt, round: .challenge), now: now, body: challengeForm)
             }
+            if !slot.questions.isEmpty { return question(0, of: login, now: now) }
         case .challenge:
             guard reply.username == nil, reply.password == nil, let answer = reply.answer,
                   answer == slot.challengeAnswer else {
                 return form(startedAt: login.startedAt, now: now, failed: true)
             }
+        case .question(let index):
+            guard slot.questions[index].accepts(reply) else {
+                return form(startedAt: login.startedAt, now: now, failed: true)
+            }
+            if index + 1 < slot.questions.count { return question(index + 1, of: login, now: now) }
         }
         let token = Self.randomToken()
         sessions.insert(token)
         return .http(status: 200, body: Self.complete(token: token), setCookie: nil, event: .loginAccepted)
+    }
+
+    private func question(_ index: Int, of login: PendingLogin, now: Int64) -> LiveReply {
+        form(PendingLogin(startedAt: login.startedAt, round: .question(index)), now: now,
+             body: slot.questions[index].form(slot: slot.name))
     }
 
     private func form(startedAt: Int64, now: Int64, failed: Bool) -> LiveReply {
@@ -133,6 +144,7 @@ public final class LiveLoginExchange {
         "X-CSTP-Version: 1\r\nX-CSTP-Address: \(slot.address)\r\nX-CSTP-Netmask: \(slot.netmask)\r\n"
             + "X-CSTP-MTU: 1400\r\nX-CSTP-Keepalive: \(limits.keepaliveSeconds)\r\nX-CSTP-DPD: \(limits.dpdSeconds)\r\n"
             + "X-CSTP-Split-Include: \(slot.splitInclude)\r\n"
+            + (slot.dns.map { "X-CSTP-DNS: \($0.server)\r\nX-CSTP-Split-DNS: \($0.domain)\r\n" } ?? "")
     }
 
     static func randomToken() -> String {
@@ -146,6 +158,8 @@ public final class LiveLoginExchange {
         var username: String?
         var password: String?
         var answer: String?
+        /// What was chosen in a list; one sent twice matches no choice.
+        var choice: String?
     }
 
     /// An empty body is an initial request. Anything but the plain UTF-8
@@ -197,6 +211,8 @@ private final class ReplyCollector: NSObject, XMLParserDelegate {
             case "code":
                 if reply.answer != nil { invalid = true }
                 reply.answer = text
+            case "method":
+                reply.choice = reply.choice == nil ? text : ""
             default: break
             }
         }
