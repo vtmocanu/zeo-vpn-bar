@@ -1,0 +1,28 @@
+name: Set up a Mac job
+description: Puts the pinned task and the native build system on PATH, records the toolchain and restores the OpenConnect stack
+
+inputs:
+  stack-key:
+    description: Cache key of the OpenConnect stack; empty restores nothing
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Install pinned task
+      shell: bash
+      run: Scripts/ci-install-task.sh
+    - name: Use the native build system
+      shell: bash
+      run: printf '%s\n' "$GITHUB_WORKSPACE/Scripts/native-swift" >> "$GITHUB_PATH"
+    # Fails when the image no longer has the Xcode that DEVELOPER_DIR names.
+    - name: Record the toolchain
+      shell: bash
+      run: task toolchain:version
+    - name: Restore the OpenConnect stack
+      if: inputs.stack-key != ''
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ inputs.stack-key }}
+        key: openconnect-stack-${{ inputs.stack-key }}
+        fail-on-cache-miss: true

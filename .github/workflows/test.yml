@@ -1,11 +1,19 @@
 name: test
 
-# Every job runs a Taskfile.yml target; the recipes live there, not here.
+# Runs `task gate` split into jobs. The recipes live in Taskfile.yml, not here;
+# Scripts/check-ci-covers-gate.py fails when a gate step runs in no job.
+# The job `gate` is the one to require: it passes only when all others did.
 #
-# Every job is skipped while the repository is private (private Actions
-# minutes are billed) and runs automatically once it is public. A manual
-# workflow_dispatch runs the jobs either way. Locally, `task gate` runs
-# everything these jobs run.
+# Every job is skipped while the repository is private, because its minutes
+# are billed; a manual workflow_dispatch runs them either way.
+#
+# Strangers' pull requests run this code: only `pull_request`, never
+# `pull_request_target`; a read-only token; no secret and no environment. A
+# cache saved by a pull request can be restored only by that pull request. A
+# release must not restore any cache of this workflow.
+#
+# At most 5 macOS jobs of one account run at a time, so there are 5 of them
+# after openconnect-stack.
 on:
   push:
     branches: [main]
@@ -16,23 +24,20 @@ permissions:
   contents: read
 
 concurrency:
-  group: test-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: test-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The Xcode of the local gate (27B52). An image that drops it fails loudly
+  # instead of silently changing compilers.
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
 
 jobs:
-  # Builds the pinned OpenConnect stack (Scripts/build-openconnect.sh) once
-  # per cache key. The key hashes the script, the pins, the licence texts and
-  # the toolchain, so an unchanged stack is restored instead of rebuilt. The
-  # jobs that link the stack restore the same entry and fail on a miss.
-  # pkg-config comes from the runner image here, not from devbox.json; the
-  # build log records its version and path.
+  # Builds the pinned OpenConnect stack once per cache key. The key hashes the
+  # script, the pins, the licence texts and the toolchain.
   openconnect-stack:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
-    runs-on: macos-26
-    # Pin the compiler to the local gate's Xcode build (17F42); an image that
-    # drops it fails loudly instead of silently changing compilers.
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    runs-on: xcode-27
     timeout-minutes: 60
     outputs:
       key: ${{ steps.key.outputs.key }}
@@ -41,10 +46,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install pinned task
-        run: Scripts/ci-install-task.sh
-      - name: Record the toolchain
-        run: task toolchain:version
+      - name: Set up
+        uses: ./.github/actions/set-up-mac
       - name: Test the stack build lock
         run: task test:openconnect-build-lock
       - name: Compute the stack cache key
@@ -56,12 +59,11 @@ jobs:
         with:
           path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ steps.key.outputs.key }}
           key: openconnect-stack-${{ steps.key.outputs.key }}
-      - name: Check the stack build prerequisites
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: Scripts/build-openconnect.sh --check-prerequisites
       - name: Build the OpenConnect stack
         if: steps.cache.outputs.cache-hit != 'true'
-        run: task deps:openconnect
+        run: |
+          Scripts/build-openconnect.sh --check-prerequisites
+          task deps:openconnect
       - name: Save the OpenConnect stack
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -69,172 +71,130 @@ jobs:
           path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ steps.key.outputs.key }}
           key: openconnect-stack-${{ steps.key.outputs.key }}
 
-  swiftpm:
+  unit-tests:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
     needs: openconnect-stack
-    runs-on: macos-26
-    # Pin the compiler to the local gate's Xcode build (17F42); an image that
-    # drops it fails loudly instead of silently changing compilers.
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
-    timeout-minutes: 10
+    runs-on: xcode-27
+    timeout-minutes: 60
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install pinned task
-        run: Scripts/ci-install-task.sh
-      - name: Record the toolchain
-        run: task toolchain:version
-      - name: Restore the OpenConnect stack
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Set up
+        uses: ./.github/actions/set-up-mac
         with:
-          path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ needs.openconnect-stack.outputs.key }}
-          key: openconnect-stack-${{ needs.openconnect-stack.outputs.key }}
-          fail-on-cache-miss: true
+          stack-key: ${{ needs.openconnect-stack.outputs.key }}
       - name: Build modules
         run: task build
       - name: Run unit tests
-        run: task test
-      - name: Test publication scanner controls
-        run: task test:public-content-scanner
-      - name: Self-test the privileged lanes
-        run: task privileged:self-test:checks
-      - name: Check public content
-        run: task check:public-content
+        run: Scripts/run-checked-tests.py test
 
-  # A clean release build of every module, so the signed path's code is
-  # type-checked; its own job because the swiftpm job's budget has no measured
-  # headroom for it.
-  swiftpm-release:
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
-    runs-on: macos-26
-    # Pin the compiler to the local gate's Xcode build (17F42); an image that
-    # drops it fails loudly instead of silently changing compilers.
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
-    timeout-minutes: 15
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install pinned task
-        run: Scripts/ci-install-task.sh
-      - name: Record the toolchain
-        run: task toolchain:version
-      - name: Build modules in the release configuration
-        run: task build:release
-
-  move-only-secrets:
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
-    runs-on: macos-26
-    # Pin the compiler to the local gate's Xcode build (17F42); an image that
-    # drops it fails loudly instead of silently changing compilers.
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
-    timeout-minutes: 15
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install pinned task
-        run: Scripts/ci-install-task.sh
-      - name: Record the toolchain
-        run: task toolchain:version
-      - name: Check move-only secret wrappers
-        run: task check:move-only-secrets
-
-  # Needs Scripts/forged-removal-fixtures/: it fails with no forge fixture or
-  # no positive control.
-  forged-removal-evidence:
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
-    runs-on: macos-26
-    # Pin the compiler to the local gate's Xcode build (17F42); an image that
-    # drops it fails loudly instead of silently changing compilers.
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
-    timeout-minutes: 15
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install pinned task
-        run: Scripts/ci-install-task.sh
-      - name: Record the toolchain
-        run: task toolchain:version
-      - name: Check the internal unregister and live seam are unreachable from another module
-        run: task check:forged-removal
-
-  live-xpc-build:
+  route-slice-tests:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
     needs: openconnect-stack
-    runs-on: macos-26
-    # Pin the compiler to the local gate's Xcode build (17F42); an image that
-    # drops it fails loudly instead of silently changing compilers.
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
-    timeout-minutes: 15
+    runs-on: xcode-27
+    timeout-minutes: 60
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install pinned task
-        run: Scripts/ci-install-task.sh
-      - name: Record the toolchain
-        run: task toolchain:version
-      - name: Restore the OpenConnect stack
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Set up
+        uses: ./.github/actions/set-up-mac
         with:
-          path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ needs.openconnect-stack.outputs.key }}
-          key: openconnect-stack-${{ needs.openconnect-stack.outputs.key }}
-          fail-on-cache-miss: true
-      - name: Build modules and tests with the live XPC lane compiled in
-        run: task build:live-xpc
+          stack-key: ${{ needs.openconnect-stack.outputs.key }}
       - name: Run the route-slice suites with the opt-in slice compiled in
-        run: task test:route-slice
+        run: Scripts/run-checked-tests.py test:route-slice
 
   thread-sanitizer:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
     needs: openconnect-stack
-    runs-on: macos-26
-    # Pin the compiler to the local gate's Xcode build (17F42); an image that
-    # drops it fails loudly instead of silently changing compilers.
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
-    timeout-minutes: 30
+    runs-on: xcode-27
+    timeout-minutes: 60
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install pinned task
-        run: Scripts/ci-install-task.sh
-      - name: Record the toolchain
-        run: task toolchain:version
-      - name: Restore the OpenConnect stack
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Set up
+        uses: ./.github/actions/set-up-mac
         with:
-          path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ needs.openconnect-stack.outputs.key }}
-          key: openconnect-stack-${{ needs.openconnect-stack.outputs.key }}
-          fail-on-cache-miss: true
+          stack-key: ${{ needs.openconnect-stack.outputs.key }}
       # A red run with a ThreadSanitizer report is a data race: fix it, never retry it away.
       # Without one, diagnose readiness timeouts or sanitizer/process stalls before any retry.
       - name: Run unit tests under Thread Sanitizer
-        run: task test:tsan
+        run: Scripts/run-checked-tests.py test:tsan
 
-  # Scans every commit on every fetched ref, merge resolutions included; see
-  # Scripts/scan-secrets.sh for its controls. The binary is pinned by version
-  # and by the sha256 from the release's checksums file, recorded here rather
-  # than fetched next to the tarball.
-  gitleaks:
+  # What must compile, and what must not.
+  compile-checks:
+    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
+    needs: openconnect-stack
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up
+        uses: ./.github/actions/set-up-mac
+        with:
+          stack-key: ${{ needs.openconnect-stack.outputs.key }}
+      - name: Check that CI runs every gate step
+        run: task check:ci-covers-gate
+      - name: Test publication scanner controls
+        run: task test:public-content-scanner
+      - name: Check public content
+        run: task check:public-content
+      - name: Test the network measurement launcher
+        run: task privileged:network-spike:launcher-controls
+      - name: Build modules in the release configuration
+        run: task build:release
+      - name: Check move-only secret wrappers
+        run: task check:move-only-secrets
+      - name: Check the internal unregister and live seam are unreachable from another module
+        run: task check:forged-removal
+      - name: Build modules and tests with the live XPC lane compiled in
+        run: task build:live-xpc
+
+  app-and-lanes:
+    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
+    needs: openconnect-stack
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up
+        uses: ./.github/actions/set-up-mac
+        with:
+          stack-key: ${{ needs.openconnect-stack.outputs.key }}
+      - name: Verify Integration build settings
+        run: task check:integration-settings
+      - name: Test signed verifier entitlement controls
+        run: task check:signed-verifier-controls
+      - name: Self-test the privileged lanes
+        run: task privileged:self-test
+      - name: Build unsigned universal app
+        run: task app:build
+      - name: Check that the lanes refuse each other's roles
+        run: task privileged:route-slice:self-test
+      - name: Test bundle requirement controls
+        run: task app:verifier-controls
+      - name: Verify app bundle
+        run: task app:verify
+
+  # The gitleaks binary is pinned by version and by the sha256 from the
+  # release's checksums file, recorded here rather than fetched next to the
+  # tarball. The private-content scanner is tested with fake literals: the
+  # real scan needs a local pattern file and never runs in CI.
+  scans:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       GITLEAKS_VERSION: 8.30.1
       GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
@@ -255,60 +215,27 @@ jobs:
           printf '%s  %s\n' "$GITLEAKS_SHA256" "$RUNNER_TEMP/$archive" | sha256sum -c -
           mkdir "$RUNNER_TEMP/gitleaks"
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/gitleaks" gitleaks
-          "$RUNNER_TEMP/gitleaks/gitleaks" version | grep -qx "$GITLEAKS_VERSION"
+          test "$("$RUNNER_TEMP/gitleaks/gitleaks" version)" = "$GITLEAKS_VERSION"
           printf '%s\n' "$RUNNER_TEMP/gitleaks" >> "$GITHUB_PATH"
       - name: Install pinned task
         run: Scripts/ci-install-task.sh
       - name: Scan full history for secrets
         run: task scan:secrets
-
-  # Fake literals only: the real private-content scan needs a local pattern
-  # file and never runs in CI.
-  private-content-scanner:
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install pinned task
-        run: Scripts/ci-install-task.sh
       - name: Self-test the private-content scanner
         run: task test:private-content-scanner
+      - name: Self-test the dependency scan with a stub grype
+        run: task test:scan-deps
 
-  xcode-bundle:
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
-    needs: openconnect-stack
-    runs-on: macos-26
-    # Pin the compiler to the local gate's Xcode build (17F42); an image that
-    # drops it fails loudly instead of silently changing compilers.
+  # The one check to require. A failed, cancelled or skipped job fails it.
+  gate:
+    if: always() && (github.event_name == 'workflow_dispatch' || !github.event.repository.private)
+    needs: [openconnect-stack, unit-tests, route-slice-tests, thread-sanitizer, compile-checks, app-and-lanes, scans]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
-    timeout-minutes: 20
+      RESULTS: ${{ toJSON(needs) }}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install pinned task
-        run: Scripts/ci-install-task.sh
-      - name: Record the toolchain
-        run: task toolchain:version
-      - name: Restore the OpenConnect stack
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ needs.openconnect-stack.outputs.key }}
-          key: openconnect-stack-${{ needs.openconnect-stack.outputs.key }}
-          fail-on-cache-miss: true
-      - name: Verify Integration build settings
-        run: task check:integration-settings
-      - name: Test signed verifier entitlement controls
-        run: task check:signed-verifier-controls
-      - name: Build unsigned universal app
-        run: task app:build
-      - name: Test bundle requirement controls
-        run: task app:verifier-controls
-      - name: Verify app bundle
-        run: task app:verify
+      - name: Require every job
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
+          jq -e 'length > 0 and all(.[]; .result == "success")' <<<"$RESULTS" >/dev/null
