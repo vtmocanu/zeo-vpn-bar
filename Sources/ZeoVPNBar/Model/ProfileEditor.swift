@@ -79,7 +79,8 @@ final class ProfileEditor {
     private var serverKeyLook: Task<Result<ServerKeyReport, ServerKeyLookFailure>, Never>?
     /// The stored profile this editor started from; nil for a new one.
     @ObservationIgnored private let openedProfile: VPNProfile?
-    /// The stored profile has pins, or had them when the editor opened.
+    /// The stored profile has pins, or had them when the editor opened. Also
+    /// set for a stored profile that could not be read then.
     private var hasHadPins = false
     /// Off when the editor opened or last saved: these rows stay in the list
     /// when switched on, also when the VPN does not report them now.
@@ -113,6 +114,7 @@ final class ProfileEditor {
             title = "Edit " + DisplayText.sanitize(profile.displayName)
         } else {
             openedProfile = nil
+            if case .edit = mode { hasHadPins = true }
             var new = ProfileDraft()
             if let preset, mode == .create {
                 var settings = OpenConnectDraft()
@@ -743,13 +745,13 @@ final class ProfileEditor {
         }
         saving = true
         defer { saving = false }
-        var approvedPins: [String]?
+        var approvedDraft: ProfileDraft?
         if looks {
             guard let approved = await draftWithApprovedPin(for: purpose) else {
                 if discarded { await discardOwnedImports() }
                 return nil
             }
-            approvedPins = approved.openConnect?.serverPins
+            approvedDraft = approved
         }
         if hasPendingCertificate {
             let imported = await startChosenImport(takePassphrase)?.value ?? false
@@ -758,9 +760,10 @@ final class ProfileEditor {
             guard imported, !discarded else { return nil }
         }
         var stored: VPNProfile?
-        // The import may have changed the draft's certificate, nothing else.
-        var saved = draft
-        if let approvedPins { saved.openConnect?.serverPins = approvedPins }
+        // An approved pin is saved only with the settings it was approved for.
+        // The import may have changed the certificate, nothing else.
+        var saved = approvedDraft ?? draft
+        saved.openConnect?.clientIdentityID = draft.openConnect?.clientIdentityID
         switch await model.save(saved, mode: mode, expecting: looks ? openedProfile : nil, onStored: { stored = $0 }) {
         case .saved:
             draft = saved

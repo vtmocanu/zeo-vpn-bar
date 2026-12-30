@@ -97,9 +97,10 @@ public struct VPNProfile: Identifiable, Equatable, Sendable {
     }
 
     /// Whether two versions of one profile differ at most in the name. It
-    /// compares the whole profile, so a later field counts without a change.
+    /// compares the whole profile, and both ways: a later field that
+    /// ``renamed(to:)`` forgets to copy can then only make them differ.
     public func hasSameSettings(as other: Self) -> Bool {
-        (try? renamed(to: other.displayName)) == other
+        (try? renamed(to: other.displayName)) == other && (try? other.renamed(to: displayName)) == self
     }
 
     /// The same profile with other pins; nil settings have none to replace.

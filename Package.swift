@@ -130,8 +130,8 @@ let package = Package(
         .target(name: "ZeoVPNHelperLaunch"),
         // The OpenConnect stack is built by Scripts/build-openconnect.sh (task
         // deps:openconnect) and reached through the gitignored symlink below.
-        // Only targets that link (tests, executables) need it; `swift build`
-        // of the libraries does not.
+        // Every build of this target needs its headers, so `swift build` does
+        // too; targets that link also need the libraries.
         .target(
             name: "COpenConnect",
             cSettings: [
