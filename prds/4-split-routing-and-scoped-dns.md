@@ -1108,12 +1108,23 @@ periodic route check does it; there is no network monitor yet. It reads the
 attached networks with their interfaces. A collision is acted on at the
 second look that finds the same network on the same interface:
 
+- Only a private network of an ordinary size takes a range: IPv4 from /16,
+  IPv6 unique local from /64. A network chooses its own addresses, so a
+  hostile one could otherwise claim every range of the VPN. For any other
+  network the VPN keeps its route, and the report says so
+  (`localNetworkKept`). A hostile network can still claim a fitting private
+  range: that rest is for the user to decide, as is the same limit for the
+  rule at the connect, which has none.
+- The helper does not withdraw a route that a DNS server of the VPN needs
+  because of a local network.
 - Only the exact owned route goes, matched right before the delete. The
-  VPN stays up. The route stays out until the next connect, also when
-  another VPN leaves the range; a wider route may still come, except while
-  the local network inside it has no route of its own.
-- If published DNS needs the route, the resolver and its guards go first.
-  The route follows only once they are proven gone.
+  VPN stays up. If the system itself replaced a route that the VPN keeps,
+  that is a loss, and the VPN ends.
+- The route comes back at the second look that finds no local network with
+  the range, planned and written as a takeover is. Until then the reason is
+  `localNetworkGone`; the system's own row can outlive its network, so it is
+  tried again. A wider route waits while a local network inside it, also a new
+  and smaller one, has no route of its own.
 - **LAN recovery incomplete** is the skip reason `localNetworkUnreachable`
   (protocol 0x7F09). It is reported until the network's own on-link route
   is back on its interface, one host of the range selects it, and no
@@ -1126,8 +1137,9 @@ second look that finds the same network on the same interface:
   takes the key between the match and the delete would go with it. In 7b the
   system did not replace the tunnel route. A root case with this code has to
   confirm that before the equal key is used daily.
-- Not done: restoring the route when the local network goes, re-pointing
-  protection routes, new system resolvers, IPv6 on a real interface.
+- Not done: a notification and a mark in the popover while a part of the VPN
+  is outside the tunnel, re-pointing protection routes, new system resolvers,
+  IPv6 on a real interface.
 
 **Run C rerun (2026-12-02, `daa2ece`): passed** with lane exit 0, every case
 passing (pass record `s7-and-m2-cases-and-owned-resource-cleanup`), including

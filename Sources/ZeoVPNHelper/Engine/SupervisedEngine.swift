@@ -83,10 +83,14 @@ final class SupervisedEngine: @unchecked Sendable {
     /// `takeoverFailed`, never as still used by that profile.
     private var takeoverFailedPrefixesValue: Set<IPPrefix> = []
 
-    /// Ranges a local network took from this attempt, and whether it
-    /// provably has them (`LocalNetworkSettlement.ranges`).
-    private var localRangesValue: [IPPrefix: Bool] = [:]
-    var localRanges: [IPPrefix: Bool] { lock.withLock { localRangesValue } }
+    /// The ranges a local network concerns (`LocalNetworkSettlement.ranges`).
+    private var localRangesValue: [IPPrefix: LocalRange] = [:]
+    var localRanges: [IPPrefix: LocalRange] { lock.withLock { localRangesValue } }
+
+    /// Ranges whose routes came back: nothing to say about them any more.
+    func recordRestored(_ prefixes: Set<IPPrefix>) {
+        lock.withLock { for prefix in prefixes { localRangesValue[prefix] = nil } }
+    }
 
     /// One look at the local networks: routes it took out are no longer
     /// installed. Inside the network section, as every takeover's refresh.

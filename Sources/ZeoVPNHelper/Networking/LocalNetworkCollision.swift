@@ -4,7 +4,8 @@ import VPNCore
 
 /// A local network that appeared after a VPN connected and holds one of the
 /// VPN's routes: the tunnel route wins, so the local devices cannot be
-/// reached. The helper takes exactly that route out and keeps the VPN up.
+/// reached. The helper takes exactly that route out, keeps the VPN up, and
+/// puts the route back when the network is gone.
 /// A route that holds a smaller local network stays: the system's own, more
 /// specific route wins there.
 enum LocalNetworkCollision {
@@ -13,7 +14,19 @@ enum LocalNetworkCollision {
         routes.filter { owned in localNetworks.contains { $0.contains(owned.route.prefix) } }
     }
 
-    /// Whether published DNS needs the route: for a server, or for the
+    /// Which local networks may take a range from a connected VPN: private
+    /// ones of an ordinary size. A network chooses its own addresses, so a
+    /// hostile one could otherwise claim any range of the VPN, or all of
+    /// them at once. The IPv4 limit still holds the usual home and office
+    /// networks; an IPv6 network is a /64.
+    static func isOrdinary(_ prefix: IPPrefix) -> Bool {
+        let bytes = prefix.address.bytes
+        guard prefix.address.family == .ipv4 else { return prefix.length >= 64 && bytes[0] & 0xfe == 0xfc }
+        return prefix.length >= 16
+            && (bytes[0] == 10 || (bytes[0] == 172 && bytes[1] & 0xf0 == 16) || (bytes[0] == 192 && bytes[1] == 168))
+    }
+
+    /// Whether the VPN's DNS needs the route: for a server, or for the
     /// address beside it that the server's guard also covers.
     static func carriesDNS(_ owned: NetworkOwnershipRoute, servers: [IPAddressLiteral]) -> Bool {
         owned.dnsServer || servers.contains { server in
@@ -84,6 +97,14 @@ enum LocalNetworkCollision {
         return try? RoutePrefixArithmetic.prefix(bytes: bytes, length: Int(server.bitWidth), family: server.family).address
     }
 
+    /// Ranges of local networks that a wider tunnel route would capture now,
+    /// because they have no route of their own yet: the withheld ones, and
+    /// every attached network inside one of `routes`.
+    static func exposed(withheld: Set<IPPrefix>, inside routes: Set<IPPrefix>, localNetworks: [LocalNetwork], table: any RouteTable) -> Set<IPPrefix> {
+        let nested = localNetworks.map(\.prefix).filter { network in routes.contains { $0 != network && $0.contains(network) } }
+        return withheld.union(nested).filter { !isLocal($0, localNetworks: localNetworks, table: table) }
+    }
+
     /// One host inside the range, not its network address when it has another.
     private static func sample(of prefix: IPPrefix) -> IPPrefix? {
         var bytes = prefix.address.bytes
@@ -95,41 +116,46 @@ enum LocalNetworkCollision {
 typealias NetworkOwnershipRoute = RouteSlicePlan.OwnedTunnelRoute
 
 extension NetworkOwnership.Table {
-    /// Takes out the attempt's routes that a local network holds now, and
-    /// says for every such range whether the local network has it back. Nil
-    /// when the local networks cannot be read and no delete is open: nothing
-    /// is touched then.
+    /// Takes out the attempt's routes that an ordinary local network holds
+    /// now, and says for every range a local network concerns where it is.
+    /// Nil when the local networks cannot be read and no delete is open:
+    /// nothing is touched then.
     ///
     /// The first look at a collision only reads; the next one deletes when
     /// it finds the same network on the same interface. That is a delay, not
     /// a proof that nothing takes the key meanwhile (`withdraw`).
-    /// A route taken out is not added again in this attempt, also when
-    /// another VPN goes and leaves its routes. One that published DNS needs
-    /// is not touched before that DNS is proven gone.
+    /// The VPN keeps a route that its DNS servers need, and one that only
+    /// another kind of network holds (`yields`): the collision is reported.
     /// `deletes` false only looks, and keeps the delay before a delete.
-    mutating func settleLocalNetworks(leaseID: LeaseID, attemptID: AttemptID, publishedDNS: Bool, localNetworks: [LocalNetwork]?,
+    mutating func settleLocalNetworks(leaseID: LeaseID, attemptID: AttemptID, localNetworks: [LocalNetwork]?,
+                                      yields: (IPPrefix) -> Bool = LocalNetworkCollision.isOrdinary,
                                       deletes: Bool = true, table: any RouteTable) -> LocalNetworkSettlement? {
-        guard let lease = lease(leaseID), lease.attemptID == attemptID, localNetworks != nil || !lease.withdrawing.isEmpty else { return nil }
+        guard let lease = lease(leaseID), lease.attemptID == attemptID else { return nil }
+        // An unread look between two others: they are not in a row.
+        if localNetworks == nil { setLooked(sighted: [:], vacated: [], of: leaseID) }
+        guard localNetworks != nil || !lease.withdrawing.isEmpty else { return nil }
         var settlement = LocalNetworkSettlement()
-        let owned = view.tunnelRoutes.filter { $0.owner == leaseID }
-        let colliding = LocalNetworkCollision.colliding(owned, localNetworks: (localNetworks ?? []).map(\.prefix))
+        let owned = view.tunnelRoutes.filter { $0.owner == leaseID }, networks = localNetworks ?? []
+        let ordinary = networks.filter { yields($0.prefix) }
+        let colliding = LocalNetworkCollision.colliding(owned, localNetworks: ordinary.map(\.prefix))
+            .filter { !LocalNetworkCollision.carriesDNS($0, servers: lease.metadata.dnsServers) }
+        for route in LocalNetworkCollision.colliding(owned, localNetworks: networks.map(\.prefix)) where !colliding.contains(route) {
+            settlement.ranges[route.route.prefix] = .kept
+        }
         let sighted = Dictionary(uniqueKeysWithValues: colliding.map { owned in
-            (owned.route, Set((localNetworks ?? []).filter { $0.prefix.contains(owned.route.prefix) }))
+            (owned.route, Set(ordinary.filter { $0.prefix.contains(owned.route.prefix) }))
         })
         for route in owned {
             let open = lease.withdrawing.contains(route.route), collides = colliding.contains(route)
             guard open || collides else { continue }
             let again = deletes && lease.sighted[route.route]?.isDisjoint(with: sighted[route.route] ?? []) == false
-            let needed = publishedDNS && LocalNetworkCollision.carriesDNS(route, servers: lease.metadata.dnsServers)
-            guard open || (again && !needed) else {
+            guard open || again else {
                 // Only a look. The system may have replaced the route itself.
                 if LocalNetworkCollision.observe(route.route, table: table) == .gone {
                     withhold(route.route, of: leaseID)
                     settlement.withdrawn.append(route.route)
-                    if needed { settlement.waitsForDNS = true }
                 } else {
-                    settlement.ranges[route.route.prefix] = false
-                    if again { settlement.waitsForDNS = true }
+                    settlement.ranges[route.route.prefix] = .unreachable
                 }
                 continue
             }
@@ -141,18 +167,80 @@ extension NetworkOwnership.Table {
                 settlement.withdrawn.append(route.route)
             case .kept, .foreign:
                 setWithdrawing(route.route, false, of: leaseID)
-                if collides { settlement.ranges[route.route.prefix] = false }
+                if collides { settlement.ranges[route.route.prefix] = .unreachable }
             case .unknown:
                 setWithdrawing(route.route, true, of: leaseID)
-                settlement.ranges[route.route.prefix] = false
+                settlement.ranges[route.route.prefix] = .unreachable
                 settlement.open.insert(route.route)
             }
         }
-        if localNetworks != nil { setSighted(sighted, of: leaseID) }
-        for prefix in self.lease(leaseID)?.withheld ?? [] {
-            settlement.ranges[prefix] = localNetworks.map { LocalNetworkCollision.isLocal(prefix, localNetworks: $0, table: table) } ?? false
+        let withheld = self.lease(leaseID)?.withheld ?? []
+        guard let localNetworks else {
+            for prefix in withheld { settlement.ranges[prefix] = .unreachable }
+            return settlement
         }
+        // A range no local network holds goes back at the second such look,
+        // but not a wider one around a local network without its own route.
+        var vacated: Set<IPPrefix> = []
+        let held = withheld.filter { prefix in localNetworks.contains { $0.prefix.contains(prefix) } }
+        let exposed = LocalNetworkCollision.exposed(withheld: held, inside: withheld, localNetworks: localNetworks, table: table)
+        for prefix in withheld {
+            if held.contains(prefix) {
+                settlement.ranges[prefix] = exposed.contains(prefix) ? .unreachable : .local
+            } else if exposed.contains(where: prefix.contains) {
+                settlement.ranges[prefix] = .local
+            } else {
+                settlement.ranges[prefix] = .notRestored
+                vacated.insert(prefix)
+            }
+        }
+        if deletes { settlement.restorable = vacated.intersection(lease.vacated) }
+        setLooked(sighted: sighted, vacated: vacated, of: leaseID)
         return settlement
+    }
+
+    /// Plans the attempt again with ranges no local network holds any more,
+    /// and adds what that plan allows, as a takeover does: with a fresh read
+    /// of the local networks, the prerequisites, and every route read back.
+    /// A range that did not come back stays withheld and is tried again: the
+    /// system's own row can outlive its network. One that another VPN has now
+    /// is left to the takeover at that VPN's release. Nil when there is
+    /// nothing to report. `unproven`: a write whose result is not known.
+    mutating func restore(_ prefixes: Set<IPPrefix>, leaseID: LeaseID, attemptID: AttemptID,
+                          facts: NetworkOwnership.ReleaseFacts) -> (report: NetworkOwnership.TakeoverReport, unproven: Bool)? {
+        guard !prefixes.isEmpty, lease(leaseID)?.attemptID == attemptID else { return nil }
+        setWithheld(prefixes, false, of: leaseID)
+        guard let current = lease(leaseID), let applied = replanAndApply(current, facts: facts) else {
+            setWithheld(prefixes, true, of: leaseID)
+            return nil
+        }
+        let added = Set(applied.report.added.map(\.prefix))
+        let skipped = applied.report.failed ? [] : applied.report.plan?.crossLease?.skipped ?? []
+        let taken = Set(skipped.filter { if case .ownedByOtherProfile = $0.reason { true } else { false } }.map(\.prefix))
+        setWithheld(prefixes.subtracting(added).subtracting(taken), true, of: leaseID)
+        if let affected = applied.unresolved { facts.ledger.markCleanupPending(leaseID: affected.leaseID, attemptID: affected.attemptID) }
+        return (applied.report, applied.unresolved != nil || applied.report.leftOut != nil)
+    }
+}
+
+/// Where a range is that a local network concerns.
+enum LocalRange: Equatable, Sendable {
+    /// Proven with the local network.
+    case local
+    /// Taken by a local network, or about to be, but not proven reachable.
+    case unreachable
+    /// A local network has it too, but the VPN keeps its route.
+    case kept
+    /// The local network is gone, the VPN's route is not back yet.
+    case notRestored
+
+    var skipReason: EngineNetworkReport.SkipReason {
+        switch self {
+        case .local: .localNetwork
+        case .unreachable: .localNetworkUnreachable
+        case .kept: .localNetworkKept
+        case .notRestored: .localNetworkGone
+        }
     }
 }
 
@@ -160,13 +248,11 @@ extension NetworkOwnership.Table {
 struct LocalNetworkSettlement: Equatable, Sendable {
     /// Routes proven off the tunnel by this look.
     var withdrawn: [RouteRequest] = []
-    /// Every range a local network took from the attempt so far, or should
-    /// have; false while route selection does not prove it local.
-    var ranges: [IPPrefix: Bool] = [:]
+    var ranges: [IPPrefix: LocalRange] = [:]
     /// Routes whose delete no read has proven yet.
     var open: Set<RouteRequest> = []
-    /// A route has to go that the attempt's published DNS still needs.
-    var waitsForDNS = false
+    /// Withheld ranges that two looks in a row found without a local network.
+    var restorable: Set<IPPrefix> = []
 
     /// The attempt's other routes are judged as always, so a proven loss
     /// stays one. An open delete may be the helper's own doing: it makes the

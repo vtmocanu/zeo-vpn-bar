@@ -129,6 +129,8 @@ struct RouteReportDisplay: Equatable, Sendable {
         case .foreignRoute: "another route already holds it"
         case .ownedByOtherProfile: "used by another profile"
         case .takeoverFailed: "could not take over"
+        case .localNetworkKept: "also your local network: the VPN keeps this range, so local devices in it cannot be reached until you disconnect"
+        case .localNetworkGone: "was your local network and is not back in the VPN yet: Zeo keeps trying, or disconnect and connect again"
         case .localNetworkUnreachable: "also your local network, which may not be reachable: turn Wi-Fi off and on or reconnect the cable, and if that does not help, disconnect this VPN"
         }
     }

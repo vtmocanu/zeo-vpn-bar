@@ -30,7 +30,7 @@ final class NetworkOwnership: @unchecked Sendable {
         /// Connection order, assigned at commit; earlier leases rank first.
         let order: UInt64
         /// Routes taken out of this attempt because a local network holds
-        /// their range: no takeover adds them again. Exact routes only: a
+        /// their range: only `restore` adds them again. Exact routes only: a
         /// wider one may still come, except while the local network inside
         /// it lacks its own route (`apply`).
         var withheld: Set<IPPrefix> = []
@@ -38,6 +38,8 @@ final class NetworkOwnership: @unchecked Sendable {
         var withdrawing: Set<RouteRequest> = []
         /// Routes a local network held at the last look, with the networks.
         var sighted: [RouteRequest: Set<LocalNetwork>] = [:]
+        /// Withheld ranges that no local network held at the last look.
+        var vacated: Set<IPPrefix> = []
 
         var hosts: [IPAddressLiteral] { [metadata.ipv4?.address, metadata.ipv6?.address].compactMap { $0 } }
         var live: RouteSlicePlan.LiveLease { .init(leaseID: leaseID, gatewayAddress: metadata.gatewayAddress) }
@@ -189,9 +191,15 @@ final class NetworkOwnership: @unchecked Sendable {
             if open { leases[index].withdrawing.insert(route) } else { leases[index].withdrawing.remove(route) }
         }
 
-        mutating func setSighted(_ routes: [RouteRequest: Set<LocalNetwork>], of leaseID: LeaseID) {
+        mutating func setLooked(sighted: [RouteRequest: Set<LocalNetwork>], vacated: Set<IPPrefix>, of leaseID: LeaseID) {
             guard let index = leases.firstIndex(where: { $0.leaseID == leaseID }) else { return }
-            leases[index].sighted = routes
+            leases[index].sighted = sighted
+            leases[index].vacated = vacated
+        }
+
+        mutating func setWithheld(_ prefixes: Set<IPPrefix>, _ held: Bool, of leaseID: LeaseID) {
+            guard let index = leases.firstIndex(where: { $0.leaseID == leaseID }) else { return }
+            if held { leases[index].withheld.formUnion(prefixes) } else { leases[index].withheld.subtract(prefixes) }
         }
 
         /// Records an admitted route-slice lease as connecting.
@@ -833,6 +841,12 @@ extension NetworkOwnership.Table {
         return try? RouteSlicePlan.make(input, helperRouteLimit: .skip)
     }
 
+    /// One lease planned from what is verified now, and that plan applied.
+    mutating func replanAndApply(_ lease: NetworkOwnership.Lease, facts: NetworkOwnership.ReleaseFacts) -> Applied? {
+        guard let plan = replan(lease, facts: facts) else { return nil }
+        return apply(plan, for: lease, replanned: true, facts: facts)
+    }
+
     /// A takeover's outcome, the attempt it left unresolved (if any) and its
     /// status report.
     typealias Applied = (result: NetworkOwnership.TakeoverResult, unresolved: NetworkOwnership.Attempt?,
@@ -862,7 +876,8 @@ extension NetworkOwnership.Table {
             // ranges stay out, and so does a wider route that would capture
             // a range whose local network has no route of its own yet.
             guard let networks = facts.snapshot.attachedNetworks() else { return (.refused(lease.leaseID), nil, .notRun(lease.leaseID)) }
-            let exposed = lease.withheld.filter { !LocalNetworkCollision.isLocal($0, localNetworks: networks, table: facts.routes) }
+            let exposed = LocalNetworkCollision.exposed(withheld: lease.withheld, inside: Set(additions.map(\.prefix)),
+                                                        localNetworks: networks, table: facts.routes)
             let blocked = additions.filter { route in
                 networks.contains { $0.prefix.contains(route.prefix) } || exposed.contains(where: route.prefix.contains)
             }

@@ -897,15 +897,6 @@ extension ResolverLifecycleTests {
         #expect(h.table.rows.isEmpty && h.journal.record == nil)
     }
 
-    @Test("a route loss while ready to re-add releases the guards and ends in DNS failed, with nothing recorded")
-    func routeLostFromReady() throws {
-        let h = try configured()
-        _ = h.lifecycle.storeLost()
-        #expect(h.lifecycle.storeRestarted(session: restart(h), revalidation: valid) == .advanced(.republishReady))
-        #expect(h.lifecycle.routeLost(now: h.clock.now) == .advanced(.dnsFailed(.routeLost)))
-        #expect(h.table.rows.isEmpty && h.journal.record == nil)
-    }
-
     @Test("teardown from ready-to-re-add releases the guards")
     func teardownFromReady() throws {
         let h = try configured()

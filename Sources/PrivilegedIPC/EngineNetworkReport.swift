@@ -23,6 +23,12 @@ public struct EngineNetworkReport: Equatable, Sendable {
         /// and it is not proven that its devices can be reached: the route
         /// is still on the tunnel, or the system has not put its own back.
         case localNetworkUnreachable
+        /// A local network that appeared after the connect uses the range
+        /// too, and the VPN kept its route: devices there cannot be reached.
+        case localNetworkKept
+        /// The local network that took the range is gone, and the VPN's
+        /// route is not back yet.
+        case localNetworkGone
     }
 
     public struct Skipped: Equatable, Sendable {
