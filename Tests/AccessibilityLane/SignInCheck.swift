@@ -59,11 +59,61 @@ final class SignInChild: @unchecked Sendable {
     }
 }
 
+/// Command and Tab as the keyboard sends them. What lets go of them is made
+/// before anything is pressed, and the hard stop of the run does it too.
+final class CommandTabKeys: @unchecked Sendable {
+    static let shared = CommandTabKeys()
+    private let lock = NSLock()
+    private var owed: [CGEvent] = []
+    private var stopped = false
+
+    static var areUp: Bool {
+        !CGEventSource.flagsState(.combinedSessionState).contains(.maskCommand)
+            && ![48, 54, 55].contains { CGEventSource.keyState(.combinedSessionState, key: $0) }
+    }
+
+    private static func event(_ code: CGKeyCode, _ down: Bool, _ flags: CGEventFlags) -> CGEvent? {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+        event?.flags = flags
+        return event
+    }
+
+    /// Nothing is pressed unless everything could be made and both keys are up.
+    func press() throws {
+        guard let commandDown = Self.event(55, true, .maskCommand), let commandUp = Self.event(55, false, []),
+              let tabDown = Self.event(48, true, .maskCommand), let tabUp = Self.event(48, false, .maskCommand) else {
+            throw LiveStop.blocked("key-event-unavailable")
+        }
+        defer { release() }
+        try post([commandDown], owing: [commandUp])
+        try post([tabDown], owing: [tabUp, commandUp])
+        Thread.sleep(forTimeInterval: 0.05)
+    }
+
+    private func post(_ events: [CGEvent], owing: [CGEvent]) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !stopped else { throw LiveStop.blocked("run-has-ended") }
+        owed = owing
+        for event in events { event.post(tap: .cghidEventTap) }
+    }
+
+    /// Lets go of what is held. After `forGood` nothing is pressed any more.
+    func release(forGood: Bool = false) {
+        lock.lock()
+        defer { lock.unlock() }
+        if forGood { stopped = true }
+        for event in owed { event.post(tap: .cghidEventTap) }
+        owed = []
+    }
+}
+
 /// Types into the popover's password prompt, closes the popover in one way, and
 /// looks at what is left (PRD #45). Only on the stand-in.
 final class SignInCheck {
     /// Which part runs. `person` needs one, for Command-Tab. `away` presses it
-    /// itself, for a Mac that nobody uses. `question` is the server's question.
+    /// itself, for a Mac that nobody uses; Mission Control is not in it, since
+    /// a failed step could leave that open. `question` is the server's question.
     enum Way: String { case alone, person, away, question }
 
     static let profileName = "Work VPN"
@@ -406,7 +456,7 @@ final class SignInCheck {
         switch way {
         case .alone: alone
         case .person: withPerson
-        case .away: [ready, commandTab, missionControlStep, connects]
+        case .away: [ready, commandTab, connects]
         case .question: [ready, choosing] + alone.dropFirst()
         }
     }
@@ -514,19 +564,11 @@ final class SignInCheck {
 
     private func pressCommandTab() throws {
         try c.clock.check()
-        func post(_ code: CGKeyCode, _ down: Bool, _ flags: CGEventFlags) throws {
-            guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { throw LiveStop.blocked("key-event-unavailable") }
-            event.flags = flags
-            event.post(tap: .cghidEventTap)
-            c.clock.sentInput()
-        }
-        try post(55, true, .maskCommand)
-        // Whatever happens, Command does not stay down.
-        defer { try? post(55, false, []) }
-        try post(48, true, .maskCommand)
-        Thread.sleep(forTimeInterval: 0.05)
-        try post(48, false, .maskCommand)
-        Thread.sleep(forTimeInterval: 0.1)
+        guard CommandTabKeys.areUp else { throw LiveStop.blocked("keys-already-held") }
+        defer { c.clock.sentInput() }
+        try CommandTabKeys.shared.press()
+        c.clock.sentInput()
+        try seen("keys-still-held") { CommandTabKeys.areUp }
     }
 
     /// Command-Tab pressed by a person, and Mission Control: that the
@@ -614,7 +656,11 @@ extension LiveCheck {
             }
         }
         let children = Children()
-        atHardStop = { _ = children.end(folder.url) }
+        atHardStop = {
+            // Before the wait for the programs: a held key would reach the user.
+            CommandTabKeys.shared.release(forGood: true)
+            _ = children.end(folder.url)
+        }
         let result = body(folder, clock) { arguments in children.start { try SignInChild(lane, arguments) } }
         let gone = children.end(folder.url)
         axReport("own-programs-ended", gone ? "pass" : "fail", gone ? "ok" : "left-over")

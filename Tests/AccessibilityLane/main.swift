@@ -27,7 +27,7 @@ enum AccessibilityRole: String {
     case liveReopen = "--live-reopen"
     /// Closes the popover in every known way while a password is typed in it, on
     /// a stand-in. With "person" only the cases that need one: Command-Tab, by which
-    /// another app comes to the front, and Mission Control. With "away" the same two
+    /// another app comes to the front, and Mission Control. With "away" Command-Tab
     /// without anybody there; with "question" the ways of the first run, and a list to
     /// choose from, on a question of the server.
     case signInCheck = "--sign-in-check"
