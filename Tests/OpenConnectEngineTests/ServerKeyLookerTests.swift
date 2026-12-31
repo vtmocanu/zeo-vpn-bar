@@ -133,7 +133,7 @@ struct ServerKeyLookerTests {
         let end = SecCertificateCopyData(issuer) as Data
         func needs(_ whole: ServerKeyReport.Evaluation?, builtIn: [SecCertificate]?,
                    alone: ServerKeyReport.Evaluation?) -> Bool {
-            ServerKeyReport.needsAddedTrust(whole, builtIn: builtIn) { _ in alone }
+            ServerKeyReport.needsAddedTrust(whole, builtIn: { builtIn }, alone: { _ in alone })
         }
         let trusted = ServerKeyReport.Evaluation(isTrusted: true, end: end)
         let refused = ServerKeyReport.Evaluation(isTrusted: false, end: end)
@@ -147,6 +147,13 @@ struct ServerKeyLookerTests {
         #expect(!needs(trusted, builtIn: [], alone: trusted))
         #expect(!needs(refused, builtIn: [], alone: refused))
         #expect(!needs(trusted, builtIn: [issuer], alone: refused))
+        // Without a trusted chain nothing more is asked of macOS.
+        for whole in [nil, refused] {
+            var calls = 0
+            _ = ServerKeyReport.needsAddedTrust(whole, builtIn: { calls += 1; return [] },
+                                                alone: { _ in calls += 1; return refused })
+            #expect(calls == 0)
+        }
     }
 
     /// What is shown must be what gets trusted, also for a trusted certificate.

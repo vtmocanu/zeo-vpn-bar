@@ -62,7 +62,7 @@ public struct ServerKeyReport: Equatable, Sendable {
         }
         let whole = sighting.chainOmitted ? nil : evaluate(anchors)
         let opinion: SystemOpinion = sighting.chainOmitted ? .notChecked : whole?.isTrusted == true ? .trusted : .notTrusted
-        let needsAddedTrust = Self.needsAddedTrust(whole, builtIn: builtInAnchors(), alone: evaluate)
+        let needsAddedTrust = Self.needsAddedTrust(whole, builtIn: builtInAnchors, alone: evaluate)
         self.init(endpoint: endpoint, pin: sighting.pin, subject: certificate.subject, issuer: certificate.issuer,
                   notBefore: certificate.notBefore, notAfter: certificate.notAfter, opinion: opinion,
                   needsAddedTrust: needsAddedTrust)
@@ -96,26 +96,29 @@ public struct ServerKeyReport: Equatable, Sendable {
                   SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess
             else { return nil }
         }
-        let isTrusted = SecTrustEvaluateWithError(trust, nil)
-        // It says false also when macOS could not evaluate at all.
+        // Its answer is false also when macOS could not evaluate at all, so
+        // only the result below counts.
+        _ = SecTrustEvaluateWithError(trust, nil)
         var result = SecTrustResultType.invalid
         guard SecTrustGetTrustResult(trust, &result) == errSecSuccess, result != .invalid, result != .otherError
         else { return nil }
+        let isTrusted = result == .proceed || result == .unspecified
         let used = SecTrustCopyCertificateChain(trust) as? [SecCertificate]
         return Evaluation(isTrusted: isTrusted, end: used?.last.map { SecCertificateCopyData($0) as Data })
     }
 
     /// Two things together show it: the trusted chain ends at a certificate
     /// that did not come with macOS, and `alone`, a check with only those that
-    /// did, was made and gives no trust.
+    /// did, was made and gives no trust. Neither closure is called without a
+    /// trusted chain.
     static func needsAddedTrust(
-        _ whole: Evaluation?, builtIn: [SecCertificate]?, alone: ([SecCertificate]) -> Evaluation?
+        _ whole: Evaluation?, builtIn: () -> [SecCertificate]?, alone: ([SecCertificate]) -> Evaluation?
     ) -> Bool {
-        guard let whole, whole.isTrusted, let end = whole.end, let builtIn,
-              !builtIn.contains(where: { SecCertificateCopyData($0) as Data == end }),
-              let alone = alone(builtIn)
+        guard let whole, whole.isTrusted, let end = whole.end, let anchors = builtIn(),
+              !anchors.contains(where: { SecCertificateCopyData($0) as Data == end }),
+              let restricted = alone(anchors)
         else { return false }
-        return !alone.isTrusted
+        return !restricted.isTrusted
     }
 
     struct Evaluation {
