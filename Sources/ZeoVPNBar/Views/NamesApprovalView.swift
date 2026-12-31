@@ -147,7 +147,7 @@ struct NamesApprovalCard: View {
             if state.isUnreadable {
                 line(NamesApprovalText.unreadable, StatusColor.warning, NamesApprovalText.checkAgain) { await model.reloadNamesApproval(profile.id) }
             }
-            if state.reconnect != nil { Text(verbatim: NamesApprovalText.reconnect).foregroundStyle(StatusColor.warning) }
+            if state.saysReconnect { Text(verbatim: NamesApprovalText.reconnect).foregroundStyle(StatusColor.warning) }
             if let problem = state.takeBackProblem {
                 if problem == .cleaningUp {
                     // Only looks: the user can have approved something new since.

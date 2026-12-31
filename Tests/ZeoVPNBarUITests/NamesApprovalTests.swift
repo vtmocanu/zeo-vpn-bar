@@ -247,7 +247,13 @@ struct NamesApprovalTests {
         b.model.runtimeStates[b.profile.id] = .connected(AttemptID())
         await b.review.start()
         await b.review.approve()
-        #expect(b.model.namesApprovals[b.profile.id]?.reconnect != nil)
+        #expect(b.model.namesApprovals[b.profile.id]?.saysReconnect == true)
+        await b.helper.set { $0.isSilent = true }
+        await b.model.reloadNamesApproval(b.profile.id)
+        #expect(b.model.namesApprovals[b.profile.id]?.saysReconnect == false)
+        await b.helper.set { $0.isSilent = false }
+        await b.model.reloadNamesApproval(b.profile.id)
+        #expect(b.model.namesApprovals[b.profile.id]?.saysReconnect == true)
         let other = KeptNamesApproval(names: try Self.proposal(added: []).names, term: .since(Date(timeIntervalSince1970: 1_798_800_000)))
         await b.helper.set { $0.record = other }
         await b.model.reloadNamesApproval(b.profile.id)

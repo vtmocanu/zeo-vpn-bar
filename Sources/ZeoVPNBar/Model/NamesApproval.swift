@@ -107,7 +107,11 @@ struct NamesApprovalState: Equatable, Sendable {
         let names: ApprovedNames
     }
 
-    var isEmpty: Bool { waiting == nil && kept == nil && !isUnreadable && takeBackProblem == nil && reconnect == nil }
+    var isEmpty: Bool { waiting == nil && kept == nil && !isUnreadable && takeBackProblem == nil }
+
+    /// Said only beside the approval it is about. It is kept through a failed
+    /// reading, but not said then.
+    var saysReconnect: Bool { reconnect.map { $0.names == kept?.names } ?? false }
 }
 
 extension AppModel {
