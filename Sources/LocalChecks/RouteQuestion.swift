@@ -45,11 +45,15 @@ enum RouteQuestion {
     }
 
     private static func answer(for address: IPAddressLiteral, until deadline: UInt64) -> SystemRoute {
+        func isOver() -> Bool { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= deadline }
+        // The queue may have come to it too late.
+        guard !isOver() else { return .unknown }
         let descriptor = socket(PF_ROUTE, SOCK_RAW, AF_INET)
         guard descriptor >= 0 else { return .unknown }
         defer { close(descriptor) }
         guard fcntl(descriptor, F_SETFD, FD_CLOEXEC) == 0, fcntl(descriptor, F_SETFL, O_NONBLOCK) == 0 else { return .unknown }
         let sequence = Int32.random(in: 1 ... .max), message = question(for: address, sequence: sequence)
+        guard !isOver() else { return .unknown }
         guard write(descriptor, message, message.count) == message.count else {
             // The system says here too that there is no route.
             return errno == ESRCH ? .none : .unknown
@@ -67,7 +71,7 @@ enum RouteQuestion {
             let count = read(descriptor, &buffer, buffer.count)
             if count < 0, errno == EINTR || errno == EAGAIN { continue }
             guard count > 0 else { return .unknown }
-            if let found = route(in: Array(buffer.prefix(count)), process: getpid(), sequence: sequence) { return found }
+            if let found = route(in: Array(buffer.prefix(count)), process: getpid(), sequence: sequence) { return isOver() ? .unknown : found }
         }
     }
 

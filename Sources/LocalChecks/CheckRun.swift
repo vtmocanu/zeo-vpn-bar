@@ -207,7 +207,10 @@ enum CheckRun {
         }
         let seen = await attempt(addresses, usable: usable, port: port, in: scope, withoutWay, tunnel, isOver)
         for address in usable {
-            if let reason = await tunnel.skip(address), reason != .noRoute || !withoutWay.contains(address) { return .skipped(reason) }
+            let reason = await tunnel.skip(address)
+            // One that had no way was not tried, so it must still have none.
+            if withoutWay.contains(address), reason == .noRoute { continue }
+            if reason != nil || withoutWay.contains(address) { return .skipped(reason ?? .noRoute) }
         }
         return seen
     }
@@ -223,8 +226,8 @@ enum CheckRun {
                 notSent += 1
                 continue
             }
-            // An earlier address can have taken seconds.
-            if refused + failed > 0, let reason = await tunnel.skip(address) { return .skipped(reason) }
+            // The questions about the others, and their use, can have taken seconds.
+            if usable.count > 1, let reason = await tunnel.skip(address) { return .skipped(reason) }
             guard !isOver() else { return .cutOff(.timedOut) }
             let outcome = await tunnel.sockets.connect(to: address, port: port)
             guard !isOver() else { return .cutOff(.timedOut) }

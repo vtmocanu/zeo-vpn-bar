@@ -265,6 +265,12 @@ struct TunnelCheckTests {
         let refusing = FakeTunnel(answer: found, connections: ["192.0.2.1": .refused, "198.51.100.7": .connected])
         #expect(await Self.end(try Self.named(), refusing, Ways(["198.51.100.7": [.tunnel, moved]])) == .skipped(.routedElsewhere(nil)))
         #expect(refusing.connection.attemptCount == 1)
+        // The first one moves while the system is asked about the other one.
+        let unused = try Self.willing()
+        #expect(await Self.end(try Self.named(), unused, Ways(["192.0.2.1": [.tunnel, moved]])) == .skipped(.routedElsewhere(nil)))
+        #expect(unused.connection.attemptCount == 0)
+        // An address without a way was not tried, and has one at the end.
+        #expect(await Self.end(try Self.named(), try Self.willing(), Ways(["198.51.100.7": [.none, .tunnel]])) == .skipped(.noRoute))
     }
 
     @Test("nothing is sent when the question about the way took the rest of the time, and an answer in time counts however long the second one takes")
