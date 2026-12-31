@@ -291,10 +291,10 @@ let package = Package(
         ),
         .testTarget(
             name: "SessionBrokerTests",
-            dependencies: ["SessionBrokerCore", "SessionBrokerRuntime", "RunnerTrust", "PrivilegedIPC", "FixtureDNSRecord",
+            dependencies: ["TestFolders", "SessionBrokerCore", "SessionBrokerRuntime", "RunnerTrust", "PrivilegedIPC", "FixtureDNSRecord",
                            "FixtureRecordFileCases", "FixtureDNSActivationStore"]
         ),
-        .testTarget(name: "DNSPilotAdminTests", dependencies: ["DNSPilotAdminCore", "FixtureDNSRecord", "VPNCore"]),
+        .testTarget(name: "DNSPilotAdminTests", dependencies: ["TestFolders", "DNSPilotAdminCore", "FixtureDNSRecord", "VPNCore"]),
         .testTarget(
             name: "IntegrationTests",
             dependencies: [
