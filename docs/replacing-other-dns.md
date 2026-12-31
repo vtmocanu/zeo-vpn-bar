@@ -8,7 +8,7 @@ The examples use `office.example` for a VPN's name, `192.0.2.53` for its DNS ser
 
 ## What Zeo does and does not do
 
-- For each connected VPN it adds the VPN's routes, except those it must leave out. After your approval it also adds an entry that sends only the VPN's own names to the VPN's DNS servers. Everything else uses your Mac's normal DNS. A VPN can be connected while some of its routes are left out or its names are not in use; its page then says so.
+- For each connected VPN it adds the VPN's routes, except those it must leave out. After your approval, Zeo can add an entry that sends only the VPN's own names to the VPN's DNS servers. Everything else uses your Mac's normal DNS. A VPN can be connected while some of its routes are left out or its names are not in use; its page then says so.
 - When the VPN disconnects it removes what it added.
 - For a short moment while a VPN connects or drops, one of its names can still go to your normal DNS server. That server then sees the name you looked up.
 - It does not change the DNS servers of your Wi-Fi or Ethernet, and it does not touch files, entries or routes of other programs.
