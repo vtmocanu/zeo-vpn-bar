@@ -3,7 +3,7 @@
 - **Issue:** [#50](https://github.com/vtmocanu/zeo-vpn-bar/issues/50)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Low
-- **Status:** M1 (the cards) in progress. M2 (the editor tab) is blocked until PRD #4's M4 (editable network policy) has the settings it presents. Reviewed on 2026-12-30 against what PRD #4 has on `main`.
+- **Status:** M1 (the cards) is on `main`. M2 (the editor tab) is in progress: the Routes tab has the switches for reported routes and the user's own routes. It gets its DNS section and the name "Routes and DNS" when PRD #4's M4 has a DNS setting. The two switches for what the gateway reports come after that. Reviewed on 2026-12-30 against what PRD #4 has on `main`.
 - **Depends on:** PRD #4: its helper report is on `main` and is all that M1 needs; its M4 is open. PRD #42, PRD #43 and PRD #93 (the same addresses on the profile page). Full tunnel belongs to PRD #5.
 - **Design mock:** `prds/mockups/40-ux-redesign/editor-routing.html`, and the routes and names cards of `window.html` (static HTML; open in a browser, or start at `index.html`).
 
@@ -18,7 +18,7 @@ Mock contract:
 
 PRD #4 puts split routes and scoped DNS into builds with the route flag. Normal builds leave them out. On the profile page its report is a plain list without a title, between two cards. What the gateway asked for is in another card further down, and what the user gets and what was left out are hard to compare. PRD #93 adds one more card about the same routes.
 
-What PRD #4 does not have on `main` yet: the network policy, its limits and its editor section (its M4). The first part of M4 lets the user leave out routes, and brings a Routes tab in the editor and a payload for `networkPolicyExtension`. The switch for the gateway's routes, listed includes and all DNS settings come later.
+PRD #4's network policy (its M4) comes in slices. On `main`, the user can leave out reported routes, with a Routes tab in the editor and a payload for `networkPolicyExtension`. The user's own routes come next, then the DNS settings. The switches for what the gateway reports come later.
 
 ## Outcome
 
@@ -88,7 +88,7 @@ Blocked by: none. PRD #4's report is on `main`.
 
 ### M2: The Routes and DNS tab
 
-Blocked by: PRD #4 M4.
+Blocked by: the DNS settings and the switches for what the gateway reports, both in PRD #4's M4. Not blocked, and so built first: the switches for single reported routes (on `main`), the user's own routes, and the notes about when a change counts, local networks and full tunnel.
 
 - The tab with the two-mode control, the advanced group, and the apply-on-next-connect note.
 - `docs/configuration.md` updated.
@@ -98,5 +98,6 @@ Blocked by: PRD #4 M4.
 
 - **Presentation only.** An earlier draft of this PRD defined its own policy payload, limits and conflict checks; PRD #4 already owns all of that (its M1 freezes the grammar and its M4 ships the editor). Rejected: a second definition that could contradict it.
 - **Show only what the helper reports.** "Reported" is not "installed", and per-item confirmation is not on the wire.
-- **M1 before PRD #4 is complete (2026-12-30).** Its report is on `main` behind the route flag, and the cards only show it. M2 waits for its M4, because there is no policy to edit yet.
+- **M1 before PRD #4 is complete (2026-12-30).** Its report is on `main` behind the route flag, and the cards only show it. M2 waited for its M4, because there was no policy to edit then.
+- **M2 in parts (2026-12-31).** PRD #4's M4 comes in slices, so the tab does too. It stays "Routes" until it has a DNS setting. A control that has no effect yet is not shown, except full tunnel, which is marked planned.
 - **No list of installed routes.** PRD #93 can work out which routes the helper should have, but the card must show what the helper says. A list would need a change of the helper's protocol, which this PRD does not make.
