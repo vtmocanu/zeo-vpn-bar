@@ -6,7 +6,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Added
 
-- In builds with routes: the popover and a VPN's page say when the VPN takes 5% or more of all public IPv4 addresses. See [Usage](docs/usage.md).
+- In builds with routes: the popover and a VPN's page say when the VPN has routes for 5% or more of all public IPv4 addresses. See [Usage](docs/usage.md).
 - A new profile with one server no longer needs the server's pin typed in. Zeo looks at the server, shows its certificate and pin and whether macOS trusts it, and saves nothing until you approve. When the server of a profile with one server and one pin shows another key later, Review Server Key… compares the two. Neither is offered for a GlobalProtect portal. See [Usage](docs/usage.md).
 - In builds with routes: names and DNS servers of your own for an OpenConnect profile, in the Routes and DNS tab of the editor. They need the approval of the VPN's DNS. See [Usage](docs/usage.md).
 - The sign-in questions in the main window take the keyboard. Return submits a password or passphrase; in a VPN server's own question it goes to the next empty field, and Submit sends the answers.

@@ -2,12 +2,13 @@ import ProfileStore
 import VPNCore
 import VPNRuntime
 
-/// The popover's block about a connected VPN that takes a large share of all
-/// public addresses.
+/// The popover's block about a connected VPN with routes for a large share of
+/// all public addresses. A smaller route of another VPN can still win for a
+/// part of them, so the text does not say that this VPN carries them all.
 struct LargeShareDisplay: Equatable, Identifiable, Sendable {
     let id: ProfileID
-    /// What "Don't show again" keeps: the warning comes back when it is
-    /// clearly more.
+    /// The number in the text, which is what "Don't show again" keeps: the
+    /// warning comes back when the number shown is clearly higher.
     let percent: Int
     let text: String
 
@@ -16,7 +17,7 @@ struct LargeShareDisplay: Equatable, Identifiable, Sendable {
     init(id: ProfileID, name: String?, percent: Int, isComplete: Bool) {
         self.id = id
         self.percent = percent
-        text = (name ?? "This VPN") + " takes " + (isComplete ? "about" : "up to about") + " \(percent)% of all internet addresses."
+        text = (name ?? "This VPN") + " has routes for " + (isComplete ? "about" : "up to about") + " \(percent)% of all internet addresses."
     }
 }
 

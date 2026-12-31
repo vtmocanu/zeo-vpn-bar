@@ -307,7 +307,7 @@ struct PopoverContentView: View {
                 .accessibilityLabel("Details about the addresses of this VPN")
             Button("Don't show again for this VPN") { hideLargeShare(share) }
                 .buttonStyle(PopoverSmallButtonStyle(opensWindow: false))
-                .accessibilityHint("Comes back when the VPN takes clearly more")
+                .accessibilityHint("Comes back when the number is clearly higher")
         }
     }
 

@@ -21,8 +21,9 @@ public struct RouteOverlap: Equatable, Sendable {
             self.report = report
         }
 
-        /// How much of all public addresses the routes in use take, without
-        /// those the user added. Not complete when the helper skipped more
+        /// How much of all public addresses the routes in use cover, without
+        /// those the user added, and whichever VPN is used where another one
+        /// has a smaller route. Not complete when the helper skipped more
         /// than it listed: then it can be less. Nil without routes.
         public var publicShare: (percent: Int, isComplete: Bool)? {
             guard hasRoutes else { return nil }

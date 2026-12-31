@@ -40,8 +40,8 @@ struct LargeShareTests {
         #expect(Self.texts(h).isEmpty && h.model.largeShare(of: first.id) == nil)
         try Self.connect(first, 12, in: h.model)
         try Self.connect(second, 28, in: h.model, overflow: 1)
-        #expect(Self.texts(h) == ["Profile A takes about 5% of all internet addresses.", "Profile B takes up to about 12% of all internet addresses."])
-        #expect(h.model.largeShare(of: first.id)?.text == "This VPN takes about 5% of all internet addresses.")
+        #expect(Self.texts(h) == ["Profile A has routes for about 5% of all internet addresses.", "Profile B has routes for up to about 12% of all internet addresses."])
+        #expect(h.model.largeShare(of: first.id)?.text == "This VPN has routes for about 5% of all internet addresses.")
 
         try Self.connect(first, 12, in: h.model, reconnecting: true)
         try Self.connect(second, 28, in: h.model, reported: false)
@@ -52,7 +52,7 @@ struct LargeShareTests {
         #expect(Self.texts(h).isEmpty && h.model.largeShare(of: first.id) == nil)
     }
 
-    @Test("Don't show again holds for this VPN until it takes 5 percentage points more, also after a restart; the page keeps the sentence")
+    @Test("Don't show again holds for this VPN until the number shown is 5 higher, also after a restart; the page keeps the sentence")
     func dismissed() async throws {
         let first = try UIFixtures.profile("Profile A"), second = try UIFixtures.profile("Profile B")
         let h = try await UIHarness.make(profiles: [first, second])
@@ -69,7 +69,7 @@ struct LargeShareTests {
         try Self.connect(first, 22, in: next.model)
         #expect(Self.texts(next).isEmpty)
         try Self.connect(first, 23, in: next.model)
-        #expect(Self.texts(next) == ["Profile A takes about 10% of all internet addresses."])
+        #expect(Self.texts(next) == ["Profile A has routes for about 10% of all internet addresses."])
         // Turned off again, now from there.
         #expect(await next.model.hideLargeShare(try #require(next.model.popoverDisplay.largeShares.first)) == nil)
         #expect(Self.texts(next).isEmpty)

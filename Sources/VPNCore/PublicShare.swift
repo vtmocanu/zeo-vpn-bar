@@ -1,9 +1,10 @@
-/// How much of the public IPv4 addresses a VPN takes. IPv6 is not counted:
+/// How much of the public IPv4 addresses a VPN has routes for. IPv6 is not counted:
 /// most of it is not in use, so a share of it says nothing.
 public enum PublicShare {
     /// From this percentage on, the app says so.
     public static let warningPercent = 5
-    /// How much more it must be before a warning that was turned off comes back.
+    /// How much higher the shown, rounded percentage must be before a warning
+    /// that was turned off comes back.
     public static let clearGrowth = 5
 
     /// The percentage of all public IPv4 addresses in `routes` that are not in
