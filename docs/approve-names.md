@@ -69,7 +69,7 @@ To use the names again, approve them again and reconnect the VPN.
 
 To see what you approved, open **What you approved** in the same place.
 
-**Before you go back to an older version of Zeo:** a version from before this window knows neither your approvals nor that you took one back. Names that only you approved here do not work there. If an administrator approved names of this VPN with a command, that approval counts there again until its end date, also if you took it back here. To end it for the older version too, ask the administrator to take it back.
+**Before you go back to an older version of Zeo:** a version from before this window cannot use an approval that you gave only here, and does not know that you took one back. Your Mac then looks these names up in its normal phone book. If an administrator approved names of this VPN with a command and that version can use such an approval, it can count again there, also if you took it back here: as long as it is still there, has not reached its end date and fits the connection. To end it for that version too, ask the administrator to take it back.
 
 ## What works without it
 
