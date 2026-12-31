@@ -13,6 +13,8 @@ public enum EngineWireLimits {
     public static let pkcs12ChunkCharacters = 4_096
     public static let pkcs12MaximumChunks = 10
     public static let diagnosticsMaximumLines = 16
+    /// Where the count of diagnostic lines stops: then it only says "at least".
+    public static let diagnosticsMaximumCount: UInt64 = 1_000_000_000
 }
 
 public enum EngineState: String, CaseIterable, Sendable {
@@ -85,6 +87,8 @@ public enum EngineRequestError: Error, Equatable, Sendable {
     case clientIdentityNotAllowed
     case invalidExcludedRoutes
     case invalidIncludedRoutes
+    case invalidExtraDomains
+    case invalidDNSServers
 }
 
 /// Why an engine result value was refused.
@@ -92,6 +96,7 @@ public enum EngineResultError: Error, Equatable, Sendable {
     case invalidEngineState
     case inconsistentStatus
     case tooManyDiagnostics
+    case inconsistentDiagnosticsCount
 }
 
 /// An AnyConnect client certificate for one engine: the encrypted PKCS#12
@@ -139,6 +144,12 @@ public struct EngineStartRequest: ~Copyable, Sendable {
     /// The ranges the user adds to this VPN, by the same rules. The helper
     /// keeps them apart from what the gateway reports.
     public let includedRoutes: [IPPrefix]
+    /// The names the user adds to this VPN, in alphabetical order. The
+    /// helper publishes them only with the user's approval.
+    public let extraDomains: [DNSDomain]
+    /// The DNS servers the user sets in place of the gateway's, in their
+    /// order; empty for the gateway's. They need the same approval.
+    public let dnsServers: [IPAddressLiteral]
     private let capability: LeaseCapability
     private let cookie: SecretBytes
     private let clientIdentity: EngineClientIdentity?
@@ -155,11 +166,15 @@ public struct EngineStartRequest: ~Copyable, Sendable {
         cookie: consuming SecretBytes,
         clientIdentity: consuming EngineClientIdentity?,
         excludedRoutes: [IPPrefix] = [],
-        includedRoutes: [IPPrefix] = []
+        includedRoutes: [IPPrefix] = [],
+        extraDomains: [DNSDomain] = [],
+        dnsServers: [IPAddressLiteral] = []
     ) throws {
         try Self.validateCookie(cookie)
         let excludedRoutes = try Self.validateExcludedRoutes(excludedRoutes)
         let includedRoutes = try Self.validateIncludedRoutes(includedRoutes, excludedRoutes: excludedRoutes)
+        let extraDomains = try Self.validateExtraDomains(extraDomains)
+        let dnsServers = try Self.validateDNSServers(dnsServers)
         if clientIdentity != nil, engineProtocol != .anyConnect {
             throw EngineRequestError.clientIdentityNotAllowed
         }
@@ -173,6 +188,8 @@ public struct EngineStartRequest: ~Copyable, Sendable {
         self.serverPin = serverPin
         self.excludedRoutes = excludedRoutes
         self.includedRoutes = includedRoutes
+        self.extraDomains = extraDomains
+        self.dnsServers = dnsServers
         self.cookie = cookie
         self.clientIdentity = clientIdentity
     }
@@ -203,6 +220,18 @@ public struct EngineStartRequest: ~Copyable, Sendable {
         guard let routes = try? NetworkPolicy.validatedIncluded(routes), Set(routes).isDisjoint(with: excludedRoutes)
         else { throw EngineRequestError.invalidIncludedRoutes }
         return routes
+    }
+
+    /// The same for the added names. Throws
+    /// ``EngineRequestError/invalidExtraDomains``.
+    package static func validateExtraDomains(_ names: [DNSDomain]) throws -> [DNSDomain] {
+        do { return try NetworkPolicy.validatedExtra(names) } catch { throw EngineRequestError.invalidExtraDomains }
+    }
+
+    /// The same for the DNS servers. Throws
+    /// ``EngineRequestError/invalidDNSServers``.
+    package static func validateDNSServers(_ servers: [IPAddressLiteral]) throws -> [IPAddressLiteral] {
+        do { return try NetworkPolicy.validatedServers(servers) } catch { throw EngineRequestError.invalidDNSServers }
     }
 
     public borrowing func withCookieBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
@@ -320,16 +349,21 @@ public struct EngineStatusResult: Equatable, Sendable {
     public let exitReason: EngineExitReason?
     /// At most 16 lines.
     public let diagnostics: [EngineDiagnosticLine]
+    /// The lines this attempt has had, also those no longer in `diagnostics`.
+    /// On the wire on route-slice sessions only, where a helper always knows it.
+    public let diagnosticsAppended: UInt64?
     /// Route-slice sessions only.
     public let network: EngineNetworkReport?
 
-    /// An exit reason requires `exited`; metadata is absent while `starting`.
+    /// An exit reason requires `exited`; metadata is absent while `starting`;
+    /// the lines are the last ones of the count.
     public init(
         engineState: EngineState,
         interfaceName: TunnelInterfaceName?,
         metadata: EngineNetworkMetadata?,
         exitReason: EngineExitReason?,
         diagnostics: [EngineDiagnosticLine],
+        diagnosticsAppended: UInt64? = nil,
         network: EngineNetworkReport? = nil
     ) throws {
         guard exitReason == nil || engineState == .exited,
@@ -340,11 +374,17 @@ public struct EngineStatusResult: Equatable, Sendable {
         guard diagnostics.count <= EngineWireLimits.diagnosticsMaximumLines else {
             throw EngineResultError.tooManyDiagnostics
         }
+        if let count = diagnosticsAppended {
+            guard count <= EngineWireLimits.diagnosticsMaximumCount,
+                  UInt64(diagnostics.count) == min(count, UInt64(EngineWireLimits.diagnosticsMaximumLines))
+            else { throw EngineResultError.inconsistentDiagnosticsCount }
+        }
         self.engineState = engineState
         self.interfaceName = interfaceName
         self.metadata = metadata
         self.exitReason = exitReason
         self.diagnostics = diagnostics
+        self.diagnosticsAppended = diagnosticsAppended
         self.network = network
     }
 }

@@ -16,6 +16,12 @@ enum CodecScalars {
         return UInt16(integer)
     }
 
+    /// The same for `UInt64`, only as ``numberToken(_:)`` writes it.
+    static func uint64(from value: JSONValue) -> UInt64? {
+        guard case .number(let token) = value, let integer = UInt64(token), String(integer) == token else { return nil }
+        return integer
+    }
+
     static func string(from value: JSONValue) -> String? {
         guard case .string(let string) = value else { return nil }
         return string

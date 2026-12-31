@@ -29,6 +29,7 @@ actor OpenConnectSession: EngineSession {
     private var polling: Task<Void, Never>?
     private var lastStatus: EngineStatusResult?
     private var helperDiagnostics: [EngineDiagnosticLine] = []
+    private var helperDiagnosticsAppended: UInt64?
     private var lastPublishedDiagnostics = EngineDiagnostics.empty
     private var diagnostics: [EngineDiagnosticLine] = []
     /// Every app-side line appended this attempt, retained or not.
@@ -53,6 +54,8 @@ actor OpenConnectSession: EngineSession {
     private static let disallowedIdentityLine = rejectionLine("clientIdentityNotAllowed")
     private static let invalidExcludedRoutesLine = rejectionLine("invalidExcludedRoutes")
     private static let invalidIncludedRoutesLine = rejectionLine("invalidIncludedRoutes")
+    private static let invalidExtraDomainsLine = rejectionLine("invalidExtraDomains")
+    private static let invalidDNSServersLine = rejectionLine("invalidDNSServers")
 
     private static func rejectionLine(_ caseName: String) -> EngineDiagnosticLine? {
         EngineDiagnosticLine(rawValue: "auth result rejected: " + caseName)
@@ -66,6 +69,8 @@ actor OpenConnectSession: EngineSession {
         case .clientIdentityNotAllowed: disallowedIdentityLine
         case .invalidExcludedRoutes: invalidExcludedRoutesLine
         case .invalidIncludedRoutes: invalidIncludedRoutesLine
+        case .invalidExtraDomains: invalidExtraDomainsLine
+        case .invalidDNSServers: invalidDNSServersLine
         }
     }
 
@@ -172,18 +177,21 @@ actor OpenConnectSession: EngineSession {
                         let passphrase = try Self.copyCredential(credentials, slot: OpenConnectAdapter.certificatePassphrase, maximum: 1_024)
                         identity = try EngineClientIdentity(passphrase: passphrase, pkcs12: pkcs12)
                     } else { identity = nil }
-                    // Only a route-slice helper applies routes, so only it
-                    // is told which ones the user leaves out or adds.
+                    // Only a route-slice helper applies routes and DNS, so
+                    // only it is told what the user changed about them.
                     #if ZEOVPN_ROUTE_SLICE
                     let excludedRoutes = profile.networkPolicyExtension?.excludedRoutes ?? []
                     let includedRoutes = profile.networkPolicyExtension?.includedRoutes ?? []
+                    let extraDomains = profile.networkPolicyExtension?.extraDomains ?? []
+                    let dnsServers = profile.networkPolicyExtension?.dnsServers ?? []
                     #else
-                    let excludedRoutes: [IPPrefix] = [], includedRoutes: [IPPrefix] = []
+                    let excludedRoutes: [IPPrefix] = [], includedRoutes: [IPPrefix] = [], extraDomains: [DNSDomain] = []
+                    let dnsServers: [IPAddressLiteral] = []
                     #endif
                     let parameters = try EngineStartParameters(
                         engineProtocol: settings.engineProtocol, connectURL: connectURL, gatewayAddress: gateway,
                         serverPin: pin, cookie: cookie, clientIdentity: identity, excludedRoutes: excludedRoutes,
-                        includedRoutes: includedRoutes
+                        includedRoutes: includedRoutes, extraDomains: extraDomains, dnsServers: dnsServers
                     )
                     guard !stopping else { return }
                     #if ZEOVPN_ROUTE_SLICE
@@ -324,6 +332,8 @@ actor OpenConnectSession: EngineSession {
             case .success(let status):
                 guard !stopping else { return }
                 helperDiagnostics = status.diagnostics
+                // At its highest value the count stands still and says nothing.
+                helperDiagnosticsAppended = status.diagnosticsAppended.flatMap { $0 < EngineWireLimits.diagnosticsMaximumCount ? $0 : nil }
                 publishDiagnostics()
                 #if ZEOVPN_ROUTE_SLICE
                 // Before any state event, so the details are complete before
@@ -371,7 +381,8 @@ actor OpenConnectSession: EngineSession {
         // The count is part of the comparison: a repeated line that leaves
         // both windows unchanged is still a new line.
         let snapshot = EngineDiagnostics(
-            localAppended: diagnosticsAppended, localWindow: diagnostics, helperWindow: helperDiagnostics
+            localAppended: diagnosticsAppended, localWindow: diagnostics,
+            helperAppended: helperDiagnosticsAppended, helperWindow: helperDiagnostics
         )
         guard snapshot != lastPublishedDiagnostics else { return }
         lastPublishedDiagnostics = snapshot

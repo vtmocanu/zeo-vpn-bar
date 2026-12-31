@@ -175,7 +175,7 @@ struct ClientIdentityUITests {
         #expect(!FileManager.default.fileExists(atPath: h.paths.identityFile(identity).path))
     }
 
-    @Test("cancelling while validation is off-actor leaves no copy")
+    @Test("cancelling while validation is off-actor leaves no copy", .offCooperativePool)
     func cancellationDuringImport() async throws {
         let base = UIFixtures.makeBase()
         defer { try? FileManager.default.removeItem(at: base) }
@@ -205,7 +205,7 @@ struct ClientIdentityUITests {
         #expect(!FileManager.default.fileExists(atPath: paths.identitiesDirectory.path), "nothing was written")
     }
 
-    @Test("cancelling the returned import task ends the check and writes nothing")
+    @Test("cancelling the returned import task ends the check and writes nothing", .offCooperativePool)
     func cancellingTheTaskEndsTheCheck() async throws {
         let base = UIFixtures.makeBase()
         defer { try? FileManager.default.removeItem(at: base) }
@@ -229,7 +229,7 @@ struct ClientIdentityUITests {
     }
 
     /// Without the cancel this would wait for the check's own limit.
-    @Test("Cancel ends a running certificate check, also one that a save started", arguments: [false, true])
+    @Test("Cancel ends a running certificate check, also one that a save started", .offCooperativePool, arguments: [false, true])
     func cancelEndsTheCheck(saves: Bool) async throws {
         let base = UIFixtures.makeBase()
         defer { try? FileManager.default.removeItem(at: base) }
@@ -309,7 +309,7 @@ struct ClientIdentityUITests {
         #expect(FileManager.default.fileExists(atPath: h.rig.paths.identityFile(replacement).path))
     }
 
-    @Test("a connect suspended before its runtime state exists still prevents releasing its certificate")
+    @Test("a connect suspended before its runtime state exists still prevents releasing its certificate", .offCooperativePool)
     func startInFlightRefusal() async throws {
         let identity = ClientIdentityID()
         let profile = try VPNProfile(displayName: "Profile A", backend: .openConnect,
@@ -326,7 +326,7 @@ struct ClientIdentityUITests {
         try M8IdentityFixture.data.write(to: paths.identityFile(identity))
         adapter.arm()
         defer { adapter.gate.open() }
-        let starting = Task { await model.connect(profile.id) }
+        async let starting = model.connect(profile.id)
         #expect(await eventually { adapter.gate.arrived })
         #expect(model.connectionStarts[profile.id] == 1)
         #expect(model.runtimeStates[profile.id]?.attemptID == nil)
@@ -336,12 +336,12 @@ struct ClientIdentityUITests {
         #expect(editor.formMessage == .certificateNeedsIdle)
         #expect(FileManager.default.fileExists(atPath: paths.identityFile(identity).path))
         adapter.gate.open()
-        await starting.value
+        _ = await starting
         #expect(await model.coordinator.state(of: profile.id).attemptID != nil)
         await model.disconnect(profile.id)
     }
 
-    @Test("an identity save marker survives a late ready mirror and dismissal cannot discard the copy being persisted")
+    @Test("an identity save marker survives a late ready mirror and dismissal cannot discard the copy being persisted", .offCooperativePool)
     func saveMarkerAndDismissal() async throws {
         let identity = ClientIdentityID()
         let profile = try VPNProfile(displayName: "Profile A", backend: .openConnect,
@@ -360,7 +360,7 @@ struct ClientIdentityUITests {
         try M8IdentityFixture.data.write(to: paths.identityFile(identity))
         let editor = ProfileEditor(model: model, mode: .edit(profile.id))
         let replacement = try await Self.importFixture(editor, base: paths.baseDirectory)
-        let saving = Task { await editor.save() }
+        async let saving = editor.save()
         #expect(await eventually { gate.arrived })
         #expect(model.identitySaves.contains(profile.id))
         // Simulate a readiness query that was already completing.
@@ -371,7 +371,8 @@ struct ClientIdentityUITests {
         await editor.discard()
         #expect(FileManager.default.fileExists(atPath: paths.identityFile(replacement).path))
         gate.open()
-        #expect(await saving.value)
+        let saved = await saving
+        #expect(saved)
         #expect(model.identitySaves.isEmpty)
         #expect(editor.importedIdentities.isEmpty)
         #expect(FileManager.default.fileExists(atPath: paths.identityFile(replacement).path))
@@ -477,7 +478,7 @@ struct ClientIdentityUITests {
         #expect(FileManager.default.fileExists(atPath: paths.identityFile(old).path))
     }
 
-    @Test("dismissal during a save that is in place but not confirmed keeps both copies until the startup catalog decides")
+    @Test("dismissal during a save that is in place but not confirmed keeps both copies until the startup catalog decides", .offCooperativePool)
     func indeterminateSaveDismissal() async throws {
         let old = ClientIdentityID()
         let profile = try VPNProfile(displayName: "Profile A", backend: .openConnect,
@@ -504,11 +505,12 @@ struct ClientIdentityUITests {
         let editor = ProfileEditor(model: model, mode: .edit(profile.id))
         let new = try await Self.importFixture(editor, base: paths.baseDirectory)
         isSaving.withLock { $0 = true }
-        let saving = Task { await editor.save() }
+        async let saving = editor.save()
         #expect(await eventually { gate.arrived })
         await editor.discard()
         gate.open()
-        #expect(await saving.value == false)
+        let saved = await saving
+        #expect(!saved)
         #expect(editor.formMessage == .profileStore(.savedNotSynced))
         // The certificate in use now never gets the passphrase of the old one.
         let kept = try await model.credentialStore.loadSecret(profileID: profile.id, slotID: slot.id, binding: CredentialBinding(profile: profile))
@@ -527,7 +529,7 @@ struct ClientIdentityUITests {
         #expect(FileManager.default.fileExists(atPath: paths.identityFile(new).path))
     }
 
-    @Test("dismissal during a pre-write busy, idle or validation refusal discards unused imports", arguments: ["busy", "idle", "invalid"])
+    @Test("dismissal during a pre-write busy, idle or validation refusal discards unused imports", .offCooperativePool, arguments: ["busy", "idle", "invalid"])
     func refusedSaveDismissal(_ refusal: String) async throws {
         let profile = try VPNProfile(displayName: "Profile A", backend: .openConnect,
             endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443)],
@@ -550,14 +552,15 @@ struct ClientIdentityUITests {
             editor.draft.backend = .openVPN
             editor.draft.openConnect?.serverPins = ["pin-sha256:AAAA"]
         }
-        let blocking = Task { try await store.upsert(profile) }
+        async let blocking: Void = store.upsert(profile)
         #expect(await eventually { gate.arrived })
-        let saving = Task { await editor.save() }
+        async let saving = editor.save()
         #expect(await eventually { editor.saving })
         await editor.discard()
         gate.open()
-        try await blocking.value
-        #expect(await saving.value == false)
+        try await blocking
+        let saved = await saving
+        #expect(!saved)
         if refusal == "busy" { #expect(editor.formMessage == .profileSaveBusy) }
         if refusal == "idle" { #expect(editor.formMessage == .certificateNeedsIdle) }
         // This programmatic backend mismatch reaches the second validation

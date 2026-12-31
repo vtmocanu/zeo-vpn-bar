@@ -68,7 +68,7 @@ struct NetworkSpikePlanTests {
             (.positive, [.serverPositive]), (.silent, [.serverSilent]), (.failure, [.serverFailure]),
             (.negative, [.serverNegative]), (.unreachable, [.serverUnreachable]), (.truncation, [.udpTruncation]),
             (.resolverOptions, [.implicitSearch, .emptySearch, .dnsInterfaceScope]),
-            (.matchDomainsNoSearch, [.matchDomainsNoSearch]),
+            (.matchDomainsNoSearch, [.matchDomainsNoSearch]), (.explicitSearch, [.explicitSearch]),
             (.resolverSelection, [.nestedDomains, .equalDomainOrder]), (.negativeCache, [.cachedNegative]),
             (.storeLifetime, [.sameSessionReplacement, .otherSessionReplacement]), (.detach, [.normalDetach]),
             (.helperKill, [.helperKill]), (.lanPrefix, [.equalLANPrefix]),

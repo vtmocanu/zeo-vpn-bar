@@ -47,7 +47,11 @@ struct GatewayChallengeView: View {
                 }
             }
         }
-        .onAppear { focus = Self.emptyField(of: form, entries: [:]) }
+        // After a yield, as in the prompt for passwords.
+        .task {
+            await Task.yield()
+            if !Task.isCancelled, focus == nil { focus = Self.emptyField(of: form, entries: [:]) }
+        }
         .onDisappear { clearEntries() }
     }
 

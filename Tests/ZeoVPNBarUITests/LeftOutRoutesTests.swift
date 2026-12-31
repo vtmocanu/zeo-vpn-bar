@@ -7,7 +7,7 @@ import VPNCore
 @testable import VPNRuntime
 @testable import ZeoVPNBarUI
 
-// The editor's Routes tab. Documentation addresses only.
+// The editor's Routes and DNS tab. Documentation addresses only.
 
 private func prefix(_ text: String) -> IPPrefix { IPPrefix(rawValue: text)! }
 private func routes(_ texts: String...) -> Set<IPPrefix> { Set(texts.map(prefix)) }
@@ -88,7 +88,7 @@ struct LeftOutRoutesTests {
         #expect(h.model.profiles == [profile])
     }
 
-    @Test("65 routes off are refused on the Routes tab and the draft is kept")
+    @Test("65 routes off are refused on the Routes and DNS tab and the draft is kept")
     func tooMany() async throws {
         let profile = try UIFixtures.profile(UIFixtures.nameA)
         let h = try await UIHarness.make(profiles: [profile])
@@ -176,6 +176,88 @@ struct LeftOutRoutesTests {
         // Switching the same route off takes the added one away.
         editor.setCarried(false, prefix("198.51.100.0/32"))
         #expect(editor.draft.addedRoutes.count == 63)
+    }
+
+    @Test("a typed name is added in its plain form, saved and removed again; the profile is then exactly as it was")
+    func addingNames() async throws {
+        let profile = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        editor.typedDomain = " *.Lab.Example. "
+        #expect(editor.hasUnsavedChanges)
+        #expect(await editor.save() == false)
+        #expect(editor.fieldErrors == [.newName: .nameNotAdded] && ProfileEditorTab(showing: .newName) == .routes)
+        editor.addTypedDomain()
+        editor.typedDomain = "b.example"
+        editor.addTypedDomain()
+        #expect(editor.typedDomain.isEmpty && editor.fieldErrors.isEmpty && editor.addedNames.map(\.rawValue) == ["b.example", "lab.example"])
+        #expect(await editor.save())
+        #expect(h.model.profiles.first?.networkPolicyExtension?.extraDomains.map(\.rawValue) == ["b.example", "lab.example"])
+
+        let again = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        #expect(again.tabs.contains(.routes) && again.addedNames == editor.addedNames)
+        for name in again.addedNames { again.removeAddedName(name) }
+        #expect(await again.save())
+        #expect(h.model.profiles == [profile])
+    }
+
+    @Test("a name that cannot be added says why and stays in the field")
+    func namesNotAdded() async throws {
+        let profile = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        editor.draft.addedNames = [try #require(DNSDomain(rawValue: "corp.example"))]
+        for (text, error) in [
+            ("", ProfileFieldError.invalidName), ("https://corp.example", .invalidName), ("a b.example", .invalidName), ("a..example", .invalidName), ("\u{212A}.lab.example", .invalidName),
+            ("198.51.100.7", .invalidName), ("*.", .invalidName), ("corp", .unsupportedName), ("printer.local", .unsupportedName),
+            ("2.0.192.in-addr.arpa", .unsupportedName), ("CORP.example", .nameAlreadyAdded),
+        ] {
+            editor.typedDomain = text
+            #expect(editor.fieldErrors.isEmpty)
+            editor.addTypedDomain()
+            #expect(editor.fieldErrors == [.newName: error] && editor.typedDomain == text, "\(text)")
+        }
+        editor.draft.addedNames = Set((0..<NetworkPolicy.maximumExtraDomains).compactMap { DNSDomain(rawValue: "d\($0).example") })
+        editor.typedDomain = "one.more.example"
+        editor.addTypedDomain()
+        #expect(editor.fieldErrors == [.newName: .tooManyAddedNames] && editor.addedNames.count == NetworkPolicy.maximumExtraDomains)
+    }
+
+    @Test("DNS servers of the user's own keep their order, are saved, and one that cannot be used says why")
+    func ownServers() async throws {
+        let profile = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        editor.typedServer = " 198.51.100.54 "
+        #expect(await editor.save() == false)
+        #expect(editor.fieldErrors == [.newServer: .serverNotAdded] && ProfileEditorTab(showing: .newServer) == .routes)
+        editor.addTypedServer()
+        for (text, error) in [
+            ("", ProfileFieldError.invalidServer), ("dns.example", .invalidServer), ("198.51.100.53/32", .invalidServer), ("198.51.100.053", .invalidServer),
+            ("198.51.100.5 3", .invalidServer), ("2001:db8::53", .unsupportedServer), ("0.0.0.0", .unsupportedServer), ("198.51.100.54", .serverAlreadyAdded),
+        ] {
+            editor.typedServer = text
+            editor.addTypedServer()
+            #expect(editor.fieldErrors == [.newServer: error] && editor.typedServer == text, "\(text)")
+        }
+        for text in ["198.51.100.53", "198.51.100.52", "198.51.100.51"] {
+            editor.typedServer = text
+            editor.addTypedServer()
+        }
+        #expect(editor.fieldErrors == [.newServer: .tooManyServers])
+        #expect(editor.draft.dnsServers.map(\.rawValue) == ["198.51.100.54", "198.51.100.53", "198.51.100.52"])
+        editor.typedServer = ""
+        #expect(await editor.save())
+        #expect(h.model.profiles.first?.networkPolicyExtension?.dnsServers == editor.draft.dnsServers)
+
+        let again = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        #expect(again.tabs.contains(.routes))
+        for server in again.draft.dnsServers { again.removeServer(server) }
+        #expect(await again.save())
+        #expect(h.model.profiles == [profile])
     }
 
     @Test("an added route names what is off around it or inside it, and one the VPN reports too")

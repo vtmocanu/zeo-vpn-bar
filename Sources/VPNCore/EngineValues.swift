@@ -113,6 +113,19 @@ public struct DNSDomain: RawRepresentable, Hashable, Sendable {
         self.rawValue = rawValue
     }
 
+    /// The name someone means by `text`: capital letters, spaces around it, a
+    /// final dot and a leading `*.` do not count, because a name always stands
+    /// for everything below it too. Nil when it is no name, or an address.
+    public static func typed(_ text: String) -> DNSDomain? {
+        // Before lowercasing: some other letters have an ASCII lowercase.
+        guard text.utf8.allSatisfy({ $0 < 0x80 }) else { return nil }
+        var name = Substring(text.drop { $0 == " " }.lowercased()).trimmingSuffix(" ")
+        if name.hasPrefix("*.") { name.removeFirst(2) }
+        if name.hasSuffix(".") { name.removeLast() }
+        guard name.split(separator: ".").last?.allSatisfy(\.isNumber) == false else { return nil }
+        return DNSDomain(rawValue: name)
+    }
+
     /// Names no VPN may answer for: local, loopback and reverse-lookup names.
     public var isSpecialPurpose: Bool {
         ["local", "localhost", "home.arpa"].contains { rawValue == $0 || rawValue.hasSuffix("." + $0) }

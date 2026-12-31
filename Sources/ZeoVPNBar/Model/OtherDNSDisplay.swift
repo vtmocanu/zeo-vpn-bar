@@ -7,7 +7,7 @@ import VPNRuntime
 /// It says what is configured, not which entry macOS uses or who wrote it.
 struct OtherDNSDisplay: Equatable, Sendable {
     static let maximumLines = 8
-    static let scope = "Compared with the names this VPN's gateway sent. Names you added yourself can be missing."
+    static let scope = "Compared with the names this VPN's gateway sent and the ones added in its profile. Names added only to the approval can be missing."
     static let note = "Zeo does not change these settings. The guide “Replacing your own DNS setup” in Zeo's documentation says how to remove a setup you no longer need."
     static let unread = "Not all DNS settings of this Mac could be read. Linked files in /etc/resolver are not."
     static let when = "Checked when this page opens or the VPN's names change. Reopen the page to check again."
@@ -31,15 +31,15 @@ struct OtherDNSDisplay: Equatable, Sendable {
                      notes: (inventory.isComplete ? [] : [Self.unread]) + (overlaps.isEmpty ? [] : [Self.scope, Self.note]) + [Self.when])
     }
 
-    /// The names the gateway sent, without those the helper reports as left
-    /// out, and the one it reports as in use. The helper does not send the full
-    /// list, so a name that only the user added can be missing. Nil while the
+    /// The names the gateway sent and those of the profile, without those the
+    /// helper reports as left out, and the one it reports as in use. The helper
+    /// does not send the full list, so a name that only the approval has can be missing. Nil while the
     /// VPN's names are not in place.
     static func names(_ details: RuntimeConnectionDetails?) -> [DNSDomain]? {
         guard let details, let report = details.network, report.dns == .configured else { return nil }
         let sent = details.metadata.map { $0.splitDNSDomains + [$0.defaultDomain].compactMap(\.self) } ?? []
         let skipped = Set(report.dnsSkippedDomains.map(\.domain))
-        let names = Set(sent).subtracting(skipped).union([report.dnsPlan?.firstMatchDomain].compactMap(\.self))
+        let names = Set(sent + report.addedDomains).subtracting(skipped).union([report.dnsPlan?.firstMatchDomain].compactMap(\.self))
         return names.sorted { $0.rawValue < $1.rawValue }
     }
 

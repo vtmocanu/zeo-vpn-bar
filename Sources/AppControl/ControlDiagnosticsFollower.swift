@@ -6,13 +6,16 @@ public struct ControlDiagnosticsSnapshot: Equatable, Sendable {
     /// ``localWindow``.
     public let localAppended: UInt64
     public let localWindow: [String]
-    /// The helper's latest polled window. It has no count.
+    /// The same count for the helper's lines; nil when the helper sent none.
+    public let helperAppended: UInt64?
+    /// The helper's latest polled window.
     public let helperWindow: [String]
 
-    public init(attempt: String?, localAppended: UInt64, localWindow: [String], helperWindow: [String]) {
+    public init(attempt: String?, localAppended: UInt64, localWindow: [String], helperAppended: UInt64? = nil, helperWindow: [String]) {
         self.attempt = attempt
         self.localAppended = localAppended
         self.localWindow = localWindow
+        self.helperAppended = helperAppended
         self.helperWindow = helperWindow
     }
 
@@ -21,8 +24,9 @@ public struct ControlDiagnosticsSnapshot: Equatable, Sendable {
 
 /// Turns successive snapshots of one profile into the lines not yet sent.
 ///
-/// App-side lines are exact: the append count says how many are new, and any
-/// that already left the window are reported as skipped. Helper lines are
+/// Lines with an append count are exact: it says how many are new, and any
+/// that already left the window are reported as skipped. App-side lines always
+/// have one, helper lines when the helper sends it. Without one they are
 /// best-effort: consecutive windows are aligned on their longest overlap.
 /// An unchanged window reports nothing, so repeated identical helper lines
 /// that leave the window unchanged are not seen, and repeated text can make
@@ -46,19 +50,21 @@ public struct ControlDiagnosticsFollower: Sendable {
 
         var lines: [String] = []
         var skipped = 0
-        if next.localAppended > previous.localAppended {
-            let fresh = next.localAppended - previous.localAppended
-            let available = UInt64(next.localWindow.count)
-            if fresh > available {
-                skipped = Int(clamping: fresh - available)
-                lines += next.localWindow
-            } else {
-                lines += next.localWindow.suffix(Int(fresh))
-            }
+        func add(_ window: [String], appended: UInt64, since before: UInt64) {
+            guard appended > before else { return }
+            let fresh = Int(clamping: appended - before)
+            let (sum, overflow) = skipped.addingReportingOverflow(max(0, fresh - window.count))
+            skipped = overflow ? .max : sum
+            lines += window.suffix(fresh)
         }
+        add(next.localWindow, appended: next.localAppended, since: previous.localAppended)
 
         var helperMissing = false
-        if next.helperWindow != previous.helperWindow {
+        // Before the first line there is nothing to miss, counted or not.
+        let helperBefore = previous.helperAppended ?? (previous.helperWindow.isEmpty ? 0 : nil)
+        if let now = next.helperAppended, let helperBefore, now >= helperBefore {
+            add(next.helperWindow, appended: now, since: helperBefore)
+        } else if next.helperWindow != previous.helperWindow {
             let overlap = Self.overlap(previous.helperWindow, next.helperWindow)
             if overlap == 0, !previous.helperWindow.isEmpty { helperMissing = true }
             lines += next.helperWindow.dropFirst(overlap)

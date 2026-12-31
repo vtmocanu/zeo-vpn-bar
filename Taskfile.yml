@@ -76,6 +76,8 @@ tasks:
       - task: check:signed-verifier-controls
       - task: test:private-content-scanner
       - task: test:scan-deps
+      - task: test:find-tested-run
+      - task: test:checked-tests
       - task: test:openconnect-build-lock
       - task: privileged:network-spike:launcher-controls
       - task: build
@@ -153,7 +155,7 @@ tasks:
     desc: Build with the opt-in route slice compiled in and run its suites plus the journal and coordinator suites it changes
     cmds:
       - task: test:engine-driver
-      - Scripts/check-test-folders.py swift test --scratch-path .build/route-slice -Xswiftc -DZEOVPN_ROUTE_SLICE --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenConnectEngineTests|ZeoVPNBarUITests|AppControlTests|OpenConnectEndToEndTests|OpenConnectRunnerTests'
+      - Scripts/check-test-folders.py swift test --scratch-path .build/route-slice -Xswiftc -DZEOVPN_ROUTE_SLICE --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenConnectEngineTests|ZeoVPNBarUITests|AppControlTests|OpenConnectEndToEndTests|OpenConnectRunnerTests'
 
   build:live-xpc:
     desc: Build modules and tests with the live XPC lane compiled in, in the scratch path check:forged-removal uses
@@ -399,6 +401,16 @@ tasks:
     desc: Self-test the dependency scan's verdicts offline with a stub grype (no database; a few seconds)
     cmds:
       - Scripts/test-scan-deps.sh
+
+  test:find-tested-run:
+    desc: Self-test the search for a run that has already tested main's files, with a stub gh (a few seconds)
+    cmds:
+      - Scripts/test-find-tested-run.sh
+
+  test:checked-tests:
+    desc: Self-test the end of a test run that is frozen (a few seconds)
+    cmds:
+      - python3 -I -B Scripts/test-run-checked-tests.py
 
   test:private-content-scanner:
     desc: Self-test the private-content scanner with fake literals (no pattern file needed)

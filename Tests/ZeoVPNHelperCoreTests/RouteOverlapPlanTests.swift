@@ -134,7 +134,7 @@ struct RouteOverlapPlanTests {
             splitDNSDomains: [DNSDomain(rawValue: "corp.test")!], ipv4SplitInclude: base.ipv4SplitInclude, ipv4SplitExclude: [],
             ipv6SplitInclude: [], ipv6SplitExclude: [], gatewayAddress: base.gatewayAddress, overflow: [])
         let dnsPlan = try RouteSliceDNSPlan.make(.init(
-            metadata: metadata, leftOutRoutes: [], tunnelIndex: lease.tunnel, tunnelRoutes: plan.tunnelRoutes, protectedAddresses: [],
+            metadata: metadata, addedDomains: [], leftOutRoutes: [], tunnelIndex: lease.tunnel, tunnelRoutes: plan.tunnelRoutes, protectedAddresses: [],
             helperTunnelHosts: [lease.hostV4, lease.hostV6], systemResolvers: [], localNetworks: [], kernelRoutes: network.baseRows,
             helperTunnelInterfaces: [lease.tunnel], remainingRouteCapacity: 10))
         #expect(dnsPlan.servers == servers.map(F.address))

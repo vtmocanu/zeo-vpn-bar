@@ -75,6 +75,7 @@ struct RouteReportDisplay: Equatable, Sendable {
         case .approvalUnreadable: "the approval cannot be read"
         case .namesHeld: "another VPN uses these names"
         case .neighbourNotRouted: "an address next to a DNS server is not routed through this VPN"
+        case .ownServerUnusable: "a DNS server you set cannot be used through this VPN"
         }
     }
 
@@ -106,6 +107,8 @@ struct RouteReportDisplay: Equatable, Sendable {
         case .requiresVPNWideDNS: "needs VPN-wide DNS"
         case .tooMany: "over the domain limit"
         case .serversUnreachable: "no usable server"
+        case .notApproved: "not approved as a name of its own"
+        case .heldByOtherVPN: "another VPN had this name when this one connected; reconnect after the other VPN releases this name"
         }
     }
 

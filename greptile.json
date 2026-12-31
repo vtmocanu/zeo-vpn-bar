@@ -1,0 +1,12 @@
+{
+  "instructions": "Only bugs, security problems and claims in the docs that contradict the code. No style. Sources/ZeoVPNHelper and Sources/ZeoVPNHelperLaunch run as root: look for input that is used before it is checked, a file or process that another user could swap, and a route, DNS entry, process or interface left behind after an error. In Sources/PrivilegedIPC*, Sources/HelperClient and Sources/EngineRunnerProtocol: missing peer checks and missing bounds. Everywhere: a password, cookie or key in arguments, logs or errors. In Tests: only tests that cannot fail or that depend on the speed of the machine.",
+  "strictness": 1,
+  "commentTypes": [
+    "logic",
+    "syntax"
+  ],
+  "ignorePatterns": "ZeoVPNBar.xcodeproj/**\ndevbox.lock\nThirdParty/licenses/**\ndocs/img/**",
+  "autoReview": [],
+  "ignoreKeywords": "chore(deps)\nfix(deps)\nbuild(deps)",
+  "triggerOnDrafts": false
+}

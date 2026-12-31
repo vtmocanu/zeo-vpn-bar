@@ -85,9 +85,11 @@ struct PopoverPromptView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
         }
-        .onAppear {
-            focus = slots.first?.id
-            shown(connect)
+        .onAppear { shown(connect) }
+        // After a yield, as in the main window's prompt.
+        .task {
+            await Task.yield()
+            if !Task.isCancelled, focus == nil { focus = slots.first?.id }
         }
         // The window can be shown again with the same view.
         .onChange(of: activity) { _, now in

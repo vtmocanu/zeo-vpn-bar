@@ -169,6 +169,9 @@ permitted_types=(
     UInt64
     # A left-out route: only a checked address and its length, no free text.
     IPPrefix
+    # A name the user adds to a VPN: only a checked DNS name, sent for the DNS
+    # setup, never as part of a sign-in.
+    DNSDomain
     OpenConnectAuthGroup VPNUsername VPNEndpoint RunnerFilePath GatewayAuthForm GatewayAuthFieldName
     EngineDiagnosticLine AuthFailureCode PrivilegedIPCTransportErrorCode PrivilegedIPCErrorCode
     FrameOperation HelperFailure

@@ -3,7 +3,7 @@
 - **Issue:** [#50](https://github.com/vtmocanu/zeo-vpn-bar/issues/50)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Low
-- **Status:** M1 (the cards) is on `main`. M2 (the editor tab) is in progress: the Routes tab has the switches for reported routes and the user's own routes. It gets its DNS section and the name "Routes and DNS" when PRD #4's M4 has a DNS setting. The two switches for what the gateway reports come after that. Reviewed on 2026-12-30 against what PRD #4 has on `main`.
+- **Status:** M1 (the cards) is on `main`. M2 (the editor tab) is in progress: the Routes tab has the switches for reported routes and the user's own routes. With PRD #4's names and DNS servers of the user it has its first DNS sections and the name "Routes and DNS". The search domains and the two switches for what the gateway reports come after that. Reviewed on 2026-12-30 against what PRD #4 has on `main`.
 - **Depends on:** PRD #4: its helper report is on `main` and is all that M1 needs; its M4 is open. PRD #42, PRD #43 and PRD #93 (the same addresses on the profile page). Full tunnel belongs to PRD #5.
 - **Design mock:** `prds/mockups/40-ux-redesign/editor-routing.html`, and the routes and names cards of `window.html` (static HTML; open in a browser, or start at `index.html`).
 
@@ -88,7 +88,7 @@ Blocked by: none. PRD #4's report is on `main`.
 
 ### M2: The Routes and DNS tab
 
-Blocked by: the DNS settings and the switches for what the gateway reports, both in PRD #4's M4. Not blocked, and so built first: the switches for single reported routes (on `main`), the user's own routes, and the notes about when a change counts, local networks and full tunnel.
+Blocked by, both in PRD #4's M4: the search domains and the switches for what the gateway reports. Not blocked, and so built first: the switches for single reported routes (on `main`), the user's own routes, the user's own names and DNS servers, and the notes about when a change counts, local networks and full tunnel.
 
 - The tab with the two-mode control, the advanced group, and the apply-on-next-connect note.
 - `docs/configuration.md` updated.
