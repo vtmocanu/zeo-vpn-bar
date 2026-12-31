@@ -70,7 +70,7 @@ struct MetadataRenderContractTests {
             }
         }
         let details = try Self.source("Views/ConnectionDetailsView.swift")
-        #expect(details.contains("Received, not applied"))
+        #expect(details.contains("Reported by the VPN gateway") && !details.contains("not applied"))
         #expect(details.contains("Host address and MTU applied"))
         let diagnostics = try Self.source("Views/DiagnosticsView.swift")
         #expect(diagnostics.contains("clear when the attempt ends"))
