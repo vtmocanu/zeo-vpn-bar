@@ -158,6 +158,9 @@ final class AppModel {
     @ObservationIgnored var readinessGeneration: UInt64 = 0
     /// The newest generation whose query ended, and who waits for the next.
     @ObservationIgnored var settledReadinessGeneration: UInt64 = 0
+    /// Approvals of a changed server key, from the press until the profile was
+    /// written or refused.
+    @ObservationIgnored var serverKeyApprovals = 0
     @ObservationIgnored var readinessWaiters: [CheckedContinuation<Void, Never>] = []
     /// Covers a connect call before its runtime state reaches the mirror.
     var connectionStarts: [ProfileID: Int] = [:]

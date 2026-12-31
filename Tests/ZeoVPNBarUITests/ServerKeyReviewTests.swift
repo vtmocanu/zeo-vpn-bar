@@ -54,9 +54,13 @@ struct ServerKeyReviewTests {
         let review = try await Self.finishedLook(h, old)
         #expect(review.savedPin == Self.pin("B") && review.canApprove)
         #expect(try await h.model.profileStore.profile(id: old.id) == old)
-        #expect(await review.approve())
+        let saving = review.approve()
+        // Before anything else can run.
+        #expect(review.phase == .saving && h.model.serverKeyApprovals == 1)
+        #expect(await saving.value)
+        #expect(h.model.serverKeyApprovals == 0)
         #expect(try await h.model.profileStore.profile(id: old.id) == old.replacingServerPins([Self.pin("C")]))
-        #expect(await review.approve() == false)
+        #expect(await review.approve().value == false)
         #expect(await h.awaitState(old.id) { $0.attemptID != nil })
         await h.model.disconnect(old.id)
     }
@@ -69,7 +73,7 @@ struct ServerKeyReviewTests {
         defer { try? FileManager.default.removeItem(at: h.base) }
         let review = try await Self.finishedLook(h, old)
         #expect(!review.canApprove)
-        #expect(await review.approve() == false)
+        #expect(await review.approve().value == false)
         #expect(try await h.model.profileStore.profile(id: old.id) == old)
     }
 
@@ -80,7 +84,7 @@ struct ServerKeyReviewTests {
         defer { try? FileManager.default.removeItem(at: h.base) }
         let review = try await Self.finishedLook(h, old)
         #expect(review.phase == .sameKey)
-        #expect(await review.approve() == false)
+        #expect(await review.approve().value == false)
         #expect(try await h.model.profileStore.profile(id: old.id) == old)
     }
 
@@ -94,8 +98,8 @@ struct ServerKeyReviewTests {
             ? try Self.profile(leavingOut: [#require(IPPrefix(rawValue: "198.51.100.0/24"))], id: old.id)
             : try Self.profile(user: "user.b", id: old.id)
         try await h.model.profileStore.upsert(newer)
-        #expect(await review.approve() == false)
-        #expect(review.phase == .refused(.profileStore(.profileChanged)))
+        #expect(await review.approve().value == false)
+        #expect(review.phase == .refused(.profileStore(.profileChanged)) && h.model.serverKeyApprovals == 0)
         #expect(try await h.model.profileStore.profile(id: old.id) == newer)
         #expect(h.state(old.id)?.attemptID == nil)
     }
