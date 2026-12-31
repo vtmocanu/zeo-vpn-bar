@@ -1,13 +1,5 @@
 #include "copenvpn.h"
 
-namespace {
-
-// The time of the last packet is worked out from its age at each look, so it
-// can differ a little although it is the same packet.
-constexpr long long same_packet = 8;
-
-} // namespace
-
 void copenvpn_watch_connected(copenvpn_watch *watch) { watch->is_used = watch->is_due = false; }
 
 bool copenvpn_watch_look(copenvpn_watch *watch, const copenvpn_look *look) {
@@ -15,10 +7,16 @@ bool copenvpn_watch_look(copenvpn_watch *watch, const copenvpn_look *look) {
         watch->delivered = look->delivered;
         watch->has_reconnected = false;
     }
-    if (look->heard_at > watch->heard_at + same_packet) {
-        watch->heard_at = look->heard_at;
-        watch->is_used = watch->is_due = false;
+    // Another time, not a later one: the clock can be set back. And only with a
+    // new packet, because a clock that is set changes the time of an old one.
+    if (look->received != watch->received && look->heard_at != 0) {
+        const long long difference = look->heard_at - watch->heard_at;
+        if (difference > COPENVPN_SAME_PACKET || difference < -COPENVPN_SAME_PACKET) {
+            watch->heard_at = look->heard_at;
+            watch->is_used = watch->is_due = false;
+        }
     }
+    watch->received = look->received;
     // Both in one look: which came first is not known, so the packet that was
     // sent counts as unanswered. If that is wrong, the wait below shows it.
     if (look->sent != watch->sent) {

@@ -153,6 +153,7 @@ const char *copenvpn_library_version(void);
  * without pings sends nothing to a tunnel that nobody uses. */
 struct copenvpn_watch {
     long long heard_at;
+    long long received;
     long long sent;
     long long delivered;
     /* Something was sent since the server was last heard. */
@@ -171,13 +172,18 @@ struct copenvpn_look {
     uint64_t now;
     uint64_t limit;
     uint64_t last_wait;
-    /* When the last packet came from the server, in 1/1024 of a second of any
-     * clock. 0 when it is not known. */
+    /* When the last packet came from the server, in 1/1024 of a second of the
+     * wall clock, which can be set back. 0 when it is not known. It differs a
+     * little from look to look for the same packet. */
     long long heard_at;
+    /* Count of the packets from anywhere. */
+    long long received;
     /* Counts of the packets that went into the tunnel and came out of it. */
     long long sent;
     long long delivered;
 };
+
+#define COPENVPN_SAME_PACKET 8
 
 void copenvpn_watch_connected(struct copenvpn_watch *watch);
 /* True when the connection has to be made again. */

@@ -11,9 +11,14 @@ import Testing
 
         init() { (look.limit, look.last_wait) = (600_000_000_000, 10_000_000_000) }
 
-        mutating func at(_ second: Double, sent: Bool = false, heardAt: Double? = nil, delivered: Bool = false) -> Bool {
+        mutating func at(_ second: Double, sent: Bool = false, heardAt: Double? = nil, stray: Bool = false, delivered: Bool = false) -> Bool {
             look.now = UInt64(second * 1e9)
-            if let heardAt { look.heard_at = Int64(heardAt * 1_024) }
+            if let heardAt {
+                let time = Int64(heardAt * 1_024)
+                if abs(time - look.heard_at) > Int64(COPENVPN_SAME_PACKET) { look.received += 1 }
+                look.heard_at = time
+            }
+            if stray { look.received += 1 }
             if sent { look.sent += 1 }
             if delivered { look.delivered += 1 }
             return copenvpn_watch_look(&watch, &look)
@@ -72,6 +77,38 @@ import Testing
         #expect(!tunnel.at(11, sent: true, heardAt: 9.002))
         #expect(!tunnel.at(620, sent: true, heardAt: 9.001))
         #expect(tunnel.at(631, heardAt: 9.002))
+    }
+
+    /// Packets of others are counted, but have no time.
+    @Test func strayPacketsAreNoSignOfTheServer() {
+        var tunnel = Tunnel()
+        #expect(!tunnel.at(10, heardAt: 9))
+        for second in 11...620 { #expect(!tunnel.at(Double(second), sent: true, heardAt: 9.002, stray: true)) }
+        #expect(tunnel.at(621, stray: true))
+    }
+
+    /// The wall clock is set back by an hour. New packets then have an earlier
+    /// time than the last one before.
+    @Test func answersCountAfterTheClockWasSetBack() {
+        var tunnel = Tunnel()
+        #expect(!tunnel.at(5_000, sent: true, heardAt: 5_000))
+        #expect(!tunnel.at(5_001, sent: true))
+        #expect(!tunnel.at(5_601, sent: true))
+        #expect(!tunnel.at(5_602, heardAt: 2_002))
+        #expect(!tunnel.at(5_620))
+    }
+
+    /// Set back as well, but the server is dead. The library then calls the old
+    /// packet new at every look.
+    @Test func aClockThatIsSetBackIsNoSignOfTheServer() {
+        var tunnel = Tunnel()
+        #expect(!tunnel.at(5_000, sent: true, heardAt: 5_000))
+        #expect(!tunnel.at(5_001, sent: true))
+        for second in 5_002...5_609 {
+            tunnel.look.heard_at = Int64(second - 3_600) * 1_024
+            #expect(!tunnel.at(Double(second), sent: true))
+        }
+        #expect(tunnel.at(5_610))
     }
 
     @Test func itHappensOnceUntilSomethingComesThrough() {

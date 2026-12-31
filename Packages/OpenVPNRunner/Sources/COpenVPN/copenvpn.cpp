@@ -170,13 +170,20 @@ class Session final : public ClientAPI::OpenVPNClient {
         if (!connected_) return;
         // Only packets from the server's address have a time here, but not only
         // those that pass its checks: the library shows no time for these.
-        const auto age = transport_stats().lastPacketReceived;
+        // Its age is counted from a moment between these two. If they are far
+        // apart, the same packet could look like a new one; the next tick asks
+        // again.
+        const auto before = static_cast<long long>(Time::now().raw());
+        const auto transport = transport_stats();
+        const auto after = static_cast<long long>(Time::now().raw());
+        if (after < before || after - before > COPENVPN_SAME_PACKET) return;
         const auto tunnel = tun_stats();
         copenvpn_look look{};
         look.now = nanoseconds(Clock::now().time_since_epoch());
         look.limit = nanoseconds(silence_timeout_);
         look.last_wait = nanoseconds(std::min(silence_timeout_, std::chrono::seconds(10)));
-        look.heard_at = age < 0 ? 0 : static_cast<long long>(Time::now().raw()) - age;
+        look.heard_at = transport.lastPacketReceived < 0 ? 0 : before - transport.lastPacketReceived;
+        look.received = transport.packetsIn;
         look.sent = tunnel.packetsOut;
         look.delivered = tunnel.packetsIn;
         if (copenvpn_watch_look(&watch_, &look)) reconnect(0);
