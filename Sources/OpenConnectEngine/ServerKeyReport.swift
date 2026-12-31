@@ -24,8 +24,8 @@ public struct ServerKeyReport: Equatable, Sendable {
     public let opinion: SystemOpinion
     /// `trusted`, but not by an issuer that came with macOS: only by an issuer
     /// or certificate that the user or a company added to this Mac. For the
-    /// text only; it changes nothing that the app offers. False also when
-    /// macOS does not say which issuers it came with.
+    /// text only; it changes nothing that the app offers. False also when that
+    /// could not be found out.
     public let needsAddedTrust: Bool
 
     public init(
@@ -55,11 +55,18 @@ public struct ServerKeyReport: Equatable, Sendable {
               certificate.pin == sighting.pin,
               SecCertificateCreateWithData(nil, Data(leaf) as CFData) != nil
         else { return nil }
+        // One date for both checks, so that only the issuers differ.
+        let now = Date()
+        func evaluate(_ anchors: [SecCertificate]?) -> OSStatus? {
+            Self.evaluate(sighting.certificates, host: endpoint.host, at: now, anchors: anchors)
+        }
         let opinion: SystemOpinion = sighting.chainOmitted ? .notChecked
-            : Self.isTrusted(sighting.certificates, host: endpoint.host, anchors: anchors) ? .trusted : .notTrusted
-        let needsAddedTrust = opinion == .trusted && builtInAnchors().map {
-            !Self.isTrusted(sighting.certificates, host: endpoint.host, anchors: $0)
-        } ?? false
+            : evaluate(anchors) == errSecSuccess ? .trusted : .notTrusted
+        // Any other error says nothing about where the trust comes from.
+        var needsAddedTrust = false
+        if opinion == .trusted, let builtIn = builtInAnchors(), let status = evaluate(builtIn) {
+            needsAddedTrust = status == errSecNotTrusted || status == errSecCreateChainFailed
+        }
         self.init(endpoint: endpoint, pin: sighting.pin, subject: certificate.subject, issuer: certificate.issuer,
                   notBefore: certificate.notBefore, notAfter: certificate.notAfter, opinion: opinion,
                   needsAddedTrust: needsAddedTrust)
@@ -74,22 +81,28 @@ public struct ServerKeyReport: Equatable, Sendable {
         return anchors
     }
 
-    /// The system's TLS policy for `host`, without network access. The first
-    /// certificate is the server's, the others only help to build the chain.
-    private static func isTrusted(_ chain: [[UInt8]], host: String, anchors: [SecCertificate]?) -> Bool {
+    /// The system's TLS policy for `host` at `date`, without network access. The
+    /// first certificate is the server's, the others only help to build the
+    /// chain. `errSecSuccess` is trust, and nil a check that was not made.
+    private static func evaluate(
+        _ chain: [[UInt8]], host: String, at date: Date, anchors: [SecCertificate]?
+    ) -> OSStatus? {
         let certificates = chain.compactMap { SecCertificateCreateWithData(nil, Data($0) as CFData) }
-        guard certificates.count == chain.count else { return false }
+        guard certificates.count == chain.count else { return nil }
         var trust: SecTrust?
         let policy = SecPolicyCreateSSL(true, host as CFString)
         guard SecTrustCreateWithCertificates(certificates as CFArray, policy, &trust) == errSecSuccess, let trust,
-              SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess
-        else { return false }
+              SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess,
+              SecTrustSetVerifyDate(trust, date as CFDate) == errSecSuccess
+        else { return nil }
         if let anchors {
             guard SecTrustSetAnchorCertificates(trust, anchors as CFArray) == errSecSuccess,
                   SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess
-            else { return false }
+            else { return nil }
         }
-        return SecTrustEvaluateWithError(trust, nil)
+        var error: CFError?
+        if SecTrustEvaluateWithError(trust, &error) { return errSecSuccess }
+        return error.flatMap { OSStatus(exactly: CFErrorGetCode($0)) }
     }
 }
 
