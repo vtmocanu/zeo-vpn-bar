@@ -1,6 +1,6 @@
-# PRD #NN: Website Answers
+# PRD #133: Website Answers
 
-- **Issue:** not filed yet; the number replaces NN here and in the file's name.
+- **Issue:** [#133](https://github.com/vtmocanu/zeo-vpn-bar/issues/133)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Medium
 - **Status:** In progress. M1 is built but not merged: it waits for the interface of PRD #53. M2 has no code.
