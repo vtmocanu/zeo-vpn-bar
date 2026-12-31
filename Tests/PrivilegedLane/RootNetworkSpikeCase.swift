@@ -425,11 +425,13 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
         Thread.sleep(forTimeInterval: 0.3)
         func control(_ name: NetworkSpikeLookupName, _ variant: NetworkSpikeVariant, _ wanted: NetworkSpikeLookupOutcome) throws {
             // macOS asks a new resolver questions of its own, which spoil a
-            // window. A control may be asked three times, each with a fresh name.
+            // window. Only such a window is asked again, at most twice, with a
+            // fresh name; a clean window with another answer is a failed control.
             var held = false
-            for _ in 0..<3 where !held {
+            for _ in 0..<3 {
                 let found = try c.lookup(name, variant: variant, seconds: 5)
                 held = c.lastLookupValid && found.outcome == wanted
+                if c.lastLookupValid || !c.prerequisitesMet { break }
             }
             c.prerequisitesMet = c.prerequisitesMet && held
         }
@@ -450,6 +452,7 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
         // that may not. No resolver of this case is for them as they are. The
         // fixture answers every name below its zone, so an answer means that
         // the question came with a search domain added, and from which server.
+        // `fixtureReceiptCount` says so too when the lookup itself had no answer.
         _ = try c.lookup(.unmatchedRelative, variant: .searchExplicitOutside, seconds: 5)
         _ = try c.lookup(.unmatched, variant: .searchExplicitAbsolute, seconds: 5)
     } else if id == .implicitSearch || id == .emptySearch {

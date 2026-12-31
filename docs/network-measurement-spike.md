@@ -3288,10 +3288,16 @@ search domain macOS used: an answer of the second server means the explicit
 one, an answer of the first one the match domain. A name outside both
 domains, with and without the final dot, shows whether macOS also tries it
 with a search domain added: neither resolver is for that name as it is, but
-the fixture answers it with either domain added. No answer means only that no
-expanded question reached the fixture, not that none was sent elsewhere. `bindBypass`
-does not run, because it never added a search domain in measurement 3. A
-control may be asked up to three times. Every lookup uses a fresh name. This decides how a user's own search domains can be
+the fixture answers it with either domain added. The lookup's outcome and the
+fixture's own count (`fixtureReceiptCount`, questions with the lookup's nonce)
+are read separately: a count without an answer means that an expanded question
+arrived and the lookup still failed. A count of zero means only that none
+reached the fixture, not that none was sent elsewhere.
+
+`bindBypass` does not run, because it never added a search domain in
+measurement 3. A control is asked again, at most twice, only when its window
+was invalid; a valid window with another answer is a failed control. Every
+lookup uses a fresh name. This decides how a user's own search domains can be
 written. It has not run yet.
 
 As with every DNS case, the host must have no other VPN, no encrypted DNS
