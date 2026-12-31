@@ -15,8 +15,8 @@ public final class OpenVPNPresence: @unchecked Sendable {
         case announced
         /// Another copy removes keys now.
         case busy
-        /// No folder yet, or the file cannot be used. Then nobody gets the
-        /// exclusive lock either, so no key is removed.
+        /// No folder yet, or the file cannot be used now. The profiles can be
+        /// read, but not changed before the lock is there.
         case unavailable
     }
 
@@ -37,7 +37,7 @@ public final class OpenVPNPresence: @unchecked Sendable {
         lock.withLock { isHeld ? .announced : hold(LOCK_SH) }
     }
 
-    /// Before an import, which needs the folder anyway.
+    /// Before a change, which needs the folder anyway.
     public func announceForImport() -> Bool {
         guard (try? POSIXFile.ensureDirectory(paths.storeDirectory)) != nil else { return false }
         return announce() == .announced

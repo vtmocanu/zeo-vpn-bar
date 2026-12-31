@@ -223,6 +223,7 @@ extension ProfileStore {
         try requireLoaded()
         try requireReady()
         try requireManifestReady()
+        try requireWritable()
         guard !manifest.isTombstoned(profile) else { throw ProfileStoreError.profileDeletionPending }
         guard !catalog.contains(profile) || isProfilesFileCurrent() else { throw ProfileStoreError.profilesFileChanged }
         let data = try OpenVPNRecordFile.encode(record)

@@ -588,6 +588,52 @@ import VPNCore
         guard case .complete = try await openVPN.status(of: id) else { Issue.record("not complete"); return }
     }
 
+    /// The first look at the lock file fails, and another copy changes the
+    /// profiles meanwhile: the VPNs stay usable, but the old list is not written.
+    @Test func aListReadWithoutTheLockIsNotWrittenOverANewerOne() async throws {
+        let rig = try Rig()
+        let id = try await rig.start().openVPN.add(imported("a.example.com"), name: "Work VPN").id
+        let away = rig.paths.baseDirectory.appending(path: "lock")
+        try FileManager.default.moveItem(at: rig.paths.openVPNLockFile, to: away)
+        // A link is never followed, so the lock cannot be had.
+        try FileManager.default.createSymbolicLink(at: rig.paths.openVPNLockFile, withDestinationURL: away)
+        let late = ProfileStore(paths: rig.paths, presence: OpenVPNPresence(paths: rig.paths))
+        try await late.load()
+        #expect(try await late.profiles().map(\.id) == [id])
+        await #expect(throws: ProfileStoreError.ioFailure(code: EWOULDBLOCK)) { try await late.deleteProfile(id: id, cleanupSteps: []) }
+        try FileManager.default.removeItem(at: rig.paths.openVPNLockFile)
+        try FileManager.default.moveItem(at: away, to: rig.paths.openVPNLockFile)
+        _ = try await rig.start().openVPN.add(imported("b.example.com"), name: "Other VPN")
+        let file = try Data(contentsOf: rig.paths.profilesFile)
+        for _ in 0..<2 {
+            await #expect(throws: ProfileStoreError.profilesFileChanged) { try await late.deleteProfile(id: id, cleanupSteps: []) }
+        }
+        #expect(try Data(contentsOf: rig.paths.profilesFile) == file)
+        // Read again, everything works.
+        try await late.load()
+        try await late.deleteProfile(id: id, cleanupSteps: [])
+    }
+
+    /// Another copy replaces the import and ends, after this one's settings were
+    /// written and before it removes the old keys.
+    @Test func theKeysOfALaterImportStay() async throws {
+        let rig = try Rig()
+        let (_, openVPN) = try await rig.start()
+        let id = try await openVPN.add(imported("a.example.com"), name: "Work VPN").id
+        let settings = rig.paths.openVPNFile(id)
+        try await openVPN.replace(id, with: imported("c.example.com", key: "third"))
+        let later = try Data(contentsOf: settings), kept = rig.keychain.storedAccounts
+        let writer = AtomicFileWriter { phase in
+            // The other copy's settings come right after the ones written here.
+            if phase == .directorySync, FileManager.default.contents(atPath: settings.path) != later { try later.write(to: settings) }
+        }
+        let first = ProfileStore(paths: rig.paths, migrators: [], writer: writer, presence: rig.presence)
+        try await first.load()
+        let mine = OpenVPNProfiles(profiles: first, credentials: CredentialStore(backend: rig.keychain), presence: rig.presence)
+        try? await mine.replace(id, with: imported("b.example.com", key: "second"))
+        #expect(Set(rig.keychain.storedAccounts).isSuperset(of: kept))
+    }
+
     /// macOS keeps the shared lock when it refuses the exclusive one.
     @Test func aRefusedCleanUpKeepsTheLock() throws {
         let rig = try Rig()

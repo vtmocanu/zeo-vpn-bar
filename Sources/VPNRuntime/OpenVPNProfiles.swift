@@ -104,10 +104,13 @@ public actor OpenVPNProfiles {
             case .unreadable?, .newerVersion?, nil: throw Failure.unknown
             }
         }
-        // Another copy may be replacing the same import: its new keys are not in
-        // use yet. Then the old ones go at a later start.
+        // Another copy may be replacing the same import, with keys that are not
+        // in use yet; then the old ones go at a later start. One that has ended
+        // since may have done so: what the file names now decides.
         if presence.beginAlone() {
-            await removeOtherKeys(than: record.importID, for: id)
+            if case .ready(let found)? = try? await profiles.durableOpenVPNRecord(for: id), found.importID == record.importID {
+                await removeOtherKeys(than: record.importID, for: id)
+            }
             presence.endAlone()
         }
         do {

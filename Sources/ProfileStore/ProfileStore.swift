@@ -60,6 +60,9 @@ public actor ProfileStore {
     /// byte-identical and the in-memory manifest stays empty until recovery.
     private var manifestCorrupt = false
 
+    /// See ``requireWritable()``.
+    private var isReadUnderLock = false
+
     /// The local preferences as last read or written.
     var localPreferencesFile = LocalPreferencesFile.missing
 
@@ -145,7 +148,9 @@ public actor ProfileStore {
     public func load() throws {
         guard !closed else { throw ProfileStoreError.notLoaded }
         loadLocalPreferences()
-        guard presence?.announce() != .busy else { throw ProfileStoreError.ioFailure(code: EWOULDBLOCK) }
+        let answer = presence?.announce()
+        guard answer != .busy else { throw ProfileStoreError.ioFailure(code: EWOULDBLOCK) }
+        isReadUnderLock = answer == .announced
         try loadProfiles()
         loadManifest()
         loaded = true
@@ -340,6 +345,7 @@ public actor ProfileStore {
         try requireLoaded()
         try requireReady()
         try confirmLastWrite()
+        try requireWritable()
         try resolveManifestWrite()
         guard !manifest.isTombstoned(profile.id) else { throw ProfileStoreError.profileDeletionPending }
         var next = catalog
@@ -359,6 +365,7 @@ public actor ProfileStore {
         try requireLoaded()
         try requireReady()
         try confirmLastWrite()
+        try requireWritable()
         try catalog.requireKnown(expected.id)
         guard let stored = catalog.profiles.first(where: { $0.id == expected.id }) else { throw ProfileStoreError.profileNotFound }
         // The same change again, after it was written but not confirmed.
@@ -390,6 +397,7 @@ public actor ProfileStore {
         try requireReady()
         try requireManifestReady()
         try confirmLastWrite()
+        try requireWritable()
         guard !manifest.isTombstoned(id) else { throw ProfileStoreError.profileDeletionPending }
         try catalog.requireKnown(id)
         guard let stored = catalog.profiles.first(where: { $0.id == id }) else { throw ProfileStoreError.profileNotFound }
@@ -411,6 +419,7 @@ public actor ProfileStore {
         try requireReady()
         try requireManifestReady()
         try confirmLastWrite()
+        try requireWritable()
         try resolveManifestWrite()
         guard !manifest.isTombstoned(profile.id) else { throw ProfileStoreError.profileDeletionPending }
         var next = catalog
@@ -503,6 +512,7 @@ public actor ProfileStore {
         try requireReady()
         try requireManifestReady()
         try confirmLastWrite()
+        try requireWritable()
         guard catalog.contains(id) else { throw ProfileStoreError.profileNotFound }
         // Before the record: once that exists, the sign-in and the approval go,
         // also when the profile itself could then not be removed.
@@ -990,8 +1000,18 @@ public actor ProfileStore {
 
     func requireReady() throws {
         guard recovery == nil else { throw ProfileStoreError.recoveryRequired }
-        // Another copy may have removed keys since the profiles were read.
-        guard presence?.isLost != true else { throw ProfileStoreError.profilesFileChanged }
+    }
+
+    /// Before a change of the profile file. Another copy may remove keys only
+    /// while this one has no lock, so profiles read without it, or before it was
+    /// lost, are written only if the file still holds exactly them.
+    func requireWritable() throws {
+        guard let presence, !isReadUnderLock || presence.isLost else { return }
+        guard !presence.isLost else { throw ProfileStoreError.profilesFileChanged }
+        guard presence.announceForImport() else { throw ProfileStoreError.ioFailure(code: EWOULDBLOCK) }
+        let isFirst = try catalog == ProfileCatalog() && readProfilesFile() == .missing
+        guard isFirst || isProfilesFileCurrent() else { throw ProfileStoreError.profilesFileChanged }
+        isReadUnderLock = true
     }
 
     func requireManifestReady() throws {
