@@ -100,7 +100,7 @@ struct ProfilesView: View {
         NavigationSplitView {
             List(selection: Binding(
                 get: { selection },
-                set: { selection = SidebarItem.chosen($0, over: selection, profiles: model.profiles.map(\.id)) }
+                set: { selection = SidebarItem.chosen($0, over: selection, profiles: model.listedIDs) }
             )) {
                 Section("Profiles") {
                     ForEach(model.profiles) { profile in

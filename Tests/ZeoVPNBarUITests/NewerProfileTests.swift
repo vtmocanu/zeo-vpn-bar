@@ -66,6 +66,10 @@ struct NewerProfileUITests {
         await h.model.deleteProfile(id)
         #expect(try Data(contentsOf: h.paths.profilesFile) == theirs)
         #expect(h.model.notice == nil)
+        // Its page, which has the text, stays: it is still listed, and nothing
+        // moves the selection while the file is not the one that was read.
+        #expect(h.model.newerProfiles.map(\.id) == [id])
+        #expect(h.model.settledSidebar == nil)
         #expect(h.model.pendingDeletions.map(\.id) == (recordStays ? [id] : []))
         let text = try #require(h.model.profileMessages[id]?.text)
         #expect(text == (recordStays
@@ -74,6 +78,25 @@ struct NewerProfileUITests {
         let next = await h.restarted()
         #expect(next.model.newerProfiles.count == (recordStays ? 0 : 1))
         #expect(next.model.pendingDeletions.isEmpty)
+    }
+
+    @Test("the selection follows it to its pending deletion, whose page shows the message")
+    func selectionFollows() async throws {
+        let h = try await harness([Self.newer])
+        let model = h.model, id = try #require(ProfileID(rawValue: Self.newerID))
+        let older = model.beginCleanupRead()
+        model.newerProfiles = []
+        #expect(!model.showPendingDeletions([], from: older))
+        let row = PendingDeletion(id: id, name: "Profile B", steps: [PendingCleanupStep(kind: .credentials, status: .pending)])
+        #expect(model.showPendingDeletions([row], from: model.beginCleanupRead()))
+        let lists = try #require(model.settledSidebar)
+        // The list clears the row first; that is not the user's choice.
+        let cleared = SidebarItem.chosen(nil, over: .newerProfile(id), profiles: lists.profiles)
+        #expect(cleared == .newerProfile(id))
+        #expect(SidebarItem.settled(cleared, profiles: lists.profiles, pending: lists.pending) == .pendingDeletion(id))
+        // Gone without a rest, or still there.
+        #expect(SidebarItem.settled(.newerProfile(id), profiles: [], pending: []) == nil)
+        #expect(SidebarItem.settled(.newerProfile(id), profiles: [id], pending: []) == .newerProfile(id))
     }
 
     @Test("alone it keeps the normal window, so that nobody thinks the VPN is gone")
