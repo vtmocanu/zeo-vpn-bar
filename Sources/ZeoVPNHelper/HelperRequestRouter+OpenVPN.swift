@@ -9,8 +9,9 @@ import VPNCore
 /// held, and every other request of the connection goes on. Until the check is
 /// done the start is pending. It leaves that state once, under the router lock:
 /// admitted in the same step that registers the engine, or cancelled by the
-/// time limit, a stop for its attempt or the end of the connection. Whoever
-/// takes it out of that state gives the one reply.
+/// time limit, a stop for its attempt, a new negotiation or the end of the
+/// connection. Whoever takes it out of that state gives the one reply, and the
+/// lease capability is wiped then, also while the check still hangs.
 struct PendingOpenVPNStart {
     /// How long a check may take.
     static let limit = Duration.seconds(2)
@@ -19,11 +20,14 @@ struct PendingOpenVPNStart {
     let leaseID: LeaseID
     let attemptID: AttemptID
     let deadline: ContinuousClock.Instant
+    /// The only reference to it.
+    let request: OpenVPNRequestHandoff
     let frame: HelperRequestRouter.FrameHeader
     let reply: HelperRequestRouter.ChannelReply
 }
 
-/// Carries one request to the worker. Dropping it wipes the lease capability.
+/// Holds the request of a pending start. Dropping it wipes the lease
+/// capability.
 final class OpenVPNRequestHandoff: @unchecked Sendable {
     private let lock = NSLock()
     private var request: EngineStartOpenVPNRequest?
@@ -87,32 +91,31 @@ extension HelperRequestRouter {
             let code = (error as? CodecSemanticError)?.code ?? .invalidRequest
             return failure(frame, operation: operation, version: negotiatedVersion, code: code)
         }
-        // Also while the check of a start that was cancelled still hangs.
-        guard !checksChannel else {
+        // One check at a time in the whole helper, also while the check of a
+        // start that was cancelled still hangs.
+        guard engineSupervisor.claimChannelCheck() else {
             return failure(frame, operation: operation, version: negotiatedVersion, code: .conflict)
         }
-        checksChannel = true
         openVPNStartCount += 1
         let id = openVPNStartCount, environment = engineSupervisor.environment
         pendingOpenVPNStart = PendingOpenVPNStart(
             id: id, leaseID: request.leaseID, attemptID: request.attemptID,
-            deadline: environment.now().advanced(by: PendingOpenVPNStart.limit), frame: frame, reply: reply)
-        let handoff = OpenVPNRequestHandoff(request)
+            deadline: environment.now().advanced(by: PendingOpenVPNStart.limit), request: OpenVPNRequestHandoff(request),
+            frame: frame, reply: reply)
         environment.scheduler.run(after: PendingOpenVPNStart.limit) { [self] in
             lock.withLock {
                 if pendingOpenVPNStart?.id == id { cancelOpenVPNStart(.internalFailure) }
             }
         }
         environment.scheduler.run { [self] in
-            finishOpenVPNStart(id, handoff, checkChannel(channel), supervisor: engineSupervisor)
+            finishOpenVPNStart(id, checkChannel(channel), supervisor: engineSupervisor)
         }
         return nil
     }
 
     /// The worker's last step. The engine owns `end` only when it is admitted.
-    private func finishOpenVPNStart(
-        _ id: UInt64, _ handoff: OpenVPNRequestHandoff, _ end: RunnerChannelEnd?, supervisor: EngineSupervisor
-    ) {
+    private func finishOpenVPNStart(_ id: UInt64, _ end: RunnerChannelEnd?, supervisor: EngineSupervisor) {
+        supervisor.releaseChannelCheck()
         let (answer, reply, admitted): (Data?, ChannelReply?, Bool) = lock.withLock {
             guard let pending = pendingOpenVPNStart, pending.id == id else { return (nil, nil, false) }
             pendingOpenVPNStart = nil
@@ -121,8 +124,8 @@ extension HelperRequestRouter {
             }
             guard supervisor.environment.now() < pending.deadline else { return refusal(.internalFailure) }
             guard let end else { return refusal(.invalidArgument) }
-            guard let request = handoff.take() else { return refusal(.internalFailure) }
-            switch supervisor.startOpenVPN(request, channel: end, connection: connection) {
+            guard let request = pending.request.take() else { return refusal(.internalFailure) }
+            switch supervisor.startOpenVPN(request, channel: end, connection: connection, before: pending.deadline) {
             case .success(let result):
                 let payload = PayloadEncoders.engineStartOpenVPNResultPayload(result)
                 return (success(pending.frame, operation: .engineStartOpenVPN, version: negotiatedVersion, result: payload), pending.reply, true)
@@ -131,8 +134,6 @@ extension HelperRequestRouter {
             }
         }
         if !admitted { end?.close() }
-        _ = handoff.take()
-        lock.withLock { checksChannel = false }
         reply?(answer, nil)
     }
 

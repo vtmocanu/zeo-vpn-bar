@@ -49,6 +49,12 @@ final class Gate: @unchecked Sendable {
         return waiting
     }
 
+    var hasOpened: Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return open
+    }
+
     func release() {
         condition.lock()
         open = true

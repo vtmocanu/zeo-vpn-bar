@@ -116,10 +116,23 @@ private struct StartFixture {
     var harness: EngineHarness { engines.harness }
 
     /// `check` runs before the real check of a descriptor.
-    init(before check: @escaping @Sendable () -> Void = {}) throws {
-        let scheduler = scheduler
-        engines = try EngineFixture(clock: clock, configure: { $0.scheduler = scheduler })
-        router = HelperRequestRouter(
+    init(before check: @escaping @Sendable () -> Void = {}, onNow: (@Sendable () -> Void)? = nil) throws {
+        let scheduler = scheduler, clock = clock
+        engines = try EngineFixture(clock: clock, configure: { environment in
+            environment.scheduler = scheduler
+            guard let onNow else { return }
+            environment.now = {
+                defer { onNow() }
+                return clock.now
+            }
+        })
+        router = try Self.connection(engines, before: check)
+        lease = try engines.lease(profileA, 1)
+    }
+
+    /// One more connection to the same helper.
+    static func connection(_ engines: EngineFixture, before check: @escaping @Sendable () -> Void = {}) throws -> HelperRequestRouter {
+        let router = HelperRequestRouter(
             healthProvider: FoundationHealthProvider(), coordinator: engines.coordinator, engineSupervisor: engines.supervisor,
             protocolVersions: [1, 2, version],
             checkChannel: { handle in
@@ -127,7 +140,7 @@ private struct StartFixture {
                 return RunnerChannelEnd(taking: handle)
             })
         try negotiate(router)
-        lease = try engines.lease(profileA, 1)
+        return router
     }
 
     func start(_ ends: Ends, _ attemptID: AttemptID = attempt(1), capability: [UInt8]? = nil) throws -> Answers {
@@ -314,6 +327,80 @@ struct OpenVPNStartTests {
             #expect(fixture.status() == nil)
             #expect(await eventually { ends.isOver })
         }
+    }
+
+    /// The check ends in time, but the registration would come too late.
+    @Test
+    func theLimitCountsUntilTheRegistration() async throws {
+        let gate = Gate(), clock = Locked<TestClock?>(nil)
+        // Every look at the clock after the check moves it past the limit.
+        let fixture = try StartFixture(before: { gate.wait() }, onNow: { if gate.hasOpened { clock.value?.advance(by: .seconds(2)) } })
+        clock.set(fixture.clock)
+        let ends = try Ends()
+        let answers = try fixture.start(ends)
+        #expect(await eventually { gate.hasWaiter })
+        gate.release()
+        #expect(await eventually { answers.count == 1 && ends.isOver })
+        #expect(answers.code == .internalFailure)
+        #expect(fixture.status() == nil && fixture.harness.processes.launches.isEmpty)
+    }
+
+    @Test
+    func aNewNegotiationEndsAPendingStart() async throws {
+        let gate = Gate()
+        let fixture = try StartFixture(before: { gate.wait() })
+        let ends = try Ends()
+        let answers = try fixture.start(ends)
+        #expect(await eventually { gate.hasWaiter })
+        try negotiate(fixture.router, 2)
+        #expect(await eventually { answers.count == 1 })
+        #expect(answers.code == .conflict)
+        gate.release()
+        #expect(await eventually { ends.isOver })
+        #expect(fixture.status() == nil && answers.count == 1)
+    }
+
+    @Test
+    func oneCheckAtATimeInTheWholeHelper() async throws {
+        let gate = Gate()
+        let fixture = try StartFixture(before: { gate.wait() })
+        let hanging = try Ends(), good = try Ends()
+        let first = try fixture.start(hanging)
+        #expect(await eventually { gate.hasWaiter })
+        let other = try StartFixture.connection(fixture.engines)
+        func start(_ attemptID: AttemptID) throws -> Answers {
+            let answers = Answers()
+            other.handle(try startFrame(fixture.lease, attemptID), channel: good.runner) { answers.add($0, $1) }
+            return answers
+        }
+        let refused = try start(attempt(2))
+        #expect(refused.count == 1 && refused.code == .conflict)
+        // The first connection is gone, its check still hangs.
+        fixture.router.connectionInvalidated()
+        #expect(await eventually { first.count == 1 })
+        #expect(try start(attempt(3)).code == .conflict)
+        gate.release()
+        #expect(await eventually { hanging.isOver })
+        let taken = try start(attempt(4))
+        #expect(await eventually { taken.count == 1 })
+        #expect(taken.number != nil)
+    }
+
+    @Test
+    func theRequestIsGoneOnceItsStartIsCancelled() async throws {
+        let gate = Gate()
+        let fixture = try StartFixture(before: { gate.wait() })
+        let ends = try Ends()
+        let answers = try fixture.start(ends)
+        #expect(await eventually { gate.hasWaiter })
+        weak var request = fixture.router.lock.withLock { fixture.router.pendingOpenVPNStart?.request }
+        #expect(request != nil)
+        fixture.scheduler.passLimits()
+        #expect(await eventually { answers.count == 1 })
+        // The worker still hangs and has no reference to it.
+        #expect(request == nil && !ends.isOver)
+        gate.release()
+        #expect(await eventually { ends.isOver })
     }
 
     @Test

@@ -38,9 +38,6 @@ public final class HelperRequestRouter: @unchecked Sendable {
     private(set) var invalidated = false
     /// `engine.startOpenVPN` (see `PendingOpenVPNStart`), all under `lock`.
     var pendingOpenVPNStart: PendingOpenVPNStart?
-    /// A worker has a descriptor in hand, for a pending start or for one that
-    /// was cancelled.
-    var checksChannel = false
     var openVPNStartCount: UInt64 = 0
     /// A test seam: the check that can hang.
     let checkChannel: @Sendable (FileHandle) -> RunnerChannelEnd?
@@ -191,6 +188,8 @@ public final class HelperRequestRouter: @unchecked Sendable {
         ) else {
             return failure(frame, operation: .negotiate, version: version, code: .internalFailure)
         }
+        // Its flavour of the protocol, and so of its answer, may be over.
+        cancelOpenVPNStart(.conflict)
         negotiatedVersion = selected
         return success(frame, operation: .negotiate, version: version, result: PayloadEncoders.negotiateResultPayload(result))
     }
