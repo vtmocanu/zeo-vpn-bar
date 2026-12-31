@@ -16,6 +16,7 @@ func runRootCases(invoking: InvokingIdentity, runner: URL, cancellation: LaneCan
     let source = String(decoding: executable.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     let fixture = URL(fileURLWithPath: source).deletingLastPathComponent().appendingPathComponent("ZeoVPNPrivilegedGatewayFixture").path
     let identity = try installDevelopmentRunnerIdentity(at: runner)
+    let routesBefore = try LaneRoutes.capture(interface: nil)
     let files = try RootLaneFiles(identity: invoking)
     let resources = try RootResources()
     var sweepEnvironment = EngineEnvironment.unavailable
@@ -77,11 +78,16 @@ func runRootCases(invoking: InvokingIdentity, runner: URL, cancellation: LaneCan
             try rootHelperKillCase(invoking: invoking, source: source, runner: runner, owner: resources, cancellation: cancellation)
         }
         try cleanup()
+        try run("whole-table-after-the-cases") { try resources.verifyRoutesRestored() }
         report("root-cases", "pass", "prepared-local-cases-and-owned-resource-cleanup")
     } catch {
         let failure = error
-        do { try cleanup() }
-        catch { report("root-cleanup", "fail", "owned-resource-cleanup-incomplete"); throw error }
+        do {
+            try cleanup()
+            // No route of ours is left either. Another program's change is
+            // named by its own line.
+            try LaneRoutes.requireNoneOfOurs(site: "root-cases-whole-table", before: routesBefore)
+        } catch { report("root-cleanup", "fail", "owned-resource-cleanup-incomplete"); throw error }
         // The cause follows as the entry record, with the exit status it always had.
         if let record = resources.history.cleanRecord(caseFailed: caseFailed, interrupted: cancellation.isRequested, failure: failure) {
             report("root-cases", "fail", record)
