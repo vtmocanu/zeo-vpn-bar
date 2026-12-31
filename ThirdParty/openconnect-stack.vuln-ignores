@@ -18,3 +18,14 @@ gnutls 3.8.13 CVE-2025-32990 GNUTLS-SA-2025-07-08-3, fixed in 3.8.10
 gnutls 3.8.13 CVE-2026-33845 GNUTLS-SA-2026-04-29-3, fixed in 3.8.13
 gnutls 3.8.13 CVE-2026-3833 GNUTLS-SA-2026-04-29-5, fixed in 3.8.13
 gnutls 3.8.13 CVE-2026-3832 GNUTLS-SA-2026-04-29-12, fixed in 3.8.13
+#
+# The OpenSSL rule: no fixed release exists yet. OpenSSL rates it Low and plans
+# 3.5.11 for 2027-01-26 (https://openssl-library.org/news/secadv/20261222.txt).
+# It costs CPU time only if the application goes on after errors in the
+# certificate chain. The OpenVPN library's verify_callback_client
+# (openvpn/openssl/ssl/sslctx.hpp in 3.11.9) never accepts an error of an
+# issuer. It accepts one of the server's own certificate only if the profile
+# names that certificate's fingerprint, and then stops at the first issuer with
+# an error. No released app contains this library yet. Raise the pin when 3.5.11
+# is out; this rule then stops matching and fails the scan until it is removed.
+openssl 3.5.10 CVE-2026-120664 OpenSSL advisory 2026-12-22, no fixed release yet, our certificate check stops at the first issuer error
