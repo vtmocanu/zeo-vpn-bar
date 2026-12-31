@@ -221,7 +221,11 @@ extension ProfileStore {
         try requireManifestReady()
         guard !manifest.isTombstoned(profile) else { throw ProfileStoreError.profileDeletionPending }
         let data = try OpenVPNRecordFile.encode(record)
-        guard data.count <= OpenVPNRecordFile.maximumBytes else { throw ProfileStoreError.writeVerificationFailed }
+        // Before anything reaches the disk: a text in the wrong place could be
+        // a key, and a file that stays behind would hold it.
+        guard data.count <= OpenVPNRecordFile.maximumBytes, OpenVPNRecordFile.decode(data) == .ready(record) else {
+            throw ProfileStoreError.writeVerificationFailed
+        }
         try POSIXFile.ensureDirectory(paths.storeDirectory)
         try writer.writeAtomically(
             data, to: paths.openVPNFile(profile), backup: nil, directory: paths.openVPNDirectory,

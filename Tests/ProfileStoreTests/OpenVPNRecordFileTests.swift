@@ -19,6 +19,26 @@ import VPNCore
         #expect(try OpenVPNRecordFile.decode(OpenVPNRecordFile.encode(record)) == .ready(record))
     }
 
+    /// Text in the place of a certificate could be a key. It is refused before
+    /// any file is made, also not one that a crash would leave behind.
+    @Test(arguments: [true, false])
+    func whatIsNoCertificateNeverReachesTheDisk(isAuthority: Bool) async throws {
+        let label = ["PRIVATE", "KEY"].joined(separator: " ")
+        let key = "-----BEGIN \(label)-----\nQUJD\n-----END \(label)-----\n"
+        let files = StoreFiles(base: Fixtures.makeBase())
+        let store = ProfileStore(paths: files.paths, migrators: [], writer: AtomicFileWriter { phase in
+            Issue.record("reached the writer: \(phase)")
+        })
+        try await store.load()
+        let record = try record {
+            if isAuthority { $0.trust = .authority(key, mark: .extendedKeyUsage, name: nil) } else { $0.clientCertificate = key }
+        }
+        await #expect(throws: ProfileStoreError.writeVerificationFailed) {
+            try await store.saveOpenVPNRecord(record, for: ProfileID())
+        }
+        #expect(!FileManager.default.fileExists(atPath: files.paths.openVPNDirectory.path))
+    }
+
     @Test func aSmallRecordComesBack() throws { try expectSame(record()) }
 
     @Test func aFullRecordComesBack() throws {

@@ -50,6 +50,7 @@ public actor OpenVPNProfiles {
     /// never there without its settings and keys.
     public func add(_ imported: consuming ImportedOpenVPN, name: String) async throws -> VPNProfile {
         guard !isSaving else { throw Failure.busy }
+        guard Self.hasItsKeys(imported) else { throw Failure.notSaved }
         isSaving = true
         defer { isSaving = false }
         let id = ProfileID()
@@ -76,6 +77,7 @@ public actor OpenVPNProfiles {
     /// removed only when it is certain which import the file names from now on.
     public func replace(_ id: ProfileID, with imported: consuming ImportedOpenVPN) async throws {
         guard !isSaving else { throw Failure.busy }
+        guard Self.hasItsKeys(imported) else { throw Failure.notSaved }
         isSaving = true
         defer { isSaving = false }
         guard try await profiles.profile(id: id)?.backend == .openVPN else { throw ProfileStoreError.profileNotFound }
@@ -105,6 +107,9 @@ public actor OpenVPNProfiles {
     /// Gives the profile the servers of its import again.
     public func useImportedServers(_ id: ProfileID) async throws {
         guard !isSaving else { throw Failure.busy }
+        // A new import in between would get the servers of the old one.
+        isSaving = true
+        defer { isSaving = false }
         guard case .ready(let record) = try await profiles.openVPNRecord(for: id) else { throw ProfileStoreError.profileNotFound }
         try await profiles.publishOpenVPNProfile(id, newName: nil, endpoints: record.settings.endpoints)
     }
@@ -171,6 +176,12 @@ public actor OpenVPNProfiles {
     }
 
     // MARK: Parts
+
+    /// Exactly the keys that the settings ask for.
+    private static func hasItsKeys(_ imported: borrowing ImportedOpenVPN) -> Bool {
+        (imported.settings.clientCertificate != nil) == (imported.clientKey != nil)
+            && (imported.settings.controlKeyKind != nil) == (imported.controlKey != nil)
+    }
 
     private static func record(_ imported: borrowing ImportedOpenVPN) -> OpenVPNRecord {
         OpenVPNRecord(

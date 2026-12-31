@@ -43,6 +43,9 @@ public final class InMemoryCredentialBackend: CredentialBackend, @unchecked Send
     /// When set, ``add(_:secret:binding:)`` and ``update(_:secret:binding:)`` throw
     /// ``CredentialStore/CredentialStoreError/keychainFailure(status:)`` with this status.
     private var writeFailure: Int32?
+    /// How many more items ``add(_:secret:binding:)`` stores before every
+    /// write and deletion fails, as if the app had ended there.
+    private var addsBeforeTheEnd: Int?
     /// When set, ``delete(_:)`` and ``deleteAll(forProfile:)`` throw
     /// ``CredentialStore/CredentialStoreError/keychainFailure(status:)`` with this status.
     private var deleteFailure: Int32?
@@ -87,6 +90,9 @@ public final class InMemoryCredentialBackend: CredentialBackend, @unchecked Send
         guard storage[key] == nil else { throw CredentialStoreError.duplicateItem }
         storage[key] = secret.withUnsafeBytes { Array($0) }
         fingerprints[key] = binding.fingerprint
+        guard let left = addsBeforeTheEnd else { return }
+        addsBeforeTheEnd = left - 1
+        if left <= 1 { (writeFailure, deleteFailure) = (-1, -1) }
     }
 
     public func update(_ key: CredentialItemKey, secret: borrowing SecretBytes, binding: CredentialBinding) throws {
@@ -139,6 +145,13 @@ public final class InMemoryCredentialBackend: CredentialBackend, @unchecked Send
         lock.lock()
         defer { lock.unlock() }
         writeFailure = status
+    }
+
+    /// Nil takes the limit away; failures that it set stay.
+    public func setEnd(afterAdds count: Int?) {
+        lock.lock()
+        defer { lock.unlock() }
+        addsBeforeTheEnd = count
     }
 
     public func setDeleteFailure(_ status: Int32?) {
