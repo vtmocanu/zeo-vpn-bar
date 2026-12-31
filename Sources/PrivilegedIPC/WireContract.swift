@@ -30,9 +30,10 @@ public enum PrivilegedIPCWireContract {
     public static let routeSliceProtocolVersion: UInt16 = 0x7F0B
     /// The route-slice version of a build that has OpenVPN (PRD #125). It adds
     /// `engine.startOpenVPN`, the method that carries its descriptor and
-    /// `cleanupComplete` in the status, and changes nothing else. Such a build offers both, so beside one without
-    /// OpenVPN it speaks the plain route-slice version. A flavour of the base
-    /// number, so that a new base moves both.
+    /// `cleanupComplete` in the status, and changes nothing else. Such a build
+    /// offers both, so beside one without OpenVPN it speaks the plain
+    /// route-slice version. A flavour of the base number, so that a new base
+    /// moves both.
     public static let openVPNProtocolVersion: UInt16 = routeSliceProtocolVersion + 0x80
     #if ZEOVPN_ROUTE_SLICE && ZEOVPN_OPENVPN
     public static let supportedProtocolVersions: [UInt16] = [1, 2, routeSliceProtocolVersion, openVPNProtocolVersion]
@@ -147,8 +148,8 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
             ]
         case .engineStartOpenVPN:
             [
-                "attemptID", "capability", "excludedRoutes", "gatewayAddress", "host", "leaseID", "port", "profileID",
-                "transport", "trustDigest",
+                "attemptID", "capability", "dnsServers", "excludedRoutes", "extraDomains", "gatewayAddress", "host",
+                "includedRoutes", "leaseID", "port", "profileID", "transport", "trustDigest",
             ]
         case .engineStatus, .engineStop, .engineReconnect:
             ["attemptID", "capability", "leaseID", "profileID"]

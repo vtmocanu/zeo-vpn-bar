@@ -51,7 +51,8 @@ func engineOperationKeyListsAreExact() {
     #expect(PrivilegedIPCOperation.engineReconnect.requestPayloadKeys == ["attemptID", "capability", "leaseID", "profileID"])
     #expect(PrivilegedIPCOperation.engineReconnect.successResultKeys == ["outcome"])
     #expect(PrivilegedIPCOperation.engineStartOpenVPN.requestPayloadKeys == [
-        "attemptID", "capability", "excludedRoutes", "gatewayAddress", "host", "leaseID", "port", "profileID", "transport", "trustDigest",
+        "attemptID", "capability", "dnsServers", "excludedRoutes", "extraDomains", "gatewayAddress", "host", "includedRoutes",
+        "leaseID", "port", "profileID", "transport", "trustDigest",
     ])
     #expect(PrivilegedIPCOperation.engineStartOpenVPN.successResultKeys == ["engineState", "number"])
     #expect(PrivilegedIPCOperation.engineStart.successResultKeys == ["engineState"])

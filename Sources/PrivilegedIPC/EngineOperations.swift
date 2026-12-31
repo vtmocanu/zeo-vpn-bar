@@ -268,8 +268,11 @@ public struct EngineStartOpenVPNRequest: ~Copyable, Sendable {
     /// The one address that the runner connects to, IPv4 for now.
     public let gatewayAddress: IPAddressLiteral
     public let trustDigest: OpenVPNTrustDigest
-    /// As in ``EngineStartRequest/excludedRoutes``.
+    // The user's own settings, as in ``EngineStartRequest``.
     public let excludedRoutes: [IPPrefix]
+    public let includedRoutes: [IPPrefix]
+    public let extraDomains: [DNSDomain]
+    public let dnsServers: [IPAddressLiteral]
     private let capability: LeaseCapability
 
     public init(
@@ -281,10 +284,16 @@ public struct EngineStartOpenVPNRequest: ~Copyable, Sendable {
         transport: OpenVPN.Transport,
         gatewayAddress: IPAddressLiteral,
         trustDigest: OpenVPNTrustDigest,
-        excludedRoutes: [IPPrefix]
+        excludedRoutes: [IPPrefix],
+        includedRoutes: [IPPrefix] = [],
+        extraDomains: [DNSDomain] = [],
+        dnsServers: [IPAddressLiteral] = []
     ) throws {
         guard gatewayAddress.family == .ipv4 else { throw EngineRequestError.unsupportedGateway }
         let excludedRoutes = try EngineStartRequest.validateExcludedRoutes(excludedRoutes)
+        self.includedRoutes = try EngineStartRequest.validateIncludedRoutes(includedRoutes, excludedRoutes: excludedRoutes)
+        self.extraDomains = try EngineStartRequest.validateExtraDomains(extraDomains)
+        self.dnsServers = try EngineStartRequest.validateDNSServers(dnsServers)
         self.profileID = profileID
         self.leaseID = leaseID
         self.capability = capability

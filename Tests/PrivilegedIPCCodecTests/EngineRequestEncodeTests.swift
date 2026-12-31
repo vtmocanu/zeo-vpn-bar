@@ -134,7 +134,10 @@ struct EngineRequestEncodeTests {
             server: VPNEndpoint(host: "vpn.example.com", port: 1_194), transport: .tcp,
             gatewayAddress: #require(IPAddressLiteral(rawValue: "203.0.113.1")),
             trustDigest: #require(OpenVPNTrustDigest(rawValue: Self.digestText)),
-            excludedRoutes: [#require(IPPrefix(rawValue: "192.0.2.0/24"))]
+            excludedRoutes: [#require(IPPrefix(rawValue: "192.0.2.0/24"))],
+            includedRoutes: [#require(IPPrefix(rawValue: "198.51.100.0/24"))],
+            extraDomains: [#require(DNSDomain(rawValue: "a.example"))],
+            dnsServers: [#require(IPAddressLiteral(rawValue: "198.51.100.53"))]
         )
     }
 
@@ -143,7 +146,7 @@ struct EngineRequestEncodeTests {
         let version = PrivilegedIPCWireContract.openVPNProtocolVersion
         let frame = try WireEnvelopeCodec.encodeEngineStartOpenVPNRequest(requestID: requestID(), protocolVersion: version, request: openVPNRequest())
         #expect(text(frame) == """
-        {"operation":"engine.startOpenVPN","payload":{"attemptID":"\(attemptString)","capability":"\(capabilityText)","excludedRoutes":["192.0.2.0/24"],"gatewayAddress":"203.0.113.1","host":"vpn.example.com","leaseID":"\(leaseString)","port":1194,"profileID":"\(profileString)","transport":"tcp-client","trustDigest":"\(Self.digestText)"},"protocolVersion":\(version),"requestID":"\(requestIDString)","wireEnvelopeVersion":1}
+        {"operation":"engine.startOpenVPN","payload":{"attemptID":"\(attemptString)","capability":"\(capabilityText)","dnsServers":["198.51.100.53"],"excludedRoutes":["192.0.2.0/24"],"extraDomains":["a.example"],"gatewayAddress":"203.0.113.1","host":"vpn.example.com","includedRoutes":["198.51.100.0/24"],"leaseID":"\(leaseString)","port":1194,"profileID":"\(profileString)","transport":"tcp-client","trustDigest":"\(Self.digestText)"},"protocolVersion":\(version),"requestID":"\(requestIDString)","wireEnvelopeVersion":1}
         """)
         // The helper's own decode: no secret path, so a generic frame.
         let result = WireEnvelopeCodec.decodeRequest(frame.withUnsafeBytes { Data($0) })
@@ -153,7 +156,8 @@ struct EngineRequestEncodeTests {
         #expect(read.profileID.rawValue == profileString && read.leaseID.rawValue == leaseString && read.attemptID.rawValue == attemptString)
         #expect(try read.server == VPNEndpoint(host: "vpn.example.com", port: 1_194) && read.transport == .tcp)
         #expect(read.gatewayAddress.rawValue == "203.0.113.1" && read.trustDigest.rawValue == Self.digestText)
-        #expect(read.excludedRoutes.map(\.rawValue) == ["192.0.2.0/24"])
+        #expect(read.excludedRoutes.map(\.rawValue) == ["192.0.2.0/24"] && read.includedRoutes.map(\.rawValue) == ["198.51.100.0/24"])
+        #expect(read.extraDomains.map(\.rawValue) == ["a.example"] && read.dnsServers.map(\.rawValue) == ["198.51.100.53"])
         #expect(read.withCapabilityBytes { Array($0) } == capabilityBytes)
     }
 
@@ -184,6 +188,7 @@ struct EngineRequestEncodeTests {
         let wrongType: [(String, JSONValue)] = [
             ("cookie", .string("x")), ("host", .number("1")), ("port", .string("1194")), ("transport", .null), ("trustDigest", .array([])),
             ("gatewayAddress", .bool(true)), ("excludedRoutes", .string("192.0.2.0/24")), ("excludedRoutes", .array([.number("1")])),
+            ("includedRoutes", .string("192.0.2.0/24")), ("extraDomains", .array([.null])), ("dnsServers", .bool(true)),
         ]
         for (key, value) in wrongType { #expect(code(key, value) == .invalidRequest, "\(key)") }
         let wrongValue: [(String, JSONValue)] = [
@@ -193,6 +198,10 @@ struct EngineRequestEncodeTests {
             ("transport", .string("tcp")), ("transport", .string("udp6")), ("gatewayAddress", .string("2001:db8::1")),
             ("gatewayAddress", .string("vpn.example.com")), ("trustDigest", .string(String(repeating: "0a", count: 32))),
             ("trustDigest", .string(Self.digestText.uppercased())), ("excludedRoutes", .array([.string("0.0.0.0/0")])),
+            // The same range left out and added, a whole top level domain, and
+            // a server that DNS is not published for.
+            ("includedRoutes", .array([.string("192.0.2.0/24")])), ("extraDomains", .array([.string("corp")])),
+            ("dnsServers", .array([.string("2001:db8::53")])),
             ("excludedRoutes", .array([.string("192.0.2.1/24")])), ("attemptID", .string("x")), ("capability", .string("x")),
         ]
         for (key, value) in wrongValue { #expect(code(key, value) == .invalidArgument, "\(key) \(value)") }

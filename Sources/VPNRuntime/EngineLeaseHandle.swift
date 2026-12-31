@@ -148,17 +148,18 @@ public struct OpenVPNStartParameters: Sendable {
     public var transport: OpenVPN.Transport
     public var gatewayAddress: IPAddressLiteral
     public var trustDigest: OpenVPNTrustDigest
-    public var excludedRoutes: [IPPrefix]
+    /// The user's own routes, names and DNS servers.
+    public var policy: NetworkPolicy?
 
     public init(
         server: VPNEndpoint, transport: OpenVPN.Transport, gatewayAddress: IPAddressLiteral, trustDigest: OpenVPNTrustDigest,
-        excludedRoutes: [IPPrefix] = []
+        policy: NetworkPolicy? = nil
     ) {
         self.server = server
         self.transport = transport
         self.gatewayAddress = gatewayAddress
         self.trustDigest = trustDigest
-        self.excludedRoutes = excludedRoutes
+        self.policy = policy
     }
 }
 
@@ -260,7 +261,8 @@ public final class EngineLeaseHandle: @unchecked Sendable {
             request = try EngineStartOpenVPNRequest(
                 profileID: profileID, leaseID: leaseID, capability: copy, attemptID: attemptID, server: parameters.server,
                 transport: parameters.transport, gatewayAddress: parameters.gatewayAddress, trustDigest: parameters.trustDigest,
-                excludedRoutes: parameters.excludedRoutes)
+                excludedRoutes: parameters.policy?.excludedRoutes ?? [], includedRoutes: parameters.policy?.includedRoutes ?? [],
+                extraDomains: parameters.policy?.extraDomains ?? [], dnsServers: parameters.policy?.dnsServers ?? [])
         } catch { return .failed(.protocolError(.invalidArgument)) }
         return await service.engineStartOpenVPN(request, channel: channel)
     }

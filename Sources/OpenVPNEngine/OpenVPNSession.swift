@@ -190,20 +190,20 @@ actor OpenVPNSession: EngineSession {
         guard !isStopping else { return unsent = nil }
         guard let (channel, runnerEnd) = RunnerChannel.pair() else { throw Failure(reason: .launchFailed) }
         self.channel = channel
-        // Only a helper with routes applies them, so only it is told which
-        // ones the user leaves out.
+        // Only a helper with routes applies them, so only it is told what the
+        // user wants to have different.
         #if ZEOVPN_ROUTE_SLICE
-        let excludedRoutes = profile.networkPolicyExtension?.excludedRoutes ?? []
+        let policy = profile.networkPolicyExtension
         // Before sending: a lost reply can still leave routes applied.
         network.markStartSent()
         #else
-        let excludedRoutes: [IPPrefix] = []
+        let policy: NetworkPolicy? = nil
         #endif
         mayHaveEngine = true
         let answer = await lease.startOpenVPN(
             OpenVPNStartParameters(
                 server: server.endpoint, transport: server.transport, gatewayAddress: address, trustDigest: trust,
-                excludedRoutes: excludedRoutes),
+                policy: policy),
             channel: runnerEnd)
         // The helper has its own copy. With this one open, the app would not
         // see the end of the runner.
@@ -521,7 +521,9 @@ actor OpenVPNSession: EngineSession {
     }
 
     private func publish(_ status: EngineStatusResult) {
-        let diagnostics = EngineDiagnostics(localAppended: 0, localWindow: [], helperWindow: status.diagnostics)
+        // At its highest value the count stands still and says nothing.
+        let count = status.diagnosticsAppended.flatMap { $0 < EngineWireLimits.diagnosticsMaximumCount ? $0 : nil }
+        let diagnostics = EngineDiagnostics(localAppended: 0, localWindow: [], helperAppended: count, helperWindow: status.diagnostics)
         if diagnostics != lastDiagnostics {
             lastDiagnostics = diagnostics
             emit(.diagnosticsUpdated(diagnostics))

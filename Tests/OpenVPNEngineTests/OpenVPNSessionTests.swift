@@ -20,6 +20,7 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
     struct Start {
         let attempt: AttemptID
         let server: VPNEndpoint, transport: OpenVPN.Transport, address: IPAddressLiteral, trust: OpenVPNTrustDigest
+        let policy: NetworkPolicy?
         let channel: Int32
     }
 
@@ -43,6 +44,9 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
     ) async -> EngineCallOutcome<EngineStartOpenVPNResult> {
         let start = Start(
             attempt: request.attemptID, server: request.server, transport: request.transport, address: request.gatewayAddress, trust: request.trustDigest,
+            policy: try? NetworkPolicy(
+                excludedRoutes: request.excludedRoutes, includedRoutes: request.includedRoutes, extraDomains: request.extraDomains,
+                dnsServers: request.dnsServers),
             channel: dup(channel.fileDescriptor))
         let failure = lock.withLock {
             _starts.append(start)
@@ -103,7 +107,7 @@ private struct World {
     let listener: Task<Void, Never>
 
     init(
-        _ change: (inout OpenVPNSettings) -> Void = { _ in }, needsPassphrase: Bool = false,
+        _ change: (inout OpenVPNSettings) -> Void = { _ in }, needsPassphrase: Bool = false, policy: NetworkPolicy? = nil,
         lookUp: @escaping @Sendable (String) async -> [IPAddressLiteral] = { _ in
             ["2001:db8::1", "192.0.2.1", "192.0.2.2"].compactMap(IPAddressLiteral.init(rawValue:))
         },
@@ -118,11 +122,13 @@ private struct World {
             trust: .authority(certificate, mark: .extendedKeyUsage, name: nil))
         settings.clientCertificate = certificate
         change(&settings)
-        profile = try await OpenVPNProfiles(profiles: store, credentials: credentials).add(
+        let added = try await OpenVPNProfiles(profiles: store, credentials: credentials).add(
             ImportedOpenVPN(
                 settings: settings, certificate: nil, clientKey: SecretBytes(copying: Array("client key".utf8)),
                 clientKeyNeedsPassphrase: needsPassphrase, controlKey: nil),
             name: "Work VPN")
+        profile = try VPNProfile(
+            id: added.id, displayName: added.displayName, backend: .openVPN, endpoints: added.endpoints, networkPolicyExtension: policy)
         let handle = EngineLeaseHandle(
             profileID: profile.id, leaseID: lease, attemptID: attempt,
             capability: try LeaseCapability(copying: [UInt8](repeating: 0x5A, count: LeaseCapability.byteCount)), service: helper)
@@ -333,6 +339,25 @@ struct OpenVPNSessionTests {
         #expect(await eventually { world.heard.kinds.last == .failed(.serverLost) })
         #expect(world.helper.starts.count == 2)
         await world.finish()
+    }
+
+    /// What the user set for the profile goes to the helper, with every start.
+    @Test func theUsersRoutesNamesAndServersGoAlong() async throws {
+        let policy = try NetworkPolicy(
+            excludedRoutes: [#require(IPPrefix(rawValue: "192.0.2.0/24"))], includedRoutes: [#require(IPPrefix(rawValue: "198.51.100.0/24"))],
+            extraDomains: [#require(DNSDomain(rawValue: "a.example"))], dnsServers: [#require(IPAddressLiteral(rawValue: "198.51.100.53"))])
+        let world = try await World(policy: policy)
+        world.helper.say(TestHelper.status(.exited, reason: .gatewayUnreachable, note: .noAnswer, cleanupComplete: true))
+        async let started: Void = world.start()
+        #expect(await eventually { world.helper.starts.count == 2 })
+        #if ZEOVPN_ROUTE_SLICE
+        #expect(world.helper.starts.prefix(2).allSatisfy { $0.policy == policy })
+        #else
+        // That helper applies no routes.
+        #expect(world.helper.starts.allSatisfy { $0.policy == nil })
+        #endif
+        await world.finish()
+        await started
     }
 
     // MARK: Several servers

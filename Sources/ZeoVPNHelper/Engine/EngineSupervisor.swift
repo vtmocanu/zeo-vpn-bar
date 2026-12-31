@@ -151,6 +151,9 @@ final class EngineSupervisor: @unchecked Sendable {
             handoff: EngineStartHandoff(),
             routeSlice: true,
             leftOutRoutes: request.excludedRoutes,
+            addedRoutes: request.includedRoutes,
+            addedDomains: request.extraDomains,
+            ownDNSServers: request.dnsServers,
             openVPN: .init(
                 server: request.server, transport: request.transport, trustDigest: request.trustDigest, number: number,
                 deadline: environment.now().advanced(by: environment.openVPNStartLimit), channel: channel)
