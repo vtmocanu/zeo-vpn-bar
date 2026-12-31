@@ -7,7 +7,7 @@ import VPNCore
 @testable import VPNRuntime
 @testable import ZeoVPNBarUI
 
-// The editor's Routes tab. Documentation addresses only.
+// The editor's Routes and DNS tab. Documentation addresses only.
 
 private func prefix(_ text: String) -> IPPrefix { IPPrefix(rawValue: text)! }
 private func routes(_ texts: String...) -> Set<IPPrefix> { Set(texts.map(prefix)) }
@@ -88,7 +88,7 @@ struct LeftOutRoutesTests {
         #expect(h.model.profiles == [profile])
     }
 
-    @Test("65 routes off are refused on the Routes tab and the draft is kept")
+    @Test("65 routes off are refused on the Routes and DNS tab and the draft is kept")
     func tooMany() async throws {
         let profile = try UIFixtures.profile(UIFixtures.nameA)
         let h = try await UIHarness.make(profiles: [profile])
@@ -115,6 +115,15 @@ struct LeftOutRoutesTests {
         let host = NSHostingView(rootView: ProfileEditorView(editor: editor, tab: .routes))
         host.frame = NSRect(x: 0, y: 0, width: 720, height: 680)
         host.layoutSubtreeIfNeeded()
+    }
+
+    @Test("the tab always says when a change counts, except where routes have no effect")
+    func applies() {
+        let idle = LeftOutRoutesDisplay.applies(whileConnected: false, isAvailable: true)
+        let connected = LeftOutRoutesDisplay.applies(whileConnected: true, isAvailable: true)
+        #expect(idle == "Changes apply the next time this VPN connects.")
+        #expect(connected == "Changes apply the next time this VPN connects. To apply them now, save, then disconnect and connect again.")
+        #expect(LeftOutRoutesDisplay.applies(whileConnected: true, isAvailable: false) == nil)
     }
 
     @Test("a typed route is added, saved and removed again; the profile is then exactly as it was")

@@ -16,7 +16,7 @@ enum ProfileEditorTab: CaseIterable, Hashable {
         switch self {
         case .general: "General"
         case .signInAndTrust: "Sign-in and trust"
-        case .routes: "Routes"
+        case .routes: "Routes and DNS"
         }
     }
 
@@ -193,7 +193,12 @@ struct ProfileEditorView: View {
         switch item {
         case .general: general
         case .signInAndTrust: signInAndTrust
-        case .routes: LeftOutRoutesSection(editor: editor)
+        case .routes:
+            VStack(alignment: .leading, spacing: 22) {
+                LeftOutRoutesSection(editor: editor)
+                AddedNamesSection(editor: editor)
+                if let note = LeftOutRoutesDisplay.applies(whileConnected: editor.routesNeedNewConnection) { EditorNote(note) }
+            }
         }
     }
 
