@@ -297,6 +297,14 @@ struct OpenVPNSessionTests {
         #expect(parts == ["", "blue", Self.cookie, "marker phrase"])
         world.helper.say(TestHelper.status(.up, metadata: try metadata()))
         #expect(await eventually { world.heard.kinds.contains(.authenticated) })
+
+        // Neither the profile's files nor what the page can show has any of it.
+        var places = String(describing: world.heard.kinds)
+        for case let file as URL in try #require(FileManager.default.enumerator(at: world.folder, includingPropertiesForKeys: nil)) {
+            places += (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        }
+        #expect(places.contains("user.a") && places.contains("Which colour?"))
+        for marker in ["marker password", "marker phrase", "blue", "c3RhdGU="] { #expect(!places.contains(marker)) }
         await world.finish()
     }
 
