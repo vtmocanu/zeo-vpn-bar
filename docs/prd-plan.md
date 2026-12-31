@@ -73,7 +73,9 @@ Product UX and resilience may begin once networking plus at least one production
 
 ### 3. OpenVPN engine
 
-- **Status:** PRD may be authored after #1 M1; implementation begins after #1 M6
+- **Status:** Draft PRD; implementation not started
+- **Issue:** [#125](https://github.com/vtmocanu/zeo-vpn-bar/issues/125)
+- **PRD:** [prds/125-openvpn-engine.md](../prds/125-openvpn-engine.md)
 - **Dependencies:** Foundation M2 profile, M3 credential, M4 helper transport, M5 leases, and M6 runtime interfaces; networking contract before pushed network metadata integration
 - **Scope:**
   - Import and validation of `.ovpn` profiles

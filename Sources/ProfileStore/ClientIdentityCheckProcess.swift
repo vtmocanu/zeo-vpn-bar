@@ -21,21 +21,27 @@ public enum ClientIdentityCheck: Sendable {
 }
 
 /// The child side of a separate check: reads one file and its passphrase from
-/// standard input, checks them, writes one reply to descriptor 3 and exits.
+/// standard input, checks them, writes one reply to descriptor 3 and exits. For
+/// an OpenVPN import it is ``UnpackedIdentityHeader`` with the certificates and
+/// the key behind it, on the same private socket.
 ///
 /// It contains crashes and hangs of the Security framework. It is not a
 /// security boundary: it runs as the same user with the app's own signature.
 public enum ClientIdentityCheckProcess {
     static let argument = "--check-client-identity"
+    /// Checks the file and hands back its certificates and its key.
+    static let unpackArgument = "--unpack-client-identity"
     static let replyDescriptor: Int32 = 3
 
     /// Runs the check and exits when the process was started for one;
     /// otherwise returns at once. Call it before anything else in `main`.
     public static func runIfRequested(arguments: [String] = CommandLine.arguments) {
-        guard arguments.dropFirst().contains(argument) else { return }
+        let unpacks = arguments.dropFirst().contains(unpackArgument)
+        guard unpacks || arguments.dropFirst().contains(argument) else { return }
         guard arguments.count == 2 else { exit(EX_USAGE) }
         containCrashes()
         guard let request = readRequest() else { exit(EX_DATAERR) }
+        if unpacks { unpack(request) }
         let reply: ClientIdentityCheckReply
         do {
             reply = .valid(try PKCS12Validation.validate(request.contents, passphrase: request.passphrase))
@@ -46,6 +52,20 @@ public enum ClientIdentityCheckProcess {
             exit(EX_SOFTWARE)
         }
         guard let data = reply.encoded(), send(data) else { exit(EX_IOERR) }
+        exit(EX_OK)
+    }
+
+    private static func unpack(_ request: borrowing Request) -> Never {
+        do {
+            let text = try PKCS12Unpacking.unpack(request.contents, passphrase: request.passphrase)
+            guard text.count <= ClientIdentityContract.maximumUnpackedBytes else { exit(EX_SOFTWARE) }
+            guard send(UnpackedIdentityHeader.good(length: text.count)), send(text) else { exit(EX_IOERR) }
+        } catch let error as ClientIdentityError {
+            guard let header = UnpackedIdentityHeader.refusal(error) else { exit(EX_SOFTWARE) }
+            guard send(header) else { exit(EX_IOERR) }
+        } catch {
+            exit(EX_SOFTWARE)
+        }
         exit(EX_OK)
     }
 
@@ -123,6 +143,51 @@ public enum ClientIdentityCheckProcess {
     }
 }
 
+/// What precedes the certificates and the key of an unpacked file: an outcome,
+/// a status of the Security framework and the length of what follows, each in
+/// four bytes. It has no room for text, so no part of a key can end up in it.
+enum UnpackedIdentityHeader {
+    static let byteCount = 12
+
+    /// The outcome is the place in this list, from 1. The last one alone has a
+    /// status.
+    private static let refusals: [ClientIdentityError] = [
+        .passphraseNotUTF8, .wrongPassphrase, .notPKCS12, .noIdentity, .severalIdentities, .iterationCountTooHigh,
+        .unsupportedProtection,
+    ]
+    private static let failedOutcome = UInt32(refusals.count + 1)
+
+    static func good(length: Int) -> Data { encode(0, 0, UInt32(length)) }
+
+    /// Nil for an error that unpacking itself never throws.
+    static func refusal(_ error: ClientIdentityError) -> Data? {
+        if case .validationFailed(let status) = error { return encode(failedOutcome, status, 0) }
+        return refusals.firstIndex(of: error).map { encode(UInt32($0 + 1), 0, 0) }
+    }
+
+    /// The length of what follows, or why the file was refused. Nil when it is
+    /// neither, also for a refusal that something follows.
+    static func decode(_ data: Data) -> Result<Int, ClientIdentityError>? {
+        guard data.count == byteCount else { return nil }
+        let words = (0..<3).map { index in data.dropFirst(4 * index).prefix(4).reduce(UInt32(0)) { $0 << 8 | UInt32($1) } }
+        let (outcome, status, length) = (words[0], Int32(bitPattern: words[1]), Int(words[2]))
+        if outcome == 0 {
+            guard status == 0, (1...ClientIdentityContract.maximumUnpackedBytes).contains(length) else { return nil }
+            return .success(length)
+        }
+        guard length == 0 else { return nil }
+        if outcome == failedOutcome { return .failure(.validationFailed(status: status)) }
+        guard status == 0, outcome < failedOutcome else { return nil }
+        return .failure(refusals[Int(outcome) - 1])
+    }
+
+    private static func encode(_ outcome: UInt32, _ status: Int32, _ length: UInt32) -> Data {
+        [outcome, UInt32(bitPattern: status), length].reduce(into: Data()) { data, word in
+            withUnsafeBytes(of: word.bigEndian) { data.append(contentsOf: $0) }
+        }
+    }
+}
+
 /// The one reply of a check. It holds no secret.
 struct ClientIdentityCheckReply: Codable, Equatable {
     static let maximumBytes = 8_192
@@ -160,7 +225,7 @@ struct ClientIdentityCheckReply: Codable, Equatable {
         case .unsupportedProtection: self.init(outcome: .unsupportedProtection)
         case .validationFailed(let status): self.init(outcome: .validationFailed, status: status)
         case .identityInUse, .importRequiresMacOS15, .fileNotFound, .notRegularFile, .fileTooLarge, .fileEmpty,
-             .readFailed, .passphraseTooLong, .checkDidNotFinish:
+             .readFailed, .passphraseTooLong, .severalIdentities, .checkDidNotFinish:
             return nil
         }
     }

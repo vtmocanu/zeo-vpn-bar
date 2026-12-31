@@ -99,14 +99,14 @@ enum SetupChoice: CaseIterable, Sendable {
 
     /// The reason stands next to the choice, so that nobody looks for the
     /// certificate import where macOS does not support it.
-    func text(importsCertificates: Bool) -> String {
+    func text(importsCertificates: Bool, importsOpenVPN: Bool = false) -> String {
         switch self {
         case .globalProtect: return "Portal or gateway, password and second factor"
         case .anyConnect:
             return importsCertificates
                 ? "Password or a client certificate file"
                 : "Password. Importing a client certificate needs macOS 15 or newer."
-        case .openVPN: return "Not available yet"
+        case .openVPN: return importsOpenVPN ? "An .ovpn file from your administrator" : "Not available yet"
         }
     }
 }

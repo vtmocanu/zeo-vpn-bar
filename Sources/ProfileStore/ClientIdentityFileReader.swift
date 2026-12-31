@@ -2,6 +2,15 @@ import Darwin
 import Foundation
 import VPNCore
 
+/// Reads the files of an OpenVPN import.
+public enum OpenVPNFileReader {
+    /// Reads a file that the user chose for an import, by the rules of
+    /// ``ClientIdentityFileReader``.
+    public static func read(at url: URL, maximumBytes: Int) throws -> SecretBytes {
+        try ClientIdentityFileReader.read(at: url, cap: maximumBytes)
+    }
+}
+
 /// Reads a client identity file (an encrypted PKCS#12 copy) into move-only
 /// storage, for import and for the connect-time read.
 ///
@@ -15,7 +24,7 @@ enum ClientIdentityFileReader {
     private static let chunkBytes = 4_096
 
     /// Reads a file named by path: an import source the user chose.
-    static func read(at url: URL) throws -> SecretBytes {
+    static func read(at url: URL, cap: Int = ClientIdentityContract.maximumFileBytes) throws -> SecretBytes {
         let fd = url.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else {
                 errno = EINVAL
@@ -25,7 +34,7 @@ enum ClientIdentityFileReader {
         }
         let file = try checked(openResult: fd, openError: errno)
         defer { close(file) }
-        return try read(file)
+        return try read(file, cap: cap)
     }
 
     /// Reads `name` inside `directory`, opened as in ``open(inDirectory:name:)``.
@@ -113,8 +122,7 @@ enum ClientIdentityFileReader {
 
     /// Reads an open file from its current position to its end. The caller
     /// keeps the descriptor.
-    static func read(_ fd: Int32) throws -> SecretBytes {
-        let cap = ClientIdentityContract.maximumFileBytes
+    static func read(_ fd: Int32, cap: Int = ClientIdentityContract.maximumFileBytes) throws -> SecretBytes {
         var builder: SecretBytesBuilder
         do {
             builder = try SecretBytesBuilder(capacity: cap)

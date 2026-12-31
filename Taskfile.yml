@@ -21,7 +21,7 @@
 # - No sources, generates, or status on any target. A fingerprinted target
 #   prints "up to date" and runs nothing, which reads like a pass.
 #   deps:openconnect keeps its cache check in Scripts/build-openconnect.sh,
-#   which names the cached stack it reuses.
+#   which names the cached stack it reuses, and deps:openvpn does the same.
 # - No dotenv and no dynamic (sh) vars: nothing from a local env file reaches
 #   a gate, and listing targets runs no shell. User-supplied scalar arguments
 #   use shellQuote before command interpolation.
@@ -81,6 +81,7 @@ tasks:
       - task: build
       - task: build:release
       - task: test
+      - task: test:openvpn-runner
       - task: check:move-only-secrets
       - task: check:forged-removal
       - task: build:live-xpc
@@ -120,6 +121,20 @@ tasks:
     desc: Build or reuse the pinned OpenConnect stack (about 10 minutes uncached, about a second cached)
     cmds:
       - Scripts/build-openconnect.sh
+
+  deps:openvpn:
+    desc: Build or reuse the pinned OpenVPN stack (about 3 minutes uncached, about a second cached)
+    cmds:
+      - Scripts/build-openvpn.sh
+
+  test:openvpn-runner:
+    desc: Run the tests of the OpenVPN runner, which no app contains yet, against a server on this Mac
+    cmds:
+      - task: deps:openvpn
+      - |
+        set -eu
+        server="$(Packages/OpenVPNRunner/TestServer/build.sh)"
+        ZEO_OPENVPN_TEST_SERVER="$server" swift test --package-path Packages/OpenVPNRunner
 
   test:
     desc: Run the unit tests
@@ -391,7 +406,7 @@ tasks:
       - Scripts/scan-secrets.sh
 
   scan:deps:
-    desc: Scan the pinned OpenConnect stack for published CVEs with grype, with its own controls (CI only; not in gate)
+    desc: Scan the pinned OpenConnect and OpenVPN stacks for published CVEs with grype, with its own controls (CI only; not in gate)
     cmds:
       - Scripts/scan-deps.sh
 

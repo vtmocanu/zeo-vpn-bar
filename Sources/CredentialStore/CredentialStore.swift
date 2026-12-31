@@ -211,6 +211,25 @@ public actor CredentialStore {
         persistenceWarnings.remove(key)
     }
 
+    // MARK: Imported keys
+
+    /// Saves a key of an imported OpenVPN profile and reads it back. A new
+    /// import has new slots, so this never replaces the key that is in use.
+    public func saveOpenVPNKey(
+        profileID: ProfileID, slotID: CredentialSlotID, binding: CredentialBinding, secret: borrowing SecretBytes
+    ) throws {
+        let key = CredentialItemKey(profileID: profileID, slotID: slotID)
+        try backend.add(key, secret: secret, binding: binding)
+        guard case .found(let stored) = try backend.copy(key, for: binding),
+              stored.withUnsafeBytes({ stored in secret.withUnsafeBytes { stored.elementsEqual($0) } })
+        else { throw CredentialStoreError.keychainFailure(status: errSecInternalError) }
+    }
+
+    /// The slots of a profile that hold a key of any import.
+    public func openVPNKeySlots(profileID: ProfileID) throws -> [CredentialSlotID] {
+        try backend.slots(forProfile: profileID).filter(OpenVPNKey.isKey)
+    }
+
     // MARK: Forget and delete
 
     /// Requests deletion of one (profile, slot) item, used by Forget and

@@ -66,6 +66,16 @@ public struct ProfileStorePaths: Sendable {
         identitiesDirectory.appendingPathComponent(id.rawValue, isDirectory: false)
     }
 
+    /// The owner-only directory (0700) of the settings of imported OpenVPN
+    /// profiles: one 0600 file per profile, named by its ID.
+    var openVPNDirectory: URL {
+        storeDirectory.appendingPathComponent("openvpn", isDirectory: true)
+    }
+
+    func openVPNFile(_ profile: ProfileID) -> URL {
+        openVPNDirectory.appendingPathComponent(profile.rawValue, isDirectory: false)
+    }
+
     /// A timestamped quarantine location for a corrupt original preserved by a
     /// restore (never overwritten, never moved).
     func quarantineURL(timestamp: String) -> URL {

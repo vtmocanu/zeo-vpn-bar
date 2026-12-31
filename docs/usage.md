@@ -34,7 +34,7 @@ Clicking the icon opens a popover:
 Without profiles, the main window shows "Set up Zeo VPN Bar" with three steps, each with its real state:
 
 1. **Install the helper.** Offers what the helper's status allows, such as Install Helper… or Open System Settings. After you approve the helper in System Settings, return to the app or choose Check Again. A build without the helper says so.
-2. **Add your first VPN.** Choose GlobalProtect or AnyConnect compatible to open the editor with that protocol. OpenVPN file is not available yet. You can do this before the helper is ready.
+2. **Add your first VPN.** Choose GlobalProtect or AnyConnect compatible to open the editor with that protocol. OpenVPN file is not available yet, except in a build with the [import of OpenVPN files](#openvpn-files). You can do this before the helper is ready.
 3. **Connect from the menu bar.** Use the profile's switch in the popover.
 
 The page ends when the first profile is saved. It comes back when you delete the last profile, once that deletion's cleanup is finished.
@@ -93,6 +93,26 @@ move from your own setup to Zeo, see
 Diagnostics show the current attempt's bounded lines and clear when it ends.
 Those paths are verified in the separate [local lane](verification.md);
 the current Development app does not provide the helper needed to reach them.
+
+### OpenVPN files
+
+Only a build that defines `ZEOVPN_OPENVPN` has this import, and no normal build does yet. It saves an OpenVPN file as a profile. **Such a profile cannot connect yet**: the engine is not part of the app, and the profile says "OpenVPN engine not installed".
+
+Choose "Import OpenVPN File…" below the profile list, or "OpenVPN file" on the setup page. In such a build the editor of a new profile no longer offers OpenVPN, because an OpenVPN profile comes only from a file. If the file names other files, such as a certificate or a key, the window asks for each of them; the app opens none by itself. A PKCS#12 file (`pkcs12`) also needs its passphrase, and macOS 15 or later. If the OpenVPN file has no `ca`, the other certificates in the PKCS#12 file decide which server is accepted, and the window names them.
+
+Before anything is saved, the window shows:
+
+- the servers, with port and UDP or TCP, and what the sign-in needs;
+- your certificate and when it expires;
+- the networks and names that the file sends through the VPN, and its DNS servers;
+- what is not applied, for example sending all traffic through the VPN, and what is not needed;
+- a warning if the server uses old settings, such as compression or AES-CBC without negotiation.
+
+A file is refused as a whole, and nothing is saved, if it has something the app does not allow, does not know or cannot check. Each reason names the line or the option. Examples are options that start a program, broken encryption, a server with an IPv6 address, and a PKCS#12 file inside the OpenVPN file. The limits are 64 KB, 2,000 lines and 16 servers.
+
+Save puts the private key and the TLS key into your Keychain. The file still contains them, so delete it if you do not need it. A username and password in the file are not taken.
+
+The servers of such a profile change only with a new import, on the profile's page: "Import New File…". If a part of an import is missing or damaged, or if its servers were changed by an older version of the app, the page says so and offers the next step. After a restore of the profiles from a backup, a deleted OpenVPN profile can come back without its key; import a file for it again. Deleting the profile also deletes its keys.
 
 ## Signing in from the popover
 

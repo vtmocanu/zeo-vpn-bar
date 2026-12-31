@@ -117,12 +117,14 @@ extension AppModel {
             pendingDeletions = []
             profilesWithLeaseRecords = []
             profileReadiness = [:]
+            openVPNStates = [:]
             connectionDetails = [:]
             await reloadCertificateDetails()
             settleReadiness()
             return
         }
         await reloadCatalog()
+        await reloadOpenVPN()
         await reloadCertificateDetails()
         await reloadCleanupLists()
         await reloadCredentialSlots()
@@ -470,6 +472,7 @@ extension AppModel {
         } catch {
             profileMessages[id] = .unexpected
         }
+        await removeOpenVPNLeftovers()
         await reloadLists()
         endControlDeletion(id)
         applyNotificationCertificates()
