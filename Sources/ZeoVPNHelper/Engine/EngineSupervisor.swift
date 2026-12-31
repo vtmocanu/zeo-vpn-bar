@@ -1185,7 +1185,9 @@ final class EngineSupervisor: @unchecked Sendable {
     /// `routeCheckInterval` until it ends, inside the network section, so no
     /// takeover, release or reconnect overlaps a read. A route that a new
     /// local network holds is taken out first, and comes back when that
-    /// network is gone. A loss is never
+    /// network is gone. The protections follow the Mac to another router,
+    /// also while the transport reconnects: it needs them to get through.
+    /// A loss of a split route is never
     /// repaired: the attempt ends as after a changed route policy, and its
     /// teardown removes the resolver, guards and protections as always.
     private func watchRoutes(of engine: SupervisedEngine, ledger: any EngineLeaseLedger) {
@@ -1196,6 +1198,7 @@ final class EngineSupervisor: @unchecked Sendable {
             case .skipped: break
             case .due: checkRoutes(of: engine, ledger: ledger)
             }
+            followNetwork(beside: engine, ledger: ledger)
             watchRoutes(of: engine, ledger: ledger)
         }
     }
@@ -1213,6 +1216,24 @@ final class EngineSupervisor: @unchecked Sendable {
                 engine.recordRestored(restorable.subtracting(table.lease(engine.leaseID)?.withheld ?? []))
             }
             if restored.unproven, engine.claimEnd(unproven: restored.report.leftOut ?? .routesUnverified) { engine.killChild(processes) }
+        }
+    }
+
+    /// Points the protections of every VPN at the Mac's present way out, in a
+    /// transaction of its own. `engine` only gives the moment: the other
+    /// VPNs' looks find nothing left to do.
+    private func followNetwork(beside engine: SupervisedEngine, ledger: any EngineLeaseLedger) {
+        let routes = environment.routes, processes = environment.processes, snapshot = environment.networkSnapshot
+        _ = network.withSection { table in
+            guard engine.routeCheck != .over, let lease = table.lease(engine.leaseID), lease.attemptID == engine.attemptID,
+                  let tunnels = helperTunnels(table, ownIndex: lease.tunnelIndex, ownUnit: engine.currentReservation?.interfaceUnit ?? -1,
+                                              ledger: ledger) else { return }
+            let facts = NetworkOwnership.ReleaseFacts(ledger: ledger, routes: routes, snapshot: snapshot, repointsEnabled: network.repointsEnabled)
+            let followed = table.follow(facts: facts, helperTunnels: tunnels, observer: .init(leaseID: engine.leaseID, attemptID: engine.attemptID))
+            if let holder = followed.unresolvedHolder { ledger.markCleanupPending(leaseID: holder.leaseID, attemptID: holder.attemptID) }
+            guard !followed.unproven.isEmpty else { return }
+            let affected = lock.withLock { engines.values.filter { followed.unproven.contains($0.leaseID) } }
+            for engine in affected where engine.claimEnd(unproven: .routesUnverified) { engine.killChild(processes) }
         }
     }
 
@@ -2035,6 +2056,16 @@ final class EngineSupervisor: @unchecked Sendable {
             let instant = now()
             return instant < deadline && !standing.hasEnded(at: instant)
         }
+        /// Why the start did not go on. An approval that was taken back after
+        /// it was read here can have come before the proposal was there to
+        /// reopen: then it waits for the user now, with the reason.
+        func interrupted() -> DNSStart {
+            guard authorization.isPilot, stands() else { return .skipped(nil) }
+            let fresh = readApprovals()
+            guard DNSAuthorization.bind(fresh, uid: uid, subject: authorizationSubject, now: wall(), at: now()) == nil else { return .skipped(nil) }
+            if start == nil { engine.reopenDNSProposal() }
+            return .skipped(fresh.hold(wanted: authorizationSubject.pilotSubject, uid: uid))
+        }
         // Each guard would also take its server's healthy path from the pushed
         // route, so the servers' own host routes, and those of partners only
         // this tunnel carries, come first.
@@ -2044,7 +2075,7 @@ final class EngineSupervisor: @unchecked Sendable {
         switch DNSServerRoutes.install(pinned, servers: carried, tunnelIndex: tunnelIndex,
                                        heldKeys: Set(owned.tunnelRoutes.map(\.route.prefix) + journaled), table: table, proceed: proceed) {
         case .ready: break
-        case .interrupted: lifecycle.closeSession(); return .skipped(nil)
+        case .interrupted: lifecycle.closeSession(); return interrupted()
         case .failed: lifecycle.closeSession(); return .failed
         case .unresolved(let left): lifecycle.closeSession(); return .hardFailure(left)
         }
@@ -2078,7 +2109,7 @@ final class EngineSupervisor: @unchecked Sendable {
         case .dnsFailed(.interrupted) where lifecycle.record == nil && hostRoutesLost:
             return end(.failed)
         case .dnsFailed(.interrupted) where lifecycle.record == nil:
-            return end(.skipped(nil))
+            return end(interrupted())
         case .dnsFailed where lifecycle.record == nil:
             return end(.hardFailure([]))
         default:

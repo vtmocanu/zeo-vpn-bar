@@ -500,6 +500,7 @@ do {
         // It sends nothing, so it takes no quiescence policy.
         else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "network-leave-out" { selection = .leaveOut }
         else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "network-local-range" { selection = .localRange }
+        else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "network-router-change" { selection = .routerChange }
         else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "network-silent-vpn" { selection = .silentVPN }
         else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "names-while-connected" { selection = .namesWhileConnected }
         else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "names-approved" { selection = .namesApproved }

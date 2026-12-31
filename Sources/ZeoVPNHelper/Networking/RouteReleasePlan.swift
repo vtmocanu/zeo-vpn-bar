@@ -30,8 +30,10 @@ enum RouteReleasePlan {
     }
 
     struct Input: Sendable {
-        let releasing: LeaseID
-        let releasedTunnelIndex: UInt32
+        /// Nil: no lease leaves, and the plan only says what the protections
+        /// need now (`NetworkOwnership.Table.follow`).
+        let releasing: LeaseID?
+        let releasedTunnelIndex: UInt32?
         /// Every live lease before the release, in connection order, the
         /// releasing one included.
         let leases: [RouteSlicePlan.LiveLease]
@@ -171,7 +173,7 @@ enum RouteReleasePlan {
         let ids = leases.map(\.leaseID)
         let rank = Dictionary(ids.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
         let remainingIDs = input.remaining.map(\.leaseID)
-        guard rank.count == ids.count, leases.count + 1 == input.leases.count,
+        guard rank.count == ids.count, leases.count + (input.releasing == nil ? 0 : 1) == input.leases.count,
               Set(remainingIDs).count == remainingIDs.count, remainingIDs.allSatisfy({ rank[$0] != nil }),
               zip(remainingIDs, remainingIDs.dropFirst()).allSatisfy({ rank[$0.0]! < rank[$0.1]! }),
               !input.remaining.contains(where: { $0.tunnelIndex == input.releasedTunnelIndex }),
@@ -258,9 +260,9 @@ enum RouteReleasePlan {
             // A record kept on possible coverage may have no covering lease:
             // the earliest live lease holds it; with none left it stays under
             // the releasing engine, whose record then cannot be cleared.
-            if holder == input.releasing,
+            if let releasing = input.releasing, holder == releasing,
                let next = RouteSlicePlan.holder(for: address, references: references, leases: leases) ?? leases.first?.leaseID {
-                transfers.append(.init(record: existing.record, from: input.releasing, to: next))
+                transfers.append(.init(record: existing.record, from: releasing, to: next))
                 holder = next
             }
             let kept = Retained(record: existing.record, holder: holder, references: references)

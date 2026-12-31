@@ -217,7 +217,9 @@ As built (2026-12-31); the first design had listeners for routing-socket and dyn
 - Any other split route of the VPN that is gone or replaced ends it, and so do two unreadable reads in a row. Nothing is repaired. The host route of a DNS server is not a split route: losing only that withdraws DNS, see the next point.
 - A VPN with DNS in place has its approval, resolver entry, guards and host routes checked again every 15 s. A failed check withdraws its DNS and keeps the VPN up.
 - The helper has no sleep or wake hook. The app has one, and it also watches whether there is a network.
-- Not built: a change of the main network by itself does not re-point a protection route, as M5's acceptance asks. That happens only while a VPN connects or leaves. It matters where a VPN's route covers a VPN gateway, its own included, or a DNS server of the system; only then is there a protection route.
+- Every look, also during a transport reconnect, compares the protection routes of all VPNs with the way out the Mac has now (written 2026-12-31, not run on a real change of network). A standing one is changed in place to the new router. One that went with the old network is added again. A new system resolver gets its route before the route of one that is no longer used is deleted. Without a single usable next hop nothing is written, and the next look decides again. Another program's route at the address is left alone.
+- A write that is proven not to have happened is tried again at the next look. One whose result is not known ends the VPNs that need that route, as `routesUnverified`. The same happens when the kernel routes a protected address into a tunnel at two looks of the same VPN although the Mac has another way to it, whatever the cause. A route scoped to an interface is no such way: neither the VPN's own connection nor a protection route can use it. No answer from the kernel counts the same. The host route that the helper added for a VPN's own DNS server is meant and does not count. Without any other way the VPNs stay: nothing of theirs gets out either.
+- Known limits: when the address lies inside the new local network, a route that still stands is not changed, because a change of the gateway's kind is not proven in place; that VPN may then have to end. The same holds from one local network to another that both hold the address: if macOS keeps the old route, a DNS server of the Mac is asked on the old interface until the VPN disconnects. IPv6 routes are not changed in place either. Between the loss of a protection route and the next look, up to 5 s (10 s when it cannot be put back and the VPN ends), its address can be routed into a tunnel. Whether macOS removes the route when a network goes is measured by the root case `network-router-change` (not yet run). After a delete or change whose result is not known, no protection is followed until the VPN that holds its record is disconnected. Another program's tunnel counts as a way out, as it does at a connect. When a gateway itself pushes the host route of its DNS server and the Mac later uses the same DNS server, that VPN ends.
 
 ### Wire (PrivilegedIPC, codec, HelperClient)
 
@@ -1205,8 +1207,8 @@ second look that finds the same network on the same interface:
 - While a part of the VPN may be outside the tunnel, a notification and a
   line in the profile's popover row say so. The report lists those ranges
   before all others, so a full list cannot hide them all.
-- Not done: re-pointing protection routes, new system resolvers,
-  IPv6 on a real interface.
+- Not done: IPv6 on a real interface. Protection routes and new system
+  resolvers are followed since 2026-12-31 ("Network monitor"), not run yet.
 
 **Run C rerun (2026-12-02, `daa2ece`): passed** with lane exit 0, every case
 passing (pass record `s7-and-m2-cases-and-owned-resource-cleanup`), including
