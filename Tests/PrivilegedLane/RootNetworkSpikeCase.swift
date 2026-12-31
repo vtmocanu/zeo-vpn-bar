@@ -424,25 +424,36 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
         _ = try c.store().add(slot: 1, value: .dns(NetworkSpikeSelectionPlan.nested()), channel: channel)
         Thread.sleep(forTimeInterval: 0.3)
         func control(_ name: NetworkSpikeLookupName, _ variant: NetworkSpikeVariant, _ wanted: NetworkSpikeLookupOutcome) throws {
-            let found = try c.lookup(name, variant: variant, seconds: 10)
-            c.prerequisitesMet = c.prerequisitesMet && c.lastLookupValid && found.outcome == wanted
+            // macOS asks a new resolver questions of its own, which spoil a
+            // window. Only such a window is asked again, at most twice, with a
+            // fresh name; a clean window with another answer is a failed control.
+            var held = false
+            for _ in 0..<3 {
+                let found = try c.lookup(name, variant: variant, seconds: 5)
+                held = c.lastLookupValid && found.outcome == wanted
+                if c.lastLookupValid || !c.prerequisitesMet { break }
+            }
+            c.prerequisitesMet = c.prerequisitesMet && held
         }
         try control(.base, .seed, .firstAnswer)
         try control(.nested, .matchControl, .secondAnswer)
         // Without SearchDomains first: what the key changes is the difference.
         // Every lookup has a fresh name, so no cached answer counts.
-        _ = try c.lookup(.short, variant: .searchOmitted, seconds: 20)
+        _ = try c.lookup(.short, variant: .searchOmitted, seconds: 10)
         _ = try c.lookup(.unmatchedRelative, variant: .searchOmittedOutside, seconds: 5)
+        _ = try c.lookup(.unmatched, variant: .searchOmittedAbsolute, seconds: 5)
         let searching = try NetworkSpikeSelectionPlan.searching()
         _ = try store.replace(previous: primary.0, old: primary.1, value: .dns(searching), channel: channel)
         try c.publication(searching)
         Thread.sleep(forTimeInterval: 0.3)
         try control(.base, .searchControl, .firstAnswer)
         try control(.nested, .searchNestedControl, .secondAnswer)
-        _ = try c.lookup(.short, seconds: 20)
+        _ = try c.lookup(.short, seconds: 10)
         // Names outside both domains, one that may still be searched and one
-        // that may not. The fixture answers neither: a question with a search
-        // domain added is counted as refused, with the name's nonce.
+        // that may not. No resolver of this case is for them as they are. The
+        // fixture answers every name below its zone, also one that arrives
+        // without a search domain. So a question for the relative name is
+        // consistent with a search when the absolute one, asked next, brings none.
         _ = try c.lookup(.unmatchedRelative, variant: .searchExplicitOutside, seconds: 5)
         _ = try c.lookup(.unmatched, variant: .searchExplicitAbsolute, seconds: 5)
     } else if id == .implicitSearch || id == .emptySearch {
