@@ -746,7 +746,7 @@ private final class DNSFixture: @unchecked Sendable {
     let fixture: EngineFixture
 
     init(alsoRendered: [String] = [], body: ((String) -> String)? = nil, reapTimeout: Duration? = nil, withholdKill: Bool = false,
-         routeCheckInterval: Duration? = nil, networkApplyTimeout: Duration? = nil) throws {
+         routeCheckInterval: Duration? = nil, networkApplyTimeout: Duration? = nil, scheduler: (any EngineScheduler)? = nil) throws {
         directory = TestFolders.run.appendingPathComponent("zeo-dns-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         let added = alsoRendered.enumerated().map { index, name in
@@ -794,6 +794,7 @@ private final class DNSFixture: @unchecked Sendable {
         let offset = clockOffset, onNow = self.onNow, wallOffset = self.wallOffset
         fixture = try EngineFixture(configure: { environment in
             if let routeCheckInterval { environment.routeCheckInterval = routeCheckInterval }
+            if let scheduler { environment.scheduler = scheduler }
             environment.now = {
                 onNow.value?()
                 return ContinuousClock.now + offset.value
@@ -2554,6 +2555,25 @@ struct RouteSliceNamesWhileConnectedTests {
         #expect(await eventually { rig.status(lease)?.engineState == .exited })
         #expect(await eventually { (try? rig.fixture.journalEngine(lease)) == .some(nil) })
         #expect(rig.status(lease)?.network?.dnsLastStart == nil && adds(rig) == 0 && rig.table.installs == 0)
+    }
+
+    @Test("a start that gets its turn only after its engine is gone keeps the helper from ending until then")
+    func outlivesItsEngine() async throws {
+        let scheduler = HoldingScheduler(), rig = try DNSFixture(scheduler: scheduler), supervisor = rig.fixture.supervisor
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        let digest = try waiting(rig, lease)
+        scheduler.hold()
+        #expect(approve(rig, lease, digest) == .starting)
+        scheduler.letPass()
+        #expect(scheduler.heldCount == 1)
+        _ = rig.fixture.stop(lease, profileA, attempt(1))
+        #expect(await eventually { rig.status(lease)?.engineState == .exited && (try? rig.fixture.journalEngine(lease)) == .some(nil) })
+        // Long enough for whatever else the teardown still had to do.
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!supervisor.isIdle)
+        scheduler.release()
+        #expect(await eventually { supervisor.isIdle })
+        #expect(adds(rig) == 0 && rig.table.installs == 0 && rig.serverHostAdds == 0)
     }
 
     @Test("a stop during the start, before its first write or after its last: nothing stays, and no end is told", arguments: [false, true])

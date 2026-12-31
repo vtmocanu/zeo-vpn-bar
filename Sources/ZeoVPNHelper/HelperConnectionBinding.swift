@@ -32,10 +32,15 @@ public enum HelperConnectionBinding {
 final class HelperConnectionExport: NSObject, PrivilegedIPCService {
     private let router: HelperRequestRouter
     private let requests: ConnectionRequests?
+    /// Runs its argument once what was sent before it has left the helper. That
+    /// is no promise that the app has read it.
+    private let whenSent: (@escaping @Sendable () -> Void) -> Void
 
-    init(router: HelperRequestRouter, requests: ConnectionRequests? = nil) {
+    init(router: HelperRequestRouter, requests: ConnectionRequests? = nil,
+         whenSent: @escaping (@escaping @Sendable () -> Void) -> Void = HelperConnectionExport.afterTheReply) {
         self.router = router
         self.requests = requests
+        self.whenSent = whenSent
         super.init()
     }
 
@@ -51,9 +56,12 @@ final class HelperConnectionExport: NSObject, PrivilegedIPCService {
         let (data, error) = router.handle(request)
         reply(data, error)
         requests.answered(entry)
-        guard let connection = NSXPCConnection.current() else { return requests.sent(entry) }
-        // Runs once what was sent before it has left the helper. That is no
-        // promise that the app has read it.
-        connection.scheduleSendBarrierBlock { requests.sent(entry) }
+        whenSent { requests.sent(entry) }
+    }
+
+    /// Only for a call that a connection makes; without one nothing is waited for.
+    static func afterTheReply(_ work: @escaping @Sendable () -> Void) {
+        guard let connection = NSXPCConnection.current() else { return work() }
+        connection.scheduleSendBarrierBlock(work)
     }
 }

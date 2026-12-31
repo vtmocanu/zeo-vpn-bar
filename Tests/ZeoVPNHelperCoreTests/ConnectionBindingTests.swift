@@ -436,7 +436,20 @@ struct CountedRequestTests {
         #expect(await eventually(timeout: .seconds(50)) { !hasOpenRequest(gate) })
     }
 
-    @Test("a request goes on counting when its app is gone, until it has been handled", .timeLimit(.minutes(1)))
+    @Test("a request counts until its reply has left, not only until it was given")
+    func untilSent() {
+        let gate = OpenRequestGate(), answers = Locked(0), sent = Locked<(@Sendable () -> Void)?>(nil)
+        let export = HelperConnectionExport(router: HelperRequestRouter(), requests: ConnectionRequests(gate: gate)) { sent.set($0) }
+        export.perform(negotiateFrame()) { _, _ in answers.update { $0 += 1 } }
+        #expect(answers.value == 1 && hasOpenRequest(gate))
+        sent.value?()
+        #expect(!hasOpenRequest(gate))
+    }
+
+    /// The handler holds the router's lock, which the end of the connection
+    /// waits for. So here the end always comes second; the other order is in
+    /// `endedWhileHandled`.
+    @Test("a request whose app goes away while it is handled is counted down in the end", .timeLimit(.minutes(1)))
     func appGone() async throws {
         let gate = OpenRequestGate(), health = WaitingHealth()
         let server = BindingListener(gate: gate) { HelperRequestRouter(healthProvider: health) }
@@ -446,7 +459,6 @@ struct CountedRequestTests {
         async let reply = perform(client, Self.healthFrame())
         let isInside = await eventually(timeout: .seconds(50)) { health.inside.value == 1 }
         client.invalidate()
-        try? await Task.sleep(for: .milliseconds(200))
         let counts = hasOpenRequest(gate)
         health.release.signal()
         #expect(isInside && counts)

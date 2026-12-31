@@ -584,27 +584,31 @@ struct TestScheduler: EngineScheduler {
 }
 
 /// Keeps back the work that was handed over since `hold`, until `release`.
+/// After `letPass`, later work runs and the work held so far still waits.
 final class HoldingScheduler: EngineScheduler, @unchecked Sendable {
     private let lock = NSLock()
-    private var held: [@Sendable () -> Void]?
+    private var held: [@Sendable () -> Void] = []
+    private var isHolding = false
 
-    func hold() { lock.withLock { held = [] } }
+    func hold() { lock.withLock { isHolding = true } }
+    func letPass() { lock.withLock { isHolding = false } }
 
-    var heldCount: Int { lock.withLock { held?.count ?? 0 } }
+    var heldCount: Int { lock.withLock { held.count } }
 
     /// Does the work before it returns.
     func release() {
         let work = lock.withLock {
-            defer { held = nil }
-            return held ?? []
+            isHolding = false
+            defer { held = [] }
+            return held
         }
         for item in work { item() }
     }
 
     func run(_ work: @escaping @Sendable () -> Void) {
         let isHeld = lock.withLock {
-            held?.append(work)
-            return held != nil
+            if isHolding { held.append(work) }
+            return isHolding
         }
         if !isHeld { TestScheduler().run(work) }
     }

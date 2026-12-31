@@ -621,7 +621,8 @@ final class EngineSupervisor: @unchecked Sendable {
             guard recovering.isEmpty, engines.values.allSatisfy(\.isExited), routeSliceEngines.isEmpty,
                   previousHelperEngines.isEmpty, parkedGenerations.isEmpty, releasingGenerations == 0 else { return false }
             #if ZEOVPN_ROUTE_SLICE
-            return dnsDrivers.isEmpty
+            // A start of names can come to its turn after its engine is gone.
+            return dnsDrivers.isEmpty && namesStarts.isEmpty
             #else
             return true
             #endif
