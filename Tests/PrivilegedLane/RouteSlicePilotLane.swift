@@ -489,13 +489,15 @@ func rootRouteSlicePilotApproval() throws -> RootRouteSliceJourney {
 /// nothing in place. Then the agent gives the user's yes as the app does, and
 /// the names must come into place on the same connection: the same process,
 /// tunnel and include, the one key, the guard and both host routes. The time
-/// from the yes is measured. A disconnect leaves nothing.
+/// from the signal to the agent is measured. A disconnect leaves no key, guard,
+/// route or engine. The approval itself is meant to stay after a disconnect: it
+/// is in the run's own helper store, and goes with the run's files.
 ///
 /// It shows the system's own state, not that a program's lookup was answered.
 func rootRouteSliceNamesWhileConnected() throws -> RootRouteSliceJourney {
     let name = "names-while-connected"
     let baseline = try RootPilotBaseline(), recorder = RouteSliceStatusRecorder(), approval = RootAgentApproval()
-    var journey = pilotJourney(name, "approved-names-in-place-on-the-same-connection-and-nothing-left-after-it",
+    var journey = pilotJourney(name, "approved-names-in-place-on-the-same-connection-and-their-system-state-gone-after-it",
                                approved: false, baseline: baseline, recorder: recorder) { _, interface, root, pid, uid in
         guard let held = recorder.report(for: interface, until: .now.advanced(by: .seconds(30)), where: { $0.dnsProposal != nil }),
               held.dns == .publicationHeld, held.dnsHold == .notApproved, let proposal = held.dnsProposal else {
@@ -513,7 +515,7 @@ func rootRouteSliceNamesWhileConnected() throws -> RootRouteSliceJourney {
         let start = ContinuousClock.now
         try send()
         let (_, tunnel) = try baseline.requireConfigured(recorder, root: root, interface: interface, pid: pid, uid: uid)
-        report(name + "-timing", "measured", "configured-within-ms-\(RouteSliceStatusRecorder.milliseconds(start.duration(to: .now)))")
+        report(name + "-timing", "measured", "signal-to-configured-ms-\(RouteSliceStatusRecorder.milliseconds(start.duration(to: .now)))")
         guard tunnel == index, POSIXEngineProcesses().inspect(pid)?.identity == before.identity else { throw rootDNSFailure(.tunnelLost) }
         guard recorder.report(for: interface, until: .now.advanced(by: .seconds(5)), where: {
             $0.dnsLastStart == .init(digest: proposal, end: .configured) && $0.dnsProposal == nil && $0.dnsHold == nil && $0.dns == .configured
