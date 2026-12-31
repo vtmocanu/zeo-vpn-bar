@@ -104,6 +104,19 @@ struct PKCS12ValidationTests {
         #expect(identityFiles(files).isEmpty)
     }
 
+    /// macOS can say the same as for a wrong passphrase, so the texts of the app
+    /// name both causes. The changed byte is in the part that the file's own
+    /// check value covers.
+    @Test
+    func aDamagedFileIsRefusedWithTheRightPassphrase() throws {
+        var bytes = Array(ClientIdentityFixtures.withIdentity)
+        bytes[bytes.count / 2] ^= 0xFF
+        let contents = SecretBytes(copying: bytes)
+        #expect(throws: ClientIdentityError.wrongPassphrase) {
+            try PKCS12Validation.validate(contents, passphrase: fixturePassphrase())
+        }
+    }
+
     @Test
     func bytesThatAreNotPKCS12AreRefused() throws {
         let contents = SecretBytes(copying: Array("-----BEGIN CERTIFICATE-----\n".utf8))

@@ -163,11 +163,12 @@ struct StatusCardDisplayTests {
         let offered = try Self.card(failed, .connect, offersReplacement: true)
         #expect(offered.actions == [.replaceSavedCredential, .tryAgain])
         #expect(offered.body == [
-            "The certificate passphrase is wrong: it does not open this profile's client certificate.", "Replace the saved passphrase.",
+            "The passphrase does not open this profile's client certificate.",
+            "Replace the saved passphrase. If it is right, the file may be damaged: import the certificate again.",
         ])
         let other = try Self.card(failed, .connect)
         #expect(other.title == "Connection failed" && other.actions == [.tryAgain])
-        #expect(other.body.last == "Check the certificate passphrase, then try again.")
+        #expect(other.body.last?.hasPrefix("Check the certificate passphrase, then try again.") == true)
     }
 
     // MARK: Failure copy

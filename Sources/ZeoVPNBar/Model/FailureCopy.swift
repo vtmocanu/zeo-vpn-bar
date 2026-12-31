@@ -79,8 +79,9 @@ struct FailureCopy: Equatable, Sendable {
             self.init("The client certificate could not be used.", "Choose Edit to check or import it again.")
         case .certificatePassphrase:
             self.init(
-                "The certificate passphrase is wrong: it does not open this profile's client certificate.",
-                offersReplacement ? "Replace the saved passphrase." : "Check the certificate passphrase, then try again."
+                "The passphrase does not open this profile's client certificate.",
+                (offersReplacement ? "Replace the saved passphrase." : "Check the certificate passphrase, then try again.")
+                    + " If it is right, the file may be damaged: import the certificate again."
             )
         case .launchFailed:
             self.init("The VPN engine could not be started.", Self.tryAgain)
