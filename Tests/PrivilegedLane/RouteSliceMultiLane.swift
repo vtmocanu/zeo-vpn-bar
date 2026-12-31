@@ -232,7 +232,7 @@ func rootRouteSliceMultiJourney(
     let resources = try RootResources()
     let participants = try members.map { RootRouteSliceParticipant(member: $0, files: try owner.history.withholdingOnError { try RootLaneFiles(identity: invoking) }) }
     let helperFiles = participants[0].files
-    let environment = RootRuntimeEnvironment(runner: runner, root: helperFiles.path, resources: resources, routeSlice: true,
+    let environment = RootRuntimeEnvironment(runner: runner, root: helperFiles.path, resources: resources,
                                              extraResolvers: extraResolvers, fixtureDNS: members.contains { $0.connections != nil })
     var coordinator: LeaseCoordinator?
     func cleanUpOnce() throws {

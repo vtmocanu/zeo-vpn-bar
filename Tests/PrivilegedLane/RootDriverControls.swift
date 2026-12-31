@@ -15,13 +15,13 @@ func rootDriverControls() throws {
         do { _ = try RootDriverSetup.decode(JSONSerialization.data(withJSONObject: invalid)); throw LaneMessageError.ioFailure }
         catch LaneMessageError.malformedHeader {}
     }
-    // Fixture DNS (M3 D3c): only `true`, only beside the route seams.
-    for extra in [["fixtureDNS": true], ["routeSlice": true, "fixtureDNS": false]] as [[String: Any]] {
+    // Fixture DNS (M3 D3c): only `true`.
+    for extra in [["fixtureDNS": false], ["routeSlice": true]] as [[String: Any]] {
         let invalid = fields.merging(extra) { $1 }
         do { _ = try RootDriverSetup.decode(JSONSerialization.data(withJSONObject: invalid)); throw LaneMessageError.ioFailure }
         catch LaneMessageError.malformedHeader {}
     }
-    let dnsSetup = try JSONSerialization.data(withJSONObject: fields.merging(["routeSlice": true, "fixtureDNS": true]) { $1 })
+    let dnsSetup = try JSONSerialization.data(withJSONObject: fields.merging(["fixtureDNS": true]) { $1 })
     guard try RootDriverSetup.decode(dnsSetup).fixtureDNS == true else { throw LaneMessageError.ioFailure }
     let snapshot = RootDriverSnapshot(p: 123, u: 34000, s: 1, m: 2, t: 256, l: "00000000-0000-4000-8000-000000000009")
     let bytes = try JSONEncoder().encode(snapshot)

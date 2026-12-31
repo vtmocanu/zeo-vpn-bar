@@ -300,6 +300,8 @@ func selfTest() async throws {
     try await control("route-parser-controls") { try LaneRoutes.selfTest() }
     try await control("route-delta-controls") { try LaneRoutes.deltaControls() }
     try await control("ipv6-attach-controls") { try LaneRoutes.attachControls() }
+    try await control("only-host-rows-controls") { try LaneRoutes.onlyHostRowsControls() }
+    try await control("network-seam-controls") { try RootRuntimeEnvironment.selfTest() }
     try await control("neighbour-controls") { try LaneRoutes.neighbourControls() }
     try await control("reject-flag-controls") { try LaneRoutes.rejectFlagControls() }
     try await control("agent-setup-controls") { try AuthAgentSetup.selfTest() }
@@ -630,6 +632,8 @@ do {
             let invocation = try RootLaneLock()
             defer { withExtendedLifetime(invocation) {} }
             _ = try installDevelopmentRunnerIdentity(at: runner)
+            // The first line, before anything is touched.
+            report("live-routes", "explained", "sets-the-routes-of-this-vpn-until-the-run-ends")
             guard let slots = LiveSlots.parse(CommandLine.arguments[3]) else { throw LiveConfigurationFailure.schema }
             try rootLiveCase(config: CommandLine.arguments[2], slots: slots, invoking: identity, source: source, runner: runner, cancellation: cancellation)
             finishLane(0)

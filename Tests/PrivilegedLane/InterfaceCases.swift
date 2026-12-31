@@ -142,6 +142,43 @@ enum LaneRoutes {
         return before.isSubset(of: after) && after.subtracting(before).allSatisfy { kernelIPv6Attach($0, testInterface: testInterface, expectedIndex: expectedIndex) }
     }
 
+    /// A tunnel whose gateway pushed no routes: its own host address and the
+    /// kernel's IPv6 attachment, and nothing else on that interface.
+    static func onlyHostRows(_ rows: Set<String>, on interface: String, expectedIndex: UInt32) -> Bool {
+        let own = rows.filter { row in
+            let fields = row.split(separator: " ")
+            return fields.count >= 4 && fields[3] == interface
+        }
+        return hostOnly(own.filter { !kernelIPv6Attach($0, testInterface: interface, expectedIndex: expectedIndex) })
+    }
+
+    static func requireOnlyHostRows(on interface: String) throws {
+        let index = if_nametoindex(interface), rows = try capture(interface: interface)
+        guard index != 0, onlyHostRows(rows, on: interface, expectedIndex: index) else {
+            let own = rows.filter { $0.split(separator: " ").dropFirst(3).first.map(String.init) == interface }
+            reportDelta(site: "journey-tunnel-rows", before: [], after: own, testInterface: interface)
+            throw InterfaceCaseFailure.routeChanged
+        }
+    }
+
+    static func requireUnchanged(site: String, before: Set<String>) throws {
+        let after = try capture(interface: nil)
+        guard withoutNeighbours(after) == withoutNeighbours(before) else {
+            reportDelta(site: site, before: before, after: after, testInterface: nil)
+            throw InterfaceCaseFailure.routeChanged
+        }
+    }
+
+    static func onlyHostRowsControls() throws {
+        let name = "utun256", host = "192.0.2.10 192.0.2.10 UH utun256"
+        func holds(_ dump: String) -> Bool { onlyHostRows(rows(dump, interface: name), on: name, expectedIndex: 9) }
+        guard holds(host), holds(host + "\n203.0.113.0/26 link#8 UCS utun300\ndefault 198.51.100.1 UGScg en0"),
+              holds(host + "\n" + ipv6Text([0xfe, 0x80] + Array(repeating: 0, count: 14)) + "%utun256/64 link#9 UCI utun256"),
+              !holds(""), !holds("default 198.51.100.1 UGScg en0"), !holds("192.0.2.10 192.0.2.10 UH utun300"),
+              !holds(host + "\n203.0.113.0/26 link#9 UCS utun256"), !holds(host + "\n192.0.2 link#9 US1c utun256"),
+              !holds(host + "\ndefault link#9 UCSIg utun256") else { throw InterfaceCaseFailure.routeDump }
+    }
+
     static func neighbourControls() throws {
         let name = "utun256"
         let baseline = rows("default 192.0.2.1 UGScg en0\n198.51.100.7 link#4 UHLWI en0\n2001:db8::7%en0 link#4 UHLWI en0", interface: name)
