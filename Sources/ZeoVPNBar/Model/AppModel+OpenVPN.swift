@@ -39,7 +39,7 @@ extension AppModel {
             notices.append(.init(
                 kind: .warning,
                 text: "This server wants to carry all your traffic. Zeo does not do that yet."
-                    + (notes.contains(.noOtherRoute) ? " It sends no route but the one to the VPN's own network." : "")))
+                    + (notes.contains(.noOtherRoute) ? " Besides the VPN's own network, it sends no route that Zeo can use." : "")))
         }
         // Not which way the traffic goes: that depends on the kind of route.
         if notes.contains(.unreadableRoute) {

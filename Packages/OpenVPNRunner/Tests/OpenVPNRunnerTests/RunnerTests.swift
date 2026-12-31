@@ -221,13 +221,41 @@ struct RunnerStartTests {
 
 @Suite("What the runner tells the helper", .timeLimit(.minutes(1)))
 struct VoiceTests {
+    /// Reads all events on a thread of its own, so that the voice never waits
+    /// for a full socket.
+    private final class Listener: @unchecked Sendable {
+        private let done = DispatchSemaphore(value: 0)
+        private var events: [TunnelRunnerEvent] = []
+        private var failure: (any Error)?
+
+        init(_ socket: Int32) {
+            Thread.detachNewThread { [self] in
+                var budget = RunnerStreamBudget()
+                do {
+                    while true {
+                        let frame = try RunnerFrameIO.readFrame(from: socket, stream: .tunnelToHelper, budget: &budget)
+                        try frame.withUnsafeBytes { events.append(try RunnerFrameCodec.decodeTunnelEvent($0)) }
+                    }
+                } catch RunnerProtocolError.endOfStream {} catch { failure = error }
+                done.signal()
+            }
+        }
+
+        func all() throws -> [TunnelRunnerEvent] {
+            try #require(done.wait(timeout: .now() + 20) == .success)
+            if let failure { throw failure }
+            return events
+        }
+    }
+
     /// The helper keeps the last 16 lines.
     @Test func reconnectsDoNotPushOutTheFirstNotes() throws {
         var ends: [Int32] = [-1, -1]
         try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
-        defer { for end in ends { close(end) } }
         var limit = timeval(tv_sec: 5, tv_usec: 0)
-        setsockopt(ends[0], SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
+        let size = socklen_t(MemoryLayout<timeval>.size)
+        try #require(setsockopt(ends[0], SOL_SOCKET, SO_RCVTIMEO, &limit, size) == 0)
+        try #require(setsockopt(ends[1], SOL_SOCKET, SO_SNDTIMEO, &limit, size) == 0)
         let voice = Voice(socket: ends[1], brake: Brake(channel: -1, watchers: DispatchGroup()))
 
         var collector = NetworkCollector(gateway: try #require(IPAddressLiteral(rawValue: "192.0.2.1")))
@@ -240,6 +268,7 @@ struct VoiceTests {
         let report = try collector.report()
         let old = OpenVPNProtection(cipher: .aes256CBC, digest: .sha256, unpacksCompression: true)
         let new = OpenVPNProtection(cipher: .aes256GCM, digest: nil, unpacksCompression: false)
+        let listener = Listener(ends[0])
         voice.say(.network(report, new))
         voice.say(.connected)
         let rounds = EngineRunnerProtocolContract.diagnosticRetainedLines + 1
@@ -252,20 +281,11 @@ struct VoiceTests {
             voice.say(.connected)
         }
         shutdown(ends[1], SHUT_WR)
-
-        var budget = RunnerStreamBudget(), notes: [String] = [], repairs = 0
-        do {
-            while true {
-                let frame = try RunnerFrameIO.readFrame(from: ends[0], stream: .tunnelToHelper, budget: &budget)
-                try frame.withUnsafeBytes {
-                    switch try RunnerFrameCodec.decodeTunnelEvent($0) {
-                    case .diagnostic(let line): notes.append(line.rawValue)
-                    case .reconnecting: repairs += 1
-                    default: break
-                    }
-                }
-            }
-        } catch RunnerProtocolError.endOfStream {}
+        let events = try listener.all()
+        // The listener is done, so nothing uses them any more.
+        for end in ends { close(end) }
+        let notes = events.compactMap { if case .diagnostic(let line) = $0 { line.rawValue } else { nil } }
+        let repairs = events.count { $0 == .reconnecting }
         #expect(notes == [OpenVPNNote.allTraffic, .unreadableRoute, .oldCipher, .compression].map(\.rawValue))
         #expect(repairs == 2 * rounds)
     }

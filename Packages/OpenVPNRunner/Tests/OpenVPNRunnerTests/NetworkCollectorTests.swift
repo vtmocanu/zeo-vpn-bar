@@ -36,14 +36,21 @@ import VPNCore
     }
 
     /// An IPv6 route and one that was not readable count, too.
-    @Test func onlyOwnNetworksMeansThatNoOtherRouteCame() throws {
+    @Test func onlyOwnNetworksMeansThatNoOtherRouteIsUsed() throws {
         var alone = collector()
         do {
             let taken = alone.address("2001:db8:ffff::2", prefix: 64, isIPv6: true)
             let same = alone.route("198.51.100.0", prefix: 24, isIPv6: false, isExcluded: false)
             #expect(taken && same)
         }
+        // Too wide to be applied, so it is no route that is used.
+        alone.defaultRoute()
+        do {
+            let wide = alone.route("192.0.0.0", prefix: 6, isIPv6: false, isExcluded: false)
+            #expect(wide)
+        }
         let aloneReport = try alone.report()
+        #expect(aloneReport.wantsAllTraffic)
         #expect(aloneReport.hasOnlyOwnNetworks)
 
         var other = collector()

@@ -6,7 +6,8 @@ public struct OpenVPNNetworkReport: Equatable, Sendable {
     public let metadata: EngineNetworkMetadata
     /// The server wants to carry all traffic. That is reported, never applied.
     public let wantsAllTraffic: Bool
-    /// No route came but those to the VPN's own networks, and none was lost.
+    /// No route is applied but those to the VPN's own networks, and none was
+    /// unreadable. One that was too wide may have come: see `wantsAllTraffic`.
     public let hasOnlyOwnNetworks: Bool
     /// Routes that could not be read, for example with a name in place of an
     /// address. The others are applied.

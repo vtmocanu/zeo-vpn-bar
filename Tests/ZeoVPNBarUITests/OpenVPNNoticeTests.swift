@@ -42,7 +42,7 @@ struct OpenVPNNoticeTests {
     @Test func aServerWithoutOtherRoutesIsSaid() throws {
         let notices = AppModel.openVPNNotices(state: .connected(attempt), details: try details([.allTraffic, .noOtherRoute]))
         #expect(notices.map(\.text) == [
-            "This server wants to carry all your traffic. Zeo does not do that yet. It sends no route but the one to the VPN's own network.",
+            "This server wants to carry all your traffic. Zeo does not do that yet. Besides the VPN's own network, it sends no route that Zeo can use.",
         ])
     }
 
