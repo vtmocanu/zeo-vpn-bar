@@ -10,7 +10,8 @@ final class ReplacedHelperExit: @unchecked Sendable {
         var now: @Sendable () -> ContinuousClock.Instant = { .now }
         /// The new app is there completely. Slow, and asked outside the gate.
         var isComplete: @Sendable () -> Bool
-        /// Asked with the gate closed to requests, so it must be quick.
+        /// Asked before the check of the app, and again with the gate closed to
+        /// requests, so it must be quick.
         var hasNothingToLose: @Sendable () -> Bool
         /// Ends the process. Runs with the gate closed for good.
         var end: @Sendable () -> Void
@@ -34,9 +35,10 @@ final class ReplacedHelperExit: @unchecked Sendable {
     static let firstRecheck = Duration.seconds(10)
     static let longestRecheck = Duration.seconds(600)
 
-    private struct Check {
+    /// A check of the app that failed. One that passed is not kept: another of
+    /// the app's files can change while the helper is still needed.
+    private struct FailedCheck {
         let replacement: ReplacedExecutable.Replacement
-        var isComplete: Bool
         var next: ContinuousClock.Instant
         var wait: Duration
     }
@@ -47,7 +49,7 @@ final class ReplacedHelperExit: @unchecked Sendable {
     /// Held for a whole step. Comes before the gate's lock.
     private let lock = NSLock()
     private var executable: ReplacedExecutable
-    private var check: Check?
+    private var failedCheck: FailedCheck?
 
     init(executable: ReplacedExecutable, gate: OpenRequestGate, environment: Environment) {
         self.executable = executable
@@ -65,16 +67,17 @@ final class ReplacedHelperExit: @unchecked Sendable {
         let replacement: ReplacedExecutable.Replacement
         switch executable.look(now: environment.now()) {
         case .original:
-            check = nil
+            failedCheck = nil
             return .original
         case .missing, .settling:
-            check = nil
+            failedCheck = nil
             return .waitingForApp
         case .replaced(let found):
             replacement = found
         }
+        // The slow check comes last, so that its answer is fresh at the end.
+        guard environment.now() - started >= Self.minimumRunningTime, environment.hasNothingToLose() else { return .waitingForWork }
         guard isComplete(replacement) else { return .waitingForApp }
-        guard environment.now() - started >= Self.minimumRunningTime else { return .waitingForWork }
         let executable = executable
         let ended = gate.endIfIdle(
             mayEnd: { executable.isStillReplaced(by: replacement) && environment.hasNothingToLose() },
@@ -84,11 +87,14 @@ final class ReplacedHelperExit: @unchecked Sendable {
     }
 
     private func isComplete(_ replacement: ReplacedExecutable.Replacement) -> Bool {
-        let earlier = check.flatMap { $0.replacement == replacement ? $0 : nil }
-        if let earlier, earlier.isComplete || environment.now() < earlier.next { return earlier.isComplete }
-        let isComplete = environment.isComplete()
+        let earlier = failedCheck.flatMap { $0.replacement == replacement ? $0 : nil }
+        if let earlier, environment.now() < earlier.next { return false }
+        if environment.isComplete() {
+            failedCheck = nil
+            return true
+        }
         let wait = earlier.map { min($0.wait * 2, Self.longestRecheck) } ?? Self.firstRecheck
-        check = Check(replacement: replacement, isComplete: isComplete, next: environment.now().advanced(by: wait), wait: wait)
-        return isComplete
+        failedCheck = FailedCheck(replacement: replacement, next: environment.now().advanced(by: wait), wait: wait)
+        return false
     }
 }

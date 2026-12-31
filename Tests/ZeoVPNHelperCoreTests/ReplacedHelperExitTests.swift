@@ -71,7 +71,7 @@ struct ReplacedHelperExitTests {
         #expect(scene.gate.enter() == nil)
     }
 
-    @Test("a VPN keeps it, and the app is not checked again")
+    @Test("a VPN keeps it, and the app is not checked meanwhile")
     func work() throws {
         let scene = try Scene()
         scene.hasNothingToLose.set(false)
@@ -80,10 +80,28 @@ struct ReplacedHelperExitTests {
             #expect(scene.exit.step() == .waitingForWork)
             scene.pass(3_600)
         }
-        #expect(scene.checks.value == 1 && scene.ends.value == 0)
+        #expect(scene.checks.value == 0 && scene.ends.value == 0)
         // Looking alone refuses nothing.
         try #require(scene.gate.enter()).leave()
         scene.hasNothingToLose.set(true)
+        #expect(scene.exit.step() == .ended)
+        #expect(scene.checks.value == 1)
+    }
+
+    @Test("an app that is damaged after a check that passed keeps it")
+    func damagedLater() throws {
+        let scene = try Scene()
+        try scene.settled()
+        let request = try #require(scene.gate.enter())
+        #expect(scene.exit.step() == .waitingForWork)
+        #expect(scene.checks.value == 1)
+        // Another file of the app: the helper's own stays as it is.
+        scene.isComplete.set(false)
+        request.leave()
+        #expect(scene.exit.step() == .waitingForApp)
+        #expect(scene.checks.value == 2 && scene.ends.value == 0)
+        scene.isComplete.set(true)
+        scene.pass(10)
         #expect(scene.exit.step() == .ended)
     }
 
@@ -135,13 +153,16 @@ struct ReplacedHelperExitTests {
     @Test("another file means another check")
     func replacedAgain() throws {
         let scene = try Scene()
-        scene.hasNothingToLose.set(false)
+        scene.isComplete.set(false)
         try scene.settled()
-        #expect(scene.exit.step() == .waitingForWork)
+        #expect(scene.exit.step() == .waitingForApp)
+        #expect(scene.checks.value == 1)
         try scene.replace(with: "newer")
         #expect(scene.exit.step() == .waitingForApp)
         scene.pass(5)
-        #expect(scene.exit.step() == .waitingForWork)
+        // Before the ten seconds that the earlier file would have to wait.
+        scene.isComplete.set(true)
+        #expect(scene.exit.step() == .ended)
         #expect(scene.checks.value == 2)
     }
 
@@ -178,9 +199,12 @@ struct ReplacedHelperExitTests {
             now: { clock.value }, isComplete: { inside.value?(); return true }, hasNothingToLose: { true }, end: {}
         ))
         var seen: [ReplacedHelperExit.Step] = []
+        var admitted: [Bool] = []
         inside.set {
             seen.append(exit.step())
-            gate.enter()?.leave()
+            let request = gate.enter()
+            admitted.append(request != nil)
+            request?.leave()
         }
         clock.update { $0 = $0.advanced(by: .seconds(60)) }
         try scene.replace()
@@ -188,5 +212,6 @@ struct ReplacedHelperExitTests {
         clock.update { $0 = $0.advanced(by: .seconds(5)) }
         #expect(exit.step() == .ended)
         #expect(seen == [.waitingForApp])
+        #expect(admitted == [true])
     }
 }
