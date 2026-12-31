@@ -18,13 +18,14 @@ struct RouteCardsTests {
     private static func report(
         installed: Int = 3, protection: Int = 0, reused: Int = 0, skipped: [Report.Skipped] = [], overflow: Int = 0,
         failure: Report.Failure? = nil, dns: Report.DNSState? = nil, plan: Report.DNSPlan? = nil,
-        domains: [Report.SkippedDNSDomain] = [], hold: Report.DNSHold? = nil, added: [String] = [], servers: [String] = []
+        domains: [Report.SkippedDNSDomain] = [], hold: Report.DNSHold? = nil, added: [String] = [], servers: [String] = [],
+        usesNames: Bool = true, usesRoutes: Bool = true
     ) throws -> Report {
         try Report(installedRouteCount: installed, protectionRouteCount: protection, reusedHostRouteCount: reused, retainedProtectionCount: 0,
                    skipped: skipped, skippedOverflow: overflow, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: failure,
                    dns: dns, dnsPlan: plan, dnsSkippedDomains: domains, dnsHold: hold,
                    addedDomains: added.map { try #require(DNSDomain(rawValue: $0)) },
-                   ownDNSServers: servers.map { try #require(IPAddressLiteral(rawValue: $0)) })
+                   ownDNSServers: servers.map { try #require(IPAddressLiteral(rawValue: $0)) }, usesGatewayNames: usesNames, usesGatewayRoutes: usesRoutes)
     }
 
     private static func plan(skipping: Bool = false) throws -> Report.DNSPlan {
@@ -64,6 +65,20 @@ struct RouteCardsTests {
         #expect(card.notes.contains("Beside them: 1 protection route, 2 reused host routes."))
         // No single range is called applied.
         #expect(!card.parts.flatMap(\.lines).contains { $0.contains("applied") })
+    }
+
+    @Test("what the gateway sent and the profile does not use says so, and its names are compared with no other DNS setting", arguments: [true, false])
+    func notUsed(isUsed: Bool) throws {
+        let metadata = try ConnectionDetailsUITests.metadata()
+        let report = try Self.report(dns: .configured, plan: Self.plan(), added: ["dev.example.com"], usesNames: isUsed, usesRoutes: isUsed)
+        let cards = Self.cards(report, metadata: metadata), note = isUsed ? [] : ["Not used: switched off in the profile."]
+        #expect(cards.routes.parts.first { $0.title == "Asked for by the gateway" }?.notes == note)
+        #expect(cards.routes.parts.first { $0.title == "Excluded by the gateway" }?.notes == [])
+        #expect(cards.names.parts.first { $0.title == "Asked for by the gateway" }?.notes == note)
+        var details = RuntimeConnectionDetails(attemptID: AttemptID())
+        (details.metadata, details.network) = (metadata, report)
+        let names = try #require(OtherDNSDisplay.names(details)).map(\.rawValue)
+        #expect(names.contains("dev.example.com") && (names.count > 1) == isUsed)
     }
 
     @Test("a list that the helper cut, a failure, and a report without the gateway's settings")

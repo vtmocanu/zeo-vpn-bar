@@ -4,13 +4,19 @@ import VPNCore
 /// The routes on the Routes and DNS tab: one switch per route the VPN reported, and the routes the
 /// user adds.
 struct LeftOutRoutesSection: View {
-    let editor: ProfileEditor
+    @Bindable var editor: ProfileEditor
 
     var body: some View {
         let display = editor.routesDisplay
         EditorGroup(title: "Routes") {
-            Text(verbatim: LeftOutRoutesDisplay.meaning)
-                .fixedSize(horizontal: false, vertical: true)
+            if editor.showsGatewaySwitch(isOn: editor.usesGatewayRoutes) {
+                Toggle(LeftOutRoutesDisplay.useGatewayRoutes, isOn: $editor.usesGatewayRoutes).toggleStyle(.switch)
+                if !editor.usesGatewayRoutes { EditorNote(LeftOutRoutesDisplay.gatewayRoutesOff) }
+            }
+            if editor.usesGatewayRoutes {
+                Text(verbatim: LeftOutRoutesDisplay.meaning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             EditorNote(display.source)
             if !display.rows.isEmpty {
                 LazyVStack(alignment: .leading, spacing: 0) {

@@ -137,6 +137,15 @@ public struct RouteOverlap: Equatable, Sendable {
 
     // MARK: One VPN
 
+    /// Whether this policy leaves its VPN without any route, whatever the
+    /// gateway reports: it does not use the gateway's, and the user's own are
+    /// missing or all left out.
+    public static func leavesNoRoute(_ policy: NetworkPolicy?) -> Bool {
+        guard let policy, !policy.usesGatewayRoutes else { return false }
+        let removed = AddressRange.joined((specialPrefixes + policy.excludedRoutes).map { AddressBlock($0).range })
+        return policy.includedRoutes.allSatisfy { AddressBlock($0).range.subtracting(removed).isEmpty }
+    }
+
     /// The special-purpose ranges the helper never routes into a tunnel. A
     /// test holds them equal to the helper's own.
     static let specialPrefixes = [
@@ -181,8 +190,9 @@ public struct RouteOverlap: Equatable, Sendable {
             id = vpn.id
             // What the user leaves out of this VPN, the helper cuts out like the
             // gateway's excludes, so it is not asked for either.
+            guard let used = try? vpn.metadata.using(dnsServersOf: [], gatewayRoutes: report.usesGatewayRoutes) else { return nil }
             let excludes = vpn.metadata.ipv4SplitExclude + vpn.metadata.ipv6SplitExclude + report.leftOutRoutes
-            routes = RouteOverlap.routes(vpn.metadata, added: report.addedRoutes, excludes: excludes, skipped: report.skipped)
+            routes = RouteOverlap.routes(used, added: report.addedRoutes, excludes: excludes, skipped: report.skipped)
             skips = report.skipped.filter { $0.reason == .ownedByOtherProfile }
             asked = AddressRange.joined((routes + skips.map { AddressBlock($0.prefix) }).map(\.range))
             isComplete = report.skippedOverflow == 0

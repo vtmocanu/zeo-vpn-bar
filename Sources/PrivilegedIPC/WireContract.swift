@@ -22,14 +22,16 @@ public enum PrivilegedIPCWireContract {
     /// `ownDNSServers`; M4), the skip reason `heldByOtherVPN` (M3) and
     /// `diagnosticsAppended` in `engine.status`, and from 0x7F0B when the user
     /// could approve a VPN's names in the app (`dns.approval`, `dns.approve`,
-    /// `dns.withdraw`, the report's `dns.proposal`). 0x7F09 was M5 alone and
+    /// `dns.withdraw`, the report's `dns.proposal`), and from 0x7F0C when
+    /// `engine.start` and the report gained `usesGatewayNames` and
+    /// `usesGatewayRoutes` (M4). 0x7F09 was M5 alone and
     /// is in no installed build. Mismatched slice builds so
     /// refuse at negotiation instead of at a status decode. Only the current value is
     /// offered, so an app and helper from different slice builds negotiate
     /// v2. The helper then serves an ordinary v2 session (no `network`, a
     /// slice engine's status is a conflict, v2 stop still cleans up), and a
     /// slice app does not fall back: it starts no engine on that session.
-    public static let routeSliceProtocolVersion: UInt16 = 0x7F0C
+    public static let routeSliceProtocolVersion: UInt16 = 0x7F0D
     #if ZEOVPN_ROUTE_SLICE
     public static let supportedProtocolVersions: [UInt16] = [1, 2, routeSliceProtocolVersion]
     #else
@@ -156,10 +158,12 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
 
     /// The payload keys on a session negotiated at `protocolVersion`: a
     /// route-slice session's `engine.start` adds `dnsServers`,
-    /// `excludedRoutes`, `extraDomains`, `gateways` and `includedRoutes`.
+    /// `excludedRoutes`, `extraDomains`, `gateways`, `includedRoutes`,
+    /// `usesGatewayNames` and `usesGatewayRoutes`.
     public func requestPayloadKeys(protocolVersion: UInt16) -> [String]? {
         guard self == .engineStart, PrivilegedIPCWireContract.isRouteSlice(protocolVersion) else { return requestPayloadKeys }
-        return requestPayloadKeys.map { ($0 + ["dnsServers", "excludedRoutes", "extraDomains", "gateways", "includedRoutes"]).sorted() }
+        return requestPayloadKeys.map { ($0 + ["dnsServers", "excludedRoutes", "extraDomains", "gateways", "includedRoutes",
+                                              "usesGatewayNames", "usesGatewayRoutes"]).sorted() }
     }
 
     /// The success keys on a session negotiated at `protocolVersion`: a

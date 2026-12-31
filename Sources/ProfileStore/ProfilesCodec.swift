@@ -72,15 +72,17 @@ enum ProfilesCodec {
     /// The `{"payload": {"routes": {"exclude": […]}}, "schemaVersion": 1}`
     /// envelope of a network policy; one with added routes is version 2 and
     /// has `include` beside `exclude`; one with a DNS setting is version 3
-    /// and has `"dns": {"extraDomains": […], "servers": […]}` too.
+    /// and has `"dns": {"extraDomains": […], "servers": […]}` too; one that
+    /// does not use what the gateway reports is version 4, with `usePushed` in
+    /// `routes` and `usePushedDomains` in `dns`.
     private struct PersistedNetworkPolicy: Encodable {
         struct Payload: Encodable {
             struct Routes: Encodable {
                 let exclude: [String]
                 /// Nil writes no member at all.
-                let include: [String]?
+                let include: [String]?, usePushed: Bool?
             }
-            struct DNS: Encodable { let extraDomains: [String], servers: [String] }
+            struct DNS: Encodable { let extraDomains: [String], servers: [String], usePushedDomains: Bool? }
             /// Nil writes no member at all.
             let dns: DNS?
             let routes: Routes
@@ -90,12 +92,14 @@ enum ProfilesCodec {
         let schemaVersion: UInt16
 
         init(_ policy: NetworkPolicy) {
-            let version = policy.storedSchemaVersion
+            let version = policy.storedSchemaVersion, hasSwitches = version == NetworkPolicy.schemaVersion
             payload = Payload(
-                dns: version == NetworkPolicy.schemaVersion ? .init(extraDomains: policy.extraDomains.map(\.rawValue),
-                                                                          servers: policy.dnsServers.map(\.rawValue)) : nil,
+                dns: version >= NetworkPolicy.addingNamesSchemaVersion
+                    ? .init(extraDomains: policy.extraDomains.map(\.rawValue), servers: policy.dnsServers.map(\.rawValue),
+                            usePushedDomains: hasSwitches ? policy.usesGatewayNames : nil) : nil,
                 routes: .init(exclude: policy.excludedRoutes.map(\.rawValue),
-                              include: version == NetworkPolicy.leavingOutSchemaVersion ? nil : policy.includedRoutes.map(\.rawValue)))
+                              include: version == NetworkPolicy.leavingOutSchemaVersion ? nil : policy.includedRoutes.map(\.rawValue),
+                              usePushed: hasSwitches ? policy.usesGatewayRoutes : nil))
             schemaVersion = version
         }
     }
@@ -299,23 +303,27 @@ enum ProfilesCodec {
     /// version that can hold it, so a version with an empty list of its own is
     /// `invalidExtension` like any other list VPNCore rejects.
     private static func mapNetworkPolicy(_ value: JSONValue?) -> Result<NetworkPolicy?, RecoveryReport.Reason> {
-        mapEnvelope(value, versions: [NetworkPolicy.leavingOutSchemaVersion, NetworkPolicy.addingRoutesSchemaVersion, NetworkPolicy.schemaVersion],
-                    keys: NetworkPolicy.payloadKeys(schemaVersion:)).flatMap { envelope in
+        mapEnvelope(value, versions: NetworkPolicy.schemaVersions, keys: NetworkPolicy.payloadKeys(schemaVersion:)).flatMap { envelope in
             guard let (version, payload) = envelope else { return .success(nil) }
             guard case .object(let routes)? = payload["routes"] else {
                 return .failure(.validationFailed(.invalidExtension))
             }
             guard let keys = NetworkPolicy.routesKeys(schemaVersion: version), Set(routes.keys) == Set(keys) else { return .failure(.unknownKeys) }
             var names: [DNSDomain]? = [], servers: [IPAddressLiteral]? = []
+            var usesRoutes: Bool? = true, usesNames: Bool? = true
+            if keys.contains("usePushed") { usesRoutes = flag(routes["usePushed"]) }
             if let value = payload["dns"] {
                 guard case .object(let dns) = value else { return .failure(.validationFailed(.invalidExtension)) }
-                guard Set(dns.keys) == Set(NetworkPolicy.dnsKeys) else { return .failure(.unknownKeys) }
+                let dnsKeys = NetworkPolicy.dnsKeys(schemaVersion: version)
+                guard Set(dns.keys) == Set(dnsKeys) else { return .failure(.unknownKeys) }
                 names = list(dns["extraDomains"], DNSDomain.init(rawValue:))
                 servers = list(dns["servers"], IPAddressLiteral.init(rawValue:))
+                if dnsKeys.contains("usePushedDomains") { usesNames = flag(dns["usePushedDomains"]) }
             }
-            guard let excludes = list(routes["exclude"], IPPrefix.init(rawValue:)), let names, let servers,
+            guard let excludes = list(routes["exclude"], IPPrefix.init(rawValue:)), let names, let servers, let usesRoutes, let usesNames,
                   let includes = keys.contains("include") ? list(routes["include"], IPPrefix.init(rawValue:)) : [],
-                  let policy = try? NetworkPolicy(excludedRoutes: excludes, includedRoutes: includes, extraDomains: names, dnsServers: servers),
+                  let policy = try? NetworkPolicy(excludedRoutes: excludes, includedRoutes: includes, extraDomains: names, dnsServers: servers,
+                                                 usesGatewayRoutes: usesRoutes, usesGatewayNames: usesNames),
                   policy.storedSchemaVersion == version
             else {
                 return .failure(.validationFailed(.invalidExtension))
@@ -323,6 +331,8 @@ enum ProfilesCodec {
             return .success(policy)
         }
     }
+
+    private static func flag(_ value: JSONValue?) -> Bool? { if case .bool(let flag)? = value { flag } else { nil } }
 
     /// Nil unless the value is an array of texts that `parse` accepts.
     private static func list<Element>(_ value: JSONValue?, _ parse: (String) -> Element?) -> [Element]? {

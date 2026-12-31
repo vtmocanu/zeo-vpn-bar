@@ -56,6 +56,8 @@ public struct EngineStartParameters: ~Copyable, Sendable {
     private let extraDomains: [DNSDomain]
     private let dnsServers: [IPAddressLiteral]
     private let gateways: ProfileGateways?
+    private let usesGatewayNames: Bool
+    private let usesGatewayRoutes: Bool
     private let cookie: SecretBytes
     private let clientIdentity: EngineClientIdentity?
 
@@ -71,7 +73,9 @@ public struct EngineStartParameters: ~Copyable, Sendable {
         includedRoutes: [IPPrefix] = [],
         extraDomains: [DNSDomain] = [],
         dnsServers: [IPAddressLiteral] = [],
-        gateways: ProfileGateways? = nil
+        gateways: ProfileGateways? = nil,
+        usesGatewayNames: Bool = true,
+        usesGatewayRoutes: Bool = true
     ) throws {
         try EngineStartRequest.validateCookie(cookie)
         let excludedRoutes = try EngineStartRequest.validateExcludedRoutes(excludedRoutes)
@@ -91,6 +95,8 @@ public struct EngineStartParameters: ~Copyable, Sendable {
         self.extraDomains = extraDomains
         self.dnsServers = dnsServers
         self.gateways = gateways
+        self.usesGatewayNames = usesGatewayNames
+        self.usesGatewayRoutes = usesGatewayRoutes
         self.cookie = cookie
         self.clientIdentity = clientIdentity
     }
@@ -113,6 +119,7 @@ public struct EngineStartParameters: ~Copyable, Sendable {
         let extraDomains = self.extraDomains
         let dnsServers = self.dnsServers
         let gateways = self.gateways
+        let usesGatewayNames = self.usesGatewayNames, usesGatewayRoutes = self.usesGatewayRoutes
         let cookie = self.cookie
         let clientIdentity = self.clientIdentity
         return try EngineStartRequest(
@@ -130,7 +137,9 @@ public struct EngineStartParameters: ~Copyable, Sendable {
             includedRoutes: includedRoutes,
             extraDomains: extraDomains,
             dnsServers: dnsServers,
-            gateways: gateways
+            gateways: gateways,
+            usesGatewayNames: usesGatewayNames,
+            usesGatewayRoutes: usesGatewayRoutes
         )
     }
 }

@@ -143,7 +143,7 @@ struct RouteSliceNetworkReportTests {
             + #""protectionRouteCount":0,"requestedReconnects":2,"retainedProtectionCount":0,"reusedHostRouteCount":0,"#
             + #""skipped":[{"owner":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","prefix":"198.51.100.0/24","reason":"ownedByOtherProfile"},"#
             + #"{"prefix":"203.0.113.0/24","reason":"foreignRoute"},{"prefix":"198.51.100.128/25","reason":"takeoverFailed"}],"#
-            + #""skippedOverflow":0}"#)
+            + #""skippedOverflow":0,"usesGatewayNames":true,"usesGatewayRoutes":true}"#)
         #expect(EngineNetworkReportCodec.decode(EngineNetworkReportCodec.payload(network)) == network)
         #expect(network.skipped.map(\.owner) == [ownerProfile, nil, nil])
     }
@@ -525,6 +525,24 @@ struct RouteSliceNetworkReportTests {
         }
         members.removeValue(forKey: "ownDNSServers")
         #expect(EngineNetworkReportCodec.decode(.object(members)) == nil)
+    }
+
+    @Test("whether the gateway's names and routes are used round-trips; anything but a truth value, or none, is refused", arguments: [(false, true), (true, false)])
+    func gatewaySwitches(names: Bool, routes: Bool) throws {
+        let network = try EngineNetworkReport(installedRouteCount: 0, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0,
+                                              skipped: [], skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: nil,
+                                              usesGatewayNames: names, usesGatewayRoutes: routes)
+        #expect(network.usesGatewayNames == names && network.usesGatewayRoutes == routes)
+        #expect(EngineNetworkReportCodec.decode(EngineNetworkReportCodec.payload(network)) == network)
+        for key in ["usesGatewayNames", "usesGatewayRoutes"] {
+            guard case .object(var members) = EngineNetworkReportCodec.payload(network) else { Issue.record("not an object"); return }
+            for bad in [JSONValue.null, .number("1"), .string("true")] {
+                members[key] = bad
+                #expect(EngineNetworkReportCodec.decode(.object(members)) == nil)
+            }
+            members.removeValue(forKey: key)
+            #expect(EngineNetworkReportCodec.decode(.object(members)) == nil)
+        }
     }
 
     @Test("a maximal status (metadata, diagnostics and network) encodes and decodes within the unchanged frame limits")

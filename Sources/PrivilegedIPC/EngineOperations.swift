@@ -155,6 +155,11 @@ public struct EngineStartRequest: ~Copyable, Sendable {
     /// is for all of them. This connection is one of them, or on another port
     /// of a listed host, with a listed key. Nil only when the connect URL names no server that a profile could have.
     public let gateways: ProfileGateways?
+    /// Whether this attempt uses the names, and the routes, that the gateway
+    /// reports. If not, only the user's are used; the gateway's excludes hold
+    /// either way.
+    public let usesGatewayNames: Bool
+    public let usesGatewayRoutes: Bool
     private let capability: LeaseCapability
     private let cookie: SecretBytes
     private let clientIdentity: EngineClientIdentity?
@@ -174,7 +179,9 @@ public struct EngineStartRequest: ~Copyable, Sendable {
         includedRoutes: [IPPrefix] = [],
         extraDomains: [DNSDomain] = [],
         dnsServers: [IPAddressLiteral] = [],
-        gateways: ProfileGateways? = nil
+        gateways: ProfileGateways? = nil,
+        usesGatewayNames: Bool = true,
+        usesGatewayRoutes: Bool = true
     ) throws {
         try Self.validateCookie(cookie)
         let excludedRoutes = try Self.validateExcludedRoutes(excludedRoutes)
@@ -198,6 +205,8 @@ public struct EngineStartRequest: ~Copyable, Sendable {
         self.extraDomains = extraDomains
         self.dnsServers = dnsServers
         self.gateways = gateways
+        self.usesGatewayNames = usesGatewayNames
+        self.usesGatewayRoutes = usesGatewayRoutes
         self.cookie = cookie
         self.clientIdentity = clientIdentity
     }

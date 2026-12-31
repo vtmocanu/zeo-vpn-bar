@@ -8,13 +8,25 @@ struct AddedNamesSection: View {
     static let approval = "A name that this VPN's DNS approval does not have yet waits for a new approval. "
         + "Names already approved can still work. Removing a name needs no approval."
     static let unavailable = "This version of the app cannot add names. What is set here is kept, and has no effect."
+    static let useGatewayNames = "Use the names this VPN reports"
+    static let gatewayNamesOff = "Off: only the names that this VPN reports are left out. Its DNS servers still answer the names you add below, unless you set your own servers. "
+        + "The other names use your normal DNS or another VPN's, so internal ones may not be found."
+    static let noName = "You added no name, so this VPN answers none."
 
-    let editor: ProfileEditor
+    @Bindable var editor: ProfileEditor
 
     var body: some View {
         EditorGroup(title: "Names") {
-            Text(verbatim: Self.meaning)
-                .fixedSize(horizontal: false, vertical: true)
+            if editor.showsGatewaySwitch(isOn: editor.usesGatewayNames) {
+                Toggle(Self.useGatewayNames, isOn: $editor.usesGatewayNames).toggleStyle(.switch)
+                if !editor.usesGatewayNames { EditorNote(Self.gatewayNamesOff) }
+            }
+            if editor.usesGatewayNames {
+                Text(verbatim: Self.meaning)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if editor.addedNames.isEmpty, LeftOutRoutesDisplay.isAvailable {
+                EditorNote(Self.noName)
+            }
             EditorNote(LeftOutRoutesDisplay.isAvailable ? Self.approval : Self.unavailable)
             AddedEntriesCard(entries: editor.addedNames, text: \.rawValue, kind: "name") { editor.removeAddedName($0) }
             if LeftOutRoutesDisplay.isAvailable {

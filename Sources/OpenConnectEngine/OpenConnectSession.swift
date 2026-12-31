@@ -187,14 +187,18 @@ actor OpenConnectSession: EngineSession {
                     let extraDomains = profile.networkPolicyExtension?.extraDomains ?? []
                     let dnsServers = profile.networkPolicyExtension?.dnsServers ?? []
                     let gateways = ProfileGateways(endpoints: profile.endpoints, keys: settings.serverPins)
+                    let usesGatewayNames = profile.networkPolicyExtension?.usesGatewayNames ?? true
+                    let usesGatewayRoutes = profile.networkPolicyExtension?.usesGatewayRoutes ?? true
                     #else
                     let excludedRoutes: [IPPrefix] = [], includedRoutes: [IPPrefix] = [], extraDomains: [DNSDomain] = []
                     let dnsServers: [IPAddressLiteral] = [], gateways: ProfileGateways? = nil
+                    let usesGatewayNames = true, usesGatewayRoutes = true
                     #endif
                     let parameters = try EngineStartParameters(
                         engineProtocol: settings.engineProtocol, connectURL: connectURL, gatewayAddress: gateway,
                         serverPin: pin, cookie: cookie, clientIdentity: identity, excludedRoutes: excludedRoutes,
-                        includedRoutes: includedRoutes, extraDomains: extraDomains, dnsServers: dnsServers, gateways: gateways
+                        includedRoutes: includedRoutes, extraDomains: extraDomains, dnsServers: dnsServers, gateways: gateways,
+                        usesGatewayNames: usesGatewayNames, usesGatewayRoutes: usesGatewayRoutes
                     )
                     guard !stopping else { return }
                     #if ZEOVPN_ROUTE_SLICE

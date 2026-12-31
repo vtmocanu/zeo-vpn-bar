@@ -52,10 +52,23 @@ extension AppModel {
 
     /// Everything the row warns about, one per line: first cleanup an ended
     /// attempt may still owe or, while connected, a local network with the same
-    /// addresses, then silent DNS servers, then the client certificate.
+    /// addresses, then silent DNS servers, then the client certificate,
+    /// then a VPN that nothing goes through.
     func rowWarning(for profile: VPNProfile) -> String? {
-        let warnings = [popoverWarning(for: profile.id), healthWarning(for: profile.id), certificateWarning(for: profile)].compactMap { $0 }
+        let warnings = [popoverWarning(for: profile.id), healthWarning(for: profile.id), certificateWarning(for: profile),
+                        Self.noRouteWarning(for: profile)].compactMap { $0 }
         return warnings.isEmpty ? nil : warnings.joined(separator: "\n")
+    }
+
+    nonisolated static let noRoute = "This VPN has no route: nothing goes through it. Add one under Routes and DNS in its settings."
+
+    /// Said before it connects too. Nil in a build that applies no routes.
+    nonisolated static func noRouteWarning(for profile: VPNProfile) -> String? {
+        #if ZEOVPN_ROUTE_SLICE
+        profile.backend == .openConnect && RouteOverlap.leavesNoRoute(profile.networkPolicyExtension) ? noRoute : nil
+        #else
+        nil
+        #endif
     }
 
     /// The profiles the popup leaves out now: switched off there, and idle. A

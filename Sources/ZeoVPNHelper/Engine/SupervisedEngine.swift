@@ -79,9 +79,14 @@ final class SupervisedEngine: @unchecked Sendable {
     let addedDomains: [DNSDomain]
     /// The DNS servers it sets in place of the gateway's, by the same rule.
     let ownDNSServers: [IPAddressLiteral]
+    /// Whether it uses the names, and the routes, that the gateway reports, by
+    /// the same rule.
+    let usesGatewayNames: Bool
+    let usesGatewayRoutes: Bool
     /// What the gateway sent, of the same moment as `metadata`: the status
     /// shows this, everything else uses the other. They differ only when
-    /// `ownDNSServers` took the place of the gateway's.
+    /// `ownDNSServers` took the place of the gateway's, or the gateway's names
+    /// or routes are not used.
     private var sentMetadata: EngineNetworkMetadata?
     private var networkReportValue: RouteSliceApplier.Report?
     /// What the route plan installed in this attempt, refreshed by every
@@ -269,7 +274,9 @@ final class SupervisedEngine: @unchecked Sendable {
         leftOutRoutes: [IPPrefix] = [],
         addedRoutes: [IPPrefix] = [],
         addedDomains: [DNSDomain] = [],
-        ownDNSServers: [IPAddressLiteral] = []
+        ownDNSServers: [IPAddressLiteral] = [],
+        usesGatewayNames: Bool = true,
+        usesGatewayRoutes: Bool = true
     ) {
         self.routeSlice = routeSlice
         self.dnsSubject = dnsSubject
@@ -277,6 +284,8 @@ final class SupervisedEngine: @unchecked Sendable {
         self.addedRoutes = addedRoutes
         self.addedDomains = addedDomains
         self.ownDNSServers = ownDNSServers
+        self.usesGatewayNames = usesGatewayNames
+        self.usesGatewayRoutes = usesGatewayRoutes
         self.leaseID = leaseID
         self.profileID = profileID
         self.attemptID = attemptID
@@ -303,8 +312,9 @@ final class SupervisedEngine: @unchecked Sendable {
 
     /// The settings this attempt uses, from what the gateway sent. Never the
     /// gateway's DNS servers when the user set others: nil then ends it.
+    /// Without its names or routes if the user does not use them.
     func used(_ sent: EngineNetworkMetadata) -> EngineNetworkMetadata? {
-        try? sent.using(dnsServersOf: ownDNSServers)
+        try? sent.using(dnsServersOf: ownDNSServers, gatewayRoutes: usesGatewayRoutes, gatewayNames: usesGatewayNames)
     }
 
     /// The wire status. Never waits.
