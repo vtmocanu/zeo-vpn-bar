@@ -67,7 +67,9 @@ jobs:
         id: find
         env:
           GH_TOKEN: ${{ github.token }}
-        run: Scripts/find-tested-run.sh >> "$GITHUB_OUTPUT"
+        run: |
+          found="$(Scripts/find-tested-run.sh)"
+          if [[ "$found" =~ ^run=[1-9][0-9]*$ ]]; then echo "$found" >> "$GITHUB_OUTPUT"; fi
       - name: Say which run this one relies on
         if: steps.find.outputs.run != ''
         env:

@@ -11,8 +11,9 @@
 # - main's newest commit is the merge of one pull request of the repository's
 #   owner, from a branch of this repository.
 # - That branch already contained main as it was before the merge, and the merge
-#   has the branch's tree. Every older main is part of the branch too, so GitHub's
-#   test merge had that same tree: the same files, workflow and scripts.
+#   has the branch's tree. GitHub's record of main shows this merge, and that main
+#   was never rewritten or deleted. So every older main is part of the branch too,
+#   and GitHub's test merge had that same tree: the same files, workflow, scripts.
 # - The pull request pointed to main from its first day, and no other one ever
 #   came from that branch. So the run cannot have tested another merge.
 # - The owner started every attempt of the run, and in the last one every job of
@@ -33,7 +34,18 @@ parents="$(git rev-list --parents -n 1 HEAD)" || everything 'the parents cannot 
 [[ "$parents" =~ ^([0-9a-f]{40})\ ([0-9a-f]{40})\ ([0-9a-f]{40})$ ]] || everything 'the commit is no merge of two'
 merge="${BASH_REMATCH[1]}" before="${BASH_REMATCH[2]}" head="${BASH_REMATCH[3]}"
 git merge-base --is-ancestor "$before" "$head" || everything 'the branch did not contain the newest main'
-git diff --quiet "$merge" "$head" -- || everything 'the merge has other files than the branch'
+trees="$(git rev-parse --verify "$merge^{tree}" && git rev-parse --verify "$head^{tree}")" || everything 'the trees cannot be read'
+[[ "$trees" =~ ^([0-9a-f]{40})$'\n'([0-9a-f]{40})$ && "${BASH_REMATCH[1]}" == "${BASH_REMATCH[2]}" ]] \
+    || everything 'the merge has other files than the branch'
+
+record="$(ask 'activity?ref=refs/heads/main&per_page=100')" || everything 'GitHub did not show what happened to main'
+jq -e --arg merge "$merge" --arg before "$before" 'any(.[]; .after == $merge and .before == $before
+    and .activity_type == "pr_merge" and .ref == "refs/heads/main")' <<<"$record" >/dev/null \
+    || everything "GitHub's record of main does not have this merge"
+for change in force_push branch_deletion; do
+    record="$(ask "activity?ref=refs/heads/main&activity_type=$change&per_page=100")" || everything "GitHub did not list each $change"
+    jq -e '. == []' <<<"$record" >/dev/null || everything "main had a $change"
+done
 
 path=.github/workflows/test.yml
 jobs="$(awk '/^[^ #]/ { on = ($0 == "jobs:") } on && /^  [a-z][a-z-]*:$/ { gsub(/[ :]/, ""); print }' "$path")"
@@ -68,6 +80,7 @@ candidates="$(jq -er "${facts[@]}" ".workflow_runs[] | select($fit $ours) | sele
     || everything "no complete run of our own tested $head"
 
 while read -r run last; do
+    [[ "$run" =~ ^[1-9][0-9]*$ && "$last" =~ ^[1-9]$ ]] || everything 'the number of the run cannot be read'
     for ((attempt = 1; attempt <= last; attempt++)); do
         record="$(ask "actions/runs/$run/attempts/$attempt" </dev/null)" || everything "attempt $attempt of run $run cannot be read"
         want="$ours"
@@ -79,7 +92,7 @@ while read -r run last; do
     listed="$(ask "actions/runs/$run/attempts/$last/jobs?per_page=100" </dev/null)" || everything "the jobs of run $run cannot be read"
     if jq -e --arg head "$head" --argjson run "$run" --argjson last "$last" --argjson expected "$expected" '
         .total_count == (.jobs | length)
-        and all(.jobs[]; .run_id == $run and .run_attempt <= $last and .head_sha == $head
+        and all(.jobs[]; (.run_attempt | IN(range(1; $last + 1))) and .run_id == $run and .head_sha == $head
             and .status == "completed" and .conclusion == "success")
         and ([.jobs[].name] | sort) == $expected' <<<"$listed" >/dev/null; then
         printf 'run=%s\n' "$run"

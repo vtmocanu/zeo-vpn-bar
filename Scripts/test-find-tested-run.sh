@@ -14,6 +14,9 @@ cat >"$work/bin/gh" <<'STUB'
 #!/bin/bash
 [[ "$1" == api && $# == 2 ]] || exit 64
 case "${2#repos/owner/project/}" in
+    "activity?ref=refs/heads/main&per_page=100") name=activity ;;
+    "activity?ref=refs/heads/main&activity_type=force_push&per_page=100") name=forced ;;
+    "activity?ref=refs/heads/main&activity_type=branch_deletion&per_page=100") name=deleted ;;
     "commits/$WANT_MERGE/pulls?per_page=100") name=pulls ;;
     "pulls?state=all&head=owner:fix/some-change&per_page=100") name=same ;;
     "issues/5/events?per_page=100") name=events ;;
@@ -36,13 +39,16 @@ git add . && git commit -q -m base
 git switch -q -c change && echo change >change && git add . && git commit -q -m change
 head="$(git rev-parse HEAD)"
 git switch -q main && git merge -q --no-ff -m merge change
-merge="$(git rev-parse HEAD)"
+merge="$(git rev-parse HEAD)" before="$(git rev-parse HEAD^)"
 
 export PATH="$work/bin:$PATH" WANT_HEAD="$head" WANT_MERGE="$merge" ANSWERS="$work"
 export GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main
 export GITHUB_REPOSITORY=owner/project GITHUB_REPOSITORY_ID=11 GITHUB_REPOSITORY_OWNER=owner
 
 good() {
+    jq -n --arg merge "$merge" --arg before "$before" '[{activity_type: "pr_merge", ref: "refs/heads/main",
+        before: $before, after: $merge}]' >"$work/activity"
+    echo '[]' | tee "$work/forced" >"$work/deleted"
     jq -n --arg head "$head" --arg merge "$merge" '[{number: 5, merged_at: "2026-01-01T00:00:00Z", merge_commit_sha: $merge,
         base: {ref: "main", repo: {id: 11}}, head: {ref: "fix/some-change", sha: $head, repo: {id: 11}}, user: {login: "owner"}}]' \
         | tee "$work/pulls" >"$work/same"
@@ -83,6 +89,15 @@ good; check 'the same files' relies
 repeated; check 'a repeat of the lost job' relies
 good; edit runs '.workflow_runs |= [(.[0] | .id = 6 | .head_repository.id = 12)] + .'; check 'a stranger before ours' relies
 
+unfit activity '[]'
+unfit activity '{}'
+unfit activity ".[0].after = \"$zeros\""
+unfit activity ".[0].before = \"$zeros\""
+unfit activity '.[0].activity_type = "push"'
+unfit activity '.[0].ref = "refs/heads/other"'
+unfit forced '[{activity_type: "force_push"}]'
+unfit forced '{}'
+unfit deleted '[{activity_type: "branch_deletion"}]'
 unfit pulls '.[0].user.login = "helper"'
 unfit pulls '.[0].head.repo.id = 12'
 unfit pulls '.[0].head.repo = null'
@@ -116,7 +131,10 @@ unfit runs '.workflow_runs[0].status = "in_progress"'
 unfit runs '.workflow_runs[0].conclusion = "failure"'
 unfit runs '.workflow_runs[0].conclusion = null'
 unfit runs '.workflow_runs[0].id = "7"'
+unfit runs '.workflow_runs[0].id = 7.5'
+unfit runs '.workflow_runs[0].id = -7'
 unfit runs '.workflow_runs[0].run_attempt = null'
+unfit runs '.workflow_runs[0].run_attempt = 1.5'
 unfit runs '.workflow_runs[0].run_attempt = 10'
 unfit runs '.workflow_runs = []'
 unfit runs '{}'
@@ -130,6 +148,9 @@ unfit jobs '.jobs[2].status = "in_progress"'
 unfit jobs ".jobs[2].head_sha = \"$zeros\""
 unfit jobs '.jobs[2].run_id = 8'
 unfit jobs '.jobs[2].run_attempt = 2'
+unfit jobs '.jobs[2].run_attempt = 0'
+unfit jobs '.jobs[2].run_attempt = null'
+unfit jobs 'del(.jobs[2].run_attempt)'
 unfit jobs 'del(.jobs[2]) | .total_count -= 1'
 unfit jobs 'del(.jobs[2])'
 unfit jobs '.total_count += 1'
@@ -142,7 +163,7 @@ repeated; edit second '.triggering_actor.login = "helper"'; check 'someone else 
 repeated; edit second '.conclusion = "failure"'; check 'the repeat failed' everything
 repeated; edit jobs 'del(.jobs[0]) | .total_count -= 1'; check 'the repeat lists fewer jobs' everything
 
-for answer in pulls same events runs first jobs; do
+for answer in activity forced deleted pulls same events runs first jobs; do
     good; : >"$work/$answer"; check "$answer: empty answer" everything
     good; echo 'not json' >"$work/$answer"; check "$answer: no JSON" everything
     good; rm "$work/$answer"; check "$answer: gh fails" everything
@@ -155,7 +176,7 @@ good; GITHUB_REPOSITORY_ID= check 'no repository number' everything
 good; GITHUB_REPOSITORY_OWNER= check 'no owner' everything
 
 # The repository's own shape. Each case names its commits to the stub.
-now() { merge="$(git rev-parse HEAD)" head="$(git rev-parse -q --verify HEAD^2 || git rev-parse HEAD)"; WANT_MERGE="$merge" WANT_HEAD="$head"; good; }
+now() { merge="$(git rev-parse HEAD)" before="$(git rev-parse HEAD^)" head="$(git rev-parse -q --verify HEAD^2 || git rev-parse HEAD)"; WANT_MERGE="$merge" WANT_HEAD="$head"; good; }
 git reset -q --hard "$merge" && git switch -q -c moved && echo moved >moved && git add . && git commit -q -m moved
 git switch -q main && echo other >other && git add . && git commit -q -m other && git merge -q --no-ff -m merge moved
 now; check 'main moved in between' everything
