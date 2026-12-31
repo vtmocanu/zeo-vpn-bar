@@ -91,15 +91,15 @@ Before anything is saved, the window shows:
 
 - the servers, with port and UDP or TCP, and what the sign-in needs;
 - your certificate and when it expires;
-- the networks and names that the file sends through the VPN;
+- the networks and names that the file sends through the VPN, and its DNS servers;
 - what is not applied, for example sending all traffic through the VPN, and what is not needed;
 - a warning if the server uses old settings, such as compression or AES-CBC without negotiation.
 
 A file is refused as a whole, and nothing is saved, if it has something the app does not allow, does not know or cannot check. Each reason names the line or the option. Examples are options that start a program, broken encryption, a server with an IPv6 address, and a file with `pkcs12`. The limits are 64 KB, 2,000 lines and 16 servers.
 
-Save puts the private key and the TLS key into your Keychain. The file still contains them, so delete it if you do not need it. A user name and password in the file are not taken.
+Save puts the private key and the TLS key into your Keychain. The file still contains them, so delete it if you do not need it. A username and password in the file are not taken.
 
-The servers of such a profile change only with a new import, on the profile's page: "Import the file again…". If a part of an import is missing or damaged, or if its servers were changed by an older version of the app, the page says so and offers the next step. After a restore of the profiles from a backup, a deleted OpenVPN profile can come back without its key; import its file again. Deleting the profile also deletes its keys.
+The servers of such a profile change only with a new import, on the profile's page: "Import New File…". If a part of an import is missing or damaged, or if its servers were changed by an older version of the app, the page says so and offers the next step. After a restore of the profiles from a backup, a deleted OpenVPN profile can come back without its key; import a file for it again. Deleting the profile also deletes its keys.
 
 ## Signing in from the popover
 
