@@ -591,8 +591,9 @@ actor ProfileRuntime {
             cancelConnectTimer(attempt)
             // Before the state, so that the question never shows without it.
             connectionDetails.credentialPrompt = CredentialPromptContext(
-                endpoints: attempt.profile.endpoints, reasons: attempt.promptReasons
+                backend: attempt.profile.backend, endpoints: attempt.profile.endpoints, reasons: attempt.promptReasons
             )
+            connectionDetails.promptedSlots = attempt.prompt.compactMap { id in attempt.descriptors.first { $0.id == id } }
             publishDetails()
             attempt.phase = .waitingForAuthentication(.credentials(attempt.prompt))
             publish(.waitingForAuthentication(attempt.id, .credentials(attempt.prompt)))

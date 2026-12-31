@@ -86,6 +86,9 @@ final class OpenVPNImportModel: Identifiable {
     /// Too long, or with characters that no field shows.
     var usernameIsWrong: Bool { asksForUsername && !username.isEmpty && VPNUsername(rawValue: username) == nil }
 
+    /// The field was emptied. The profile then keeps the name that it has.
+    var keepsUsername: Bool { asksForUsername && username.isEmpty && replacing.flatMap(app.openVPNUsername) != nil }
+
     func open(_ url: URL) async {
         do {
             let contents = try await Self.read(url)

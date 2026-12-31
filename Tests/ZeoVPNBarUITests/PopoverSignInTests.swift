@@ -281,7 +281,7 @@ struct PopoverSignInTests {
             let other = Watched.window()
             defer { other.close() }
             let view = NSHostingView(rootView: PopoverPromptView(
-                name: UIFixtures.nameA, slots: slots, explanations: texts, serverChanged: serverChanged, remembered: remembered, session: session,
+                name: UIFixtures.nameA, slots: slots, explanations: texts, changeWarning: serverChanged ? PopoverPromptView.serverChangedText : nil, remembered: remembered, session: session,
                 promptKey: key, submit: { _, _ in }, cancel: {}, back: {}
             ).frame(width: PopoverContentView.width))
             other.contentView = view
@@ -315,7 +315,7 @@ struct PopoverSignInTests {
         let key = try #require(session.key)
         func prompt(serverChanged: Bool) -> NSHostingView<some View> {
             NSHostingView(rootView: PopoverPromptView(
-                name: "Profile A", slots: [slot], explanations: [slot.id: text], serverChanged: serverChanged, remembered: [], session: session,
+                name: "Profile A", slots: [slot], explanations: [slot.id: text], changeWarning: serverChanged ? PopoverPromptView.serverChangedText : nil, remembered: [], session: session,
                 promptKey: key, submit: { _, _ in }, cancel: {}, back: {}
             ).frame(width: PopoverContentView.width))
         }
@@ -415,7 +415,7 @@ struct PopoverSignInTests {
         session.show(.credentials(ProfileID(), AttemptID()))
         let slot = try CredentialSlotDescriptor(id: Self.slots[0], kind: .password, persistencePolicy: .allowed, label: "Password")
         let hosting = NSHostingView(rootView: PopoverPromptView(
-            name: "Profile A", slots: [slot], explanations: [:], serverChanged: false, remembered: [], session: session, promptKey: try #require(session.key),
+            name: "Profile A", slots: [slot], explanations: [:], changeWarning: nil, remembered: [], session: session, promptKey: try #require(session.key),
             submit: { _, _ in }, cancel: {}, back: {}
         ))
         window.contentView = hosting

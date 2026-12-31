@@ -33,7 +33,7 @@ struct PopoverDisplayTests {
 
     static let reasons: [ConnectUnavailableReason] = [
         .storeUnavailable, .helperNotReady, .cleanupRecordsNeedRecovery, .deletionPending, .busy,
-        .profileIncomplete, .checkingSettings, .settingsUnavailable, .profileSaveBusy,
+        .profileIncomplete, .importIncomplete, .checkingSettings, .settingsUnavailable, .profileSaveBusy,
     ]
 
     static func details(

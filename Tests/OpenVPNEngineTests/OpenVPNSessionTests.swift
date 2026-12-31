@@ -517,6 +517,8 @@ struct OpenVPNSessionTests {
         #expect(await adapter.readiness(for: other) == .incomplete)
         #expect(await adapter.signIn(for: world.profile) != nil)
         #expect(await adapter.signIn(for: other) == nil)
+        // What may be saved for it can still be found and forgotten.
+        #expect(adapter.credentialSlots(for: other).map(\.id) == [OpenVPNAdapter.keyPassphrase, OpenVPNAdapter.password])
         let moved = try VPNProfile(
             id: world.profile.id, displayName: "Work VPN", backend: .openVPN,
             endpoints: [VPNEndpoint(host: "c.example.com", port: 1_194)])
