@@ -50,6 +50,29 @@ struct OpenVPNImportModelTests {
         guard case .complete = harness.model.openVPNStates[id] else { Issue.record("not complete"); return }
     }
 
+    @Test("the user name can come with the import or later, and a new import keeps it")
+    func username() async throws {
+        let harness = try await UIHarness.make(openVPN: true)
+        let model = OpenVPNImportModel(app: harness.model)
+        await model.open(try write(Self.text(), in: harness))
+        #expect(model.asksForUsername && model.canSave)
+        model.username = "user\u{202E}a"
+        #expect(model.usernameIsWrong && !model.canSave)
+        model.username = ""
+        await model.save()
+        let id = try #require(harness.model.profiles.first?.id)
+        #expect(harness.model.asksForOpenVPNUsername(id) && harness.model.openVPNUsername(id) == nil)
+
+        await harness.model.setOpenVPNUsername("user.a", for: id)
+        #expect(harness.model.openVPNUsername(id) == "user.a")
+        let again = OpenVPNImportModel(app: harness.model, replacing: id)
+        await again.open(try write(Self.text(), "New.ovpn", in: harness))
+        #expect(again.username == "user.a")
+        again.username = "user.b"
+        await again.save()
+        #expect(harness.model.openVPNUsername(id) == "user.b")
+    }
+
     @Test("a refused file names its line and stores nothing")
     func refuses() async throws {
         let harness = try await UIHarness.make(openVPN: true)

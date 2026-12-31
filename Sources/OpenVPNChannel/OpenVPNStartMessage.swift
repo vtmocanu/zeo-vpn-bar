@@ -9,8 +9,8 @@ import VPNCore
 public struct OpenVPNStartMessage: ~Copyable, Sendable {
     /// Both keys together, as at the import.
     static let maximumKeyBytes = 32 * 1_024
-    /// Password, code and passphrase, each. Servers take much less.
-    public static let maximumEntryBytes = 1_024
+    /// Password, code and passphrase, each: what the app's fields take.
+    static let maximumEntryBytes = 4_096
 
     /// With exactly one server, the one that this start uses.
     public let record: OpenVPNRecord

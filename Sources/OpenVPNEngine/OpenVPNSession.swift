@@ -62,8 +62,7 @@ actor OpenVPNSession: EngineSession {
     func start(credentials: borrowing AttemptCredentials) async {
         guard !hasStarted, !isStopping else { return }
         hasStarted = true
-        let binding = credentials.binding
-        do { try await connect(binding) } catch let failure as Failure { fail(failure.reason) } catch { fail(.engineCrashed) }
+        do { try await connect(credentials) } catch let failure as Failure { fail(failure.reason) } catch { fail(.engineCrashed) }
         startEnded = true
         let waiters = startWaiters
         startWaiters = []
@@ -71,8 +70,8 @@ actor OpenVPNSession: EngineSession {
     }
 
     /// Returns early, without an error, when the attempt is being stopped.
-    private func connect(_ binding: CredentialBinding) async throws {
-        let record = try await usableRecord(binding)
+    private func connect(_ credentials: borrowing AttemptCredentials) async throws {
+        let record = try await usableRecord(credentials.binding)
         // One server and one address for each start; the other servers of the
         // file come with PRD #125 M5.
         let server = record.settings.servers[0]
@@ -84,7 +83,7 @@ actor OpenVPNSession: EngineSession {
         guard !isStopping else { return }
         guard let address else { throw Failure(reason: .gatewayUnreachable) }
 
-        unsent = try await startHolder(record, server)
+        unsent = try await startHolder(record, server, credentials)
         guard !isStopping else { return unsent = nil }
         guard let (channel, runnerEnd) = RunnerChannel.pair() else { throw Failure(reason: .launchFailed) }
         self.channel = channel
@@ -139,21 +138,41 @@ actor OpenVPNSession: EngineSession {
     private func usableRecord(_ binding: CredentialBinding) async throws -> OpenVPNRecord {
         guard case .ready(let record)? = try? await profiles.openVPNRecord(for: profile.id),
               record.settings.endpoints == profile.endpoints, CredentialBinding(openVPNSignIn: record.settings) == binding else { throw Failure(reason: .importUnusable) }
-        // Until the sign-in of PRD #125 M4. Nothing has been started yet.
-        guard !record.settings.asksForPassword, record.settings.challenge == nil, !record.clientKeyNeedsPassphrase else {
-            throw Failure(reason: .unsupportedForm)
-        }
         return record
     }
 
-    private func startHolder(_ record: OpenVPNRecord, _ server: OpenVPNSettings.Server) async throws -> StartHolder {
+    private func startHolder(
+        _ record: OpenVPNRecord, _ server: OpenVPNSettings.Server, _ entered: borrowing AttemptCredentials
+    ) async throws -> StartHolder {
         let clientKey = try await key(.client, of: record)
         // Said to nobody: a stopped attempt has no failure.
         guard !isStopping else { throw Failure(reason: .helperStopped) }
         let controlKey = try await key(.control, of: record)
+        let password = try Self.entry(OpenVPNAdapter.password, record.settings.asksForPassword, entered)
+        let code = try Self.entry(OpenVPNAdapter.code, record.settings.challenge != nil, entered)
+        let keyPassphrase = try Self.entry(OpenVPNAdapter.keyPassphrase, record.clientKeyNeedsPassphrase, entered)
         do {
-            return StartHolder(try OpenVPNStartMessage(record, server: server, clientKey: clientKey, controlKey: controlKey))
+            return StartHolder(try OpenVPNStartMessage(
+                record, server: server, clientKey: clientKey, controlKey: controlKey,
+                password: password, code: code, keyPassphrase: keyPassphrase))
         } catch { throw Failure(reason: .importUnusable) }
+    }
+
+    /// A copy of what the attempt holds for one question of the settings.
+    private static func entry(
+        _ slot: CredentialSlotID, _ isAsked: Bool, _ entered: borrowing AttemptCredentials
+    ) throws -> SecretBytes? {
+        guard isAsked else { return nil }
+        var copy: SecretBytes?
+        let size: Int? = try entered.withSecret(slot) { secret in
+            var builder = try SecretBytesBuilder(capacity: secret.count)
+            try secret.withUnsafeBytes { try builder.append(contentsOf: $0) }
+            copy = builder.finish()
+            return secret.count
+        }
+        // The attempt starts only with an answer to every question.
+        guard let size, size > 0 else { throw Failure(reason: .launchFailed) }
+        return copy
     }
 
     /// Nil when the settings need no such key.
@@ -234,7 +253,7 @@ actor OpenVPNSession: EngineSession {
                 guard let name = status.interfaceName, let metadata = status.metadata else { return fail(.engineCrashed) }
                 if last?.engineState != .up || last?.metadata != metadata { emit(.metadataReceived(metadata)) }
                 if !wasUp {
-                    // The certificate was the sign-in.
+                    // Everything that was entered was right.
                     emit(.authenticated)
                     emit(.tunnelUp(interfaceName: name))
                     wasUp = true
@@ -243,21 +262,35 @@ actor OpenVPNSession: EngineSession {
                 if last?.engineState != .reconnecting { emit(.reconnecting) }
             // The helper is ending it. Why, it says with "exited".
             case .stopping: break
-            case .exited: return fail(Self.reason(status))
+            case .exited: return fail(Self.end(status))
             }
             last = status
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
         }
     }
 
+    /// A sign-in that was not accepted is an end of its own: nothing is
+    /// repeated, and the page offers to replace what was saved.
+    static func end(_ status: EngineStatusResult) -> EngineEventKind {
+        switch (status.exitReason, note(status)) {
+        case (.sessionRejected, .signInRejected?), (.engineExited, .keyPassphrase?): .authenticationRejected
+        default: .failed(reason(status))
+        }
+    }
+
+    private static func note(_ status: EngineStatusResult) -> OpenVPNNote? {
+        status.diagnostics.last { OpenVPNNote(rawValue: $0.rawValue) != nil }.flatMap { OpenVPNNote(rawValue: $0.rawValue) }
+    }
+
     /// The helper's reason decides. The runner's last note only says more about
     /// the same reason.
     static func reason(_ status: EngineStatusResult) -> EngineFailureReason {
-        let note = status.diagnostics.last { OpenVPNNote(rawValue: $0.rawValue) != nil }.flatMap { OpenVPNNote(rawValue: $0.rawValue) }
-        return switch (status.exitReason, note) {
+        switch (status.exitReason, note(status)) {
         case (.pinMismatch, _): .serverCertificate
         case (.gatewayUnreachable, .noAnswer?): .serverNotAnswering
         case (.sessionRejected, .clientCertificate?): .clientCertificate
+        // Until the questions of a server, later in PRD #125 M4.
+        case (.sessionRejected, .challenge?): .unsupportedForm
         case (.engineExited, .noCommonCipher?): .noCommonCipher
         case (.engineExited, .serverTooOld?): .serverTooOld
         case (.engineExited, .serverCompression?): .serverCompression
@@ -282,12 +315,14 @@ actor OpenVPNSession: EngineSession {
 
     /// The first failure ends the stream, so a second one is not heard. From
     /// here on no greeting gets the keys any more.
-    private func fail(_ reason: EngineFailureReason) {
+    private func fail(_ reason: EngineFailureReason) { fail(.failed(reason)) }
+
+    private func fail(_ kind: EngineEventKind) {
         unsent = nil
         channel?.hangUp()
         polling?.cancel()
         guard !isStopping else { return }
-        emit(.failed(reason))
+        emit(kind)
         output.finish()
     }
 

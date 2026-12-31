@@ -41,6 +41,18 @@ public struct OpenVPNSettings: Equatable, Sendable {
             self.question = question
             self.showsAnswer = showsAnswer
         }
+
+        /// The question as the label of a field. Nil when nothing readable is
+        /// left of it.
+        public var label: String? {
+            var text = "", bytes = 0
+            for character in question where !character.unicodeScalars.contains(where: isInvisibleOrBreaking) {
+                bytes += character.utf8.count
+                guard text.count < CredentialContract.maximumLabelCharacters, bytes <= CredentialContract.maximumLabelBytes else { break }
+                text.append(character)
+            }
+            return text.allSatisfy(\.isWhitespace) ? nil : text
+        }
     }
 
     /// What the user should know about a file that was accepted.

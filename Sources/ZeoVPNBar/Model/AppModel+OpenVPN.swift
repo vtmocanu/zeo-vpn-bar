@@ -48,10 +48,31 @@ extension AppModel {
         return notices
     }
 
+    private func openVPNRecord(_ id: ProfileID) -> OpenVPNRecord? {
+        switch openVPNStates[id] {
+        case .complete(let record)?, .serversDiffer(let record)?: record
+        case .incomplete?, nil: nil
+        }
+    }
+
+    func openVPNUsername(_ id: ProfileID) -> String? { openVPNRecord(id)?.settings.username?.rawValue }
+
+    /// Whether the server of this profile asks for a user name.
+    func asksForOpenVPNUsername(_ id: ProfileID) -> Bool { openVPNRecord(id)?.settings.asksForPassword == true }
+
+    func setOpenVPNUsername(_ text: String, for id: ProfileID) async {
+        guard let username = VPNUsername(rawValue: text) else { return }
+        await changeOpenVPN(id) { try await $0.setUsername(username, for: id) }
+    }
+
     func useImportedServers(_ id: ProfileID) async {
+        await changeOpenVPN(id) { try await $0.useImportedServers(id) }
+    }
+
+    private func changeOpenVPN(_ id: ProfileID, _ change: (OpenVPNProfiles) async throws -> Void) async {
         guard let openVPN = dependencies.openVPN, profileEditingBlock == nil else { return }
         do {
-            try await openVPN.useImportedServers(id)
+            try await change(openVPN)
             profileMessages[id] = nil
         } catch let error as ProfileStoreError {
             profileMessages[id] = .profileStore(error)
