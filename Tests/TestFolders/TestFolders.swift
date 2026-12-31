@@ -11,18 +11,24 @@ public enum TestFolders {
     /// Holds the folders of all test processes of this user.
     static let parentName = "zeo-tests"
 
-    /// This process's folder, `<process ID>-<run>`. check-test-folders.py sets
-    /// the run, so that it finds the folders of its own run; without it, it is
-    /// random. So no name is used twice, and a folder whose process is gone
-    /// cannot be one that a new process just made. It is short, because the
-    /// path of a socket has room for 103 characters.
+    /// This process's folder, `<process ID>-<run>-<random>`. The last part is
+    /// this process's own, so no path is used twice, and a folder whose
+    /// process is gone cannot be one that a new process just made.
+    /// check-test-folders.py sets the run, to find the folders of its own run.
+    /// The name is short: the path of a socket has room for 103 characters.
     public static let run: URL = {
         let parent = FileManager.default.temporaryDirectory.appendingPathComponent(parentName, isDirectory: true)
-        let name = ProcessInfo.processInfo.environment["ZEO_TEST_RUN"] ?? String(UUID().uuidString.prefix(6))
-        let folder = parent.appendingPathComponent("\(getpid())-" + name, isDirectory: true)
+        let run = ProcessInfo.processInfo.environment["ZEO_TEST_RUN"] ?? "000000"
+        let folder = parent.appendingPathComponent("\(getpid())-\(run)-" + UUID().uuidString.prefix(6).lowercased(), isDirectory: true)
+        guard owner(of: folder.lastPathComponent) == getpid() else {
+            fatalError("ZEO_TEST_RUN is not six hexadecimal digits: \(run)")
+        }
         do {
             let ownerOnly: [FileAttributeKey: Any] = [.posixPermissions: NSNumber(value: 0o700)]
-            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true, attributes: ownerOnly)
+            try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false, attributes: ownerOnly)
+            guard isPrivateFolder(parent.path) else {
+                fatalError("not a private folder of this user: \(parent.path)")
+            }
             removeLeftOvers(in: parent)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: ownerOnly)
         } catch {
@@ -46,35 +52,58 @@ public enum TestFolders {
         }
     }
 
-    /// The process ID at the start of a folder's name; nil for any other name.
+    /// The process ID in the name of a folder made here; nil for any other name.
     static func owner(of name: String) -> pid_t? {
-        guard let digits = name.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false).first,
-              !digits.isEmpty, digits.allSatisfy({ $0.isASCII && $0.isNumber }),
-              let owner = pid_t(digits), owner > 0
-        else { return nil }
-        return owner
+        guard let match = name.wholeMatch(of: /([1-9][0-9]*)-[0-9a-f]{6}-[0-9a-f]{6}/) else { return nil }
+        return pid_t(match.1)
     }
 
+    /// A folder, not a link to one, that only this user can open.
+    static func isPrivateFolder(_ path: String) -> Bool {
+        var status = stat()
+        return lstat(path, &status) == 0 && status.st_mode & S_IFMT == S_IFDIR
+            && status.st_uid == getuid() && status.st_mode & 0o077 == 0
+    }
+
+    /// Only "no such process" proves that a process is gone.
     private static func isRunning(_ process: pid_t) -> Bool {
-        kill(process, 0) == 0 || errno == EPERM
+        kill(process, 0) == 0 || errno != ESRCH
     }
 
     /// Removes a folder, also when a test left a folder in it that its owner
-    /// may not change.
+    /// may not change. A write that is still going on can put a file back, so
+    /// it tries again for up to a quarter of a second.
     static func remove(_ folder: URL) {
-        let files = FileManager.default
-        if (try? files.removeItem(at: folder)) != nil { return }
-        openFolders(folder.path)
-        try? files.removeItem(at: folder)
+        for attempt in 0..<6 {
+            if attempt > 0 { usleep(50_000) }
+            if (try? FileManager.default.removeItem(at: folder)) != nil { return }
+            var status = stat()
+            if lstat(folder.path, &status) != 0, errno == ENOENT { return }
+            openFolders(folder)
+        }
     }
 
-    /// Lets the owner change every folder below `path`, and follows no link.
-    private static func openFolders(_ path: String) {
+    /// Lets the owner change a folder and every folder below it. It goes from
+    /// one open folder to the next, so no link can lead it elsewhere.
+    private static func openFolders(_ folder: URL) {
+        let parent = open(folder.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard parent >= 0 else { return }
+        defer { close(parent) }
+        openFolder(folder.lastPathComponent, in: parent)
+    }
+
+    private static func openFolder(_ name: String, in parent: Int32) {
         var status = stat()
-        guard lstat(path, &status) == 0, status.st_mode & S_IFMT == S_IFDIR else { return }
-        _ = chmod(path, 0o700)
-        for name in (try? FileManager.default.contentsOfDirectory(atPath: path)) ?? [] {
-            openFolders(path + "/" + name)
+        guard fstatat(parent, name, &status, AT_SYMLINK_NOFOLLOW) == 0, status.st_mode & S_IFMT == S_IFDIR,
+              fchmodat(parent, name, 0o700, AT_SYMLINK_NOFOLLOW) == 0
+        else { return }
+        let folder = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        // The listing owns the descriptor and closes it.
+        guard folder >= 0, let listing = fdopendir(folder) else { return }
+        defer { closedir(listing) }
+        while let entry = readdir(listing) {
+            let child = withUnsafeBytes(of: &entry.pointee.d_name) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+            if child != ".", child != ".." { openFolder(child, in: folder) }
         }
     }
 }

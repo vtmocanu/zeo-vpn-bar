@@ -4,7 +4,7 @@
 Usage: Scripts/check-test-folders.py COMMAND [ARGUMENT...]
        Scripts/check-test-folders.py --sources
 
-Every test process writes into one folder of its own, `zeo-tests/PID-RUN` in
+Every test process writes into one folder of its own, `zeo-tests/PID-RUN-RANDOM` in
 the user's temporary folder (Tests/TestFolders), and removes it at its end.
 Before the command, this refuses test code that would write elsewhere. After
 it, no folder of this run may be there. One that is found is named and stays
@@ -15,6 +15,7 @@ It returns the command's own exit code when that is not 0.
 """
 import os
 import re
+import signal
 import subprocess
 import sys
 import uuid
@@ -24,6 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 ELSEWHERE = re.compile(r"\btemporaryDirectory\b|\bNSTemporaryDirectory\b|\bmkdtemp\b|_CS_DARWIN_USER_TEMP_DIR|itemReplacementDirectory")
 # _CS_DARWIN_USER_TEMP_DIR, which Python has no name for.
 DARWIN_USER_TEMP_DIR = 65537
+STOPS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 # Unix socket paths must be short, so these make a folder in /tmp and remove it.
 SHORT_PATHS = {"Tests/AppControlTests/Support/ControlTestSupport.swift", "Tests/ZeoVPNBarUITests/AppControlModelTests.swift"}
 # Programs of their own, not part of a test process.
@@ -49,7 +51,14 @@ def parent_folder():
 
 
 def left(run, parent):
-    return sorted(parent.glob(f"*-{run}")) if parent.is_dir() else []
+    return sorted(parent.glob(f"*-{run}-*")) if parent.is_dir() else []
+
+
+def contents(folder):
+    try:
+        return ", ".join(sorted(os.listdir(folder))[:5]) or "empty"
+    except OSError as problem:  # closed by a test, or just removed by another test process
+        return problem.strerror
 
 
 def main(arguments, root=ROOT, parent=None):
@@ -62,11 +71,15 @@ def main(arguments, root=ROOT, parent=None):
         return 0
     parent = parent or parent_folder()
     run = uuid.uuid4().hex[:6]
-    code = subprocess.run(arguments, env=os.environ | {"ZEO_TEST_RUN": run}).returncode
+    with subprocess.Popen(arguments, env=os.environ | {"ZEO_TEST_RUN": run}) as child:
+        # A stop that only this process gets must reach the tests.
+        before = {number: signal.signal(number, lambda got, _: child.send_signal(got)) for number in STOPS}
+        code = child.wait()
+    for number, handler in before.items():
+        signal.signal(number, handler)
     folders = left(run, parent)
     for folder in folders:
-        some = ", ".join(sorted(os.listdir(folder))[:5])
-        print(f"the test run left {folder.name} behind: {some}", file=sys.stderr)
+        print(f"the test run left {folder.name} behind: {contents(folder)}", file=sys.stderr)
     if code:
         return code if code > 0 else 128 - code
     return 1 if folders else 0

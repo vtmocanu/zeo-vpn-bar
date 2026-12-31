@@ -16,7 +16,7 @@ check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
 
 # Stand-in for a test process: makes a folder of this run, with one test's folder in it.
-LEAVES = "import os, sys; os.makedirs(os.path.join(sys.argv[1], '12-' + os.environ['ZEO_TEST_RUN'], 'profilestore-tests-1'))"
+LEAVES = "import os, sys; os.makedirs(os.path.join(sys.argv[1], '12-' + os.environ['ZEO_TEST_RUN'] + '-0a1b2c', 'profilestore-tests-1'))"
 
 
 class Controls(unittest.TestCase):
@@ -39,14 +39,27 @@ class Controls(unittest.TestCase):
         self.assertEqual(self.run_check(LEAVES), 1)
         self.assertIn("profilestore-tests-1", self.said.getvalue())
 
+    def test_a_folder_that_cannot_be_listed_is_named_too(self):
+        closes = LEAVES + "; os.chmod(os.path.join(sys.argv[1], '12-' + os.environ['ZEO_TEST_RUN'] + '-0a1b2c'), 0)"
+        self.assertEqual(self.run_check(closes + "; sys.exit(7)"), 7)
+        self.assertIn("-0a1b2c behind: Permission denied", self.said.getvalue())
+        self.assertEqual(check.contents(self.parent / "gone"), "No such file or directory")
+        for folder in self.parent.iterdir():
+            folder.chmod(0o700)  # so that the clean-up of this test can remove it
+
     def test_another_run_does_not_count(self):
-        (self.parent / "34-abcdef").mkdir()
+        (self.parent / "34-abcdef-0a1b2c").mkdir()
         self.assertEqual(self.run_check("pass"), 0)
-        self.assertEqual(os.listdir(self.parent), ["34-abcdef"])
+        self.assertEqual(os.listdir(self.parent), ["34-abcdef-0a1b2c"])
 
     def test_the_commands_own_failure_is_returned(self):
         self.assertEqual(self.run_check("import sys; sys.exit(7)"), 7)
         self.assertEqual(self.run_check("import os, signal; os.kill(os.getpid(), signal.SIGTERM)"), 143)
+
+    def test_a_stop_reaches_the_command(self):
+        for stop in ("SIGINT", "SIGTERM", "SIGHUP"):
+            code = f"import os, signal, time; signal.signal(signal.{stop}, lambda *_: os._exit(9)); os.kill(os.getppid(), signal.{stop}); time.sleep(20)"
+            self.assertEqual(self.run_check(code), 9, stop)
 
     def test_a_test_that_writes_elsewhere_is_refused_before_the_run(self):
         source = self.root / "Tests/SomeTests/A.swift"

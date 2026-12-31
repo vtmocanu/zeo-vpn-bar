@@ -41,10 +41,15 @@ struct TestFoldersTests {
     @Test("a killed run's folder goes, a running one's and a stranger's stay")
     func leftOvers() throws {
         let parent = try makeParent(), ended = try endedProcess()
-        let gone = try [folder("\(ended)", in: parent), folder("\(ended)-7", in: parent), folder("\(getpid())", in: parent)]
+        let gone = try [folder("\(ended)-000000-0a1b2c", in: parent), folder("\(getpid())-000000-0a1b2c", in: parent)]
         // Process 1 always runs and belongs to another user.
-        let kept = try [folder("1", in: parent), folder("\(getppid())-7", in: parent), folder("notes", in: parent), folder("-\(ended)", in: parent)]
+        let kept = try [folder("1-000000-0a1b2c", in: parent), folder("\(getppid())-000000-0a1b2c", in: parent),
+                       folder("notes", in: parent), folder("\(ended)", in: parent), folder("\(ended)-notes", in: parent)]
+        // A link with a name of ours goes, what it points to stays.
+        let link = parent.appendingPathComponent("\(ended)-000000-ffffff")
+        try files.createSymbolicLink(at: link, withDestinationURL: parent.appendingPathComponent("notes"))
         TestFolders.removeLeftOvers(in: parent)
+        #expect((try? files.destinationOfSymbolicLink(atPath: link.path)) == nil)
         for url in gone { #expect(!files.fileExists(atPath: url.path), "\(url.lastPathComponent)") }
         for url in kept { #expect(files.fileExists(atPath: url.appendingPathComponent("test/file").path), "\(url.lastPathComponent)") }
     }
@@ -61,8 +66,20 @@ struct TestFoldersTests {
         #expect(try files.attributesOfItem(atPath: target.path)[.posixPermissions] as? Int == 0o500)
     }
 
-    @Test("only a name that starts with a process ID has an owner", arguments: [
-        ("12", 12), ("12-34", 12), ("", nil), ("0", nil), ("-12", nil), ("+12", nil), ("12a", nil), ("99999999999", nil),
+    @Test("the parent must be a folder of its own that only this user can open")
+    func privateFolder() throws {
+        let parent = try makeParent(), link = parent.appendingPathComponent("link")
+        let target = try folder("target", in: parent)
+        try files.createSymbolicLink(at: link, withDestinationURL: target)
+        #expect(chmod(target.path, 0o700) == 0 && TestFolders.isPrivateFolder(target.path))
+        #expect(!TestFolders.isPrivateFolder(link.path))
+        #expect(chmod(target.path, 0o750) == 0 && !TestFolders.isPrivateFolder(target.path))
+        #expect(!TestFolders.isPrivateFolder(parent.appendingPathComponent("missing").path))
+    }
+
+    @Test("only a name made here has an owner", arguments: [
+        ("12-000000-0a1b2c", 12), ("", nil), ("12", nil), ("12-34", nil), ("12-000000", nil), ("0-000000-0a1b2c", nil),
+        ("-12-000000-0a1b2c", nil), ("12-000000-0A1B2C", nil), ("12-000000-0a1b2c-1", nil), ("99999999999-000000-0a1b2c", nil),
     ] as [(String, pid_t?)])
     func owner(name: String, expected: pid_t?) {
         #expect(TestFolders.owner(of: name) == expected)
