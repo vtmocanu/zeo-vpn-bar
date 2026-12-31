@@ -681,8 +681,7 @@ struct NamesApprovalTests {
 
         let failed = EngineNetworkReport.DNSLastStart(digest: token, end: .held(.namesHeld))
         Self.show(try Self.startReport(last: failed), answer: yes, in: b, attempt: attempt)
-        #expect(text()?.hasPrefix(NamesApprovalText.couldNotStart) == true && text()?.hasSuffix(NamesApprovalText.reconnect) == true)
-        #expect(text()?.contains(RouteReportDisplay.reason(EngineNetworkReport.DNSHold.namesHeld)) == true)
+        #expect(text() == NamesApprovalText.heldByOtherVPN)
         await b.model.reloadNamesApproval(b.profile.id)
         #expect(b.model.namesApprovals[b.profile.id]?.reconnect != nil)
 
@@ -798,6 +797,9 @@ struct NamesApprovalTests {
         // Another approval is needed: a reconnect alone would not help.
         #expect(NamesApprovalText.start(.ended(.held(.approvalChanged))) == NamesApprovalText.needsNewApproval)
         #expect(NamesApprovalText.start(.nextConnection) == NamesApprovalText.reconnect)
+        let unusable = try #require(NamesApprovalText.start(.ended(.held(.ownServerUnusable))))
+        #expect(unusable.hasPrefix(NamesApprovalText.couldNotStart) && unusable.hasSuffix(NamesApprovalText.reconnect))
+        #expect(unusable.contains(RouteReportDisplay.reason(EngineNetworkReport.DNSHold.ownServerUnusable)))
         #expect(RouteReportDisplay(try Self.startReport(starting: other), ended: false).dnsState == "DNS starting: you approved the names")
         #expect(RouteReportDisplay(try Self.startReport(starting: other), ended: true).dnsState != "DNS starting: you approved the names")
     }

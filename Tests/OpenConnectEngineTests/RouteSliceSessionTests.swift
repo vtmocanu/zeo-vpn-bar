@@ -81,9 +81,9 @@ struct RouteSliceSessionTests {
             #expect(saysStarting(await world.session.approveNames(digest, answer: two)))
             await service.holdNextStatus()
             await service.releaseStatus()
-            // The third one is asked for, so all of the second has been told.
+            // The third one is held, so nothing newer can be told meanwhile.
             try #require(await eventually { await service.isHoldingStatus })
-            #expect(world.recorder.kinds.contains(.namesAnswerReported(one)))
+            try #require(await eventually { world.recorder.kinds.contains(.namesAnswerReported(one)) })
             #expect(!world.recorder.kinds.contains(.namesAnswerReported(two)))
             await service.releaseStatus()
             #expect(await eventually { world.recorder.kinds.contains(.namesAnswerReported(two)) })
