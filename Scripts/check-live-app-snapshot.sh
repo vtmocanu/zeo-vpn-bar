@@ -120,6 +120,14 @@ case "${1:-}" in
         cmp -s "$app_profile_cached" "$3" || fail 'cached app provisioning changed during copy'
         ;;
     --tree) [[ "$#" -eq 4 ]] || fail 'tree check requires repo, SHA and directory'; check_tree "$2" "$3" "$4" ;;
+    # The same check on a fresh copy of the last commit, so that the gate finds what would stop a signed build.
+    --commit)
+        [[ "$#" -eq 2 ]] || fail 'commit check requires repo'
+        mkdir "$temporary/commit"
+        git -C "$2" archive --format=tar HEAD | tar -x -C "$temporary/commit" || fail 'could not copy the commit'
+        check_tree "$2" "$(git -C "$2" rev-parse HEAD)" "$temporary/commit"
+        printf 'The signed live build takes the tree of this commit.\n'
+        ;;
     --copy-signing)
         [[ "$#" -eq 3 ]] || fail 'signing copy requires source and destination'
         [[ ! -L "$(dirname "$2")" && ! -L "$(dirname "$3")" ]] || fail 'signing directory is a symlink'
