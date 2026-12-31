@@ -1,8 +1,9 @@
 import Foundation
+import os
 import Testing
 import VPNCore
 @testable import ProfileStore
-@testable import ZeoVPNBar
+@testable import ZeoVPNBarUI
 
 @MainActor
 @Suite("ZeoVPNBar: a profile of a newer version")
@@ -72,6 +73,42 @@ struct NewerProfileUITests {
         #expect(known.count == 1 && newer.count == 1)
         await h.model.deleteProfile(try #require(ProfileID(rawValue: Self.newerID)))
         #expect(try has(Self.newerID, 0) && model.profiles.isEmpty)
+    }
+
+    @Test("a deletion that is refused because another copy wrote the file keeps the checks, also when its record stays", arguments: [false, true])
+    func refusedDeletion(recordStays: Bool) async throws {
+        let theirs = Self.newer.replacingOccurrences(of: ":99}", with: ":100}")
+        func root(_ profile: String) -> Data { Data(#"{"profiles":[\#(profile)],"schemaVersion":1}"#.utf8) }
+        let checks = Data((#"{"checks":[{"id":"\#(UUID().uuidString)","needs":99,"profile":"\#(Self.newerID)"}],"schemaVersion":5}"#).utf8)
+        // Counted from the deletion on: the cleanup record, the profiles, and the record taken back.
+        let writes = OSAllocatedUnfairLock<Int?>(initialState: nil)
+        let h = try await UIHarness.make(beforeLoad: { directory in
+            try root(Self.newer).write(to: directory.appendingPathComponent("profiles.json"))
+            try checks.write(to: directory.appendingPathComponent("checks.json"))
+        }, store: { paths in
+            let file = paths.profilesFile, written = root(theirs)
+            return ProfileStore(paths: paths, migrators: [], writer: AtomicFileWriter { phase in
+                guard phase == .afterTempWrite else { return }
+                switch writes.withLock({ count in count = count.map { $0 + 1 }; return count }) {
+                case 2: try written.write(to: file)
+                case 3 where recordStays: throw ProfileStoreError.ioFailure(code: EIO)
+                default: break
+                }
+            })
+        })
+        let id = try #require(ProfileID(rawValue: Self.newerID)), model = try #require(h.model.checks)
+        writes.withLock { $0 = 0 }
+        await h.model.deleteProfile(id)
+        #expect(h.model.profileMessages[id] == .runtime(.profileStore(.profilesFileChanged)))
+        #expect(try await h.model.profileStore.cleanupEntries().count == (recordStays ? 1 : 0))
+        #expect(try Data(contentsOf: h.paths.profilesFile) == root(theirs))
+        #expect(model.newerCount(of: .profile(id)) == 1)
+        #expect(try Data(contentsOf: h.paths.storeDirectory.appendingPathComponent("checks.json")) == checks)
+
+        // The next start knows of no deletion, or finishes the one that was asked for.
+        let next = await h.restarted()
+        #expect(try #require(next.model.checks).newerCount(of: .profile(id)) == (recordStays ? 0 : 1))
+        #expect(next.model.newerProfiles.count == (recordStays ? 0 : 1))
     }
 
     @Test("alone it keeps the normal window, so that nobody thinks the VPN is gone")

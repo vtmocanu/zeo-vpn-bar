@@ -471,16 +471,20 @@ extension AppModel {
         // real result otherwise.
         beginControlDeletion(id)
         applyNotificationCertificates()
+        var isRefused = false
         do {
             try await coordinator.deleteProfile(id: id)
             profileMessages[id] = nil
         } catch let error as RuntimeError {
+            // The profile stays in the file, even if a record of its deletion
+            // could not be taken back. Then the next start finishes it.
+            isRefused = error == .profileStore(.profilesFileChanged)
             profileMessages[id] = .runtime(error)
         } catch {
             profileMessages[id] = .unexpected
         }
         await reloadLists()
-        await removeChecks(ofMissing: [id])
+        if !isRefused { await removeChecks(ofMissing: [id]) }
         endControlDeletion(id)
         applyNotificationCertificates()
         if isConfirmedGone(id) {
