@@ -1,0 +1,291 @@
+import Foundation
+import Testing
+import VPNCore
+@testable import ProfileStore
+
+/// A network policy in a version that no build has written yet.
+private let newerPolicy = #"{"payload":{"later":{"limit":1.0,"names":["a/b","caf\u00e9","cafe\u0301"]}},"schemaVersion":99}"#
+
+private func newerJSON(id: String = Fixtures.idB, name: String = "Profile B", policy: String = newerPolicy) -> String {
+    profileObjectJSON(id: id, displayName: name, networkPolicyExtension: policy)
+}
+
+private func openConnectJSON(identity: ClientIdentityID) -> String {
+    let pin = "pin-sha256:" + String(repeating: "A", count: 43) + "="
+    return #"{"payload":{"authGroup":null,"clientIdentityID":"\#(identity.rawValue)","gpEntry":null,"protocol":"anyConnect","#
+        + #""serverPins":["\#(pin)"],"username":null},"schemaVersion":1}"#
+}
+
+private func decode(_ profiles: String...) -> Result<ProfileCatalog, RecoveryReport.Reason> {
+    ProfilesCodec.decodeStrict(Data(rootJSON(profiles: profiles).utf8))
+}
+
+/// A store whose file has a known, a newer and a known profile.
+private struct Kept {
+    let files = StoreFiles(base: Fixtures.makeBase())
+    let newerID: ProfileID
+    /// The newer profile as this version writes it: sorted keys, without
+    /// needless escapes, and every number as it was.
+    let written: String
+
+    init() throws {
+        newerID = try #require(ProfileID(rawValue: Fixtures.idB))
+        written = newerJSON(policy: #"{"payload":{"later":{"limit":1.0,"names":["a/b","caf"# + "\u{E9}" + #"","cafe"# + "\u{301}"
+            + #""]}},"schemaVersion":99}"#)
+    }
+
+    func open(
+        first: String = profileObjectJSON(id: Fixtures.idA, displayName: "Profile A"), newer: String = newerJSON()
+    ) async throws -> ProfileStore {
+        try files.writeProfiles(rootJSON(profiles: [first, newer, profileObjectJSON(id: Fixtures.idC, displayName: "Profile C")]))
+        return try await reopen()
+    }
+
+    func reopen() async throws -> ProfileStore {
+        let store = ProfileStore(paths: files.paths)
+        try await store.load()
+        return store
+    }
+
+    func addIdentityFile() throws -> ClientIdentityID {
+        let identity = ClientIdentityID()
+        try FileManager.default.createDirectory(at: files.paths.identitiesDirectory, withIntermediateDirectories: true)
+        try Data([1]).write(to: files.paths.identityFile(identity))
+        return identity
+    }
+
+    func hasFile(_ identity: ClientIdentityID) -> Bool {
+        FileManager.default.fileExists(atPath: files.paths.identityFile(identity).path)
+    }
+
+    /// Compares bytes: two texts that only look the same are not equal here.
+    func fileContainsNewerProfileUnchanged() throws -> Bool {
+        try files.readProfiles().range(of: Data(written.utf8)) != nil
+    }
+}
+
+@Suite("ProfileStore: what belongs to a newer version's profile is not cleaned up")
+struct NewerProfileCleanupTests {
+    @Test("the sweep removes no certificate file while a newer profile is kept, and works again without one")
+    func sweep() async throws {
+        let kept = try Kept()
+        let store = try await kept.open()
+        let orphan = try kept.addIdentityFile()
+        #expect(try await store.removeUnreferencedClientIdentities().isEmpty)
+        #expect(kept.hasFile(orphan))
+
+        try kept.files.writeProfiles(rootJSON(profiles: [profileObjectJSON(id: Fixtures.idA)]))
+        #expect(try await kept.reopen().removeUnreferencedClientIdentities() == [orphan])
+    }
+
+    @Test("the deletion of a known VPN still removes that VPN's own certificate file")
+    func ownFileOfADeletedProfile() async throws {
+        let kept = try Kept()
+        let identity = try kept.addIdentityFile()
+        let store = try await kept.open(first: profileObjectJSON(id: Fixtures.idA, backendExtension: openConnectJSON(identity: identity)))
+        await #expect(throws: ClientIdentityError.identityInUse) { try await store.removeClientIdentity(identity) }
+
+        let id = try #require(ProfileID(rawValue: Fixtures.idA))
+        try await store.deleteProfile(id: id, cleanupSteps: [.removeClientIdentity(identity: identity, status: .pending)])
+        try await store.removeClientIdentity(identity)
+        #expect(!kept.hasFile(identity))
+        #expect(try kept.fileContainsNewerProfileUnchanged())
+    }
+
+    @Test("a certificate that a newer profile names stays, wherever and however the name is written", arguments: [false, true])
+    func fileNamedByANewerProfile(escaped: Bool) async throws {
+        let kept = try Kept()
+        let identity = try kept.addIdentityFile()
+        let first = try #require(identity.rawValue.utf8.first)
+        let name = escaped ? "\\u00" + String(first, radix: 16) + identity.rawValue.dropFirst() : identity.rawValue
+        let store = try await kept.open(newer: newerJSON(policy: #"{"payload":{"later":[{"file":"\#(name)"}]},"schemaVersion":99}"#))
+        await #expect(throws: ClientIdentityError.identityInUse) { try await store.removeClientIdentity(identity) }
+        #expect(kept.hasFile(identity))
+    }
+
+    @Test("a change of a setting keeps the settings of a newer profile, and a dismissed notice about it")
+    func preferences() async throws {
+        let kept = try Kept()
+        let known = try #require(ProfileID(rawValue: Fixtures.idA))
+        // Written while this version knew the profile.
+        try kept.files.writeProfiles(rootJSON(profiles: [
+            profileObjectJSON(id: Fixtures.idA, displayName: "Profile A"), profileObjectJSON(id: Fixtures.idB, displayName: "Profile B"),
+        ]))
+        let before = try await kept.reopen()
+        try await before.setReconnectAutomatically(true, for: kept.newerID)
+        try await before.setHiddenInPopup(true, for: kept.newerID)
+        try await before.setMenuBarLabel("B", for: kept.newerID)
+        try await before.setDismissedOverlap("digest", known, kept.newerID)
+
+        let store = try await kept.open()
+        try await store.setReconnectAutomatically(true, for: known)
+        let preferences = try await kept.reopen().localPreferences
+        #expect(preferences.reconnectAutomatically(known))
+        #expect(preferences.reconnectAutomatically(kept.newerID))
+        #expect(preferences.isHiddenInPopup(kept.newerID))
+        #expect(preferences.menuBarLabels(for: [kept.newerID])[kept.newerID] == "B")
+        #expect(preferences.dismissedOverlap(known, kept.newerID) == "digest")
+    }
+
+    @Test("its ID counts as existing for whoever cleans up after deleted profiles")
+    func existingIDs() async throws {
+        let store = try await Kept().open()
+        #expect(try await store.existingProfileIDs() == Set([Fixtures.idA, Fixtures.idB, Fixtures.idC].compactMap(ProfileID.init(rawValue:))))
+    }
+}
+
+@Suite("ProfileStore: a profile of a newer version is kept as it is")
+struct NewerProfileTests {
+    @Test("the others are listed, and the newer one apart from them")
+    func listing() async throws {
+        let kept = try Kept()
+        let store = try await kept.open()
+        #expect(await store.state == .ready)
+        let listing = await store.listing()
+        #expect(try listing.result.get().map(\.id.rawValue) == [Fixtures.idA, Fixtures.idC])
+        #expect(listing.newer.map(\.id) == [kept.newerID])
+        #expect(listing.newer.map(\.displayName) == ["Profile B"])
+        #expect(try await store.profile(id: kept.newerID) == nil)
+    }
+
+    @Test("every part that can say that it is newer is understood as such", arguments: [
+        profileObjectJSON(id: Fixtures.idB, backendExtension: #"{"payload":{},"schemaVersion":2}"#),
+        profileObjectJSON(id: Fixtures.idB, networkPolicyExtension: #"{"payload":[1],"schemaVersion":5000000}"#),
+        profileObjectJSON(id: Fixtures.idB, backend: "later"),
+        profileObjectJSON(id: Fixtures.idB, backend: "later", backendExtension: #"{"payload":{"a":1},"schemaVersion":1}"#),
+        profileObjectJSON(id: Fixtures.idB, backend: "openVPN", backendExtension: #"{"payload":{},"schemaVersion":1}"#),
+    ])
+    func newerParts(json: String) throws {
+        let catalog = try decode(profileObjectJSON(id: Fixtures.idA), json).get()
+        #expect(catalog.profiles.count == 1)
+        #expect(catalog.newer.map(\.id.rawValue) == [Fixtures.idB])
+        #expect(try ProfilesCodec.encode(catalog) == Data(rootJSON(profiles: [profileObjectJSON(id: Fixtures.idA), json]).utf8))
+    }
+
+    @Test("damage is not taken for a newer version", arguments: [
+        // A version that is not one.
+        newerJSON(policy: #"{"payload":{},"schemaVersion":0}"#),
+        newerJSON(policy: #"{"payload":{},"schemaVersion":-5}"#),
+        newerJSON(policy: #"{"payload":{},"schemaVersion":99.0}"#),
+        newerJSON(policy: #"{"payload":{},"schemaVersion":"99"}"#),
+        newerJSON(policy: #"{"payload":{},"schemaVersion":99,"extra":1}"#),
+        newerJSON(policy: #"{"schemaVersion":99}"#),
+        profileObjectJSON(id: Fixtures.idB, backend: "later", backendExtension: #"{"payload":{},"schemaVersion":0}"#),
+        profileObjectJSON(id: Fixtures.idB, backend: "later", backendExtension: "[]"),
+        profileObjectJSON(id: Fixtures.idB, backend: ""),
+        profileObjectJSON(id: Fixtures.idB, backend: "open connect"),
+        // Another part is damaged.
+        newerJSON(id: "not-an-id"),
+        newerJSON(name: ""),
+        profileObjectJSON(id: Fixtures.idB, endpoints: "[]", networkPolicyExtension: newerPolicy),
+        profileObjectJSON(id: Fixtures.idB, endpoints: #"[{"host":"vpn.example.com","port":0}]"#, networkPolicyExtension: newerPolicy),
+        profileObjectJSON(id: Fixtures.idB, backendExtension: #"{"payload":{},"schemaVersion":1}"#, networkPolicyExtension: newerPolicy),
+        profileObjectJSON(id: Fixtures.idB, backendExtension: #"{"payload":{},"schemaVersion":2}"#,
+                          networkPolicyExtension: #"{"payload":{},"schemaVersion":1}"#),
+        // An ID twice.
+        newerJSON(id: Fixtures.idA),
+    ])
+    func damage(json: String) {
+        #expect(decode(profileObjectJSON(id: Fixtures.idA), json).failureReason != nil)
+        #expect(decode(json, profileObjectJSON(id: Fixtures.idA)).failureReason != nil)
+    }
+
+    @Test("adding, changing, renaming and deleting others leaves it unchanged, to the byte and in its place")
+    func editsOfOthers() async throws {
+        let kept = try Kept()
+        let store = try await kept.open()
+        let a = try #require(await store.profile(id: #require(ProfileID(rawValue: Fixtures.idA))))
+        func order() throws -> [String] {
+            let text = String(decoding: try kept.files.readProfiles(), as: UTF8.self)
+            return ["Profile A2", "Profile A", "Profile B", "Profile C", "Profile D"]
+                .compactMap { name in text.range(of: "\"\(name)\"").map { (name, $0.lowerBound) } }
+                .sorted { $0.1 < $1.1 }.map(\.0)
+        }
+
+        try await store.upsert(Fixtures.profile(id: Fixtures.operationID, name: "Profile D"))
+        #expect(try kept.fileContainsNewerProfileUnchanged())
+        #expect(try order() == ["Profile A", "Profile B", "Profile C", "Profile D"])
+        _ = try await store.rename(a.id, to: "Profile A2", admit: { _ in true })
+        #expect(try kept.fileContainsNewerProfileUnchanged())
+        #expect(try order() == ["Profile A2", "Profile B", "Profile C", "Profile D"])
+        try await store.deleteProfile(id: a.id, cleanupSteps: [])
+        #expect(try kept.fileContainsNewerProfileUnchanged())
+        #expect(try order() == ["Profile B", "Profile C", "Profile D"])
+
+        let reloaded = try await kept.reopen().listing()
+        #expect(reloaded.newer.map(\.id) == [kept.newerID])
+    }
+
+    @Test("nothing can write over it, connect it, or take its certificate")
+    func refusals() async throws {
+        let kept = try Kept()
+        let identity = ClientIdentityID()
+        let store = try await kept.open(newer: newerJSON(policy: #"{"payload":{"file":"\#(identity.rawValue)"},"schemaVersion":99}"#))
+        let before = try kept.files.readProfiles()
+        let same = try Fixtures.profile(id: Fixtures.idB, name: "Profile B")
+        await #expect(throws: ProfileStoreError.madeWithNewerVersion) { try await store.upsert(same) }
+        await #expect(throws: ProfileStoreError.madeWithNewerVersion) { try await store.update(same) { $0 } }
+        await #expect(throws: ProfileStoreError.madeWithNewerVersion) {
+            try await store.rename(same.id, to: "Other", admit: { _ in true })
+        }
+        await #expect(throws: ProfileStoreError.madeWithNewerVersion) {
+            try await store.recordLeaseIntent(profileID: same.id, operation: #require(OperationReference(rawValue: Fixtures.operationID)))
+        }
+        await #expect(throws: ProfileStoreError.profileNotFound) { try await store.setHiddenInPopup(true, for: same.id) }
+
+        let settings = try OpenConnectSettings(
+            engineProtocol: .anyConnect, gpEntry: nil, authGroup: nil, username: nil,
+            serverPins: [#require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "="))], clientIdentityID: identity)
+        let thief = try VPNProfile(
+            id: #require(ProfileID(rawValue: Fixtures.idA)), displayName: "Profile A", backend: .openConnect,
+            endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443)], backendExtension: .openConnect(settings))
+        await #expect(throws: ClientIdentityError.identityInUse) { try await store.upsert(thief) }
+        #expect(try kept.files.readProfiles() == before)
+    }
+
+    @Test("it counts for the limit")
+    func limit() throws {
+        var catalog = try decode(newerJSON()).get()
+        for number in 1..<VPNProfileContract.maximumProfiles {
+            try catalog.insertUnique(Fixtures.profile(id: String(format: "%08x-0000-4000-8000-000000000000", number)))
+        }
+        #expect(throws: ProfileStoreError.profileLimitExceeded) { try catalog.insertUnique(Fixtures.profile(id: Fixtures.idA)) }
+    }
+
+    @Test("a deletion that the newer version began is hidden and finished")
+    func pendingDeletion() async throws {
+        let kept = try Kept()
+        let identity = try kept.addIdentityFile()
+        var manifest = CleanupManifest()
+        manifest.record(profileID: kept.newerID, steps: [.removeClientIdentity(identity: identity, status: .pending)])
+        try kept.files.writeManifest(CleanupManifestCodec.encode(manifest))
+        let store = try await kept.open(newer: newerJSON(policy: #"{"payload":{"file":"\#(identity.rawValue)"},"schemaVersion":99}"#))
+        #expect(await store.listing().newer.isEmpty)
+
+        try await store.removeClientIdentity(identity)
+        #expect(!kept.hasFile(identity))
+        try await store.removeCleanupEntry(profileID: kept.newerID)
+        #expect(try decodeFile(kept).newer.isEmpty)
+        #expect(try decodeFile(kept).profiles.count == 2)
+    }
+
+    @Test("a backup with a newer profile can be restored, and keeps it")
+    func restore() async throws {
+        let kept = try Kept()
+        try kept.files.writeProfiles("{")
+        try kept.files.writeBackup(Data(rootJSON(profiles: [profileObjectJSON(id: Fixtures.idA), newerJSON()]).utf8))
+        let store = try await kept.reopen()
+        guard case .recovery(let report) = await store.state else {
+            Issue.record("the damaged file was accepted")
+            return
+        }
+        #expect(report.backupAvailable)
+        try await store.restoreFromValidatedBackup(clearing: CheckStore(paths: kept.files.paths))
+        #expect(await store.listing().newer.map(\.id) == [kept.newerID])
+        #expect(try kept.fileContainsNewerProfileUnchanged())
+    }
+
+    private func decodeFile(_ kept: Kept) throws -> ProfileCatalog {
+        try ProfilesCodec.decodeStrict(kept.files.readProfiles()).get()
+    }
+}

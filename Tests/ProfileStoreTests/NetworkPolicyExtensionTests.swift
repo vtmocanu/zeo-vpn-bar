@@ -47,7 +47,7 @@ struct NetworkPolicyExtensionTests {
         #expect(try ProfilesCodec.encode(Fixtures.catalog(profile(leavingOut: []))) == fileJSON("null"))
     }
 
-    @Test("an unknown version is refused, whatever the payload", arguments: ["0", "4", "1.0", "\"1\"", "null"])
+    @Test("a version that never existed is refused, whatever the payload", arguments: ["0", "-1", "1.0", "4.0", "\"1\"", "null"])
     func unknownVersion(version: String) {
         #expect(ProfilesCodec.decodeStrict(fileJSON(policyJSON(#"["192.0.2.0/24"]"#, schemaVersion: version))).failureReason
             == .validationFailed(.unsupportedExtension))

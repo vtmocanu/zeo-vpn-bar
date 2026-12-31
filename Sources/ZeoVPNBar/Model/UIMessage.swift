@@ -260,6 +260,7 @@ enum UIText {
         case .profileLimitExceeded: return "The maximum number of profiles is reached."
         case .duplicateProfileID: return "A profile with this identity already exists."
         case .profileNotFound: return "The profile no longer exists."
+        case .madeWithNewerVersion: return "This VPN was made with a newer version of Zeo. This version cannot use it, and keeps it as it is."
         case .profileChanged: return "The profile was changed meanwhile, so nothing was saved."
         case .ioFailure(let code): return "A file operation failed (error \(code))."
         case .writeVerificationFailed: return "The saved file could not be verified."

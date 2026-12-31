@@ -602,7 +602,7 @@ public actor RuntimeCoordinator {
             return .settingsChanged
         case .notInRecovery, .backupUnavailable, .corruptOriginalUnretainable, .profileLimitExceeded,
              .duplicateProfileID, .ioFailure, .writeVerificationFailed, .writeOutcomeUnknown, .savedNotSynced, .leaseIntentLimitExceeded,
-             .leaseIntentConflict:
+             .leaseIntentConflict, .madeWithNewerVersion:
             return .profileStore(storeError)
         }
     }

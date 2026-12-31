@@ -26,6 +26,9 @@ public enum ManifestState: Equatable, Sendable {
 public struct ProfileListing: Sendable {
     public let revision: UInt64
     public let result: Result<[VPNProfile], ProfileStoreError>
+    /// The profiles that only a newer version can use. They are kept as they
+    /// are. Empty when `result` is a failure.
+    public var newer: [NewerProfile] = []
 }
 
 /// Serialized, versioned, atomic persistence for the stable profile envelope,
@@ -280,24 +283,33 @@ public actor ProfileStore {
         try requireReady()
         try confirmLastWrite()
         try resolveManifestWrite()
-        let tombstoned = Set(manifest.entries.map(\.profileID.rawValue))
-        return catalog.profiles.filter { !tombstoned.contains($0.id.rawValue) }
+        return catalog.profiles.filter { !manifest.isTombstoned($0.id) }
+    }
+
+    /// The IDs of all profiles that are not pending deletion, also of those that
+    /// only a newer version can use. Whatever removes things of deleted profiles
+    /// must ask here: a profile that ``profiles()`` leaves out may still exist.
+    public func existingProfileIDs() throws -> Set<ProfileID> {
+        _ = try profiles()
+        return catalog.ids.filter { !manifest.isTombstoned($0) }
     }
 
     /// What ``profiles()`` answers, or why that is not known to be what is
     /// stored, with the order of this answer among the others.
     public func listing() -> ProfileListing {
         let result: Result<[VPNProfile], ProfileStoreError>
+        var newer: [NewerProfile] = []
         do {
             // First, because it can change the catalog.
             try confirmLastWrite()
             result = .success(try profiles())
+            newer = catalog.newer.filter { !manifest.isTombstoned($0.id) }
         } catch let error as ProfileStoreError {
             result = .failure(error)
         } catch {
             result = .failure(.writeVerificationFailed)
         }
-        return ProfileListing(revision: revision, result: result)
+        return ProfileListing(revision: revision, result: result, newer: newer)
     }
 
     public func profile(id: ProfileID) throws -> VPNProfile? {
@@ -339,6 +351,7 @@ public actor ProfileStore {
         try requireLoaded()
         try requireReady()
         try confirmLastWrite()
+        try catalog.requireKnown(expected.id)
         guard let stored = catalog.profiles.first(where: { $0.id == expected.id }) else { throw ProfileStoreError.profileNotFound }
         // The same change again, after it was written but not confirmed.
         if let last = unconfirmedUpdate, last.expected == expected, last.written == stored, try change(stored) == stored {
@@ -370,6 +383,7 @@ public actor ProfileStore {
         try requireManifestReady()
         try confirmLastWrite()
         guard !manifest.isTombstoned(id) else { throw ProfileStoreError.profileDeletionPending }
+        try catalog.requireKnown(id)
         guard let stored = catalog.profiles.first(where: { $0.id == id }) else { throw ProfileStoreError.profileNotFound }
         let renamed = try stored.renamed(to: displayName)
         var next = catalog
@@ -514,6 +528,7 @@ public actor ProfileStore {
         try requireManifestReady()
         guard !manifest.isTombstoned(profileID) else { throw ProfileStoreError.profileDeletionPending }
         guard catalog.contains(profileID) else { throw ProfileStoreError.profileNotFound }
+        try catalog.requireKnown(profileID)
         let intent = LeaseIntent(profileID: profileID, operation: operation)
         if manifest.leaseIntents.contains(intent) { return try syncCleanupRecords() }
         guard manifest.leaseIntents.count < ManifestContract.maximumLeaseIntents else {
