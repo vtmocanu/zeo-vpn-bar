@@ -2907,6 +2907,8 @@ struct RouteSliceNamesWhileConnectedTests {
         #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
     }
 
+    /// Not covered with OpenVPN: it needs the administrator's grant, which never
+    /// speaks for an OpenVPN profile.
     @Test("another VPN got the name since the connect: it keeps it, and the start brings the other names or none", arguments: [false, true])
     func nameOfAnotherVPN(hasOtherName: Bool) async throws {
         let rig = try DNSFixture(alsoRendered: ["lab.test"])
