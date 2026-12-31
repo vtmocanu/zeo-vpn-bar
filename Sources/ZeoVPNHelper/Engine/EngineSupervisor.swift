@@ -1858,7 +1858,8 @@ final class EngineSupervisor: @unchecked Sendable {
               !RouteSliceDNSPlan.domains(metadata, added: engine.addedDomains).isEmpty
         else { return .skipped(nil) }
         let uid = engine.connection.uid, profileID = engine.profileID
-        let readApprovals: @Sendable () -> DNSApprovals = { ledger.dnsApprovals(uid: uid, profileID: profileID, now: wall()) }
+        let serverCheck = subject.serverCheck
+        let readApprovals: @Sendable () -> DNSApprovals = { ledger.dnsApprovals(uid: uid, profileID: profileID, now: wall()).applying(to: serverCheck) }
         guard engine.approvalsAreNarrowed else { return .skipped(.approvalUnreadable) }
         // Nothing that could authorize or be approved: no further system read
         // in this section.

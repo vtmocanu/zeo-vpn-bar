@@ -428,6 +428,45 @@ struct OpenVPNImportModelTests {
         #expect(delivery.questions == 0 && delivery.presented == 0)
     }
 
+    private static let authority = "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n"
+
+    @Test("the approval of names says when the file accepts any server of its authority", arguments: [
+        (OpenVPN.ServerTrust.authority(authority, mark: .extendedKeyUsage, name: nil), true),
+        (.authority(authority, mark: .extendedKeyUsage, name: .name("vpn.example.com")), false),
+        (.fingerprints([fingerprint], mark: nil), false),
+    ])
+    func approvalOfAnyServer(trust: OpenVPN.ServerTrust, isForAnyServer: Bool) async throws {
+        let harness = try await UIHarness.make(openVPN: true)
+        let model = OpenVPNImportModel(app: harness.model)
+        await model.open(try write(Self.text(), in: harness))
+        await model.save()
+        let profile = try #require(harness.model.profiles.first), imported = try #require(harness.model.openVPNRecord(profile.id))
+        let settings = OpenVPNSettings(servers: imported.settings.servers, trust: trust)
+        let rules = try #require(OpenVPNTrustDigest(trust))
+        let other = try #require(OpenVPNTrustDigest(rawValue: OpenVPNTrustDigest.prefix + String(repeating: "0a", count: 32)))
+        for (shown, want) in [(rules, isForAnyServer), (other, false)] {
+            let names = ApprovedNames(servers: [try #require(IPAddressLiteral(rawValue: "192.0.2.53"))],
+                                      gatewayNames: [try #require(DNSDomain(rawValue: "corp.example.com"))],
+                                      addedNames: [], gateways: profile.endpoints, rules: [shown])
+            let proposal = NamesProposal(token: try #require(DNSProposalDigest(rawValue: String(repeating: "a", count: 64))), names: names, isInUse: false)
+            var dependencies = harness.model.dependencies
+            dependencies.namesApproval = OneProposal(proposal: proposal)
+            let app = AppModel(dependencies: dependencies).ignoringUnresponsiveHelper()
+            await app.start()
+            app.openVPNStates[profile.id] = .complete(OpenVPNRecord(importID: imported.importID, settings: settings, clientKeyNeedsPassphrase: false))
+            let review = NamesApprovalReview(model: app, profile: profile)
+            await review.start()
+            #expect(review.phase == .asking(proposal, nil) && review.isForAnyServer == want)
+        }
+    }
+
+    private struct OneProposal: NamesApprovalService {
+        let proposal: NamesProposal
+        func read(for profileID: ProfileID) async throws(NamesApprovalUnavailable) -> NamesApprovalReading { .init(waiting: proposal) }
+        func approve(_ proposal: NamesProposal, for profileID: ProfileID, attempt: AttemptID?, through coordinator: RuntimeCoordinator) async -> NamesApprovalAnswer { .notCurrent }
+        func takeBack(for profileID: ProfileID) async -> NamesTakeBackAnswer { .done }
+    }
+
     @Test("servers that an older version changed are shown as the profile has them, and a file without a certificate shows none")
     func shownAfterAChange() async throws {
         let harness = try await UIHarness.make(openVPN: true)

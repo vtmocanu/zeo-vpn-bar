@@ -40,6 +40,8 @@ final class NamesApprovalReview: Identifiable {
     /// moment. It says nothing about the profile at the connect: the user can
     /// have changed it since.
     private(set) var isUnlisted = false
+    /// The certificate rules in the shown list name no server.
+    private(set) var isForAnyServer = false
     @ObservationIgnored private let model: AppModel
     @ObservationIgnored private var isClosed = false
     /// The connection that the shown proposal belongs to.
@@ -151,6 +153,14 @@ final class NamesApprovalReview: Identifiable {
         return !profile.endpoints.contains(names.gateways[0])
     }
 
+    /// Only for the rules that the import has now: of others the app knows
+    /// nothing but their digest, and the window marks them as new.
+    private func isForAnyServer(_ names: ApprovedNames) -> Bool {
+        guard let trust = model.openVPNRecord(profileID)?.settings.trust, case .authority(_, _, name: nil) = trust,
+              let digest = OpenVPNTrustDigest(trust) else { return false }
+        return names.rules.contains(digest)
+    }
+
     private func marks(in proposal: NamesProposal) -> NewInProposal {
         let profile = model.profiles.first { $0.id == profileID }
         let policy = profile?.networkPolicyExtension
@@ -167,6 +177,7 @@ final class NamesApprovalReview: Identifiable {
     private func isShown(_ proposal: NamesProposal, instead shown: NamesProposal) -> Bool {
         proposal.names == shown.names && names(endedBy: proposal) == ending && marks(in: proposal) == new
             && keptBefore.isEmpty != hasEarlier && isForUnlisted(proposal.names) == isUnlisted
+            && isForAnyServer(proposal.names) == isForAnyServer
     }
 
     /// Asks again after a yes that did not count.
@@ -180,6 +191,7 @@ final class NamesApprovalReview: Identifiable {
         new = proposal.map(marks(in:)) ?? NewInProposal()
         hasEarlier = !keptBefore.isEmpty
         isUnlisted = proposal.map { isForUnlisted($0.names) } ?? false
+        isForAnyServer = proposal.map { isForAnyServer($0.names) } ?? false
         phase = proposal.map { .asking($0, note) } ?? .nothingWaits
     }
 
@@ -226,6 +238,7 @@ enum NamesApprovalText {
     static let oneGateway = "The approval counts only for the server in this list, with any of the keys in it."
     static let gatewaysByRules = "The approval counts for all servers of this VPN in this list, as long as the certificate rules of its imported file stay the same."
     static let oneGatewayByRules = "The approval counts only for the server in this list, as long as the certificate rules of the VPN's imported file stay the same."
+    static let anyServer = "The imported file does not say which name the server's certificate must have. Zeo then accepts any server with a server certificate from the authority in the file, and the approval counts for each of them that answers at an address in this list."
     static let unlisted = "The server and port in this list are not in this VPN's profile now. The approval counts for no other server. If you did not expect this, choose Cancel and ask your VPN administrator."
     static let newMark = "New"
     static let notTogether = "Everything in this list is in earlier approvals of yours. This connection asks for it again."

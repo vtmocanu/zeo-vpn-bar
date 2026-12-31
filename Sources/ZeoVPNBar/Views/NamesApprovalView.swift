@@ -78,6 +78,7 @@ struct NamesApprovalView: View {
         } else if let scope = NamesApprovalText.scope(proposal.names) {
             Text(verbatim: scope)
         }
+        if review.isForAnyServer { Text(verbatim: NamesApprovalText.anyServer).foregroundStyle(StatusColor.warning) }
         ForEach(NamesApprovalText.new(review.new, hasEarlier: review.hasEarlier, isInUse: proposal.isInUse), id: \.self) { line in
             Text(verbatim: line).foregroundStyle(review.new.isEmpty ? Color.primary : StatusColor.warning)
         }

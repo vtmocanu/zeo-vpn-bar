@@ -2060,7 +2060,8 @@ struct RouteSliceDNSApprovalTests {
     }
 
     /// Starts an OpenVPN attempt and brings its runner up with `pushed`.
-    private func connectOpenVPN(_ rig: DNSFixture, _ lease: CreatedLease, attempt n: Int, launch: Int, host: String = "vpn.example.com", rules: String = "0a") async throws {
+    private func connectOpenVPN(_ rig: DNSFixture, _ lease: CreatedLease, attempt n: Int, launch: Int, host: String = "vpn.example.com", port: Int = 1_194,
+                                rules: String = "0a", isListed: Bool = true) async throws {
         if n > 1 {
             _ = lease.capabilityBytes.withUnsafeBytes {
                 rig.fixture.supervisor.stop(profileID: profileA, leaseID: lease.leaseID, attemptID: attempt(n - 1), capability: $0)
@@ -2068,10 +2069,10 @@ struct RouteSliceDNSApprovalTests {
             #expect(await eventually { sliceStatus(rig.fixture, lease, attempt: n - 1)?.engineState == .exited })
         }
         let digest = try #require(OpenVPNTrustDigest(rawValue: OpenVPNTrustDigest.prefix + String(repeating: rules, count: 32)))
-        let gateways = try #require(ProfileGateways(endpoints: try both.map { try VPNEndpoint(host: $0, port: 1_194) }, checks: [.openVPNTrust(digest)]))
+        let gateways = isListed ? ProfileGateways(endpoints: try both.map { try VPNEndpoint(host: $0, port: port) }, checks: [.openVPNTrust(digest)]) : nil
         let request = try EngineStartOpenVPNRequest(
             profileID: profileA, leaseID: lease.leaseID, capability: LeaseCapability(copying: lease.capabilityBytes), attemptID: attempt(n),
-            server: VPNEndpoint(host: host, port: 1_194), transport: .udp, gatewayAddress: fixtureGateway, trustDigest: digest,
+            server: VPNEndpoint(host: host, port: port), transport: .udp, gatewayAddress: fixtureGateway, trustDigest: digest,
             excludedRoutes: [], gateways: gateways)
         var ends: [Int32] = [-1, -1]
         try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
@@ -2108,14 +2109,54 @@ struct RouteSliceDNSApprovalTests {
         #expect(sliceStatus(rig.fixture, lease, attempt: 3)?.network?.dns != .configured && rig.store.keys.isEmpty)
     }
 
-    @Test("a yes for an OpenConnect connection says nothing about an OpenVPN one of the same profile and server name")
-    func otherKindOfProfile() async throws {
+    /// The same profile, server, port, DNS servers and names, and no list of
+    /// the profile: nothing but the kind of the check keeps the two apart, and
+    /// the earlier yes is still there.
+    @Test("a yes for one kind of VPN says nothing about the other kind at the same server and port", arguments: [true, false])
+    func otherKindOfProfile(openVPNIsFirst: Bool) async throws {
         let rig = try DNSFixture()
-        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
-        #expect(approve(rig, lease, try #require(rig.status(lease)?.network?.dnsProposal)) == .nextConnection)
-        try await connectOpenVPN(rig, lease, attempt: 2, launch: 1)
+        let lease = try rig.fixture.lease(profileA, 1)
+        if openVPNIsFirst {
+            try await connectOpenVPN(rig, lease, attempt: 1, launch: 0, port: 443, isListed: false)
+        } else {
+            guard case .success = rig.fixture.supervisor.start(try startRequest(lease, profile: profileA, attempt: attempt(1), allHosts: []),
+                                                               connection: rig.fixture.connection, routeSlice: true) else { throw LeaseTestError.unexpectedBody }
+            let runner = try #require(await rig.fixture.launchedRunner())
+            _ = await eventually { runner.sentCommands.contains("tunnelStart") }
+            runner.push(.tlsConnected)
+            runner.push(.up(pushed))
+            #expect(await eventually { sliceStatus(rig.fixture, lease)?.engineState == .up })
+        }
+        let first = try #require(approval(rig)?.proposal)
+        #expect(approve(rig, lease, first.digest) == .nextConnection)
+        if openVPNIsFirst {
+            try await connectAgain(rig, lease, attempt: 2, launch: 1, allHosts: [])
+        } else {
+            try await connectOpenVPN(rig, lease, attempt: 2, launch: 1, port: 443, isListed: false)
+        }
+        let second = try #require(approval(rig)?.proposal)
+        #expect(second.names == first.names && second.gateways.endpoints == first.gateways.endpoints && second.gateways.keys != first.gateways.keys)
+        #expect(second.gateways.keys.map(\.isPin) == [openVPNIsFirst])
+        #expect(approval(rig)?.approvals.map(\.gateways) == [first.gateways] && approval(rig)?.approvals.map(\.isCurrent) == [false])
         #expect(sliceStatus(rig.fixture, lease, attempt: 2)?.network?.dns != .configured && rig.store.keys.isEmpty)
-        #expect(approval(rig)?.proposal?.gateways.keys.allSatisfy { !$0.isPin } == true)
+    }
+
+    @Test("an administrator's grant that cannot be read keeps no OpenVPN profile from being asked for, only the user's own record does")
+    func openVPNAndTheGrant() async throws {
+        let rig = try DNSFixture()
+        try rig.grant()
+        try Data("{".utf8).write(to: URL(fileURLWithPath: rig.fixture.sandbox.root + "/dns-pilot/grant.json"))
+        let lease = try rig.fixture.lease(profileA, 1)
+        try await connectOpenVPN(rig, lease, attempt: 1, launch: 0)
+        #expect(sliceStatus(rig.fixture, lease)?.network?.dnsHold == .notApproved)
+        #expect(approve(rig, lease, try #require(approval(rig)?.proposal?.digest)) == .nextConnection)
+        try await connectOpenVPN(rig, lease, attempt: 2, launch: 1)
+        #expect(await eventually { sliceStatus(rig.fixture, lease, attempt: 2)?.network?.dns == .configured })
+        let digest = try #require(OpenVPNTrustDigest(rawValue: OpenVPNTrustDigest.prefix + String(repeating: "0a", count: 32)))
+        let pin = try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "="))
+        let broken = DNSApprovals(grant: .invalid(.malformed)), own = DNSApprovals(user: .unreadable, grant: .absent)
+        #expect(broken.applying(to: .openVPNTrust(digest)).approvable && !broken.applying(to: .pin(pin)).approvable)
+        #expect(!own.applying(to: .openVPNTrust(digest)).approvable && !own.applying(to: .pin(pin)).approvable)
     }
 
     @Test("a connection on a port that the profile does not list is asked for alone, with the key it showed")
