@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Self-test of the part of run-checked-tests.py that ends a frozen run."""
 import importlib.util
+import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -109,8 +111,13 @@ def main():
     assert status == 1 and "It is not known" in output and "RESULT" not in output and seconds < 20, (output, seconds)
     # A process that left the group keeps the output open after the run. Its
     # parent has ended, so it is not found and not ended, but nothing waits for it.
-    detached = f"{sys.executable} -I -c 'import os, time; os.setsid(); time.sleep(40)'"
-    frozen(f"{detached} & exit 0", "real")
+    with tempfile.TemporaryDirectory() as folder:
+        note = Path(folder) / "detached"
+        own = f"import os, time; os.setsid(); open({str(note)!r}, 'w').write(str(os.getpid())); time.sleep(40)"
+        # The shell goes only when the process has left the group, and is not silent until then.
+        frozen(f'{sys.executable} -I -c "{own}" & until [ -s {note} ]; do echo waiting; sleep 0.2; done', "real")
+        # It must still run; otherwise this has tested something else. Then it is ended here.
+        os.kill(int(note.read_text()), signal.SIGKILL)
     # The test process has a group of its own, and must not outlive the run.
     with tempfile.TemporaryDirectory() as folder:
         for look in ("real", "fails"):

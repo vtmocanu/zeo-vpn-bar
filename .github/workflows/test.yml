@@ -2,7 +2,8 @@ name: test
 
 # Runs `task gate` split into jobs. The recipes live in Taskfile.yml, not here;
 # Scripts/check-ci-covers-gate.py fails when a gate step runs in no job.
-# The job `gate` is the one to require: it passes only when all others did.
+# The job `gate` is the one to require: it passes only when every job passed that
+# had to run; the comment above it names the exceptions.
 #
 # Every job is skipped while the repository is private, because its minutes
 # are billed; a manual workflow_dispatch runs them either way.
@@ -272,9 +273,9 @@ jobs:
       - name: Self-test the end of a frozen test run
         run: task test:checked-tests
 
-  # The one check to require. A failed, cancelled or skipped job fails it. Only
-  # when already-tested names a run may the 4 long jobs be skipped, and in a pull
-  # request openconnect-stack is.
+  # The one check to require. A failed, cancelled or skipped job fails it, with
+  # three exceptions: already-tested itself does not count; when it names a run,
+  # the 4 long jobs must be skipped; and in a pull request openconnect-stack must.
   gate:
     if: always() && (github.event_name == 'workflow_dispatch' || !github.event.repository.private)
     needs: [already-tested, openconnect-stack, unit-tests, thread-sanitizer, compile-checks, app-and-route-slice, scans]
