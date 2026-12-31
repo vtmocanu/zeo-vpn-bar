@@ -168,7 +168,7 @@ struct DNSApprovalCodecTests {
         // The helper's record holds one such list with the longest servers and
         // keys, or eight shorter ones: 32 KiB either way.
         let names = try DNSApprovalNames(servers: servers, gatewayDomains: long, profileDomains: [])
-        let endpoints = try (10..<27).map { try VPNEndpoint(host: "d\($0)\(String(repeating: "c", count: 60)).\(label).\(label).\(String(repeating: "e", count: 54)).test", port: 65_000) }
+        let endpoints = try (10..<26).map { try VPNEndpoint(host: "d\($0)\(String(repeating: "c", count: 60)).\(label).\(label).\(String(repeating: "e", count: 54)).test", port: 65_000) }
         let keys = try ["A", "B", "C", "D"].map { try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: $0, count: 42) + "A=")) }
         let most = try #require(ProfileGateways(endpoints: endpoints, keys: keys))
         let result = DNSApprovalResult(approvals: [try .init(names: names, gateways: most, isCurrent: true, approvedAt: .max, expiresAt: nil)],

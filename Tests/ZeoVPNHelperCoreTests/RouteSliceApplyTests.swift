@@ -2035,6 +2035,20 @@ struct RouteSliceDNSApprovalTests {
         #expect(approval(rig)?.approvals.map(\.isCurrent) == [false, true])
     }
 
+    @Test("a connection on a port that the profile does not list is asked for alone, with the key it showed")
+    func unlistedPort() async throws {
+        let rig = try DNSFixture()
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        try await connectAgain(rig, lease, attempt: 2, launch: 1, host: "vpn.example.com:4443")
+        let waiting = try #require(approval(rig)?.proposal)
+        let pin = try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "="))
+        #expect(waiting.gateways == ProfileGateways(endpoints: [try VPNEndpoint(host: "vpn.example.com", port: 4443)], keys: [pin]))
+        #expect(approve(rig, lease, waiting.digest, attempt: 2) == .nextConnection)
+        // It says nothing about the port that the profile lists.
+        try await connectAgain(rig, lease, attempt: 3, launch: 2, allHosts: both)
+        #expect(approval(rig)?.proposal != nil && rig.store.keys.isEmpty)
+    }
+
     @Test("a server taken out of the profile loses the yes at the next connect; put back, it asks again")
     func removedServer() async throws {
         let rig = try DNSFixture()

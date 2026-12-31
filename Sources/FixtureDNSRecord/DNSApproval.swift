@@ -39,7 +39,8 @@ public struct DNSApproval: Equatable, Sendable {
             Set(servers) == Set(other.servers) && Set(domains) == Set(other.domains)
         }
 
-        public func covers(_ wanted: DNSPilotSubject) -> Bool { subject(at: wanted)?.matches(wanted) == true }
+        /// Whether `wanted`'s connection may publish any name under it.
+        public func covers(_ wanted: DNSPilotSubject) -> Bool { extraDomains(for: wanted) != nil }
 
         /// By the same rule as an administrator's grant.
         func extraDomains(for wanted: DNSPilotSubject) -> [DNSDomain]? { subject(at: wanted)?.approvedNames(for: wanted) }

@@ -122,6 +122,9 @@ struct DNSApprovalTests {
         // Another list at the second server is not covered by it.
         #expect(try record.extraDomains(for: subject(host: "backup.example.com", server: "198.51.100.61")) == nil)
         #expect(try approval(subject(), gateways(keys: [otherPin, pin])).extraDomains(for: subject()) == [])
+        // Only names of the user, and none of them approved: it covers nothing.
+        let own = try yes(subject(domains: [], own: ["added.example"]))
+        #expect(try own.covers(subject(domains: [], own: ["added.example", "new.example"])) && !own.covers(subject(domains: [], own: ["new.example"])))
     }
 
     @Test("yeses to different lists stay side by side; a new one for the same list replaces it with its own servers")
