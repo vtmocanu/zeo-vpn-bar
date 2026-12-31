@@ -143,7 +143,10 @@ private final class TunnelRun: @unchecked Sendable {
         var commands: [Int32] = [-1, -1]
         var traffic: [Int32] = [-1, -1]
         try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &commands) == 0)
-        try #require(socketpair(AF_UNIX, SOCK_DGRAM, 0, &traffic) == 0)
+        let hasTraffic = socketpair(AF_UNIX, SOCK_DGRAM, 0, &traffic) == 0
+        // Without all of its descriptors this object has no `deinit` that closes them.
+        if !hasTraffic { for descriptor in commands { close(descriptor) } }
+        try #require(hasTraffic)
         helper = commands[0]; runner = commands[1]
         tunnel = traffic[0]; packets = traffic[1]
         var timeout = timeval(tv_sec: 15, tv_usec: 0)
