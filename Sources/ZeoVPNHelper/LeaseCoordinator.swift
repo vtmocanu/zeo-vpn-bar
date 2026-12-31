@@ -634,7 +634,12 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         lock.lock()
         defer { lock.unlock() }
         guard isOperational, let store else { return .notSaved }
-        return store.takeBackApproval(uid: uid, profileID: profileID, now: now)
+        let grant: LeaseStore.GrantConcern = switch PilotGrantRead.evaluate(store.readPilotGrant(), now: now) {
+        case .notArmed, .absent: .none
+        case .active(let grant): grant.uid == uid && grant.entries.contains { $0.profileID == profileID } ? .named : .none
+        case .refused, .invalid: .unknown
+        }
+        return store.takeBackApproval(uid: uid, profileID: profileID, now: now, grant: grant)
     }
 
     func proposePilot(_ proposal: DNSPilotProposal) -> Bool {

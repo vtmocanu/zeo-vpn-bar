@@ -201,15 +201,16 @@ final class SupervisedEngine: @unchecked Sendable {
     /// What the connect apply found to be approvable, in place of an earlier one.
     func recordDNSProposal(_ proposal: WaitingDNSProposal?) { lock.withLock { dnsProposalValue = proposal } }
 
-    /// What waits for the user, while the attempt runs.
+    /// What waits for the user, while the attempt is up: during a reconnect
+    /// the gateway may just be sending something else.
     var dnsProposal: WaitingDNSProposal? {
-        lock.withLock { stage == .exited || stopRequested || dnsProposalValue?.isAnswered == true ? nil : dnsProposalValue }
+        lock.withLock { stage != .up || stopRequested || dnsProposalValue?.isAnswered == true ? nil : dnsProposalValue }
     }
 
     /// The same, for the app to show.
     func readDNSProposal(at now: ContinuousClock.Instant) -> WaitingDNSProposal? {
         lock.withLock {
-            guard stage != .exited, !stopRequested, dnsProposalValue?.isAnswered == false else { return nil }
+            guard stage == .up, !stopRequested, dnsProposalValue?.isAnswered == false else { return nil }
             dnsProposalValue?.read(at: now)
             return dnsProposalValue
         }
@@ -455,6 +456,7 @@ final class SupervisedEngine: @unchecked Sendable {
     /// nil report (a reconnect) keeps the current one, which a takeover may
     /// have refreshed: it is never written back from an older read.
     func markRoutedUp(metadata: EngineNetworkMetadata, sent: EngineNetworkMetadata? = nil, report: RouteSliceApplier.Report?,
+                      dnsChanged: Bool = false,
                       deadline: ContinuousClock.Instant? = nil, now: () -> ContinuousClock.Instant = { ContinuousClock.now }) -> Bool {
         lock.withLock {
             guard !stopRequested, decided == nil, stage != .exited else { return false }
@@ -464,6 +466,10 @@ final class SupervisedEngine: @unchecked Sendable {
             sentMetadata = sent ?? metadata
             applied = (metadata.ipv4?.address, metadata.ipv6?.address)
             if let report { networkReportValue = report }
+            #if ZEOVPN_ROUTE_SLICE
+            // What waits for the user names the old servers or names.
+            if dnsChanged { dnsProposalValue = nil }
+            #endif
             stage = .up
             return true
         }
