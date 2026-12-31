@@ -48,7 +48,10 @@ struct GatewayChallengeView: View {
             }
         }
         // One turn later, as in the prompt for passwords.
-        .task { if !Task.isCancelled, focus == nil { focus = Self.emptyField(of: form, entries: [:]) } }
+        .task {
+            await Task.yield()
+            if !Task.isCancelled, focus == nil { focus = Self.emptyField(of: form, entries: [:]) }
+        }
         .onDisappear { clearEntries() }
     }
 

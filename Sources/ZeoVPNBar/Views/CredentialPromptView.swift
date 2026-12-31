@@ -65,9 +65,12 @@ struct CredentialPromptView: View {
             model.watch(session)
         }
         // Not in onAppear: this view is not in its window yet then, and on a busy
-        // Mac SwiftUI drops the request, so nothing has the cursor. A task runs
-        // one turn later and is cancelled when the view goes.
-        .task { if !Task.isCancelled, focus == nil { focus = shownSlots.first } }
+        // Mac SwiftUI drops the request, so nothing has the cursor. A task
+        // waits one turn and is cancelled when the view goes.
+        .task {
+            await Task.yield()
+            if !Task.isCancelled, focus == nil { focus = shownSlots.first }
+        }
         .onChange(of: focus) { _, now in
             if now != nil || typingIn.map(shownSlots.contains) == true { typingIn = now }
         }
