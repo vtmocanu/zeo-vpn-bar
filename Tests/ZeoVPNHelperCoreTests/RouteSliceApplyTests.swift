@@ -110,6 +110,28 @@ struct RouteSliceReconnectRequestTests {
         #expect(sliceStatus(fixture, lease)?.engineState == .up)
     }
 
+    /// The times are written out: the PRD promises 150 seconds, so another
+    /// value of the constant has to fail here.
+    @Test("at most one in 150 seconds, from the last one that was sent; a refused request does not start the time again")
+    func spacing() async throws {
+        let clock = TestClock()
+        let fixture = try EngineFixture(configure: { $0.now = { clock.now } })
+        try fixture.harness.routes.add(defaultRoute)
+        let (lease, runner) = try await startSlice(fixture, metadata: try routedMetadata())
+        #expect(outcome(reconnect(fixture, lease)) == .requested)
+        try #require(await eventually { runner.sentReconnects.count == 1 })
+        for sent in 2...3 {
+            clock.advance(by: .seconds(100))
+            #expect(outcome(reconnect(fixture, lease)) == .notNow)
+            clock.advance(by: .milliseconds(49_999))
+            #expect(outcome(reconnect(fixture, lease)) == .notNow)
+            clock.advance(by: .milliseconds(1))
+            #expect(outcome(reconnect(fixture, lease)) == .requested)
+            try #require(await eventually { runner.sentReconnects.count == sent })
+        }
+        #expect(sliceStatus(fixture, lease)?.engineState == .up)
+    }
+
     @Test("an engine that reconnects, or has ended, is not told")
     func notWhileReconnecting() async throws {
         let fixture = try routedFixture()
