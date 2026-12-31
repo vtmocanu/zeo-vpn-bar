@@ -97,19 +97,36 @@ final class QuitSheet {
 
     /// The question disables the form, which takes the keyboard from its field.
     func rememberFocus() {
-        let responder = window?.firstResponder
-        // A field that is being edited lends its place to a shared text view.
-        if let text = responder as? NSTextView, text.isFieldEditor {
-            focus = text.delegate as? NSResponder
-        } else {
-            focus = responder
+        focus = Self.edited(in: window)
+    }
+
+    /// SwiftUI can take the keyboard away again with an update that is still on
+    /// its way, so this looks for a moment whether the field keeps it. A field
+    /// that the user has chosen meanwhile is left alone.
+    func returnFocus() async {
+        guard let focus = self.focus as? NSView else { return }
+        self.focus = nil
+        var kept = 0
+        for _ in 0..<200 where kept < 20 {
+            guard let window, focus.window === window else { return }
+            if window.firstResponder === window {
+                kept = 0
+                if (focus as? NSControl)?.isEnabled != false { window.makeFirstResponder(focus) }
+            } else if Self.edited(in: window) === focus {
+                kept += 1
+            } else {
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(10))
         }
     }
 
-    func returnFocus() {
-        guard let window, let focus else { return }
-        self.focus = nil
-        if (focus as? NSView)?.window === window { window.makeFirstResponder(focus) }
+    /// The view that has the keyboard. A field that is being edited lends its
+    /// place to a shared text view.
+    private static func edited(in window: NSWindow?) -> NSResponder? {
+        let responder = window?.firstResponder
+        guard let text = responder as? NSTextView, text.isFieldEditor else { return responder }
+        return text.delegate as? NSResponder
     }
 }
 
@@ -133,8 +150,7 @@ struct QuitQuestionSheet: ViewModifier {
         .environment(sheet)
         .background(SheetWindowReader(sheet: sheet))
         .onChange(of: isAsking) { _, asks in
-            // On the next turn, when the fields are enabled again.
-            if !asks { Task { sheet.returnFocus() } }
+            if !asks { Task { await sheet.returnFocus() } }
         }
         // A question belongs to what was open when it was asked.
         .onAppear {
