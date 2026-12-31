@@ -510,7 +510,7 @@ struct OpenVPNImportModelTests {
     /// one with it.
     @Test("without the engine imports are listed, renamed and deleted with their keys, and nothing goes into recovery")
     func handledWithoutTheEngine() async throws {
-        let harness = try await UIHarness.make(profiles: [try UIFixtures.profile(UIFixtures.nameA)], openVPN: true)
+        var harness: UIHarness! = try await UIHarness.make(profiles: [try UIFixtures.profile(UIFixtures.nameA)], openVPN: true)
         var ids: [ProfileID] = []
         for name in ["First", "Second"] {
             let model = OpenVPNImportModel(app: harness.model)
@@ -525,7 +525,8 @@ struct OpenVPNImportModelTests {
         let settings = try Data(contentsOf: folder.appending(path: ids[1].rawValue))
         let keys = harness.backend.storedAccounts.filter { $0.hasPrefix(ids[1].rawValue + ":") }
 
-        let without = await harness.restarted(openVPN: false).model
+        let after = await harness.restarted(openVPN: false)
+        let without = after.model
         #expect(without.storeStatus == .ready && !without.manifestInRecovery)
         #expect(without.profiles == harness.model.profiles && without.profiles.map(\.displayName) == [UIFixtures.nameA, "First", "Second"])
         #expect(!without.importsOpenVPN)
@@ -546,10 +547,13 @@ struct OpenVPNImportModelTests {
         // It does not know the settings files, so it leaves them.
         #expect(try settingsFiles() == Set(ids.map(\.rawValue)))
 
-        let with = await harness.restarted(openVPN: true).model
+        // Nothing is removed while the first copy may still import.
+        harness = nil
+        #expect(await eventually { OpenVPNPresence(paths: after.paths).beginAlone() })
+        let with = await after.restarted(openVPN: true).model
         #expect(with.storeStatus == .ready && with.profiles == without.profiles)
         #expect(try settingsFiles() == [ids[1].rawValue] && Data(contentsOf: folder.appending(path: ids[1].rawValue)) == settings)
-        #expect(harness.backend.storedAccounts == keys)
+        #expect(after.backend.storedAccounts == keys)
         guard case .complete = with.openVPNStates[ids[1]] else { Issue.record("the renamed import is not complete"); return }
     }
 }

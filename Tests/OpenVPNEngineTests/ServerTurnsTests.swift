@@ -27,9 +27,9 @@ struct ServerTurnsTests {
     @Test func firstEachServerAndThenTheirOtherAddresses() throws {
         let servers = try [server("a.example.com"), server("a.example.com", .tcp), server("b.example.com"), server("c.example.com")]
         #expect(steps(servers, ["a.example.com": [1, 2], "c.example.com": [5, 6, 7]]) == [
-            "? a.example.com", "udp a.example.com 192.0.2.1", "tcp a.example.com 192.0.2.1", "? b.example.com",
+            "? a.example.com", "udp a.example.com 192.0.2.1", "tcp-client a.example.com 192.0.2.1", "? b.example.com",
             "? c.example.com", "udp c.example.com 192.0.2.5",
-            "udp a.example.com 192.0.2.2", "tcp a.example.com 192.0.2.2", "udp c.example.com 192.0.2.6",
+            "udp a.example.com 192.0.2.2", "tcp-client a.example.com 192.0.2.2", "udp c.example.com 192.0.2.6",
             "udp c.example.com 192.0.2.7",
         ])
     }

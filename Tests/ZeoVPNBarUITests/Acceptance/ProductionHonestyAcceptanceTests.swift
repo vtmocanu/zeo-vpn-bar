@@ -65,7 +65,15 @@ struct ProductionHonestyAcceptanceTests {
             #expect(model.runtimeStates[profile.id] == .disconnected)
         }
         #expect(helper.calls.isEmpty)
+        #if ZEOVPN_OPENVPN
+        // Whether an entry is left that can be forgotten. No secret is read.
+        let looks = profiles.filter { $0.backend == .openVPN }.flatMap { profile in
+            ["key-passphrase", "login-password"].map { InMemoryCredentialBackend.Operation.exists(account: "\(profile.id.rawValue):\($0)") }
+        }
+        #expect(!looks.isEmpty && backend.operations.allSatisfy(looks.contains))
+        #else
         #expect(backend.operations.isEmpty)
+        #endif
     }
 
     @Test("the unmodified production graph refuses an incomplete OpenConnect profile before any Keychain read")

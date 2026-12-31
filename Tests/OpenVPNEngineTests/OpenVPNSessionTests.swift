@@ -571,8 +571,9 @@ struct OpenVPNSessionTests {
         #expect(await eventually { world.helper.starts.count == 1 })
         try await Task.sleep(for: .milliseconds(700))
         #expect(world.heard.kinds.isEmpty)
-        world.helper.say(TestHelper.status(.exited, reason: .gatewayUnreachable))
-        #expect(await eventually { world.heard.kinds == [.failed(.gatewayUnreachable)] })
+        world.helper.say(TestHelper.status(.exited, reason: .gatewayUnreachable, note: .unreachable))
+        // The runner's note is a line of the diagnostics, too.
+        #expect(await eventually { world.heard.kinds.last == .failed(.gatewayUnreachable) && world.heard.kinds.count == 2 })
         await started
 
         // A greeting that comes after the end gets nothing.
