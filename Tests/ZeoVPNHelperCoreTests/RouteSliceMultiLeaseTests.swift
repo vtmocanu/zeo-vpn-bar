@@ -730,8 +730,10 @@ struct LocalNetworkArrivalTests {
         let rig = try rig(), a = try rig.member(1, profileA)
         try await rig.connect(a, v4: [lan])
         set(rig, lans: [lan])
-        #expect(await eventually { reasons(rig, a)[lan] == .localNetworkUnreachable })
-        #expect(rig.status(a)?.engineState == .up && rig.status(a)?.network?.installedRouteCount == 0)
+        // The first look only reads and reports the same: wait for the delete,
+        // because the system's route cannot stand beside the VPN's.
+        try #require(await eventually { reasons(rig, a)[lan] == .localNetworkUnreachable && rig.status(a)?.network?.installedRouteCount == 0 })
+        #expect(rig.status(a)?.engineState == .up)
         rig.routes.place(connected(lan))
         #expect(await eventually { reasons(rig, a)[lan] == .localNetwork })
         #expect(rig.deletes.count == 1)
