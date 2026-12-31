@@ -4,9 +4,13 @@ import Foundation
 ///
 /// All tasks share a few threads, one for each processor core, and none is added when
 /// one of them waits. A check of a client certificate waits for another
-/// process, up to its time limit, so it runs here. It stays a part of its
-/// task: cancelling the task still reaches it, and the secrets that it borrows
-/// need no copy.
+/// process, up to its time limit, so it runs here. The thread ends with the
+/// job, however the check ends.
+///
+/// Other waits in Zeo use a detached thread that answers through a
+/// continuation. That is outside the task: a check there would not see that it
+/// was cancelled, and it could not borrow the certificate file and the
+/// passphrase, so both would need a second copy.
 final class OwnThread: TaskExecutor {
     static let shared = OwnThread()
 
