@@ -119,7 +119,7 @@ final class OpenVPNImportModel: Identifiable {
         }
     }
 
-    func refuseLongPassphrase() { partMessage = UIMessage.clientIdentity(.passphraseTooLong) }
+    func refuseLongPassphrase() { partMessage = UIMessage.clientIdentity(.passphraseTooLong).text }
 
     /// Opens the waiting PKCS#12 file. After a wrong passphrase it waits again.
     func unlock(_ passphrase: consuming SecretBytes) async {
@@ -136,7 +136,7 @@ final class OpenVPNImportModel: Identifiable {
         } catch let refusal as OpenVPNRefusal {
             partMessage = OpenVPNImportDisplay.partName(refusal.option ?? "") + ": " + OpenVPNImportDisplay.text(refusal.reason)
         } catch let error as ClientIdentityError {
-            partMessage = UIMessage.clientIdentity(error)
+            partMessage = UIMessage.clientIdentity(error).text
         } catch {
             partMessage = Self.text(.readFailed(code: 0))
         }

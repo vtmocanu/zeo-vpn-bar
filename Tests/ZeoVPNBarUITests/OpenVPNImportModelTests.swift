@@ -114,7 +114,7 @@ struct OpenVPNImportModelTests {
         await model.add(source, for: part)
         #expect(model.locked?.name == "client.p12" && model.stage == .parts(parts))
         await model.unlock(SecretBytes(copying: Array("wrong".utf8)))
-        #expect(model.partMessage == UIMessage.clientIdentity(.wrongPassphrase) && model.locked != nil)
+        #expect(model.partMessage == UIMessage.clientIdentity(.wrongPassphrase).text && model.locked != nil)
         await model.unlock(SecretBytes(copying: Array(M8IdentityFixture.passphrase.utf8)))
         #expect(model.partMessage == nil && model.locked == nil)
         #expect(review(model)?.certificate != nil)

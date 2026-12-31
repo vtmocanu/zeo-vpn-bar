@@ -83,7 +83,8 @@ import VPNCore
         let keys = try ImportKeys.shared.get()
         func isSelfSigned(_ name: String) throws -> Bool {
             let body = keys[name].split(separator: "\n").filter { !$0.hasPrefix("-") }.joined()
-            return try #require(ImportedCertificate(#require(Data(base64Encoded: body)))).isSelfSigned
+            let data = try #require(Data(base64Encoded: body))
+            return try #require(ImportedCertificate(data)).isSelfSigned
         }
         for name in ["ca.crt", "old-root.crt", "ec.crt"] { #expect(try isSelfSigned(name)) }
         for name in ["client.crt", "next-ca.crt"] { #expect(try !isSelfSigned(name)) }

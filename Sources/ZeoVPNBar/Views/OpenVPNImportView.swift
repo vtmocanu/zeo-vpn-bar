@@ -119,7 +119,11 @@ struct OpenVPNImportView: View {
             model.refuseLongPassphrase()
             return
         }
-        Task { await model.unlock(secret) }
+        let handoff = SecretHandoff(secret)
+        Task {
+            guard let secret = handoff.take() else { return }
+            await model.unlock(secret)
+        }
     }
 
     private func review(_ display: OpenVPNImportDisplay) -> some View {

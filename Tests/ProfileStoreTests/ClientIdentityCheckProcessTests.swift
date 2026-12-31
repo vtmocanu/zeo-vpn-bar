@@ -197,7 +197,7 @@ struct ClientIdentityCheckProcessTests {
         (["more", ClientIdentityCheckProcess.argument], Data(), EX_USAGE),
         ([ClientIdentityCheckProcess.unpackArgument], Data(), EX_DATAERR),
         ([ClientIdentityCheckProcess.argument, ClientIdentityCheckProcess.unpackArgument], Data(), EX_USAGE),
-    ])
+    ] as [([String], Data, Int32)])
     func aMalformedStartIsRefused(arguments: [String], input: Data, status: Int32) throws {
         let process = Process()
         process.executableURL = try #require(fixtureExecutable)
@@ -277,7 +277,7 @@ struct ClientIdentityCheckMisbehaviourTests {
     @Test("an unpacking is refused", arguments: [
         (5, "printf abcd >&3"), (5, "printf abcdef >&3"), (5, "exit 0"), (0, "exit 0"), (0, "printf a >&3"),
         (5, "printf abcde >&3; exit 3"), (5, "/usr/bin/head -c 100000 /dev/zero >&3"),
-    ])
+    ] as [(Int, String)])
     func aBadUnpackingIsRefused(length: Int, rest: String) {
         #expect(throws: ClientIdentityError.checkDidNotFinish) { try unpack(length: length, rest) }
     }

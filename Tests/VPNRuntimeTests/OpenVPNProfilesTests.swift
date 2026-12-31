@@ -70,6 +70,13 @@ import VPNCore
         }
     }
 
+    /// For a child task: a `Task` of its own would leave the test's thread and
+    /// hold one of the shared pool.
+    private func failure(_ body: @Sendable () async throws -> Void) async -> (any Error)? {
+        do { try await body() } catch { return error }
+        return nil
+    }
+
     /// Holds a write until the test lets it go.
     private final class Gate: @unchecked Sendable {
         private let lock = NSLock()
@@ -521,7 +528,7 @@ import VPNCore
         try await expectNothingLeftOver(rig, store, openVPN)
     }
 
-    @Test func noImportStartsWhileTheServersAreRepaired() async throws {
+    @Test(.offCooperativePool) func noImportStartsWhileTheServersAreRepaired() async throws {
         let rig = try Rig()
         let gate = Gate()
         let store = ProfileStore(paths: rig.paths, migrators: [], writer: AtomicFileWriter { phase in
@@ -531,37 +538,37 @@ import VPNCore
         let openVPN = OpenVPNProfiles(profiles: store, credentials: CredentialStore(backend: rig.keychain))
         let id = try await openVPN.add(imported("a.example.com"), name: "Work VPN").id
         gate.arm()
-        let repair = Task { try await openVPN.useImportedServers(id) }
+        async let repair = failure { try await openVPN.useImportedServers(id) }
         while !gate.isWaiting { try await Task.sleep(for: .milliseconds(5)) }
         await #expect(throws: OpenVPNProfiles.Failure.busy) { try await openVPN.replace(id, with: imported("b.example.com")) }
         gate.open()
-        try await repair.value
+        #expect(await repair == nil)
         try await openVPN.replace(id, with: imported("b.example.com", key: "second"))
         guard case .complete = try await openVPN.status(of: id) else { Issue.record("not complete"); return }
     }
 
-    @Test func aProfileDeletedDuringANewImportLeavesNothing() async throws {
+    @Test(.offCooperativePool) func aProfileDeletedDuringANewImportLeavesNothing() async throws {
         let rig = try Rig()
         let (store, openVPN) = try await rig.start()
         let id = try await openVPN.add(imported("a.example.com"), name: "Work VPN").id
         let gate = Gate()
         gate.arm()
         rig.keychain.setBeforeNext(.add) { try? gate.pass() }
-        let replacement = Task { try await openVPN.replace(id, with: imported("b.example.com", key: "second")) }
+        async let replacement = failure { try await openVPN.replace(id, with: imported("b.example.com", key: "second")) }
         while !gate.isWaiting { try await Task.sleep(for: .milliseconds(5)) }
         // Complete, with its clean-up, before the new settings are written.
         try await store.deleteProfile(id: id, cleanupSteps: [])
         #expect(await CredentialStore(backend: rig.keychain).purge(profileID: id) == .removed)
         try await store.removeCleanupEntry(profileID: id)
         gate.open()
-        await #expect(throws: OpenVPNProfiles.Failure.notSaved) { try await replacement.value }
+        #expect(await replacement as? OpenVPNProfiles.Failure == .notSaved)
         #expect(rig.keychain.itemCount == 0)
         #expect(rig.settingsFiles.isEmpty)
     }
 
     /// The deletion has begun but is not certain, so it may be undone by a
     /// crash. The settings file already names the new import.
-    @Test func anUncertainDeletionDuringANewImportKeepsTheKeys() async throws {
+    @Test(.offCooperativePool) func anUncertainDeletionDuringANewImportKeepsTheKeys() async throws {
         let rig = try Rig()
         let gate = Gate(), fault = Fault()
         let store = ProfileStore(paths: rig.paths, migrators: [], writer: AtomicFileWriter { phase in
@@ -573,13 +580,13 @@ import VPNCore
         gate.arm()
         // The old key is deleted after the settings and before the profile.
         rig.keychain.setBeforeNext(.delete) { try? gate.pass() }
-        let replacement = Task { try await openVPN.replace(id, with: imported("b.example.com", key: "second")) }
+        async let replacement = failure { try await openVPN.replace(id, with: imported("b.example.com", key: "second")) }
         while !gate.isWaiting { try await Task.sleep(for: .milliseconds(5)) }
         fault.isOn = true
         await #expect(throws: ProfileStoreError.savedNotSynced) { try await store.deleteProfile(id: id, cleanupSteps: []) }
         fault.isOn = false
         gate.open()
-        await #expect(throws: OpenVPNProfiles.Failure.unknown) { try await replacement.value }
+        #expect(await replacement as? OpenVPNProfiles.Failure == .unknown)
         #expect(rig.keychain.itemCount == 2)
         #expect(rig.settingsFiles == [id.rawValue])
     }
