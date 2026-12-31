@@ -85,11 +85,9 @@ struct PopoverPromptView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
         }
-        .onAppear {
-            // One turn later, as in the main window's prompt.
-            Task { @MainActor in if focus == nil { focus = slots.first?.id } }
-            shown(connect)
-        }
+        .onAppear { shown(connect) }
+        // One turn later, as in the main window's prompt.
+        .task { if !Task.isCancelled, focus == nil { focus = slots.first?.id } }
         // The window can be shown again with the same view.
         .onChange(of: activity) { _, now in
             if now == .key, focus == nil { focus = slots.first?.id }
