@@ -245,6 +245,7 @@ Every milestone is safe to merge alone, with the switch off.
 - [ ] Left-out routes, the overlap card, checks, status and the command line's `status`, `connect` and `disconnect` work as for OpenConnect.
 - [ ] Quit, a crash of the app, the runner or the helper, and a stop during the start leave no route, resolver, interface or process.
 - [ ] A server that wants all traffic connects with its other routes and shows the message.
+- [ ] An OpenVPN profile without the settings of its import offers no Connect and takes no lease.
 - [ ] When a route of the server could not be read, the app says "A route of the server could not be read" where the user sees it without opening the details. It does not say which way the traffic goes: for an included range it stays outside the VPN, for an excluded one it goes into it. OpenVPN is not switched on before this is there.
 
 ### M4: Password and one-time code
@@ -264,7 +265,7 @@ Every milestone is safe to merge alone, with the switch off.
 
 **Blocked by:** M3
 
-- [ ] Several servers in order, or shuffled when the file says so; UDP and TCP.
+- [ ] Several servers in order, or shuffled when the file says so; UDP and TCP. Until then only the first server and its first IPv4 address are tried.
 - [ ] Sleep, wake, a change of network and a server restart lead back to a working connection or to a clear failure, within the time limits of today.
 - [ ] A long session renews its keys without a new code when the server gave a session token, and asks when it did not.
 
@@ -283,6 +284,7 @@ M1 and M2 share no files except `Package.swift` and can run side by side. M4 and
 
 | Risk | Answer |
 |---|---|
+| An older helper cannot read a DNS approval that has an OpenVPN entry, and then holds back the DNS of every VPN | It fails closed. The notes of the first version with OpenVPN say that going back needs the approvals to be given again |
 | The library is C++17, made of headers, and slow to build | One small C++ file behind a C interface; the result is cached by source hash like the OpenConnect stack |
 | A fault in the library or OpenSSL | The runner has no root, its own user ID and no secret but its own profile's. The dependency scan covers both. A new release changes one line of pins |
 | A server pushes hostile network settings | Same rules and limits as for any gateway (PRD #4) |
