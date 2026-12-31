@@ -601,9 +601,16 @@ struct OpenVPNSessionTests {
         await started
         world.helper.say(TestHelper.status(.up, metadata: try metadata()))
         #expect(await eventually { world.heard.kinds.count == 3 })
+        // The app has asked, and the answer that names the server is on its
+        // way when the user stops.
+        world.helper.holdNextStatus()
+        #expect(await eventually { world.helper.isHoldingStatus })
+        world.helper.say(TestHelper.status(.exited, reason: .engineExited, note: .endedByServer, cleanupComplete: true))
+        world.helper.holdTheOneAfter()
+        #expect(await eventually { world.helper.isHoldingStatus })
         async let stopped: Void = world.session.stop()
         #expect(await eventually { world.helper.stops == 1 })
-        world.helper.say(TestHelper.status(.exited, reason: .engineExited, note: .endedByServer, cleanupComplete: true))
+        world.helper.releaseStatus()
         await stopped
         await world.finish()
         #expect(world.heard.kinds.count == 3)

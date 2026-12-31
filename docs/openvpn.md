@@ -102,7 +102,7 @@ Zeo uses the VPN's DNS servers for its names, such as `intranet.example.com`, on
 
 This is how it is written; it has not been tried with the app.
 
-- **A short drop.** The VPN shows "Reconnecting…", and Zeo connects again by itself, to the same server at the same address. You need not do anything.
+- **A short drop.** The VPN shows "Reconnecting…", and Zeo connects again by itself, to the same server at the same address. Often you need not do anything, but the server can ask for a new sign-in; see the next point.
 - **The server wants a new password or code.** Zeo never sends a code twice. The connection ends with "The gateway rejected the VPN session." Choose Connect and sign in again.
 - **It does not come back in time.** The connection ends, and the VPN's page says why. If you want Zeo to start a new connection then, turn on "Start a new connection automatically if this one ends" in the VPN's editor. It is off at first. See [Automatic reconnect](usage.md#automatic-reconnect) for when it tries and when it stops. A VPN that asks for a code still needs you.
 - **The server ended it, it was unused for too long, or the VPN's network settings changed.** Zeo ends the connection and says so. After changed settings, the automatic reconnect tries again if it is on; in the other two cases it does not.
@@ -121,7 +121,7 @@ On the VPN's page, before it connects:
 
 | What you see | What to do |
 |---|---|
-| "OpenVPN engine not installed" | This build has the import, but not the engine. The VPN cannot connect in it |
+| "OpenVPN engine not installed" | This build cannot connect an OpenVPN profile. A normal build also has no "Import OpenVPN File…" |
 | "The settings of this profile are missing", or they are damaged | Import a new file |
 | "The key of this profile is not in the Keychain, or it belongs to other settings." | Import a new file. This can happen after you restored a deleted VPN from the backup |
 | "The servers of this profile are not the ones of the imported file." | Use the imported servers, or import a new file |
@@ -158,23 +158,24 @@ A new file from your administrator goes into the same VPN with "Import New File�
 
 ## Remove the VPN
 
-Choose Delete… on the VPN's page. Zeo ends the connection and deletes the profile, its checks, and its keys and saved passwords in your Keychain.
+Choose Delete… on the VPN's page. Zeo ends the connection and deletes the profile, its checks, and its keys and saved passwords in your Keychain. If a step fails, the VPN stays in the list under Pending deletion, and parts of it can still be on this Mac until that is finished.
 
-- The servers, the certificates and the username, but no key and no password, can stay in a file on this Mac. Zeo removes it when the backup of the profiles no longer has this VPN and Zeo has started again.
-- The `.ovpn` file that you imported stays where it is, with its keys. Delete it yourself if you do not need it.
+- The servers, the certificates and the username, but no key and no password, can stay in a file on this Mac. Zeo removes it at a start, once the deletion is finished and the backup of the profiles no longer has this VPN. That can take more than one restart.
+- The `.ovpn` file that you imported, and every certificate or key file that you chose with it, stay where they are. Delete them yourself if you do not need them.
 
 ## Go back to an older version of Zeo
 
 This follows from the code and has not been tried with an installed app. The general steps are in [Going back to an older version](build-it-yourself.md#going-back-to-an-older-version); disconnect and remove the helper with the newer version first.
 
-- An older version without OpenVPN lists the VPN, but cannot connect it: "OpenVPN engine not installed". The settings and keys stay, so the VPN works again after an update. Your other VPNs are not affected.
+- First look at the settings of every VPN, not only this one. If one has a setting that the older version cannot read, such as a switch for the VPN's own routes or names that is off, that version may list none of your VPNs. The general steps say what to change back.
+- An older version without OpenVPN then lists the VPN, but cannot connect it: "OpenVPN engine not installed". Its settings and keys stay on this Mac for the newer version.
 - Do not change the servers of the VPN there. The newer version would then say that they are not the ones of the file, and offer to use the imported ones.
-- If you delete the VPN there, its keys are deleted too. The file with its servers, certificates and username stays until a newer version starts.
+- If you delete the VPN there, its keys are deleted too. The file with its servers, certificates and username stays at least until a newer version starts; see [Remove the VPN](#remove-the-vpn).
 
 ## What is not proven
 
 - No real OpenVPN server has been tried, and the app itself has never connected with OpenVPN.
-- The first version of Zeo's OpenVPN program passed its own 55 tests, many of them with a test server on the same Mac: connecting with a certificate, refusing a wrong server, and old encryption. The program was changed since, and has not run again.
-- These parts were written later, and their tests have not all passed yet: the password, codes, a question after the password, several servers, reconnects, the renewal of keys and the VPN's names.
+- An earlier version of Zeo's OpenVPN program passed its own 55 tests in the project's full check on 31 December 2026, many of them with a test server on the same Mac: connecting with a certificate, refusing a wrong server, and old encryption.
+- This page describes a newer version. Its source was reviewed, but no complete run of its tests has passed yet. That includes the parts that the earlier version did not have: the password, codes, a question after the password, several servers, reconnects, the renewal of keys and the VPN's names.
 - The messages on this page were compared with the source of the app, not seen on a screen.
 - Not tried either: sleep, a change of network, a long session, another VPN beside it, the clean-up after a crash, and going back to an older version.
