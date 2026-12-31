@@ -94,7 +94,7 @@ final class NamesApprovalReview: Identifiable {
     /// Nil when the phase already says why there is nothing to go on with.
     private func read() async -> NamesProposal?? {
         do {
-            let proposal = try await service.waiting(for: profileID)
+            let proposal = try await service.read(for: profileID).waiting
             return isClosed ? nil : .some(proposal)
         } catch {
             phase = .unavailable
@@ -107,17 +107,19 @@ enum NamesApprovalText {
     static let cardTitle = "Names and DNS servers"
     static let review = "Review…"
     static let takeBack = "Take Back…"
+    static let checkAgain = "Check Again"
+    static let tryAgain = "Try Again"
     static let approve = "Approve…"
-    static let meaning = "While this VPN is connected, this Mac asks the DNS servers below about these names and everything below them. All other names stay with your normal DNS."
-    static let howToConfirm = "macOS then asks for Touch ID or your Mac password. The approval stays until the VPN asks for something else or you take it back."
+    static let meaning = "While this VPN is connected, this Mac asks the DNS servers below about these names and everything below them. Other names are not affected."
+    static let howToConfirm = "macOS then asks you to confirm: with Touch ID, your Mac password, or another way it offers, such as Apple Watch. The approval stays until the VPN asks for something else or you take it back."
     static let nextConnection = "Names that do not work yet start with the next connection. Reconnect this VPN after you approve; it may ask you to sign in again."
     static let waiting = "This VPN's names do not work until you approve them."
     static let waitingWithKept = "This VPN's names or DNS servers are not the ones you approved."
     static let inUse = "The names work now, with an earlier approval that has an end date. Approve them here once, so that they do not stop then."
     static let unreadable = "The helper did not say what is approved for this VPN."
     static let reconnect = "Reconnect this VPN to use the names."
-    static let cleaningUp = "The approval is gone. The helper has not confirmed yet that the names are gone too; disconnect this VPN to be sure."
-    static let takeBackFailed = "The helper did not confirm that the approval is gone. Try again."
+    static let cleaningUp = "The approval is gone. The helper has not confirmed yet that the names are gone too."
+    static let takeBackFailed = "The helper did not confirm that the approval is gone."
     static let takeBackMeaning = "This VPN's names stop working, also while it is connected. The VPN itself stays connected. To use the names again, approve them again."
     static let nothingWaits = "This VPN does not ask for an approval now. Connect it, or close this window if its names already work."
     static let unavailable = "The helper did not answer, so nothing was approved. Try again."
@@ -136,10 +138,10 @@ enum NamesApprovalText {
         switch note {
         case .changed: "The VPN asks for something else now, so nothing was approved. This is the new list."
         case .cancelled: "Not confirmed, so nothing was approved."
-        case .notConfirmed: "macOS did not accept the fingerprint or password, so nothing was approved."
+        case .notConfirmed: "macOS could not confirm that it is you, so nothing was approved."
         case .noPassword: "Your Mac account has no password, so macOS cannot confirm that it is you. Set one in System Settings, then try again."
         case .notSaved: "The helper could not save the approval, so nothing was approved. Try again."
-        case .noDialog: "macOS could not ask for Touch ID or your password, so nothing was approved. Try again."
+        case .noDialog: "macOS could not ask you to confirm, so nothing was approved. Try again."
         }
     }
 
@@ -152,7 +154,9 @@ enum NamesApprovalText {
     static func kept(_ approval: KeptNamesApproval, calendar: Calendar = .current, locale: Locale = .current) -> String {
         var style = Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale, calendar: calendar)
         style.timeZone = calendar.timeZone
-        if let end = approval.expiresAt { return "Approved until \(end.formatted(style))" }
-        return "Approved on \(approval.approvedAt.formatted(style))"
+        return switch approval.term {
+        case .since(let date): "Approved on \(date.formatted(style))"
+        case .until(let date): "Approved until \(date.formatted(style))"
+        }
     }
 }

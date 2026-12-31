@@ -475,7 +475,7 @@ extension AppModel {
         applyNotificationCertificates()
         if isConfirmedGone(id) {
             reconnect.remove(id)
-            await forgetNamesApproval(id)
+            forgetNamesApproval(id)
             notice = .profileDeleted(name: name)
         }
     }

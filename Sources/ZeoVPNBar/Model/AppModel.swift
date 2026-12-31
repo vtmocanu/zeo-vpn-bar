@@ -358,6 +358,9 @@ final class AppModel {
             adapters: dependencies.adapters,
             clock: dependencies.clock,
             timeouts: dependencies.timeouts,
+            takeBackApproval: { [approvals = dependencies.namesApproval, status = dependencies.helperStatusSource] profileID in
+                await NamesApprovalCleanup.isGone(profileID, approvals: approvals, status: status)
+            },
             // Runs inside a profile runtime: it only enqueues.
             observer: { profileID, state in
                 continuation.yield(.state(profileID, state))

@@ -14,6 +14,8 @@ struct RuntimeDependencies: Sendable {
     var engineService: any HelperEngineService = UnavailableHelperEngineService()
     let clock: any Clock<Duration>
     let timeouts: RuntimeTimeouts
+    /// See ``ProfileCleanupDriver/takeBackApproval``.
+    var takeBackApproval: @Sendable (ProfileID) async -> Bool = { _ in true }
     let observer: RuntimeStateObserver?
     var detailsObserver: RuntimeDetailsObserver? = nil
     var attemptEndObserver: RuntimeAttemptEndObserver? = nil
@@ -232,7 +234,8 @@ actor ProfileRuntime {
         cleanupDriver = ProfileCleanupDriver(
             profileStore: dependencies.profileStore,
             credentialStore: dependencies.credentialStore,
-            helper: dependencies.helper
+            helper: dependencies.helper,
+            takeBackApproval: dependencies.takeBackApproval
         )
     }
 

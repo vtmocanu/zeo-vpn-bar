@@ -22,6 +22,7 @@ public actor RuntimeCoordinator {
         adapters: EngineAdapterRegistry = .none,
         clock: any Clock<Duration> = ContinuousClock(),
         timeouts: RuntimeTimeouts = .default,
+        takeBackApproval: @escaping @Sendable (ProfileID) async -> Bool = { _ in true },
         observer: RuntimeStateObserver? = nil,
         detailsObserver: RuntimeDetailsObserver? = nil,
         attemptEndObserver: RuntimeAttemptEndObserver? = nil
@@ -34,6 +35,7 @@ public actor RuntimeCoordinator {
                 engineService: engineService,
                 clock: clock,
                 timeouts: timeouts,
+                takeBackApproval: takeBackApproval,
                 observer: observer,
                 detailsObserver: detailsObserver,
                 attemptEndObserver: attemptEndObserver

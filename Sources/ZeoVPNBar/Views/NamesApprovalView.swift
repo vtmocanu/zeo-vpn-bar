@@ -13,7 +13,7 @@ struct NamesApprovalView: View {
             case .asking(let proposal, let note): question(proposal, note: note)
             case .confirming(let proposal):
                 question(proposal, note: nil)
-                progress("Waiting for Touch ID or your password…")
+                progress("Waiting for your confirmation…")
             case .sending(let proposal):
                 question(proposal, note: nil)
                 progress("Saving the approval…")
@@ -121,7 +121,7 @@ struct NamesApprovalCard: View {
     let state: NamesApprovalState
     let review: () -> Void
     @State private var confirmsTakeBack = false
-    @State private var isTakingBack = false
+    @State private var isWorking = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -137,18 +137,21 @@ struct NamesApprovalCard: View {
                         .accessibilityLabel("Review the names and DNS servers")
                 }
             }
-            if state.isUnreadable { Text(verbatim: NamesApprovalText.unreadable).foregroundStyle(StatusColor.warning) }
+            if state.isUnreadable {
+                line(NamesApprovalText.unreadable, StatusColor.warning, NamesApprovalText.checkAgain) { await model.reloadNamesApproval(profile.id) }
+            }
             if state.reconnectFor != nil { Text(verbatim: NamesApprovalText.reconnect).foregroundStyle(StatusColor.warning) }
             if let problem = state.takeBackProblem {
-                Text(verbatim: problem == .cleaningUp ? NamesApprovalText.cleaningUp : NamesApprovalText.takeBackFailed)
-                    .foregroundStyle(problem == .cleaningUp ? StatusColor.warning : StatusColor.bad)
+                let isCleaning = problem == .cleaningUp
+                line(isCleaning ? NamesApprovalText.cleaningUp : NamesApprovalText.takeBackFailed, isCleaning ? StatusColor.warning : StatusColor.bad,
+                     isCleaning ? NamesApprovalText.checkAgain : NamesApprovalText.tryAgain) { await model.takeBackNamesApproval(profile.id) }
             }
             if let kept = state.kept {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text(verbatim: NamesApprovalText.kept(kept))
                     Spacer(minLength: 0)
                     Button(NamesApprovalText.takeBack) { confirmsTakeBack = true }
-                        .disabled(isTakingBack)
+                        .disabled(isWorking)
                         .accessibilityLabel("Take back the approval")
                 }
                 DisclosureGroup("What you approved") { ApprovedNamesList(names: kept.names) }
@@ -160,15 +163,28 @@ struct NamesApprovalCard: View {
             Text(verbatim: NamesApprovalText.takeBackTitle(DisplayText.sanitize(profile.displayName))), isPresented: $confirmsTakeBack
         ) {
             Button("Take Back", role: .destructive) {
-                isTakingBack = true
-                Task {
-                    await model.takeBackNamesApproval(profile.id)
-                    isTakingBack = false
-                }
+                run { await model.takeBackNamesApproval(profile.id) }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(verbatim: NamesApprovalText.takeBackMeaning)
+        }
+    }
+
+    /// A problem and the way to try it again.
+    private func line(_ text: String, _ color: Color, _ title: String, action: @escaping @MainActor () async -> Void) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(verbatim: text).foregroundStyle(color)
+            Spacer(minLength: 0)
+            Button(title) { run(action) }.disabled(isWorking)
+        }
+    }
+
+    private func run(_ action: @escaping @MainActor () async -> Void) {
+        isWorking = true
+        Task {
+            await action()
+            isWorking = false
         }
     }
 }

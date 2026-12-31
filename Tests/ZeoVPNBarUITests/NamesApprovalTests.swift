@@ -1,5 +1,6 @@
 import Foundation
 import LocalAuthentication
+import ProfileStore
 import Testing
 import VPNCore
 import VPNRuntime
@@ -22,20 +23,15 @@ struct NamesApprovalTests {
 
         func set(_ change: @Sendable (isolated Helper) -> Void) { change(self) }
 
-        func waiting(for profileID: ProfileID) async throws(NamesApprovalUnavailable) -> NamesProposal? {
+        func read(for profileID: ProfileID) async throws(NamesApprovalUnavailable) -> NamesApprovalReading {
             if isSilent { throw NamesApprovalUnavailable() }
-            return proposal
-        }
-
-        func kept(for profileID: ProfileID) async throws(NamesApprovalUnavailable) -> KeptNamesApproval? {
-            if isSilent { throw NamesApprovalUnavailable() }
-            return record
+            return NamesApprovalReading(waiting: proposal, kept: record)
         }
 
         func approve(_ proposal: NamesProposal, for profileID: ProfileID) async -> NamesApprovalAnswer {
             approvals.append(proposal)
             if answer == .approved {
-                record = KeptNamesApproval(names: proposal.names, approvedAt: Date(timeIntervalSince1970: 1_798_700_000))
+                record = KeptNamesApproval(names: proposal.names, term: .since(Date(timeIntervalSince1970: 1_798_700_000)))
                 self.proposal = nil
             }
             return answer
@@ -209,24 +205,90 @@ struct NamesApprovalTests {
         #expect(b.owner.reasons.count == asked)
     }
 
-    @Test("deleting a profile takes its approval back")
-    func deletion() async throws {
-        let b = try await Self.bench(nil)
+    @Test("after a failed answer the page can ask again, and shows what the helper says then")
+    func recovers() async throws {
+        let b = try await Self.bench(try Self.proposal())
         defer { try? FileManager.default.removeItem(at: b.base) }
+        await b.review.start()
+        await b.review.approve()
+        await b.helper.set { $0.takeBackAnswer = .failed; $0.isSilent = true }
+        await b.model.takeBackNamesApproval(b.profile.id)
+        var state = try #require(b.model.namesApprovals[b.profile.id])
+        #expect(state.isUnreadable && state.takeBackProblem == .failed)
+        await b.helper.set { $0.isSilent = false }
+        await b.model.reloadNamesApproval(b.profile.id)
+        state = try #require(b.model.namesApprovals[b.profile.id])
+        #expect(!state.isUnreadable && state.kept != nil && state.takeBackProblem == .failed)
+        await b.helper.set { $0.takeBackAnswer = .done }
+        await b.model.takeBackNamesApproval(b.profile.id)
+        #expect(b.model.namesApprovals[b.profile.id]?.isEmpty == true)
+    }
+
+    @Test("names that are not proven gone are said until the helper proves it")
+    func cleaningUp() async throws {
+        let b = try await Self.bench(try Self.proposal())
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        await b.review.start()
+        await b.review.approve()
+        await b.helper.set { $0.takeBackAnswer = .cleaningUp }
+        await b.model.takeBackNamesApproval(b.profile.id)
+        #expect(b.model.namesApprovals[b.profile.id]?.kept == nil)
+        // Leaving the connection is no proof.
+        for state in [ProfileRuntimeState.disconnected, .failed(.gatewayUnreachable)] {
+            b.model.runtimeStates[b.profile.id] = state
+            await b.model.reloadNamesApproval(b.profile.id)
+            #expect(b.model.namesApprovals[b.profile.id]?.takeBackProblem == .cleaningUp)
+        }
+        await b.helper.set { $0.takeBackAnswer = .done }
+        await b.model.takeBackNamesApproval(b.profile.id)
+        #expect(b.model.namesApprovals[b.profile.id]?.isEmpty == true)
+    }
+
+    @Test("a deletion stays owed until the approval is gone, also after a restart of the app")
+    func deletion() async throws {
+        let b = try await Self.bench(try Self.proposal())
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        await b.review.start()
+        await b.review.approve()
+        await b.helper.set { $0.takeBackAnswer = .failed }
         await b.model.deleteProfile(b.profile.id)
-        #expect(await b.helper.takenBack == [b.profile.id])
-        #expect(b.model.namesApprovals[b.profile.id] == nil)
+        #expect(b.model.pendingDeletions.map(\.id) == [b.profile.id])
+        #expect(await b.helper.record != nil)
+
+        // The next start asks again by itself.
+        await b.helper.set { $0.takeBackAnswer = .done }
+        var dependencies = b.model.dependencies
+        dependencies = AppDependencies(
+            profileStore: ProfileStore(paths: ProfileStorePaths(baseDirectory: b.base)), credentialStore: dependencies.credentialStore,
+            helperLeaseService: dependencies.helperLeaseService, helperStatusSource: dependencies.helperStatusSource,
+            adapters: dependencies.adapters, clock: dependencies.clock, timeouts: dependencies.timeouts, namesApproval: b.helper
+        )
+        let next = AppModel(dependencies: dependencies).ignoringUnresponsiveHelper()
+        await next.start()
+        #expect(await eventually { next.pendingDeletions.isEmpty })
+        #expect(await b.helper.record == nil)
+        #expect(try await next.profileStore.cleanupEntries().isEmpty)
+    }
+
+    @Test("without a registered helper a deletion can end", arguments: [
+        (HelperRegistrationObservation?.none, true), (.notRegistered, true), (.notFound, true),
+        (.enabled, false), (.requiresApproval, false), (.unknown, false),
+    ])
+    func deletionWithoutHelper(registration: HelperRegistrationObservation?, ends: Bool) async {
+        let helper = Helper(nil)
+        await helper.set { $0.takeBackAnswer = .failed }
+        let status = FixedHelperStatusSource(HelperObservation(registration: registration, probe: nil))
+        #expect(await NamesApprovalCleanup.isGone(ProfileID(), approvals: helper, status: status) == ends)
     }
 
     @Test("the page tells an earlier approval, a change and a first question apart")
     func texts() throws {
-        let kept = KeptNamesApproval(names: try Self.proposal().names, approvedAt: Date(timeIntervalSince1970: 1_798_700_000))
+        let kept = KeptNamesApproval(names: try Self.proposal().names, term: .since(Date(timeIntervalSince1970: 1_798_700_000)))
         #expect(NamesApprovalText.waiting(NamesApprovalState()) == nil)
         #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal())) == NamesApprovalText.waiting)
         #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal(), kept: kept)) == NamesApprovalText.waitingWithKept)
         #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal(inUse: true), kept: kept)) == NamesApprovalText.inUse)
-        var earlier = kept
-        earlier.expiresAt = Date(timeIntervalSince1970: 1_799_300_000)
+        let earlier = KeptNamesApproval(names: kept.names, term: .until(Date(timeIntervalSince1970: 1_799_300_000)))
         #expect(NamesApprovalText.kept(kept).hasPrefix("Approved on "))
         #expect(NamesApprovalText.kept(earlier).hasPrefix("Approved until "))
         let all = NamesApprovalReview.Note.allCases.map(NamesApprovalText.note)

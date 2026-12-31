@@ -5,7 +5,7 @@ import VPNCore
 struct AddedNamesSection: View {
     static let meaning = "Names this VPN's DNS servers answer, beside the ones the VPN reports. "
         + "A name covers everything below it, so enter the narrowest name that works. This needs DNS servers that the VPN sends, or your own below."
-    static let approval = "A name that this VPN's DNS approval does not have yet waits for a new approval, which this VPN's page asks for while it is connected. "
+    static let approval = "A name that this VPN's DNS approval does not have yet waits for a new approval. "
         + "Names already approved can still work. Removing a name needs no approval."
     static let unavailable = "This version of the app cannot add names. What is set here is kept, and has no effect."
 
@@ -41,7 +41,7 @@ struct OwnServersSection: View {
         + "Empty means the VPN's own servers. Zeo never goes back to those by itself."
     static let route = "A route of this VPN must lead to every server here, or none of them is used. A missing route can be added above; "
         + "a server that your normal network or another VPN uses, too, may still not work."
-    static let approval = "If the servers differ from the ones in this VPN's DNS approval, it needs a new one, which this VPN's page asks for while it is connected. Until then this VPN answers no names at all."
+    static let approval = "If the servers differ from the ones in this VPN's DNS approval, it needs a new one. Until then this VPN answers no names at all."
     static let unavailable = "This version of the app cannot set DNS servers. What is set here is kept, and has no effect."
 
     let editor: ProfileEditor
