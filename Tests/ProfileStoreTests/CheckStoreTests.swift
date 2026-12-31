@@ -217,7 +217,7 @@ struct CheckStoreTests {
 
     @Test("a hand-written file of the right form is read")
     func handWritten() throws {
-        guard case .ready(let checks) = CheckFile.decode(Data(Self.file(Self.good).utf8)) else {
+        guard case .ready(let checks, _) = CheckFile.decode(Data(Self.file(Self.good).utf8)) else {
             Issue.record("not read")
             return
         }

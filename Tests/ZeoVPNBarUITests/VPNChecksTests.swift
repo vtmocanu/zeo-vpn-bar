@@ -591,6 +591,18 @@ struct VPNChecksTests {
         #expect(checks.profiles.isEmpty && checks.newerCount(of: .thisMac) == 15)
     }
 
+    @Test("deleting a VPN also removes a check of it that another copy of the app wrote meanwhile")
+    func writtenElsewhere() async throws {
+        let profile = try UIFixtures.profile("Profile A")
+        let h = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let checks = try #require(h.model.checks)
+        #expect(checks.profiles.isEmpty)
+        try Self.write(Self.newer(1, of: profile.id) + Self.newer(1, of: nil), to: h.paths.storeDirectory.appendingPathComponent("checks.json"))
+        await h.model.deleteProfile(profile.id)
+        #expect(checks.newerCount(of: .profile(profile.id)) == 0 && checks.newerCount(of: .thisMac) == 1 && checks.problem == nil)
+    }
+
     @Test("one of a VPN that does not exist goes when the app starts")
     func newerOrphan() async throws {
         let h = try await UIHarness.make(profiles: [try UIFixtures.profile("Profile A")])

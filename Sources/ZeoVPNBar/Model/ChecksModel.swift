@@ -223,7 +223,8 @@ final class ChecksModel {
 
     /// Removes the checks of VPNs that do not exist any more.
     func removeChecks(of profiles: Set<ProfileID>) async {
-        guard !self.profiles.isDisjoint(with: profiles) else { return }
+        // The file can have more than the list here, from another copy of the app.
+        guard !profiles.isEmpty else { return }
         _ = await write { try await $0.removeChecks(of: profiles) }
     }
 

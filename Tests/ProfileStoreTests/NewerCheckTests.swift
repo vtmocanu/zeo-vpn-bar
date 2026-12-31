@@ -77,6 +77,16 @@ struct NewerCheckTests {
         #expect(try await loaded(CheckStore(paths: paths)).newer.count == 3)
     }
 
+    @Test("the others can change places, and each newer one stays behind its own")
+    func reorder() async throws {
+        try write([Self.newer(0), Self.known(1), Self.newer(2), Self.known(3), Self.newer(4)])
+        let store = CheckStore(paths: paths)
+        try await store.update { $0.reverse() }
+        #expect(try order() == [0, 3, 4, 1, 2])
+        #expect(try [0, 2, 4].allSatisfy { try holds(Self.newer($0)) })
+        #expect(try await loaded(CheckStore(paths: paths)).newer == loaded(store).newer)
+    }
+
     @Test("damage is not taken for a newer version", arguments: [
         #""needs":5"#, #""needs":0"#, #""needs":-6"#, #""needs":6.0"#, #""needs":"6""#, #""needs":null"#,
         #""needs":6,"profile":"not-an-id""#, #""needs":6,"profile":null"#, #""later":1"#,
@@ -121,6 +131,17 @@ struct NewerCheckTests {
         try await store.removeChecks(of: [gone])
         #expect(try order() == [1, 3, 4])
         #expect(try holds(Self.newer(3, profile: left)) && holds(Self.newer(4)))
+        // Written by another copy of the app after this one read the file.
+        try write([Self.known(1), Self.newer(2, profile: gone)])
+        try await store.removeChecks(of: [gone])
+        #expect(try order() == [1])
+        let after = try Data(contentsOf: paths.checksFile)
+        try await store.removeChecks(of: [gone])
+        #expect(try Data(contentsOf: paths.checksFile) == after)
+        // Nothing is removed from a file that is not understood.
+        try write(["1"])
+        try await store.removeChecks(of: [gone])
+        #expect(try holds("[1]"))
     }
 
     @Test("the profiles can be restored: the VPNs' go, and this Mac's stay")
@@ -141,7 +162,21 @@ struct NewerCheckTests {
 
     @Test("without one the file has the bytes and the lowest version of today")
     func unchangedForm() throws {
-        let text = String(decoding: try CheckFile.encode([extra(1)]), as: UTF8.self)
-        #expect(text.contains(#""schemaVersion" : 1"#) && !text.contains("needs"))
+        let check = try extra(1)
+        #expect(String(decoding: try CheckFile.encode([check]), as: UTF8.self) == """
+        {
+          "checks" : [
+            {
+              "host" : "example.org",
+              "id" : "\(Self.id(1))",
+              "port" : 22,
+              "revision" : "\(check.revision.rawValue.uuidString)",
+              "timeoutSeconds" : 3,
+              "type" : "tcpConnect"
+            }
+          ],
+          "schemaVersion" : 1
+        }
+        """)
     }
 }
