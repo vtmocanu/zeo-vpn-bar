@@ -5,6 +5,8 @@ import VPNCore
 /// user adds.
 struct LeftOutRoutesSection: View {
     @Bindable var editor: ProfileEditor
+    /// Read when the editor opens, which mounts every tab, and not again.
+    @State private var networks: [IPPrefix] = []
 
     var body: some View {
         let display = editor.routesDisplay
@@ -55,6 +57,7 @@ struct LeftOutRoutesSection: View {
                 .padding(.top, 8)
             }
         }
+        .onAppear { networks = editor.model.dependencies.attachedNetworks() }
     }
 
     @ViewBuilder
@@ -68,6 +71,12 @@ struct LeftOutRoutesSection: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: row.route.rawValue).font(.body.monospaced())
                             if let note = row.note { EditorNote(note) }
+                            if let hint = LocalNetworkHint(route: row.route, leftOut: editor.draft.leftOutRoutes, networks: networks) {
+                                Text(verbatim: hint.text)
+                                    .font(.caption)
+                                    .foregroundStyle(StatusColor.warning)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         Button("Remove") { editor.removeAddedRoute(row.route) }
