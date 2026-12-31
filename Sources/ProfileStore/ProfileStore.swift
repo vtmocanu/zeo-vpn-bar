@@ -545,6 +545,7 @@ public actor ProfileStore {
         let before = manifest
         var nextManifest = manifest
         nextManifest.record(profileID: id, steps: cleanupSteps)
+        try Self.requireRoom(for: nextManifest)
         try persistManifest(nextManifest)
 
         do { try persistProfiles(nextCatalog) } catch {
@@ -635,6 +636,7 @@ public actor ProfileStore {
         }
         var next = manifest
         guard next.recordIntent(intent) else { throw ProfileStoreError.leaseIntentConflict }
+        try Self.requireRoom(for: next)
         if case .failure(let failure) = try installManifest(next) { throw failure.cause }
     }
 
@@ -780,13 +782,18 @@ public actor ProfileStore {
 
     private func validatedBackup() throws -> ProfileCatalog {
         guard recovery != nil else { throw ProfileStoreError.notInRecovery }
-        guard case .data(let backupData) = try POSIXFile.read(
+        guard let restored = try restorableBackup() else { throw ProfileStoreError.backupUnavailable }
+        return restored
+    }
+
+    /// Nil also for one that could not be written: names are normalized when
+    /// they are read, which can make the file larger than it was.
+    private func restorableBackup() throws -> ProfileCatalog? {
+        guard case .data(let data) = try POSIXFile.read(
             at: paths.profilesBackupFile,
             cap: ProfileStoreLimits.maximumProfilesFileBytes
-        ), case .success(let restored) = ProfilesCodec.decodeStrict(backupData) else {
-            throw ProfileStoreError.backupUnavailable
-        }
-        return restored
+        ), case .success(let catalog) = ProfilesCodec.decodeStrict(data), (try? Self.encoded(catalog)) != nil else { return nil }
+        return catalog
     }
 
     /// Validates the backup, clears every automatic flag in the local
@@ -916,6 +923,14 @@ public actor ProfileStore {
         }
     }
 
+    /// Before a record is added: every step must still be able to say how it
+    /// ended, or the cleanup could not finish.
+    private static func requireRoom(for manifest: CleanupManifest) throws {
+        guard try CleanupManifestCodec.encode(manifest.atItsLargest).count <= ProfileStoreLimits.maximumManifestFileBytes else {
+            throw ProfileStoreError.cleanupRecordsFull
+        }
+    }
+
     /// Whether the file still holds the catalog that is in memory.
     func fileMatchesCatalog() throws -> Bool {
         guard let data = try primaryBytes() else { return catalog.entries.isEmpty }
@@ -934,9 +949,10 @@ public actor ProfileStore {
     /// or the write stays open in ``profilesWrite``. `before` is what the file
     /// holds now.
     private func installProfiles(_ next: ProfileCatalog, over before: Data?) throws -> Result<Void, WriteFailure> {
-        unconfirmedUpdate = nil
         try requireSameNewerProfiles(in: before)
         let attempt = WriteTracker.Attempt(before: before, after: try Self.encoded(next), value: next)
+        // Not after a refusal, which changes nothing.
+        unconfirmedUpdate = nil
         do {
             try writeProfiles(next, checksNewerProfiles: true)
             catalog = next
@@ -1054,18 +1070,11 @@ public actor ProfileStore {
         try resolveManifestWrite()
     }
 
-    /// Whether the backup exists AND decodes, so `backupAvailable` reflects a
-    /// restore that will actually succeed (not a present-but-corrupt or
-    /// pre-migration backup that would throw).
+    /// Whether the backup exists, decodes and can be written, so
+    /// `backupAvailable` reflects a restore that will actually succeed (not a
+    /// present-but-corrupt or pre-migration backup that would throw).
     private func backupIsRestorable() -> Bool {
-        guard case .data(let data)? = try? POSIXFile.read(
-            at: paths.profilesBackupFile,
-            cap: ProfileStoreLimits.maximumProfilesFileBytes
-        ) else {
-            return false
-        }
-        if case .success = ProfilesCodec.decodeStrict(data) { return true }
-        return false
+        (try? restorableBackup()) != nil
     }
 
     /// Writes a file with the same fail-closed 0600 discipline as store
