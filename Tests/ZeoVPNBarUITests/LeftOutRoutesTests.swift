@@ -117,6 +117,15 @@ struct LeftOutRoutesTests {
         host.layoutSubtreeIfNeeded()
     }
 
+    @Test("the tab always says when a change counts, except where routes have no effect")
+    func applies() {
+        let idle = LeftOutRoutesDisplay.applies(whileConnected: false, isAvailable: true)
+        let connected = LeftOutRoutesDisplay.applies(whileConnected: true, isAvailable: true)
+        #expect(idle == "Changes apply the next time this VPN connects.")
+        #expect(connected == "Changes apply the next time this VPN connects. Disconnect and connect again to apply them now.")
+        #expect(LeftOutRoutesDisplay.applies(whileConnected: true, isAvailable: false) == nil)
+    }
+
     @Test("a typed route is added, saved and removed again; the profile is then exactly as it was")
     func adding() async throws {
         let profile = try UIFixtures.profile(UIFixtures.nameA)

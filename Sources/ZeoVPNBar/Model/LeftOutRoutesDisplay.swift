@@ -61,6 +61,20 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
     static let addedMeaning = "Added routes are asked for beside the ones the VPN reports. A route that is off, or that the VPN excludes, still wins. "
         + "The VPN's server decides what it lets through. A route to one of the VPN's DNS servers can make names work that you already approved."
 
+    /// Says where the traffic goes, not that local devices can be reached.
+    static let localNetworks = "A local network with the same addresses can take a route from this VPN, also while it is connected. "
+        + "That traffic then stays outside the VPN, and Zeo puts the route back when the network is gone."
+
+    static let everything = "Everything through this VPN"
+    static let everythingPlanned = "Planned, not available yet."
+
+    /// When a change counts. Nil in a build where routes have no effect.
+    static func applies(whileConnected: Bool, isAvailable: Bool = Self.isAvailable) -> String? {
+        guard isAvailable else { return nil }
+        return whileConnected ? "Changes apply the next time this VPN connects. Disconnect and connect again to apply them now."
+            : "Changes apply the next time this VPN connects."
+    }
+
     /// `shown` are routes that keep their row whatever was reported: the ones
     /// saved as left out when the editor opened.
     init(reported: ReportedNetwork?, shown: Set<IPPrefix>, leftOut: Set<IPPrefix>, added: Set<IPPrefix> = [],
