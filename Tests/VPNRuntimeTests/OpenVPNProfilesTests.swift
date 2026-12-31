@@ -716,12 +716,12 @@ import VPNCore
         var wanted = stat()
         let result = stat(file.path, &wanted)
         try #require(result == 0)
-        return (0..<getdtablesize()).compactMap { descriptor in
+        // All are found before the first copy, which would be found as well.
+        let open = (0..<getdtablesize()).filter { descriptor in
             var found = stat()
-            guard fstat(descriptor, &found) == 0, found.st_dev == wanted.st_dev, found.st_ino == wanted.st_ino else { return nil }
-            let copy = fcntl(descriptor, F_DUPFD_CLOEXEC, 0)
-            return copy >= 0 ? copy : nil
+            return fstat(descriptor, &found) == 0 && found.st_dev == wanted.st_dev && found.st_ino == wanted.st_ino
         }
+        return open.map { fcntl($0, F_DUPFD_CLOEXEC, 0) }.filter { $0 >= 0 }
     }
 
     /// macOS keeps the shared lock when it refuses the exclusive one.
