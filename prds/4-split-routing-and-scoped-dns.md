@@ -33,8 +33,8 @@ Acceptance examples (documentation prefixes and `.test` domains):
 
 1. **Two profiles.** Profile A pushes `198.51.100.0/24`, server `198.51.100.53`, domain `a.test`. Profile B pushes `203.0.113.0/24`, server `203.0.113.53`, domains `b.test` and `lab.b.test`. With both connected: `scutil --dns` shows supplemental resolvers for each profile's domains pointing at its own server; `netstat -rn` shows each prefix on its own interface; `www.example.org` resolves through the system resolver and reaches the internet through the original default route. Disconnecting A removes exactly A's routes and resolver entries; B is unaffected.
 2. **Crash.** With A connected, the helper is killed. On restart, before accepting requests, A's resolver entry and protection routes are gone and A's tunnel routes have gone with its interface; the helper-marked entries in `netstat -rn` and `scutil --dns` match the baseline before A connected.
-3. **Conflict and takeover.** A is connected with `198.51.100.0/24` and `a.test`. B connects and also pushes them. B connects, its other routes and domains apply, and its details list the two entries as "Skipped: owned by Profile A". When A disconnects, B takes them over within one reconcile and its details update.
-4. **Local network wins.** The Mac is on `192.0.2.0/24`; a profile pushes `192.0.2.0/24` and `192.0.0.0/16`. The `/24` is skipped as "Conflicts with local network"; the `/16` is installed, and the LAN stays reachable because the connected route is more specific (measurement 7b, on the fixture: a covering pushed prefix left the LAN's own range on the LAN in both orders).
+3. **Conflict and takeover.** A is connected with `198.51.100.0/24` and `a.test`. B connects and also pushes them. B connects, its other routes and domains apply, and its details list the range as "used by Profile A" and say that another VPN had the name. When A disconnects, B takes the range over within one reconcile and its details update. B gets the name when it connects again after that (decision of 2026-12-31).
+4. **Local network wins.** The Mac is on `192.0.2.0/24`, which stands here for a private network of ordinary size: only such a network takes a range (decision of 2026-12-31). A profile pushes `192.0.2.0/24` and `192.0.0.0/16`. The `/24` is skipped as "overlaps a local network"; the `/16` is installed, and the LAN stays reachable because the connected route is more specific (measurement 7b, on the fixture: a covering pushed prefix left the LAN's own range on the LAN in both orders).
 5. **System resolver protected.** The system resolver is `192.0.2.1` on the LAN and an off-link provider resolver `203.0.113.53`; a profile pushes `203.0.113.0/24`. The prefix is installed and an owned host route keeps `203.0.113.53` on the physical path, so unrelated names keep resolving.
 6. **Tunnel resolver silent.** The tunnel's server stops answering. Names in the profile's domains fail with a timeout or server failure, never with a public "no such host"; unrelated names keep resolving; the profile warns that the VPN's DNS servers do not answer after the grace period. Nothing is removed until the user disconnects or the engine exits. The rescue of a frozen VPN (decision of 2026-12-30) removes nothing itself: it retries with the session it has. If it gives up, it ends the attempt, and the normal teardown removes what the attempt owns.
 
@@ -1125,18 +1125,19 @@ second look that finds the same network on the same interface:
   IPv6 unique local from /64. A network chooses its own addresses, so a
   hostile one could otherwise claim every range of the VPN. For any other
   network the VPN keeps its route, and the report says so
-  (`localNetworkKept`). The limit is for taking a range: one that is already
-  outside stays there while any local network holds it. A hostile network can still claim a fitting private
-  range: that rest is for the user to decide, as is the same limit for the
-  rule at the connect, which has none.
+  (`localNetworkKept`). The same limit holds at the connect, and for a range
+  that is already outside: it goes back to the VPN when only another kind of
+  network holds it (decision of 2026-12-31). If that network's own route has
+  exactly the VPN's range, macOS refuses the VPN's route. A hostile network
+  can still claim a fitting private range.
 - The helper does not withdraw a route that a DNS server of the VPN needs
   because of a local network.
 - Only the exact owned route goes, matched right before the delete. The
   VPN stays up. If the system itself replaced a route that the VPN keeps,
   that is a loss, and the VPN ends.
 - The route, also one left out at the connect, comes back at the second look
-  that finds no local network with the range, planned and written as a takeover is. Until then the reason is
-  `localNetworkGone`; the system's own row can outlive its network, so it is
+  that finds no ordinary private network with the range, planned and written
+  as a takeover is. Until then the reason is `localNetworkGone`; the system's own row can outlive its network, so it is
   tried again. A wider route waits while a local network inside it, also a new
   and smaller one, has no route of its own.
 - **LAN recovery incomplete** is the skip reason `localNetworkUnreachable`
