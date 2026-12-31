@@ -64,6 +64,7 @@ extension AppModel {
         guard session.key == key else { return nil }
         let identity = key.identity, profileID = identity.profileID
         session.clear(.cancelled)
+        let emptied = session.key
         let starts = attemptsStarted[profileID, default: 0]
         return Task {
             let refusal = switch identity {
@@ -72,6 +73,7 @@ extension AppModel {
                 await self.cancelChallenge(profileID: profileID, attemptID: attemptID, promptID: promptID)
             }
             guard let refusal else { return }
+            session.refuseCancel(emptied, refusal)
             self.reportTyped(CredentialAnswerResult(refusal: refusal), for: profileID, startedAt: starts)
         }
     }

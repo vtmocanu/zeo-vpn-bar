@@ -9,15 +9,11 @@ struct GatewayChallengeIdentity: Hashable {
 }
 
 /// The main window's view of a server's question. Answers belong only to this
-/// view's (profile, attempt, prompt) identity. Every text answer stays in
-/// text-control state until it is submitted.
+/// view's (profile, attempt, prompt) identity.
 struct GatewayChallengeView: View {
     let model: AppModel
     let form: GatewayChallengeDisplay
     private let identity: PromptIdentity
-    @State private var entries: [GatewayAuthFieldName: String] = [:]
-    @State private var selections: [GatewayAuthFieldName: UInt8] = [:]
-    @State private var problem: String?
     @State private var session: PromptSession
     @State private var window: PromptWindow
     @FocusState private var focus: GatewayAuthFieldName?
@@ -40,32 +36,18 @@ struct GatewayChallengeView: View {
                 .font(.subheadline.weight(.semibold))
             Text(form.isSecondFactor ? "Second factor" : "Sign in")
                 .font(.headline)
-            GatewayChallengeFields(form: form, entries: $entries, selections: $selections, focus: $focus)
-            if let message = session.notice?.text ?? session.result.refusal?.text ?? problem {
-                Text(verbatim: message).foregroundStyle(StatusColor.bad)
-            }
             if let key = session.key {
-                HStack {
-                    Button("Submit") {
-                        var error: ChallengeEntryError?
-                        model.submitAnswers(&entries, selections: selections, for: form, from: key, in: session, error: &error)
-                        problem = error?.text
-                    }
-                    .disabled(session.isSubmitting)
-                    Button("Cancel") { model.cancelTyped(from: key, in: session) }
-                }
+                // Emptying makes new fields: nothing of the old ones is kept.
+                GatewayChallengeEntry(model: model, session: session, promptKey: key, form: form, focus: $focus).id(key)
             }
         }
         .background(PromptWindowReader(window: window))
-        // Steps on a screen lock, on sleep and on Cancel. The buttons keep the
-        // key they were shown with, so an old press cannot send in between.
-        .onChange(of: session.generation) { clearEntries() }
+        // Only here: fields that were emptied do not take the cursor again.
         .onAppear {
             session.show(identity)
             model.watch(session)
             focus = Self.emptyField(of: form, entries: [:])
         }
-        .onDisappear { clearEntries() }
         .onDisappear { session.show(nil) }
     }
 
@@ -76,11 +58,44 @@ struct GatewayChallengeView: View {
             return entries[field.name, default: ""].isEmpty
         }?.name
     }
+}
+
+/// The main window's fields and buttons for one key of the prompt. Every text
+/// answer stays in text-control state until it is submitted.
+private struct GatewayChallengeEntry: View {
+    let model: AppModel
+    let session: PromptSession
+    let promptKey: PromptSession.Key
+    let form: GatewayChallengeDisplay
+    let focus: FocusState<GatewayAuthFieldName?>.Binding
+    @State private var entries: [GatewayAuthFieldName: String] = [:]
+    @State private var selections: [GatewayAuthFieldName: UInt8] = [:]
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            GatewayChallengeFields(form: form, entries: $entries, selections: $selections, focus: focus)
+            if let message = session.notice?.text ?? session.result.refusal?.text ?? problem {
+                Text(verbatim: message).foregroundStyle(StatusColor.bad)
+            }
+            HStack {
+                Button("Submit", action: submit)
+                    .disabled(session.isSubmitting)
+                Button("Cancel") { model.cancelTyped(from: promptKey, in: session) }
+            }
+        }
+        .onDisappear { clearEntries() }
+    }
+
+    private func submit() {
+        var error: ChallengeEntryError?
+        model.submitAnswers(&entries, selections: selections, for: form, from: promptKey, in: session, error: &error)
+        problem = error?.text
+    }
 
     private func clearEntries() {
         ChallengeEntry.clear(&entries)
         selections.removeAll()
-        problem = nil
     }
 }
 

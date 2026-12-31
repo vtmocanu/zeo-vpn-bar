@@ -31,7 +31,8 @@ extension AppModel {
         func isOpen() -> Bool {
             (session.surface == .popover ? popoverPromptIdentity(profileID) : promptIdentity(profileID)) == key.identity
         }
-        guard isOpen(), session.surface == .window || offersPopoverSignIn(in: session) else {
+        func isOffered() -> Bool { session.surface == .window || offersPopoverSignIn(in: session) }
+        guard isOpen(), isOffered() else {
             session.refusePress(ended: !isOpen())
             return nil
         }
@@ -44,7 +45,7 @@ extension AppModel {
         let starts = attemptsStarted[profileID, default: 0]
         guard let sent = submitChallenge(
             profileID: profileID, attemptID: attemptID, promptID: promptID, response: response,
-            maySend: { session.maySend(submission) && isOpen() }
+            maySend: { session.maySend(submission) && isOpen() && isOffered() }
         ) else {
             session.finish(submission, CredentialAnswerResult(refusal: .promptNoLongerActive))
             return nil

@@ -90,6 +90,12 @@ final class PromptSession {
         result.slots[slot] = message
     }
 
+    /// Shows why Cancel did not work, unless `key` is no longer what is shown.
+    func refuseCancel(_ key: Key?, _ message: UIMessage) {
+        guard let key, key == self.key else { return }
+        result.refusal = message
+    }
+
     /// Whether a submission has not reported back yet.
     var isSubmitting: Bool { pending != nil }
 

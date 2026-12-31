@@ -288,6 +288,64 @@ struct PopoverQuestionTests {
         #expect(field.stringValue.isEmpty && field.currentEditor() == nil && editor.string.isEmpty)
     }
 
+    @Test("Submit in the popover sends what is typed also while a field is being edited, and leaves the new fields empty")
+    func submitWhileEditing() async throws {
+        let r = try await Self.rig()
+        defer { r.cleanUp() }
+        final class Seen {
+            var session: PromptSession?
+            var press: (() -> Void)?
+        }
+        let seen = Seen()
+        let (window, hosting) = Self.window(PopoverView(model: r.h.model, probe: PopoverSignInProbe(
+            shown: { seen.press = $1 }, emptied: { _, _, _ in }, attached: { seen.session = $1 })))
+        defer { window.close() }
+        #expect(await eventually { seen.session?.closingIsWatched == true })
+        let session = try #require(seen.session)
+        try #require(r.h.model.openPopoverPrompt(r.id, in: session))
+        func fields() -> [NSTextField] {
+            hosting.layoutSubtreeIfNeeded()
+            return Self.fields(hosting)
+        }
+        #expect(await eventually { fields().count == 2 && seen.press != nil })
+        // The server refuses this delivery, so the same question stays.
+        r.engine.afterSubmit(nil, delivery: .stalePrompt)
+        for (index, text) in [G.textSentinel, G.passwordSentinel].enumerated() {
+            let field = try #require(fields().dropFirst(index).first)
+            #expect(window.makeFirstResponder(field))
+            (try #require(field.currentEditor() as? NSTextView)).insertText(text, replacementRange: NSRange(location: 0, length: 0))
+            #expect(await eventually { fields().dropFirst(index).first?.stringValue == text })
+        }
+        let old = fields()
+        #expect((window.firstResponder as? NSTextView)?.isFieldEditor == true)
+        seen.press?()
+        #expect(old.allSatisfy(\.stringValue.isEmpty) && (window.firstResponder as? NSTextView)?.isFieldEditor != true)
+        #expect(await eventually { r.engine.receipts.count == 1 })
+        #expect(r.engine.receipts.first?.textMatches == [G.text: true, G.password: true])
+        #expect(await r.h.wait(r.id, for: .waitingForAuthentication(r.attempt, .engineChallenge(r.form))))
+        // Closed meanwhile or still there: either way with empty fields.
+        if session.identity == nil { try #require(r.h.model.openPopoverPrompt(r.id, in: session)) }
+        #expect(await eventually { fields().map(\.stringValue) == ["", ""] })
+        await r.h.model.disconnect(r.id)
+    }
+
+    @Test("a refused Cancel is said at the prompt it was pressed in, never at another one")
+    func refusedCancel() async throws {
+        let r = try await Self.rig()
+        defer { r.cleanUp() }
+        let shown = PromptIdentity.challenge(r.id, r.attempt, try #require(ChallengePromptID(rawValue: 9)))
+        for replaced in [false, true] {
+            let session = PromptSession(surface: .window) {}
+            session.show(shown)
+            let cancel = r.h.model.cancelTyped(from: try #require(session.key), in: session)
+            if replaced { session.show(r.h.model.promptIdentity(r.id)) }
+            await (try #require(cancel)).value
+            #expect(session.result.refusal == (replaced ? nil : .runtime(.stalePrompt)))
+        }
+        #expect(r.engine.cancellations.isEmpty)
+        await r.h.model.disconnect(r.id)
+    }
+
     private enum Event: CaseIterable { case lock, sleep, otherApp }
 
     @Test("in the main window a lock or sleep empties the answers; another app does not", arguments: Event.allCases)

@@ -798,7 +798,12 @@ prompt at once, empty and with the cursor. At the end Return must send both answ
 once. `--sign-in-check person` checks another app coming to the front, by Command-Tab,
 which a person presses when the terminal asks for it, and Mission Control. Somebody must be there for that one: if
 the check does not recognise it on this macOS, it does not touch it again, says so,
-and ends with `2`. Both need Accessibility, an untouched Mac and a visible menu
+and ends with `2`. `--sign-in-check away` runs the same two while nobody is there: it sends
+Command-Tab itself, after its own other app was used last, and ends if macOS goes to
+another app instead. If it cannot close Mission Control it leaves it open and ends with
+`2`; Escape closes it. `--sign-in-check question` runs the ways of the first command on a question
+of the server, where also opening, leaving and using a list of choices must keep the
+prompt and what is typed, and Return must send nothing. All need Accessibility, an untouched Mac and a visible menu
 bar icon, and use the exit statuses above. Neither touches the installed app, the
 Keychain, the helper or a network.
 
