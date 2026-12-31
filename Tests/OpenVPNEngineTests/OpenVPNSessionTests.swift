@@ -100,12 +100,18 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
     }
 
     func engineStatus(_ request: consuming EngineStatusRequest) async -> EngineCallOutcome<EngineStatusResult> {
-        let (status, isHeld) = lock.withLock {
-            defer { holdsNextStatus = false }
-            return (_stops > 0 ? Self.status(.exited) : _status ?? Self.status(.starting), holdsNextStatus)
+        var status: EngineStatusResult?
+        // One step under the lock: a release in between would find nothing.
+        await withCheckedContinuation { (question: CheckedContinuation<Void, Never>) in
+            let isHeld = lock.withLock {
+                status = _stops > 0 ? Self.status(.exited) : _status ?? Self.status(.starting)
+                defer { holdsNextStatus = false }
+                if holdsNextStatus { heldStatus = question }
+                return holdsNextStatus
+            }
+            if !isHeld { question.resume() }
         }
-        if isHeld { await withCheckedContinuation { held in lock.withLock { heldStatus = held } } }
-        return .success(status)
+        return .success(status!)
     }
 
     func dnsApprove(_ request: consuming DNSApproveRequest) async -> EngineCallOutcome<DNSApproveResult> {
@@ -115,12 +121,15 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
     }
 
     func engineStop(_ request: consuming EngineStopRequest) async -> EngineCallOutcome<EngineStopResult> {
-        let isHeld = lock.withLock {
-            defer { holdsStop = false }
-            _stops += 1
-            return holdsStop
+        await withCheckedContinuation { (question: CheckedContinuation<Void, Never>) in
+            let isHeld = lock.withLock {
+                defer { holdsStop = false }
+                _stops += 1
+                if holdsStop { heldStop = question }
+                return holdsStop
+            }
+            if !isHeld { question.resume() }
         }
-        if isHeld { await withCheckedContinuation { held in lock.withLock { heldStop = held } } }
         return .success(try! EngineStopResult(engineState: .stopping))
     }
 
