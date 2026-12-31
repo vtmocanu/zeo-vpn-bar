@@ -203,7 +203,7 @@ extension AppModel {
     }
 
     /// The details view's DNS lines plus the helper's own tokens. Nil without
-    /// a reported state, and in builds that do not apply DNS.
+    /// a reported state.
     private static func controlDNS(_ details: RuntimeConnectionDetails) -> ControlDNS? {
         guard let report = details.network, let state = report.dns else { return nil }
         let display = RouteReportDisplay(report, ended: false)

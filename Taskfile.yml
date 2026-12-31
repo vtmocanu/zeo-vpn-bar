@@ -29,8 +29,8 @@
 #   suites have finite readiness waits (30 s) that host CPU contention
 #   stretches (see the thread-sanitizer note in the workflow), so running them concurrently would
 #   trade a trustworthy verdict for speed.
-# - One scratch path per build variant: .build (default flags), .build/live-xpc,
-#   .build/route-slice and .build/tsan. SwiftPM recompiles everything when the
+# - One scratch path per build variant: .build (default flags), .build/live-xpc
+#   and .build/tsan. SwiftPM recompiles everything when the
 #   flags of a scratch path change, so variants that share one path make each
 #   gate rebuild what the last one had built.
 # - Swift is called as Scripts/native-swift/swift, by path. It picks the build

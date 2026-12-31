@@ -161,7 +161,7 @@ func engineStateAndExitAllowlistsAreExact() {
     #expect(EngineWireLimits.diagnosticsMaximumLines == 16)
 }
 
-/// Exit reasons a route-slice build adds after the frozen set.
+/// Exit reasons for sessions with routes, after the frozen set.
 private let routeSliceOnlyExitReasons = ["networkApplyFailed"]
 
 @Test

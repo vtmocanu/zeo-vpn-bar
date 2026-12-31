@@ -47,7 +47,7 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
     let source: String
     let warnings: [String]
 
-    /// Whether this build's helper can leave routes out.
+    /// Whether the helper can leave routes out.
     static var isAvailable: Bool {
         true
     }
