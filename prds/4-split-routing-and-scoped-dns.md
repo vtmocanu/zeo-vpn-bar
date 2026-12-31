@@ -217,7 +217,7 @@ As built (2026-12-31); the first design had listeners for routing-socket and dyn
 - Any other split route of the VPN that is gone or replaced ends it, and so do two unreadable reads in a row. Nothing is repaired. The host route of a DNS server is not a split route: losing only that withdraws DNS, see the next point.
 - A VPN with DNS in place has its approval, resolver entry, guards and host routes checked again every 15 s. A failed check withdraws its DNS and keeps the VPN up.
 - The helper has no sleep or wake hook. The app has one, and it also watches whether there is a network.
-- Open: whether a change of the main network by itself re-points a protection route, as M5's acceptance asks, was not checked.
+- Not built: a change of the main network by itself does not re-point a protection route, as M5's acceptance asks. That happens only while a VPN connects or leaves. It matters where a VPN's route covers the other VPN's gateway or a DNS server of the system; only then is there a protection route.
 
 ### Wire (PrivilegedIPC, codec, HelperClient)
 
@@ -1051,6 +1051,8 @@ is connected (M3).
 Still to do:
 
 - M1b: routes and names in every build, not only in route-slice builds.
+- M5: re-point protection routes when the main network changes; see "Network
+  monitor (helper)".
 - M4: search domains. First a measurement: macOS may use a match domain as a
   search domain by itself.
 - With real gateways: sleep and wake, a restart of the Mac, a helper crash,
