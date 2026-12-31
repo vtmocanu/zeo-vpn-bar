@@ -47,6 +47,10 @@ struct OpenVPNImportDisplay: Equatable, Sendable {
         if settings.notes.contains(.serverMarkDemanded) {
             warnings.append("The file does not say how to tell the server from another client. Zeo accepts only a certificate that is marked as a server's.")
         }
+        for case .authorityFromPKCS12(let names) in settings.notes {
+            warnings.append("The OpenVPN file does not say which authority vouches for the server. Zeo then accepts servers with a certificate from these, found in your PKCS#12 file: "
+                + names.map(Self.fromFile).joined(separator: ", ") + ".")
+        }
         self.warnings = warnings
 
         var notApplied: [String] = []
@@ -59,7 +63,7 @@ struct OpenVPNImportDisplay: Equatable, Sendable {
             case .notApplied(let option): notApplied.append(option)
             case .unknownLeftOut(let line): notApplied.append("Line \(line): an optional setting that Zeo does not know")
             case .passwordFileIgnored: notApplied.append("The username and password in the file. Zeo asks for them.")
-            case .serverMarkDemanded: break
+            case .serverMarkDemanded, .authorityFromPKCS12: break
             }
         }
         self.notApplied = notApplied.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
@@ -128,6 +132,7 @@ struct OpenVPNImportDisplay: Equatable, Sendable {
         case .missing: "missing in the file."
         case .authorityAndFingerprint: "the file has a fingerprint and another check of the server. Zeo can use only one of them."
         case .certificateTwice: "the certificate or its key is also in another option."
+        case .intermediateCertificates: "the file has more certificates that the server may need to recognise yours. Zeo cannot send them yet."
         case .serversTwice: "servers are listed inside and outside of connection blocks."
         case .noSignIn: "the file has neither a client certificate nor a sign-in with a username."
         case .invalidCertificate: "the certificate is damaged."

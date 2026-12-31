@@ -95,20 +95,18 @@ struct ClientIdentityCheckProcessTests {
             try launcher.validate(SecretBytes(copying: Array(ClientIdentityFixtures.withIdentity)),
                                   passphrase: SecretBytes(copying: [0xFF, 0xFE]))
         }
-        for error in [ClientIdentityError.iterationCountTooHigh, .unsupportedProtection, .severalIdentities, .validationFailed(status: -50)] {
+        for error in [ClientIdentityError.iterationCountTooHigh, .unsupportedProtection, .validationFailed(status: -50)] {
             let reply = try #require(ClientIdentityCheckReply(error)?.encoded())
             #expect(throws: error) { try ClientIdentityCheckReply(decoding: reply)?.details() }
         }
     }
 
-    /// OpenSSL reads the text, as the VPN library does later. The separate
-    /// process and this one give the same.
+    /// OpenSSL reads the text, as the VPN library does later.
     @Test
     func unpackingGivesACertificateAndItsKey() throws {
         for file in [ClientIdentityFixtures.rsaIdentity, ClientIdentityFixtures.ecIdentity, ClientIdentityFixtures.chainIdentity] {
             let passphrase = secret(ClientIdentityFixtures.fixturePassphrase)
             let text = try launcher().unpack(SecretBytes(copying: Array(file)), passphrase: passphrase).withUnsafeBytes { Data($0) }
-            #expect(try PKCS12Unpacking.unpack(SecretBytes(copying: Array(file)), passphrase: passphrase) == text)
             let certificateKey = try Self.openssl(["x509", "-noout", "-pubkey"], text)
             let key = try Self.openssl(["pkey", "-pubout"], text)
             #expect(!key.isEmpty && key == certificateKey)
@@ -145,6 +143,37 @@ struct ClientIdentityCheckProcessTests {
         #expect(throws: ClientIdentityError.notPKCS12) { try unpack(Data("not a certificate".utf8)) }
         // The file that crashes the framework ends the child only.
         #expect(throws: ClientIdentityError.checkDidNotFinish) { try unpack(ClientIdentityFixtures.explicitCurve) }
+    }
+
+    /// The key passes through memory that cannot be wiped, so this process
+    /// never does it.
+    @Test
+    func unpackingNeedsTheSeparateProcess() async throws {
+        let base = Fixtures.makeBase()
+        defer { try? FileManager.default.removeItem(at: base) }
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let source = base.appendingPathComponent("source.p12")
+        try ClientIdentityFixtures.rsaIdentity.write(to: source)
+        let store = ProfileStore(paths: StoreFiles(base: base).paths)
+        await #expect(throws: ClientIdentityError.checkDidNotFinish) {
+            _ = try await store.unpackClientIdentity(from: source, passphrase: secret(ClientIdentityFixtures.fixturePassphrase))
+        }
+    }
+
+    @Test
+    func anUnpackingHeaderComesBackOrIsRefused() throws {
+        for error in [ClientIdentityError.wrongPassphrase, .severalIdentities, .unsupportedProtection, .validationFailed(status: -50)] {
+            #expect(UnpackedIdentityHeader.decode(try #require(UnpackedIdentityHeader.refusal(error))) == .failure(error))
+        }
+        #expect(UnpackedIdentityHeader.decode(UnpackedIdentityHeader.good(length: 5)) == .success(5))
+        #expect(UnpackedIdentityHeader.refusal(.identityInUse) == nil)
+        func word(_ value: UInt8) -> [UInt8] { [0, 0, 0, value] }
+        for bytes in [
+            word(0) + word(0) + word(0), word(0) + word(1) + word(5), word(0) + word(0) + [0, 0, 0x80, 1],
+            word(2) + word(0) + word(1), word(2) + word(1) + word(0), word(9) + word(0) + word(0), word(0) + word(0),
+        ] {
+            #expect(UnpackedIdentityHeader.decode(Data(bytes)) == nil)
+        }
     }
 
     @Test
@@ -227,6 +256,30 @@ struct ClientIdentityCheckMisbehaviourTests {
     ])
     func aBadAnswerIsRefused(answer: String) throws {
         #expect(try run(Self.drain + answer) as? ClientIdentityError == .checkDidNotFinish)
+    }
+
+    /// Runs a script as the child that unpacks: four zero bytes, four more,
+    /// and then a length of `length`, followed by `rest`.
+    private func unpack(length: Int, _ rest: String) throws -> Data {
+        let base = Fixtures.makeBase()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let header = String(repeating: #"\000"#, count: 11) + "\\" + String(length, radix: 8)
+        let script = Self.drain + "printf '\(header)' >&3\n" + rest
+        let launcher = ClientIdentityCheckLauncher(executable: try Self.write(script, in: base), timeout: .seconds(30))
+        return try launcher.unpack(SecretBytes(copying: [1]), passphrase: secret("example")).withUnsafeBytes { Data($0) }
+    }
+
+    @Test
+    func aProperUnpackingIsAccepted() throws {
+        #expect(try unpack(length: 5, "printf abcde >&3") == Data("abcde".utf8))
+    }
+
+    @Test("an unpacking is refused", arguments: [
+        (5, "printf abcd >&3"), (5, "printf abcdef >&3"), (5, "exit 0"), (0, "exit 0"), (0, "printf a >&3"),
+        (5, "printf abcde >&3; exit 3"), (5, "/usr/bin/head -c 100000 /dev/zero >&3"),
+    ])
+    func aBadUnpackingIsRefused(length: Int, rest: String) {
+        #expect(throws: ClientIdentityError.checkDidNotFinish) { try unpack(length: length, rest) }
     }
 
     /// The write to a gone child must not end the app with SIGPIPE.

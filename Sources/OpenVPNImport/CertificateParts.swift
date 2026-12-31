@@ -39,6 +39,12 @@ struct ImportedCertificate {
         SecCertificateCopyKey(certificate).flatMap { SecKeyCopyExternalRepresentation($0, nil) as Data? }
     }
 
+    var isSelfIssued: Bool {
+        guard let subject = SecCertificateCopyNormalizedSubjectSequence(certificate) as Data?,
+              let issuer = SecCertificateCopyNormalizedIssuerSequence(certificate) as Data? else { return false }
+        return subject == issuer
+    }
+
     /// Why OpenSSL refuses it at its normal level: an RSA key under 2048 bits,
     /// or a signature with MD5 or SHA-1. The signature of a certificate that
     /// signed itself does not count, because nobody checks it.
@@ -47,8 +53,7 @@ struct ImportedCertificate {
            let attributes = SecKeyCopyAttributes(key) as? [CFString: Any],
            attributes[kSecAttrKeyType] as? String == kSecAttrKeyTypeRSA as String,
            let bits = attributes[kSecAttrKeySizeInBits] as? Int, bits < 2_048 { return .certificateKeyTooShort }
-        if let subject = SecCertificateCopyNormalizedSubjectSequence(certificate) as Data?,
-           let issuer = SecCertificateCopyNormalizedIssuerSequence(certificate) as Data?, subject == issuer { return nil }
+        if isSelfIssued { return nil }
         return data.withUnsafeBytes { bytes in
             var outer = DERReader(bytes)
             guard var parts = outer.enter(DERReader.sequence), parts.next(DERReader.sequence) != nil,

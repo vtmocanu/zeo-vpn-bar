@@ -1,5 +1,5 @@
 import Foundation
-import ProfileStore
+@testable import ProfileStore
 import Testing
 import VPNCore
 import VPNRuntime
@@ -92,11 +92,20 @@ struct OpenVPNImportModelTests {
         #expect(model.stage == .parts(Array(parts.dropFirst())))
     }
 
+    /// Unpacks in the test's own process, which the app never does.
+    private struct UnpackingValidator: ClientIdentityValidating {
+        let isAvailable = true
+        func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails? { nil }
+        func unpack(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> SecretBytes {
+            SecretBytes(copying: Array(try PKCS12Unpacking.unpack(contents, passphrase: passphrase)))
+        }
+    }
+
     /// The fixture holds no authority, so the file names the server's
     /// certificate itself.
     @Test("a PKCS#12 file waits for its passphrase, and a wrong one can be corrected")
     func pkcs12() async throws {
-        let harness = try await UIHarness.make(openVPN: true)
+        let harness = try await UIHarness.make(openVPN: true, identityValidator: UnpackingValidator())
         let model = OpenVPNImportModel(app: harness.model)
         await model.open(try write(Self.text("pkcs12 client.p12"), in: harness))
         guard case .parts(let parts) = model.stage, let part = parts.first else { Issue.record("no parts"); return }

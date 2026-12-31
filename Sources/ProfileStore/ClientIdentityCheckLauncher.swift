@@ -28,19 +28,20 @@ struct ClientIdentityCheckLauncher: ClientIdentityValidating {
         }
     }
 
-    /// The child sends the length of its reply, the reply, and after a good one
-    /// the certificates and the key.
+    /// The child sends a header without text, then exactly the announced bytes
+    /// of the certificates and the key. Those go only into a ``SecretBytes``.
     func unpack(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> SecretBytes {
         try ask(ClientIdentityCheckProcess.unpackArgument, contents, passphrase) { child, deadline in
-            let length = try child.receive(count: 4, until: deadline).reduce(0) { $0 << 8 | Int($1) }
-            guard (1...ClientIdentityCheckReply.maximumBytes).contains(length) else { throw ClientIdentityError.checkDidNotFinish }
-            let answer = try child.receive(count: length, until: deadline)
-            let text = try child.receiveSecret(limit: ClientIdentityContract.maximumUnpackedBytes, until: deadline)
-            guard try child.exitedNormally(until: deadline), let reply = ClientIdentityCheckReply(decoding: answer) else {
-                throw ClientIdentityError.checkDidNotFinish
+            guard let answer = UnpackedIdentityHeader.decode(
+                try child.receive(count: UnpackedIdentityHeader.byteCount, until: deadline)
+            ) else { throw ClientIdentityError.checkDidNotFinish }
+            let length = switch answer {
+            case .success(let length): length
+            case .failure: 0
             }
-            _ = try reply.details()
-            guard text.count > 0 else { throw ClientIdentityError.checkDidNotFinish }
+            let text = try child.receiveSecret(count: length, until: deadline)
+            guard try child.exitedNormally(until: deadline) else { throw ClientIdentityError.checkDidNotFinish }
+            _ = try answer.get()
             return text
         }
     }
@@ -126,9 +127,10 @@ struct ClientIdentityCheckLauncher: ClientIdentityValidating {
             return answer
         }
 
-        /// The rest of the stream, without a copy that is not wiped.
-        func receiveSecret(limit: Int, until deadline: ContinuousClock.Instant) throws -> SecretBytes {
-            var output = try SecretBytesBuilder(capacity: limit)
+        /// Exactly `count` bytes and then the end of the stream, without a copy
+        /// that is not wiped.
+        func receiveSecret(count expected: Int, until deadline: ContinuousClock.Instant) throws -> SecretBytes {
+            var output = try SecretBytesBuilder(capacity: max(expected, 1))
             let chunk = UnsafeMutableRawBufferPointer.allocate(byteCount: 4_096, alignment: 1)
             defer {
                 _ = memset_s(chunk.baseAddress, chunk.count, 0, chunk.count)
@@ -136,8 +138,11 @@ struct ClientIdentityCheckLauncher: ClientIdentityValidating {
             }
             while true {
                 let count = try receive(into: chunk, until: deadline)
-                if count == 0 { return output.finish() }
-                guard count <= limit - output.count else { throw ClientIdentityError.checkDidNotFinish }
+                if count == 0 {
+                    guard output.count == expected else { throw ClientIdentityError.checkDidNotFinish }
+                    return output.finish()
+                }
+                guard count <= expected - output.count else { throw ClientIdentityError.checkDidNotFinish }
                 try output.append(contentsOf: UnsafeRawBufferPointer(rebasing: chunk[..<count]))
             }
         }

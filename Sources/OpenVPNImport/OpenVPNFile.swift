@@ -38,8 +38,8 @@ public struct OpenVPNFile: ~Copyable {
     private struct Parts: ~Copyable {
         var authority: [ImportedCertificate] = []
         var certificate: ImportedCertificate?
-        /// The certificates above it in a PKCS#12 file.
-        var above: [ImportedCertificate] = []
+        /// Beside it in a PKCS#12 file. What they are for is not known.
+        var others: [ImportedCertificate] = []
         var clientKey: SecretBytes?
         var needsPassphrase = false
         var controlKey: SecretBytes?
@@ -62,13 +62,13 @@ public struct OpenVPNFile: ~Copyable {
                 certificate = own
             case .key: try takeKey(contents)
             case .pkcs12:
-                // The user's certificate comes first, those above it follow.
+                // The user's certificate comes first, the others follow.
                 let found = try OpenVPNFile.certificates(contents)
                 guard found.count <= OpenVPNSettings.maximumAuthorityCertificates + 1 else { throw .tooManyCertificates }
                 guard let own = found.first else { throw .invalidCertificate }
                 if let weakness = own.weakness { throw weakness }
                 try takeKey(contents)
-                (certificate, above) = (own, Array(found.dropFirst()))
+                (certificate, others) = (own, Array(found.dropFirst()))
             case .tlsAuth, .tlsCrypt:
                 let key = try OpenVPNFile.secretBlock(contents, labels: PEMText.staticKeyLabels)
                 // 2048 bits as hex digits.
@@ -240,18 +240,25 @@ public struct OpenVPNFile: ~Copyable {
         guard missing.isEmpty else {
             throw OpenVPNRefusals(missing.map { OpenVPNRefusal(.missing, option: $0.option, line: $0.line) })
         }
+        let bundleLine = sources[.pkcs12]?.line
         if case .authority(_, let mark, let name) = settings.trust {
-            // As OpenVPN does: the file's own authority, or else the
-            // certificates in the PKCS#12 file.
+            // As OpenVPN does: the file's own authority, or else the other
+            // certificates in the PKCS#12 file. Nothing says that those are
+            // meant for the server, so the user is told.
             if sources[.ca] == nil {
-                let line = sources[.pkcs12]?.line
-                guard !parts.above.isEmpty else { throw OpenVPNRefusals([OpenVPNRefusal(.missing, option: "ca", line: line)]) }
-                if let weakness = parts.above.lazy.compactMap(\.weakness).first {
-                    throw OpenVPNRefusals([OpenVPNRefusal(weakness, option: "pkcs12", line: line)])
+                guard !parts.others.isEmpty else { throw OpenVPNRefusals([OpenVPNRefusal(.missing, option: "ca", line: bundleLine)]) }
+                if let weakness = parts.others.lazy.compactMap(\.weakness).first {
+                    throw OpenVPNRefusals([OpenVPNRefusal(weakness, option: "pkcs12", line: bundleLine)])
                 }
-                parts.authority = parts.above
+                parts.authority = parts.others
+                settings.notes.append(.authorityFromPKCS12(parts.others.map { $0.name ?? "a certificate without a name" }))
             }
             settings.trust = .authority(parts.authority.map(\.text).joined(), mark: mark, name: name)
+        }
+        // One that signed itself is never needed by the server.
+        let trusted = Set(parts.authority.map(\.data))
+        guard parts.others.allSatisfy({ $0.isSelfIssued || trusted.contains($0.data) }) else {
+            throw OpenVPNRefusals([OpenVPNRefusal(.intermediateCertificates, option: "pkcs12", line: bundleLine)])
         }
         settings.clientCertificate = parts.certificate?.text
         if let publicKey = parts.certificate?.publicKey, !parts.needsPassphrase, Self.matches(parts.clientKey, publicKey) == false {

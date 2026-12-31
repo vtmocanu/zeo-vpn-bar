@@ -53,6 +53,7 @@ import VPNCore
         let settings = try withPKCS12(ownAuthority ? ["ca": keys["old-root.crt"]] : [:], opened("client.crt", "ca.crt", "client-rsa.key"))
         #expect(try #require(settings.clientCertificate).filter { !$0.isWhitespace } == keys["client.crt"].filter { !$0.isWhitespace })
         guard case .authority(let text, _, _) = settings.trust else { Issue.record("other trust"); return }
+        #expect(settings.notes.contains(.authorityFromPKCS12(["Example ca"])) == !ownAuthority)
         #expect(text.filter { !$0.isWhitespace } == keys[ownAuthority ? "old-root.crt" : "ca.crt"].filter { !$0.isWhitespace })
     }
 
@@ -69,6 +70,10 @@ import VPNCore
         #expect(try reasons(["client.crt", "short.crt", "client.key"]) == [.certificateKeyTooShort])
         #expect(try reasons(["client.crt", "ca.crt"]) == [.invalidKey])
         #expect(try reasons(["client.key"]) == [.invalidCertificate])
+        // An intermediate that the file's own authority does not have.
+        #expect(throws: OpenVPNRefusals([OpenVPNRefusal(.intermediateCertificates, option: "pkcs12", line: 5)])) {
+            try withPKCS12(["ca": ImportKeys.shared.get()["ca.crt"]], opened("client.crt", "ca.crt", "sha1.crt", "client.key"))
+        }
     }
 
     @Test func pkcs12IsAFileOfItsOwnAndTheOnlyOne() throws {

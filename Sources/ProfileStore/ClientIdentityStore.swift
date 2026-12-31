@@ -20,7 +20,9 @@ protocol ClientIdentityValidating: Sendable {
     /// Returns what the certificate shows about itself, or nil when that
     /// cannot be read. Missing details are never an error.
     func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails?
-    /// The file's certificates and its private key as PEM text.
+    /// The file's certificates and its private key as PEM text. Only the
+    /// separate process does this, because the key passes through memory that
+    /// cannot be wiped; every other validator refuses.
     func unpack(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> SecretBytes
 }
 
@@ -35,10 +37,6 @@ struct SystemClientIdentityValidator: ClientIdentityValidating {
 
     func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails? {
         try PKCS12Validation.validate(contents, passphrase: passphrase)
-    }
-
-    func unpack(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> SecretBytes {
-        SecretBytes(copying: Array(try PKCS12Unpacking.unpack(contents, passphrase: passphrase)))
     }
 }
 

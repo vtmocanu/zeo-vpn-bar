@@ -3,7 +3,7 @@ import Security
 import VPNCore
 
 /// Takes the certificates and the private key out of a PKCS#12 file, as PEM
-/// text: the user's certificate, the certificates above it, the key.
+/// text: the user's certificate, the file's other certificates, the key.
 ///
 /// The key passes through memory of the Security framework and of Foundation
 /// that this code cannot wipe. The app therefore runs this only in
@@ -25,9 +25,9 @@ enum PKCS12Unpacking {
             throw ClientIdentityError.validationFailed(status: errSecUnsupportedKeyFormat)
         }
         let own = SecCertificateCopyData(certificate) as Data
-        let above = chain.map { SecCertificateCopyData($0) as Data }.filter { $0 != own }
+        let others = chain.map { SecCertificateCopyData($0) as Data }.filter { $0 != own }
         var text = pem("CERTIFICATE", own)
-        for certificate in above { text += pem("CERTIFICATE", certificate) }
+        for certificate in others { text += pem("CERTIFICATE", certificate) }
         text += pem(block.label, block.content)
         return text
     }

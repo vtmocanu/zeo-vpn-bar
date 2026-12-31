@@ -48,6 +48,10 @@ public struct OpenVPNSettings: Equatable, Sendable {
         case unknownLeftOut(line: Int)
         /// The file does not say how to tell a server from a client.
         case serverMarkDemanded
+        /// The file names no authority, so the other certificates of its
+        /// PKCS#12 file decide which server is accepted. Their names are
+        /// untrusted text.
+        case authorityFromPKCS12([String])
         /// The file names a file with a user name and password. Not opened.
         case passwordFileIgnored
     }

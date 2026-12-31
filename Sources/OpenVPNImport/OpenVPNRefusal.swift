@@ -30,6 +30,9 @@ public struct OpenVPNRefusal: Error, Equatable, Sendable {
         case missing, authorityAndFingerprint, serversTwice, noSignIn
         /// In `pkcs12` and in `cert` or `key`.
         case certificateTwice
+        /// The PKCS#12 file has certificates between the user's own and the
+        /// authority. The server may need them, and the runner sends only one.
+        case intermediateCertificates
         case invalidCertificate, invalidKey, keyDoesNotMatch
     }
 
