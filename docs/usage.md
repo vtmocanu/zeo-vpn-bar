@@ -100,7 +100,7 @@ the current Development app does not provide the helper needed to reach them.
 Choose Enter or Answer in a profile's row. The popover then shows only that sign-in, under the profile's name:
 
 - **Enter** shows a field for each password or passphrase the app needs, with Remember where the app may save it, and says "Asked by Zeo VPN Bar on this Mac". Above each field it says which servers the entry is for and, if a saved one was not used, why. If it says that the server changed and you did not change it, cancel.
-- **Answer** shows the server's own question, with exactly the fields and choices the server sent, and says "Requested by the VPN server". The answer is never saved. A long question scrolls; the profile's name, that line and Cancel stay in view.
+- **Answer** shows the server's own question, with exactly the fields and choices the server sent, and says "Requested by the VPN server". The answer is never saved. A long question scrolls; the profile's name, that line and Cancel stay in view. Return goes to the next empty field; Submit sends the answers. If the server asks another question right away, it appears in the same place with empty fields; otherwise choose Answer again.
 - Cancel ends the connection attempt.
 
 The popover empties its fields as soon as it closes, also when you click another app to look up a code. The attempt keeps waiting: open the popover again and type the answer in one go. If the attempt has ended meanwhile, the row shows its new state. The main window can answer the same sign-in, and keeps a half-typed answer while you are in another app. Use it when you copy a password in several steps.

@@ -148,7 +148,7 @@ final class PromptWindow {
     }
 }
 
-private struct PromptWindowReader: NSViewRepresentable {
+struct PromptWindowReader: NSViewRepresentable {
     let window: PromptWindow
 
     final class Reader: NSView {
