@@ -10,4 +10,7 @@ CertificateCheckMode.runIfRequested()
 for identity in [GeneratedRunnerIdentity.identity, GeneratedRunnerIdentity.openVPN].compactMap(\.self) {
     RunnerIdentityRegistry.install(identity)
 }
+#if ZEOVPN_OPENVPN_PROOF
+OpenVPNProofMode.runIfRequested()
+#endif
 ZeoVPNBarApplication.main()
