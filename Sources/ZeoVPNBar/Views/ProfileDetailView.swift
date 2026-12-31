@@ -94,7 +94,7 @@ struct ProfileDetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         #if ZEOVPN_ROUTE_SLICE
         .task(id: NamesApprovalMoment(profileID: profile.id, state: state, dns: details?.network?.dns, hold: details?.network?.dnsHold, proposal: details?.network?.dnsProposal,
-                                        start: model.namesApprovals[profile.id]?.reconnect.map { model.namesStart($0, for: profile.id) },
+                                        start: model.namesApprovals[profile.id]?.reconnect.flatMap { model.namesStart($0, for: profile.id) },
                                         isCleanedUp: model.connectionDetails[profile.id]?.endedNetwork?.cleanupConfirmed)) {
             await model.reloadNamesApproval(profile.id)
         }

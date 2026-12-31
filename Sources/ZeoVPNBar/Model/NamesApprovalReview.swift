@@ -121,8 +121,7 @@ final class NamesApprovalReview: Identifiable {
     /// How the approved names go on. Nil when there is nothing to start, or
     /// when that connection is over.
     var namesStart: NamesStart? {
-        guard let hint, hint.attempt == model.runtimeStates[profileID]?.attemptID else { return nil }
-        return model.namesStart(hint, for: profileID)
+        hint.flatMap { model.namesStart($0, for: profileID) }
     }
 
     /// The window closes. A confirmation after this sends nothing; a yes that

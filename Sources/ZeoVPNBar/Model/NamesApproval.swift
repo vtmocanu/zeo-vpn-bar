@@ -213,7 +213,8 @@ enum NamesStart: Equatable, Sendable {
     init(_ hint: NamesApprovalState.Reconnect, report: EngineNetworkReport?, answer: DNSProposalDigest?) {
         if report?.dnsStarting == hint.token {
             self = .starting
-        } else if let last = report?.dnsLastStart, last.digest == hint.token {
+        } else if answer == hint.token, let last = report?.dnsLastStart, last.digest == hint.token {
+            // Without the answer it can be the end of an earlier yes to the same proposal.
             self = .ended(last.end)
         } else if hint.isStarting {
             // An older report cannot know of this start yet.
@@ -250,7 +251,7 @@ extension AppModel {
         // left, the names by the latest report.
         let settled = last?.takeBackProblem == .cleaningUp ? namesAreGone(profileID) : state.kept.isEmpty && !state.isUnreadable && isSupported
         if !settled { state.takeBackProblem = last?.takeBackProblem }
-        if let hint = last?.reconnect, hint.attempt == runtimeStates[profileID]?.attemptID, !namesStart(hint, for: profileID).isSettled, state.isUnreadable || state.kept.contains(where: { $0.names == hint.names }) {
+        if let hint = last?.reconnect, let start = namesStart(hint, for: profileID), !start.isSettled, state.isUnreadable || state.kept.contains(where: { $0.names == hint.names }) {
             state.reconnect = hint
         }
         namesApprovals[profileID] = state

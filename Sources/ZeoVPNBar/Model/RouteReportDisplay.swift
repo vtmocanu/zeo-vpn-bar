@@ -235,9 +235,10 @@ extension AppModel {
         }
     }
 
-    /// How the names of the user's yes go on in the current connection.
-    func namesStart(_ hint: NamesApprovalState.Reconnect, for profileID: ProfileID) -> NamesStart {
-        NamesStart(hint, report: connectedReport(of: profileID), answer: connectionDetails[profileID]?.namesAnswer)
+    /// How the names of the user's yes go on. Nil when its connection is over.
+    func namesStart(_ hint: NamesApprovalState.Reconnect, for profileID: ProfileID) -> NamesStart? {
+        guard hint.attempt == runtimeStates[profileID]?.attemptID else { return nil }
+        return NamesStart(hint, report: connectedReport(of: profileID), answer: connectionDetails[profileID]?.namesAnswer)
     }
 
     private static func lostApproval(_ report: EngineNetworkReport) -> Bool {
@@ -264,7 +265,9 @@ extension AppModel {
     func namesWait(for profileID: ProfileID) -> Bool { false }
     func namesWork(for profileID: ProfileID) -> Bool { false }
     func namesNeedNewConnection(for profileID: ProfileID) -> Bool { false }
-    func namesStart(_ hint: NamesApprovalState.Reconnect, for profileID: ProfileID) -> NamesStart { NamesStart(hint, report: nil, answer: nil) }
+    func namesStart(_ hint: NamesApprovalState.Reconnect, for profileID: ProfileID) -> NamesStart? {
+        hint.attempt == runtimeStates[profileID]?.attemptID ? NamesStart(hint, report: nil, answer: nil) : nil
+    }
     func localRanges(of profileID: ProfileID) -> Set<IPPrefix> { [] }
 }
 #endif

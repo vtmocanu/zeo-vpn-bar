@@ -708,6 +708,28 @@ struct NamesApprovalTests {
         #expect(b.model.namesApprovals[b.profile.id]?.reconnect == nil && b.model.namesApprovals[b.profile.id]?.kept.count == 1)
     }
 
+    @Test("an approval taken back while its names start asks again, although the same proposal is the one whose start ended")
+    func takenBackWhileStarting() async throws {
+        let shown = try Self.proposal(), attempt = AttemptID(), token = shown.token
+        let b = try await Self.bench(shown)
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        b.model.runtimeStates[b.profile.id] = .connected(attempt)
+        await b.review.start()
+        await b.helper.set { $0.answer = .starting }
+        await b.review.approve()
+        await b.model.takeBackNamesApproval(b.profile.id)
+        await b.helper.set { $0.proposal = shown }
+        var details = RuntimeConnectionDetails(attemptID: attempt)
+        details.network = try EngineNetworkReport(
+            installedRouteCount: 1, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0, skipped: [], skippedOverflow: 0,
+            dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: nil, dns: .publicationHeld, dnsHold: .notApproved, dnsProposal: token,
+            dnsLastStart: .init(digest: token, end: .held(nil)))
+        b.model.connectionDetails[b.profile.id] = details
+        await b.model.reloadNamesApproval(b.profile.id)
+        let state = try #require(b.model.namesApprovals[b.profile.id])
+        #expect(state.waiting == shown && state.reconnect == nil && state.kept.isEmpty)
+    }
+
     @Test("a start is told by its own yes alone")
     func startOrder() throws {
         let mine = try Self.proposal("a"), other = try Self.proposal("b").token, attempt = AttemptID()
@@ -719,6 +741,9 @@ struct NamesApprovalTests {
         #expect(NamesStart(hint(true), report: try Self.startReport(last: last(other)), answer: other) == .starting)
         #expect(NamesStart(hint(true), report: try Self.startReport(starting: other, last: last(mine.token)), answer: mine.token) == .ended(.failed))
         #expect(NamesStart(hint(true), report: try Self.startReport(starting: other), answer: mine.token) == .superseded)
+        // The same proposal answered twice: the earlier end is not the end of the new start.
+        #expect(NamesStart(hint(true), report: try Self.startReport(last: last(mine.token)), answer: nil) == .starting)
+        #expect(NamesStart(hint(true), report: try Self.startReport(starting: mine.token), answer: mine.token) == .starting)
         // The answer was lost, or it was "the next connection".
         #expect(NamesStart(hint(false), report: try Self.startReport(), answer: mine.token) == .nextConnection)
         #expect(NamesStart(hint(false), report: try Self.startReport(starting: mine.token), answer: nil) == .starting)
