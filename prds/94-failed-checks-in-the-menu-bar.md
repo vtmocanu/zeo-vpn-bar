@@ -3,7 +3,7 @@
 - **Issue:** [#94](https://github.com/vtmocanu/zeo-vpn-bar/issues/94)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40), two of the items of [#55](https://github.com/vtmocanu/zeo-vpn-bar/issues/55)
 - **Priority:** Medium
-- **Status:** In progress. The user chose the place of the badge from three drawings.
+- **Status:** Implementation complete: one pull request (#99). The user chose the place of the badge from three drawings.
 - **Depends on:** PRD #41 (the popup), PRD #46 (the icon) and PRD #48 (checks). All are merged.
 - **Design mock:** none for the mark.
 

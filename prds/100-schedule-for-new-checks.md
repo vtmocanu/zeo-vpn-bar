@@ -3,7 +3,7 @@
 - **Issue:** [#100](https://github.com/vtmocanu/zeo-vpn-bar/issues/100)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40), the last item of [#55](https://github.com/vtmocanu/zeo-vpn-bar/issues/55)
 - **Priority:** Low
-- **Status:** In progress.
+- **Status:** Implementation complete: one pull request (#114).
 - **Depends on:** PRD #48 (checks) and PRD #49 (the Settings page). Both are merged.
 - **Design mock:** the "Checks" group of `prds/mockups/40-ux-redesign/window-settings.html`.
 

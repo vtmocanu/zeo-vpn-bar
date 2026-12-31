@@ -6,7 +6,7 @@
 
 - **Issue:** [#20](https://github.com/vtmocanu/zeo-vpn-bar/issues/20)
 - **Priority:** Medium
-- **Status:** In progress (M1).
+- **Status:** Implementation complete: M1 and M2 are on `main`. The live acceptance is open: [#28](https://github.com/vtmocanu/zeo-vpn-bar/issues/28) for M1, [#33](https://github.com/vtmocanu/zeo-vpn-bar/issues/33) for M2.
 - **Depends on:**
   - PRD #19 (done, merged in PR #23): fixture gateways, their setup, `zeovpn profile show` and `zeovpn quit`. Its live checks are tracked in issue #22.
   - PRD #17 (done; its re-approval measurement is pending and is recorded by this PRD's first run).

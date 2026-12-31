@@ -3,8 +3,8 @@
 - **Issue:** [#95](https://github.com/vtmocanu/zeo-vpn-bar/issues/95)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Medium
-- **Status:** In progress
-- **Depends on:** PRDs #42, #48 and #49, which are merged, and #92, #93 and #94, which change the popover, the icon and the profile page. Not startable until those three are merged.
+- **Status:** Implementation complete (#122, #129). How it looks in the installed app is open on [#52](https://github.com/vtmocanu/zeo-vpn-bar/issues/52).
+- **Depends on:** PRDs #42, #48 and #49, and #92, #93 and #94, which change the popover, the icon and the profile page. All are merged.
 
 ## Problem
 

@@ -3,7 +3,7 @@
 - **Issue:** [#92](https://github.com/vtmocanu/zeo-vpn-bar/issues/92)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Medium
-- **Status:** In progress.
+- **Status:** Implementation complete: one pull request (#97).
 - **Depends on:** PRD #41 (the popup) and PRD #47 (the local preferences). Both are merged.
 - **Design mock:** none. The popup's pending deletions line is the pattern for the new line.
 
