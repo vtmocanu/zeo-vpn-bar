@@ -246,10 +246,16 @@ private final class HeldTimers: @unchecked Sendable {
     #expect(finished.wait(timeout: .now() + 10) == .success)
 }
 
-private func runnerSockets() throws -> (runner: Int32, helper: Int32) {
-    var pair: [Int32] = [-1, -1]
-    try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
-    return (pair[0], pair[1])
+/// Closed when the last one that uses them is done, a thread included.
+private final class RunnerSockets: Sendable {
+    let runner: Int32
+    let helper: Int32
+    init() throws {
+        var pair: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+        (runner, helper) = (pair[0], pair[1])
+    }
+    deinit { close(runner); close(helper) }
 }
 
 private func bytesWaiting(_ descriptor: Int32) -> Int32 {
@@ -258,20 +264,18 @@ private func bytesWaiting(_ descriptor: Int32) -> Int32 {
 }
 
 @Test func theLastFrameNeitherMixesWithAnotherOneNorWaitsForIt() throws {
-    let sockets = try runnerSockets()
-    defer { close(sockets.runner); close(sockets.helper) }
+    let sockets = try RunnerSockets()
+    defer { withExtendedLifetime(sockets) {} }
     var timeout = timeval(tv_sec: 10, tv_usec: 0)
     try #require(setsockopt(sockets.helper, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0)
     let control = try AuthControl(descriptor: sockets.runner)
     let done = DispatchSemaphore(value: 0)
     // Another frame is being written.
     control.tunnelFrames.lock()
-    Thread { control.sendLast { .gatewayUnreachable }; done.signal() }.start()
+    Thread { withExtendedLifetime(sockets) { control.sendLast { .gatewayUnreachable } }; done.signal() }.start()
     let returned = done.wait(timeout: .now() + 10)
     #expect(bytesWaiting(sockets.helper) == 0)
     control.tunnelFrames.unlock()
-    // Free now, so the thread ends. The sockets must not be closed before.
-    if returned != .success { done.wait() }
     try #require(returned == .success)
     control.sendLast { nil }
     #expect(bytesWaiting(sockets.helper) == 0)
@@ -283,8 +287,8 @@ private func bytesWaiting(_ descriptor: Int32) -> Int32 {
 }
 
 @Test func aHelperThatDoesNotReadDoesNotHoldUpTheLastFrame() throws {
-    let sockets = try runnerSockets()
-    defer { close(sockets.runner); close(sockets.helper) }
+    let sockets = try RunnerSockets()
+    defer { withExtendedLifetime(sockets) {} }
     let control = try AuthControl(descriptor: sockets.runner)
     let flags = fcntl(sockets.runner, F_GETFL)
     try #require(fcntl(sockets.runner, F_SETFL, flags | O_NONBLOCK) == 0)
