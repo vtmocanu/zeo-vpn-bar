@@ -336,6 +336,9 @@ afterwards. All use stand-in gateways and documentation addresses, over IPv4.
   returning tunnel a new interface number, so a number that is used again was
   not tested. At `c08e414a` the case had been inconclusive, through a fault of the
   case itself.
+  The case has since got a step that has not run yet: the stand-in server
+  answers one name check through the first VPN. That check has to pass, with its
+  question seen in that VPN's tunnel and nowhere else. It is not a website check.
 - **The ordinary root cases: pass**, in the same session, with the lane's normal
   build of `efa9f179`. macOS 14, then still in the
   lane's list, was not run for want of a host. macOS 15, the oldest supported
@@ -410,11 +413,14 @@ stored approval stay on purpose; the last clean-up removes them.
    the host routes must go and stay away for 31 seconds, on the same
    connection.
 3. Nothing is published, and the VPN asks again.
-4. The profile leaves out the gateway's names and has one of its own. After a
-   yes, the resolver entry holds only that one.
+4. The profile leaves out the gateway's names and routes and has one name and
+   one route of its own. The tunnel has only that route, and the gateway's is in
+   the routing table for no interface, before the yes and after it. After the
+   yes, the resolver entry holds only the profile's own name.
 
 Like the case above, it reads the system's state. A helper that starts again
-between two connections and the switch for the gateway's routes are not tested.
+between two connections is not tested. The run has a helper of its own, so it
+does not show the installed one.
 
 ### What the left-out routes case does
 

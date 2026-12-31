@@ -17,7 +17,10 @@ enum BoundCheckOrder: Codable, Equatable {
     case begin(slot: Int, interface: String)
     /// The product's three checks of the slot, waiting for how they end.
     case check(slot: Int, address: String)
-    /// The same, with ten seconds each and without waiting for the end.
+    /// One product check of the name that the slot's gateway answers, with the
+    /// answer it expects, waiting for its verdict.
+    case ask(slot: Int)
+    /// The same three, with ten seconds each and without waiting for the end.
     case startChecks(slot: Int, address: String)
     /// Whether every check and every connection of a plain socket still waits.
     case pending
@@ -122,6 +125,8 @@ private actor BoundCheckClient {
         case .check(let slot, let address):
             try await start(slot, address, .one)
             return BoundCheckReply(ends: await ends())
+        case .ask(let slot):
+            return BoundCheckReply(ends: [try await ask(slot)])
         case .startChecks(let slot, let address):
             try await start(slot, address, .ten)
             return BoundCheckReply()
@@ -187,6 +192,19 @@ private actor BoundCheckClient {
         }
     }
 
+    /// "passed" is the product's own verdict.
+    private func ask(_ slot: Int) async throws -> String {
+        guard running.isEmpty, let resolver = IPAddressLiteral(rawValue: FixtureCheckQuestion.server),
+              let name = DNSDomain(rawValue: FixtureCheckQuestion.name), let answer = IPPrefix(rawValue: FixtureCheckQuestion.answer + "/32")
+        else { throw LaneMessageError.malformedHeader }
+        let check = try CheckDefinition(kind: .resolverQuery(resolver: resolver, name: name, expect: .addressWithin(answer)),
+                                        timeout: .three, scope: .profile(try profile(slot)))
+        await runner.use([check])
+        let outcome = await runner.run(check)
+        guard case .finished(let result) = outcome else { return Self.text(outcome) }
+        return result.verdict == .pass ? "passed" : "failed-" + Self.text(outcome)
+    }
+
     /// What became of the product's sockets with the current path. Each has to
     /// say itself that it was used, bound to this tunnel.
     private func useSockets(_ slot: Int, _ address: String) async throws -> [String] {
@@ -211,7 +229,7 @@ private actor BoundCheckClient {
             query.cancel()
             connection.cancel()
         }
-        // Nothing answers in this case, so what was sent would wait for ever.
+        // Nothing answers these, so what was sent would wait for ever.
         try await Task.sleep(for: .seconds(1))
         query.cancel()
         connection.cancel()

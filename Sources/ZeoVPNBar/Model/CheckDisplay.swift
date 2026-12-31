@@ -93,7 +93,7 @@ extension CheckSkip {
         case .localNetwork: return "Skipped: an address of this check is in a local network that this VPN leaves out, so other programs may not reach it through the VPN"
         case .routedElsewhere(let other):
             guard let name = other.flatMap(vpnName) else {
-                return "Skipped: other programs do not reach an address of this check through this VPN. Your local network, another VPN or another program has the way there"
+                return "Skipped: other programs do not reach an address of this check through this VPN. This VPN may have no route for it, or your local network, another VPN or another program has the way there"
             }
             return "Skipped: other programs reach an address of this check through “\(name)”, not through this VPN"
         case .routeUnknown: return "Skipped: macOS did not say which way other programs would take to an address of this check"

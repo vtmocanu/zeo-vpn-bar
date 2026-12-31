@@ -146,8 +146,8 @@ private final class SignInObserver {
             MainActor.assumeIsolated {
                 // Only a Return that goes to a field of the open prompt. A key
                 // without a window goes to the one that has the keyboard.
-                guard let self, let session = sessions.last, let identity = session.identity, model.promptIdentity(profileID) == identity,
-                      let (window, fields) = popover(), window === event.window ?? NSApplication.shared.keyWindow,
+                guard let self, let session = self.sessions.last, let identity = session.identity, self.model.promptIdentity(self.profileID) == identity,
+                      let (window, fields) = self.popover(), window === event.window ?? NSApplication.shared.keyWindow,
                       let editor = window.firstResponder as? NSTextView, fields.contains(where: { $0.currentEditor() === editor }) else { return }
                 let before = session.key
                 DispatchQueue.main.async { signInEvent("return-began", session.key == before && !session.isSubmitting ? 0 : 1) }

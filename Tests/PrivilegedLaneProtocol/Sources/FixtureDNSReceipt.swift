@@ -1,5 +1,17 @@
 import Foundation
 
+/// PRD #53's root case: the one question of a check that the synthetic gateway
+/// answers from inside Profile A's tunnel. The first label is the receipt; the
+/// second is the one by which the case's capture knows its questions.
+public enum FixtureCheckQuestion {
+    public static let server = "198.51.100.20"
+    public static let nonce = "n0053005300530053"
+    public static let domain = "zeo-bound-check-query-198-51-100-20.example.test"
+    public static let name = nonce + "." + domain
+    /// A documentation address that no route of the case holds.
+    public static let answer = "192.0.2.65"
+}
+
 /// Measurement 18: what the lane's synthetic gateway reports from inside the
 /// tunnel, as one lane progress message each. A receipt names a query the
 /// fixture answered, sent only after the whole reply frame went out;

@@ -777,7 +777,7 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
                     throw RouteSliceMultiFailure.inconclusive
                 }
                 try rootRouteSliceMultiJourney(invoking: invoking, source: source, owner: resources, fixture: fixture, runner: runner,
-                    identity: identity, cancellation: cancellation, members: RootRouteSliceMultiCases.twoProfiles) { lane in
+                    identity: identity, cancellation: cancellation, members: RootRouteSliceMultiCases.boundCheck) { lane in
                     try rootRouteSliceBoundCheck(lane, invoking: invoking, source: source, difference: {
                         RouteSliceQuiescence.difference(before: before, policy: policy)
                     })

@@ -24,7 +24,8 @@ enum RootDNSFixture {
 enum RootDNSFailure: String, Error {
     case activation, baseline, store, notConfigured, publication, keyMismatch, guardMismatch, removal, notFailed, reverted,
          reAdded, tunnelLost, released, keyKept, prefixKeys, recordsMissing, recovery, residue, stale,
-         hostRoute, proposal, pathNotRestored, wrongReason, noSleep, mixedAfterWake, notEnded
+         hostRoute, proposal, pathNotRestored, wrongReason, noSleep, mixedAfterWake, notEnded,
+         gatewayRouteUsed, ownRouteMissing
 }
 
 /// Names the failing D3c check before throwing it.
@@ -149,6 +150,7 @@ final class RootDNSEvidence {
     }
     static var guardPrefix: IPPrefix { IPPrefix(rawValue: RootDNSFixture.guardPrefix)! }
     static var includePrefix: IPPrefix { IPPrefix(rawValue: RootDNSFixture.include)! }
+    static var ownRoute: IPPrefix { IPPrefix(rawValue: AuthAgentSetup.ownRoute)! }
 
     /// Every key under the helper prefix, raw: one that does not parse as a
     /// helper key still counts.
@@ -192,9 +194,10 @@ final class RootDNSEvidence {
         return observed
     }
 
-    /// Every IPv4 row for the guard `/31` or the include, whatever its owner.
+    /// Every IPv4 row for the guard `/31`, the include or the profile's own
+    /// route, whatever its owner.
     static func fixtureRows(_ routes: [KernelRoute]) -> [KernelRoute] {
-        routes.filter { $0.prefix == guardPrefix || $0.prefix == includePrefix }
+        routes.filter { [guardPrefix, includePrefix, ownRoute].contains($0.prefix) }
     }
 
     /// Exactly one row for the include: the slice's tunnel route on the utun.
@@ -204,6 +207,19 @@ final class RootDNSEvidence {
         let rows = try RootRouteSliceEvidence.routes().filter { $0.prefix == includePrefix }
         guard rows.count == 1, RootRouteSliceEvidence.tunnelRoute(includePrefix, index: index, in: rows) == .matching else {
             throw rootDNSFailure(.tunnelLost)
+        }
+    }
+
+    /// The gateway's route is not used: exactly one row for the profile's own
+    /// route, on the utun, and none for the gateway's, on any interface.
+    static func requireOwnRouteAlone(_ interface: String) throws {
+        let index = if_nametoindex(interface)
+        guard index != 0 else { throw rootDNSFailure(.tunnelLost) }
+        let rows = try RootRouteSliceEvidence.routes()
+        guard !rows.contains(where: { $0.prefix == includePrefix }) else { throw rootDNSFailure(.gatewayRouteUsed) }
+        let own = rows.filter { $0.prefix == ownRoute }
+        guard own.count == 1, RootRouteSliceEvidence.tunnelRoute(ownRoute, index: index, in: own) == .matching else {
+            throw rootDNSFailure(.ownRouteMissing)
         }
     }
 
@@ -234,7 +250,7 @@ final class RootDNSEvidence {
         }
     }
 
-    /// No helper key and no row for the guard or the include, read once;
+    /// No helper key and no row for the guard, the include or the own route, read once;
     /// then no rendering.
     func requireAbsent(_ failure: RootDNSFailure) throws {
         guard try helperKeys().isEmpty, Self.fixtureRows(try RootRouteSliceEvidence.routes()).isEmpty else {

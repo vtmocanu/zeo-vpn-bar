@@ -28,6 +28,8 @@ struct RootRouteSliceMember {
     /// Its gateway pushes slot A's DNS and stays for this many connections,
     /// so that an approval for it also holds for a later one.
     var connections: Int? = nil
+    /// Its gateway answers `FixtureCheckQuestion` from inside the tunnel.
+    var answersCheck = false
 
     var profileID: ProfileID { AuthAgentSetup.profiles[slot]!.id }
 }
@@ -105,6 +107,7 @@ final class RootRouteSliceMulti {
             var gatewaySetup: [String: Any] = ["directory": files.desktopPath, "clientCertificate": false,
                                                "splitIncludes": member.includes, "tunnelAddress": member.tunnelAddress]
             if member.freezes { gatewaySetup["freezes"] = true }
+            if member.answersCheck { gatewaySetup["answersCheck"] = true }
             if let connections = member.connections { gatewaySetup["fixtureDNS"] = true; gatewaySetup["connections"] = connections }
             try LaneMessage(kind: .setup, body: JSONSerialization.data(withJSONObject: gatewaySetup)).write(to: gateway.channel)
             let readyMessage = try LaneMessage.read(from: gateway.channel, deadline: .now.advanced(by: .seconds(15)))
@@ -445,6 +448,9 @@ func rootRouteSliceProtectionRoutes(_ lane: RootRouteSliceMulti) throws {
 enum RootRouteSliceMultiCases {
     static let twoProfiles = [RootRouteSliceMember(slot: 1, includes: ["198.51.100.0/24"], tunnelAddress: "192.0.2.10"),
                               RootRouteSliceMember(slot: 2, includes: ["203.0.113.0/24"], tunnelAddress: "192.0.2.11")]
+    /// The same, and A's gateway answers one check.
+    static let boundCheck = [RootRouteSliceMember(slot: 1, includes: ["198.51.100.0/24"], tunnelAddress: "192.0.2.10", answersCheck: true),
+                             RootRouteSliceMember(slot: 2, includes: ["203.0.113.0/24"], tunnelAddress: "192.0.2.11")]
     static let takeover = [RootRouteSliceMember(slot: 1, includes: ["198.51.100.0/24"], tunnelAddress: "192.0.2.10"),
                            RootRouteSliceMember(slot: 2, includes: ["198.51.100.0/24"], tunnelAddress: "192.0.2.11")]
     static let protection = [RootRouteSliceMember(slot: 1, includes: ["203.0.113.0/24"], tunnelAddress: "192.0.2.10"),

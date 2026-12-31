@@ -94,6 +94,10 @@ struct MetadataRenderContractTests {
         for field in [".gpEntry", ".username", ".authGroup", ".serverPin(index)", ".serverPinCount", ".clientIdentity"] {
             #expect(source.contains("error(\(field))"))
         }
+        // When a change counts stands once, in the footer, which never scrolls.
+        let footer = try #require(editor.range(of: "private var footer: some View"))
+        #expect(editor.components(separatedBy: "Self.appliesNote(on: tab, of: editor)").count == 2)
+        #expect(editor[footer.upperBound...].contains("Self.appliesNote(on: tab, of: editor)"))
         // The footer counts the marked fields instead of a caption here.
         #expect(editor.contains("editor.fieldErrorSummary"))
         #expect(editor.contains("OpenConnectIncompleteNotice(editor: editor)"))

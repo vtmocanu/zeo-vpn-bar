@@ -122,11 +122,21 @@ struct TunnelCheckTests {
         #expect(try Self.observation(await Self.end(try Self.named(), FakeTunnel(answer: .nameNotFound))) == .nameNotFound)
     }
 
-    @Test("an answer with this Mac's own address is never connected to")
-    func loopbackAnswer() async throws {
-        let tunnel = FakeTunnel(answer: .addresses([try address(loopback)]), connections: [loopback: .connected])
-        #expect(try Self.observation(await Self.end(try Self.named(), tunnel)) == .incomplete)
-        #expect(tunnel.connection.attemptCount == 0)
+    @Test("an address that never leads into a VPN is never connected to; a good one beside it does not make a pass")
+    func addressOutsideEveryVPN() async throws {
+        for text in [loopback, "0.0.0.0", "224.0.0.1", "255.255.255.255"] {
+            let bad = try address(text), good = try address("198.51.100.7")
+            for found in [[bad], [bad, good], [good, bad]] {
+                let tunnel = FakeTunnel(answer: .addresses(found), connections: [text: .connected, "198.51.100.7": .connected])
+                for check in [try Self.named(), try Self.named(.isRefused)] {
+                    // A failure for a check that expects anything, so it is never hidden.
+                    let seen = try Self.observation(await Self.end(check, tunnel))
+                    #expect(seen == .incomplete, "\(text)")
+                    #expect(check.verdict(for: seen) == .failed)
+                }
+                #expect(tunnel.connection.attemptCount == 0)
+            }
+        }
     }
 
     @Test("what the tunnel does not take is skipped, and an address it did not take leaves the rest incomplete")
@@ -349,6 +359,14 @@ struct TunnelCheckTests {
     func routeAnswers() throws {
         typealias Header = RouteQuestion.Header
         let question = RouteQuestion.question(for: try address("192.0.2.1"), sequence: 7)
+        // It asks and changes nothing: RTM_GET for one address, and nothing else is set.
+        var header = [UInt8](repeating: 0, count: Header.size)
+        header[0] = 108
+        header[Header.version] = UInt8(RTM_VERSION)
+        header[Header.type] = UInt8(RTM_GET)
+        header[Header.addresses] = UInt8(RTA_DST)
+        header[Header.sequence] = 7
+        #expect(Array(question.prefix(Header.size)) == header)
         #expect(question.count == Header.size + 16 && question[0] == 108 && question.suffix(16) == [16, 2, 0, 0, 192, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0])
         func answer(_ change: (inout [UInt8]) -> Void = { _ in }) -> SystemRoute? {
             var message = question

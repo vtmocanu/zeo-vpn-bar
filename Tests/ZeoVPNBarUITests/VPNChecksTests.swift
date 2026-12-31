@@ -590,7 +590,7 @@ struct VPNChecksTests {
             CheckRowDisplay(check, last: nil, isRunning: false, skip: .routedElsewhere(other), vpnName: { $0 == Self.other ? "Profile B" : nil }, now: .now).result
         }
         #expect(elsewhere(Self.other) == "Skipped: other programs reach an address of this check through “Profile B”, not through this VPN")
-        let unnamed = "Skipped: other programs do not reach an address of this check through this VPN. Your local network, another VPN or another program has the way there"
+        let unnamed = "Skipped: other programs do not reach an address of this check through this VPN. This VPN may have no route for it, or your local network, another VPN or another program has the way there"
         #expect(elsewhere(nil) == unnamed && elsewhere(ProfileID()) == unnamed)
         #expect(!CheckRowDisplay(check, last: nil, isRunning: true, skip: .noRoute, now: .now).isSkipped)
         let address = try #require(IPAddressLiteral(rawValue: Self.host(1)))

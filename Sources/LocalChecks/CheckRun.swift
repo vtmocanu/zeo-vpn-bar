@@ -193,9 +193,11 @@ enum CheckRun {
         _ isOver: @Sendable () -> Bool
     ) async -> Finding {
         guard !addresses.contains(where: tunnel.isLeftOut) else { return .skipped(.localNetwork) }
-        // An answer can hold an address the form would refuse, and an IPv6
-        // address gets no socket.
-        let usable = addresses.filter { $0.family == .ipv4 && CheckDestination.isAllowed($0, in: scope) }
+        // An answer can hold an address the form would refuse: this Mac itself, or
+        // one that is no single host. It is never tried, and another program may use
+        // it, so the others cannot make a pass. IPv6 gets no socket.
+        let usable = addresses.filter { $0.family == .ipv4 }
+        guard usable.allSatisfy({ CheckDestination.isAllowed($0, in: scope) }) else { return .cutOff(.incomplete) }
         var withoutWay: Set<IPAddressLiteral> = []
         for address in usable {
             guard !isOver() else { return .cutOff(.timedOut) }

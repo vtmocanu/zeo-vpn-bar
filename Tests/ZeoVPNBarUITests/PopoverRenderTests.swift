@@ -4,7 +4,7 @@ import ProfileStore
 import SwiftUI
 import Testing
 import VPNCore
-import VPNRuntime
+@testable import VPNRuntime
 @testable import ZeoVPNBarUI
 
 let renderDirectory = ProcessInfo.processInfo.environment["ZEOVPN_RENDER_DIR"]
@@ -367,5 +367,56 @@ struct PopoverRenderTests {
             try Self.write(ProfileEditorView(editor: editor), "letter-editor", appearance, size: size)
             try Self.write(ProfileEditorView(editor: refused), "letter-editor-refused", appearance, size: size)
         }
+    }
+
+    @Test("the editor's Routes and DNS tab: before a report, filled in, with mistakes, with only the user's own, during a connection, and in the smallest window")
+    func routesTab() async throws {
+        let profile = try VPNProfile(
+            displayName: "Work VPN", backend: .openConnect, endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443)],
+            backendExtension: .openConnect(OpenConnectEditorTests.settings()))
+        let h = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let small = NSSize(width: 620, height: 480)
+        func editor() -> ProfileEditor { ProfileEditor(model: h.model, mode: .edit(profile.id)) }
+        func fill(_ editor: ProfileEditor) {
+            for route in ["198.51.100.0/24", "203.0.113.0/26"] { editor.typedRoute = route; editor.addTypedRoute() }
+            for name in ["work.example.com", "apps.example.net"] { editor.typedDomain = name; editor.addTypedDomain() }
+            editor.typedServer = "198.51.100.53"
+            editor.addTypedServer()
+        }
+        func write(_ editor: ProfileEditor, _ name: String, _ size: NSSize = NSSize(width: 720, height: 1500)) throws {
+            for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+                try Self.write(ProfileEditorView(editor: editor, tab: .routes), name, appearance, size: size)
+            }
+        }
+        try write(editor(), "routes-tab-empty")
+        var details = RuntimeConnectionDetails(attemptID: AttemptID())
+        details.metadata = try ConnectionDetailsUITests.metadata()
+        h.model.connectionDetails[profile.id] = details
+        let filled = editor()
+        fill(filled)
+        #expect(filled.fieldErrors.isEmpty && filled.draft.addedRoutes.count == 2 && filled.addedNames.count == 2)
+        try write(filled, "routes-tab-filled")
+        try write(filled, "routes-tab-small", small)
+        let wrong = editor()
+        wrong.typedRoute = "vpn.example.com"
+        wrong.addTypedRoute()
+        wrong.typedDomain = "printer.local"
+        wrong.addTypedDomain()
+        wrong.typedServer = "server"
+        wrong.addTypedServer()
+        #expect(wrong.fieldErrors.count == 3)
+        try write(wrong, "routes-tab-mistakes")
+        let own = editor()
+        fill(own)
+        own.usesGatewayRoutes = false
+        own.usesGatewayNames = false
+        try write(own, "routes-tab-own")
+        h.model.runtimeStates[profile.id] = .connected(AttemptID())
+        let connected = editor()
+        fill(connected)
+        #expect(connected.appliesOnNextConnect && !connected.needsConfiguration)
+        try write(connected, "routes-tab-connected")
+        try write(connected, "routes-tab-connected-small", small)
     }
 }
