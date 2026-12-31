@@ -151,31 +151,37 @@ check_licenses() {
     done
 }
 
-# Some files of OpenSSL carry a second notice, which must ship with a program
-# that contains them. Each committed notice is one comment of the file at the
-# same path, without the ending ".txt", and must still stand there word for
-# word. Another file with such a notice stops the build, except code for other
-# systems and processors, which is not compiled here.
+# Some files of OpenSSL carry a second licence text beside Apache-2.0. The
+# committed notices are such texts, each one a comment of the file at the same
+# path without the ending ".txt". Every file with the usual opening words of
+# such a text must contain a committed notice word for word, and every notice
+# must be used. Code for other systems and processors is not compiled here.
+# Other wordings are not found: a new release needs a look by a person, too.
 check_notices() {
-    local openssl="$1/${pin_directories[0]}" file relative text notice count=0 status=0
-    while IFS= read -r relative; do
-        count=$((count + 1))
-        [[ -f "$openssl/${relative%.txt}" ]] || fail "the file of the notice $relative is not in the pinned archive"
-        text="$(<"$openssl/${relative%.txt}")"
-        notice="$(<"$notices/openssl/$relative")"
-        [[ -n "$notice" && "$text" == *"$notice"* ]] || fail "the notice $relative differs from the pinned archive"
-    done < <(cd "$notices/openssl" && find . -type f -print | sed 's|^\./||')
-    [[ "$count" -eq 3 ]] || fail "expected three notices of OpenSSL, found $count"
-    (cd "$openssl" && grep -rlE 'Redistributions in binary form' crypto ssl providers include) \
+    local openssl="$1/${pin_directories[0]}" file relative text found status=0
+    (cd "$notices/openssl" && find . -type f -print | sed 's|^\./||') >"$work/notice-texts"
+    [[ -s "$work/notice-texts" ]] || fail 'there are no notices of OpenSSL'
+    (cd "$openssl" && grep -rlE 'Redistribution and use in source' crypto ssl providers include) \
         >"$work/notice-files" || status=$?
     [[ "$status" -eq 0 ]] || fail 'the search for notices in OpenSSL failed'
     while IFS= read -r file; do
         case "$file" in
-            crypto/LPdir_*.c | include/internal/o_dir.h | crypto/x509/v3_pci.c | crypto/x509/v3_pcia.c) ;;
-            *riscv*) ;;
-            *) fail "$file of OpenSSL carries a notice of its own; add it under ThirdParty/openvpn/notices" ;;
+            crypto/LPdir_nyi.c | crypto/LPdir_vms.c | crypto/LPdir_win*.c | *riscv*) continue ;;
         esac
+        text="$(<"$openssl/$file")"
+        found=''
+        while IFS= read -r relative; do
+            [[ "$text" != *"$(<"$notices/openssl/$relative")"* ]] || found="$relative"
+        done <"$work/notice-texts"
+        [[ -n "$found" ]] || fail "$file of OpenSSL carries a text that is not under ThirdParty/openvpn/notices"
     done <"$work/notice-files"
+    while IFS= read -r relative; do
+        [[ -s "$notices/openssl/$relative" && -f "$openssl/${relative%.txt}" ]] \
+            || fail "the notice $relative is empty or its file is not in the pinned archive"
+        text="$(<"$openssl/${relative%.txt}")"
+        [[ "$text" == *"$(<"$notices/openssl/$relative")"* ]] \
+            || fail "the notice $relative differs from the pinned archive"
+    done <"$work/notice-texts"
 }
 
 run_logged() {
@@ -187,13 +193,13 @@ run_logged() {
     fi
 }
 
-# The library's files that went into its object file, from the compiler's own
+# The library's files that went into one object file, from the compiler's own
 # list. Each must offer MPL-2.0, except the files named here: the Unicode
 # conversion and three HTTP files that come from Asio, whose notices are in the
 # licence folders. A new release that pulls in a file under other terms stops
 # here instead of shipping without its notice.
 check_library_file_licenses() {
-    local dependencies="$1" source="$2" file relative count=0
+    local dependencies="$1" source="$2" minimum="$3" file relative count=0
     while IFS= read -r file; do
         relative="${file#"$source"/}"
         [[ "$relative" != "$file" ]] || continue
@@ -208,7 +214,7 @@ check_library_file_licenses() {
         ! grep -Eqi 'the following license|Redistribution and use|Permission is hereby granted' "$file" \
             || fail "$relative contains a second licence; check its terms and add its notice"
     done < <(tr -s ' \\' '\n\n' <"$dependencies" | grep "^$source/")
-    [[ "$count" -gt 50 ]] || fail 'the compiler listed too few files of the library'
+    [[ "$count" -ge "$minimum" ]] || fail 'the compiler listed too few files of the library'
 }
 
 build_architecture() {
@@ -263,8 +269,11 @@ build_architecture() {
             "${compile[@]}" -std=c++17 -fvisibility=hidden "${defines[@]}" \
             -I"$library" -I"$extracted/${pin_directories[1]}/asio/include" -I"$prefix/include" \
             -MD -MF "$tree/${object##*/}.d" -c "$library/$object.cpp" -o "$tree/${object##*/}.o"
-        # Only the first is large; the second alone lists few files.
-        [[ "$object" != 'client/ovpncli' ]] || check_library_file_licenses "$tree/ovpncli.d" "$library"
+        # The first is large; the second alone lists few files.
+        case "$object" in
+            client/ovpncli) check_library_file_licenses "$tree/ovpncli.d" "$library" 50 ;;
+            *) check_library_file_licenses "$tree/${object##*/}.d" "$library" 2 ;;
+        esac
     done
     run_logged "$logs/$arch-openvpn3-ar.log" "$(xcrun -f libtool)" -static \
         -o "$prefix/lib/libopenvpn3client.a" "$tree/ovpncli.o" "$tree/data_epoch.o"

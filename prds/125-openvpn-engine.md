@@ -54,11 +54,11 @@ The app and the public repository need:
 - An entry for each part in `ThirdParty/openvpn/LICENSES.md`, and for each pinned archive in the software bill of materials. The first build that contains the runner also puts that file, `licenses/` and `notices/` into the app, and `Scripts/verify-app-bundle.sh` then demands them, as it does for the other runner.
 - "OpenVPN" is a trademark. Zeo uses it only to name the protocol and the file type, and says that it is not affiliated.
 
-By reading, these licenses fit an app under MIT that is given to other people: none of them asks that Zeo's own code gets another license, and each part keeps its own. OpenSSL's Apache-2.0 does not go together with GPL-2.0-only code. No such code is in this runner, and the OpenConnect runner is a separate program without OpenSSL. A lawyer has not read this. PRD #3 has the same open point for its LGPL parts.
+By reading, these licenses fit an app under MIT that is given to other people: none of them asks that Zeo's own code gets another license, and each part keeps its own. Apache-2.0 and GPL-2.0-only code cannot be combined in one program without an exception. No GPL code is in this runner, and the OpenConnect runner is a separate program without OpenSSL. A lawyer has not read this. PRD #3 has the same open point for its LGPL parts.
 
 Questions for the user, before the first release that contains the runner:
 
-1. **The library's source.** MPL-2.0 asks that whoever gets the app can also get the source of the library's files. Is a link to the library's own release page enough, or does every Zeo release also carry a copy of the pinned archive? Recommended: the copy, because the link can stop working and the duty stays with Zeo.
+1. **The library's source.** The duty is fixed: MPL-2.0 (section 3.2) asks that the exact source of the library's files is available, with our changes if there are any, and that the app tells people how to get it. How is open. While we change nothing, a link to exactly this version can be enough as long as it works. Does every Zeo release also carry a copy of the pinned archive? Recommended: yes, because the link can stop working and the duty stays with Zeo.
 2. **A lawyer.** Does one read the license lists of both runners before that release? Recommended: yes.
 
 ## Decisions for the user
