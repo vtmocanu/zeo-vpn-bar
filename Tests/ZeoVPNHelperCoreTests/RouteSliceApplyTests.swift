@@ -744,7 +744,10 @@ private final class DNSFixture: @unchecked Sendable {
     let directory: URL
     let fixture: EngineFixture
 
-    init(alsoRendered: [String] = [], body: ((String) -> String)? = nil, reapTimeout: Duration? = nil, withholdKill: Bool = false,
+    /// `reapTimeout` is long, so that a busy Mac does not end the attempt before
+    /// its clean-up: the next start would be refused until that is done. Only
+    /// a test in which something hangs on purpose takes a short one.
+    init(alsoRendered: [String] = [], body: ((String) -> String)? = nil, reapTimeout: Duration = .seconds(10), withholdKill: Bool = false,
          routeCheckInterval: Duration? = nil, networkApplyTimeout: Duration? = nil) throws {
         directory = TestFolders.run.appendingPathComponent("zeo-dns-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -810,7 +813,7 @@ private final class DNSFixture: @unchecked Sendable {
                 guard withholdKill else { return ResolverRenderingReader(executable: script) }
                 return ResolverRenderingReader(executable: script, now: { .now }, signal: { _, _ in 0 }, reapGrace: .milliseconds(50))
             }
-            if let reapTimeout { environment.reapTimeout = reapTimeout }
+            environment.reapTimeout = reapTimeout
             if let networkApplyTimeout { environment.networkApplyTimeout = networkApplyTimeout }
         })
         try fixture.harness.routes.add(defaultRoute)
@@ -1473,7 +1476,7 @@ struct RouteSliceScopedDNSTests {
 
     @Test("a retry claim never verifies while the fenced driver's reader child is unreaped")
     func retryWaitsForReaderChild() async throws {
-        let rig = try DNSFixture(body: { dir in "echo $$ > '\(dir)/pid'\nexec /bin/sleep 60" }, withholdKill: true)
+        let rig = try DNSFixture(body: { dir in "echo $$ > '\(dir)/pid'\nexec /bin/sleep 60" }, reapTimeout: .milliseconds(500), withholdKill: true)
         try rig.activate()
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
         let pidPath = rig.directory.appendingPathComponent("pid").path
@@ -2132,7 +2135,7 @@ struct RouteSliceScopedDNSTests {
 
     @Test("a driver blocked in a poll at teardown keeps every record; once it exits it cleans up and clears the attempt")
     func fencedTeardown() async throws {
-        let rig = try DNSFixture(body: { dir in "echo $$ > '\(dir)/pid'\nexec /bin/sleep 30" })
+        let rig = try DNSFixture(body: { dir in "echo $$ > '\(dir)/pid'\nexec /bin/sleep 30" }, reapTimeout: .milliseconds(500))
         try rig.activate()
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
         let pidPath = rig.directory.appendingPathComponent("pid").path
@@ -2195,8 +2198,12 @@ struct RouteSliceDNSApprovalTests {
         #expect(await eventually { sliceStatus(rig.fixture, lease, attempt: n - 1)?.engineState == .exited })
         // As the kernel does when the interface goes; the next one has the same index here.
         rig.fixture.harness.routes.purge(interfaceIndex: otherNet.interfaceIndex)
-        guard case .success = rig.fixture.supervisor.start(try startRequest(lease, profile: profileA, attempt: attempt(n), names: names, host: host, allHosts: allHosts),
-                                                           connection: rig.fixture.connection, routeSlice: true) else { throw LeaseTestError.unexpectedBody }
+        let answer = rig.fixture.supervisor.start(try startRequest(lease, profile: profileA, attempt: attempt(n), names: names, host: host, allHosts: allHosts),
+                                                  connection: rig.fixture.connection, routeSlice: true)
+        guard case .success = answer else {
+            Issue.record("attempt \(n) was refused: \(answer)")
+            throw LeaseTestError.unexpectedBody
+        }
         let runner = try #require(await rig.fixture.launchedRunner(launch))
         _ = await eventually { runner.sentCommands.contains("tunnelStart") }
         runner.push(.tlsConnected)
