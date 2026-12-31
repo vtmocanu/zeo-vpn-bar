@@ -188,6 +188,13 @@ done < <(cat "${pins[@]}")
 run_grype "$temp_dir/control.json" >/dev/null
 [ "$scan_status" -eq "$found_status" ] \
     || fail "control: grype did not fail on the known-vulnerable releases (exit $scan_status)"
+cat "$temp_dir/matches.txt" | grep -i openvpn || printf 'no openvpn match\n'
+grep -n -i -A8 'openvpn' "$temp_dir/control.json" | head -30
+grype db status || true
+grype db search --vuln CVE-2023-6247 -o json | head -c 6000 || true
+grype db search --pkg openvpn_3 || true
+grype db search --cpe 'cpe:2.3:a:openvpn:openvpn_3:*:*:*:*:*:*:*:*' || true
+grype db search --cpe 'cpe:2.3:a:openvpn:openvpn3:*:*:*:*:*:*:*:*' || true
 while read -r name old cve; do
     has_match match "$name" "$old" "$cve" \
         || fail "control: grype did not report $cve against $name $old; check its CPE"
