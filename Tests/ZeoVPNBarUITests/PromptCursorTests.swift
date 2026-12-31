@@ -26,13 +26,15 @@ final class CursorWindow {
         window.contentView = content
     }
 
-    /// The fields of the tested view that a person can type in, from the top.
+    /// The fields of the tested view that a person can type in, from the top as
+    /// they are seen: the order of the subviews can be another one.
     private var fields: [NSTextField] {
         func find(_ view: NSView) -> [NSTextField] {
             (view as? NSTextField).map { $0.isEditable ? [$0] : [] } ?? view.subviews.flatMap(find)
         }
         hosting.layoutSubtreeIfNeeded()
-        return find(hosting)
+        // The window's coordinates start at the bottom.
+        return find(hosting).sorted { $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY }
     }
 
     private func hasCursor(_ field: NSTextField) -> Bool {
@@ -44,9 +46,14 @@ final class CursorWindow {
         fields.isEmpty && window.makeFirstResponder(elsewhere) && hasCursor(elsewhere)
     }
 
-    /// Waits until the prompt has `count` fields and the cursor is in the first.
+    /// Waits until the prompt has `count` fields, one below the other, and the
+    /// cursor is in the top one.
     func movesToFirst(of count: Int) async -> Bool {
-        await eventually { let now = fields; return now.count == count && now.first.map(hasCursor) == true } && !hasCursor(elsewhere)
+        await eventually {
+            let now = fields
+            let heights = Set(now.map { $0.convert($0.bounds, to: nil).midY.rounded() })
+            return now.count == count && heights.count == count && now.first.map(hasCursor) == true
+        } && !hasCursor(elsewhere)
     }
 }
 
