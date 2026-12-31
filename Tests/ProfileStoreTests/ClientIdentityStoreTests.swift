@@ -324,13 +324,16 @@ extension ClientIdentityValidationIsolationTests {
     }
 }
 
-/// Holds every call until it is released, and counts them.
+/// Holds every call until it is released, and counts them, also those on a
+/// thread of their own.
 private final class HoldingValidator: ClientIdentityValidating, @unchecked Sendable {
     private let condition = NSCondition()
     private var calls = 0
+    private var ownThreadCalls = 0
     private var isReleased = false
 
     var count: Int { condition.withLock { calls } }
+    var ownThreadCount: Int { condition.withLock { ownThreadCalls } }
 
     func release() {
         condition.withLock {
@@ -342,6 +345,7 @@ private final class HoldingValidator: ClientIdentityValidating, @unchecked Senda
     private func hold() {
         condition.withLock {
             calls += 1
+            if OwnThread.isCurrent { ownThreadCalls += 1 }
             let deadline = Date().addingTimeInterval(40)
             while !isReleased, condition.wait(until: deadline) {}
         }
@@ -385,6 +389,7 @@ extension ClientIdentityValidationIsolationTests {
         let deadline = ContinuousClock.now + .seconds(30)
         while validator.count < number, ContinuousClock.now < deadline { await pauseOffPool(milliseconds: 10) }
         #expect(validator.count == number)
+        #expect(validator.ownThreadCount == number)
         validator.release()
         for check in checks { try await check.value }
     }

@@ -14,9 +14,16 @@ import Foundation
 final class OwnThread: TaskExecutor {
     static let shared = OwnThread()
 
+    private static let threadName = "zeovpn-certificate-check"
+
+    /// Whether the calling thread is one that this executor started.
+    static var isCurrent: Bool { Thread.current.name == threadName }
+
     func enqueue(_ job: consuming ExecutorJob) {
         let job = UnownedJob(job)
         let executor = asUnownedTaskExecutor()
-        Thread.detachNewThread { job.runSynchronously(on: executor) }
+        let thread = Thread { job.runSynchronously(on: executor) }
+        thread.name = Self.threadName
+        thread.start()
     }
 }
