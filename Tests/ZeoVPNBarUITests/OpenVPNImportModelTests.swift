@@ -464,4 +464,51 @@ struct OpenVPNImportModelTests {
         #expect(card.title == "Can't connect: OpenVPN engine not installed")
         #expect(card.body == ["The OpenVPN engine is not installed in this build, so this profile cannot connect."])
     }
+
+    /// The same stores, opened by an app without the engine and then again by
+    /// one with it.
+    @Test("without the engine imports are listed, renamed and deleted with their keys, and nothing goes into recovery")
+    func handledWithoutTheEngine() async throws {
+        let harness = try await UIHarness.make(profiles: [try UIFixtures.profile(UIFixtures.nameA)], openVPN: true)
+        var ids: [ProfileID] = []
+        for name in ["First", "Second"] {
+            let model = OpenVPNImportModel(app: harness.model)
+            await model.open(try write(Self.text("<tls-crypt>", Self.staticKey + "</tls-crypt>"), "\(name).ovpn", in: harness))
+            await model.save()
+            guard case .saved(let id) = model.stage else { Issue.record("not saved: \(model.stage)"); return }
+            ids.append(id)
+        }
+        let folder = harness.storeDirectory.appending(path: "openvpn")
+        func settingsFiles() throws -> Set<String> { Set(try FileManager.default.contentsOfDirectory(atPath: folder.path)) }
+        #expect(try settingsFiles() == Set(ids.map(\.rawValue)) && harness.backend.itemCount == 2)
+        let settings = try Data(contentsOf: folder.appending(path: ids[1].rawValue))
+        let keys = harness.backend.storedAccounts.filter { $0.hasPrefix(ids[1].rawValue + ":") }
+
+        let without = await harness.restarted(openVPN: false).model
+        #expect(without.storeStatus == .ready && !without.manifestInRecovery)
+        #expect(without.profiles == harness.model.profiles && without.profiles.map(\.displayName) == [UIFixtures.nameA, "First", "Second"])
+        #expect(!without.importsOpenVPN)
+        for profile in without.profiles where profile.backend == .openVPN {
+            #expect(without.connectControl(for: profile) == .notInstalled(.openVPN) && without.openVPNDisplay(profile.id) == nil)
+        }
+        await without.deleteProfile(ids[0])
+        #expect(without.profileMessages[ids[0]] == nil && without.pendingDeletions.isEmpty)
+        #expect(keys.count == 1 && harness.backend.storedAccounts == keys)
+        // Before the next save, which would write both files again.
+        for file in [harness.paths.profilesFile, harness.paths.profilesBackupFile] {
+            #expect(try !String(contentsOf: file, encoding: .utf8).contains(ids[0].rawValue))
+        }
+        let editor = ProfileEditor(model: without, mode: .edit(ids[1]))
+        editor.draft.displayName = "Renamed"
+        #expect(await editor.save())
+        #expect(without.storeStatus == .ready && without.profiles.map(\.displayName) == [UIFixtures.nameA, "Renamed"])
+        // It does not know the settings files, so it leaves them.
+        #expect(try settingsFiles() == Set(ids.map(\.rawValue)))
+
+        let with = await harness.restarted(openVPN: true).model
+        #expect(with.storeStatus == .ready && with.profiles == without.profiles)
+        #expect(try settingsFiles() == [ids[1].rawValue] && Data(contentsOf: folder.appending(path: ids[1].rawValue)) == settings)
+        #expect(harness.backend.storedAccounts == keys)
+        guard case .complete = with.openVPNStates[ids[1]] else { Issue.record("the renamed import is not complete"); return }
+    }
 }

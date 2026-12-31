@@ -30,7 +30,7 @@
 #   stretches (see the thread-sanitizer note in the workflow), so running them concurrently would
 #   trade a trustworthy verdict for speed.
 # - One scratch path per build variant: .build (default flags), .build/live-xpc,
-#   .build/route-slice and .build/tsan. SwiftPM recompiles everything when the
+#   .build/route-slice, .build/openvpn and .build/tsan. SwiftPM recompiles everything when the
 #   flags of a scratch path change, so variants that share one path make each
 #   gate rebuild what the last one had built.
 # - output: prefixed streams each target's output as it runs, labelled by
@@ -176,6 +176,12 @@ tasks:
     cmds:
       - task: test:engine-driver
       - Scripts/check-test-folders.py swift test --scratch-path .build/route-slice -Xswiftc -DZEOVPN_ROUTE_SLICE --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenConnectEngineTests|ZeoVPNBarUITests|AppControlTests|OpenConnectEndToEndTests|OpenConnectRunnerTests'
+
+  test:openvpn:
+    desc: Build with the OpenVPN switch and the route slice it needs, and run the suites that the switch changes
+    cmds:
+      - task: deps:openconnect
+      - Scripts/check-test-folders.py swift test --scratch-path .build/openvpn -Xswiftc -DZEOVPN_ROUTE_SLICE -Xswiftc -DZEOVPN_OPENVPN --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenVPNEngineTests|OpenVPNImportTests|OpenVPNChannelTests|ZeoVPNBarUITests|AppControlTests'
 
   build:live-xpc:
     desc: Build modules and tests with the live XPC lane compiled in, in the scratch path check:forged-removal uses

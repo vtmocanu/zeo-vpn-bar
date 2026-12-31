@@ -52,6 +52,16 @@ struct CompositionTests {
         #expect(HelperStatus.resolve(registration: observation.registration, probe: observation.probe) == .notIncludedInThisBuild)
     }
 
+    /// Starts no model, so no profile and no saved password is read.
+    @Test("only a build with the switch offers an import")
+    func importNeedsTheSwitch() {
+        #if ZEOVPN_OPENVPN
+        #expect(AppComposition.production().openVPN != nil)
+        #else
+        #expect(AppComposition.production().openVPN == nil)
+        #endif
+    }
+
     @Test("the model shares one credential store with the runtime: a secret saved through it is read by the attempt")
     func oneCredentialStore() async throws {
         let profile = try UIFixtures.profile(UIFixtures.nameA)
