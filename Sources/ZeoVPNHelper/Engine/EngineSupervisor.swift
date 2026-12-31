@@ -445,6 +445,21 @@ final class EngineSupervisor: @unchecked Sendable {
         lock.withLock { !recovering.isEmpty || engines.values.contains { !$0.isExited } }
     }
 
+    /// Whether the helper could end without losing work of an engine: none
+    /// runs, is torn down or waits for its cleanup. An engine that has exited
+    /// stays in `engines` until its lease is removed, and does not count.
+    var isIdle: Bool {
+        lock.withLock {
+            guard recovering.isEmpty, engines.values.allSatisfy(\.isExited), routeSliceEngines.isEmpty,
+                  previousHelperEngines.isEmpty, parkedGenerations.isEmpty else { return false }
+            #if ZEOVPN_ROUTE_SLICE
+            return dnsDrivers.isEmpty
+            #else
+            return true
+            #endif
+        }
+    }
+
     private func requestStop(_ engine: SupervisedEngine, reason: EngineExitReason?) {
         guard let pending = engine.requestStop(reason) else { return }
         guard pending.processID != nil else {

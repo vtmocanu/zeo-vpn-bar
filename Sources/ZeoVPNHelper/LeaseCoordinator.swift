@@ -294,6 +294,20 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         if unregisterOwner == connection { unregisterOwner = nil }
     }
 
+    /// Whether the helper could end now without losing anything that the next
+    /// one does not read from the journal. For a caller that lets no request in
+    /// meanwhile.
+    ///
+    /// The supervisor is asked first: once every engine has exited, none can
+    /// still get a journal record.
+    func hasNothingToLose() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard engineSupervisor.isIdle else { return false }
+        return isOperational && unregisterOwner == nil && cleanupPending.isEmpty
+            && leases.allSatisfy { $0.engine == nil && $0.owner == nil && $0.phase != .removing }
+    }
+
     // MARK: lease.create
 
     private func create(_ request: LeaseCreateRequest, connection: EngineConnectionToken) -> ResponseBody {
