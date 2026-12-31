@@ -1,6 +1,6 @@
 # Configuration
 
-Profile persistence uses atomic, versioned JSON and a separate cleanup manifest. The app loads profiles under `~/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar/ProfileStore/`. The editor supports OpenConnect settings and AnyConnect client-certificate import. Only a [route build](build-it-yourself.md#4-build) applies a VPN's routes, and its DNS after an administrator's approval; other builds show what the VPN sent and apply none of it.
+Profile persistence uses atomic, versioned JSON and a separate cleanup manifest. The app loads profiles under `~/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar/ProfileStore/`. The editor supports OpenConnect settings and AnyConnect client-certificate import. Only a [route build](build-it-yourself.md#4-build) applies a VPN's routes, and its DNS once you [approved its names and servers](approve-names.md); other builds show what the VPN sent and apply none of it.
 
 Automatic reconnect is set for each profile, but it is not part of the profile: it is kept on this Mac only, in `local-preferences.json` in the same folder. A menu bar letter you chose for a profile is kept in the same file, as `menuBarLabel`. Without that file the option is off for every profile, and every profile has its default letter. A damaged file also counts as off and is kept aside at the next change. A file with a newer schema version than the app knows is left untouched: the option counts as off, and changing it or restoring profiles from a backup is refused until the app is updated. The same holds for the letters.
 
@@ -47,8 +47,8 @@ Received gateway routes, DNS servers and domains are validated metadata.
 In a build without routes they appear under **Received, not applied** in
 connection details, and the helper applies only host addresses (/32 IPv4 and
 /128 IPv6) and MTU. In a route build the helper also installs the routes that
-its checks allow, and applies the VPN's DNS settings once an administrator has
-approved them. The helper reports how many routes and names are in use, not
+its checks allow, and applies the VPN's DNS settings once you have
+[approved them](approve-names.md). The helper reports how many routes and names are in use, not
 which ones, so the lists on the profile's page show what was asked for and what
 was left out. See [Usage](usage.md#profiles). SAML/browser login,
 HIP/CSD, other OpenConnect protocols and arbitrary engine directives are
