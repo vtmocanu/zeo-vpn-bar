@@ -419,7 +419,7 @@ bundle_search() {
     [[ "$status" -le 1 ]] || fail "the search for \"$1\" in the app failed"
     printf '%s' "$found"
 }
-[[ "$(bundle_search SystemKeychainBackend)" == *"$app_executable"* ]] \
+[[ "$(bundle_search PrivilegedHelperClient)" == *"$app_executable"* ]] \
     || fail 'the search for the OpenVPN library cannot read the app'
 expected_place=''
 [[ "$openvpn" == NO ]] || expected_place="$openvpn_runner"
