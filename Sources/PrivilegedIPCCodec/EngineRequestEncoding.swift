@@ -107,6 +107,28 @@ extension WireEnvelopeCodec {
         return frame
     }
 
+    /// Encodes a `dns.approve` request frame into wipeable storage.
+    public static func encodeDNSApproveRequest(
+        requestID: RequestID,
+        protocolVersion: UInt16,
+        request: borrowing DNSApproveRequest
+    ) throws -> SecretBytes {
+        var frame: SecretBytes?
+        let (profileID, leaseID, attemptID, digest) = (request.profileID, request.leaseID, request.attemptID, request.digest)
+        try request.withCapabilityBytes { capability in
+            frame = try encodeFrame(envelope(.dnsApprove, requestID: requestID, protocolVersion: protocolVersion, payload: [
+                ("attemptID", .json(.string(attemptID.rawValue))),
+                ("capability", .base64URL(capability)),
+                ("digest", .json(.string(digest.rawValue))),
+                ("leaseID", .json(.string(leaseID.rawValue))),
+                ("profileID", .json(.string(profileID.rawValue))),
+                ("questionVersion", .json(CodecScalars.numberToken(DNSApproveRequest.questionVersion))),
+            ]))
+        }
+        guard let frame = frame.take() else { throw CodecSemanticError(.internalFailure) }
+        return frame
+    }
+
     // MARK: Documents
 
     /// The copyable members of an `engine.start`.

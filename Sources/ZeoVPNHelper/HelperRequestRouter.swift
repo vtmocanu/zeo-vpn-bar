@@ -144,7 +144,8 @@ public final class HelperRequestRouter: @unchecked Sendable {
                 return handleHealth(frame, disposition)
             case .leaseCreate, .leaseQuery, .leaseRemove, .leaseRecover,
                  .lifecycleBeginUnregister, .lifecycleCancelUnregister,
-                 .engineStart, .engineStatus, .engineStop, .engineReconnect:
+                 .engineStart, .engineStatus, .engineStop, .engineReconnect,
+                 .dnsApproval, .dnsApprove, .dnsWithdraw:
                 return handleGated(frame, operation: operation, disposition)
             case .error:
                 // `error` is response-only; it is filtered to `.unknown` on decode.
