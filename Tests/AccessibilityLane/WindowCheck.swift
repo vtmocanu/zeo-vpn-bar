@@ -250,7 +250,7 @@ final class WindowCheck {
                 let code = try field(Self.codeLabel, "code-field-missing")
                 try c.type("123456", into: code, "code-field-not-focusable")
                 // Return is never an answer to the server.
-                try returnKey(if: c.value(code, kAXFocusedAttribute) as? Bool == true)
+                try returnKey(if: c.focused().map { CFEqual($0, code) } == true)
                 Thread.sleep(forTimeInterval: 0.6)
                 guard host.said("answer").isEmpty else { throw LiveStop.failed("return-sent-the-answer") }
                 try pressCard("Submit", "submit-missing")
@@ -417,6 +417,12 @@ final class WindowCheck {
         return try c.descendants(open).contains { c.names($0).contains { $0.hasPrefix(Self.quitQuestion) } }
     }
 
+    /// Asked from the app: which of its windows gets the keys.
+    private func popoverHasTheKeyboard() throws -> Bool {
+        guard let open = try popover.current(), let key = c.value(c.app, kAXFocusedWindowAttribute) else { return false }
+        return CFEqual(key, open)
+    }
+
     private func askToQuit() throws {
         _ = try popover.open()
         try c.key(Self.q, .maskCommand)
@@ -492,11 +498,12 @@ final class WindowCheck {
                 try pictureOfPopover("popover-quit-question")
                 // A second one is no answer.
                 try askToQuit()
+                guard try popoverHasTheKeyboard() else { throw LiveStop.blocked("keyboard-is-elsewhere") }
                 try c.key(Self.escape)
                 _ = try c.clock.wait(3, "quit-question-stayed") { try asksToQuit() ? nil : true }
                 guard host.said("quit").isEmpty, try c.status().profiles.first?.state == "connected" else { throw LiveStop.failed("escape-was-taken-as-quit") }
                 try askToQuit()
-                try returnKey(if: asksToQuit())
+                try returnKey(if: asksToQuit() && popoverHasTheKeyboard())
                 _ = try c.clock.wait(5, "return-did-not-quit") { host.said("quit").isEmpty ? nil : true }
                 Thread.sleep(forTimeInterval: 0.3)
                 guard host.said("quit").count == 1 else { throw LiveStop.failed("quit-more-than-once") }
@@ -634,7 +641,7 @@ final class WindowCheck {
             return focused
         }
         try c.type("not-a-secret", into: entry, "passphrase-not-focusable")
-        try returnKey(if: c.value(entry, kAXFocusedAttribute) as? Bool == true)
+        try returnKey(if: c.focused().map { CFEqual($0, entry) } == true)
         _ = try c.clock.wait(6, "certificate-not-imported") { try c.descendants(open()).contains { c.names($0).contains("Alex Example") } ? true : nil }
         guard try c.find(kAXButtonRole, "Replace client certificate", in: open()) != nil else { throw LiveStop.failed("certificate-not-in-the-card") }
         try pictureOfWindow(name(("editor-certificate-light", "editor-certificate-dark")))
