@@ -151,9 +151,11 @@ tasks:
 
   test:
     desc: Run the unit tests
-    # At most 32 at once, here, in test:route-slice and in test:openvpn. Unbounded, thousands of
-    # tests in one process open more than 1024 descriptors for a moment, and
-    # OpenConnect, which waits with select(), then loses its connection.
+    # At most 32 at once by default, here, in test:route-slice and in
+    # test:openvpn. Unbounded,
+    # the test process was seen with descriptor 1046. OpenConnect waits with
+    # select(), which takes none from 1024 on: the suspected cause of tests that
+    # did not reach the local gateway now and then. No failing call was seen.
     cmds:
       - python3 -B Scripts/test-check-test-folders.py
       - task: test:engine-driver

@@ -14,7 +14,8 @@ public struct WebsiteAddress: Hashable, Sendable {
         guard !text.isEmpty, text.utf8.count <= Self.maximumBytes, text.utf8.allSatisfy({ $0 > 0x20 && $0 < 0x7F }) else { throw .invalidWebsite }
         var rest = Substring(text)
         var isEncrypted = true
-        if let separator = rest.firstRange(of: "://") {
+        // Later in the text it belongs to the path or the query.
+        if let separator = rest.firstRange(of: "://"), !rest[..<separator.lowerBound].contains(where: { "/?#".contains($0) }) {
             switch rest[..<separator.lowerBound].lowercased() {
             case "https": break
             case "http": isEncrypted = false
