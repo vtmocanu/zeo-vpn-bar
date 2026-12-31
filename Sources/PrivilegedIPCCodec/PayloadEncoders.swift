@@ -130,6 +130,10 @@ public enum PayloadEncoders {
         .object(["engineState": .string(result.engineState.rawValue)])
     }
 
+    public static func engineStartOpenVPNResultPayload(_ result: EngineStartOpenVPNResult) -> JSONValue {
+        .object(["engineState": .string(result.engineState.rawValue), "number": .string(Base64URLCodec.encode(result.number))])
+    }
+
     /// On a route-slice session the result also carries `network` (an
     /// object or null); on any other session it never does.
     public static func engineStatusResultPayload(_ result: EngineStatusResult, routeSlice: Bool = false) -> JSONValue {

@@ -13,6 +13,8 @@ public enum EngineWireLimits {
     public static let pkcs12ChunkCharacters = 4_096
     public static let pkcs12MaximumChunks = 10
     public static let diagnosticsMaximumLines = 16
+    /// The random number that an OpenVPN start is answered with.
+    public static let openVPNNumberBytes = 32
 }
 
 public enum EngineState: String, CaseIterable, Sendable {
@@ -84,6 +86,8 @@ public enum EngineRequestError: Error, Equatable, Sendable {
     case invalidPKCS12
     case clientIdentityNotAllowed
     case invalidExcludedRoutes
+    /// Not an IPv4 address.
+    case unsupportedGateway
 }
 
 /// Why an engine result value was refused.
@@ -91,6 +95,7 @@ public enum EngineResultError: Error, Equatable, Sendable {
     case invalidEngineState
     case inconsistentStatus
     case tooManyDiagnostics
+    case invalidNumber
 }
 
 /// An AnyConnect client certificate for one engine: the encrypted PKCS#12
@@ -204,6 +209,54 @@ public struct EngineStartRequest: ~Copyable, Sendable {
     }
 }
 
+/// Starts an OpenVPN engine for one attempt of a lease. It carries no key and
+/// no password: those go from the app to the runner, on the channel that is
+/// handed over with this request. Move-only for the lease capability.
+public struct EngineStartOpenVPNRequest: ~Copyable, Sendable {
+    public static let operation = PrivilegedIPCOperation.engineStartOpenVPN
+
+    public let profileID: ProfileID
+    public let leaseID: LeaseID
+    public let attemptID: AttemptID
+    /// As configured. The helper does not look the name up.
+    public let server: VPNEndpoint
+    public let transport: OpenVPN.Transport
+    /// The one address that the runner connects to, IPv4 for now.
+    public let gatewayAddress: IPAddressLiteral
+    public let trustDigest: OpenVPNTrustDigest
+    /// As in ``EngineStartRequest/excludedRoutes``.
+    public let excludedRoutes: [IPPrefix]
+    private let capability: LeaseCapability
+
+    public init(
+        profileID: ProfileID,
+        leaseID: LeaseID,
+        capability: consuming LeaseCapability,
+        attemptID: AttemptID,
+        server: VPNEndpoint,
+        transport: OpenVPN.Transport,
+        gatewayAddress: IPAddressLiteral,
+        trustDigest: OpenVPNTrustDigest,
+        excludedRoutes: [IPPrefix]
+    ) throws {
+        guard gatewayAddress.family == .ipv4 else { throw EngineRequestError.unsupportedGateway }
+        let excludedRoutes = try EngineStartRequest.validateExcludedRoutes(excludedRoutes)
+        self.profileID = profileID
+        self.leaseID = leaseID
+        self.capability = capability
+        self.attemptID = attemptID
+        self.server = server
+        self.transport = transport
+        self.gatewayAddress = gatewayAddress
+        self.trustDigest = trustDigest
+        self.excludedRoutes = excludedRoutes
+    }
+
+    public borrowing func withCapabilityBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
+        try capability.withUnsafeBytes(body)
+    }
+}
+
 /// Reads one engine's state.
 public struct EngineStatusRequest: ~Copyable, Sendable {
     public static let operation = PrivilegedIPCOperation.engineStatus
@@ -283,6 +336,22 @@ public struct EngineStartResult: Equatable, Sendable {
     public init(engineState: EngineState) throws {
         guard engineState == .starting else { throw EngineResultError.invalidEngineState }
         self.engineState = engineState
+    }
+}
+
+public struct EngineStartOpenVPNResult: Equatable, Sendable {
+    public let engineState: EngineState
+    /// Random, for this start only. The helper gives it to the runner that it
+    /// has verified, started and journaled, so a greeting with it on the
+    /// channel comes from that runner.
+    public let number: [UInt8]
+
+    /// Answers only `starting`.
+    public init(engineState: EngineState, number: [UInt8]) throws {
+        guard engineState == .starting else { throw EngineResultError.invalidEngineState }
+        guard number.count == EngineWireLimits.openVPNNumberBytes else { throw EngineResultError.invalidNumber }
+        self.engineState = engineState
+        self.number = number
     }
 }
 

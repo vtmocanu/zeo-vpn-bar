@@ -24,6 +24,11 @@ private func negotiate(_ router: HelperRequestRouter, _ versions: [UInt16]) thro
     return try ResultPayloadDecoders.decodeNegotiate(value).selectedProtocolVersion
 }
 
+/// A helper of a build that offers `versions`, whatever this build offers.
+private func router(_ versions: [UInt16]) -> HelperRequestRouter {
+    HelperRequestRouter(healthProvider: FoundationHealthProvider(), coordinator: nil, engineSupervisor: nil, protocolVersions: versions)
+}
+
 #if ZEOVPN_ROUTE_SLICE
 /// A slice engine's state, read on a route-slice session.
 private func sliceState(_ fixture: EngineFixture, _ lease: CreatedLease, _ profile: ProfileID, _ attemptID: AttemptID) -> EngineState? {
@@ -46,13 +51,46 @@ struct RouteSliceSessionTests {
         for operation in PrivilegedIPCOperation.allCases where operation.isRequestOperation {
             #expect(operation.introducedInProtocolVersion <= 2)
         }
+        let openVPN = PrivilegedIPCWireContract.openVPNProtocolVersion
+        #expect(PrivilegedIPCWireContract.operationProfile(of: openVPN) == 2 && PrivilegedIPCWireContract.isRouteSlice(openVPN))
+        #expect(PrivilegedIPCWireContract.hasOpenVPN(openVPN))
+        #expect(![0, 1, 2, slice, openVPN + 1].contains(where: PrivilegedIPCWireContract.hasOpenVPN))
+        #expect(!PrivilegedIPCWireContract.isRouteSlice(openVPN + 1))
+    }
+
+    @Test("OpenVPN is spoken only when both builds have it; beside one without it the plain route-slice version holds, and another base falls to v2")
+    func openVPNNegotiation() throws {
+        let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion, openVPN = PrivilegedIPCWireContract.openVPNProtocolVersion
+        func negotiated(helper: [UInt16], app: [UInt16]) throws -> UInt16? { try negotiate(router(helper), app) }
+        #expect(try negotiated(helper: [1, 2, slice, openVPN], app: [1, 2, slice, openVPN]) == openVPN)
+        #expect(try negotiated(helper: [1, 2, slice], app: [1, 2, slice, openVPN]) == slice)
+        #expect(try negotiated(helper: [1, 2, slice, openVPN], app: [1, 2, slice]) == slice)
+        #expect(try negotiated(helper: [1, 2, slice, openVPN], app: [1, 2, slice - 1, openVPN - 1]) == 2)
+        #expect(try negotiated(helper: [1, 2, slice, openVPN], app: [1, 2, slice + 1, openVPN + 1]) == 2)
+        #expect(try negotiated(helper: [1, 2], app: [1, 2, slice, openVPN]) == 2)
+    }
+
+    @Test("engine.startOpenVPN is unknown without OpenVPN, and refused by the method that carries no descriptor")
+    func openVPNStartWithoutADescriptor() throws {
+        let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion, openVPN = PrivilegedIPCWireContract.openVPNProtocolVersion
+        let answers: [(version: UInt16, code: PrivilegedIPCErrorCode, operation: PrivilegedIPCOperation)] = [
+            (2, .unknownOperation, .error), (slice, .unknownOperation, .error), (openVPN, .invalidRequest, .engineStartOpenVPN),
+        ]
+        for (version, code, operation) in answers {
+            let helper = router([1, version])
+            #expect(try negotiate(helper, [version]) == version)
+            let reply = helper.handle(raw("engine.startOpenVPN", "{}", version: version))
+            let frame = try WireEnvelopeCodec.decodeResponseFrame(#require(reply.0))
+            guard case .failure(let error) = frame.body else { Issue.record("a start without a descriptor was answered"); return }
+            #expect(error.code == code && frame.operation == operation)
+        }
     }
 
     #if ZEOVPN_ROUTE_SLICE
     @Test("a route-slice helper negotiates the slice version only with a route-slice client")
     func negotiation() throws {
         let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion
-        #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2, slice])
+        #expect(PrivilegedIPCWireContract.supportedProtocolVersions.starts(with: [1, 2, slice]))
         #expect(try negotiate(HelperRequestRouter(), [1, 2, slice]) == slice)
         // An older or unflagged app offers only v1 and v2.
         #expect(try negotiate(HelperRequestRouter(), [1, 2]) == 2)

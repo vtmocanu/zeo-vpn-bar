@@ -79,6 +79,7 @@ secret_types=(
     PrivilegedIPC:LeaseRemoveRequest
     PrivilegedIPC:EngineClientIdentity
     PrivilegedIPC:EngineStartRequest
+    PrivilegedIPC:EngineStartOpenVPNRequest
     PrivilegedIPC:EngineStatusRequest
     PrivilegedIPC:EngineStopRequest
     PrivilegedIPC:EngineReconnectRequest
@@ -180,6 +181,8 @@ permitted_types=(
     # The settings of an OpenVPN file without its keys, and what is public in
     # its certificates.
     OpenVPNSettings OpenVPNRecord ImportedCertificate ImportedCertificateSummary
+    # An OpenVPN start: udp or tcp, and a digest of which servers are accepted.
+    Transport OpenVPNTrustDigest
     OpenConnectAuthGroup VPNUsername VPNEndpoint RunnerFilePath GatewayAuthForm GatewayAuthFieldName
     EngineDiagnosticLine AuthFailureCode PrivilegedIPCTransportErrorCode PrivilegedIPCErrorCode
     FrameOperation HelperFailure

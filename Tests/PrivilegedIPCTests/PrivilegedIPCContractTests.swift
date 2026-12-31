@@ -12,8 +12,12 @@ func wireContractFreezesEnvelopeAndLimits() {
     #expect(PrivilegedIPCWireContract.negotiationProtocolVersion == 0)
     // A route-slice build also offers the provisional slice version (0x7F0A
     // since M6 has engine.reconnect); a normal build offers exactly v1 and v2.
-    #if ZEOVPN_ROUTE_SLICE
+    // One with OpenVPN too offers the flavour beside its base.
     #expect(PrivilegedIPCWireContract.routeSliceProtocolVersion == 0x7F0A)
+    #expect(PrivilegedIPCWireContract.openVPNProtocolVersion == 0x7F8A)
+    #if ZEOVPN_ROUTE_SLICE && ZEOVPN_OPENVPN
+    #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2, 0x7F0A, 0x7F8A])
+    #elseif ZEOVPN_ROUTE_SLICE
     #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2, 0x7F0A])
     #else
     #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2])

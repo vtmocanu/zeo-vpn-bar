@@ -96,7 +96,7 @@ private func fakeHelper(
         let result: JSONValue
         switch operation {
         case .negotiate:
-            let versions = try SupportedProtocolVersions(PrivilegedIPCWireContract.supportedProtocolVersions)
+            let versions = try SupportedProtocolVersions(Set(PrivilegedIPCWireContract.supportedProtocolVersions + [selected]).sorted())
             result = PayloadEncoders.negotiateResultPayload(
                 try NegotiateResult(selectedProtocolVersion: selected, supportedProtocolVersions: versions)
             )
@@ -220,6 +220,67 @@ struct EngineClientTests {
         }
         await #expect(throws: PrivilegedHelperClientError.malformedResponse) { _ = try await client.engineStatus(statusRequest()) }
         await #expect(throws: PrivilegedHelperClientError.requestIDMismatch) { _ = try await client.stopEngine(stopRequest()) }
+    }
+
+    /// Carries a descriptor and answers an OpenVPN start; everything else is
+    /// `fakeHelper`'s.
+    private final class ChannelTransport: PrivilegedIPCTransport, @unchecked Sendable {
+        let plain: RetainingTransport
+        private let lock = NSLock()
+        private var requests: [Data] = []
+        private var channels: [FileHandle] = []
+
+        init(selected: UInt16) { plain = RetainingTransport(responder: fakeHelper(selected: selected)) }
+
+        var carried: (requests: [Data], channels: [FileHandle]) { lock.withLock { (requests, channels) } }
+
+        func send(_ request: Data) async throws -> Data { try await plain.send(request) }
+
+        func send(_ request: Data, channel: FileHandle) async throws -> Data {
+            guard case .decoded(let frame) = WireEnvelopeCodec.decodeRequestFrame(request) else { throw TransportDown.down }
+            _ = try RequestPayloadDecoders.decodeEngineStartOpenVPN(frame.payload)
+            lock.withLock {
+                requests.append(request)
+                channels.append(channel)
+            }
+            return WireEnvelopeCodec.encodeResponseFrame(
+                requestID: frame.requestID, protocolVersion: frame.protocolVersion, operation: .engineStartOpenVPN,
+                body: .success(PayloadEncoders.engineStartOpenVPNResultPayload(
+                    try EngineStartOpenVPNResult(engineState: .starting, number: [UInt8](repeating: 9, count: 32)))))
+        }
+    }
+
+    private func openVPNRequest() throws -> EngineStartOpenVPNRequest {
+        try EngineStartOpenVPNRequest(
+            profileID: ProfileID(), leaseID: LeaseID(), capability: LeaseCapability(copying: [UInt8](repeating: 0xC3, count: 32)),
+            attemptID: AttemptID(), server: VPNEndpoint(host: "vpn.example.com", port: 1_194), transport: .udp,
+            gatewayAddress: #require(IPAddressLiteral(rawValue: "203.0.113.1")),
+            trustDigest: #require(OpenVPNTrustDigest(rawValue: OpenVPNTrustDigest.prefix + String(repeating: "0a", count: 32))),
+            excludedRoutes: [])
+    }
+
+    /// The versions are given here, because only a build with OpenVPN offers them.
+    @Test
+    func anOpenVPNStartGoesWithItsDescriptorAndOnlyToAHelperThatHasIt() async throws {
+        let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion, openVPN = PrivilegedIPCWireContract.openVPNProtocolVersion
+        let versions: [UInt16] = [1, 2, slice, openVPN]
+        let transport = ChannelTransport(selected: openVPN), channel = FileHandle.nullDevice
+        let client = try PrivilegedHelperClient(transport: transport, supportedProtocolVersions: versions)
+        try await client.negotiate()
+        #expect(try await client.startOpenVPNEngine(openVPNRequest(), channel: channel).number == [UInt8](repeating: 9, count: 32))
+        #expect(transport.carried.channels.count == 1 && transport.carried.channels.first === channel)
+        #expect(transport.carried.requests.first?.allSatisfy { $0 == 0 } == true, "the capability is still in the frame")
+        #expect(transport.plain.retained.count == 1)
+
+        for selected in [1, 2, slice] {
+            let older = ChannelTransport(selected: selected)
+            let client = try PrivilegedHelperClient(transport: older, supportedProtocolVersions: versions)
+            try await client.negotiate()
+            await #expect(throws: PrivilegedHelperClientError.protocolError(CodecErrorCatalog.payload(for: .unknownOperation))) {
+                _ = try await client.startOpenVPNEngine(openVPNRequest(), channel: channel)
+            }
+            #expect(older.carried.requests.isEmpty && older.plain.retained.count == 1)
+        }
     }
 
     /// R N6: a transport that retains the `Data` still sees it wiped, at the

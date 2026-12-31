@@ -52,6 +52,36 @@ extension WireEnvelopeCodec {
         return frame
     }
 
+    /// Encodes an `engine.startOpenVPN` request frame into wipeable storage.
+    /// Throws `invalidArgument` for a session that does not have it.
+    public static func encodeEngineStartOpenVPNRequest(
+        requestID: RequestID,
+        protocolVersion: UInt16,
+        request: borrowing EngineStartOpenVPNRequest
+    ) throws -> SecretBytes {
+        guard PrivilegedIPCWireContract.hasOpenVPN(protocolVersion) else { throw CodecSemanticError(.invalidArgument) }
+        var frame: SecretBytes?
+        let (profileID, leaseID, attemptID) = (request.profileID, request.leaseID, request.attemptID)
+        let (server, transport, gateway) = (request.server, request.transport, request.gatewayAddress)
+        let (digest, excludedRoutes) = (request.trustDigest, request.excludedRoutes)
+        try request.withCapabilityBytes { capability in
+            frame = try encodeFrame(envelope(.engineStartOpenVPN, requestID: requestID, protocolVersion: protocolVersion, payload: [
+                ("attemptID", .json(.string(attemptID.rawValue))),
+                ("capability", .base64URL(capability)),
+                ("excludedRoutes", .json(.array(excludedRoutes.map { .string($0.rawValue) }))),
+                ("gatewayAddress", .json(.string(gateway.rawValue))),
+                ("host", .json(.string(server.host))),
+                ("leaseID", .json(.string(leaseID.rawValue))),
+                ("port", .json(CodecScalars.numberToken(server.port))),
+                ("profileID", .json(.string(profileID.rawValue))),
+                ("transport", .json(.string(transport.rawValue))),
+                ("trustDigest", .json(.string(digest.rawValue))),
+            ]))
+        }
+        guard let frame = frame.take() else { throw CodecSemanticError(.internalFailure) }
+        return frame
+    }
+
     /// Encodes an `engine.status` request frame into wipeable storage.
     public static func encodeEngineStatusRequest(
         requestID: RequestID,

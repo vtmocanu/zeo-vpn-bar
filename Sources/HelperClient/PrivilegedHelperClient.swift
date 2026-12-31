@@ -94,14 +94,19 @@ public actor PrivilegedHelperClient {
     func sendSecretFrame(
         _ secret: consuming SecretBytes,
         requestID: RequestID,
-        operation: PrivilegedIPCOperation
+        operation: PrivilegedIPCOperation,
+        channel: FileHandle? = nil
     ) async throws -> ResponseBody {
         let frame = secret.withUnsafeBytes { Data($0) }
         _ = consume secret
         defer { Self.wipe(frame) }
         let responseData: Data
         do {
-            responseData = try await transport.send(frame)
+            responseData = if let channel {
+                try await transport.send(frame, channel: channel)
+            } else {
+                try await transport.send(frame)
+            }
         } catch {
             throw PrivilegedHelperClientError.helperUnavailableOrUntrusted
         }

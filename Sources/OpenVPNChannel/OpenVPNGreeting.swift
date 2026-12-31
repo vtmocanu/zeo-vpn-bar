@@ -7,7 +7,7 @@ import VPNCore
 /// the number to the runner that it has checked and started, and to the app in
 /// its answer. So a greeting with it comes from that runner.
 public struct OpenVPNGreeting: Sendable {
-    public static let numberBytes = 32
+    public static let numberBytes = EngineWireLimits.openVPNNumberBytes
     static let byteCount = 4 + 16 + 16 + numberBytes
 
     private let bytes: [UInt8]

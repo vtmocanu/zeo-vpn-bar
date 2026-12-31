@@ -48,14 +48,13 @@ public final class HelperRequestRouter: @unchecked Sendable {
         healthProvider: HelperHealthProviding,
         coordinator: PrivilegedOperationCoordinating?,
         engineSupervisor: EngineSupervisor?,
-        clientUID: UInt32? = nil
+        clientUID: UInt32? = nil,
+        protocolVersions: [UInt16] = PrivilegedIPCWireContract.supportedProtocolVersions
     ) {
         connection = EngineConnectionToken(uid: clientUID)
         // The helper's supported list is frozen in the wire contract and is a
         // valid non-empty ascending set, so construction cannot fail.
-        self.helperVersions = (try? SupportedProtocolVersions(
-            PrivilegedIPCWireContract.supportedProtocolVersions
-        )) ?? Self.fallbackVersions
+        self.helperVersions = (try? SupportedProtocolVersions(protocolVersions)) ?? Self.fallbackVersions
         self.healthProvider = healthProvider
         self.coordinator = coordinator
         self.engineSupervisor = engineSupervisor
@@ -144,7 +143,7 @@ public final class HelperRequestRouter: @unchecked Sendable {
                 return handleHealth(frame, disposition)
             case .leaseCreate, .leaseQuery, .leaseRemove, .leaseRecover,
                  .lifecycleBeginUnregister, .lifecycleCancelUnregister,
-                 .engineStart, .engineStatus, .engineStop, .engineReconnect:
+                 .engineStart, .engineStartOpenVPN, .engineStatus, .engineStop, .engineReconnect:
                 return handleGated(frame, operation: operation, disposition)
             case .error:
                 // `error` is response-only; it is filtered to `.unknown` on decode.
@@ -225,6 +224,9 @@ public final class HelperRequestRouter: @unchecked Sendable {
         switch operation {
         case .engineStart:
             // A decoded engine.start never arrives as a generic payload.
+            return failure(frame, operation: operation, version: negotiatedVersion, code: .invalidRequest)
+        case .engineStartOpenVPN:
+            // It needs the method that carries a descriptor.
             return failure(frame, operation: operation, version: negotiatedVersion, code: .invalidRequest)
         case .engineStatus:
             return engineStatus(frame, payload)
