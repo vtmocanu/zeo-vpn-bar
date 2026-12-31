@@ -209,6 +209,31 @@ struct WebsiteRequestTests {
         await CheckRun.result(of: try CheckDefinition(kind: .website(WebsiteAddress(typed), expect: .success)), transport: transport, clock: ManualClock()).observation
     }
 
+    /// Asks a server of this test for real, whatever address the check names.
+    private struct RealRequest: CheckTransport {
+        let base = FakeTransport()
+        func connect(to address: IPAddressLiteral, port: UInt16) async -> ConnectOutcome { await base.connect(to: address, port: port) }
+        func query(_ question: DNSQuestion, resolver: IPAddressLiteral) async -> CheckObservation { await base.query(question, resolver: resolver) }
+        func lookUp(_ name: String) -> any HostLookup { base.lookUp(name) }
+        func ask(for site: WebsiteAddress, at _: IPAddressLiteral) async -> AttemptOutcome {
+            guard let host = IPAddressLiteral(rawValue: loopback) else { return .failed }
+            return await WebsiteRequest.run(site, at: host)
+        }
+    }
+
+    @Test("a server that takes the connection and then says nothing has failed at the check's own limit")
+    func silentUntilTheLimit() async throws {
+        let silent = try LocalServer(then: .wait), clock = ManualClock()
+        let check = try CheckDefinition(kind: .website(WebsiteAddress("http://192.0.2.1:\(silent.port)"), expect: .successOrRedirect), timeout: .three)
+        async let result = CheckRun.result(of: check, transport: RealRequest(), clock: clock)
+        while silent.received.isEmpty || clock.pendingSleepers == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        clock.advance(by: .seconds(3))
+        #expect(await result.observation == .timedOut)
+        #expect(await result.verdict == .failed)
+        #expect(await result.elapsed == .seconds(3))
+        #expect(silent.connections == 1 && silent.received.count == 1)
+    }
+
     @Test("a name's addresses are tried until one takes the connection, but none that no check may be sent to")
     func addresses() async throws {
         let transport = FakeTransport(answers: ["192.0.2.1": .refused, "192.0.2.2": .connected, "192.0.2.3": .connected])
