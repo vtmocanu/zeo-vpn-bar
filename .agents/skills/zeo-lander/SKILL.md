@@ -45,7 +45,7 @@ Once, on the final head of a change with code. Each request is one comment on th
 | CodeRabbit | every change with code | `@coderabbitai review` | a review by `coderabbitai[bot]`, comments on lines, one summary comment; about 3 minutes |
 | Greptile | also, if the helper, IPC, routes, DNS, an engine or secrets change | `@greptileai review` | the check runs `Greptile Review` and `Greptile Security`, one comment by `greptile-apps[bot]`; about 3 minutes |
 
-Neither starts by itself: `.coderabbit.yaml` and `greptile.json` switch that off. Each Greptile review uses one of a limited number of free credits. The maintainer agreed in advance to one for each change of the kinds in the table; for any other change, or a second one, ask first. Never turn on paid use. Qodo (`/agentic_review`) did not answer here; leave it out.
+Neither starts by itself: `.coderabbit.yaml` and `greptile.json` switch that off. Each Greptile review uses one of a limited number of free credits. The maintainer agreed in advance to one for each change of the kinds in the table; for any other change, or a second one, ask first. When Greptile says that the free credits are used up, stop asking it and tell the maintainer. Never turn on paid use. Qodo (`/agentic_review`) did not answer here; leave it out.
 
 ## Read the findings
 
