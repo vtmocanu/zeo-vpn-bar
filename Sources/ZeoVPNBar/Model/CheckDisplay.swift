@@ -271,9 +271,10 @@ struct ChecksSummary: Equatable, Sendable {
     /// Nil while there is nothing to count.
     let text: String?
 
+    /// The checks of `hidden` have no row, so they are not counted either.
     @MainActor
-    init(_ model: ChecksModel, scope: CheckDefinition.Scope? = nil) {
-        let checks = scope.map { model.checks(of: $0) } ?? model.checks
+    init(_ model: ChecksModel, scope: CheckDefinition.Scope? = nil, without hidden: Set<ProfileID> = []) {
+        let checks = (scope.map { model.checks(of: $0) } ?? model.checks).filter { check in !hidden.contains { $0 == check.scope.profile } }
         let verdicts = checks.compactMap { model.lastRuns[$0.id]?.result.verdict }
         self.init(
             passed: verdicts.count { $0 == .pass }, failed: verdicts.count { $0 == .failed },

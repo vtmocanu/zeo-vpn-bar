@@ -8,7 +8,7 @@ struct NewerProfileView: View {
     static let kept = "This version does not connect or change it, so that no setting is ignored. "
         + "Its settings, certificate and saved sign-in stay as they are. Update Zeo to use it again."
 
-    static let deletion = "The newer version of Zeo loses this VPN too, with its saved sign-in and its approval of names. "
+    static let deletion = "The newer version of Zeo loses this VPN too, with its saved sign-in, its checks and its approval of names. "
         + "Its certificate file goes once no other VPN here needs a newer version. This cannot be undone."
 
     /// Sanitized for display.

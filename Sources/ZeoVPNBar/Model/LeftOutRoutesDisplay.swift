@@ -1,4 +1,5 @@
 import VPNCore
+import VPNRuntime
 
 /// What a profile's gateway reported at its last connection since the app
 /// started. Kept in memory only.
@@ -81,9 +82,10 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
     }
 
     /// `shown` are routes that keep their row whatever was reported: the ones
-    /// saved as left out when the editor opened.
+    /// saved as left out when the editor opened. The user's own `servers` take
+    /// the place of the reported ones, and are known without a connection.
     init(reported: ReportedNetwork?, shown: Set<IPPrefix>, leftOut: Set<IPPrefix>, added: Set<IPPrefix> = [],
-         usesGatewayRoutes: Bool = true, usesDNS: Bool = true, isAvailable: Bool = Self.isAvailable) {
+         servers: [IPAddressLiteral] = [], usesGatewayRoutes: Bool = true, usesDNS: Bool = true, isAvailable: Bool = Self.isAvailable) {
         // Without the VPN's routes only the ones that are off still count.
         let known = usesGatewayRoutes ? Set(reported?.switchable ?? []) : []
         let off = NetworkPolicy.inAddressOrder(Array(leftOut))
@@ -125,21 +127,22 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
             "Last reported by the VPN."
         }
         var warnings: [String] = []
-        if isAvailable, let reported, !leftOut.isEmpty {
+        let servers = servers.isEmpty ? reported?.dnsServers ?? [] : servers
+        if isAvailable, !leftOut.isEmpty {
             if !known.isEmpty, added.isEmpty, known.allSatisfy({ route in leftOut.contains { $0.contains(route) } }) {
                 warnings.append("All routes shown here are excluded.")
             }
             // Without any name to publish, no DNS server is asked.
-            for server in reported.dnsServers where usesDNS && leftOut.contains(where: { Self.isNeeded($0, by: server) }) {
+            for server in servers where usesDNS && leftOut.contains(where: { Self.isNeeded($0, by: server) }) {
                 warnings.append("The DNS server \(server.rawValue) needs a route that is off. Names of this VPN may then not be found.")
             }
         }
         if isAvailable, !usesGatewayRoutes {
             let left = added.filter { route in !off.contains { $0.contains(route) } }
-            if left.isEmpty {
+            if RouteOverlap.leavesNoRoute(added: added, leftOut: leftOut) {
                 warnings.append(Self.noRoute)
             } else if usesDNS {
-                for server in reported?.dnsServers ?? [] where !Self.addresses(for: server).allSatisfy({ address in left.contains { $0.contains(address) } }) {
+                for server in servers where !Self.addresses(for: server).allSatisfy({ address in left.contains { $0.contains(address) } }) {
                     warnings.append("No route you added leads to the DNS server \(server.rawValue) and the address beside it. Names of this VPN may then not be found.")
                 }
             }

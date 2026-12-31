@@ -214,7 +214,10 @@ struct ProfilesView: View {
             HelperPageView(model: model)
         case .checks:
             if let checks = model.checks {
-                ChecksPageView(model: checks, vpns: model.profiles.map { .init(id: $0.id, name: DisplayText.sanitize($0.displayName)) }) {
+                ChecksPageView(
+                    model: checks, vpns: model.profiles.map { .init(id: $0.id, name: DisplayText.sanitize($0.displayName)) },
+                    newerVPNs: Set(model.newerProfiles.map(\.id))
+                ) {
                     checkForm = $0
                 }
             }

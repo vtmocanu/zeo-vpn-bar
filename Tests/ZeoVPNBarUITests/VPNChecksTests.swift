@@ -343,6 +343,18 @@ struct VPNChecksTests {
         #expect(text(.thisMac) == "1 passed" && text(nil) == "2 passed, 1 failed, 1 skipped")
     }
 
+    @Test("the checks of a VPN that needs a newer version are named in one line and not counted as skipped")
+    func checksOfNewerVPNs() async throws {
+        let rig = await Rig([
+            try ChecksModelTests.check(1), try Self.check(1, every: nil), try Self.check(2, every: nil), try Self.check(3, of: Self.other, every: nil),
+        ])
+        #expect(ChecksSummary(rig.model).text == "3 skipped" && ChecksSummary(rig.model, without: [Self.profile]).text == "1 skipped")
+        #expect(rig.model.note(ofNewerVPNs: []) == nil)
+        #expect(rig.model.note(ofNewerVPNs: [Self.other]) == "1 check belongs to a VPN that needs a newer version of Zeo. It is kept and does not run.")
+        #expect(rig.model.note(ofNewerVPNs: [Self.profile])?.hasPrefix("2 checks belong to a VPN that needs") == true)
+        #expect(rig.model.note(ofNewerVPNs: [Self.profile, Self.other]) == "3 checks belong to VPNs that need a newer version of Zeo. They are kept and do not run.")
+    }
+
     @Test("a round of this Mac that is due goes before the next VPN's")
     func thisMacFirst() async throws {
         let own = try ChecksModelTests.check(1, every: .five), first = try Self.check(1), second = try Self.check(2, of: Self.other)

@@ -167,8 +167,13 @@ public struct RouteOverlap: Equatable, Sendable {
     /// missing or all left out.
     public static func leavesNoRoute(_ policy: NetworkPolicy?) -> Bool {
         guard let policy, !policy.usesGatewayRoutes else { return false }
-        let removed = AddressRange.joined((specialPrefixes + policy.excludedRoutes).map { AddressBlock($0).range })
-        return policy.includedRoutes.allSatisfy { AddressBlock($0).range.subtracting(removed).isEmpty }
+        return leavesNoRoute(added: policy.includedRoutes, leftOut: policy.excludedRoutes)
+    }
+
+    /// The same for the user's routes while they are being edited.
+    public static func leavesNoRoute(added: some Sequence<IPPrefix>, leftOut: some Sequence<IPPrefix>) -> Bool {
+        let removed = AddressRange.joined((specialPrefixes + leftOut).map { AddressBlock($0).range })
+        return added.allSatisfy { AddressBlock($0).range.subtracting(removed).isEmpty }
     }
 
     /// The special-purpose ranges the helper never routes into a tunnel. A

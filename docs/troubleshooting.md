@@ -79,7 +79,7 @@ The Helper page in the main window shows "Paused", the popover shows "Helper: pa
 
 ## A VPN is listed under "Needs a newer version"
 
-A newer version of the app saved this VPN with a setting that this version does not know. The other VPNs work. This one cannot be connected or changed here, so that no setting is ignored, and its settings, certificate and saved sign-in stay as they are. Update the app to use it again. You can delete it here; the newer version then loses it too, with its saved sign-in and its approval of names. Restore from Backup clears its checks and turns its automatic reconnect off, as it does for every VPN. Certificate files that no VPN uses any more are not removed while such a VPN is listed.
+A newer version of the app saved this VPN with a setting that this version does not know. The other VPNs work. This one cannot be connected or changed here, so that no setting is ignored, and its settings, certificate and saved sign-in stay as they are. Update the app to use it again. You can delete it here; the newer version then loses it too, with its saved sign-in, its checks and its approval of names. Restore from Backup clears its checks and turns its automatic reconnect off, as it does for every VPN. Certificate files that no VPN uses any more are not removed while such a VPN is listed.
 
 ## The window says "Your profiles need attention"
 

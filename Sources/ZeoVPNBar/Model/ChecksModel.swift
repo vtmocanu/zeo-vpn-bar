@@ -184,6 +184,16 @@ final class ChecksModel {
         }
     }
 
+    /// Why the checks of `vpns`, which need a newer version, have no row. Nil
+    /// without any.
+    func note(ofNewerVPNs vpns: Set<ProfileID>) -> String? {
+        let theirs = (checks.map(\.scope) + newerChecks.map(\.scope)).compactMap(\.profile).filter(vpns.contains)
+        guard !theirs.isEmpty else { return nil }
+        return (theirs.count == 1 ? "1 check belongs to " : "\(theirs.count) checks belong to ")
+            + (Set(theirs).count == 1 ? "a VPN that needs" : "VPNs that need") + " a newer version of Zeo. "
+            + (theirs.count == 1 ? "It is kept and does not run." : "They are kept and do not run.")
+    }
+
     // MARK: The list
 
     func start() async {

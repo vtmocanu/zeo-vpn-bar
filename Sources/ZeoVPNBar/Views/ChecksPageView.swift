@@ -14,6 +14,8 @@ struct ChecksPageView: View {
     let model: ChecksModel
     /// Every VPN, in the sidebar's order.
     var vpns: [VPN] = []
+    /// The VPNs that only a newer version of Zeo can use.
+    var newerVPNs: Set<ProfileID> = []
     /// Opens the form for a check, or for a new one.
     let openForm: (CheckFormRequest) -> Void
     @State private var confirmingStartOver = false
@@ -66,7 +68,7 @@ struct ChecksPageView: View {
     @ViewBuilder
     private var lists: some View {
         let groups = groups, hasOwn = !model.checks(of: .thisMac).isEmpty || model.newerCount(of: .thisMac) > 0
-        if let summary = ChecksSummary(model).text { Text(verbatim: summary).fontWeight(.medium) }
+        if let summary = ChecksSummary(model, without: newerVPNs).text { Text(verbatim: summary).fontWeight(.medium) }
         ForEach(groups) { vpn in
             let scope = CheckDefinition.Scope.profile(vpn.id)
             group(vpn.name, "only through this VPN", add: { openForm(CheckFormRequest(scope: scope, vpn: vpn.name)) }, scope: scope) {
@@ -80,6 +82,7 @@ struct ChecksPageView: View {
         } else if !hasOwn {
             CheckNote(CheckDisplay.noChecks(newCheckSchedule: model.newCheckSchedule))
         }
+        if let note = model.note(ofNewerVPNs: newerVPNs) { CheckNote(note) }
         if groups.isEmpty, !vpns.isEmpty {
             CheckNote("A VPN can have checks of its own, which use only its tunnel. Add them under Checks when you edit the VPN.")
         }

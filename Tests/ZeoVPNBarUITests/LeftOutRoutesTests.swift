@@ -89,6 +89,34 @@ struct LeftOutRoutesTests {
         #expect(reaches.warnings.isEmpty && reaches.added.map(\.note) == [nil])
     }
 
+    @Test("the user's own DNS servers are known without a connection, and routes that are off count together")
+    func ownServers() async throws {
+        let own = [IPAddressLiteral(rawValue: "192.0.2.53")!]
+        let server = "No route you added leads to the DNS server 192.0.2.53 and the address beside it. Names of this VPN may then not be found."
+        for reported in [nil, reported] {
+            let display = LeftOutRoutesDisplay(reported: reported, shown: [], leftOut: [], added: routes("203.0.113.0/24"), servers: own,
+                                               usesGatewayRoutes: false, isAvailable: true)
+            #expect(display.warnings == [server])
+            let off = LeftOutRoutesDisplay(reported: reported, shown: [], leftOut: routes("192.0.2.0/24"), servers: own, isAvailable: true)
+            #expect(off.warnings == ["The DNS server 192.0.2.53 needs a route that is off. Names of this VPN may then not be found."])
+            #expect(off.source.hasPrefix("Connect once") == (reported == nil))
+        }
+        let halves = LeftOutRoutesDisplay(reported: nil, shown: [], leftOut: routes("198.51.100.0/25", "198.51.100.128/25"),
+                                          added: routes("198.51.100.0/24"), usesGatewayRoutes: false, isAvailable: true)
+        #expect(halves.warnings == [LeftOutRoutesDisplay.noRoute])
+
+        let profile = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        editor.usesGatewayRoutes = false
+        editor.typedRoute = "203.0.113.0/24"
+        editor.addTypedRoute()
+        editor.typedServer = "192.0.2.53"
+        editor.addTypedServer()
+        #expect(editor.fieldErrors.isEmpty && editor.routesDisplay.warnings == (LeftOutRoutesDisplay.isAvailable ? [server] : []))
+    }
+
     @Test("both switches are saved, stay visible, and switching them on again restores the profile exactly as it was")
     func gatewaySwitches() async throws {
         let profile = try UIFixtures.profile(UIFixtures.nameA)

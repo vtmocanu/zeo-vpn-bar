@@ -317,10 +317,8 @@ final class ProfileEditor {
     var routesDisplay: LeftOutRoutesDisplay {
         var reported: ReportedNetwork?
         if case .edit(let id) = mode { reported = model.reportedNetworks[id] }
-        // The servers this profile will use are the ones that need a route.
-        if !draft.dnsServers.isEmpty, let last = reported { reported = .init(routes: last.routes, dnsServers: draft.dnsServers) }
         return .init(reported: reported, shown: savedLeftOutRoutes, leftOut: draft.leftOutRoutes, added: draft.addedRoutes,
-                     usesGatewayRoutes: draft.usesGatewayRoutes, usesDNS: draft.usesGatewayNames || !draft.addedNames.isEmpty)
+                     servers: draft.dnsServers, usesGatewayRoutes: draft.usesGatewayRoutes, usesDNS: draft.usesGatewayNames || !draft.addedNames.isEmpty)
     }
 
     func setCarried(_ carried: Bool, _ route: IPPrefix) {
