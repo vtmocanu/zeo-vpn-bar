@@ -286,6 +286,30 @@ teardown, without attributing its removal. Right after startup recovery no
 fixture row of either family remains, the journal is engine-free v2, and
 defaults and marked rows of both families are unchanged.
 
+### Later local network and silent gateway lane cases (not yet run)
+
+`Scripts/print-privileged-lane-command.sh --route-slice-cases network-local-range`
+and `... network-silent-vpn` each run one case alone (PRD #4 M5 and M6), with the
+stand-in gateway and documentation addresses. Like every root lane they need
+the app's helper off, so no VPN of the app can stay connected meanwhile.
+
+`network-local-range`: a VPN holds `198.51.100.0/24` and `203.0.113.0/24`.
+Then a fixture interface gets an address in the first range. The helper must
+take that route off the tunnel, keep the VPN and the other route, and put the
+route back when the interface is gone. The rule that only private ranges may
+do this is replaced for the documentation range, so this case does not test
+that rule. Whether the kernel then uses the local network is measured, and
+the report must say the same.
+
+`network-silent-vpn`: first a measurement of the interface's count of sent
+packets, for datagrams of another program, with the VPN's program running and
+stopped. Then the agent asks for a new connection as the app does. The gateway
+takes it and does not answer; after about two minutes the runner must try
+again by itself with the first sign-in, and a datagram sent into the tunnel
+must reach the gateway, with the same process, tunnel and routes. It does not
+show that a real gateway still accepts the first sign-in, how the app decides
+that a VPN is frozen, or that data comes back.
+
 ### Left-out routes lane case (not yet run)
 
 `Scripts/print-privileged-lane-command.sh --route-slice-cases network-leave-out`

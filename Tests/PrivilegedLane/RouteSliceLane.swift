@@ -95,6 +95,9 @@ enum RouteSliceLaneGate {
         try BoundCheckPlan.selfTest()
         try LeaveOutTable.selfTest()
         try LeaveOutOutcome.selfTest()
+        try LaterLocalNetwork.selfTest()
+        try TunnelCount.selfTest()
+        try FrozenVPNTiming.selfTest()
 #endif
         // Only a case's own grade ends as clean. Whatever a cleanup throws does not.
         guard routeSliceCleanEnding(RouteSliceMultiFailure.inconclusive)
@@ -753,6 +756,10 @@ enum RouteSliceOptIn {
     case boundCheck
     /// PRD #4 M4: the routes a profile leaves out.
     case leaveOut
+    /// PRD #4 M5: a local network that takes a range of a connected VPN.
+    case localRange
+    /// PRD #4 M6: a VPN whose gateway does not answer any more.
+    case silentVPN
 #endif
 }
 
@@ -849,6 +856,28 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
             }
             try cleanup()
             report("route-slice-cases", "pass", "network-leave-out-and-owned-resource-cleanup")
+            return
+        }
+        if case .localRange? = selection {
+            try run("network-local-range") {
+                try rootRouteSliceMultiJourney(invoking: invoking, source: source, owner: resources, fixture: fixture, runner: runner,
+                    identity: identity, cancellation: cancellation, members: RootRouteSliceMultiCases.localRange) { lane in
+                    try rootRouteSliceLocalRange(lane, cancellation: cancellation)
+                }
+            }
+            try cleanup()
+            report("route-slice-cases", "pass", "network-local-range-and-owned-resource-cleanup")
+            return
+        }
+        if case .silentVPN? = selection {
+            try run("network-silent-vpn") {
+                try rootRouteSliceMultiJourney(invoking: invoking, source: source, owner: resources, fixture: fixture, runner: runner,
+                    identity: identity, cancellation: cancellation, members: RootRouteSliceMultiCases.silentVPN) { lane in
+                    try rootRouteSliceSilentVPN(lane, cancellation: cancellation)
+                }
+            }
+            try cleanup()
+            report("route-slice-cases", "pass", "network-silent-vpn-and-owned-resource-cleanup")
             return
         }
         if case .readiness(let readiness)? = selection {

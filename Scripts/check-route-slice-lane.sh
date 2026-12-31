@@ -42,9 +42,12 @@ expect_refusal "$slice" --route-slice-cases 64 invalid-arguments production-read
 # PRD #53's bound sockets take the same policy.
 expect_refusal "$slice" --route-slice-cases 77 rootRequired network-bound-check --quiescence-policy-stdin
 expect_refusal "$slice" --route-slice-cases 64 invalid-arguments network-bound-check:a
-# PRD #4 M4's left-out routes take none.
-expect_refusal "$slice" --route-slice-cases 77 rootRequired network-leave-out
-expect_refusal "$slice" --route-slice-cases 64 invalid-arguments network-leave-out --quiescence-policy-stdin
+# PRD #4's own cases take none: left-out routes, a later local network and a
+# silent gateway.
+for case in network-leave-out network-local-range network-silent-vpn; do
+    expect_refusal "$slice" --route-slice-cases 77 rootRequired "$case"
+    expect_refusal "$slice" --route-slice-cases 64 invalid-arguments "$case" --quiescence-policy-stdin
+done
 # The policy check runs without root and validates exactly its standard input.
 printf '%s' '{"filters":[],"agents":[]}' | "$slice" --route-slice-cases production-readiness:getaddrinfo --quiescence-policy-check >/dev/null \
     || fail 'The policy check refused a valid policy.'
@@ -114,9 +117,11 @@ runner="$root/DerivedData/Build/Products/Development/ZeoVPNBar.app/Contents/Help
     printed="$("$root/Scripts/print-privileged-lane-command.sh" --route-slice-cases network-bound-check)"
     [[ "$printed" == *'sudo "$lane_bin/ZeoVPNPrivilegedLane" --route-slice-cases network-bound-check --quiescence-policy-stdin'* ]] \
         || fail "The bound-socket printer did not stage its case: $printed"
-    printed="$("$root/Scripts/print-privileged-lane-command.sh" --route-slice-cases network-leave-out)"
-    [[ "$printed" == *'"$lane_bin/ZeoVPNPrivilegedLane" --route-slice-cases network-leave-out' && "$printed" != *policy* ]] \
-        || fail "The left-out routes printer did not stage its case: $printed"
+    for case in network-leave-out network-local-range network-silent-vpn; do
+        printed="$("$root/Scripts/print-privileged-lane-command.sh" --route-slice-cases "$case")"
+        [[ "$printed" == *'"$lane_bin/ZeoVPNPrivilegedLane" --route-slice-cases '"$case" && "$printed" != *policy* ]] \
+            || fail "The printer did not stage $case: $printed"
+    done
     "$root/Scripts/print-privileged-lane-command.sh" --route-slice-cases production-readiness:bindBypass >/dev/null 2>&1 \
         && fail 'The printer accepted an unknown measurement 18 API.'
     printed="$("$root/Scripts/print-privileged-lane-command.sh")"
