@@ -58,9 +58,10 @@ extension NetworkOwnership.Table {
                         && DNSServerRoutes.observe($0.route, in: rows) == .matching
                 }) { continue }
             }
-            // Unscoped rows only, as for the choice of the next hop: neither
-            // the VPN's own connection nor a protection can use another one,
-            // and a virtual machine's network has one for good. An unreadable
+            // Unscoped rows only, as for the choice of the next hop: a
+            // protection cannot use another one, and a virtual machine's
+            // network has one for good. That the VPN's own connection does
+            // not use one either is assumed, not measured. An unreadable
             // table counts as a way.
             if let rows, !rows.contains(where: { !$0.isScoped && $0.isUp && !helperTunnels.contains($0.interfaceIndex) && $0.prefix.contains(address) }) { continue }
             if let first = before[address], first == observer {
