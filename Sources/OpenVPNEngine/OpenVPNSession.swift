@@ -44,7 +44,8 @@ actor OpenVPNSession: EngineSession {
     private let output: AsyncStream<EngineEvent>.Continuation
     private let profile: VPNProfile
     private let attemptID: AttemptID
-    private let lease: EngineLeaseHandle
+    /// Of the latest start.
+    private var lease: EngineLeaseHandle
     private let profiles: ProfileStore
     private let credentials: CredentialStore
     private let lookUp: @Sendable (String) async -> [IPAddressLiteral]
@@ -324,7 +325,7 @@ actor OpenVPNSession: EngineSession {
         let record = try await usableRecord(target.binding)
         guard !isStopping else { return }
         if let keyPassphrase { signIn?.keyPassphrase = try Self.copy(of: keyPassphrase.secret) }
-        lease.beginNextStart()
+        lease = lease.forNextStart()
         try await launch(record, target)
     }
 

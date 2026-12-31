@@ -141,13 +141,18 @@ struct EngineLeaseHandleTests {
         let handle = EngineLeaseHandle(
             profileID: ProfileID(), leaseID: LeaseID(), attemptID: first, capability: try LeaseCapability(copying: bytes), service: service)
         _ = await handle.startOpenVPN(try openVPNParameters(), channel: .nullDevice)
-        handle.beginNextStart()
-        let second = handle.attemptID
-        _ = await handle.startOpenVPN(try openVPNParameters(), channel: .nullDevice)
-        _ = await handle.status()
+        let next = handle.forNextStart(), second = next.attemptID
+        _ = await next.startOpenVPN(try openVPNParameters(), channel: .nullDevice)
+        // Late calls for the first engine never mean the second.
         _ = await handle.stop()
-        #expect(first != second)
-        #expect(service.calls.map(\.attemptID) == [first, second, second, second])
+        _ = await handle.status()
+        _ = await next.stop()
+        #expect(first != second && next.leaseID == handle.leaseID && next.profileID == handle.profileID)
+        #expect(service.calls.map(\.attemptID) == [first, second, first, first, second])
+        #expect(service.calls.allSatisfy(\.capabilityMatches))
+        // The runtime holds the first handle, and releases the lease with it.
+        _ = handle.revoke()
+        guard case .leaseReleased = await next.status() else { Issue.record("the next handle outlived the lease"); return }
     }
 
     @Test

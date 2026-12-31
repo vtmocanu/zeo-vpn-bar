@@ -96,13 +96,22 @@ private final class Runner: @unchecked Sendable {
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         let program = Bundle(for: Runner.self).bundleURL.deletingLastPathComponent().appending(path: "OpenVPNRunner")
         try #require(FileManager.default.isExecutableFile(atPath: program.path), "the program is not built beside its tests")
+        // Ours stay open when all went well; the program's never do. The last
+        // step that can fail is the start of the program.
+        var ours: [Int32] = [], theirs: [Int32] = [], isRunning = false
+        defer { for end in isRunning ? theirs : ours + theirs { close(end) } }
         func pair(_ type: Int32) throws -> [Int32] {
             var ends: [Int32] = [-1, -1]
             try #require(socketpair(AF_UNIX, type, 0, &ends) == 0)
+            ours.append(ends[0])
+            theirs.append(ends[1])
             return ends
         }
         let control = try pair(SOCK_STREAM), packets = try pair(SOCK_DGRAM), channel = try pair(SOCK_STREAM)
         (helper, tunnel, app) = (control[0], packets[0], channel[0])
+        let source = fcntl(helper, F_DUPFD_CLOEXEC, 0)
+        try #require(source >= 0)
+        ours.append(source)
         var actions: posix_spawn_file_actions_t?
         var attributes: posix_spawnattr_t?
         posix_spawn_file_actions_init(&actions)
@@ -121,16 +130,16 @@ private final class Runner: @unchecked Sendable {
             EngineRunnerProtocolContract.socketDescriptor, EngineRunnerProtocolContract.tunnelDescriptor,
             EngineRunnerProtocolContract.channelDescriptor,
         ]
-        let copies = [control[1], packets[1], channel[1]].map { fcntl($0, F_DUPFD, 100) }
-        defer { for end in copies + [control[1], packets[1], channel[1]] { close(end) } }
+        let copies = theirs.map { fcntl($0, F_DUPFD, 100) }
+        theirs += copies.filter { $0 >= 0 }
+        try #require(copies.allSatisfy { $0 >= 0 })
         for (copy, target) in zip(copies, targets) { posix_spawn_file_actions_adddup2(&actions, copy, target) }
         let texts = [program.path, EngineRunnerProtocolContract.tunnelModeArgument, "HOME=\(home.path)", "TMPDIR=\(home.path)"]
         let pointers = texts.map { strdup($0) }
         defer { for pointer in pointers { free(pointer) } }
         try #require(posix_spawn(
             &process, program.path, &actions, &attributes, [pointers[0], pointers[1], nil], [pointers[2], pointers[3], nil]) == 0)
-        let source = dup(helper)
-        try #require(source >= 0)
+        isRunning = true
         Thread.detachNewThread { [self] in listen(to: source) }
     }
 
