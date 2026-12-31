@@ -66,9 +66,6 @@ final class SupervisedEngine: @unchecked Sendable {
         /// this connection alone when it is on a port that is not listed.
         let gateways: ProfileGateways
         let isUnlisted: Bool
-        /// Kept approvals hold for no server or key that the profile no
-        /// longer lists. Without that proof none counts.
-        let approvalsAreNarrowed: Bool
     }
     let dnsSubject: DNSSubject?
     /// The ranges the start request leaves out, for the attempt's whole life:
@@ -210,6 +207,12 @@ final class SupervisedEngine: @unchecked Sendable {
 
     /// What the connection asks for, answered or not.
     var wantedDNS: DNSPilotSubject? { lock.withLock { stage == .up && !stopRequested ? dnsProposalValue?.subject : nil } }
+
+    /// Kept approvals hold for no server or key that the profile no longer
+    /// lists. Without that proof none counts.
+    var approvalsAreNarrowed: Bool { lock.withLock { approvalsAreNarrowedValue } }
+    func recordApprovals(areNarrowed: Bool) { lock.withLock { approvalsAreNarrowedValue = areNarrowed } }
+    private var approvalsAreNarrowedValue = false
 
     /// Since a reconnect, and until the attempt ends.
     var dnsChangedSinceConnect: Bool { lock.withLock { dnsChangedValue } }

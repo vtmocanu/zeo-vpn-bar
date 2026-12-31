@@ -292,6 +292,11 @@ actor OpenConnectSession: EngineSession {
         return true
     }
 
+    func approveNames(_ digest: DNSProposalDigest) async -> EngineCallOutcome<DNSApproveResult> {
+        guard engineStarted, !stopping else { return .leaseReleased }
+        return await lease.approveNames(digest)
+    }
+
     private func stopEngine() async {
         guard engineStarted else { return }
         if let engineStop { await engineStop.value; return }

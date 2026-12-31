@@ -2016,6 +2016,7 @@ struct RouteSliceDNSApprovalTests {
         let rig = try DNSFixture(alsoRendered: ["lab.test"]), lab = try routedMetadata(split: ["lab.test"])
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
         // The first connection named only its own server: its yes is for that one.
+        #expect(approval(rig)?.proposal?.reason == .first)
         #expect(approve(rig, lease, try #require(rig.status(lease)?.network?.dnsProposal)) == .nextConnection)
         try await connectAgain(rig, lease, attempt: 2, launch: 1, host: "backup.example.com", allHosts: both)
         let more = try #require(approval(rig)?.proposal)
@@ -2057,6 +2058,25 @@ struct RouteSliceDNSApprovalTests {
         #expect(approval(rig)?.approvals.map(\.isCurrent) == [true, false])
     }
 
+    @Test("a connection without the profile's list is asked for alone, and takes no approval away")
+    func omittedList() async throws {
+        let rig = try DNSFixture()
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        try await connectAgain(rig, lease, attempt: 2, launch: 1, allHosts: both)
+        #expect(approve(rig, lease, try #require(approval(rig)?.proposal?.digest), attempt: 2) == .nextConnection)
+        try await connectAgain(rig, lease, attempt: 3, launch: 2, host: "third.example.com", allHosts: [])
+        let alone = try #require(approval(rig)?.proposal)
+        #expect(alone.gateways.endpoints.map(\.host) == ["third.example.com"])
+        #expect(approval(rig)?.approvals.map { $0.gateways.endpoints.map(\.host) } == [both])
+        #expect(approve(rig, lease, alone.digest, attempt: 3) == .nextConnection)
+        // Both answers stay, whichever server comes next.
+        for (n, host) in [(4, "backup.example.com"), (5, "third.example.com")] {
+            try await connectAgain(rig, lease, attempt: n, launch: n - 1, host: host, allHosts: [])
+            #expect(await eventually { sliceStatus(rig.fixture, lease, attempt: n)?.network?.dns == .configured } && approval(rig)?.proposal == nil)
+            #expect(approval(rig)?.approvals.count == 2)
+        }
+    }
+
     @Test("a server taken out of the profile loses the yes at the next connect; put back, it asks again")
     func removedServer() async throws {
         let rig = try DNSFixture()
@@ -2065,6 +2085,11 @@ struct RouteSliceDNSApprovalTests {
         #expect(approve(rig, lease, try #require(approval(rig)?.proposal?.digest), attempt: 2) == .nextConnection)
         try await connectAgain(rig, lease, attempt: 3, launch: 2, allHosts: ["vpn.example.com"])
         #expect(approval(rig)?.approvals.first?.gateways.endpoints.map(\.host) == ["vpn.example.com"] && approval(rig)?.proposal == nil)
+        // A start that is refused says nothing about the profile.
+        guard case .failure(.conflict) = rig.fixture.supervisor.start(
+            try startRequest(lease, profile: profileA, attempt: attempt(9), host: "backup.example.com", allHosts: ["backup.example.com"]),
+            connection: rig.fixture.connection, routeSlice: true) else { Issue.record("a second start was admitted"); return }
+        #expect(approval(rig)?.approvals.first?.gateways.endpoints.map(\.host) == ["vpn.example.com"])
         try await connectAgain(rig, lease, attempt: 4, launch: 3, host: "backup.example.com", allHosts: both)
         #expect(approval(rig)?.proposal?.reason == .gateways && rig.store.keys.isEmpty)
         // It cannot be written down: nothing counts in this connection.
@@ -2114,7 +2139,7 @@ struct RouteSliceDNSApprovalTests {
         #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty && sliceStatus(rig.fixture, lease, attempt: 2)?.engineState == .up)
         // The user changes their mind on the same connection: one more connect, not two.
         let again = try #require(approval(rig)?.proposal)
-        #expect(!again.inUse && approve(rig, lease, again.digest, attempt: 2) == .nextConnection)
+        #expect(!again.inUse && again.reason == .takenBack && approve(rig, lease, again.digest, attempt: 2) == .nextConnection)
         try await connectAgain(rig, lease, attempt: 3, launch: 2)
         #expect(await eventually { sliceStatus(rig.fixture, lease, attempt: 3)?.network?.dns == .configured })
     }
@@ -2148,7 +2173,7 @@ struct RouteSliceDNSApprovalTests {
         try await connectAgain(rig, lease, attempt: 2, launch: 1)
         let status = sliceStatus(rig.fixture, lease, attempt: 2)?.network
         #expect(status?.dns == .publicationHeld && status?.dnsHold == .notApproved && status?.dnsProposal != nil && rig.store.keys.isEmpty)
-        #expect(approval(rig)?.approvals.isEmpty == true && approval(rig)?.proposal?.inUse == false)
+        #expect(approval(rig)?.approvals.isEmpty == true && approval(rig)?.proposal?.inUse == false && approval(rig)?.proposal?.reason == .takenBack)
     }
 
     @Test("a new name in the profile waits alone; its own yes brings it with the next connection")

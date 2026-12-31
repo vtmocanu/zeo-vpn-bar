@@ -54,6 +54,7 @@ struct PendingDeletionView: View {
                 ForEach(Array(row.steps.enumerated()), id: \.offset) { _, step in
                     outcome(step.outcome, step.text)
                 }
+                if let rest = row.rest { Text(verbatim: rest) }
             }
             .pageCard()
             if let message = model.profileMessages[row.id] {

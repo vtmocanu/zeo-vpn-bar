@@ -148,7 +148,7 @@ struct PopoverRenderTests {
         let all = [RouteReportDisplay.partlyLocal, AppModel.silentServers, try #require(warning)].joined(separator: "\n")
         let warned: [PopoverRowDisplay] = [
             T.row(.connected(T.attempt), .disconnect, details: address, name: "Work VPN", warning: all),
-            T.row(.connected(T.attempt), .disconnect, details: address, name: name, warning: all),
+            T.row(.connected(T.attempt), .disconnect, details: address, name: name, warning: all, namesWait: true),
             T.row(.disconnected, .connect, name: "Lab"),
         ]
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {

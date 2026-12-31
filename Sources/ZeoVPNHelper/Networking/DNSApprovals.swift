@@ -78,7 +78,8 @@ struct DNSApprovals: Equatable, Sendable {
 
     /// Why `wanted` has to be asked for.
     func reason(for wanted: DNSPilotSubject) -> DNSApprovalResult.Reason {
-        guard case .decided(let approval) = user, !approval.yeses.isEmpty else { return .first }
+        guard case .decided(let approval) = user else { return .first }
+        guard !approval.yeses.isEmpty else { return approval.decision == .takenBack ? .takenBack : .first }
         let same = approval.yeses.contains { $0.isSameList(as: wanted) && Set(wanted.profileDomains).isSubset(of: $0.profileDomains) }
         return same ? .gateways : .settings
     }

@@ -689,7 +689,8 @@ func startRequest(
         ? try EngineClientIdentity(passphrase: SecretBytes(copying: fixturePassphrase), pkcs12: SecretBytes(copying: fixturePKCS12))
         : nil
     let pin = ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!
-    let gateways = try allHosts.map { ProfileGateways(endpoints: try $0.map { try VPNEndpoint(host: $0, port: 443) }, keys: [pin])! }
+    // The connection's own server when none are named; an empty list is not sent.
+    let gateways = ProfileGateways(endpoints: try (allHosts ?? [host]).map { try VPNEndpoint(host: $0, port: 443) }, keys: [pin])
     return try EngineStartRequest(
         profileID: profile,
         leaseID: lease.leaseID,

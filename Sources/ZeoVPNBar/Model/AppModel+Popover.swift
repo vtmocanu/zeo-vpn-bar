@@ -45,7 +45,8 @@ extension AppModel {
                 control: connectControl(for: profile),
                 canRetryCleanup: profileEditingBlock == nil,
                 warning: rowWarning(for: profile),
-                reconnect: reconnect.statuses[profile.id]
+                reconnect: reconnect.statuses[profile.id],
+                namesWait: namesWait(for: profile.id)
             )
         }
     }

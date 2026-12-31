@@ -184,6 +184,17 @@ final class AppModel {
     }
     @ObservationIgnored var certificateNotices: NotificationCenter = .default
 
+    // MARK: Approval of names
+
+    /// What waits and what is kept, for each profile whose page was opened.
+    var namesApprovals: [ProfileID: NamesApprovalState] = [:]
+    @ObservationIgnored var namesApprovalReads: [ProfileID: UInt64] = [:]
+    /// What the app knew when the helper said that names are not proven gone.
+    /// It proves nothing about them, whatever it says.
+    @ObservationIgnored var namesEvidenceAtTakeBack: [ProfileID: NamesEvidence] = [:]
+    /// The connection whose names the user took back: it asks for nothing in the popover.
+    var namesTakenBack: [ProfileID: AttemptID] = [:]
+
     // MARK: Automatic reconnect
 
     @ObservationIgnored private(set) lazy var reconnect = makeReconnectSupervisor()
@@ -352,6 +363,9 @@ final class AppModel {
             adapters: dependencies.adapters,
             clock: dependencies.clock,
             timeouts: dependencies.timeouts,
+            takeBackApproval: { [approvals = dependencies.namesApproval, status = dependencies.helperStatusSource] profileID in
+                await NamesApprovalCleanup.isGone(profileID, approvals: approvals, status: status)
+            },
             // Runs inside a profile runtime: it only enqueues.
             observer: { profileID, state in
                 continuation.yield(.state(profileID, state))

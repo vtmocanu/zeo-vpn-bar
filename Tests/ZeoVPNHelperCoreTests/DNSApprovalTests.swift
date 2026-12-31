@@ -248,7 +248,7 @@ struct DNSApprovalStoreTests {
         for index in 1..<LeaseStore.maximumApprovals {
             #expect(FileManager.default.createFile(atPath: opened.folder + "/approval-501-\(index)", contents: Data()))
         }
-        #expect(try opened.store.writeApproval(approval(subject(otherProfile))) == .unchanged)
+        #expect(try opened.store.writeApproval(approval(subject(otherProfile))) == .full)
         #expect(opened.store.writeApproval(record) == .saved)
         // Another user has room of their own.
         #expect(try opened.store.writeApproval(approval(uid: 502, subject())) == .saved)
@@ -256,7 +256,7 @@ struct DNSApprovalStoreTests {
         let third = try #require(ProfileID(rawValue: "00000000-0000-4000-8000-0000000000c3"))
         func retake(_ id: ProfileID, _ grant: LeaseStore.GrantConcern) -> LeaseStore.TakingBack { opened.store.takeBackApproval(uid: 501, profileID: id, now: now, grant: grant) }
         #expect(retake(profile, .none) == .takenBack && retake(third, .unknown) == .notSaved && retake(third, .named) == .takenBack)
-        #expect(try opened.store.writeApproval(approval(subject(otherProfile))) == .unchanged)
+        #expect(try opened.store.writeApproval(approval(subject(otherProfile))) == .full)
         #expect(opened.read()?.decision == .takenBack && opened.read(third)?.decision == .takenBack)
     }
 
