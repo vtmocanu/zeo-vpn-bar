@@ -1,0 +1,30 @@
+/// What an OpenVPN runner says about its connection beside the fixed events and
+/// exit codes that every runner has. Each note is one fixed diagnostic line, so
+/// it holds no text of a server, and the app reads it back as this type.
+public enum OpenVPNNote: String, CaseIterable, Sendable {
+    /// The server wants to carry all traffic. That is not applied.
+    case allTraffic = "openvpn: the server asks for all traffic"
+    case unreadableRoute = "openvpn: a route of the server could not be read"
+    case otherSettingsLeftOut = "openvpn: proxy or WINS settings were left out"
+    /// AES-CBC is in use. Old, not broken.
+    case oldCipher = "openvpn: the connection uses AES-CBC"
+    case compression = "openvpn: the server may compress"
+
+    // Why it ended.
+    case invalidConfiguration = "openvpn: ended, the settings are not usable"
+    case unreachable = "openvpn: ended, the server cannot be reached"
+    /// Nothing came back. A wrong TLS key looks the same.
+    case noAnswer = "openvpn: ended, the server did not answer"
+    case serverCertificate = "openvpn: ended, the server's certificate was not accepted"
+    case clientCertificate = "openvpn: ended, the client certificate was not accepted"
+    case signInRejected = "openvpn: ended, the sign-in was rejected"
+    case challenge = "openvpn: ended, the server asks for an answer"
+    case noCommonCipher = "openvpn: ended, no common cipher"
+    case serverCompression = "openvpn: ended, the server demands compression"
+    case serverTooOld = "openvpn: ended, the server is too old"
+    case invalidNetworkSettings = "openvpn: ended, the network settings are not valid"
+    case settingsChanged = "openvpn: ended, the network settings changed"
+    case endedByServer = "openvpn: ended by the server"
+    case handshake = "openvpn: ended, the handshake failed"
+    case other = "openvpn: ended for another reason"
+}
