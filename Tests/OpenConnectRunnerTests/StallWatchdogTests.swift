@@ -270,6 +270,8 @@ private func bytesWaiting(_ descriptor: Int32) -> Int32 {
     let returned = done.wait(timeout: .now() + 10)
     #expect(bytesWaiting(sockets.helper) == 0)
     control.tunnelFrames.unlock()
+    // Free now, so the thread ends. The sockets must not be closed before.
+    if returned != .success { done.wait() }
     try #require(returned == .success)
     control.sendLast { nil }
     #expect(bytesWaiting(sockets.helper) == 0)
