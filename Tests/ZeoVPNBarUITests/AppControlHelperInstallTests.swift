@@ -15,6 +15,7 @@ struct AppControlHelperInstallTests {
     nonisolated static let needsApproval = HelperObservation(registration: .requiresApproval, probe: nil)
     nonisolated static let starting = HelperObservation(registration: .enabled, probe: .unreachableOrUntrusted)
     nonisolated static let paused = HelperObservation(registration: .enabled, probe: .healthy(mode: .quiescing, activeLeaseCount: 0))
+    nonisolated static let outdated = HelperObservation(registration: .enabled, probe: .outdated(mode: .active, activeLeaseCount: 2))
     nonisolated static let incompatible = HelperObservation(registration: .enabled, probe: .protocolError(.noCommonProtocolVersion))
 
     /// A model whose status reads come through a ``HeldStatusSource`` and
@@ -77,7 +78,7 @@ struct AppControlHelperInstallTests {
     }
 
     @Test("a state without Install is refused and registers nothing",
-          arguments: [incompatible, HelperObservation(registration: .unknown, probe: nil)])
+          arguments: [incompatible, outdated, HelperObservation(registration: .unknown, probe: nil)])
     func refused(_ observation: HelperObservation) async throws {
         let (rig, _) = try await Self.rig(observation)
         let result = Self.result(await Self.drain(rig.model.controlHelperInstall()).value)
@@ -130,7 +131,7 @@ struct AppControlHelperInstallTests {
         #expect(failed?.message == UIMessage.helperRegistrationFailed.text)
     }
 
-    @Test("terminal states while waiting fail the waiter", arguments: [incompatible, notRegistered])
+    @Test("terminal states while waiting fail the waiter", arguments: [incompatible, outdated, notRegistered])
     func terminalWhileWaiting(_ observation: HelperObservation) async throws {
         let (rig, source) = try await Self.rig()
         source.afterRegister = Self.needsApproval

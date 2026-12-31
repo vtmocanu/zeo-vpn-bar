@@ -59,6 +59,11 @@ struct ProductionNetworkAccessTests {
         try await mac.connect(fixture, lease, profileA, 1, "198.51.100.200", nil)
         let network = try #require(mac.status(fixture, lease, profileA, 1)?.network)
         #expect(network.dns == .publicationHeld && network.installedRouteCount == 1)
+        // The pushed range, and nothing else, on the VPN's own interface.
+        let index = try #require(FakeInterfacePresence.distinctIndex("utun256"))
+        let added = fixture.harness.routes.rows.filter { $0 != QuietMac.defaultRoute }
+        #expect(added.map(\.prefix.rawValue) == ["198.51.100.0/25"] && added.map(\.interfaceIndex) == [index])
+        #expect(fixture.harness.routes.rows.contains(QuietMac.defaultRoute))
         #expect(mac.dnsWrites == 0 && mac.store.keys.isEmpty)
         _ = fixture.stop(lease, profileA, attempt(1))
         #expect(await eventually { (try? fixture.journalEngine(lease)) == .some(nil) })

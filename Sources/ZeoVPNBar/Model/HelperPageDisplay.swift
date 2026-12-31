@@ -61,7 +61,7 @@ struct HelperPageDisplay: Equatable, Sendable {
             (title, sidebar) = ("Not responding", "Not responding")
             // Has the ways to restart it, and what a restart can interrupt.
             body = status.summary
-        case .incompatible:
+        case .incompatible, .outdated:
             (title, sidebar) = ("Incompatible", "Incompatible")
             // Has the ways to start the right one, and what they can interrupt.
             body = status.summary

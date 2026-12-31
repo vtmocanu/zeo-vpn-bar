@@ -95,22 +95,16 @@ struct RouteSliceClientTests {
         #expect(transport.operations == [.negotiate])
     }
 
-    @Test("a helper that cannot start VPNs is incompatible, not ready", arguments: [UInt16(1), 2])
-    func olderHelperIsNotReady(selected: UInt16) async throws {
+    @Test("a helper without the version for a start still gives its health, and is known not to start VPNs",
+          arguments: [UInt16(1), 2, PrivilegedIPCWireContract.routeSliceProtocolVersion])
+    func whatAnOlderHelperCanDo(selected: UInt16) async throws {
         let transport = AnsweringTransport(selected: selected)
         let client = try PrivilegedHelperClient(transport: transport)
-        await #expect(throws: PrivilegedHelperClientError.protocolError(.init(code: .noCommonProtocolVersion, retryable: false))) {
-            _ = try await client.healthForStarting()
-        }
-        #expect(transport.operations == [.negotiate])
-    }
-
-    @Test("a helper that can start VPNs reports its health")
-    func currentHelperIsReady() async throws {
-        let transport = AnsweringTransport(selected: PrivilegedIPCWireContract.routeSliceProtocolVersion)
-        let client = try PrivilegedHelperClient(transport: transport)
+        #expect(await !client.canStartEngines)
+        _ = try await client.negotiate()
         let expected = try activeHealth()
-        #expect(try await client.healthForStarting() == expected)
+        #expect(try await client.health() == expected)
+        #expect(await client.canStartEngines == (selected == PrivilegedIPCWireContract.routeSliceProtocolVersion))
         #expect(transport.operations == [.negotiate, .health])
     }
 }

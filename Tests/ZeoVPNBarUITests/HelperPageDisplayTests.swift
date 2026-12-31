@@ -22,6 +22,7 @@ struct HelperPageDisplayTests {
         .init(status: .paused, tone: .neutral, title: "Paused", actions: [.resumeHelper, .removeHelper]),
         .init(status: .notResponding, tone: .neutral, title: "Not responding", actions: [.openSystemSettings, .checkAgain]),
         .init(status: .incompatible, tone: .neutral, title: "Incompatible", actions: [.openSystemSettings, .checkAgain]),
+        .init(status: .outdated(activeLeaseCount: 1), tone: .neutral, title: "Incompatible", actions: [.openSystemSettings, .checkAgain, .removeHelper]),
         .init(status: .unreachableOrUntrusted, tone: .neutral, title: "Unreachable or untrusted", actions: [.openSystemSettings, .checkAgain]),
         .init(status: .unavailable, tone: .neutral, title: "Unavailable", actions: [.checkAgain]),
         .init(status: .notIncludedInThisBuild, tone: .neutral, title: "Not included in this build", actions: []),

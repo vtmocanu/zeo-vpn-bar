@@ -135,6 +135,20 @@ struct HelperResumeControlTests {
         #expect(!rig.helper.calls.contains("cancel"))
     }
 
+    @Test("an older helper that is paused can be resumed, and removed, from the window and the tool")
+    func resumeAnOlderHelper() async throws {
+        let paused = HelperObservation(registration: .enabled, probe: .outdated(mode: .quiescing, activeLeaseCount: 1))
+        let (rig, _) = try await AppControlHelperInstallTests.rig(paused)
+        #expect(rig.model.helperStatus == .paused)
+        #expect(rig.model.helperStatus.actions == [.resumeHelper, .removeHelper])
+        let result = AppControlHelperInstallTests.result(await Self.resume(rig.model))
+        #expect(result?.outcome == .resumed, "\(String(describing: result))")
+        #expect(rig.helper.calls.contains("cancel"))
+        #expect(HelperStatus.outdated(activeLeaseCount: 1).actions.contains(.removeHelper))
+        #expect(HelperStatus.overlay(.outdated(activeLeaseCount: 1), phase: .needsAttention(.retryLimitReached))
+            == .removalNeedsAttention(.retryLimitReached))
+    }
+
     @Test("resume where the window offers no Resume is refused with the state's own text", arguments: [
         AppControlHelperInstallTests.notRegistered, AppControlHelperInstallTests.needsApproval, AppControlHelperInstallTests.incompatible,
     ])

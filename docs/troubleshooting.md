@@ -75,7 +75,7 @@ Then choose Check Again. On start, the new helper attempts to tear down the VPN 
 
 ## The helper is incompatible
 
-The Helper page shows "Incompatible" when the running helper belongs to another version of the app, for example an earlier one that kept running after an update. Connect is then not available. Turn Zeo VPN Bar off and on in System Settings > General > Login Items & Extensions, or restart the Mac; both can interrupt a VPN that is still connected. Then choose Check Again.
+The Helper page shows "Incompatible" when the running helper belongs to another version of the app, for example an earlier one that kept running after an update. Connect is then not available; Disconnect and Remove Helper still are. Turn Zeo VPN Bar off and on in System Settings > General > Login Items & Extensions, or restart the Mac; both can interrupt a VPN that is still connected. Then choose Check Again.
 
 ## The helper is paused after it was installed again
 

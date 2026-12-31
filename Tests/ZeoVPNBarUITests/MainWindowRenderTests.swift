@@ -153,7 +153,7 @@ struct MainWindowRenderTests {
         let model = try await UIHarness.make(profiles: [profile]).model
         let states: [(String, HelperStatus)] = [
             ("ready", .ready(activeLeaseCount: 1)), ("not-installed", .notInstalled), ("approval", .approvalRequired),
-            ("paused", .paused), ("not-responding", .notResponding), ("incompatible", .incompatible),
+            ("paused", .paused), ("not-responding", .notResponding), ("incompatible", .incompatible), ("outdated", .outdated(activeLeaseCount: 1)),
             ("untrusted", .unreachableOrUntrusted), ("unavailable", .unavailable), ("not-included", .notIncludedInThisBuild),
             ("removing", .removing), ("removal-incomplete", .removalIncomplete(profiles: [profile.id])),
             ("removal-attention", .removalNeedsAttention(.retryLimitReached)),
