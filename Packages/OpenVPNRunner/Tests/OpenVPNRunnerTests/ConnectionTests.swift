@@ -395,6 +395,21 @@ final class ConnectionTests {
         #expect(client.networkReports == 0)
     }
 
+    /// A server that is silent does not use up the time for the next one.
+    @Test func aSilentServerEndsTheRunLongBeforeTheTimeLimit() throws {
+        let server = try TestServer(keys)
+        server.stop()
+        let clock = ContinuousClock.now
+        let client = try Client(keys, server) {
+            $0.connectTimeoutSeconds = 60
+            $0.answerTimeoutSeconds = 1
+        }
+        defer { client.finish() }
+        let end = client.waitForEnd()
+        #expect(end == .noAnswer || end == .unreachable)
+        #expect(ContinuousClock.now - clock < .seconds(20))
+    }
+
     @Test(arguments: [false, true])
     func aStopWinsOverAnInvalidConfiguration(stops: Bool) throws {
         var callbacks = copenvpn_callbacks()

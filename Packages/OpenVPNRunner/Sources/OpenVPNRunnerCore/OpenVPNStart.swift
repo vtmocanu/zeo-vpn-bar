@@ -37,6 +37,8 @@ public struct OpenVPNStart: ~Copyable {
     public var dnsDomains: [DNSDomain] = []
     public var forgetsPassword = false
     public var connectTimeoutSeconds: Int32 = 30
+    /// Shorter, so that the app has time for another server.
+    public var answerTimeoutSeconds: Int32 = 10
     /// For all attempts together after a lost connection, as in the other
     /// runner. Long enough for a change of network.
     public var reconnectTimeoutSeconds: Int32 = 60

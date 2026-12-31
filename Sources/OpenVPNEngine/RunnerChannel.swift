@@ -93,13 +93,6 @@ final class QuestionHolder: @unchecked Sendable {
     }
 }
 
-/// Keeps one secret between two starts of an attempt.
-final class SecretHolder: Sendable {
-    let secret: SecretBytes
-
-    init(_ secret: consuming SecretBytes) { self.secret = secret }
-}
-
 /// Carries the move-only start into the thread that sends it. The keys are
 /// wiped with it.
 final class StartHolder: Sendable {

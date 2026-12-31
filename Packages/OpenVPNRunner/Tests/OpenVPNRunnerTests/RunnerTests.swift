@@ -315,6 +315,28 @@ final class RunnerConnectionTests {
         try Attempt(authority: keys.text("ca.crt"), certificate: keys.text("client.crt"), port: Int(server.port), password: password)
     }
 
+    /// The app may send the same sign-in to the next server only after this.
+    @Test func aSilentServerIsNamedAsOne() throws {
+        let server = try TestServer(keys)
+        server.stop()
+        let program = try Program()
+        defer { program.finish() }
+        try connect(program, attempt(server))
+        let event = try program.event()
+        #expect(try event == note(.noAnswer) || event == note(.unreachable))
+        #expect(try program.event() == .exited(.gatewayUnreachable))
+        #expect(program.exitCode() == 0)
+    }
+
+    @Test func anEarlierAnswerIsNotForgotten() {
+        for end in [OpenVPNConnectionEnd.noAnswer, .unreachable] {
+            #expect(end.inRun(hadAnswer: false, wasUp: false) == end)
+            #expect(end.inRun(hadAnswer: true, wasUp: false) == .serverLost && end.inRun(hadAnswer: true, wasUp: true) == .serverLost)
+        }
+        #expect(OpenVPNConnectionEnd.serverLost.exitCode == .gatewayUnreachable && OpenVPNConnectionEnd.serverLost.note == .serverLost)
+        #expect(OpenVPNConnectionEnd.signInRejected.inRun(hadAnswer: true, wasUp: false) == .signInRejected)
+    }
+
     /// At the start the question goes to the app. When the keys are renewed it
     /// does not, whether or not the app has seen that there was a connection.
     @Test(arguments: [false, true])

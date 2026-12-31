@@ -114,6 +114,8 @@ struct copenvpn_options {
     bool allow_compression;
     /* From the start to the first connection. */
     int connect_timeout_seconds;
+    /* From the start to the first answer of the server. */
+    int answer_timeout_seconds;
     /* From the loss of a connection to the next one, over all attempts. */
     int reconnect_timeout_seconds;
 };

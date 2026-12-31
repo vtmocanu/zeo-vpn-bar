@@ -8,6 +8,8 @@ public enum OpenVPNConnectionEnd: Equatable, Sendable {
     case stopped, invalidConfiguration, unreachable
     /// Nothing came back. A wrong TLS key looks the same from here.
     case noAnswer
+    /// One of the two, after something had come back earlier in the run.
+    case serverLost
     case serverCertificate, clientCertificate, signInRejected, signInNeeded, keyPassphrase, challenge, noCommonCipher, compression
     case serverTooOld, invalidNetworkSettings, settingsChanged, endedByServer, handshake, other
 
@@ -101,7 +103,7 @@ public final class OpenVPNConnection: @unchecked Sendable {
               let configuration = try? ConfigurationWriter.write(request)
         else { return .invalidConfiguration }
         var username = request.username ?? ""
-        let timeouts = (request.connectTimeoutSeconds, request.reconnectTimeoutSeconds)
+        let timeouts = (request.connectTimeoutSeconds, request.reconnectTimeoutSeconds, request.answerTimeoutSeconds)
         let end = configuration.withUnsafeBytes { configuration in
             username.withUTF8 { username in
                 request.password.withOptionalBytes { password in
@@ -119,6 +121,7 @@ public final class OpenVPNConnection: @unchecked Sendable {
                                 options.allow_compression = start.allowsCompression
                                 options.connect_timeout_seconds = timeouts.0
                                 options.reconnect_timeout_seconds = timeouts.1
+                                options.answer_timeout_seconds = timeouts.2
                                 // The library holds only a plain pointer to this object.
                                 return withExtendedLifetime(self) { copenvpn_run(session, &options) }
                             }

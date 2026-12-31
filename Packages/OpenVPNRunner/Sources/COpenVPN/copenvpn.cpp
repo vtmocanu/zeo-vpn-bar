@@ -107,6 +107,7 @@ class Session final : public ClientAPI::OpenVPNClient {
 
         if (stop_requested_) return COPENVPN_END_STOPPED;
         deadline_ = Clock::now() + std::chrono::seconds(options.connect_timeout_seconds);
+        answer_deadline_ = Clock::now() + std::chrono::seconds(options.answer_timeout_seconds);
         const ClientAPI::Status status = connect();
         if (ended_) return end_;
         if (stop_requested_) return COPENVPN_END_STOPPED;
@@ -150,7 +151,9 @@ class Session final : public ClientAPI::OpenVPNClient {
     }
 
     bool end_if_late() {
-        if (connected_ || Clock::now() < deadline_) return false;
+        const auto now = Clock::now();
+        const bool unanswered = is_first_ && !answered_ && now >= answer_deadline_;
+        if (connected_ || (now < deadline_ && !unanswered)) return false;
         end_with(answered_ ? COPENVPN_END_HANDSHAKE
                            : transport_failed_ ? COPENVPN_END_UNREACHABLE : COPENVPN_END_NO_ANSWER);
         return true;
@@ -169,6 +172,7 @@ class Session final : public ClientAPI::OpenVPNClient {
             callbacks_.state(callbacks_.context, COPENVPN_STATE_ANSWERED);
         } else if (event.name == "CONNECTED") {
             connected_ = true;
+            is_first_ = false;
             callbacks_.state(callbacks_.context, COPENVPN_STATE_CONNECTED);
         } else if (event.name == "RECONNECTING") {
             // Also said for each further attempt, which gets no new time.
@@ -336,6 +340,9 @@ class Session final : public ClientAPI::OpenVPNClient {
     copenvpn_end end_ = COPENVPN_END_OTHER;
     bool connected_ = false;
     Clock::time_point deadline_;
+    // For the first connection only.
+    Clock::time_point answer_deadline_;
+    bool is_first_ = true;
     std::chrono::seconds reconnect_timeout_{0};
     // Since the start, or since the last connection was lost.
     bool answered_ = false;

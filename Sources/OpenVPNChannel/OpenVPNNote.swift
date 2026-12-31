@@ -18,6 +18,9 @@ public enum OpenVPNNote: String, CaseIterable, Sendable {
     case unreachable = "openvpn: ended, the server cannot be reached"
     /// Nothing came back. A wrong TLS key looks the same.
     case noAnswer = "openvpn: ended, the server did not answer"
+    /// It did answer before, so it may have got the sign-in. The two above mean
+    /// that nothing came back in the whole run.
+    case serverLost = "openvpn: ended, the server does not answer any more"
     case serverCertificate = "openvpn: ended, the server's certificate was not accepted"
     case clientCertificate = "openvpn: ended, the client certificate was not accepted"
     case signInRejected = "openvpn: ended, the sign-in was rejected"
