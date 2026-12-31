@@ -62,6 +62,10 @@ struct OpenVPNImportDisplay: Equatable, Sendable {
                 notApplied.append("All traffic through the VPN. Zeo sends only the VPN's own networks through it.")
             case .notApplied("net_gateway"):
                 notApplied.append("A very large network that should stay outside the VPN. Zeo sends only the VPN's own networks through it.")
+            case .notApplied("data-ciphers"):
+                notApplied.append("Some of the file's ciphers. Zeo does not use them, and offers the server only the others.")
+            case .notApplied("tls-version-min"):
+                notApplied.append("The file's lowest TLS version, which is older than 1.2. Zeo connects only with TLS 1.2 or newer.")
             case .notApplied(let option): notApplied.append(option)
             case .unknownLeftOut(let line): notApplied.append("Line \(line): an optional setting that Zeo does not know")
             case .passwordFileIgnored: notApplied.append("The username and password in the file. Zeo asks for them.")

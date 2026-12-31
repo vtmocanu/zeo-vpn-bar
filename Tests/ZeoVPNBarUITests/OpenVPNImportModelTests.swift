@@ -218,10 +218,12 @@ struct OpenVPNImportModelTests {
     func warnings() async throws {
         let harness = try await UIHarness.make(openVPN: true)
         let model = OpenVPNImportModel(app: harness.model)
-        await model.open(try write(Self.text("cipher AES-256-CBC", "comp-lzo", "redirect-gateway def1"), in: harness))
+        await model.open(try write(Self.text("cipher AES-256-CBC", "comp-lzo", "redirect-gateway def1",
+                                                 "ncp-ciphers BF-CBC:AES-256-GCM", "tls-version-min 1.0"), in: harness))
         let display = try #require(review(model))
         #expect(display.warnings.filter { $0.contains("old settings") && $0.contains("AES-CBC") && $0.contains("compression") }.count == 1)
         #expect(display.notApplied.contains { $0.hasPrefix("All traffic through the VPN") })
+        #expect(display.notApplied.contains { $0.hasPrefix("Some of the file's ciphers") } && display.notApplied.contains { $0.contains("TLS 1.2 or newer") })
     }
 
     @Test("the networks and names of the file are shown before Save")
