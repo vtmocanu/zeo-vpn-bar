@@ -1,7 +1,7 @@
 /// Steps through the outer structure of DER data. It copies nothing, so it may
 /// look at a private key.
 struct DERReader {
-    static let integer: UInt8 = 0x02, octets: UInt8 = 0x04, identifier: UInt8 = 0x06, sequence: UInt8 = 0x30
+    static let integer: UInt8 = 0x02, bits: UInt8 = 0x03, octets: UInt8 = 0x04, identifier: UInt8 = 0x06, sequence: UInt8 = 0x30
 
     private var rest: Slice<UnsafeRawBufferPointer>
 

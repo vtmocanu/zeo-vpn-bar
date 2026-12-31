@@ -71,9 +71,22 @@ import VPNCore
         #expect(try reasons(["client.crt", "ca.crt"]) == [.invalidKey])
         #expect(try reasons(["client.key"]) == [.invalidCertificate])
         // An intermediate that the file's own authority does not have.
-        #expect(throws: OpenVPNRefusals([OpenVPNRefusal(.intermediateCertificates, option: "pkcs12", line: 5)])) {
-            try withPKCS12(["ca": ImportKeys.shared.get()["ca.crt"]], opened("client.crt", "ca.crt", "sha1.crt", "client.key"))
+        // One with the same name as its issuer can be signed by another key.
+        for other in ["sha1.crt", "next-ca.crt"] {
+            #expect(throws: OpenVPNRefusals([OpenVPNRefusal(.intermediateCertificates, option: "pkcs12", line: 5)])) {
+                try withPKCS12(["ca": ImportKeys.shared.get()["ca.crt"]], opened("client.crt", "ca.crt", other, "client.key"))
+            }
         }
+    }
+
+    @Test func onlyItsOwnKeyMakesACertificateSelfSigned() throws {
+        let keys = try ImportKeys.shared.get()
+        func isSelfSigned(_ name: String) throws -> Bool {
+            let body = keys[name].split(separator: "\n").filter { !$0.hasPrefix("-") }.joined()
+            return try #require(ImportedCertificate(#require(Data(base64Encoded: body)))).isSelfSigned
+        }
+        for name in ["ca.crt", "old-root.crt", "ec.crt"] { #expect(try isSelfSigned(name)) }
+        for name in ["client.crt", "next-ca.crt"] { #expect(try !isSelfSigned(name)) }
     }
 
     @Test func pkcs12IsAFileOfItsOwnAndTheOnlyOne() throws {

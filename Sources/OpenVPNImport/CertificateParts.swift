@@ -45,6 +45,34 @@ struct ImportedCertificate {
         return subject == issuer
     }
 
+    /// Its own key made its signature. Equal names alone do not say so: after a
+    /// change of its key, an authority can sign its new certificate with the
+    /// old one. False for a kind of signature that is not known here.
+    var isSelfSigned: Bool {
+        guard isSelfIssued, let key = SecCertificateCopyKey(certificate) else { return false }
+        return data.withUnsafeBytes { bytes in
+            var outer = DERReader(bytes)
+            guard let content = outer.next(DERReader.sequence) else { return false }
+            let whole = UnsafeRawBufferPointer(rebasing: content)
+            var parts = DERReader(whole)
+            guard let body = parts.next(DERReader.sequence), var algorithm = parts.enter(DERReader.sequence),
+                  let name = algorithm.next(DERReader.identifier), let signature = parts.next(DERReader.bits), signature.first == 0,
+                  let method = Self.signatures.first(where: { name.elementsEqual($0.name) })?.method else { return false }
+            return SecKeyVerifySignature(
+                key, method, Data(whole[..<body.endIndex]) as CFData, Data(signature.dropFirst()) as CFData, nil)
+        }
+    }
+
+    private static let signatures: [(name: [UInt8], method: SecKeyAlgorithm)] = {
+        let rsa: [UInt8] = [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01], curve: [UInt8] = [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04]
+        return [
+            (rsa + [5], .rsaSignatureMessagePKCS1v15SHA1), (rsa + [11], .rsaSignatureMessagePKCS1v15SHA256),
+            (rsa + [12], .rsaSignatureMessagePKCS1v15SHA384), (rsa + [13], .rsaSignatureMessagePKCS1v15SHA512),
+            (curve + [1], .ecdsaSignatureMessageX962SHA1), (curve + [3, 2], .ecdsaSignatureMessageX962SHA256),
+            (curve + [3, 3], .ecdsaSignatureMessageX962SHA384), (curve + [3, 4], .ecdsaSignatureMessageX962SHA512),
+        ]
+    }()
+
     /// Why OpenSSL refuses it at its normal level: an RSA key under 2048 bits,
     /// or a signature with MD5 or SHA-1. The signature of a certificate that
     /// signed itself does not count, because nobody checks it.

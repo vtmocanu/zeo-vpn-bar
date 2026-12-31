@@ -257,7 +257,7 @@ public struct OpenVPNFile: ~Copyable {
         }
         // One that signed itself is never needed by the server.
         let trusted = Set(parts.authority.map(\.data))
-        guard parts.others.allSatisfy({ $0.isSelfIssued || trusted.contains($0.data) }) else {
+        guard parts.others.allSatisfy({ $0.isSelfSigned || trusted.contains($0.data) }) else {
             throw OpenVPNRefusals([OpenVPNRefusal(.intermediateCertificates, option: "pkcs12", line: bundleLine)])
         }
         settings.clientCertificate = parts.certificate?.text
