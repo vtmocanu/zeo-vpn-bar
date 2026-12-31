@@ -1963,6 +1963,8 @@ extension MultiLeaseRig {
         let runner = try #require(await fixture.launchedRunner(index))
         runners[member.lease.leaseID] = runner
         #expect(await eventually { runner.receivedOpenVPNStart != nil })
+        let start = try #require(runner.receivedOpenVPNStart)
+        #expect(start.transport == transport && start.gatewayAddress == member.gateway && start.attemptID == member.attempt)
         runner.push(.tlsConnected)
         runner.push(.up(try metadata(member, v4: v4)))
         #expect(await eventually { [.up, .exited].contains(status(member)?.engineState) })

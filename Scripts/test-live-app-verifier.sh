@@ -349,6 +349,15 @@ for arch in arm64 x86_64; do
         [[ "$(grep -c "hex: \"$hash\"" "$temp_dir/generated/GeneratedRunnerIdentity.swift")" == 1 ]] || fail "the $arch hash of $(basename "$runner") is not there once"
     done
 done
+# The identity counts only under the condition, and the next normal build takes it out of the same file.
+[[ "$(grep -A1 -Fx '#if ZEOVPN_OPENVPN' "$temp_dir/generated/GeneratedRunnerIdentity.swift" | tail -n 1)" == '    static let openVPN: RunnerCodeIdentity? = {' ]] \
+    || fail 'the OpenVPN identity is not under its condition'
+[[ "$(grep -A1 -Fx '#else' "$temp_dir/generated/GeneratedRunnerIdentity.swift" | tail -n 1)" == '    static let openVPN: RunnerCodeIdentity? = nil' ]] \
+    || fail 'an OpenVPN identity is left without its condition'
+env "${generator_env[@]}" "$root/Scripts/generate-runner-identity.sh" generate >/dev/null
+if grep -E 'kind: \.openVPN|#else' "$temp_dir/generated/GeneratedRunnerIdentity.swift" >/dev/null; then fail 'a normal build after an OpenVPN build keeps its identity'; fi
+[[ "$(grep -A1 -Fx '#if ZEOVPN_OPENVPN' "$temp_dir/generated/GeneratedRunnerIdentity.swift" | tail -n 1)" == '#error("'* ]] \
+    || fail 'an OpenVPN build could take the file of a normal one'
 expect_failure 'ZEO_OPENVPN_ENGINE needs the condition ZEOVPN_OPENVPN' \
     env "${openvpn_env[@]}" OTHER_SWIFT_FLAGS=-DZEOVPN_LIVE_XPC "$root/Scripts/generate-runner-identity.sh" generate
 expect_failure 'ZEOVPN_OPENVPN needs ZEO_OPENVPN_ENGINE = YES' \

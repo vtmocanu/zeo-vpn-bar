@@ -257,9 +257,16 @@ generated="${TEMP_DIR:?}/GeneratedRunnerIdentity.swift.partial"
         if [[ "$openvpn" == YES ]]; then
             read_hashes "$openvpn_identifier" "${ZEO_OPENVPN_SIGNED_RUNNER:-}"
             check_written
+            # Under the condition, so that a file left from such a build gives
+            # a normal one nothing.
+            printf '%s\n' '#if ZEOVPN_OPENVPN'
             write_identity openVPN .openVPN
+            printf '%s\n' '#else' '    static let openVPN: RunnerCodeIdentity? = nil' '#endif'
         else
             printf '%s\n' \
+                '#if ZEOVPN_OPENVPN' \
+                '#error("this file is from a build without the OpenVPN runner")' \
+                '#endif' \
                 '    /// This build has no OpenVPN runner, so every start of one is refused.' \
                 '    static let openVPN: RunnerCodeIdentity? = nil'
         fi
