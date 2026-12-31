@@ -186,11 +186,7 @@ actor OpenConnectSession: EngineSession {
                     let includedRoutes = profile.networkPolicyExtension?.includedRoutes ?? []
                     let extraDomains = profile.networkPolicyExtension?.extraDomains ?? []
                     let dnsServers = profile.networkPolicyExtension?.dnsServers ?? []
-                    // A gateway can send a client on to another port. That one
-                    // stands alone, with the key it showed: nil.
-                    let gateways = connectURL.endpoint.flatMap { endpoint in
-                        ProfileGateways(endpoints: profile.endpoints, keys: settings.serverPins).flatMap { $0.covers(endpoint, pin) ? $0 : nil }
-                    }
+                    let gateways = ProfileGateways(endpoints: profile.endpoints, keys: settings.serverPins)
                     #else
                     let excludedRoutes: [IPPrefix] = [], includedRoutes: [IPPrefix] = [], extraDomains: [DNSDomain] = []
                     let dnsServers: [IPAddressLiteral] = [], gateways: ProfileGateways? = nil

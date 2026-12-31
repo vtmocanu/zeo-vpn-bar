@@ -2039,14 +2039,21 @@ struct RouteSliceDNSApprovalTests {
     func unlistedPort() async throws {
         let rig = try DNSFixture()
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
-        try await connectAgain(rig, lease, attempt: 2, launch: 1, host: "vpn.example.com:4443")
+        try await connectAgain(rig, lease, attempt: 2, launch: 1, host: "vpn.example.com:4443", allHosts: both)
         let waiting = try #require(approval(rig)?.proposal)
         let pin = try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "="))
         #expect(waiting.gateways == ProfileGateways(endpoints: [try VPNEndpoint(host: "vpn.example.com", port: 4443)], keys: [pin]))
         #expect(approve(rig, lease, waiting.digest, attempt: 2) == .nextConnection)
-        // It says nothing about the port that the profile lists.
+        // It says nothing about the servers that the profile lists; each asks once.
         try await connectAgain(rig, lease, attempt: 3, launch: 2, allHosts: both)
-        #expect(approval(rig)?.proposal != nil && rig.store.keys.isEmpty)
+        let listed = try #require(approval(rig)?.proposal)
+        #expect(listed.gateways.endpoints.map(\.host) == both && rig.store.keys.isEmpty)
+        #expect(approve(rig, lease, listed.digest, attempt: 3) == .nextConnection)
+        try await connectAgain(rig, lease, attempt: 4, launch: 3, host: "vpn.example.com:4443", allHosts: both)
+        #expect(await eventually { sliceStatus(rig.fixture, lease, attempt: 4)?.network?.dns == .configured } && approval(rig)?.proposal == nil)
+        try await connectAgain(rig, lease, attempt: 5, launch: 4, allHosts: both)
+        #expect(await eventually { sliceStatus(rig.fixture, lease, attempt: 5)?.network?.dns == .configured } && approval(rig)?.proposal == nil)
+        #expect(approval(rig)?.approvals.map(\.isCurrent) == [true, false])
     }
 
     @Test("a server taken out of the profile loses the yes at the next connect; put back, it asks again")

@@ -15,26 +15,39 @@ public struct DNSApproval: Equatable, Sendable {
     public static let maximumYeses = 8
 
     /// One set of DNS servers and names, for all servers and keys that the
-    /// profile listed when the user said yes.
+    /// profile listed when the user said yes; or, for a connection that was
+    /// sent on to a port the profile does not list, for that one and its key.
     public struct Yes: Equatable, Sendable {
         public let servers: [IPAddressLiteral]
         public let domains: [DNSDomain]
         public let profileDomains: [DNSDomain]
         public let gateways: ProfileGateways
+        /// One port that the profile did not list.
+        public let isUnlisted: Bool
         public let approvedAt: Int64
 
         /// Nil for a connection that is not one of `gateways`, no time, or a
         /// subject with names that no connection asked for.
-        public init?(_ subject: DNSPilotSubject, gateways: ProfileGateways, approvedAt: Int64) {
-            guard approvedAt > 0, subject.extraDomains.isEmpty, gateways.covers(subject.endpoint, subject.serverPin) else { return nil }
-            self.init(servers: subject.servers, domains: subject.domains, profileDomains: subject.profileDomains, gateways: gateways, approvedAt: approvedAt)
+        public init?(_ subject: DNSPilotSubject, gateways: ProfileGateways, isUnlisted: Bool = false, approvedAt: Int64) {
+            guard approvedAt > 0, subject.extraDomains.isEmpty, gateways.covers(subject.endpoint, subject.serverPin),
+                  !isUnlisted || gateways.endpoints.count == 1 && gateways.keys.count == 1 else { return nil }
+            self.init(servers: subject.servers, domains: subject.domains, profileDomains: subject.profileDomains, gateways: gateways,
+                      isUnlisted: isUnlisted, approvedAt: approvedAt)
         }
 
-        private init(servers: [IPAddressLiteral], domains: [DNSDomain], profileDomains: [DNSDomain], gateways: ProfileGateways, approvedAt: Int64) {
-            self.servers = servers; self.domains = domains; self.profileDomains = profileDomains; self.gateways = gateways; self.approvedAt = approvedAt
+        private init(servers: [IPAddressLiteral], domains: [DNSDomain], profileDomains: [DNSDomain], gateways: ProfileGateways, isUnlisted: Bool, approvedAt: Int64) {
+            self.servers = servers; self.domains = domains; self.profileDomains = profileDomains; self.gateways = gateways
+            self.isUnlisted = isUnlisted; self.approvedAt = approvedAt
         }
 
-        /// The same DNS servers and names of the gateway: a new yes replaces it.
+        /// Whether a new yes replaces this one: the same list, for what the
+        /// profile lists or for the same unlisted port and key.
+        func isReplaced(by other: Yes) -> Bool {
+            Set(servers) == Set(other.servers) && Set(domains) == Set(other.domains) && isUnlisted == other.isUnlisted
+                && (!isUnlisted || gateways == other.gateways)
+        }
+
+        /// The same DNS servers and names of the gateway.
         public func isSameList(as other: DNSPilotSubject) -> Bool {
             Set(servers) == Set(other.servers) && Set(domains) == Set(other.domains)
         }
@@ -53,14 +66,23 @@ public struct DNSApproval: Equatable, Sendable {
                                    domains: domains, profileDomains: profileDomains)
         }
 
+        /// An unlisted port stays while the profile still admits it. Once it
+        /// is listed itself, it was added later and asks again.
         func narrowed(to current: ProfileGateways) -> Yes? {
-            gateways.narrowed(to: current).map { Yes(servers: servers, domains: domains, profileDomains: profileDomains, gateways: $0, approvedAt: approvedAt) }
+            if isUnlisted {
+                let endpoint = gateways.endpoints[0]
+                return current.admits(endpoint, gateways.keys[0]) && !current.endpoints.contains(endpoint) ? self : nil
+            }
+            return gateways.narrowed(to: current).map {
+                Yes(servers: servers, domains: domains, profileDomains: profileDomains, gateways: $0, isUnlisted: false, approvedAt: approvedAt)
+            }
         }
 
         /// Read back through the subject's own rules, as a connection of the
         /// first server and key.
         init?(_ raw: JSONValue, profileID: ProfileID) {
-            guard case .object(let fields) = raw, Set(fields.keys) == ["approvedAt", "domains", "endpoints", "keys", "profileDomains", "servers"],
+            guard case .object(let fields) = raw, Set(fields.keys) == ["approvedAt", "domains", "endpoints", "keys", "profileDomains", "servers", "unlisted"],
+                  case .bool(let isUnlisted)? = fields["unlisted"],
                   case .number(let timeToken)? = fields["approvedAt"], let time = integerValue(from: timeToken).map(Int64.init),
                   case .array(let rawEndpoints)? = fields["endpoints"], rawEndpoints.count <= ProfileGateways.maximumEndpoints,
                   let keyTexts = DNSPilotSubject.strings(fields["keys"]), let serverTexts = DNSPilotSubject.strings(fields["servers"]),
@@ -80,18 +102,19 @@ public struct DNSApproval: Equatable, Sendable {
                   let gateways = ProfileGateways(endpoints: endpoints, keys: keys),
                   let subject = DNSPilotSubject(profileID: profileID, endpoint: gateways.endpoints[0], serverPin: gateways.keys[0],
                                                 servers: servers, domains: domains, profileDomains: own) else { return nil }
-            self.init(subject, gateways: gateways, approvedAt: time)
+            self.init(subject, gateways: gateways, isUnlisted: isUnlisted, approvedAt: time)
         }
 
         var fields: [String: Any] {
             ["approvedAt": approvedAt, "domains": domains.map(\.rawValue), "keys": gateways.keys.map(\.rawValue),
              "endpoints": gateways.endpoints.map { ["host": $0.host, "port": Int($0.port)] as [String: Any] },
-             "profileDomains": profileDomains.map(\.rawValue), "servers": servers.map(\.rawValue)]
+             "profileDomains": profileDomains.map(\.rawValue), "servers": servers.map(\.rawValue), "unlisted": isUnlisted]
         }
     }
 
     public enum Decision: Equatable, Sendable {
-        /// The newest first, one for each set of servers and names. Empty
+        /// The newest first, one for each set of servers and names and, apart
+        /// from it, for each unlisted port. Empty
         /// when the profile lists none of their servers or keys any more.
         case approved([Yes])
         case takenBack
@@ -115,10 +138,10 @@ public struct DNSApproval: Equatable, Sendable {
 
     public var yeses: [Yes] { if case .approved(let yeses) = decision { yeses } else { [] } }
 
-    /// With one more yes, in place of the one for the same servers and names.
+    /// With one more yes, in place of the one that it replaces.
     /// Nil when there is no room: none is ever dropped for it.
-    public func adding(_ yes: Yes, for subject: DNSPilotSubject) -> DNSApproval? {
-        let kept = yeses.filter { !$0.isSameList(as: subject) }
+    public func adding(_ yes: Yes) -> DNSApproval? {
+        let kept = yeses.filter { !$0.isReplaced(by: yes) }
         guard let next = DNSApproval(uid: uid, profileID: profileID, decidedAt: yes.approvedAt, decision: .approved([yes] + kept)),
               let data = try? next.encoded(), data.count <= Self.maximumBytes else { return nil }
         return next
@@ -144,8 +167,8 @@ public struct DNSApproval: Equatable, Sendable {
         case "approved":
             guard Set(root.keys) == keys.union(["yeses"]), case .array(let raw)? = root["yeses"], raw.count <= maximumYeses else { return nil }
             let yeses = raw.compactMap { Yes($0, profileID: profileID) }
-            // Two for one list would leave it open which one counts.
-            guard yeses.count == raw.count, Set(yeses.map { Set($0.servers.map(\.rawValue) + $0.domains.map(\.rawValue)) }).count == yeses.count else { return nil }
+            // Two of which one replaces the other: it would be open which one counts.
+            guard yeses.count == raw.count, yeses.indices.allSatisfy({ index in !yeses[..<index].contains { $0.isReplaced(by: yeses[index]) } }) else { return nil }
             return DNSApproval(uid: uid, profileID: profileID, decidedAt: time, decision: .approved(yeses))
         case "takenBack":
             guard Set(root.keys) == keys else { return nil }

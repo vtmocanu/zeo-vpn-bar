@@ -108,6 +108,9 @@ func gateways() throws {
     let backup = try VPNEndpoint(host: "backup.example.com", port: 8443), otherKey = try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "B", count: 42) + "A="))
     let all = try #require(ProfileGateways(endpoints: [backup, own], keys: [otherKey, key]))
     #expect(try startRequest(gateways: all).gateways == all)
+    // Another port of a listed host is the profile's too; another host or key is not.
+    let port = try #require(ProfileGateways(endpoints: [VPNEndpoint(host: own.host, port: 4443)], keys: [key]))
+    #expect(try startRequest(gateways: port).gateways == port)
     for bad in [ProfileGateways(endpoints: [backup], keys: [key]), ProfileGateways(endpoints: [own], keys: [otherKey])] {
         #expect(throws: EngineRequestError.invalidGateways) { _ = try startRequest(gateways: #require(bad)) }
     }
