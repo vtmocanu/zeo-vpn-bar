@@ -208,8 +208,12 @@ final class SignInDesk: @unchecked Sendable {
     private let descriptor: Int32
     private let lock = NSLock()
     private var received: [Request] = []
+    private var last = ""
 
     var requests: [Request] { lock.withLock { received } }
+
+    /// Ends the last client's connection for good.
+    func endTheClient() { say("client-kill \(lock.withLock { last }) HALT") }
 
     init(in folder: URL, answer: @escaping (Request) -> Answer) throws {
         let path = Array(folder.appending(path: Self.name).path.utf8)
@@ -254,7 +258,10 @@ final class SignInDesk: @unchecked Sendable {
                 if line.hasPrefix(">CLIENT:ENV,password=") { password = String(line.dropFirst(21)) }
                 guard line == ">CLIENT:ENV,END", !client.isEmpty else { continue }
                 let request = Request(username: username, password: password)
-                lock.withLock { received.append(request) }
+                lock.withLock {
+                    received.append(request)
+                    last = String(client.prefix { $0 != " " })
+                }
                 switch box.answer(request) {
                 case .accept: say("client-auth-nt \(client)")
                 case .wait: break

@@ -59,7 +59,8 @@ final class AttemptSecrets: @unchecked Sendable {
 /// because it is move-only and only ever lent; secrets are reachable only inside
 /// a scoped borrow.
 public struct AttemptCredentials: ~Copyable, @unchecked Sendable {
-    private let box: AttemptSecrets
+    /// Not public: an engine gets at the secrets only through a borrow.
+    let box: AttemptSecrets
     /// What the user was asked for, and what every saved value was saved for.
     /// An engine that reads settings again must not send a value to others.
     public let binding: CredentialBinding

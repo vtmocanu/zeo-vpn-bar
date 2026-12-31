@@ -72,7 +72,7 @@ extension AppModel {
     /// one keeps what it was connected with. Nil in a build that does
     /// not have the profile's engine.
     func noRouteWarning(for profile: VPNProfile) -> String? {
-        (profile.backend == .openConnect || importsOpenVPN) && RouteOverlap.leavesNoRoute(profile.networkPolicyExtension) ? noRoute : nil
+        (profile.backend == .openConnect || importsOpenVPN) && RouteOverlap.leavesNoRoute(profile.networkPolicyExtension) ? Self.noRoute : nil
     }
 
     /// The profiles the popup leaves out now: switched off there, and idle. A

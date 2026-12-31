@@ -79,10 +79,9 @@ enum AppComposition {
         return dependencies
     }
 
-    /// The production graph over the given profile-store location.
-    static func make(
-        profileStorePaths: ProfileStorePaths, credentials: CredentialStore = CredentialStore()
-    ) -> AppDependencies {
+    /// The production graph over the given profile-store location. A test gives
+    /// `credentials`, so that the engines use its Keychain, too.
+    static func make(profileStorePaths: ProfileStorePaths, credentials: CredentialStore = CredentialStore()) -> AppDependencies {
         let client = try? PrivilegedHelperClient(transport: transport())
         let leaseService: any HelperLeaseService = client ?? UnavailableHelperLeaseService()
         #if ZEOVPN_OPENVPN

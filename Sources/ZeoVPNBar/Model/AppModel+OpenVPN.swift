@@ -144,7 +144,7 @@ struct OpenVPNProfileDisplay: Equatable, Sendable {
         username = record?.settings.username?.rawValue
         certificate = record?.settings.clientCertificate.map { _ in
             CertificateCardDisplay(
-                status: .saved, details: details.map { .known($0) } ?? .missing, canReadDetails: false, now: now, calendar: calendar)
+                status: .saved, details: details.map { .known($0) } ?? .missing, now: now, calendar: calendar)
         }
     }
 }

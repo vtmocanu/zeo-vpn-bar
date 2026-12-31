@@ -405,7 +405,8 @@ struct OpenVPNSessionTests {
 
         // Neither the profile's files nor what the page can show has any of it.
         var places = String(describing: world.heard.kinds)
-        for case let file as URL in try #require(FileManager.default.enumerator(at: world.folder, includingPropertiesForKeys: nil)) {
+        let files = try #require(FileManager.default.enumerator(at: world.folder, includingPropertiesForKeys: nil)?.allObjects as? [URL])
+        for file in files {
             places += (try? String(contentsOf: file, encoding: .utf8)) ?? ""
         }
         #expect(places.contains("user.a") && places.contains("Which colour?"))
@@ -563,8 +564,9 @@ struct OpenVPNSessionTests {
         #expect(await eventually { world.helper.starts.count == 1 })
         try await Task.sleep(for: .milliseconds(700))
         #expect(world.heard.kinds.isEmpty)
-        world.helper.say(TestHelper.status(.exited, reason: .gatewayUnreachable))
-        #expect(await eventually { world.heard.kinds == [.failed(.gatewayUnreachable)] })
+        world.helper.say(TestHelper.status(.exited, reason: .gatewayUnreachable, note: .unreachable))
+        // The runner's note is a line of the diagnostics, too.
+        #expect(await eventually { world.heard.kinds.last == .failed(.gatewayUnreachable) && world.heard.kinds.count == 2 })
         await started
 
         // A greeting that comes after the end gets nothing.
