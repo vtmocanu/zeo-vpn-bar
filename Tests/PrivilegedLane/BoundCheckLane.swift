@@ -86,7 +86,7 @@ struct BoundCheckPacket: Hashable {
         let length = Int(bytes[udp + 4]) << 8 | Int(bytes[udp + 5])
         // One whole IPv4 packet that holds just this datagram, and no fragment.
         guard length > 8, bytes.count >= udp + length, Int(bytes[start + 2]) << 8 | Int(bytes[start + 3]) == header + length,
-              bytes[start + 6] & 0x3F == 0, bytes[start + 7] == 0,
+              bytes[start + 6] & 0xBF == 0, bytes[start + 7] == 0,
               let asked = try? NetworkSpikeDNS.question(Data(bytes[(udp + 8)..<(udp + length)])) else { return false }
         return asked.type == 1 && asked.labels.joined(separator: ".") == FixtureCheckQuestion.name
     }
@@ -278,7 +278,7 @@ struct BoundCheckPlan {
         func changed(_ index: Int, _ value: UInt8) -> [UInt8] { var bytes = asked; bytes[index] = value; return bytes }
         let notAnswered = [wholeQuery("n0053005300530054." + FixtureCheckQuestion.domain), wholeQuery(FixtureCheckQuestion.domain),
                            wholeQuery(FixtureCheckQuestion.name, type: 28), wholeQuery(FixtureCheckQuestion.name, port: 4053), Array(asked.dropLast()),
-                           changed(3, 0), changed(3, asked[3] - 1), changed(3, asked[3] + 1), changed(6, 0x20), changed(7, 1)]
+                           changed(3, 0), changed(3, asked[3] - 1), changed(3, asked[3] + 1), changed(6, 0x20), changed(6, 0x80), changed(7, 1)]
         guard read(asked, .raw) == .packet(.init(kind: .query, destination: server, meantFor: server, isAnswered: true)),
               read(changed(6, 0x40), .raw) == read(asked, .raw),
               notAnswered.allSatisfy({ read($0, .raw) == packet(.query, server, meantFor: server) }),
