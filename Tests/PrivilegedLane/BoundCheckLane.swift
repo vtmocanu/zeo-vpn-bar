@@ -143,6 +143,21 @@ struct BoundCheckPlan {
         return grade
     }
 
+    /// The packets to one destination in one tunnel, by kind. A question also
+    /// carries the resolver it was meant for; `grade` judges that, not this.
+    static func counts(_ seen: [BoundCheckSeen: Int], to destination: [UInt8], in tunnel: Int) -> [BoundCheckPacket.Kind: Int] {
+        var counts: [BoundCheckPacket.Kind: Int] = [:]
+        for (key, count) in seen where key.place == .tunnel(tunnel) && key.packet.destination == destination {
+            counts[key.packet.kind, default: 0] += count
+        }
+        return counts
+    }
+
+    /// At least one packet of every kind of socket, the product's and the plain ones.
+    static func hasAll(_ counts: [BoundCheckPacket.Kind: Int]) -> Bool {
+        BoundCheckPacket.Kind.allCases.allSatisfy { $0 == .other || counts[$0] ?? 0 > 0 }
+    }
+
     static func selfTest() throws {
         func ip(_ transport: UInt8, _ destination: [UInt8], port: UInt16, _ body: [UInt8] = []) -> [UInt8] {
             var bytes = [UInt8](repeating: 0, count: 24)
@@ -186,6 +201,22 @@ struct BoundCheckPlan {
               grade(.tunnel(2), .plainUDP, other) == .clean, grade(.tunnel(2), .query, other) == .leak,
               grade(.elsewhere, .named, elsewhere) == .leak, grade(.elsewhere, .query, []) == .leak,
               grade(.elsewhere, .plainUDP, [203, 0, 113, 99]) == .unrelated else { throw GuardFailure.executableUnsafe }
+        // As the capture reads them: a question carries its resolver, the other packets do not.
+        let frames = [ip(17, inside, port: 53, query), ip(17, inside, port: 53, named), ip(6, inside, port: 443),
+                      ip(17, inside, port: BoundCheckProbe.Transport.udp.port), ip(6, inside, port: BoundCheckProbe.Transport.tcp.port)]
+        func seen(_ frames: [[UInt8]], _ place: BoundCheckPlace) -> [BoundCheckSeen: Int] {
+            var seen: [BoundCheckSeen: Int] = [:]
+            for frame in frames {
+                if case .packet(let packet) = read(frame, .raw) { seen[.init(place: place, packet: packet), default: 0] += 1 }
+            }
+            return seen
+        }
+        func isComplete(_ frames: [[UInt8]], _ place: BoundCheckPlace = .tunnel(1), to destination: [UInt8]? = nil) -> Bool {
+            hasAll(counts(seen(frames, place), to: destination ?? inside, in: 1))
+        }
+        guard isComplete(frames), !isComplete(frames, .tunnel(2)), !isComplete(frames, .elsewhere), !isComplete(frames, to: gone),
+              frames.indices.allSatisfy({ left in !isComplete(frames.indices.filter { $0 != left }.map { frames[$0] }) }),
+              counts(seen(frames + [frames[0]], .tunnel(1)), to: inside, in: 1)[.query] == 2 else { throw GuardFailure.executableUnsafe }
     }
 }
 
@@ -425,14 +456,9 @@ func rootRouteSliceBoundCheck(
     }
     /// The packets to one destination in one tunnel, by kind.
     func countsByKind(_ step: String, _ seen: [BoundCheckSeen: Int], _ destination: [UInt8], in tunnel: Int) -> [BoundCheckPacket.Kind: Int] {
-        var counts: [BoundCheckPacket.Kind: Int] = [:]
-        for (key, count) in seen where key.place == .tunnel(tunnel) && key.packet.destination == destination { counts[key.packet.kind] = count }
+        let counts = BoundCheckPlan.counts(seen, to: destination, in: tunnel)
         report(name, "measured", step + "-packets-in-own-tunnel" + BoundCheckPacket.Kind.allCases.map { "-\($0)-\(counts[$0] ?? 0)" }.joined())
         return counts
-    }
-    /// One of every kind of socket, the product's and the plain ones.
-    func hasAll(_ counts: [BoundCheckPacket.Kind: Int]) -> Bool {
-        BoundCheckPacket.Kind.allCases.allSatisfy { $0 == .other || counts[$0] ?? 0 > 0 }
     }
 
     let baseline = try RootRouteSliceMultiEvidence.requireBaseline()
@@ -466,21 +492,18 @@ func rootRouteSliceBoundCheck(
         record(step, try client.order(.close).probes)
         try require(step, seen)
         let counts = countsByKind(step, seen, destination, in: tunnel)
-        guard !isRouted || hasAll(counts) else { throw inconclusive(step + "-tunnel-capture-not-proven") }
+        guard !isRouted || BoundCheckPlan.hasAll(counts) else { throw inconclusive(step + "-tunnel-capture-not-proven") }
     }
     /// Checks and plain sockets that wait for an answer, each seen on its way.
     func begin(_ step: String, _ destination: [UInt8]) throws {
         plan.allow(destination, only: 0)
         try client.order(.startChecks(slot: a, address: text(destination)))
         try client.order(.probe(slot: a, address: text(destination)))
-        func isUnderWay(_ seen: [BoundCheckSeen: Int]) -> Bool {
-            BoundCheckPacket.Kind.allCases.allSatisfy {
-                $0 == .other || seen[.init(place: .tunnel(0), packet: .init(kind: $0, destination: destination))] ?? 0 > 0
-            }
-        }
-        let seen = try capture.watch(settle, until: isUnderWay)
+        let seen = try capture.watch(settle) { BoundCheckPlan.hasAll(BoundCheckPlan.counts($0, to: destination, in: 0)) }
         try require(step + "-before", seen)
-        guard isUnderWay(seen) else { throw inconclusive(step + "-not-under-way") }
+        // Written down first, so that a failure says which kind was missing.
+        let counts = countsByKind(step + "-before", seen, destination, in: 0)
+        guard BoundCheckPlan.hasAll(counts) else { throw inconclusive(step + "-not-under-way") }
     }
     /// A path of an ended period, through the product's own sockets.
     func requireStaleRefused(_ step: String, _ destination: [UInt8]) throws {
