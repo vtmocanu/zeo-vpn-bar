@@ -16,7 +16,7 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
                         networkBeforeKill: ((RootDriverSnapshot, RootDriverConnection) throws -> Void)? = nil,
                         networkAfterKill: ((RootDriverSnapshot) throws -> Void)? = nil,
                         routes: RootRouteSliceCrash? = nil) throws {
-    guard routes == nil || (laneRouteSliceBuild && networkBeforeKill == nil && networkAfterKill == nil) else {
+    guard routes == nil || (networkBeforeKill == nil && networkAfterKill == nil) else {
         throw LaneMessageError.malformedHeader
     }
     try RootPreflight.check()

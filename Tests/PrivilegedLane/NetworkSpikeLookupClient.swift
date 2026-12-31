@@ -140,8 +140,8 @@ func runNetworkSpikeLookupClient() throws {
     let name = request.queryName
     let outcome: NetworkSpikeLookupOutcome
     var started: Int64?, ended: Int64?
+    // dscacheutil is never this role's.
     guard request.method != .dscacheutil else { throw RootNetworkSpikeFailure.protocolViolation }
-    guard networkSpikeClientAccepts(request, routeSliceBuild: laneRouteSliceBuild) else { throw RootNetworkSpikeFailure.protocolViolation }
     do {
         let mode: Int32 = request.method == .getaddrinfo ? 0 : request.method == .multiResolver ? 1 : 2
         let expect: Int32 = request.expectsFixtureAnswer ? 1 : 0
@@ -155,17 +155,6 @@ func runNetworkSpikeLookupClient() throws {
     try LaneMessage(kind: .progress, body: JSONEncoder().encode(NetworkSpikeLookupReply(outcome, startMicroseconds: started,
                                                                                          endMicroseconds: ended))).write(to: 3)
     _ = shutdown(3, SHUT_WR)
-}
-
-/// A route-slice build's client asks only measurement 18's fixture request
-/// and its unmatched control; a normal build's never asks the fixture one.
-/// dscacheutil is never this role's.
-func networkSpikeClientAccepts(_ request: NetworkSpikeLookupRequest, routeSliceBuild: Bool) -> Bool {
-    guard request.method != .dscacheutil else { return false }
-    // Measurement 18's unmatched control: a name outside every match domain,
-    // which no fixture answers, is the route-slice build's one other request.
-    if routeSliceBuild, request.name == .unmatched { return [.getaddrinfo, .multiResolver].contains(request.method) }
-    return request.expectsFixtureAnswer == routeSliceBuild
 }
 
 /// The client closed its channel without a reply. Its standard descriptors go

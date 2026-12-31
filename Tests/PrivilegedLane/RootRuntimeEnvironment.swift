@@ -128,8 +128,7 @@ struct RootRuntimeEnvironment {
     init(runner: URL, files: RootLaneFiles, resources: RootResources) {
         self.init(runner: runner, root: files.path, resources: resources)
     }
-    /// `routeSlice` gives the S7 cases the production route seams. Only a
-    /// route-slice build has them; elsewhere the request is refused.
+    /// `routeSlice` gives the S7 cases the production route seams.
     /// `extraResolvers` (M2 cases only) are documentation addresses the plan
     /// treats as system resolvers ahead of the real ones, so a protection
     /// route can be exercised without touching the machine's DNS.

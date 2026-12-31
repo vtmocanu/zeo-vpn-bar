@@ -234,7 +234,7 @@ jobs:
       - name: Build unsigned universal app
         if: ${{ !cancelled() }}
         run: Scripts/run-checked-tests.py app:build
-      - name: Check that the lanes refuse each other's roles
+      - name: Check the refusals and commands of the lane's cases with routes
         if: ${{ !cancelled() }}
         run: Scripts/run-checked-tests.py privileged:route-slice:self-test
       - name: Test bundle requirement controls

@@ -226,7 +226,7 @@ func rootRouteSliceMultiJourney(
     cancellation: LaneCancellation, members: [RootRouteSliceMember], extraResolvers: [IPAddressLiteral] = [],
     body: (RootRouteSliceMulti) throws -> Void
 ) throws {
-    guard laneRouteSliceBuild, (1...2).contains(members.count), Set(members.map(\.slot)).count == members.count,
+    guard (1...2).contains(members.count), Set(members.map(\.slot)).count == members.count,
           Set(members.map(\.tunnelAddress)).count == members.count else { throw LaneMessageError.malformedHeader }
     try RootPreflight.check()
     let resources = try RootResources()

@@ -22,7 +22,7 @@ struct RootDriverSetup: Codable {
             throw LaneMessageError.malformedHeader
         }
         let setup = try JSONDecoder().decode(Self.self, from: body)
-        guard setup.routeSlice == nil || (setup.routeSlice == true && laneRouteSliceBuild),
+        guard setup.routeSlice == nil || setup.routeSlice == true,
               setup.fixtureDNS == nil || (setup.fixtureDNS == true && setup.routeSlice == true) else { throw LaneMessageError.malformedHeader }
         let prefix = RootLanePaths.directory + "/run."
         guard setup.root.hasPrefix(prefix), setup.root.dropFirst(prefix.count).utf8.count == 6,

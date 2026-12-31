@@ -33,7 +33,7 @@ enum LaneRole: String {
     case liveAgent = "--live-agent"
     case publicPin = "--public-pin"
     case routeStability = "--route-stability-probe"
-    /// The standalone route-slice lane's cases; only a route-slice build accepts it.
+    /// The cases with routes and names.
     case routeSliceCases = "--route-slice-cases"
 
     var requiresRoot: Bool { self == .rootCases || self == .live || self == .helperKillDriver || self == .networkSpikeWorker || self == .networkSpike || self == .networkSpikeVerify || self == .networkSpikeCleanup || self == .routeSliceCases }
@@ -270,7 +270,7 @@ func selfTest() async throws {
         }
     }
     try await control("framing-controls") { try LaneMessage.selfTest() }
-    try await control("route-slice-lane-controls") { try RouteSliceLaneGate.selfTest() }
+    try await control("route-slice-lane-controls") { try RouteSliceLaneControls.selfTest() }
     try await control("framing-cap-controls") { try framingCapControls() }
     try await control("root-cleanup-history-controls") { try RootCleanupHistory.selfTest() }
     try await control("report-controls") { try reportControls() }
@@ -473,10 +473,6 @@ do {
     guard CommandLine.arguments.count >= 2,
           let role = LaneRole(rawValue: CommandLine.arguments[1]) else {
         report("entry", "fail", "invalid-role"); exit(64)
-    }
-    // A route-slice build runs only S7; a normal build never runs it.
-    guard RouteSliceLaneGate.allowed(role, routeSliceBuild: laneRouteSliceBuild) else {
-        report("entry", "fail", laneRouteSliceBuild ? "role-not-in-route-slice-lane" : "route-slice-lane-only"); exit(64)
     }
     var spikeSelection: NetworkSpikeBatchSelection?
     if role == .networkSpike || role == .networkSpikePlan {

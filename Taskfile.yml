@@ -277,21 +277,14 @@ tasks:
       - task: deps:openconnect
       - Scripts/build-privileged-lane.sh
 
-  privileged:route-slice:build:
-    desc: Build the standalone route-slice test lane (PRD #4 S7) into its own path as the desktop user
-    cmds:
-      - task: deps:openconnect
-      - Scripts/build-privileged-lane.sh --route-slice
-
   privileged:route-slice:self-test:
-    desc: Verify the route-slice lane and the normal lane refuse each other's entry roles (run app:build first)
+    desc: Check the refusals, arguments and printed commands of the lane's cases with routes (run app:build first)
     cmds:
       - task: privileged:build
-      - task: privileged:route-slice:build
       - Scripts/check-route-slice-lane.sh
 
   privileged:route-slice:command:
-    desc: Print the route-slice lane staging and run commands without executing sudo
+    desc: Print the staging and run commands of the lane's cases with routes without executing sudo
     cmds:
       - Scripts/print-privileged-lane-command.sh --route-slice-cases
 

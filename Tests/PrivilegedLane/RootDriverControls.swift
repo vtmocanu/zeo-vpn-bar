@@ -22,11 +22,7 @@ func rootDriverControls() throws {
         catch LaneMessageError.malformedHeader {}
     }
     let dnsSetup = try JSONSerialization.data(withJSONObject: fields.merging(["routeSlice": true, "fixtureDNS": true]) { $1 })
-    if laneRouteSliceBuild {
-        guard try RootDriverSetup.decode(dnsSetup).fixtureDNS == true else { throw LaneMessageError.ioFailure }
-    } else {
-        do { _ = try RootDriverSetup.decode(dnsSetup); throw LaneMessageError.ioFailure } catch LaneMessageError.malformedHeader {}
-    }
+    guard try RootDriverSetup.decode(dnsSetup).fixtureDNS == true else { throw LaneMessageError.ioFailure }
     let snapshot = RootDriverSnapshot(p: 123, u: 34000, s: 1, m: 2, t: 256, l: "00000000-0000-4000-8000-000000000009")
     let bytes = try JSONEncoder().encode(snapshot)
     guard bytes.count <= LaneMessageKind.progress.maximumBytes else { throw LaneMessageError.oversized }

@@ -80,7 +80,7 @@ func rootSyntheticJourney(
 ) throws {
     guard certificateMode == nil || certificate,
           !killTunnel || certificateMode != .wrongPassphrase,
-          routes == nil || (certificateMode == nil && !killTunnel && laneRouteSliceBuild),
+          routes == nil || (certificateMode == nil && !killTunnel),
           routes?.receipts == nil || routes?.fixtureDNS == true,
           routes?.statusSampling != true || (!certificate && routes?.observeExchange != nil) else { throw LaneMessageError.malformedHeader }
     try RootPreflight.check()
