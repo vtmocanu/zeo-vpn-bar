@@ -37,6 +37,9 @@ enum NamesCaseOutcome {
         guard grade(RootDNSFailure.store) == .inconclusive, grade(RootDNSFailure.notConfigured) == .caseFailed,
               grade(RootDNSFailure.residue) == .caseFailed, grade(RouteSliceCaseFailure.unavailable) == .inconclusive,
               grade(RootJourneyFailure.engineTeardown) == .caseFailed else { throw GuardFailure.executableUnsafe }
+        for (network, isFree) in [("192.0.2.0/26", false), ("192.0.2.48/28", false), ("192.0.2.56/29", false), ("192.0.2.64/26", true)] {
+            guard let network = IPPrefix(rawValue: network), RootPilotBaseline.isRangeFree([network]) == isFree else { throw GuardFailure.executableUnsafe }
+        }
         func ends(_ error: any Error, clean: Bool = true, left: Bool = false, interrupted: Bool = false) -> String {
             laneFailureLabel(ending(error, isClean: clean, look: { if left { throw RootDNSFailure.residue } }, isInterrupted: { interrupted }))
         }
@@ -63,7 +66,10 @@ enum NamesCaseOutcome {
 func rootRouteSliceNamesCase(_ name: String, owner: RootResources, cancellation: LaneCancellation,
                              _ body: (RootPilotBaseline) throws -> Void) throws {
     let baseline: RootPilotBaseline
-    do { baseline = try RootPilotBaseline() } catch {
+    do {
+        baseline = try RootPilotBaseline()
+        try RootPilotBaseline.requireRangeFree()
+    } catch {
         report(name, "inconclusive", "test-networks-in-use-or-unreadable")
         throw RouteSliceMultiFailure.inconclusive
     }
@@ -78,6 +84,15 @@ func rootRouteSliceNamesCase(_ name: String, owner: RootResources, cancellation:
 }
 
 extension RootPilotBaseline {
+    /// No network that this Mac is attached to shares an address with the
+    /// DNS server, its neighbour or the profile's own route: the helper then
+    /// rightly leaves the route to that network.
+    static func requireRangeFree() throws {
+        guard let attached = SystemNetworkSnapshotReader().attachedSubnets(), isRangeFree(attached) else { throw rootDNSFailure(.baseline) }
+    }
+
+    static func isRangeFree(_ attached: [IPPrefix]) -> Bool { !attached.contains(where: RootDNSEvidence.ownRoute.overlaps) }
+
     /// The second look after a failed case, whose own files are gone: no key,
     /// guard, include or host route, and the network as before.
     func requireGone() throws {

@@ -33,6 +33,9 @@ struct BoundCheckPacket: Hashable {
     let destination: [UInt8]
     /// The resolver a question was meant for.
     var meantFor: [UInt8]?
+    /// Exactly the question that A's gateway answers, receipt included: a whole
+    /// DNS query to port 53. Leaks are judged by the looser look at the name.
+    var isAnswered = false
 
     /// The filter lets through the case's destinations and every packet to
     /// port 53: a question that went to another resolver is known by its name.
@@ -59,7 +62,10 @@ struct BoundCheckPacket: Hashable {
         let header = Int(bytes[start] & 0x0F) * 4
         guard bytes[start] >> 4 == 4, header >= 20, bytes.count >= start + header else { return unknown ?? .unreadable }
         let destination = Array(bytes[(start + 16)..<(start + 20)])
-        if let question { return .packet(Self(kind: question.kind, destination: destination, meantFor: question.resolver)) }
+        if let question {
+            return .packet(Self(kind: question.kind, destination: destination, meantFor: question.resolver,
+                                isAnswered: isAnsweredQuestion(bytes, at: start, header: header)))
+        }
         guard BoundCheckPlan.isCaptured(destination) else { return .unrelated }
         let ports = start + header
         guard bytes.count >= ports + 4 else { return .packet(Self(kind: .other, destination: destination)) }
@@ -72,6 +78,15 @@ struct BoundCheckPacket: Hashable {
         default: kind = .other
         }
         return .packet(Self(kind: kind, destination: destination))
+    }
+
+    private static func isAnsweredQuestion(_ bytes: [UInt8], at start: Int, header: Int) -> Bool {
+        let udp = start + header
+        guard bytes[start + 9] == 17, bytes.count >= udp + 8, bytes[udp + 2] == 0, bytes[udp + 3] == 53 else { return false }
+        let length = Int(bytes[udp + 4]) << 8 | Int(bytes[udp + 5])
+        guard length > 8, bytes.count >= udp + length,
+              let asked = try? NetworkSpikeDNS.question(Data(bytes[(udp + 8)..<(udp + length)])) else { return false }
+        return asked.type == 1 && asked.labels.joined(separator: ".") == FixtureCheckQuestion.name
     }
 
     private static func question(in bytes: [UInt8]) -> (kind: Kind, resolver: [UInt8])? {
@@ -181,9 +196,11 @@ struct BoundCheckPlan {
 
     static func answering(_ ends: [String], isReceipted: Bool, seen: [BoundCheckSeen: Int], server: [UInt8], tunnel: Int) -> Answering {
         // Without an answer that left the gateway, the product has nothing to read.
-        guard isReceipted, counts(seen, to: server, in: tunnel)[.query] ?? 0 > 0 else { return .notProven }
-        // macOS did not say the way, or said another one after the answer.
-        if ["skipped-route-unknown", "skipped-routed-elsewhere"].contains(ends.first) { return .notProven }
+        // The packet has to be the question that the receipt is for.
+        guard isReceipted, seen.contains(where: { $0.key.place == .tunnel(tunnel) && $0.key.packet.destination == server
+            && $0.key.packet.isAnswered && $0.value > 0 }) else { return .notProven }
+        // macOS did not say the way, or said none or another one after the answer.
+        if ["skipped-route-unknown", "skipped-routed-elsewhere", "skipped-no-route"].contains(ends.first) { return .notProven }
         return ends == ["passed"] ? .passed : .failed
     }
 
@@ -248,17 +265,26 @@ struct BoundCheckPlan {
               counts(seen(frames + [frames[0]], .tunnel(1)), to: inside, in: 1)[.query] == 2 else { throw GuardFailure.executableUnsafe }
         // The question that the gateway answers has the receipt before the known label.
         let server: [UInt8] = [198, 51, 100, 20]
-        let asked = ip(17, server, port: 53, FixtureCheckQuestion.name.split(separator: ".").flatMap { label(String($0)) })
-        guard read(asked, .raw) == packet(.query, server, meantFor: server),
+        /// A whole query: `ip` leaves the UDP length and checksum to its body.
+        func wholeQuery(_ name: String, type: UInt8 = 1, port: UInt16 = 53) -> [UInt8] {
+            let dns: [UInt8] = [0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0] + name.split(separator: ".").flatMap { label(String($0)) } + [0, 0, type, 0, 1]
+            return ip(17, server, port: port, [0, UInt8(8 + dns.count), 0, 0] + dns)
+        }
+        let asked = wholeQuery(FixtureCheckQuestion.name)
+        let notAnswered = [wholeQuery("n0053005300530054." + FixtureCheckQuestion.domain), wholeQuery(FixtureCheckQuestion.domain),
+                           wholeQuery(FixtureCheckQuestion.name, type: 28), wholeQuery(FixtureCheckQuestion.name, port: 4053), Array(asked.dropLast())]
+        guard read(asked, .raw) == .packet(.init(kind: .query, destination: server, meantFor: server, isAnswered: true)),
+              notAnswered.allSatisfy({ read($0, .raw) == packet(.query, server, meantFor: server) }),
               server.map(String.init).joined(separator: ".") == FixtureCheckQuestion.server,
               BoundCheckNames.label(BoundCheckNames.query, FixtureCheckQuestion.server) + ".example.test" == FixtureCheckQuestion.domain,
               FixtureDNSReceipt.isNonce(FixtureCheckQuestion.nonce) else { throw GuardFailure.executableUnsafe }
-        func answered(_ end: String, receipt: Bool = true, _ place: BoundCheckPlace = .tunnel(0)) -> Answering {
-            answering([end], isReceipted: receipt, seen: seen([asked], place), server: server, tunnel: 0)
+        func answered(_ end: String, receipt: Bool = true, _ place: BoundCheckPlace = .tunnel(0), _ frames: [[UInt8]]? = nil) -> Answering {
+            answering([end], isReceipted: receipt, seen: seen(frames ?? [asked], place), server: server, tunnel: 0)
         }
         guard answered("passed") == .passed, answered("passed", receipt: false) == .notProven, answered("passed", .tunnel(1)) == .notProven,
               answered("passed", .elsewhere) == .notProven, answered("failed-answered") == .failed, answered("failed-timed-out") == .failed,
-              answered("skipped-route-unknown") == .notProven, answered("skipped-not-connected") == .failed,
+              answered("passed", .tunnel(0), notAnswered) == .notProven,
+              ["skipped-route-unknown", "skipped-routed-elsewhere", "skipped-no-route"].allSatisfy({ answered($0) == .notProven }), answered("skipped-not-connected") == .failed,
               answering([], isReceipted: true, seen: seen([asked], .tunnel(0)), server: server, tunnel: 0) == .failed
         else { throw GuardFailure.executableUnsafe }
         let (away, unknown) = ("skipped-routed-elsewhere", "skipped-route-unknown")
