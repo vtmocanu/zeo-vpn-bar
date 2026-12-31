@@ -146,6 +146,10 @@ struct NamesApprovalCard: View {
             }
             if state.isUnreadable {
                 line(NamesApprovalText.unreadable, StatusColor.warning, NamesApprovalText.checkAgain) { await model.reloadNamesApproval(profile.id) }
+                // The only way out when the helper's own record is damaged.
+                Button(NamesApprovalText.takeBack) { confirmsTakeBack = true }
+                    .disabled(isWorking)
+                    .accessibilityLabel("Take back the approval")
             }
             if state.saysReconnect { Text(verbatim: NamesApprovalText.reconnect).foregroundStyle(StatusColor.warning) }
             if let problem = state.takeBackProblem {
