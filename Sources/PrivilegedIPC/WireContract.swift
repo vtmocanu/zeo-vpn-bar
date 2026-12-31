@@ -24,7 +24,7 @@ public enum PrivilegedIPCWireContract {
     /// could approve a VPN's names in the app (`dns.approval`, `dns.approve`,
     /// `dns.withdraw`, the report's `dns.proposal`), and from 0x7F0C when
     /// `engine.start` and the report gained `usesGatewayNames` and
-    /// `usesGatewayRoutes` (M4), and from 0x7F0E when names could start
+    /// `usesGatewayRoutes` (M4), and from 0x7F0D when names could start
     /// right after the user's yes (`starting` in the answer of `dns.approve`,
     /// `starting` and `lastStart` in the report's `dns`). 0x7F09 was M5 alone and
     /// is in no installed build. Mismatched slice builds so

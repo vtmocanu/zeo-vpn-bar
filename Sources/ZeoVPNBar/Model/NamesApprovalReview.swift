@@ -248,6 +248,7 @@ enum NamesApprovalText {
     static let reconnect = "Reconnect this VPN to use the names."
     static let starting = "Your approval is saved. The names are starting now."
     static let couldNotStart = "The names could not start in this connection. They start with the next one."
+    static let heldByOtherVPN = "The names did not start, because another VPN uses them. Disconnect that VPN, then reconnect this one."
     static let needsNewApproval = "The names did not start, because this VPN needs another approval now. Choose Review… on its page when it asks."
     static let cleaningUp = "The approval is gone. The helper has not confirmed yet that the names are gone too."
     static let takeBackFailed = "The helper did not confirm that the approval is gone."
@@ -288,6 +289,8 @@ enum NamesApprovalText {
         case .ended(.failed), .ended(.held(nil)): couldNotStart + " " + reconnect
         // A reconnect alone would not help: something else has to be approved.
         case .ended(.held(.notApproved)), .ended(.held(.approvalExpired)), .ended(.held(.approvalChanged)): needsNewApproval
+        // While the other VPN is on, a reconnect ends the same way.
+        case .ended(.held(.namesHeld)): heldByOtherVPN
         case .ended(.held(let hold?)): couldNotStart + reason(hold) + " " + reconnect
         case .nextConnection: reconnect
         }
