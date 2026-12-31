@@ -109,7 +109,7 @@ struct RouteSliceSessionTests {
         #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F0A]) == 2)
         #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F0B]) == 2)
         #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F0C]) == 2)
-        #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F0E]) == 2)
+        #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F0D]) == 2)
     }
 
     @Test("a route-slice start refuses beside a live engine of the other kind; slice engines start beside each other, nothing else beside them")

@@ -172,7 +172,7 @@ final class ServerTrust: @unchecked Sendable {
     let options = NWProtocolTLS.Options()
     /// Only on the request's queue.
     private(set) var isRefused = false
-    /// How often the server asked for a certificate of the user and got none.
+    /// How often macOS wanted a certificate of the user for the server and got none. That can be more than once for one connection.
     private(set) var declined = 0
 
     init(host: String, anchors: [SecCertificate], queue: DispatchQueue) {

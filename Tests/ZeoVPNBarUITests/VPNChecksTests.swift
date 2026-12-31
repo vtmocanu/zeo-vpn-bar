@@ -604,6 +604,30 @@ struct VPNChecksTests {
         #expect(next.model.checks?.checks == [kept])
     }
 
+    @Test("without a profile file no check goes; with it again they are used, and those of a VPN deleted then still go")
+    func missingProfileFile() async throws {
+        let (first, last) = (try UIFixtures.profile("Profile A"), try UIFixtures.profile("Profile B"))
+        let h = try await UIHarness.make(profiles: [first, last])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let all = [try ChecksModelTests.check(1), try Self.check(2, of: first.id), try Self.check(3, of: last.id)]
+        try await CheckStore(paths: h.paths).save(all)
+        let file = h.paths.storeDirectory.appendingPathComponent("profiles.json"), saved = try Data(contentsOf: file)
+
+        try FileManager.default.removeItem(at: file)
+        let without = await h.restarted()
+        #expect(without.model.storeStatus == .ready && without.model.profiles.isEmpty && without.model.checks?.checks == all)
+
+        try saved.write(to: file)
+        let back = await without.restarted()
+        let checks = try #require(back.model.checks)
+        #expect(back.model.profiles.count == 2 && checks.checks == all)
+        await back.model.deleteProfile(first.id)
+        #expect(checks.checks == [all[0], all[2]])
+        // The last VPN leaves a file without any, which is not a missing one.
+        await back.model.deleteProfile(last.id)
+        #expect(checks.checks == [all[0]])
+    }
+
     /// `count` checks that only a newer version can run.
     private static func newer(_ count: Int, of profile: ProfileID?) -> [String] {
         (0..<count).map { _ in

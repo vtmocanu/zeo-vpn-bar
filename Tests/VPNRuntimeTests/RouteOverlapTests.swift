@@ -58,7 +58,8 @@ struct RouteOverlapTests {
         // Another VPN has one.
         #expect(try #require(try vpn(a, wide, skipped: [.owned(net(wide[0]), by: b)]).publicShare).percent == 4)
         // More was skipped than listed.
-        #expect(try #require(try vpn(a, wide, overflow: 3).publicShare) == (5, false))
+        let full = (0..<Report.maximumSkipped).map { skip("192.0.2.\($0)/32", .overCap) }
+        #expect(try #require(try vpn(a, wide, skipped: full, overflow: 3).publicShare) == (5, false))
         // No route is applied.
         #expect(try vpn(a, wide, failure: .deadline).publicShare == nil)
         #expect(try vpn(a, wide, truncated: .routePrefixes).publicShare == nil)

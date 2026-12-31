@@ -184,7 +184,8 @@ struct QuitConfirmationTests {
         #expect(h.model.quitFromAppMenu(questionIsCovered: false))
         #expect(await eventually { host.layoutSubtreeIfNeeded(); return host.fittingSize.height > before + 40 && !field.isEnabled })
         h.model.asksToQuit = false
-        #expect(await eventually { host.layoutSubtreeIfNeeded(); return host.fittingSize.height == before && field.currentEditor() != nil })
+        let isBack = await eventually { host.layoutSubtreeIfNeeded(); return host.fittingSize.height == before && field.currentEditor() != nil }
+        #expect(isBack, "height \(host.fittingSize.height), was \(before); field enabled \(field.isEnabled), edited \(field.currentEditor() != nil), shown \(field.window != nil); key \(window.isKeyWindow)")
         #expect(editor.typedName == "Lab" && h.model.hasUnsavedChanges)
 
         // As after a save that ends while the question is open.
