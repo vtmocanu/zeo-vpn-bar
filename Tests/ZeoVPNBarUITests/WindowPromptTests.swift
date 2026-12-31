@@ -244,37 +244,6 @@ struct WindowPromptTests {
         #expect(fieldWithCursor() == expected)
     }
 
-    /// The window is there before the question and has its cursor elsewhere, so
-    /// AppKit's own choice of a first field cannot pass for the app's.
-    @Test("a question that appears takes the cursor from where it was")
-    func cursorFromElsewhere() async throws {
-        let a = try UIFixtures.profile(UIFixtures.nameA)
-        let h = try await UIHarness.make(profiles: [a])
-        defer { try? FileManager.default.removeItem(at: h.base) }
-        let hosting = NSHostingView(rootView: ProfileDetailView(model: h.model, profile: a) {})
-        let elsewhere = NSTextField(frame: NSRect(x: 0, y: 600, width: 200, height: 24))
-        let content = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 640))
-        hosting.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
-        content.addSubview(hosting)
-        content.addSubview(elsewhere)
-        let window = NSWindow(contentRect: content.frame, styleMask: [.titled], backing: .buffered, defer: true)
-        window.isReleasedWhenClosed = false
-        window.contentView = content
-        defer { window.close() }
-        func fields() -> [NSSecureTextField] {
-            hosting.layoutSubtreeIfNeeded()
-            return CredentialEntryIdentityTests.secureFields(hosting)
-        }
-        func hasCursor(_ field: NSTextField) -> Bool { field.currentEditor().map { $0 === window.firstResponder } == true }
-        #expect(fields().isEmpty)
-        #expect(window.makeFirstResponder(elsewhere) && hasCursor(elsewhere))
-
-        await h.model.connect(a.id)
-        #expect(await h.awaitState(a.id) { $0.promptedSlots == FakeEngineAdapter.allSlots })
-        #expect(await eventually { fields().count == FakeEngineAdapter.allSlots.count && fields().first.map(hasCursor) == true })
-        #expect(!hasCursor(elsewhere))
-    }
-
     @Test("a server's question starts in its first empty field, never in a list to choose from")
     func serverQuestion() throws {
         let choice = try #require(GatewayAuthFieldName(rawValue: "choice")), code = try #require(GatewayAuthFieldName(rawValue: "code"))

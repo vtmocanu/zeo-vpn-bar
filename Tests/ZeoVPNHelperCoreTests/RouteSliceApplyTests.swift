@@ -1231,7 +1231,8 @@ struct RouteSliceScopedDNSTests {
     @Test("connected inside a local network of another kind: the VPN has its route, and its DNS server is used")
     func otherLocalNetworkAtConnect() async throws {
         let rig = try DNSFixture(routeCheckInterval: .milliseconds(100))
-        try rig.activate()
+        // An approved VPN proves its server's neighbour in its own tunnel; a declared one is held in any local network.
+        try rig.grant()
         let routes = rig.fixture.harness.routes, snapshot = rig.fixture.harness.snapshot, wide = prefix("198.0.0.0/8")
         routes.place(KernelRoute(prefix: wide, gateway: .link(index: 5), interfaceIndex: 5, flags: UInt32(RTF_UP)))
         snapshot.lock.withLock { snapshot.lans = [wide] }
