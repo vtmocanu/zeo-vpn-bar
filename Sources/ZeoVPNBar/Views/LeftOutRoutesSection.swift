@@ -37,7 +37,18 @@ struct LeftOutRoutesSection: View {
                     .foregroundStyle(StatusColor.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if editor.routesNeedNewConnection { EditorNote("Disconnect and connect again to apply changes.") }
+            if LeftOutRoutesDisplay.isAvailable {
+                EditorNote(LeftOutRoutesDisplay.localNetworks)
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle(LeftOutRoutesDisplay.everything, isOn: .constant(false))
+                        .toggleStyle(.checkbox)
+                        .disabled(true)
+                        .accessibilityHint(Text(verbatim: LeftOutRoutesDisplay.everythingPlanned))
+                    EditorNote(LeftOutRoutesDisplay.everythingPlanned)
+                }
+                .padding(.top, 8)
+            }
+            if let note = LeftOutRoutesDisplay.applies(whileConnected: editor.routesNeedNewConnection) { EditorNote(note) }
         }
     }
 
