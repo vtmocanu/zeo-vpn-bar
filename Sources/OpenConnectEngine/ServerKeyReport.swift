@@ -22,10 +22,15 @@ public struct ServerKeyReport: Equatable, Sendable {
     public let notBefore: Date
     public let notAfter: Date
     public let opinion: SystemOpinion
+    /// `trusted`, but not by an issuer that came with macOS: only by an issuer
+    /// or certificate that the user or a company added to this Mac. For the
+    /// text only; it changes nothing that the app offers. False also when that
+    /// could not be found out.
+    public let needsAddedTrust: Bool
 
     public init(
         endpoint: VPNEndpoint, pin: ServerPin, subject: String?, issuer: String?,
-        notBefore: Date, notAfter: Date, opinion: SystemOpinion
+        notBefore: Date, notAfter: Date, opinion: SystemOpinion, needsAddedTrust: Bool = false
     ) {
         self.endpoint = endpoint
         self.pin = pin
@@ -34,35 +39,93 @@ public struct ServerKeyReport: Equatable, Sendable {
         self.notBefore = notBefore
         self.notAfter = notAfter
         self.opinion = opinion
+        self.needsAddedTrust = opinion == .trusted && needsAddedTrust
     }
 
     /// Nil when this app or macOS cannot read the first certificate, or its key
     /// is not the one that `sighting` names: what is shown must be what gets
     /// trusted.
-    /// `anchors` replaces the system's, for tests.
-    init?(endpoint: VPNEndpoint, sighting: ServerKeySighting, anchors: [SecCertificate]? = nil) {
+    /// `anchors` replaces everything this Mac trusts, and `builtInAnchors` what
+    /// came with macOS, for tests.
+    init?(
+        endpoint: VPNEndpoint, sighting: ServerKeySighting, anchors: [SecCertificate]? = nil,
+        builtInAnchors: () -> [SecCertificate]? = Self.anchorsOfMacOS
+    ) {
         guard let leaf = sighting.certificates.first, let certificate = ServerCertificate(der: leaf),
               certificate.pin == sighting.pin,
               SecCertificateCreateWithData(nil, Data(leaf) as CFData) != nil
         else { return nil }
-        let opinion: SystemOpinion = sighting.chainOmitted ? .notChecked
-            : Self.isTrusted(sighting.certificates, host: endpoint.host, anchors: anchors) ? .trusted : .notTrusted
+        // One date for both checks, so that only the issuers differ.
+        let now = Date()
+        func evaluate(_ anchors: [SecCertificate]?) -> Evaluation? {
+            Self.evaluate(sighting.certificates, host: endpoint.host, at: now, anchors: anchors)
+        }
+        let whole = sighting.chainOmitted ? nil : evaluate(anchors)
+        let opinion: SystemOpinion = sighting.chainOmitted ? .notChecked : whole?.isTrusted == true ? .trusted : .notTrusted
+        let needsAddedTrust = Self.needsAddedTrust(whole, builtIn: builtInAnchors, alone: evaluate)
         self.init(endpoint: endpoint, pin: sighting.pin, subject: certificate.subject, issuer: certificate.issuer,
-                  notBefore: certificate.notBefore, notAfter: certificate.notAfter, opinion: opinion)
+                  notBefore: certificate.notBefore, notAfter: certificate.notAfter, opinion: opinion,
+                  needsAddedTrust: needsAddedTrust)
     }
 
-    /// The system's TLS policy for `host`, without network access. The first
-    /// certificate is the server's, the others only help to build the chain.
-    private static func isTrusted(_ chain: [[UInt8]], host: String, anchors: [SecCertificate]?) -> Bool {
+    /// The issuers that came with macOS, without those added to this Mac.
+    private static func anchorsOfMacOS() -> [SecCertificate]? {
+        var found: CFArray?
+        guard SecTrustSettingsCopyCertificates(.system, &found) == errSecSuccess,
+              let anchors = found as? [SecCertificate], !anchors.isEmpty
+        else { return nil }
+        return anchors
+    }
+
+    /// The system's TLS policy for `host` at `date`, without network access. The
+    /// first certificate is the server's, the others only help to build the
+    /// chain. Nil is a check that was not made.
+    private static func evaluate(
+        _ chain: [[UInt8]], host: String, at date: Date, anchors: [SecCertificate]?
+    ) -> Evaluation? {
         let certificates = chain.compactMap { SecCertificateCreateWithData(nil, Data($0) as CFData) }
-        guard certificates.count == chain.count else { return false }
+        guard certificates.count == chain.count else { return nil }
         var trust: SecTrust?
         let policy = SecPolicyCreateSSL(true, host as CFString)
         guard SecTrustCreateWithCertificates(certificates as CFArray, policy, &trust) == errSecSuccess, let trust,
-              SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess
+              SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess,
+              SecTrustSetVerifyDate(trust, date as CFDate) == errSecSuccess
+        else { return nil }
+        if let anchors {
+            guard SecTrustSetAnchorCertificates(trust, anchors as CFArray) == errSecSuccess,
+                  SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess
+            else { return nil }
+        }
+        // The answer is false also when macOS could not evaluate at all, and
+        // reading the result can evaluate again. Only if both agree does the
+        // check count.
+        let isTrusted = SecTrustEvaluateWithError(trust, nil)
+        var result = SecTrustResultType.invalid
+        guard SecTrustGetTrustResult(trust, &result) == errSecSuccess, result != .invalid, result != .otherError,
+              isTrusted == (result == .proceed || result == .unspecified)
+        else { return nil }
+        let used = SecTrustCopyCertificateChain(trust) as? [SecCertificate]
+        return Evaluation(isTrusted: isTrusted, end: used?.last.map { SecCertificateCopyData($0) as Data })
+    }
+
+    /// Two things together show it: the trusted chain ends at a certificate
+    /// that did not come with macOS, and `alone`, a check with only those that
+    /// did, was made and gives no trust. Neither closure is called without a
+    /// trusted chain.
+    static func needsAddedTrust(
+        _ whole: Evaluation?, builtIn: () -> [SecCertificate]?, alone: ([SecCertificate]) -> Evaluation?
+    ) -> Bool {
+        guard let whole, whole.isTrusted, let end = whole.end, let anchors = builtIn(),
+              !anchors.contains(where: { SecCertificateCopyData($0) as Data == end }),
+              let restricted = alone(anchors)
         else { return false }
-        if let anchors, SecTrustSetAnchorCertificates(trust, anchors as CFArray) != errSecSuccess { return false }
-        return SecTrustEvaluateWithError(trust, nil)
+        return !restricted.isTrusted
+    }
+
+    struct Evaluation {
+        let isTrusted: Bool
+        /// The last certificate of the chain that macOS built.
+        let end: Data?
     }
 }
 

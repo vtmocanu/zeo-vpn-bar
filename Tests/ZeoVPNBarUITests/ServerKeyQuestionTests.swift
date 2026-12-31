@@ -35,11 +35,12 @@ struct ServerKeyQuestionTests {
 
     nonisolated private static func report(
         _ endpoint: VPNEndpoint, _ opinion: ServerKeyReport.SystemOpinion, subject: String? = "vpn.example.com",
-        issuer: String = "Example Issuing CA"
+        issuer: String = "Example Issuing CA", needsAddedTrust: Bool = false
     ) -> ServerKeyReport {
         ServerKeyReport(endpoint: endpoint, pin: ServerPin(rawValue: "pin-sha256:" + String(repeating: "B", count: 42) + "A=")!,
                         subject: subject, issuer: issuer, notBefore: Date(timeIntervalSince1970: 1_790_000_000),
-                        notAfter: Date(timeIntervalSince1970: 1_820_000_000), opinion: opinion)
+                        notAfter: Date(timeIntervalSince1970: 1_820_000_000), opinion: opinion,
+                        needsAddedTrust: needsAddedTrust)
     }
 
     private static func harness(_ server: Server, profiles: [VPNProfile] = []) async throws -> UIHarness {
@@ -267,6 +268,22 @@ struct ServerKeyQuestionTests {
         #expect(question(nil).needsComparison)
     }
 
+    /// The way to approve stays the same; only the text says more.
+    @Test("trust that only an added issuer gives is named, and offers what trust offers")
+    func addedIssuer() throws {
+        let endpoint = try VPNEndpoint(host: "vpn.example.com", port: 443)
+        func question(_ opinion: ServerKeyReport.SystemOpinion, added: Bool) -> ServerKeyQuestion {
+            ServerKeyQuestion(report: Self.report(endpoint, opinion, needsAddedTrust: added), purpose: .save)
+        }
+        #expect(question(.trusted, added: false).opinion == "macOS trusts this certificate for vpn.example.com.")
+        #expect(question(.trusted, added: true).opinion == "macOS trusts this certificate for vpn.example.com, "
+            + "but only because of an issuer or certificate that was added to this Mac.")
+        #expect(!question(.trusted, added: true).needsComparison)
+        for opinion in [ServerKeyReport.SystemOpinion.notTrusted, .notChecked] {
+            #expect(question(opinion, added: true).opinion == question(opinion, added: false).opinion)
+        }
+    }
+
     @Test("every failure has its text, and says that nothing was saved")
     func failureTexts() {
         let failures: [ServerKeyLookFailure] = [.unreachable, .noUsableRoute, .timedOut, .cancelled, .unusableCertificate,
@@ -284,6 +301,10 @@ struct ServerKeyQuestionTests {
         let question = ServerKeyQuestion(report: Self.report(endpoint, .notTrusted, subject: name, issuer: name), purpose: .save)
         let height = NSHostingView(rootView: ServerKeyQuestionView(question: question) { _ in }).fittingSize.height
         #expect(height > 400 && height <= 700, "\(height)")
+        let added = ServerKeyQuestion(
+            report: Self.report(endpoint, .trusted, subject: name, issuer: name, needsAddedTrust: true), purpose: .save)
+        let addedHeight = NSHostingView(rootView: ServerKeyQuestionView(question: added) { _ in }).fittingSize.height
+        #expect(addedHeight > 400 && addedHeight <= 700, "\(addedHeight)")
         if renderDirectory != nil {
             try PopoverRenderTests.write(ServerKeyQuestionView(question: question) { _ in }, "server-key-longest", .aqua)
         }
@@ -302,6 +323,10 @@ struct ServerKeyQuestionTests {
                 try PopoverRenderTests.write(ServerKeyQuestionView(question: question, compared: compared) { _ in },
                                              "server-key-\(name)", appearance)
             }
+        }
+        let added = ServerKeyQuestion(report: Self.report(endpoint, .trusted, needsAddedTrust: true), purpose: .connect)
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            try PopoverRenderTests.write(ServerKeyQuestionView(question: added) { _ in }, "server-key-added", appearance)
         }
     }
 }

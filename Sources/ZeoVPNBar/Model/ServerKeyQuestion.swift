@@ -44,6 +44,8 @@ struct ServerKeyQuestion: Equatable, Identifiable, Sendable {
     var opinion: String {
         let host = DisplayText.sanitize(report.endpoint.host)
         return switch report.opinion {
+        case .trusted where report.needsAddedTrust:
+            "macOS trusts this certificate for \(host), but only because of an issuer or certificate that was added to this Mac."
         case .trusted: "macOS trusts this certificate for \(host)."
         case .notTrusted: "macOS does not trust this certificate for \(host)."
         case .notChecked: "macOS could not check this certificate for \(host)."
