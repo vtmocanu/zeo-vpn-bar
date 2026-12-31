@@ -32,7 +32,7 @@ struct NamesApprovalTests {
 
         func read(for profileID: ProfileID) async throws(NamesApprovalUnavailable) -> NamesApprovalReading {
             if isSilent { throw NamesApprovalUnavailable() }
-            let reading = NamesApprovalReading(waiting: proposal, kept: record, isSupported: isSupported)
+            let reading = NamesApprovalReading(waiting: proposal, kept: record.map { [$0] } ?? [], isSupported: isSupported)
             await whileReading?()
             return reading
         }
@@ -70,12 +70,12 @@ struct NamesApprovalTests {
         func cancel() { cancels += 1 }
     }
 
-    private static func proposal(_ token: String = "a", added: [String] = ["dev.example.com"], inUse: Bool = false) throws -> NamesProposal {
+    private static func proposal(_ token: String = "a", added: [String] = ["dev.example.com"], inUse: Bool = false, reason: NamesProposal.Reason = .first) throws -> NamesProposal {
         NamesProposal(token: try #require(DNSProposalDigest(rawValue: String(repeating: token, count: 64))), names: ApprovedNames(
             servers: [try #require(IPAddressLiteral(rawValue: "192.0.2.53"))],
             gatewayNames: [try #require(DNSDomain(rawValue: "corp.example.com"))],
             addedNames: try added.map { try #require(DNSDomain(rawValue: $0)) }
-        ), isInUse: inUse)
+        ), isInUse: inUse, reason: reason)
     }
 
     private struct Bench {
@@ -112,8 +112,18 @@ struct NamesApprovalTests {
         await b.review.approve()
         #expect(await b.helper.approvals == [shown])
         #expect(b.owner.reasons == ["approve the names and DNS servers of Work VPN"])
-        #expect(b.model.namesApprovals[b.profile.id]?.kept?.names == shown.names)
+        #expect(b.model.namesApprovals[b.profile.id]?.kept.map(\.names) == [shown.names])
         #expect(b.model.namesApprovals[b.profile.id]?.waiting == nil)
+    }
+
+    @Test("an approval given in the app stays beside a new one, so none of its names is said to end")
+    func sideBySide() async throws {
+        let b = try await Self.bench(try Self.proposal(added: [], reason: .settings))
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        let other = KeptNamesApproval(names: try Self.proposal(added: ["lab.example.com"]).names, term: .since(Date(timeIntervalSince1970: 1_798_600_000)))
+        await b.helper.set { $0.record = other }
+        await b.review.start()
+        #expect(b.review.phase == .asking(try Self.proposal(added: [], reason: .settings), nil) && b.review.ending.isEmpty)
     }
 
     @Test("names that only the earlier approval has are named before the yes")
@@ -192,7 +202,7 @@ struct NamesApprovalTests {
         await b.review.approve()
         #expect(b.review.phase == .asking(shown, .renewed))
         #expect(await b.helper.approvals == [shown])
-        #expect(b.model.namesApprovals[b.profile.id]?.kept == nil)
+        #expect(b.model.namesApprovals[b.profile.id]?.kept.isEmpty == true)
     }
 
     @Test("a change during the dialog is asked again, never approved by itself")
@@ -205,7 +215,7 @@ struct NamesApprovalTests {
         await b.review.approve()
         #expect(b.review.phase == .asking(newer, .changed))
         #expect(await b.helper.approvals.isEmpty)
-        #expect(b.model.namesApprovals[b.profile.id]?.kept == nil)
+        #expect(b.model.namesApprovals[b.profile.id]?.kept.isEmpty == true)
     }
 
     @Test("closing the window ends the dialog, and a late confirmation sends nothing")
@@ -277,6 +287,9 @@ struct NamesApprovalTests {
         await b.helper.set { $0.answer = .notSaved }
         await b.review.approve()
         #expect(b.review.phase == .asking(shown, .notSaved))
+        await b.helper.set { $0.answer = .full }
+        await b.review.approve()
+        #expect(b.review.phase == .asking(shown, .full))
         await b.helper.set { $0.answer = .unknown }
         await b.review.approve()
         #expect(b.review.phase == .unknown)
@@ -311,7 +324,7 @@ struct NamesApprovalTests {
         await b.helper.set { $0.answer = .unknown; $0.record = other }
         await b.review.approve()
         #expect(b.review.phase == .unknown)
-        #expect(b.model.namesApprovals[b.profile.id]?.kept == other)
+        #expect(b.model.namesApprovals[b.profile.id]?.kept == [other])
         #expect(b.model.namesApprovals[b.profile.id]?.reconnect == nil)
     }
 
@@ -359,7 +372,7 @@ struct NamesApprovalTests {
         await b.helper.set { $0.takeBackAnswer = answer }
         await b.model.takeBackNamesApproval(b.profile.id)
         let state = try #require(b.model.namesApprovals[b.profile.id])
-        #expect((state.kept != nil) == isKept)
+        #expect(!state.kept.isEmpty == isKept)
         #expect(state.takeBackProblem == (isKept ? .failed : nil))
         #expect(b.owner.reasons.count == asked)
     }
@@ -377,7 +390,7 @@ struct NamesApprovalTests {
         await b.helper.set { $0.isSilent = false }
         await b.model.reloadNamesApproval(b.profile.id)
         state = try #require(b.model.namesApprovals[b.profile.id])
-        #expect(!state.isUnreadable && state.kept != nil && state.takeBackProblem == .failed)
+        #expect(!state.isUnreadable && !state.kept.isEmpty && state.takeBackProblem == .failed)
         await b.helper.set { $0.takeBackAnswer = .done }
         await b.model.takeBackNamesApproval(b.profile.id)
         #expect(b.model.namesApprovals[b.profile.id]?.isEmpty == true)
@@ -391,7 +404,7 @@ struct NamesApprovalTests {
         await b.review.approve()
         await b.helper.set { $0.takeBackAnswer = .cleaningUp }
         await b.model.takeBackNamesApproval(b.profile.id)
-        #expect(b.model.namesApprovals[b.profile.id]?.kept == nil)
+        #expect(b.model.namesApprovals[b.profile.id]?.kept.isEmpty == true)
         // Leaving the connection is no proof.
         for state in [ProfileRuntimeState.disconnected, .failed(.gatewayUnreachable)] {
             b.model.runtimeStates[b.profile.id] = state
@@ -493,7 +506,7 @@ struct NamesApprovalTests {
         let attempt = AttemptID(), digest = try Self.proposal().token
         let name = try #require(DNSDomain(rawValue: "dev.example.com"))
         let plan = try EngineNetworkReport.DNSPlan(servers: [try #require(IPAddressLiteral(rawValue: "192.0.2.53"))], matchDomainCount: 1, skippedServers: [])
-        var failure: EngineNetworkReport.DNSDiagnosis.Failure?
+        var failure: EngineNetworkReport.DNSDiagnosis.Failure?, hasChanged = false
         func waits(_ dns: EngineNetworkReport.DNSState?, _ hold: EngineNetworkReport.DNSHold? = nil, proposal: DNSProposalDigest?,
                    skipped: [EngineNetworkReport.SkippedDNSDomain] = [], state: ProfileRuntimeState? = nil) throws -> Bool {
             var details = RuntimeConnectionDetails(attemptID: attempt)
@@ -502,7 +515,7 @@ struct NamesApprovalTests {
                 skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: skipped.count, failure: nil, dns: dns, dnsPlan: dns == .configured ? plan : nil,
                 dnsSkippedDomains: skipped,
                 dnsDiagnosis: dns != .failed ? nil : try failure.map { try .init(failure: $0, added: true, gradedPolls: 1, evidenceMisses: 0, ungradedPolls: 0, lastPoll: .passed) },
-                dnsHold: hold, dnsProposal: proposal)
+                dnsHold: hold, dnsProposal: proposal, dnsChangedSinceConnect: hasChanged)
             b.model.connectionDetails[b.profile.id] = details
             b.model.runtimeStates[b.profile.id] = state ?? .connected(attempt)
             return try #require(b.model.popoverRows.first).namesWait
@@ -536,18 +549,14 @@ struct NamesApprovalTests {
         #expect(try !waits(.failed, proposal: digest))
 
         // Nothing can be asked in this connection: the server changed what it sends.
-        #expect(try !waits(.failed, proposal: nil) && !b.model.namesNeedNewConnection(for: b.profile.id))
         failure = .activationRevoked
+        #expect(try !waits(.failed, proposal: nil) && !b.model.namesNeedNewConnection(for: b.profile.id))
+        hasChanged = true
         #expect(try !waits(.failed, proposal: nil) && b.model.namesNeedNewConnection(for: b.profile.id))
+        #expect(try !waits(.publicationHeld, .notApproved, proposal: nil) && b.model.namesNeedNewConnection(for: b.profile.id))
         failure = nil
-        #expect(try !waits(.publicationHeld, .approvalChanged, proposal: nil) && b.model.namesNeedNewConnection(for: b.profile.id))
-        // The tunnel repairs itself: the question can come back.
-        b.model.connectionDetails[b.profile.id]?.isReconnecting = true
-        #expect(!b.model.namesNeedNewConnection(for: b.profile.id))
-        b.model.connectionDetails[b.profile.id]?.isReconnecting = false
-        #expect(b.model.namesNeedNewConnection(for: b.profile.id))
-        #expect(try !waits(.publicationHeld, .namesHeld, proposal: nil) && !b.model.namesNeedNewConnection(for: b.profile.id))
-        #expect(try !waits(.publicationHeld, .approvalChanged, proposal: digest, state: .disconnected) && !b.model.namesNeedNewConnection(for: b.profile.id))
+        #expect(try !waits(.configured, proposal: nil) && !b.model.namesNeedNewConnection(for: b.profile.id))
+        #expect(try !waits(.publicationHeld, .notApproved, proposal: nil, state: .disconnected) && !b.model.namesNeedNewConnection(for: b.profile.id))
     }
     #endif
 
@@ -556,20 +565,24 @@ struct NamesApprovalTests {
         let kept = KeptNamesApproval(names: try Self.proposal().names, term: .since(Date(timeIntervalSince1970: 1_798_700_000)))
         #expect(NamesApprovalText.waiting(NamesApprovalState(), work: false) == nil)
         #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal()), work: false) == NamesApprovalText.waiting)
-        #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal(added: []), kept: kept), work: false) == NamesApprovalText.waitingWithKept)
-        // The same list as approved: only the server's address or key can differ.
-        #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal(), kept: kept), work: false) == NamesApprovalText.otherServer)
-        #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal(inUse: true), kept: kept), work: true) == NamesApprovalText.inUse)
+        #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal(reason: .settings), kept: [kept]), work: false) == NamesApprovalText.waitingWithKept)
+        #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal(reason: .gateways), kept: [kept]), work: false) == NamesApprovalText.otherServer)
+        #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal(inUse: true), kept: [kept]), work: true) == NamesApprovalText.inUse)
         // Covered is not working: another VPN can have the names.
-        #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal(inUse: true), kept: kept), work: false) == NamesApprovalText.covered)
+        #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal(inUse: true), kept: [kept]), work: false) == NamesApprovalText.covered)
         #expect(NamesApprovalText.approved(try Self.proposal(inUse: true), work: true) != NamesApprovalText.approved(try Self.proposal(inUse: true), work: false))
         // One line says what to do, never two.
-        #expect(NamesApprovalState(kept: kept).asksForNewConnection(true) && !NamesApprovalState(kept: kept).asksForNewConnection(false))
+        #expect(NamesApprovalState(kept: [kept]).asksForNewConnection(true) && !NamesApprovalState(kept: [kept]).asksForNewConnection(false))
         #expect(!NamesApprovalState(waiting: try Self.proposal()).asksForNewConnection(true) && !NamesApprovalState(isUnreadable: true).asksForNewConnection(true))
-        #expect(!NamesApprovalState(kept: kept, reconnect: .init(attempt: AttemptID(), names: kept.names)).asksForNewConnection(true))
+        #expect(!NamesApprovalState(kept: [kept], reconnect: .init(attempt: AttemptID(), names: kept.names)).asksForNewConnection(true))
         let earlier = KeptNamesApproval(names: kept.names, term: .until(Date(timeIntervalSince1970: 1_799_300_000)))
         #expect(NamesApprovalText.kept(kept).hasPrefix("Approved on "))
         #expect(NamesApprovalText.kept(earlier).hasPrefix("Approved until "))
+        // Told apart only where there are several.
+        var current = kept
+        current.isCurrent = true
+        #expect(NamesApprovalText.kept(current) == NamesApprovalText.kept(kept) && NamesApprovalText.kept(current, isOnly: false).hasSuffix(", for this connection"))
+        #expect(NamesApprovalText.kept(kept, isOnly: false) == NamesApprovalText.kept(kept))
         let all = NamesApprovalReview.Note.allCases.map(NamesApprovalText.note)
         #expect(Set(all).count == all.count && !all.contains { $0.localizedCaseInsensitiveContains("protected") })
     }
@@ -585,11 +598,24 @@ struct NamesApprovalTests {
     func helperReading() async throws {
         let shown = try Self.proposal(inUse: true)
         let names = try DNSApprovalNames(servers: shown.names.servers, gatewayDomains: shown.names.gatewayNames, profileDomains: shown.names.addedNames)
-        let result = DNSApprovalResult(approval: try .init(names: names, approvedAt: nil, expiresAt: 1_799_300_000),
-                                       proposal: .init(digest: shown.token, names: names, inUse: true))
+        let endpoints = [try VPNEndpoint(host: "vpn.example.com", port: 443), try VPNEndpoint(host: "vpn2.example.com", port: 8443)]
+        let key = try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "="))
+        let gateways = try #require(ProfileGateways(endpoints: endpoints, keys: [key])), one = try #require(ProfileGateways(endpoints: [endpoints[0]], keys: [key]))
+        let result = DNSApprovalResult(
+            approvals: [try .init(names: names, gateways: gateways, isCurrent: true, approvedAt: 1_798_700_000, expiresAt: nil),
+                        try .init(names: names, gateways: one, isCurrent: false, approvedAt: nil, expiresAt: 1_799_300_000)],
+            proposal: .init(digest: shown.token, names: names, gateways: gateways, reason: .settings, inUse: true))
+        func listed(_ endpoints: [VPNEndpoint]) -> ApprovedNames {
+            var listed = shown.names
+            (listed.gateways, listed.keys) = (endpoints, [key])
+            return listed
+        }
         let reading = try await HelperNamesApproval(helper: Kept(reading: .success(result))).read(for: ProfileID())
-        #expect(reading.waiting == shown)
-        #expect(reading.kept == KeptNamesApproval(names: shown.names, term: .until(Date(timeIntervalSince1970: 1_799_300_000))))
+        #expect(reading.waiting == NamesProposal(token: shown.token, names: listed(endpoints), isInUse: true, reason: .settings))
+        #expect(reading.kept == [
+            KeptNamesApproval(names: listed(endpoints), term: .since(Date(timeIntervalSince1970: 1_798_700_000)), isCurrent: true),
+            KeptNamesApproval(names: listed([endpoints[0]]), term: .until(Date(timeIntervalSince1970: 1_799_300_000))),
+        ])
         let older = try await HelperNamesApproval(helper: Kept(reading: .failed(.protocolError(.unknownOperation)))).read(for: ProfileID())
         #expect(older == NamesApprovalReading(isSupported: false))
         await #expect(throws: NamesApprovalUnavailable()) { _ = try await HelperNamesApproval(helper: Kept()).read(for: ProfileID()) }

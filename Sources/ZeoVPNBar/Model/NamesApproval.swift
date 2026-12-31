@@ -3,12 +3,16 @@ import PrivilegedIPC
 import VPNCore
 import VPNRuntime
 
-/// The names and DNS servers that one approval covers, as the helper wrote
-/// them down. The app shows them and never fills in its own.
+/// The names and DNS servers that one approval covers, and the VPN servers it
+/// counts for, as the helper wrote them down. The app shows them and never
+/// fills in its own.
 struct ApprovedNames: Equatable, Sendable {
     let servers: [IPAddressLiteral]
     let gatewayNames: [DNSDomain]
     let addedNames: [DNSDomain]
+    /// Every server of the profile. Each key counts for each of them.
+    var gateways: [VPNEndpoint] = []
+    var keys: [ServerPin] = []
 
     /// The names here that work under none of `other`'s, in this order. A
     /// name also covers everything below it.
@@ -22,15 +26,21 @@ struct ApprovedNames: Equatable, Sendable {
 
 /// What waits for the user's yes.
 struct NamesProposal: Equatable, Sendable {
+    /// Why the VPN asks, by the helper.
+    enum Reason: Equatable, Sendable {
+        case first
+        /// The same list as approved, at a server or with a key that was not.
+        case gateways
+        /// Other names or DNS servers.
+        case settings
+    }
+
     /// Names this exact proposal to the helper. The app only hands it back.
     let token: DNSProposalDigest
     let names: ApprovedNames
     /// An approval with an end date still covers all of it.
     let isInUse: Bool
-
-    /// The same names and servers as were approved, and still a question: an
-    /// approval also holds for one server address and key only.
-    func hasOtherServer(than kept: KeptNamesApproval?) -> Bool { !isInUse && kept?.names == names }
+    var reason = Reason.first
 }
 
 struct KeptNamesApproval: Equatable, Sendable {
@@ -43,12 +53,16 @@ struct KeptNamesApproval: Equatable, Sendable {
 
     let names: ApprovedNames
     let term: Term
+    /// It is the one that covers the running connection.
+    var isCurrent = false
 }
 
 /// One answer of the helper about a profile.
 struct NamesApprovalReading: Equatable, Sendable {
     var waiting: NamesProposal?
-    var kept: KeptNamesApproval?
+    /// One for each list that the VPN's servers sent and the user approved,
+    /// the newest first.
+    var kept: [KeptNamesApproval] = []
     /// False for an older helper, which cannot say what a newer one kept.
     var isSupported = true
 }
@@ -63,6 +77,9 @@ enum NamesApprovalAnswer: Equatable, Sendable {
     case notCurrent
     /// The helper could not keep it. Nothing was approved.
     case notSaved
+    /// The helper keeps as many for this profile as it can. Nothing was
+    /// approved, and none was dropped.
+    case full
     /// It is not known whether the helper took the yes.
     case unknown
 }
@@ -100,7 +117,7 @@ struct NamesApprovalNotIncluded: NamesApprovalService {
 /// What a profile's page shows about its approval.
 struct NamesApprovalState: Equatable, Sendable {
     var waiting: NamesProposal?
-    var kept: KeptNamesApproval?
+    var kept: [KeptNamesApproval] = []
     var isUnreadable = false
     /// The last try to take the approval back, unless it was done.
     var takeBackProblem: NamesTakeBackAnswer?
@@ -114,7 +131,7 @@ struct NamesApprovalState: Equatable, Sendable {
         let names: ApprovedNames
     }
 
-    var isEmpty: Bool { waiting == nil && kept == nil && !isUnreadable && takeBackProblem == nil }
+    var isEmpty: Bool { waiting == nil && kept.isEmpty && !isUnreadable && takeBackProblem == nil }
 
     /// `needed` by the report. Not beside a question that can be answered now,
     /// or another line that already says what to do.
@@ -122,7 +139,7 @@ struct NamesApprovalState: Equatable, Sendable {
 
     /// Said only beside the approval it is about. It is kept through a failed
     /// reading, but not said then.
-    var saysReconnect: Bool { reconnect.map { $0.names == kept?.names } ?? false }
+    var saysReconnect: Bool { reconnect.map { hint in kept.contains { $0.names == hint.names } } ?? false }
 }
 
 extension AppModel {
@@ -146,9 +163,9 @@ extension AppModel {
         let last = namesApprovals[profileID]
         // Said until it is settled: a failure by an answer that no approval is
         // left, the names by the latest report.
-        let settled = last?.takeBackProblem == .cleaningUp ? namesAreGone(profileID) : state.kept == nil && !state.isUnreadable && isSupported
+        let settled = last?.takeBackProblem == .cleaningUp ? namesAreGone(profileID) : state.kept.isEmpty && !state.isUnreadable && isSupported
         if !settled { state.takeBackProblem = last?.takeBackProblem }
-        if let hint = last?.reconnect, hint.attempt == runtimeStates[profileID]?.attemptID, state.isUnreadable || state.kept?.names == hint.names {
+        if let hint = last?.reconnect, hint.attempt == runtimeStates[profileID]?.attemptID, state.isUnreadable || state.kept.contains(where: { $0.names == hint.names }) {
             state.reconnect = hint
         }
         namesApprovals[profileID] = state

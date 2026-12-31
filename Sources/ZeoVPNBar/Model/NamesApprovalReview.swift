@@ -24,7 +24,7 @@ final class NamesApprovalReview: Identifiable {
 
     /// Why the same window asks again. Nothing was approved in any of them.
     enum Note: Equatable, CaseIterable {
-        case changed, renewed, cancelled, notConfirmed, noPassword, noDialog, notSaved
+        case changed, renewed, cancelled, notConfirmed, noPassword, noDialog, notSaved, full
     }
 
     let profileID: ProfileID
@@ -36,7 +36,7 @@ final class NamesApprovalReview: Identifiable {
     @ObservationIgnored private var isClosed = false
     /// The connection that the shown proposal belongs to.
     @ObservationIgnored private var attempt: AttemptID?
-    @ObservationIgnored private var keptBefore: KeptNamesApproval?
+    @ObservationIgnored private var keptBefore: [KeptNamesApproval] = []
     @ObservationIgnored private var hasStarted = false
 
     init(model: AppModel, profile: VPNProfile) {
@@ -87,12 +87,13 @@ final class NamesApprovalReview: Identifiable {
         case .notCurrent:
             if let current = await read() { settle(current, insteadOf: proposal) }
         case .notSaved: phase = .asking(proposal, .notSaved)
+        case .full: phase = .asking(proposal, .full)
         case .unknown:
             phase = .unknown
             // What the helper keeps does not say which yes it came from, so
             // this one stays unknown. A new one for the same names counts from
             // the next connection, though, and the page says so beside it.
-            if let kept = try? await service.read(for: profileID).kept, kept != keptBefore, kept.names == proposal.names, case .since = kept.term {
+            if let kept = try? await service.read(for: profileID).kept, kept.contains(where: { isNew($0, for: proposal) }) {
                 sayReconnect(for: proposal)
             }
         }
@@ -116,10 +117,16 @@ final class NamesApprovalReview: Identifiable {
         settle(current, note: note)
     }
 
-    private func names(endedBy proposal: NamesProposal) -> [DNSDomain] { keptBefore?.names.missing(in: proposal.names) ?? [] }
+    private func isNew(_ kept: KeptNamesApproval, for proposal: NamesProposal) -> Bool {
+        guard case .since = kept.term else { return false }
+        return kept.names == proposal.names && !keptBefore.contains { $0.names == kept.names && $0.term == kept.term }
+    }
 
-    /// Whether only the server's address or key differs from what was approved.
-    func hasOtherServer(_ proposal: NamesProposal) -> Bool { proposal.hasOtherServer(than: keptBefore) }
+    /// Only an earlier approval with an end date stops counting. One that was
+    /// given in the app stays beside the new one.
+    private func names(endedBy proposal: NamesProposal) -> [DNSDomain] {
+        keptBefore.flatMap { kept in if case .until = kept.term { kept.names.missing(in: proposal.names) } else { [] } }
+    }
 
     /// Whether the names work at this moment, by the helper's report.
     var namesWork: Bool { model.namesWork(for: profileID) }
@@ -176,15 +183,16 @@ enum NamesApprovalText {
     static let nextConnection = "Names that do not work yet start with the next connection. Reconnect this VPN after you approve; it may ask you to sign in again."
     static let waiting = "This VPN's names do not work until you approve them."
     static let waitingWithKept = "This VPN's names or DNS servers are not the ones you approved."
-    static let otherServer = "This VPN now uses another server address or key, so it needs your approval again."
+    static let otherServer = "This VPN's server, or its key, is not one that you approved, so it needs your approval again."
+    static let gateways = "The approval counts for all servers of this VPN that are listed, with any of the listed keys."
     static let covered = "An earlier approval with an end date covers these names. Approve them here once, so that they do not stop then."
-    static let needsNewConnection = "This VPN's names do not work in this connection. Disconnect this VPN and connect it again to use them. It may ask for your approval then."
+    static let needsNewConnection = "This VPN asks for other names or DNS servers since it reconnected, so its names do not work now. Disconnect it and connect it again to see and approve them."
     static let inUse = "The names work now, with an earlier approval that has an end date. Approve them here once, so that they do not stop then."
     static let unreadable = "The helper did not say what is approved for this VPN. If this stays so, take the approval back, reconnect and approve again."
     static let reconnect = "Reconnect this VPN to use the names."
     static let cleaningUp = "The approval is gone. The helper has not confirmed yet that the names are gone too."
     static let takeBackFailed = "The helper did not confirm that the approval is gone."
-    static let takeBackMeaning = "This VPN's names stop working, also while it is connected. The VPN itself stays connected. To use the names again, approve them again and reconnect this VPN."
+    static let takeBackMeaning = "Every approval of this VPN ends, and its names stop working, also while it is connected. The VPN itself stays connected. To use the names again, approve them again and reconnect this VPN."
     static let nothingWaits = "This VPN does not ask for an approval now. Connect it, or close this window if its names already work."
     static let ended = "Nothing was approved, because this VPN does not ask for it now. Once it is connected again, choose Review… to see whether it still asks."
     static let unavailable = "The helper did not answer, so nothing was approved. Try again."
@@ -208,6 +216,7 @@ enum NamesApprovalText {
         case .notConfirmed: "macOS could not confirm that it is you, so nothing was approved."
         case .noPassword: "Your Mac account has no password, so macOS cannot confirm that it is you. Set one in System Settings, then try again."
         case .notSaved: "The helper could not save the approval, so nothing was approved. Try again."
+        case .full: "The helper cannot keep another approval for this VPN, so nothing was approved. Cancel, choose Take Back… on this VPN's page, then approve again."
         case .noDialog: "macOS could not ask you to confirm, so nothing was approved. Try again."
         }
     }
@@ -217,16 +226,21 @@ enum NamesApprovalText {
     static func waiting(_ state: NamesApprovalState, work: Bool) -> String? {
         guard let waiting = state.waiting else { return nil }
         if waiting.isInUse { return work ? inUse : covered }
-        if waiting.hasOtherServer(than: state.kept) { return otherServer }
-        return state.kept == nil ? Self.waiting : waitingWithKept
+        return switch waiting.reason {
+        case .first: Self.waiting
+        case .gateways: otherServer
+        case .settings: waitingWithKept
+        }
     }
 
-    static func kept(_ approval: KeptNamesApproval, calendar: Calendar = .current, locale: Locale = .current) -> String {
+    /// `isOnly`: with one approval there is nothing to tell apart.
+    static func kept(_ approval: KeptNamesApproval, isOnly: Bool = true, calendar: Calendar = .current, locale: Locale = .current) -> String {
         var style = Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale, calendar: calendar)
         style.timeZone = calendar.timeZone
-        return switch approval.term {
+        let text = switch approval.term {
         case .since(let date): "Approved on \(date.formatted(style))"
         case .until(let date): "Approved until \(date.formatted(style))"
         }
+        return isOnly || !approval.isCurrent ? text : text + ", for this connection"
     }
 }

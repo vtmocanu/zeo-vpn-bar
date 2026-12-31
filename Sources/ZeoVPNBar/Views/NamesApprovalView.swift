@@ -69,8 +69,9 @@ struct NamesApprovalView: View {
             .font(.title2.bold())
             .accessibilityAddTraits(.isHeader)
         if let note { Text(verbatim: NamesApprovalText.note(note)).foregroundStyle(StatusColor.warning) }
-        if review.hasOtherServer(proposal) { Text(verbatim: NamesApprovalText.otherServer).foregroundStyle(StatusColor.warning) }
+        if !proposal.isInUse, proposal.reason == .gateways { Text(verbatim: NamesApprovalText.otherServer).foregroundStyle(StatusColor.warning) }
         Text(verbatim: NamesApprovalText.meaning)
+        if !proposal.names.gateways.isEmpty { Text(verbatim: NamesApprovalText.gateways) }
         // A long list scrolls, so that the buttons stay on a small screen.
         ViewThatFits(in: .vertical) {
             lists(proposal)
@@ -96,6 +97,8 @@ struct ApprovedNamesList: View {
             part("DNS servers", names.servers.map(\.rawValue))
             part("Names the VPN asks for", names.gatewayNames.map(\.rawValue))
             part("Names you added", names.addedNames.map(\.rawValue))
+            part("Servers of this VPN", names.gateways.map { "\($0.host):\($0.port)" })
+            part("Keys of these servers", names.keys.map(\.rawValue))
             part("Approved now, but not in this list", ending.map(\.rawValue))
         }
         .padding(14)
@@ -165,13 +168,16 @@ struct NamesApprovalCard: View {
                     }
                 }
             }
-            if let kept = state.kept {
+            ForEach(Array(state.kept.enumerated()), id: \.offset) { index, kept in
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text(verbatim: NamesApprovalText.kept(kept))
+                    Text(verbatim: NamesApprovalText.kept(kept, isOnly: state.kept.count == 1))
                     Spacer(minLength: 0)
-                    Button(NamesApprovalText.takeBack) { confirmsTakeBack = true }
-                        .disabled(isWorking)
-                        .accessibilityLabel("Take back the approval")
+                    // One button: the helper takes back all of them together.
+                    if index == 0 {
+                        Button(NamesApprovalText.takeBack) { confirmsTakeBack = true }
+                            .disabled(isWorking)
+                            .accessibilityLabel(state.kept.count == 1 ? "Take back the approval" : "Take back all approvals")
+                    }
                 }
                 DisclosureGroup("What you approved") { ApprovedNamesList(names: kept.names) }
             }
