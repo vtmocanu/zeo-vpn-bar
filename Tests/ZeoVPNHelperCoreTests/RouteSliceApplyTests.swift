@@ -748,7 +748,8 @@ struct RouteSliceScopedDNSTests {
         let rig = try DNSFixture()
         try rig.grant(extra: ["extra.test"])
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
-        #expect(await eventually { rig.status(lease)?.network?.dns == .failed })
+        // The helper itself waits 10 seconds (ResolverLifecycle.deadline) before it gives up.
+        #expect(await eventually(timeout: .seconds(40)) { rig.status(lease)?.network?.dns == .failed })
         #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty && rig.status(lease)?.engineState == .up)
     }
 
