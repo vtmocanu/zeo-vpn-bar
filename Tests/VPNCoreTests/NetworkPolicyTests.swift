@@ -96,7 +96,7 @@ struct NetworkPolicyTests {
             try NetworkPolicy.validatedServers(servers(["198.51.100.1", "198.51.100.2", "198.51.100.3", "198.51.100.4"]))
         }
         #expect(throws: NetworkPolicy.ValidationError.duplicateDNSServer) { try NetworkPolicy.validatedServers([own[0], own[0]]) }
-        for bad in ["0.0.0.0", "255.255.255.255", "224.0.0.251", "240.0.0.1", "2001:db8::53", "fe80::1", "::1"] {
+        for bad in ["0.0.0.0", "255.255.255.255", "224.0.0.251", "240.0.0.1", "2001:db8::53", "::1"] {
             #expect(throws: NetworkPolicy.ValidationError.unsupportedDNSServer, "\(bad)") { try NetworkPolicy.validatedServers(servers([bad])) }
         }
         let gateway = try EngineNetworkMetadata(

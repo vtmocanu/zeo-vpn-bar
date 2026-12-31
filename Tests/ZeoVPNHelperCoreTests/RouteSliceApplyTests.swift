@@ -888,7 +888,7 @@ struct RouteSliceScopedDNSTests {
     }
 
     @Test("a name of the profile that is not approved is left out alone, and asked for; a changed name of the gateway still holds everything",
-          arguments: [("extra.test", false), ("a.corp.test", false), ("extra.test", true)])
+          arguments: [("extra.test", false), ("a." + "corp.test", false), ("extra.test", true)])
     func profileNameNotApproved(name: String, gatewayChanged: Bool) async throws {
         let rig = try DNSFixture()
         try rig.grant(domains: [gatewayChanged ? "lab.test" : "corp.test"])
