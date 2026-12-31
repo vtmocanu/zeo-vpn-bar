@@ -12,11 +12,40 @@ func secret(_ text: String) throws -> SecretBytes {
     return builder.finish()
 }
 
+/// What a runner did and when: labels of the code, never what is sent.
+private final class RunnerNotes: @unchecked Sendable {
+    private let lock = NSLock()
+    private let begin = ContinuousClock.now
+    private var notes: [String] = []
+
+    func add(_ note: String) {
+        let elapsed = ContinuousClock.now - begin
+        lock.withLock { notes.append("\(elapsed): \(note)") }
+    }
+
+    /// No test here expects this. The library's `select` cannot take a descriptor of
+    /// `FD_SETSIZE` or more, and its failure looks the same as a gateway that is too slow.
+    func recordUnreachable() {
+        add("unreachable")
+        let all = lock.withLock { notes }.joined(separator: "\n")
+        Issue.record("the runner did not reach the test gateway; FD_SETSIZE is \(FD_SETSIZE)\n\(all)")
+    }
+}
+
+/// Ends the runner's input, and closes the descriptors when its thread has ended:
+/// a number that is closed earlier can belong to another test when the thread
+/// uses it again. ``AuthRun/finish()`` is what checks that the thread ends.
+private func end(_ thread: DispatchGroup, near: Int32, others: [Int32]) {
+    _ = shutdown(near, SHUT_RDWR)
+    thread.notify(queue: .global()) { for descriptor in [near] + others { close(descriptor) } }
+}
+
 /// The real auth runner on its own thread, over a socket pair.
 final class AuthRun: @unchecked Sendable {
     let app: Int32
     let runner: Int32
-    private let done = DispatchSemaphore(value: 0)
+    private let thread = DispatchGroup()
+    private let notes = RunnerNotes()
 
     init() throws {
         var pair: [Int32] = [-1, -1]
@@ -27,10 +56,12 @@ final class AuthRun: @unchecked Sendable {
         for descriptor in pair {
             try #require(setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0)
         }
-        Thread { [runner, done] in
-            _ = OpenConnectRunnerMain.runAuth(on: runner)
+        thread.enter()
+        Thread { [runner, thread, notes] in
+            _ = OpenConnectRunnerMain.runAuth(on: runner, socketSetup: { notes.add("socket has descriptor \($0)") },
+                                              trace: { notes.add($0) })
             _ = shutdown(runner, SHUT_WR)
-            done.signal()
+            thread.leave()
         }.start()
     }
 
@@ -58,7 +89,9 @@ final class AuthRun: @unchecked Sendable {
             case .diagnostic: continue
             case .form: Issue.record("the fixture's login crossed the socket as a prompt"); return .failed(.unsupportedForm)
             case .succeeded(let success): return .cookie(success.withCookieBytes { Array($0) })
-            case .failed(let code): return .failed(code)
+            case .failed(let code):
+                if code == .gatewayUnreachable { notes.recordUnreachable() }
+                return .failed(code)
             case .serverKey: throw RunnerProtocolError.invalidBody
             }
         }
@@ -78,7 +111,9 @@ final class AuthRun: @unchecked Sendable {
             case .diagnostic: continue
             case .form(let form): return .form(form)
             case .succeeded(let success): return .cookie(success.withCookieBytes { Array($0) })
-            case .failed(let code): return .failed(code)
+            case .failed(let code):
+                if code == .gatewayUnreachable { notes.recordUnreachable() }
+                return .failed(code)
             case .serverKey: throw RunnerProtocolError.invalidBody
             }
         }
@@ -91,8 +126,8 @@ final class AuthRun: @unchecked Sendable {
                                      stream: .appToAuth)
     }
 
-    func finish() throws { try #require(done.wait(timeout: .now() + 30) == .success) }
-    deinit { close(app); close(runner) }
+    func finish() throws { try #require(thread.wait(timeout: .now() + 30) == .success) }
+    deinit { end(thread, near: app, others: [runner]) }
 }
 
 /// The real tunnel runner on its own thread.
@@ -101,7 +136,8 @@ private final class TunnelRun: @unchecked Sendable {
     let runner: Int32
     let tunnel: Int32
     let packets: Int32
-    private let done = DispatchSemaphore(value: 0)
+    private let thread = DispatchGroup()
+    private let notes = RunnerNotes()
 
     init() throws {
         var commands: [Int32] = [-1, -1]
@@ -112,11 +148,12 @@ private final class TunnelRun: @unchecked Sendable {
         tunnel = traffic[0]; packets = traffic[1]
         var timeout = timeval(tv_sec: 15, tv_usec: 0)
         try #require(setsockopt(helper, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0)
-        Thread { [runner, tunnel, done] in
+        thread.enter()
+        Thread { [runner, tunnel, thread, notes] in
             _ = OpenConnectRunnerMain.runTunnel(on: runner, tunnelDescriptor: tunnel, identityDescriptor: -1,
-                                                routeProbe: { _ in false })
+                                                routeProbe: { _ in false }, trace: { notes.add($0) })
             _ = shutdown(runner, SHUT_WR)
-            done.signal()
+            thread.leave()
         }.start()
     }
 
@@ -138,6 +175,7 @@ private final class TunnelRun: @unchecked Sendable {
             let frame = try RunnerFrameIO.readFrame(from: helper, stream: .tunnelToHelper, budget: &budget)
             let event = try frame.withUnsafeBytes { try RunnerFrameCodec.decodeTunnelEvent($0) }
             if case .diagnostic = event { continue }
+            if event == .exited(.gatewayUnreachable) { notes.recordUnreachable() }
             return event
         }
     }
@@ -146,8 +184,8 @@ private final class TunnelRun: @unchecked Sendable {
         try RunnerFrameIO.writeFrame(RunnerFrameCodec.encode(TunnelRunnerCommand.stop), to: helper, stream: .helperToTunnel)
     }
 
-    func finish() throws { try #require(done.wait(timeout: .now() + 30) == .success) }
-    deinit { close(helper); close(runner); close(tunnel); close(packets) }
+    func finish() throws { try #require(thread.wait(timeout: .now() + 30) == .success) }
+    deinit { end(thread, near: helper, others: [runner, tunnel, packets]) }
 }
 
 @Suite("Live fixture: the real runner against slot A", .serialized, .offCooperativePool, .timeLimit(.minutes(2)))
