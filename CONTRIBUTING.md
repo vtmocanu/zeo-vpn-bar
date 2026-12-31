@@ -12,9 +12,12 @@ Clone the repository, install the pinned tools, and run the reusable-module chec
 git clone https://github.com/vtmocanu/zeo-vpn-bar.git
 cd zeo-vpn-bar
 devbox install
-PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task build
-PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task test
+export PATH="$PWD/.devbox/nix/profile/default/bin:$PATH"
+task build
+task test
 ```
+
+The `PATH` holds only for this Terminal window; set it again in a new one. If you call Swift yourself, use [Scripts/native-swift/swift](Scripts/native-swift/swift) in place of `swift`, as the tasks do: the default build system of Xcode 27 does not link these tests yet ([#7](https://github.com/vtmocanu/zeo-vpn-bar/issues/7)).
 
 The x86_64 half of the stack build runs a self-test under Rosetta 2. The stack build is `Scripts/build-openconnect.sh`; [ThirdParty/LICENSES.md](ThirdParty/LICENSES.md) lists every component it links, with its licence.
 
@@ -44,7 +47,8 @@ Do not run the gate under `devbox run` or `devbox shell`: on macOS that exports 
 
 ```bash
 devbox install
-PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task gate
+export PATH="$PWD/.devbox/nix/profile/default/bin:$PATH"
+task gate
 ```
 
 `task gate` runs every check below, in the order listed, and is fail-fast: a red run names one failure, and later targets have not run. Fix it and rerun, or run one target on its own (`task <target>`); see [Taskfile.yml](Taskfile.yml)'s header for why it is serial rather than concurrent and for `task`'s exit-code convention. "CI job (step)" names the `.github/workflows/test.yml` job and step that runs the same target, or the other workflow where the row names one.
@@ -98,14 +102,15 @@ controls. They do not replace a root run or the live daemon lane.
 The separate debug lanes are prepared and checked as the desktop user.
 `privileged:build` prepares the stack and builds the crypto-bearing desktop
 fixture from its nested package, then stages it beside the root lane.
-Plain `build` and `build:release` remain stack-free:
+`build`, `build:release` and `app:build` also build or reuse the stack first:
 
 ```sh
-PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task privileged:build
-PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task privileged:self-test
-PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task app:build
-PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task privileged:command
-PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task privileged:accessibility
+export PATH="$PWD/.devbox/nix/profile/default/bin:$PATH"
+task privileged:build
+task privileged:self-test
+task app:build
+task privileged:command
+task privileged:accessibility
 ```
 
 The command targets print instructions; they do not run sudo or grant privacy

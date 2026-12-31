@@ -19,23 +19,23 @@ case "$*" in
     '') ;;
     --route-slice)
         slice=.build/privileged-lane-route-slice
-        swift "${swift_args[@]}" --scratch-path "$slice" --product ZeoVPNPrivilegedLane -Xswiftc -DZEOVPN_ROUTE_SLICE
-        swift "${swift_args[@]}" --package-path Tests/PrivilegedGatewayFixtures \
+        Scripts/native-swift/swift "${swift_args[@]}" --scratch-path "$slice" --product ZeoVPNPrivilegedLane -Xswiftc -DZEOVPN_ROUTE_SLICE
+        Scripts/native-swift/swift "${swift_args[@]}" --package-path Tests/PrivilegedGatewayFixtures \
             --scratch-path "$root/.build/privileged-gateway-fixture" --product ZeoVPNPrivilegedGatewayFixture
-        fixture_bin="$(swift "${swift_args[@]}" --package-path Tests/PrivilegedGatewayFixtures --scratch-path "$root/.build/privileged-gateway-fixture" --show-bin-path)"
-        slice_bin="$(swift "${swift_args[@]}" --scratch-path "$slice" --show-bin-path -Xswiftc -DZEOVPN_ROUTE_SLICE)"
+        fixture_bin="$(Scripts/native-swift/swift "${swift_args[@]}" --package-path Tests/PrivilegedGatewayFixtures --scratch-path "$root/.build/privileged-gateway-fixture" --show-bin-path)"
+        slice_bin="$(Scripts/native-swift/swift "${swift_args[@]}" --scratch-path "$slice" --show-bin-path -Xswiftc -DZEOVPN_ROUTE_SLICE)"
         /usr/bin/install -m 0755 "$fixture_bin/ZeoVPNPrivilegedGatewayFixture" "$slice_bin/ZeoVPNPrivilegedGatewayFixture"
         exit 0
         ;;
     *) echo 'Usage: build-privileged-lane.sh [--route-slice]' >&2; exit 64 ;;
 esac
-swift "${swift_args[@]}" --scratch-path .build/privileged-lane --product ZeoVPNPrivilegedLane
-swift "${swift_args[@]}" --scratch-path .build/privileged-lane --product ZeoVPNSessionBroker
-swift "${swift_args[@]}" --package-path Tests/PrivilegedGatewayFixtures \
+Scripts/native-swift/swift "${swift_args[@]}" --scratch-path .build/privileged-lane --product ZeoVPNPrivilegedLane
+Scripts/native-swift/swift "${swift_args[@]}" --scratch-path .build/privileged-lane --product ZeoVPNSessionBroker
+Scripts/native-swift/swift "${swift_args[@]}" --package-path Tests/PrivilegedGatewayFixtures \
     --scratch-path "$root/.build/privileged-gateway-fixture" --product ZeoVPNPrivilegedGatewayFixture
-fixture_bin="$(swift "${swift_args[@]}" --package-path Tests/PrivilegedGatewayFixtures --scratch-path "$root/.build/privileged-gateway-fixture" --show-bin-path)"
-lane_bin="$(swift "${swift_args[@]}" --scratch-path .build/privileged-lane --show-bin-path)"
+fixture_bin="$(Scripts/native-swift/swift "${swift_args[@]}" --package-path Tests/PrivilegedGatewayFixtures --scratch-path "$root/.build/privileged-gateway-fixture" --show-bin-path)"
+lane_bin="$(Scripts/native-swift/swift "${swift_args[@]}" --scratch-path .build/privileged-lane --show-bin-path)"
 # Stage the separately built desktop executable beside the lane for fixed-role
 # launch controls and the root-owned installation flow. Never build as root.
 /usr/bin/install -m 0755 "$fixture_bin/ZeoVPNPrivilegedGatewayFixture" "$lane_bin/ZeoVPNPrivilegedGatewayFixture"
-swift "${swift_args[@]}" --scratch-path .build/accessibility-lane --product ZeoVPNAccessibilityLane
+Scripts/native-swift/swift "${swift_args[@]}" --scratch-path .build/accessibility-lane --product ZeoVPNAccessibilityLane
