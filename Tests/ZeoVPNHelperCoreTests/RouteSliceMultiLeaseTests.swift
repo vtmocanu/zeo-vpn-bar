@@ -11,7 +11,6 @@ import VPNCore
 // the kernel does. The physical default is 192.0.2.1 on interface 4.
 // Documentation addresses only.
 
-#if ZEOVPN_ROUTE_SLICE
 private func address(_ text: String) -> IPAddressLiteral { IPAddressLiteral(rawValue: text)! }
 private func prefix(_ text: String) -> IPPrefix { IPPrefix(rawValue: text)! }
 private typealias Route = LeaseJournalSnapshot.ProtectionRoute
@@ -1581,4 +1580,3 @@ struct LeftOutRouteEngineTests {
         #expect(rig.status(a)?.network?.failure == .leftOutRouted)
     }
 }
-#endif

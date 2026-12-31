@@ -1,6 +1,4 @@
-#if ZEOVPN_ROUTE_SLICE
 import PrivilegedIPC
-#endif
 import VPNCore
 import VPNRuntime
 
@@ -226,10 +224,8 @@ enum RuntimeText {
         case .ipChangedOnReconnect: return "the tunnel address changed on reconnect"
         case .sessionRejected: return "the gateway ended the session; sign in again"
         case .invalidAuthResult: return "the sign-in result could not be used"
-        #if ZEOVPN_ROUTE_SLICE
         case .networkApplyFailed: return "the route plan failed"
         case .routeSliceBusy: return "Disconnect incompatible connections or let helper recovery finish, then try again."
-        #endif
         }
     }
 }

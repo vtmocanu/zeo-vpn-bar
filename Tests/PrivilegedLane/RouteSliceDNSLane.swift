@@ -4,9 +4,7 @@ import Darwin
 import FixtureDNSRecord
 import Foundation
 import PrivilegedIPC
-#if ZEOVPN_ROUTE_SLICE
 import SystemConfiguration
-#endif
 import VPNCore
 @testable import ZeoVPNHelperCore
 
@@ -123,7 +121,6 @@ final class RootDNSActivation {
     }
 }
 
-#if ZEOVPN_ROUTE_SLICE
 /// What the helper journaled for the case's one publication.
 struct RootDNSPublication: Equatable {
     let token: String
@@ -860,5 +857,4 @@ func rootRouteSliceDNSCrashRecovery() throws -> RootRouteSliceCrash {
     crash.passReasonOverride = "key-gone-with-helper-records-and-guard-retained-then-startup-recovery-pruned-released-engine-free-v2"
     return crash
 }
-#endif
 #endif

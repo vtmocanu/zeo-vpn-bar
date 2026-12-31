@@ -79,7 +79,6 @@ struct PopoverHeightTests {
         #expect(warned.scroll == nil)
     }
 
-    #if ZEOVPN_ROUTE_SLICE
     @Test("a row with all three warnings shows each one whole and apart from the others, also with a long name")
     func allWarnings() throws {
         let certificate = try #require(ClientIdentityExpiry.expires(inDays: 41, on: Date(timeIntervalSince1970: 1_800_000_000)).warning(in: .gmt))
@@ -97,7 +96,6 @@ struct PopoverHeightTests {
             #expect(abs(height(all) - none - each.reduce(0, +)) <= 1)
         }
     }
-    #endif
 
     @Test("the question before quitting shows a short text whole and scrolls a long one")
     func quitQuestion() throws {

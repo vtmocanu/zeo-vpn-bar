@@ -88,7 +88,6 @@ struct RouteSliceJournalTests {
         #expect(snapshot.leases.first?.engine?.holdsNetworkState == false)
     }
 
-    #if ZEOVPN_ROUTE_SLICE
     @Test("unknown v3 keys are refused as invalid contents in route-slice builds")
     func unknownKeysRefusedByKey() {
         #expect(throws: LeaseJournalError.invalidContents) {
@@ -222,23 +221,6 @@ struct RouteSliceJournalTests {
         // The same destination unscoped and scoped are different keys.
         #expect(try decode(journal(version: 3, network: "{\"protectionRoutes\":[\(route()),\(route(scoped: false))]}")).leases.count == 1)
     }
-    #else
-    @Test("other builds refuse to write network state into a v2 journal")
-    func unflaggedEncoderRefusesNetwork() throws {
-        var snapshot = try decode(journal(version: 2, network: nil))
-        snapshot.leases[0].engine?.network = .init(protectionRoutes: [])
-        #expect(throws: LeaseJournalError.invalidContents) { try LeaseJournalCodec.encode(snapshot) }
-    }
-
-    @Test("other builds refuse a v3 or v5 journal by its version, before interpreting it", arguments: [3, 5])
-    func versionThreeRefused(version: Int) {
-        #expect(LeaseJournalSnapshot.currentSchemaVersion == 2)
-        #expect(throws: LeaseJournalError.unsupportedSchemaVersion) {
-            try decode(journal(version: version, network: "{\"protectionRoutes\":[\(route())]}"))
-        }
-        #expect(throws: LeaseJournalError.unsupportedSchemaVersion) { try decode("{\"schemaVersion\":\(version),\"anything\":true}") }
-    }
-    #endif
 }
 
 // Schema v5, the route-slice writer version from M2 on, and the atomic

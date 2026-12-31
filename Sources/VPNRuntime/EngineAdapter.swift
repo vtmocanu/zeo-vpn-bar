@@ -23,13 +23,11 @@ public enum EngineFailureReason: String, CaseIterable, Sendable {
     case ipChangedOnReconnect
     case sessionRejected
     case invalidAuthResult
-    #if ZEOVPN_ROUTE_SLICE
     /// The helper could not apply or keep the route plan; the report's
     /// failure token says why.
     case networkApplyFailed
     /// The helper refused the start: another routed engine is active.
     case routeSliceBusy
-    #endif
 }
 
 /// An engine's redacted diagnostics for the current attempt: the merged
@@ -92,17 +90,14 @@ public enum EngineEventKind: Equatable, Sendable {
     case metadataReceived(EngineNetworkMetadata)
     case reconnecting
     case diagnosticsUpdated(EngineDiagnostics)
-    #if ZEOVPN_ROUTE_SLICE
     /// The helper's route report changed.
     case networkReported(EngineNetworkReport)
     /// The latest report is from a status that was asked for after the answer
     /// to this yes of the user.
     case namesAnswerReported(NamesAnswerID)
-    #endif
     case failed(EngineFailureReason)
 }
 
-#if ZEOVPN_ROUTE_SLICE
 /// What a session last observed of its route-slice engine. Read
 /// synchronously, so a stop that timed out cannot block the reader.
 public struct EngineNetworkSnapshot: Equatable, Sendable {
@@ -116,7 +111,6 @@ public struct EngineNetworkSnapshot: Equatable, Sendable {
         self.report = report
     }
 }
-#endif
 
 /// Whether a challenge response reached the prompt it answers.
 public enum ChallengeDelivery: Equatable, Sendable {
@@ -172,10 +166,8 @@ public protocol EngineSession: AnyObject, Sendable {
     /// Hands on the user's yes to the names that `digest` stands for.
     func approveNames(_ digest: DNSProposalDigest, answer: NamesAnswerID) async -> EngineCallOutcome<DNSApproveResult>
 
-    #if ZEOVPN_ROUTE_SLICE
     /// The latest route facts, without waiting.
     var networkSnapshot: EngineNetworkSnapshot { get }
-    #endif
 }
 
 extension EngineSession {
@@ -184,12 +176,10 @@ extension EngineSession {
     public func approveNames(_ digest: DNSProposalDigest, answer: NamesAnswerID) async -> EngineCallOutcome<DNSApproveResult> { .failed(.unavailable) }
 }
 
-#if ZEOVPN_ROUTE_SLICE
 extension EngineSession {
     /// Sessions that never start a helper engine have nothing to report.
     public var networkSnapshot: EngineNetworkSnapshot { EngineNetworkSnapshot() }
 }
-#endif
 
 /// A VPN engine backend. Production installs the OpenConnect adapter; the
 /// deterministic fake lives only in test targets.

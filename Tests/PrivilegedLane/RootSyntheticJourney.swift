@@ -99,13 +99,9 @@ func rootSyntheticJourney(
     }
 
     func armPilot(storePath: String, ready: RootGatewayReady) throws -> Bool {
-#if ZEOVPN_ROUTE_SLICE
         guard let pilot = routes?.pilot else { return false }
         try pilot.arm(storePath: storePath, host: ready.host, port: ready.port, pin: ready.pin, uid: invoking.uid)
         return true
-#else
-        return false
-#endif
     }
 
     func stopFixture() throws {

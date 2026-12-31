@@ -203,7 +203,6 @@ final class SupervisedEngine: @unchecked Sendable {
     func recordDNSHold(_ hold: EngineNetworkReport.DNSHold?) { lock.withLock { dnsHoldValue = hold } }
     private var dnsHoldValue: EngineNetworkReport.DNSHold?
 
-    #if ZEOVPN_ROUTE_SLICE
     private var dnsProposalValue: WaitingDNSProposal?
 
     /// What the connect apply found to be approvable, in place of an earlier
@@ -398,7 +397,6 @@ final class SupervisedEngine: @unchecked Sendable {
 
     func closeStartPermit() { lock.withLock { startPermitIsClosed = true } }
     var startPermitClosed: Bool { lock.withLock { startPermitIsClosed } }
-    #endif
 
     func recordNetworkMetadata(_ metadata: EngineNetworkMetadata) {
         lock.withLock { networkMetadataValue = metadata }
@@ -641,11 +639,9 @@ final class SupervisedEngine: @unchecked Sendable {
             sentMetadata = sent ?? metadata
             applied = (metadata.ipv4?.address, metadata.ipv6?.address)
             if let report { networkReportValue = report }
-            #if ZEOVPN_ROUTE_SLICE
             // What waits for the user names the old servers or names.
             // So does a yes whose names are still being put in place.
             if dnsChanged { dnsProposalValue = nil; dnsChangedValue = true; endStart(.held(nil)) }
-            #endif
             stage = .up
             return true
         }
@@ -663,7 +659,6 @@ final class SupervisedEngine: @unchecked Sendable {
     /// starts over.
     private var unreadableRouteChecks = 0
 
-    #if ZEOVPN_ROUTE_SLICE
     enum RouteCheck { case due, skipped, over }
 
     /// Whether the split routes are to be read now: only while up. Over once
@@ -713,7 +708,6 @@ final class SupervisedEngine: @unchecked Sendable {
             return true
         }
     }
-    #endif
 
     /// The addresses applied at `up`.
     var appliedPair: (ipv4: IPAddressLiteral?, ipv6: IPAddressLiteral?)? { lock.withLock { applied } }

@@ -137,7 +137,6 @@ final class AppModel {
     @ObservationIgnored var usableTunnels: [ProfileID: UsableTunnel] = [:]
     /// The number of breaks that came with the last event of each profile.
     @ObservationIgnored var tunnelBreaks: [ProfileID: UInt64] = [:]
-    #if ZEOVPN_ROUTE_SLICE
     /// Finds a tunnel's interface; tests replace it.
     @ObservationIgnored var tunnelPath: @MainActor (TunnelInterfaceName) -> TunnelPath? = { TunnelPath(interfaceName: $0.rawValue) }
     /// The connected VPNs that have routes for the same addresses, also those
@@ -146,7 +145,6 @@ final class AppModel {
     @ObservationIgnored var overlapReading: OverlapReading?
     /// The wait before a new reading counts; tests replace it.
     @ObservationIgnored var overlapSettle: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(2)) }
-    #endif
     /// Open `logs --follow` connections, keyed by registration identity.
     @ObservationIgnored var controlFollows: [ObjectIdentifier: ControlFollowRegistration] = [:]
     /// `zeovpn connect` and `disconnect` calls waiting for a final state.
@@ -470,9 +468,7 @@ final class AppModel {
         await helperRefresh?.task.value
         // After the final states, which can have set these.
         var waits = [certificateTimer, helperWaitLoop, helperUnresponsiveCheck].compactMap(\.self)
-        #if ZEOVPN_ROUTE_SLICE
         if let wait = overlapReading?.wait { waits.append(wait) }
-        #endif
         for wait in waits { wait.cancel() }
         advanceHelperPhase()
         for wait in waits { await wait.value }

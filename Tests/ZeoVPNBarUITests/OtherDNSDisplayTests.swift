@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import PrivilegedIPC
 import Testing
 import VPNCore
@@ -55,4 +54,3 @@ struct OtherDNSDisplayTests {
         #expect(OtherDNSDisplay.names(nil) == nil)
     }
 }
-#endif

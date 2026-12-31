@@ -483,7 +483,6 @@ do {
         do { spikeSelection = try NetworkSpikeBatchSelection(arguments: Array(CommandLine.arguments.dropFirst(2))) }
         catch { report("entry", "fail", "invalid-network-spike-selection"); exit(64) }
     }
-#if ZEOVPN_ROUTE_SLICE
     // Measurement 18's opt-in batch, its arguments checked before the role's root guard.
     var selection: RouteSliceOptIn?
     // The private quiescence policy arrives on standard input from the
@@ -527,7 +526,6 @@ do {
             }
         }
     }
-#endif
     try validateRole(role, euid: geteuid())
     if role == .networkSpikePlan {
         guard let spikeSelection else { exit(64) }
@@ -608,17 +606,12 @@ do {
             uidText: environment["SUDO_UID"], gidText: environment["SUDO_GID"], lookup: InvokingIdentity.accountMatches
         )
         try executableIsSafe(for: identity.uid)
-#if ZEOVPN_ROUTE_SLICE
         let extra = selection == nil ? 0 : (policyOnStdin ? 2 : 1)
-#else
-        let extra = 0
-#endif
         guard CommandLine.arguments.count == (role == .live ? 4 : 2) + extra, let runner = installedProducts?.runner,
               let cancellation = rootCancellation?.cancellation else {
             throw GuardFailure.buildProductMissing
         }
         if role == .routeSliceCases {
-#if ZEOVPN_ROUTE_SLICE
             var policy = RouteSliceQuiescence.Policy.empty
             if policyOnStdin {
                 guard let read = RouteSliceQuiescence.readPolicy(from: 0) else {
@@ -627,9 +620,6 @@ do {
                 policy = read
             }
             try runRouteSliceCases(invoking: identity, runner: runner, cancellation: cancellation, selection: selection, policy: policy)
-#else
-            try runRouteSliceCases(invoking: identity, runner: runner, cancellation: cancellation)
-#endif
             finishLane(0)
         }
         if role == .rootCases {

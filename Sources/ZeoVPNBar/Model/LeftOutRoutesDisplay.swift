@@ -49,11 +49,7 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
 
     /// Whether this build's helper can leave routes out.
     static var isAvailable: Bool {
-        #if ZEOVPN_ROUTE_SLICE
         true
-        #else
-        false
-        #endif
     }
 
     static let meaning = "On: this VPN may carry the route. Off: its addresses are left out of this VPN, also from its wider routes. "
@@ -139,11 +135,7 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
         }
         if isAvailable, !usesGatewayRoutes {
             let left = added.filter { route in !off.contains { $0.contains(route) } }
-            #if ZEOVPN_ROUTE_SLICE
             let hasNone = RouteOverlap.leavesNoRoute(added: added, leftOut: leftOut)
-            #else
-            let hasNone = left.isEmpty
-            #endif
             if hasNone {
                 warnings.append(Self.noRoute)
             } else if usesDNS {

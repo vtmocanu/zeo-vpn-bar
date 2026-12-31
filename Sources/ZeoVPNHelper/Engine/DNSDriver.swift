@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import Foundation
 import PrivilegedIPC
 import VPNCore
@@ -838,4 +837,3 @@ final class NSLockedFlag: @unchecked Sendable {
     private var value = false
     func withLock<T>(_ body: (inout Bool) -> T) -> T { lock.withLock { body(&value) } }
 }
-#endif

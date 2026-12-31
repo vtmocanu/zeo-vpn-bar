@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import AppKit
 import Foundation
 import PrivilegedIPC
@@ -196,4 +195,3 @@ struct RouteCardsTests {
         }
     }
 }
-#endif

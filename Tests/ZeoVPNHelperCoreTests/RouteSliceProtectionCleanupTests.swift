@@ -226,14 +226,9 @@ struct RouteSliceProtectionCleanupTests {
         // An invalid list is refused without changing state, in every build.
         #expect(!fixture.coordinator.updateProtectionRoutes(leaseID: lease.leaseID, attemptID: attempt(1), routes: [route(), route()]))
         #expect(!fixture.coordinator.updateProtectionRoutes(leaseID: lease.leaseID, attemptID: attempt(1), routes: [route("203.0.113.0/24")]))
-        #if ZEOVPN_ROUTE_SLICE
         #expect(fixture.coordinator.updateProtectionRoutes(leaseID: lease.leaseID, attemptID: attempt(1), routes: [route()]))
         #expect(!fixture.coordinator.clearEngine(leaseID: lease.leaseID, attemptID: attempt(1), quarantining: nil))
         #expect(fixture.coordinator.updateProtectionRoutes(leaseID: lease.leaseID, attemptID: attempt(1), routes: []))
-        #else
-        // Other builds cannot journal network state: the write is refused and nothing changes.
-        #expect(!fixture.coordinator.updateProtectionRoutes(leaseID: lease.leaseID, attemptID: attempt(1), routes: [route()]))
-        #endif
         #expect(fixture.coordinator.clearEngine(leaseID: lease.leaseID, attemptID: attempt(1), quarantining: nil))
     }
 }

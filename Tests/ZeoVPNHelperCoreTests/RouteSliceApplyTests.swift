@@ -10,7 +10,6 @@ import FixtureDNSRecord
 // Route slice S4b: applying a route-slice engine's plan before it is reported
 // up. Doubles only: the physical interface is index 4, every fake tunnel 9.
 
-#if ZEOVPN_ROUTE_SLICE
 private func address(_ text: String) -> IPAddressLiteral { IPAddressLiteral(rawValue: text)! }
 private func prefix(_ text: String) -> IPPrefix { IPPrefix(rawValue: text)! }
 private let defaultRoute = RouteRequest(prefix: prefix("0.0.0.0/0"), gateway: .address(address("192.0.2.1")), interfaceIndex: 4, scoped: false)
@@ -2946,4 +2945,3 @@ struct RouteSliceNamesWhileConnectedTests {
         #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
     }
 }
-#endif

@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import Foundation
 import SystemConfiguration
 
@@ -99,4 +98,3 @@ final class SystemResolverStoreSession: ResolverStoreSession, @unchecked Sendabl
         status == kSCStatusNoStoreSession || status == kSCStatusNoStoreServer ? .sessionInvalid : .unavailable
     }
 }
-#endif

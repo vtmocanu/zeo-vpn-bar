@@ -18,12 +18,8 @@ enum EngineJourneyBudget {
 final class EngineGateway: @unchecked Sendable {
     /// A route-slice helper applies pushed includes: one documentation
     /// network, so the journeys see a pushed route appear and go.
-    #if ZEOVPN_ROUTE_SLICE
     static let routeSliceInclude = "198.51.100.0/24"
     static let routeSliceHeaders = "\nX-CSTP-Split-Include: 198.51.100.0/255.255.255.0\r"
-    #else
-    static let routeSliceHeaders = ""
-    #endif
 
     let endpoint: VPNEndpoint
     let pin: ServerPin

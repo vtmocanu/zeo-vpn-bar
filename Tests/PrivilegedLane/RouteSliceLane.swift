@@ -14,11 +14,7 @@ import VPNCore
 /// runs its cases. It spawns the lane's own helper driver directly and never
 /// installs or registers the helper.
 let laneRouteSliceBuild: Bool = {
-#if ZEOVPN_ROUTE_SLICE
     true
-#else
-    false
-#endif
 }()
 
 enum RouteSliceLaneGate {
@@ -80,7 +76,6 @@ enum RouteSliceLaneGate {
         // This binary's own mode decides the entry gate.
         guard allowed(.routeSliceCases, routeSliceBuild: laneRouteSliceBuild) == laneRouteSliceBuild else { throw GuardFailure.executableUnsafe }
         try journalControls()
-#if ZEOVPN_ROUTE_SLICE
         try RootDNSDriftWatch.selfTest()
         try RootDNSSnapshotSeries.selfTest()
         try RootDNSActivation.selfTest()
@@ -98,7 +93,6 @@ enum RouteSliceLaneGate {
         try LaterLocalNetwork.selfTest()
         try TunnelCount.selfTest()
         try FrozenVPNTiming.selfTest()
-#endif
         // Only a case's own grade ends as clean. Whatever a cleanup throws does not.
         guard routeSliceCleanEnding(RouteSliceMultiFailure.inconclusive)
                 == .init(status: "inconclusive", reason: "case-inconclusive-owned-resource-cleanup-complete", exit: 75),
@@ -163,11 +157,9 @@ struct RootRouteSliceJourney {
     /// M3 D3c: the gateway pushes slot A's DNS, the helper gets the resolver
     /// store and guard table, and the lane writes the activation record.
     var fixtureDNS = false
-#if ZEOVPN_ROUTE_SLICE
     /// Beside `fixtureDNS`: a pilot approval authorizes the pushed DNS in
     /// place of the activation record.
     var pilot: RootDNSPilot? = nil
-#endif
     /// Measurement 18 only, beside `fixtureDNS`: the gateway answers slot A's
     /// DNS inside the tunnel and this log, the channel's only reader once the
     /// tunnel is up, records its receipts.
@@ -557,10 +549,8 @@ struct RootRouteSliceCrash {
     /// M3 D3c: as `RootRouteSliceJourney.fixtureDNS`, for the driver's helper
     /// and the recovering coordinator; the relay's replies feed the hook.
     var fixtureDNS = false
-#if ZEOVPN_ROUTE_SLICE
     /// As `RootRouteSliceJourney.pilot`.
     var pilot: RootDNSPilot? = nil
-#endif
     var observeReply: (@Sendable (Data) throws -> Void)? = nil
     /// The case's own fixed reason, in place of the route-presence one.
     var passReasonOverride: String? = nil
@@ -758,7 +748,6 @@ func rootRouteSliceLANPrecedence(invoking: InvokingIdentity, journey: (RootRoute
 /// The opt-in batches of the route-slice lane.
 enum RouteSliceOptIn {
     case readiness(RouteSliceReadinessEntry.Selection)
-#if ZEOVPN_ROUTE_SLICE
     case pilot(RouteSlicePilotBatch)
     /// PRD #53: whether a check's sockets stay in their VPN's tunnel.
     case boundCheck
@@ -772,7 +761,6 @@ enum RouteSliceOptIn {
     case namesWhileConnected
     /// PRD #4: an approval that later connections use, until it is taken back.
     case namesApproved
-#endif
 }
 
 /// The S7 cases run here, one at a time, each through the synthetic journey
@@ -812,7 +800,6 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
         try resources.cleanUp(files: files, stopEngines: {}, enginesGone: { true }, sweep: { uid in sweeper.sweep(uid: uid, gid: uid) })
     }
     do {
-#if ZEOVPN_ROUTE_SLICE
         if case .pilot(let batch)? = selection {
             func journey(_ name: String, _ routes: () throws -> RootRouteSliceJourney) throws {
                 try run(name) {
@@ -937,7 +924,6 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
             report("route-slice-cases", "pass", readiness.kind.rawValue + "-cases-and-owned-resource-cleanup")
             return
         }
-#endif
         try run("network-apply-remove") {
             try rootSyntheticJourney(certificate: false, invoking: invoking, source: source, owner: resources, fixture: fixture,
                 runner: runner, identity: identity, cancellation: cancellation, routes: rootRouteSliceApplyRemove())
@@ -976,7 +962,6 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
             try multi(RootRouteSliceMultiCases.protectionRepoint, resolvers: [RootRouteSliceMultiEvidence.resolver],
                       rootRouteSliceProtectionRepoint)
         }
-#if ZEOVPN_ROUTE_SLICE
         // PRD #4 M3 D3c: scoped-DNS readback drift and crash recovery.
         try run("dns-readback-drift") {
             try rootSyntheticJourney(certificate: false, invoking: invoking, source: source, owner: resources, fixture: fixture,
@@ -986,7 +971,6 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
             try rootHelperKillCase(invoking: invoking, source: source, runner: runner, owner: resources, cancellation: cancellation,
                 routes: rootRouteSliceDNSCrashRecovery())
         }
-#endif
         try cleanup()
         report("route-slice-cases", "pass", "s7-m2-and-m3-dns-cases-and-owned-resource-cleanup")
     } catch {

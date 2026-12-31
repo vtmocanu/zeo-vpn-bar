@@ -35,14 +35,12 @@ actor OpenConnectSession: EngineSession {
     /// Every app-side line appended this attempt, retained or not.
     private var diagnosticsAppended: UInt64 = 0
     private var diagnosticBudget: RunnerStreamBudget
-    #if ZEOVPN_ROUTE_SLICE
     private nonisolated let network = NetworkSnapshotBox()
     private var lastEmittedNetwork: EngineNetworkReport?
     /// The latest answered yes, and the one that a report was last newer than.
     private var namesAnswer: NamesAnswerID?
     private var reportedNamesAnswer: NamesAnswerID?
     nonisolated var networkSnapshot: EngineNetworkSnapshot { network.snapshot }
-    #endif
 
     var diagnosticSnapshot: [EngineDiagnosticLine] { diagnostics }
     var authTerminationStatus: Int32? { connection?.terminationStatus }
@@ -184,7 +182,6 @@ actor OpenConnectSession: EngineSession {
                     } else { identity = nil }
                     // Only a route-slice helper applies routes and DNS, so
                     // only it is told what the user changed about them.
-                    #if ZEOVPN_ROUTE_SLICE
                     let excludedRoutes = profile.networkPolicyExtension?.excludedRoutes ?? []
                     let includedRoutes = profile.networkPolicyExtension?.includedRoutes ?? []
                     let extraDomains = profile.networkPolicyExtension?.extraDomains ?? []
@@ -192,11 +189,6 @@ actor OpenConnectSession: EngineSession {
                     let gateways = ProfileGateways(endpoints: profile.endpoints, keys: settings.serverPins)
                     let usesGatewayNames = profile.networkPolicyExtension?.usesGatewayNames ?? true
                     let usesGatewayRoutes = profile.networkPolicyExtension?.usesGatewayRoutes ?? true
-                    #else
-                    let excludedRoutes: [IPPrefix] = [], includedRoutes: [IPPrefix] = [], extraDomains: [DNSDomain] = []
-                    let dnsServers: [IPAddressLiteral] = [], gateways: ProfileGateways? = nil
-                    let usesGatewayNames = true, usesGatewayRoutes = true
-                    #endif
                     let parameters = try EngineStartParameters(
                         engineProtocol: settings.engineProtocol, connectURL: connectURL, gatewayAddress: gateway,
                         serverPin: pin, cookie: cookie, clientIdentity: identity, excludedRoutes: excludedRoutes,
@@ -204,10 +196,8 @@ actor OpenConnectSession: EngineSession {
                         usesGatewayNames: usesGatewayNames, usesGatewayRoutes: usesGatewayRoutes
                     )
                     guard !stopping else { return }
-                    #if ZEOVPN_ROUTE_SLICE
                     // Before sending: a lost reply can still leave routes applied.
                     network.markStartSent()
-                    #endif
                     let result = await lease.start(parameters)
                     switch result {
                     case .success:
@@ -302,10 +292,8 @@ actor OpenConnectSession: EngineSession {
     func approveNames(_ digest: DNSProposalDigest, answer: NamesAnswerID) async -> EngineCallOutcome<DNSApproveResult> {
         guard engineStarted, !stopping else { return .leaseReleased }
         let outcome = await lease.approveNames(digest)
-        #if ZEOVPN_ROUTE_SLICE
         // Also after a lost answer: the helper can have taken the yes.
         namesAnswer = answer
-        #endif
         return outcome
     }
 
@@ -313,25 +301,16 @@ actor OpenConnectSession: EngineSession {
         guard engineStarted else { return }
         if let engineStop { await engineStop.value; return }
         let lease = lease
-        #if ZEOVPN_ROUTE_SLICE
         let network = network
-        #endif
         let task = Task {
             switch await lease.stop() {
-            #if ZEOVPN_ROUTE_SLICE
             // A stop result carries no report: read the final one below.
             case .success: break
-            #else
-            case .success(let result) where result.engineState == .exited: return
-            case .success: break
-            #endif
             case .failed, .leaseReleased: return
             }
             while true {
                 let status = await lease.status()
-                #if ZEOVPN_ROUTE_SLICE
                 if case .success(let result) = status { network.record(result.network) }
-                #endif
                 switch status {
                 case .success(let result) where result.engineState == .exited: return
                 case .success: break
@@ -348,11 +327,9 @@ actor OpenConnectSession: EngineSession {
         var wasUp = false
         defer { output.finish() }
         while !stopping {
-            #if ZEOVPN_ROUTE_SLICE
             // Before the status is asked for: one already under way can be
             // older than the answer.
             let answered = namesAnswer
-            #endif
             switch await lease.status() {
             case .success(let status):
                 guard !stopping else { return }
@@ -360,7 +337,6 @@ actor OpenConnectSession: EngineSession {
                 // At its highest value the count stands still and says nothing.
                 helperDiagnosticsAppended = status.diagnosticsAppended.flatMap { $0 < EngineWireLimits.diagnosticsMaximumCount ? $0 : nil }
                 publishDiagnostics()
-                #if ZEOVPN_ROUTE_SLICE
                 // Before any state event, so the details are complete before
                 // tunnelUp and the terminal facts arrive before failed.
                 network.record(status.network)
@@ -372,7 +348,6 @@ actor OpenConnectSession: EngineSession {
                     reportedNamesAnswer = answered
                     emit(.namesAnswerReported(answered))
                 }
-                #endif
                 switch status.engineState {
                 case .up:
                     guard let name = status.interfaceName, let metadata = status.metadata else {
@@ -422,9 +397,7 @@ actor OpenConnectSession: EngineSession {
         switch failure {
         case .unavailable: .helperStopped
         case .malformedResponse, .requestIDMismatch: .engineCrashed
-        #if ZEOVPN_ROUTE_SLICE
         case .protocolError(.routeSliceBusy) where starting: .routeSliceBusy
-        #endif
         case .protocolError: starting ? .launchFailed : .helperStopped
         }
     }
@@ -446,9 +419,7 @@ actor OpenConnectSession: EngineSession {
         case .engineCrashed: .engineCrashed
         case .engineExited: .engineExited
         case .helperStopped: .helperStopped
-        #if ZEOVPN_ROUTE_SLICE
         case .networkApplyFailed: .networkApplyFailed
-        #endif
         }
     }
 
@@ -466,7 +437,6 @@ actor OpenConnectSession: EngineSession {
     }
 }
 
-#if ZEOVPN_ROUTE_SLICE
 /// The session's route facts, readable without the actor.
 final class NetworkSnapshotBox: Sendable {
     private let lock = NSLock()
@@ -483,4 +453,3 @@ final class NetworkSnapshotBox: Sendable {
         lock.withLock { value.report = report }
     }
 }
-#endif

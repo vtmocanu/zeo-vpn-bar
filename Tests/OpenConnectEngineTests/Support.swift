@@ -85,7 +85,6 @@ actor EngineRecorder: HelperEngineService {
     private var startWaiter: CheckedContinuation<Void, Never>?
 
     func setStatus(_ status: EngineStatusResult?) { scriptedStatus = status }
-    #if ZEOVPN_ROUTE_SLICE
     /// The report every status after a stop carries.
     private var stoppedNetwork: EngineNetworkReport?
     func setStoppedNetwork(_ report: EngineNetworkReport?) { stoppedNetwork = report }
@@ -96,7 +95,6 @@ actor EngineRecorder: HelperEngineService {
     func holdNextStatus() { holdsNextStatus = true }
     func releaseStatus() { heldStatus?.resume(); heldStatus = nil }
     func dnsApprove(_ request: consuming DNSApproveRequest) async -> EngineCallOutcome<DNSApproveResult> { .success(.starting) }
-    #endif
     func failStart(_ failure: HelperFailure?) { startFailure = failure }
     func failStatus(_ failure: HelperFailure?) { statusFailure = failure }
     func delayStop(statusCalls: Int) { remainingStopStatuses = statusCalls }
@@ -124,13 +122,11 @@ actor EngineRecorder: HelperEngineService {
             stopStatusCount += 1
             return .success(try! EngineStatusResult(engineState: .stopping, interfaceName: nil, metadata: nil, exitReason: nil, diagnostics: []))
         }
-        #if ZEOVPN_ROUTE_SLICE
         if !isStopped, holdsNextStatus, let old = scriptedStatus {
             holdsNextStatus = false
             await withCheckedContinuation { heldStatus = $0 }
             return .success(old)
         }
-        #endif
         if !isStopped, let scriptedStatus { return .success(scriptedStatus) }
         let metadata = try! EngineNetworkMetadata(
             ipv4: IPv4Assignment(address: IPAddressLiteral(rawValue: "192.0.2.2")!, netmask: IPAddressLiteral(rawValue: "255.255.255.255")!),
@@ -138,11 +134,7 @@ actor EngineRecorder: HelperEngineService {
             ipv4SplitInclude: [], ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [],
             gatewayAddress: IPAddressLiteral(rawValue: "192.0.2.1")!, overflow: []
         )
-        #if ZEOVPN_ROUTE_SLICE
         let network = isStopped ? stoppedNetwork : nil
-        #else
-        let network: EngineNetworkReport? = nil
-        #endif
         return .success(try! EngineStatusResult(engineState: isStopped ? .exited : .up,
             interfaceName: isStopped ? nil : interfaces[request.attemptID],
             metadata: isStopped ? nil : metadata, exitReason: nil, diagnostics: [], network: network))

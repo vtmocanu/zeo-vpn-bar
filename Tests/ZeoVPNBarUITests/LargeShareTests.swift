@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import Foundation
 import PrivilegedIPC
 import Testing
@@ -92,4 +91,3 @@ struct LargeShareTests {
         #expect(Self.texts(h).count == 1)
     }
 }
-#endif

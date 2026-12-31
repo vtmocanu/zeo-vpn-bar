@@ -437,11 +437,7 @@ enum LeaseJournalFormat: Equatable, Sendable {
     case normal, routeSlice, v4Prototype, preM2RouteSlice
 
     static var production: LeaseJournalFormat {
-        #if ZEOVPN_ROUTE_SLICE
         .routeSlice
-        #else
-        .normal
-        #endif
     }
 
     var readable: Set<Int> {

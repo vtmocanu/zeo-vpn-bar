@@ -278,9 +278,7 @@ private final class LaneAgentRequest: @unchecked Sendable {
     func observe(_ details: RuntimeConnectionDetails) {
         lock.withLock {
             attempt = details.attemptID
-#if ZEOVPN_ROUTE_SLICE
             proposal = details.network?.dnsProposal
-#endif
         }
     }
     /// Whether one was asked for since the last call, and for which attempt.
@@ -400,14 +398,10 @@ func runAuthAgent() async throws {
                     guard case .success(let answer) = await client.withdrawNames(of: id), [.withdrawn, .cleaningUp].contains(answer)
                     else { throw LaneMessageError.ioFailure }
                 } else if setup.approveOnSignal == true {
-#if ZEOVPN_ROUTE_SLICE
                     // Only the answer that the names start now will do.
                     guard let proposal = wanted.proposal,
                           case .success(.starting) = await runtime.approveNames(proposal, answer: NamesAnswerID(), profileID: id, attemptID: attempt)
                     else { throw LaneMessageError.ioFailure }
-#else
-                    throw LaneMessageError.ioFailure
-#endif
                 } else {
                     guard setup.reconnectOnSignal == true,
                           await runtime.reconnectFrozen(profileID: id, attemptID: attempt) else { throw LaneMessageError.ioFailure }

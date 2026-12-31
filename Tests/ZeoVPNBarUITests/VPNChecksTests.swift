@@ -685,7 +685,6 @@ struct VPNChecksTests {
         #expect(checks.profiles.isEmpty && checks.newerCount(of: .thisMac) == 1)
     }
 
-#if ZEOVPN_ROUTE_SLICE
     @Test("a tunnel is usable only when all of it holds, and every break begins a new period")
     func eligibility() async throws {
         let profile = try UIFixtures.profile("Profile A"), h = try await UIHarness.make(profiles: [profile])
@@ -746,17 +745,4 @@ struct VPNChecksTests {
         try show(interface: name)
         #expect(path() == nil)
     }
-#else
-    @Test("a build without routes says so, connected or not")
-    func withoutRoutes() async throws {
-        let profile = try UIFixtures.profile("Profile A"), h = try await UIHarness.make(profiles: [profile])
-        defer { try? FileManager.default.removeItem(at: h.base) }
-        let checks = try #require(h.model.checks), check = try Self.check(1, of: profile.id)
-        #expect(await checks.save(check) == nil)
-        #expect(checks.skip(of: check) == .noRoutesInThisBuild)
-        h.model.runtimeStates[profile.id] = .connected(AttemptID())
-        h.model.readTunnels()
-        #expect(checks.skip(of: check) == .noRoutesInThisBuild)
-    }
-#endif
 }

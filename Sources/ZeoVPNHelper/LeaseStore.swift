@@ -129,7 +129,6 @@ final class LeaseStore {
 
     // MARK: Fixture DNS activation
 
-    #if ZEOVPN_ROUTE_SLICE
     static let fixtureDirectoryName = "fixture-dns"
     static let fixtureActivationName = "activation.json"
     static let pilotDirectoryName = "dns-pilot"
@@ -326,7 +325,6 @@ final class LeaseStore {
         }
         return .bytes(collected)
     }
-    #endif
 
     // MARK: Journal
 

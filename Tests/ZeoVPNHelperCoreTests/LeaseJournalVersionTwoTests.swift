@@ -149,16 +149,10 @@ struct LeaseJournalVersionTwoTests {
         try sandbox.writeJournal(journal(engines: [engineJSON(process: (4_242, 10, 0))], quarantine: "[34005]"))
         let coordinator = sandbox.coordinator()
         let after = try journalSnapshot(sandbox)
-        #if ZEOVPN_ROUTE_SLICE
         // Route-slice builds cannot prove the interface gone without engine
         // support, so the record is kept and the helper stays quiescing.
         #expect(coordinator.currentHealth().mode == .quiescing)
         #expect(after.leases.first?.engine != nil)
         #expect(Set(after.quarantinedIdentities) == [34_005])
-        #else
-        #expect(coordinator.currentHealth().mode == .active)
-        #expect(after.leases.first?.engine == nil)
-        #expect(Set(after.quarantinedIdentities) == [34_000, 34_005])
-        #endif
     }
 }

@@ -384,7 +384,6 @@ public final class HelperRequestRouter: @unchecked Sendable {
     /// The three requests about the user's approval of names. Which user is
     /// the connection's own fact, never the request's.
     private func dnsRequest(_ frame: FrameHeader, operation: PrivilegedIPCOperation, _ payload: JSONValue) -> Data {
-        #if ZEOVPN_ROUTE_SLICE
         guard !invalidated, let engineSupervisor else {
             return failure(frame, operation: operation, version: negotiatedVersion, code: .internalFailure)
         }
@@ -414,10 +413,6 @@ public final class HelperRequestRouter: @unchecked Sendable {
         case .success(let result): return success(frame, operation: operation, version: negotiatedVersion, result: result)
         case .failure(let code): return failure(frame, operation: operation, version: negotiatedVersion, code: code)
         }
-        #else
-        // Never negotiated without split routing, so the gate refused it.
-        return failure(frame, operation: operation, version: negotiatedVersion, code: .internalFailure)
-        #endif
     }
 
     /// The payload to decode, or the code decode already decided.

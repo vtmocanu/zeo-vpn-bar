@@ -34,11 +34,7 @@ public enum PrivilegedIPCWireContract {
     /// slice engine's status is a conflict, v2 stop still cleans up), and a
     /// slice app does not fall back: it starts no engine on that session.
     public static let routeSliceProtocolVersion: UInt16 = 0x7F0E
-    #if ZEOVPN_ROUTE_SLICE
     public static let supportedProtocolVersions: [UInt16] = [1, 2, routeSliceProtocolVersion]
-    #else
-    public static let supportedProtocolVersions: [UInt16] = [1, 2]
-    #endif
 
     /// The operation-protocol version whose operations a negotiated version
     /// speaks.
@@ -220,20 +216,14 @@ public enum PrivilegedIPCErrorCode: String, CaseIterable, Sendable {
     case notFound
     case quiescing
     case internalFailure
-    #if ZEOVPN_ROUTE_SLICE
     /// A route-slice start beside an engine of the other kind, one being
     /// recovered, or a journaled engine not admitted as a slice engine.
     /// Route-slice sessions only.
     case routeSliceBusy
-    #endif
 
     /// Values that exist only on route-slice sessions.
     public var isRouteSliceOnly: Bool {
-        #if ZEOVPN_ROUTE_SLICE
         self == .routeSliceBusy
-        #else
-        false
-        #endif
     }
 }
 

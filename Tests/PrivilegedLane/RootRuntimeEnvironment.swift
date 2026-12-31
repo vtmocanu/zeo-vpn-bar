@@ -110,7 +110,6 @@ struct RootRuntimeInterfaces: TunnelInterfaceProvider {
     }
 }
 
-#if ZEOVPN_ROUTE_SLICE
 /// The production snapshot, with lane-chosen resolvers first. Empty extras
 /// read exactly as the production reader.
 struct LaneResolverSnapshot: NetworkSnapshotReader {
@@ -121,7 +120,6 @@ struct LaneResolverSnapshot: NetworkSnapshotReader {
     func attachedNetworks() -> [LocalNetwork]? { system.attachedNetworks() }
     func systemResolvers() -> [IPAddressLiteral]? { system.systemResolvers().map { extra + $0.filter { !extra.contains($0) } } }
 }
-#endif
 
 struct RootRuntimeEnvironment {
     let environment: EngineEnvironment
@@ -149,7 +147,6 @@ struct RootRuntimeEnvironment {
             directory: POSIXEngineIdentityDirectory(), processes: processes,
             channels: channels, scheduler: ThreadEngineScheduler())
         environment.networkServices = SystemNetworkServiceReader()
-#if ZEOVPN_ROUTE_SLICE
         if routeSlice {
             environment.routes = POSIXRouteTable()
             environment.interfacePresence = POSIXInterfacePresenceObserver()
@@ -163,9 +160,6 @@ struct RootRuntimeEnvironment {
             }
             environment.guardTable = SystemResolverGuardTable()
         }
-#else
-        precondition(!routeSlice && extraResolvers.isEmpty && !fixtureDNS, "route seams exist only in a route-slice lane build")
-#endif
         self.environment = environment
     }
 }

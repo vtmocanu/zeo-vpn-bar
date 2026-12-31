@@ -24,7 +24,6 @@ private func negotiate(_ router: HelperRequestRouter, _ versions: [UInt16]) thro
     return try ResultPayloadDecoders.decodeNegotiate(value).selectedProtocolVersion
 }
 
-#if ZEOVPN_ROUTE_SLICE
 /// A slice engine's state, read on a route-slice session.
 private func sliceState(_ fixture: EngineFixture, _ lease: CreatedLease, _ profile: ProfileID, _ attemptID: AttemptID) -> EngineState? {
     let answer = lease.capabilityBytes.withUnsafeBytes {
@@ -33,7 +32,6 @@ private func sliceState(_ fixture: EngineFixture, _ lease: CreatedLease, _ profi
     guard case .success(let status) = answer else { return nil }
     return status.engineState
 }
-#endif
 
 @Suite("Route slice: provisional protocol version and admission")
 struct RouteSliceSessionTests {
@@ -48,7 +46,6 @@ struct RouteSliceSessionTests {
         }
     }
 
-    #if ZEOVPN_ROUTE_SLICE
     @Test("a route-slice helper negotiates the slice version only with a route-slice client")
     func negotiation() throws {
         let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion
@@ -207,5 +204,4 @@ struct RouteSliceSessionTests {
         // Either only slice engines, or only ordinary engines.
         #expect(admitted.allSatisfy { $0 } || !admitted.contains(true))
     }
-#endif
 }

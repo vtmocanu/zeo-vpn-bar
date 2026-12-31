@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import Foundation
 import PrivilegedIPC
 import Testing
@@ -230,4 +229,3 @@ struct SameAddressesTests {
         #expect(w.model.popoverDisplay.sameAddresses != nil)
     }
 }
-#endif

@@ -45,7 +45,6 @@ extension EngineEnvironment {
         )
         environment.interfacePresence = POSIXInterfacePresenceObserver()
         environment.networkServices = SystemNetworkServiceReader()
-        #if ZEOVPN_ROUTE_SLICE
         // Any other build keeps the unavailable defaults: it cannot read or
         // change a route or a resolver, whatever calls them.
         environment.routes = POSIXRouteTable()
@@ -58,7 +57,6 @@ extension EngineEnvironment {
             return UnavailableResolverStoreSession()
         }
         environment.guardTable = SystemResolverGuardTable()
-        #endif
         return environment
     }
 }
