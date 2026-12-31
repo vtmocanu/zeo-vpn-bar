@@ -32,7 +32,7 @@ A review bot is an extra. It never replaces 1, 2 or 3, and a silent or limited b
 - `--need scan-deps,gate` also wants the hosted `gate` job. Once `main` has a rule with required checks, leave `--need` out; the script then refuses it.
 - "UNKNOWN" at the end: look at the pull request before you try again.
 - Afterwards read back that `main` is the merge commit and that its rules are still there.
-- Changed the script? Run `scripts/test-merge-checked.sh` in this folder. It uses made-up answers and never talks to GitHub.
+- Changed the script? Run `.agents/skills/zeo-lander/scripts/test-merge-checked.sh`. It uses made-up answers and never talks to GitHub.
 
 A hosted job can end as `cancelled` without a single step, with the note "The job was not acquired by Runner of type hosted". GitHub had no machine for it; no test failed. When the run is over, start only the failed jobs again: `gh run rerun RUN --failed`.
 
