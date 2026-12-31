@@ -66,7 +66,10 @@ In the window you can:
 In an unsigned build the embedded helper exits at once. Such a build reports "not included in this build", offers no helper actions and never shows Connect for an OpenConnect profile, because that engine needs the helper. An OpenVPN profile cannot connect in any build: it has no engine yet. Launching a second instance of the app is not prevented.
 
 In a build with a usable helper, Connect offers a secure prompt for any missing
-login password or certificate passphrase. Remember starts unchecked, except
+login password or certificate passphrase. For a profile with a client
+certificate it asks for both before it checks the certificate, so you may type
+the login password although the passphrase turns out not to open the
+certificate. No sign-in is sent then. Remember starts unchecked, except
 when replacing an existing saved credential. Gateway challenges show
 **Requested by the VPN server** and fixed text/password/select controls;
 second-factor answers are not saved. Connected profiles show host addresses
