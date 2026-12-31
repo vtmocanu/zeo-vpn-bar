@@ -1,0 +1,31 @@
+import CredentialStore
+import ProfileStore
+import VPNCore
+import VPNRuntime
+
+/// The OpenVPN engine: imported settings, keys from the Keychain, and a runner
+/// that the helper starts.
+public struct OpenVPNAdapter: EngineAdapter {
+    public let backend: VPNBackend = .openVPN
+    private let profiles: ProfileStore
+    private let credentials: CredentialStore
+
+    public init(profiles: ProfileStore, credentials: CredentialStore) {
+        self.profiles = profiles
+        self.credentials = credentials
+    }
+
+    /// Whether the import is whole is known only after reading it. The session
+    /// does that before anything is started.
+    public func readiness(for profile: VPNProfile) -> EngineProfileReadiness {
+        profile.backend == backend ? .ready : .incomplete
+    }
+
+    /// None that the user is asked for. The keys of the import are not
+    /// remembered input: the session reads them.
+    public func credentialSlots(for profile: VPNProfile) -> [CredentialSlotDescriptor] { [] }
+
+    public func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession {
+        OpenVPNSession(profile: profile, attemptID: attemptID, lease: lease, profiles: profiles, credentials: credentials)
+    }
+}

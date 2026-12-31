@@ -1,0 +1,328 @@
+import CredentialStore
+import CredentialStoreTestSupport
+import Darwin
+import Foundation
+import OpenVPNChannel
+import PrivilegedIPC
+import ProfileStore
+import Testing
+import VPNCore
+@testable import OpenVPNEngine
+@testable import VPNRuntime
+
+/// The helper of a test. It keeps the runner's end of the channel, so the test
+/// can be the runner.
+private final class TestHelper: HelperEngineService, @unchecked Sendable {
+    static let number = [UInt8](repeating: 9, count: 32)
+
+    struct Start {
+        let server: VPNEndpoint, transport: OpenVPN.Transport, address: IPAddressLiteral, trust: OpenVPNTrustDigest
+        let channel: Int32
+    }
+
+    private let lock = NSLock()
+    private var _starts: [Start] = []
+    private var _stops = 0
+    private var _status: EngineStatusResult?
+    private var _failure: HelperFailure?
+
+    var starts: [Start] { lock.withLock { _starts } }
+    var stops: Int { lock.withLock { _stops } }
+    func say(_ status: EngineStatusResult) { lock.withLock { _status = status } }
+    func refuse(_ failure: HelperFailure) { lock.withLock { _failure = failure } }
+
+    deinit { for start in _starts { close(start.channel) } }
+
+    func engineStart(_ request: consuming EngineStartRequest) async -> EngineCallOutcome<EngineStartResult> { .failed(.unavailable) }
+
+    func engineStartOpenVPN(
+        _ request: consuming EngineStartOpenVPNRequest, channel: FileHandle
+    ) async -> EngineCallOutcome<EngineStartOpenVPNResult> {
+        let start = Start(
+            server: request.server, transport: request.transport, address: request.gatewayAddress, trust: request.trustDigest,
+            channel: dup(channel.fileDescriptor))
+        let failure = lock.withLock {
+            _starts.append(start)
+            return _failure
+        }
+        if let failure { return .failed(failure) }
+        return .success(try! EngineStartOpenVPNResult(engineState: .starting, number: Self.number))
+    }
+
+    func engineStatus(_ request: consuming EngineStatusRequest) async -> EngineCallOutcome<EngineStatusResult> {
+        .success(lock.withLock { _stops > 0 ? Self.status(.exited) : _status ?? Self.status(.starting) })
+    }
+
+    func engineStop(_ request: consuming EngineStopRequest) async -> EngineCallOutcome<EngineStopResult> {
+        lock.withLock { _stops += 1 }
+        return .success(try! EngineStopResult(engineState: .stopping))
+    }
+
+    static func status(
+        _ state: EngineState, reason: EngineExitReason? = nil, metadata: EngineNetworkMetadata? = nil
+    ) -> EngineStatusResult {
+        try! EngineStatusResult(
+            engineState: state, interfaceName: metadata == nil ? nil : TunnelInterfaceName(rawValue: "utun256"), metadata: metadata,
+            exitReason: reason, diagnostics: [])
+    }
+}
+
+private final class Heard: @unchecked Sendable {
+    private let lock = NSLock()
+    private var log: [EngineEventKind] = []
+    var kinds: [EngineEventKind] { lock.withLock { log } }
+    func add(_ kind: EngineEventKind) { lock.withLock { log.append(kind) } }
+}
+
+private let certificate = "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n"
+
+private func eventually(_ condition: @Sendable () -> Bool) async -> Bool {
+    let end = ContinuousClock.now + .seconds(20)
+    while !condition() {
+        guard ContinuousClock.now < end else { return false }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return true
+}
+
+/// A stored import, one attempt for it, and what the attempt said.
+private struct World {
+    let helper = TestHelper()
+    let keychain = InMemoryCredentialBackend()
+    let heard = Heard()
+    let folder = FileManager.default.temporaryDirectory.appending(path: "openvpn-session-\(UUID().uuidString)")
+    let store: ProfileStore
+    let profile: VPNProfile
+    let lease = LeaseID(), attempt = AttemptID()
+    let session: OpenVPNSession
+    let listener: Task<Void, Never>
+
+    init(
+        _ change: (inout OpenVPNSettings) -> Void = { _ in }, needsPassphrase: Bool = false,
+        lookUp: @escaping @Sendable (String) async -> [IPAddressLiteral] = { _ in
+            ["2001:db8::1", "192.0.2.1", "192.0.2.2"].compactMap(IPAddressLiteral.init(rawValue:))
+        }
+    ) async throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        store = ProfileStore(paths: ProfileStorePaths(baseDirectory: folder))
+        try await store.load()
+        let credentials = CredentialStore(backend: keychain)
+        var settings = OpenVPNSettings(
+            servers: try ["a.example.com", "b.example.com"].map { .init(endpoint: try VPNEndpoint(host: $0, port: 1_194), transport: .udp) },
+            trust: .authority(certificate, mark: .extendedKeyUsage, name: nil))
+        settings.clientCertificate = certificate
+        change(&settings)
+        profile = try await OpenVPNProfiles(profiles: store, credentials: credentials).add(
+            ImportedOpenVPN(
+                settings: settings, certificate: nil, clientKey: SecretBytes(copying: Array("client key".utf8)),
+                clientKeyNeedsPassphrase: needsPassphrase, controlKey: nil),
+            name: "Work VPN")
+        let handle = EngineLeaseHandle(
+            profileID: profile.id, leaseID: lease, attemptID: attempt,
+            capability: try LeaseCapability(copying: [UInt8](repeating: 0x5A, count: LeaseCapability.byteCount)), service: helper)
+        session = OpenVPNSession(
+            profile: profile, attemptID: attempt, lease: handle, profiles: store, credentials: credentials, lookUp: lookUp)
+        listener = Task { [session, heard] in for await event in session.events { heard.add(event.kind) } }
+    }
+
+    func start() async { await session.start(credentials: AttemptCredentials(box: AttemptSecrets())) }
+
+    func finish() async {
+        await session.stop()
+        await listener.value
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    /// The runner's greeting, with another number if asked.
+    func greet(number: [UInt8] = TestHelper.number) throws -> Int32 {
+        let runner = try #require(helper.starts.first).channel
+        let greeting = try #require(OpenVPNGreeting(lease: lease, attempt: attempt, number: number))
+        try OpenVPNChannel.greet(greeting, on: runner, until: .now + .seconds(20))
+        return runner
+    }
+
+    /// What the attempt says when it cannot start at all.
+    func reason() async -> EngineFailureReason? {
+        await start()
+        guard await eventually({ !heard.kinds.isEmpty }), heard.kinds.count == 1, case .failed(let reason) = heard.kinds[0] else {
+            return nil
+        }
+        return reason
+    }
+}
+
+@Suite("One OpenVPN attempt of the app", .offCooperativePool, .timeLimit(.minutes(1)))
+struct OpenVPNSessionTests {
+    private func metadata() throws -> EngineNetworkMetadata {
+        try EngineNetworkMetadata(
+            ipv4: IPv4Assignment(
+                address: #require(IPAddressLiteral(rawValue: "198.51.100.2")), netmask: #require(IPAddressLiteral(rawValue: "255.255.255.0"))),
+            ipv6: nil, mtu: 1_400, dnsServers: [], defaultDomain: nil, splitDNSDomains: [], ipv4SplitInclude: [], ipv4SplitExclude: [],
+            ipv6SplitInclude: [], ipv6SplitExclude: [], gatewayAddress: #require(IPAddressLiteral(rawValue: "192.0.2.1")), overflow: [])
+    }
+
+    @Test func theRunnerGetsTheSettingsAndTheKeyAndTheAppFollowsIt() async throws {
+        let world = try await World()
+        async let started: Void = world.start()
+        #expect(await eventually { world.helper.starts.count == 1 })
+        let start = try #require(world.helper.starts.first)
+        #expect(start.server.host == "a.example.com" && start.transport == .udp)
+        // The first IPv4 address.
+        #expect(start.address.rawValue == "192.0.2.1")
+        let runner = try world.greet()
+        let message = try OpenVPNChannel.receiveStart(from: runner, until: .now + .seconds(20))
+        let isForIt = message.isFor(start.server, transport: start.transport, trustDigest: start.trust)
+        let key = switch message.clientKey {
+        case .none: ""
+        case .some(let secret): secret.withUnsafeBytes { String(decoding: $0, as: UTF8.self) }
+        }
+        #expect(isForIt && key == "client key")
+        await started
+
+        let metadata = try metadata()
+        world.helper.say(TestHelper.status(.up, metadata: metadata))
+        let name = try #require(TunnelInterfaceName(rawValue: "utun256"))
+        let up: [EngineEventKind] = [.metadataReceived(metadata), .authenticated, .tunnelUp(interfaceName: name)]
+        #expect(await eventually { world.heard.kinds == up })
+        world.helper.say(TestHelper.status(.reconnecting))
+        #expect(await eventually { world.heard.kinds == up + [.reconnecting] })
+        world.helper.say(TestHelper.status(.up, metadata: metadata))
+        #expect(await eventually { world.heard.kinds == up + [.reconnecting, .metadataReceived(metadata)] })
+
+        await world.finish()
+        // The runner sees the end, too.
+        try OpenVPNChannel.waitForEnd(of: runner)
+        #expect(world.helper.stops == 1)
+        #expect(!world.heard.kinds.contains { if case .failed = $0 { true } else { false } })
+    }
+
+    @Test func whatTheHelperSaysAboutTheEndIsTheReason() async throws {
+        let world = try await World()
+        world.helper.say(TestHelper.status(.exited, reason: .pinMismatch))
+        async let started: Void = world.start()
+        #expect(await eventually { world.heard.kinds == [.failed(.pinMismatch)] })
+        await world.finish()
+        await started
+    }
+
+    // MARK: Nothing is started
+
+    enum Fault: CaseIterable {
+        case password, passphrase, question, noKey, lockedKeychain, otherServers, noSettings, noAddress
+    }
+
+    @Test(arguments: Fault.allCases)
+    func anImportThatCannotBeUsedStartsNothing(fault: Fault) async throws {
+        let world = switch fault {
+        case .password: try await World({ $0.asksForPassword = true })
+        case .question: try await World({ $0.challenge = .init(question: "Code", showsAnswer: true) })
+        case .passphrase: try await World(needsPassphrase: true)
+        case .noAddress: try await World(lookUp: { _ in [IPAddressLiteral(rawValue: "2001:db8::1")!] })
+        default: try await World()
+        }
+        let expected: EngineFailureReason
+        switch fault {
+        case .password, .passphrase, .question: expected = .unsupportedForm
+        case .noAddress: expected = .gatewayUnreachable
+        case .noKey:
+            _ = try world.keychain.deleteAll(forProfile: world.profile.id)
+            expected = .importUnusable
+        case .lockedKeychain:
+            world.keychain.setReadLocked(true)
+            expected = .keychainLocked
+        case .noSettings:
+            try await world.store.removeOpenVPNRecord(for: world.profile.id)
+            expected = .importUnusable
+        case .otherServers:
+            // An import that the shared file does not know yet.
+            guard case .ready(let record) = try await world.store.openVPNRecord(for: world.profile.id) else { throw CancellationError() }
+            var settings = record.settings
+            settings.servers.removeLast()
+            try await world.store.saveOpenVPNRecord(
+                OpenVPNRecord(importID: record.importID, settings: settings, clientKeyNeedsPassphrase: false), for: world.profile.id)
+            expected = .importUnusable
+        }
+        #expect(await world.reason() == expected)
+        #expect(world.helper.starts.isEmpty)
+        await world.finish()
+        #expect(world.helper.stops == 0)
+    }
+
+    @Test(arguments: [
+        (HelperFailure.protocolError(.unknownOperation), EngineFailureReason.helperTooOld),
+        (.protocolError(.conflict), .launchFailed), (.unavailable, .helperStopped),
+    ] as [(HelperFailure, EngineFailureReason)])
+    func aRefusedStartSaysWhyAndSendsNothing(failure: HelperFailure, expected: EngineFailureReason) async throws {
+        let world = try await World()
+        world.helper.refuse(failure)
+        #expect(await world.reason() == expected)
+        await world.finish()
+        try OpenVPNChannel.waitForEnd(of: #require(world.helper.starts.first).channel)
+    }
+
+    /// Only the runner that the helper started knows the number.
+    @Test func aGreetingWithAnotherNumberGetsNoSecret() async throws {
+        let world = try await World()
+        async let started: Void = world.start()
+        #expect(await eventually { world.helper.starts.count == 1 })
+        let runner = try world.greet(number: [UInt8](repeating: 8, count: 32))
+        #expect(await eventually { world.heard.kinds == [.failed(.runnerUntrusted)] })
+        // The end, and no byte before it.
+        try OpenVPNChannel.waitForEnd(of: runner)
+        await started
+        await world.finish()
+        #expect(world.helper.stops == 1)
+    }
+
+    // MARK: Stop
+
+    @Test func aStopDoesNotWaitForTheNameLookup() async throws {
+        let isHeld = DispatchSemaphore(value: 0)
+        let world = try await World(lookUp: { _ in
+            await NameLookup.firstAnswer {
+                _ = isHeld.wait(timeout: .now() + 40)
+                return []
+            }
+        })
+        async let started: Void = world.start()
+        try await Task.sleep(for: .milliseconds(100))
+        let clock = ContinuousClock.now
+        await world.finish()
+        await started
+        #expect(ContinuousClock.now - clock < .seconds(20))
+        #expect(world.helper.starts.isEmpty && world.heard.kinds.isEmpty)
+        isHeld.signal()
+    }
+
+    @Test func aStopEndsTheWaitForASilentRunner() async throws {
+        let world = try await World()
+        async let started: Void = world.start()
+        #expect(await eventually { world.helper.starts.count == 1 })
+        let clock = ContinuousClock.now
+        await world.finish()
+        await started
+        #expect(ContinuousClock.now - clock < .seconds(20))
+        #expect(world.helper.stops == 1 && world.heard.kinds.isEmpty)
+        try OpenVPNChannel.waitForEnd(of: #require(world.helper.starts.first).channel)
+    }
+
+    // MARK: Names
+
+    @Test func anAddressIsItsOwnAnswerAndIPv6IsLeftOut() async {
+        #expect(await NameLookup.addresses(of: "192.0.2.7").map(\.rawValue) == ["192.0.2.7"])
+        #expect(await NameLookup.addresses(of: "2001:db8::7").isEmpty)
+    }
+
+    @Test func aCancelledLookupAnswersAtOnce() async {
+        let isHeld = DispatchSemaphore(value: 0)
+        let lookup = Task {
+            await NameLookup.firstAnswer {
+                _ = isHeld.wait(timeout: .now() + 40)
+                return [IPAddressLiteral(rawValue: "192.0.2.7")!]
+            }
+        }
+        lookup.cancel()
+        #expect(await lookup.value.isEmpty)
+        isHeld.signal()
+    }
+}

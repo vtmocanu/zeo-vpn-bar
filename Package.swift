@@ -22,6 +22,7 @@ let package = Package(
         .library(name: "ZeoVPNHelperCore", targets: ["ZeoVPNHelperCore"]),
         .library(name: "VPNRuntime", targets: ["VPNRuntime"]),
         .library(name: "OpenConnectEngine", targets: ["OpenConnectEngine"]),
+        .library(name: "OpenVPNEngine", targets: ["OpenVPNEngine"]),
         .library(name: "ZeoVPNBarUI", targets: ["ZeoVPNBarUI"]),
         .library(name: "AppControl", targets: ["AppControl"]),
         .library(name: "ZeoVPNCLICore", targets: ["ZeoVPNCLICore"]),
@@ -207,10 +208,21 @@ let package = Package(
             ]
         ),
         .target(
+            name: "OpenVPNEngine",
+            dependencies: ["VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "VPNRuntime", "OpenVPNChannel"]
+        ),
+        .testTarget(
+            name: "OpenVPNEngineTests",
+            dependencies: [
+                "OpenVPNEngine", "OpenVPNChannel", "VPNRuntime", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport",
+                "PrivilegedIPC", "VPNCore",
+            ]
+        ),
+        .target(
             name: "ZeoVPNBarUI",
             dependencies: [
                 "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "HelperClient", "VPNRuntime",
-                "OpenConnectEngine", "AppControl", "LocalChecks", "OpenVPNImport",
+                "OpenConnectEngine", "OpenVPNEngine", "AppControl", "LocalChecks", "OpenVPNImport",
             ],
             path: "Sources/ZeoVPNBar",
             // Read-only use: which DNS settings this Mac has (DNSInventory).

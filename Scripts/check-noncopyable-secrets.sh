@@ -148,6 +148,8 @@ secret_containers=(
     VPNCore:ImportedOpenVPN
     # PRD #125 M3: one import's keys on their way to its runner.
     OpenVPNChannel:OpenVPNStartMessage
+    # Internal: carries that message into the thread that sends it.
+    OpenVPNEngine:StartHolder
     OpenVPNImport:OpenVPNFile.Parts
     # Private: takes one key out of a closure that returns copyable values only.
     OpenVPNImport:OpenVPNFile.Box
@@ -240,6 +242,7 @@ production_modules=(
     OpenConnectEngine
     OpenConnectRunnerCore
     OpenVPNChannel
+    OpenVPNEngine
     OpenVPNImport
     PrivilegedIPC
     PrivilegedIPCCodec

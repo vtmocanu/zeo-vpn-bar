@@ -1,0 +1,261 @@
+import CredentialStore
+import Foundation
+import OpenVPNChannel
+import PrivilegedIPC
+import ProfileStore
+import VPNCore
+import VPNRuntime
+
+/// One attempt: reads the import, looks the server up, has the helper start a
+/// runner, gives that runner the settings and the keys, and follows it.
+actor OpenVPNSession: EngineSession {
+    /// The helper ends a start that is not connected after this time.
+    private static let startLimit = Duration.seconds(60)
+
+    private struct Failure: Error { let reason: EngineFailureReason }
+
+    nonisolated let events: AsyncStream<EngineEvent>
+    private let output: AsyncStream<EngineEvent>.Continuation
+    private let profile: VPNProfile
+    private let attemptID: AttemptID
+    private let lease: EngineLeaseHandle
+    private let profiles: ProfileStore
+    private let credentials: CredentialStore
+    private let lookUp: @Sendable (String) async -> [IPAddressLiteral]
+
+    private var isStopping = false
+    private var hasStarted = false
+    private var startEnded = false
+    private var startWaiters: [CheckedContinuation<Void, Never>] = []
+    private var lookup: Task<[IPAddressLiteral], Never>?
+    private var channel: RunnerChannel?
+    private var engineStarted = false
+    private var engineStop: Task<Void, Never>?
+    private var polling: Task<Void, Never>?
+    private var lastDiagnostics = EngineDiagnostics.empty
+    #if ZEOVPN_ROUTE_SLICE
+    private nonisolated let network = NetworkSnapshotBox()
+    private var lastReport: EngineNetworkReport?
+    nonisolated var networkSnapshot: EngineNetworkSnapshot { network.snapshot }
+    #endif
+
+    init(
+        profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle, profiles: ProfileStore, credentials: CredentialStore,
+        lookUp: @escaping @Sendable (String) async -> [IPAddressLiteral] = NameLookup.addresses(of:)
+    ) {
+        self.profile = profile
+        self.attemptID = attemptID
+        self.lease = lease
+        self.profiles = profiles
+        self.credentials = credentials
+        self.lookUp = lookUp
+        (events, output) = AsyncStream.makeStream(of: EngineEvent.self)
+    }
+
+    // MARK: Start
+
+    func start(credentials _: borrowing AttemptCredentials) async {
+        guard !hasStarted, !isStopping else { return }
+        hasStarted = true
+        do { try await connect() } catch let failure as Failure { fail(failure.reason) } catch { fail(.engineCrashed) }
+        startEnded = true
+        let waiters = startWaiters
+        startWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
+
+    /// Returns early, without an error, when the attempt is being stopped.
+    private func connect() async throws {
+        let record = try await usableRecord()
+        // One server and one address for each start; the other servers of the
+        // file come with PRD #125 M5.
+        let server = record.settings.servers[0]
+        guard let trust = OpenVPNTrustDigest(record.settings.trust) else { throw Failure(reason: .importUnusable) }
+        let lookup = Task { [lookUp] in await lookUp(server.endpoint.host) }
+        self.lookup = lookup
+        if isStopping { lookup.cancel() }
+        let address = await lookup.value.first { $0.family == .ipv4 }
+        guard !isStopping else { return }
+        guard let address else { throw Failure(reason: .gatewayUnreachable) }
+
+        let start = try await startHolder(record, server)
+        guard !isStopping else { return }
+        guard let (channel, runnerEnd) = RunnerChannel.pair() else { throw Failure(reason: .launchFailed) }
+        self.channel = channel
+        // Only a helper with routes applies them, so only it is told which
+        // ones the user leaves out.
+        #if ZEOVPN_ROUTE_SLICE
+        let excludedRoutes = profile.networkPolicyExtension?.excludedRoutes ?? []
+        // Before sending: a lost reply can still leave routes applied.
+        network.markStartSent()
+        #else
+        let excludedRoutes: [IPPrefix] = []
+        #endif
+        let answer = await lease.startOpenVPN(
+            OpenVPNStartParameters(
+                server: server.endpoint, transport: server.transport, gatewayAddress: address, trustDigest: trust,
+                excludedRoutes: excludedRoutes),
+            channel: runnerEnd)
+        // The helper has its own copy. With this one open, the app would not
+        // see the end of the runner.
+        try? runnerEnd.close()
+        let number: [UInt8]
+        switch answer {
+        case .success(let result): number = result.number
+        case .failed(.protocolError(.unknownOperation)): throw Failure(reason: .helperTooOld)
+        case .failed(let failure): throw Failure(reason: EngineFailureReason(failure, starting: true))
+        case .leaseReleased: throw Failure(reason: .helperStopped)
+        }
+        engineStarted = true
+        guard !isStopping else { return }
+        polling = Task { await self.poll() }
+        guard let greeting = OpenVPNGreeting(lease: lease.leaseID, attempt: attemptID, number: number) else {
+            throw Failure(reason: .engineCrashed)
+        }
+        switch await channel.send(start, expecting: greeting, within: Self.startLimit) {
+        case nil: break
+        case .wrongGreeting?:
+            channel.hangUp()
+            throw Failure(reason: .runnerUntrusted)
+        case .notSendable?:
+            channel.hangUp()
+            throw Failure(reason: .importUnusable)
+        case .closed?, .cut?, .timedOut?, .notCurrent?, .otherVersion?, .tooLarge?, .malformed?, .ioFailure?:
+            // The runner ends with its channel, and the helper knows why.
+            channel.hangUp()
+        }
+    }
+
+    /// The settings of the import, if the profile still has its servers.
+    private func usableRecord() async throws -> OpenVPNRecord {
+        guard case .ready(let record)? = try? await profiles.openVPNRecord(for: profile.id),
+              record.settings.endpoints == profile.endpoints else { throw Failure(reason: .importUnusable) }
+        // Until the sign-in of PRD #125 M4. Nothing has been started yet.
+        guard !record.settings.asksForPassword, record.settings.challenge == nil, !record.clientKeyNeedsPassphrase else {
+            throw Failure(reason: .unsupportedForm)
+        }
+        return record
+    }
+
+    private func startHolder(_ record: OpenVPNRecord, _ server: OpenVPNSettings.Server) async throws -> StartHolder {
+        let clientKey = try await key(.client, of: record)
+        let controlKey = try await key(.control, of: record)
+        do {
+            return StartHolder(try OpenVPNStartMessage(record, server: server, clientKey: clientKey, controlKey: controlKey))
+        } catch { throw Failure(reason: .importUnusable) }
+    }
+
+    /// Nil when the settings need no such key.
+    private func key(_ key: OpenVPNKey, of record: OpenVPNRecord) async throws -> SecretBytes? {
+        guard record.keys.contains(key) else { return nil }
+        let outcome: CredentialReadOutcome
+        do {
+            outcome = try await credentials.loadSecret(
+                profileID: profile.id, slotID: key.slot(record.importID), binding: CredentialBinding(openVPN: record))
+        } catch { throw Failure(reason: .importUnusable) }
+        switch consume outcome {
+        case .found(let secret): return secret
+        case .waitingForCredentialAccess: throw Failure(reason: .keychainLocked)
+        case .absent, .savedForOtherServer, .savedWithoutServer: throw Failure(reason: .importUnusable)
+        }
+    }
+
+    // MARK: Stop
+
+    /// No runner runs while a question is open, so there is none to answer.
+    func submitChallengeResponse(_ response: consuming ChallengeResponse) async -> ChallengeDelivery { .stalePrompt }
+
+    func cancelChallenge(promptID: ChallengePromptID) async {}
+
+    func stop() async {
+        isStopping = true
+        lookup?.cancel()
+        // The runner begins to stop at once, before the helper is asked.
+        channel?.hangUp()
+        polling?.cancel()
+        if hasStarted, !startEnded { await withCheckedContinuation { startWaiters.append($0) } }
+        await stopEngine()
+        output.finish()
+    }
+
+    private func stopEngine() async {
+        guard engineStarted else { return }
+        let task = engineStop ?? Task { await self.stopAndWait() }
+        engineStop = task
+        await task.value
+    }
+
+    /// Until the helper says that the engine is gone.
+    private func stopAndWait() async {
+        guard case .success = await lease.stop() else { return }
+        while case .success(let status) = await lease.status() {
+            #if ZEOVPN_ROUTE_SLICE
+            network.record(status.network)
+            #endif
+            if status.engineState == .exited { return }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+        }
+    }
+
+    // MARK: Follow
+
+    private func poll() async {
+        var last: EngineStatusResult?
+        var wasUp = false
+        while !isStopping {
+            let answer = await lease.status()
+            guard !isStopping else { return }
+            let status: EngineStatusResult
+            switch answer {
+            case .success(let result): status = result
+            case .failed(let failure): return fail(EngineFailureReason(failure, starting: false))
+            case .leaseReleased: return fail(.helperStopped)
+            }
+            // Before any change of state, so that the details are complete
+            // when it is shown.
+            publish(status)
+            switch status.engineState {
+            case .starting: break
+            case .up:
+                guard let name = status.interfaceName, let metadata = status.metadata else { return fail(.engineCrashed) }
+                if last?.engineState != .up || last?.metadata != metadata { emit(.metadataReceived(metadata)) }
+                if !wasUp {
+                    // The certificate was the sign-in.
+                    emit(.authenticated)
+                    emit(.tunnelUp(interfaceName: name))
+                    wasUp = true
+                }
+            case .reconnecting:
+                if last?.engineState != .reconnecting { emit(.reconnecting) }
+            case .stopping: return fail(.helperStopped)
+            case .exited: return fail(EngineFailureReason(status.exitReason))
+            }
+            last = status
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+        }
+    }
+
+    private func publish(_ status: EngineStatusResult) {
+        let diagnostics = EngineDiagnostics(localAppended: 0, localWindow: [], helperWindow: status.diagnostics)
+        if diagnostics != lastDiagnostics {
+            lastDiagnostics = diagnostics
+            emit(.diagnosticsUpdated(diagnostics))
+        }
+        #if ZEOVPN_ROUTE_SLICE
+        network.record(status.network)
+        if let report = status.network, report != lastReport {
+            lastReport = report
+            emit(.networkReported(report))
+        }
+        #endif
+    }
+
+    /// The first failure ends the stream, so a second one is not heard.
+    private func fail(_ reason: EngineFailureReason) {
+        guard !isStopping else { return }
+        emit(.failed(reason))
+        output.finish()
+    }
+
+    private func emit(_ kind: EngineEventKind) { output.yield(EngineEvent(attemptID: attemptID, kind: kind)) }
+}

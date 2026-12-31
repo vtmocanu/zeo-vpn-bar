@@ -4,6 +4,7 @@ import Foundation
 import HelperClient
 import LocalChecks
 import OpenConnectEngine
+import OpenVPNEngine
 import PrivilegedIPC
 import ProfileStore
 import VPNCore
@@ -77,14 +78,21 @@ enum AppComposition {
             paths: profileStorePaths,
             identityCheck: .separateProcess(executable: Bundle.main.executableURL)
         )
+        let credentials = CredentialStore()
+        let openConnect = OpenConnectAdapter(profileStore: store, paths: profileStorePaths)
+        #if ZEOVPN_OPENVPN
+        let adapters: [any EngineAdapter] = [openConnect, OpenVPNAdapter(profiles: store, credentials: credentials)]
+        #else
+        let adapters: [any EngineAdapter] = [openConnect]
+        #endif
         // One for the whole app, so only one look runs at a time.
         let looker = ServerKeyLooker()
         return AppDependencies(
             profileStore: store,
-            credentialStore: CredentialStore(),
+            credentialStore: credentials,
             helperLeaseService: leaseService,
             helperStatusSource: statusSource(client: client),
-            adapters: EngineAdapterRegistry(adapters: [OpenConnectAdapter(profileStore: store, paths: profileStorePaths)]),
+            adapters: EngineAdapterRegistry(adapters: adapters),
             clock: ContinuousClock(),
             timeouts: .default,
             helperRemoval: removalSource(client: client),
