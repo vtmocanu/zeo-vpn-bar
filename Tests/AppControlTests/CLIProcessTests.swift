@@ -38,7 +38,7 @@ private func runTool(_ arguments: [String]) throws -> (status: Int32, out: Strin
 @Suite(
     "zeovpn executable: usage paths",
     .timeLimit(.minutes(1)),
-    .enabled(if: zeovpnURL != nil, "zeovpn is not built beside the test bundle; run swift build --product zeovpn")
+    .enabled(if: zeovpnURL != nil, "zeovpn is not built beside the test bundle; run Scripts/native-swift/swift build --product zeovpn")
 )
 struct CLIProcessTests {
     @Test("an unknown command exits 64 with the usage on stderr and nothing on stdout")

@@ -701,6 +701,38 @@ int fake_gateway_use_intermediate(fake_gateway *g)
     return result;
 }
 
+int fake_gateway_change_certificate(fake_gateway *g, const char *name, int64_t starts_in, int64_t ends_in)
+{
+    gnutls_x509_crt_t cert = NULL;
+    gnutls_certificate_credentials_t credentials = NULL;
+    time_t now = time(NULL);
+    int result = make_certificate(&cert, g->key, "CN=localhost", g->ca, g->ca_key, 0);
+    if (result >= 0) result = gnutls_x509_crt_set_activation_time(cert, now + (time_t)starts_in);
+    if (result >= 0) result = gnutls_x509_crt_set_expiration_time(cert, now + (time_t)ends_in);
+    if (result >= 0 && name) {
+        result = gnutls_x509_crt_set_subject_alt_name(cert, GNUTLS_SAN_DNSNAME, name, (unsigned int)strlen(name), 0);
+        if (result >= 0) result = gnutls_x509_crt_set_key_purpose_oid(cert, GNUTLS_KP_TLS_WWW_SERVER, 0);
+        if (result >= 0) result = gnutls_x509_crt_sign2(cert, g->ca, g->ca_key, GNUTLS_DIG_SHA256, 0);
+    } else if (result >= 0) {
+        result = finish_server_certificate(cert, g->ca, g->ca_key);
+    }
+    if (result >= 0) result = gnutls_certificate_allocate_credentials(&credentials);
+    if (result >= 0) result = gnutls_certificate_set_x509_trust(credentials, &g->ca, 1);
+    if (result >= 0) {
+        gnutls_x509_crt_t chain[] = {cert, g->ca};
+        result = gnutls_certificate_set_x509_key(credentials, chain, 2, g->key);
+    }
+    if (result >= 0) {
+        gnutls_certificate_free_credentials(g->credentials);
+        g->credentials = credentials;
+        credentials = NULL;
+        result = 0;
+    }
+    if (credentials) gnutls_certificate_free_credentials(credentials);
+    if (cert) gnutls_x509_crt_deinit(cert);
+    return result;
+}
+
 int fake_gateway_copy_ca(const fake_gateway *g, unsigned char *buffer, unsigned int capacity)
 {
     size_t size = capacity;

@@ -116,7 +116,7 @@ Remembering and biometric protection are separate choices. Biometric access cont
 
 ## Client certificate import
 
-On macOS 15 or newer, edit an idle AnyConnect profile and choose
+Edit an idle AnyConnect profile and choose
 **Import…** under Client certificate on the Sign-in and trust tab. Select the encrypted `.p12` outside the repository, enter
 its passphrase, and choose Import (or press Return), then save the profile.
 Saving with a chosen file imports it first; if the import fails, nothing is

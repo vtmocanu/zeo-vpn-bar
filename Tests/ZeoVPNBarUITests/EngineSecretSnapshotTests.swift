@@ -13,7 +13,7 @@ struct EngineSecretSnapshotTests {
                             GatewayChallengeUITests.textSentinel, GatewayChallengeUITests.passwordSentinel,
                             M8IdentityFixture.passphrase]
 
-    static func leaks(_ snapshot: String) -> [String] {
+    static func leaks(_ snapshot: String, of sentinels: [String] = sentinels) -> [String] {
         let bytes = snapshot.split(separator: "\n").map { $0.drop { $0 == " " } }.joined(separator: "\n")
         return sentinels.filter { sentinel in
             snapshot.contains(sentinel) || bytes.contains(sentinel.utf8.map { "- \($0)" }.joined(separator: "\n"))
@@ -125,7 +125,7 @@ struct EngineSecretSnapshotTests {
             }
         }
         #expect(declarations == names.count)
-        #expect(Set(names) == ["AppModel", "ProfileEditor", "PopoverActions", "PromptSession", "ReconnectSupervisor", "ChecksModel", "NotificationDispatcher", "QuitSheet", "ShownModel", "ServerKeyReview", "HealthMonitor"])
+        #expect(Set(names) == ["AppModel", "ProfileEditor", "PopoverActions", "PromptSession", "ReconnectSupervisor", "ChecksModel", "NotificationDispatcher", "QuitSheet", "ShownModel", "ServerKeyReview", "HealthMonitor", "OpenVPNImportModel"])
     }
 
     @Test("a chosen certificate file keeps the passphrase out of the editor before, during, and after a failed and a good import")
@@ -148,6 +148,41 @@ struct EngineSecretSnapshotTests {
         }
         await editor.discard()
         snapshot(h.model, editor)
+    }
+
+    @Test("an OpenVPN import shows nothing of a key or a password in the file, whether it is taken or refused")
+    func openVPNImportSnapshot() async throws {
+        let h = try await UIHarness.make(openVPN: true)
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let secrets = [String(repeating: "0123456789abcdef", count: 2), "example-password"]
+        let label = "OpenVPN Static key V1"
+        let key = "-----BEGIN \(label)-----\n" + String(repeating: secrets[0] + "\n", count: 16) + "-----END \(label)-----\n"
+        let fingerprint = Array(repeating: "AB", count: 32).joined(separator: ":")
+        let start = "client\ndev tun\nremote vpn.example.com\npeer-fingerprint \(fingerprint)\n"
+        #expect(Self.leaks(accDeepDump([key]), of: secrets) == [secrets[0]])
+        for (file, isTaken) in [
+            (start + "auth-user-pass\n<tls-crypt>\n\(key)</tls-crypt>\n", true),
+            (start + "<auth-user-pass>\nuser\n\(secrets[1])\n</auth-user-pass>\n<tls-crypt>\n\(key)</tls-crypt>\n", true),
+            (start + "auth-user-pass\n\(secrets[1])\n", false),
+            (start + "auth-user-pass\n\(secrets[0])\n", false),
+        ] {
+            let url = h.base.appending(path: "source.ovpn")
+            try Data(file.utf8).write(to: url)
+            let model = OpenVPNImportModel(app: h.model)
+            func check() {
+                // Its reference to the app is covered by the journey above.
+                let fields = Mirror(reflecting: model).children.filter { $0.label != "app" && $0.label?.contains("observationRegistrar") != true }
+                #expect(fields.contains { $0.label?.contains("stage") == true })
+                #expect(Self.leaks(fields.map { accDeepDump($0.value) }.joined(separator: "\n"), of: secrets).isEmpty)
+            }
+            await model.open(url)
+            #expect(model.canSave == isTaken)
+            check()
+            await model.save()
+            check()
+            #expect(Self.leaks(SecretPathAcceptanceTests.uiOwnedDump(h.model).text, of: secrets).isEmpty)
+        }
+        #expect(h.model.profiles.count == 2)
     }
 
     /// It remembers which field had the keyboard, never what is in it.

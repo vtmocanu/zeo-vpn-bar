@@ -6,14 +6,22 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Added
 
-- A new profile with one server no longer needs the server's pin typed in. Zeo looks at the server, shows its certificate and pin and whether macOS trusts it, and saves nothing until you approve. When the server of a profile with one server and one pin shows another key later, Review Server Key… compares the two. Neither is offered for a GlobalProtect portal. See [Usage](docs/usage.md).
+- In builds with routes: the popover and a VPN's page say when the VPN has routes for 5% or more of all public IPv4 addresses. See [Usage](docs/usage.md).
+- In builds with routes: two switches in the Routes and DNS tab, so that a VPN uses only your own routes, or only your own names, and not what it reports. An earlier version of the app cannot read a profile with one of them off. See [Usage](docs/usage.md).
+- In builds with routes: checks of a VPN, sent only through its tunnel. You add them in the profile's editor; they run after the VPN connects and on their schedule, show on the profile's page and on the Checks page, and are skipped while the VPN is down. In other builds they are always skipped, with that reason. See [Checks](docs/usage.md#checks).
+- A check that a newer version of Zeo made is kept as it is, and the other checks run. Before, one such check stopped all of them and refused Restore from Backup. See [Checks](docs/usage.md#checks).
+- Checks can run every minute, which is now what a new check starts with; checks you already have keep their schedule. The Checks page shows one result for each VPN and for this Mac. See [Checks](docs/usage.md#checks).
+- A check for this Mac that asks for a web page and shows the status of the answer: "Website answers". It follows no redirect, sends no request through a proxy, and sends no cookies or sign-in. See [Website answers](docs/usage.md#website-answers).
+- From this version on, a profile with a setting that only a newer version knows no longer makes all profiles unreadable. It is listed under "Needs a newer version", kept as it is and not connected, and the other VPNs work. See [Troubleshooting](docs/troubleshooting.md).
+- In builds with routes: when you approve the names of a connected VPN, they start at once if the connection allows it. If not, the VPN's page says so, and Zeo tries again when you reconnect. See [Usage](docs/usage.md).
 - In builds with routes: names and DNS servers of your own for an OpenConnect profile, in the Routes and DNS tab of the editor. They need the approval of the VPN's DNS. See [Usage](docs/usage.md).
-- The sign-in questions in the main window take the keyboard. Return submits a password or passphrase; in a VPN server's own question it goes to the next empty field, and Submit sends the answers.
+- The sign-in questions in the main window take the keyboard. On a very busy Mac, a VPN server's own question can still appear without the cursor; click its first field then. Return submits a password or passphrase; in a VPN server's own question it goes to the next empty field, and Submit sends the answers.
 - In builds with routes: up to 64 routes of your own for an OpenConnect profile, below the switches of the Routes and DNS tab. If any profile has one, a version of the app that cannot read added routes can read none of your profiles, so remove all added routes before you go back to such a version. See [Usage](docs/usage.md).
 - In builds with routes: Zeo reconnects a VPN once when its DNS servers, which had answered before, and everything else that arrives go silent. It can end the connection if traffic still fails after that. Tried with a test server only. See [A VPN that stops passing data](docs/usage.md#a-vpn-that-stops-passing-data).
-- In builds with routes: a VPN gives a range back to an ordinary private network that uses the same addresses, also when you join that network while connected. A notification and the popover say that this traffic may go outside the VPN. See [Settings and notifications](docs/usage.md#settings-and-notifications).
+- In builds with routes: a VPN gives a range back to an ordinary private network that uses the same addresses, also when you join that network while connected. A notification and the popover say that this traffic may go outside the VPN. See [When your local network uses the same addresses](docs/usage.md#when-your-local-network-uses-the-same-addresses).
 - In builds with routes: a VPN's page lists other DNS settings on this Mac for the same names, and a new guide says how to move from your own setup. See [Replacing your own DNS setup](docs/replacing-other-dns.md).
 - A sound when a VPN drops and a softer one when a VPN connects, each with its own switch on the Settings page, both on by default. Covered by automated tests; not yet tried in a signed build. See [Settings and notifications](docs/usage.md#settings-and-notifications).
+- Zeo can get a server's pin itself: for a new profile with one server (not a GlobalProtect portal, which still needs a typed pin), it shows the server's key and certificate and asks once whether to trust them. When a server's key has changed, Review Server Key… on the profile's page compares the old and the new pin; it needs a profile with one server, one pin and no portal. Automated tests cover the look with a local test server, and the questions and the approval with made-up answers; the whole way was not yet tried with a real VPN server ([#52](https://github.com/vtmocanu/zeo-vpn-bar/issues/52)). See [Usage](docs/usage.md).
 - A guide and a setting to build and sign Zeo with your own Apple account and your own app identifier. See [Build Zeo with your own Apple account](docs/build-it-yourself.md).
 - `zeovpn status --json` says in `app.openedAtLogin` whether macOS opened the app at login. See [Usage](docs/usage.md).
 - A password or passphrase that is half typed in the main window is emptied when the screen locks or the Mac goes to sleep, and so are half typed answers to a server's question. A refused entry shows its reason next to its field. See [Typed text](docs/credentials.md#typed-text).
@@ -60,6 +68,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Changed
 
+- Zeo needs macOS 15 Sequoia or newer; before, it was macOS 14. macOS 14 was never tested, and importing a client certificate did not work there. Not yet tested on macOS 15 itself. See [Installation](docs/installation.md).
 - A Disconnect that comes right after a Connect, before the connection attempt exists, now stops it. Before, the profile connected anyway. A `zeovpn connect` that is waiting then ends refused (exit 5).
 - The menu bar icon opens a popover instead of a text menu: one row per profile with a status mark, its state in plain words, a switch to connect and disconnect, and a button when the profile needs you. The icon itself shows whether a profile is connected, needs you or has failed. See [Usage](docs/usage.md).
 - The profile editor has two tabs, General and Sign-in and trust. Servers can be reordered with buttons or by dragging, invalid fields are marked as you type and counted in the footer, and Save and connect saves a profile and starts its connection in one step. See [Usage](docs/usage.md).
@@ -71,8 +80,8 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Fixed
 
-- The tabs of the profile editor moved when you clicked them, and the first one had a box around it. They now stay where they are, the editor opens with the keyboard in the name field, and the arrow keys go from tab to tab.
-- The small buttons in the popover, such as "3 hidden" and "Details", were blue on a translucent background and hard to read. They now have the colour of the other text, on a shape of their own.
+- The tabs of the profile editor moved when you clicked them, and the first one had a box around it. They now stay where they are, the editor opens with the keyboard in the name field, and the arrow keys go from tab to tab. Automated tests cover the width of the tabs and which tab an arrow key leads to, not the keyboard in a running app; not yet tried in a signed build.
+- The small buttons in the popover, such as "3 hidden" and "Details", were blue on a translucent background and hard to read. They now have the colour of the other text, on a shape of their own. Automated tests calculate the contrast in light and dark and in every state of the buttons; not yet tried in a signed build.
 - A VPN server can no longer give the tunnel the address of one of this Mac's DNS servers or routers. The connection ends with the message about invalid network settings.
 - The privileged helper keeps its copy of the VPN runner private until the copy has passed its signature check, and refuses a runner file with a second hard link.
 - A second copy of the app, or the app in another user's session, can no longer stop a VPN of the first copy by cleaning up its helper lease or by removing the helper. Remove Helper and Resume Helper say when another copy is in the way.
@@ -86,7 +95,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 - OpenVPN profiles cannot connect: only the OpenConnect engine exists.
 - Default builds omit the live privileged helper, so no profile can connect in them. The explicit signed local build enables it; see [local verification](docs/live-helper-verification.md).
-- A VPN's routes and DNS are reported but not applied, except in a separate route build, where DNS also needs an administrator's approval.
+- A VPN's routes and DNS are reported but not applied, except in a separate route build, where DNS also needs your approval.
 - Distribution signing and notarization are not done, and some acceptance checks of the live helper are still open; see [local verification](docs/live-helper-verification.md) and the PRD's ["M8 lane ledger"](prds/1-secure-application-foundation.md#m8-lane-ledger-2026-09-24).
 - Launching a second instance of the app is not prevented. Only the first instance serves the command-line endpoint. While one copy is removing the helper, another cannot resume it.
 - `zeovpn logs --follow` follows helper lines best-effort: a repeated identical helper line that leaves the helper's retained window unchanged is not shown.

@@ -36,15 +36,16 @@ struct PopoverRenderTests {
     private static func popover(
         _ content: PopoverDisplay.Content, rows: [PopoverRowDisplay] = [], question: String? = nil, keepsEditing: Bool = false,
         hidden: String? = nil, pending: String? = nil, helper: HelperStatus = .ready(activeLeaseCount: 0), refusal: String? = nil,
-        shared: SameAddressesDisplay? = nil, sharedFailure: String? = nil, failedChecks: String? = nil
+        shared: SameAddressesDisplay? = nil, sharedFailure: String? = nil, large: [LargeShareDisplay] = [], failedChecks: String? = nil
     ) -> some View {
         PopoverContentView(
             display: PopoverDisplay(
-                header: MenuBarIconDisplay(storeStatus: .ready, rows: rows).header, content: content, hidden: hidden, sameAddresses: shared, failedChecks: failedChecks, pendingDeletions: pending,
+                header: MenuBarIconDisplay(storeStatus: .ready, rows: rows).header, content: content, hidden: hidden, sameAddresses: shared, largeShares: large, failedChecks: failedChecks, pendingDeletions: pending,
                 helper: helper.title, version: AppVersion.current, canAddProfile: true
             ),
             refusal: { _ in refusal }, perform: { _, _ in }, open: { _ in }, quit: {}, quitQuestion: question, keepsEditing: keepsEditing,
-            sameAddressesFailure: sharedFailure
+            sameAddressesFailure: sharedFailure,
+            largeShareFailures: sharedFailure.map { failure in Dictionary(uniqueKeysWithValues: large.map { ($0.id, failure) }) } ?? [:]
         )
     }
 
@@ -183,6 +184,10 @@ struct PopoverRenderTests {
             try Self.write(Self.popover(.rows(connected), rows: connected, hidden: "3 hidden", shared: shared), "width-shared", appearance)
             try Self.write(Self.popover(.rows(connected), rows: connected, shared: shared, sharedFailure: "A newer app version wrote the settings."),
                            "width-shared-refused", appearance)
+            let large = [name, "Lab"].map { LargeShareDisplay(id: ProfileID(), name: $0, percent: 23, isComplete: $0 == "Lab") }
+            try Self.write(Self.popover(.rows(connected), rows: connected, shared: shared, large: large), "width-large-share", appearance)
+            try Self.write(Self.popover(.rows(connected), rows: connected, sharedFailure: "A newer app version wrote the settings.", large: large),
+                           "width-large-share-refused", appearance)
             try Self.write(Self.popover(.loading), "width-loading", appearance)
         }
     }
@@ -268,7 +273,7 @@ struct PopoverRenderTests {
         let cards = VStack(alignment: .leading, spacing: 12) {
             ForEach(states, id: \.0) { _, details, status in
                 CertificateCardText(display: CertificateCardDisplay(
-                    status: status, details: details, canReadDetails: true, now: now, calendar: calendar))
+                    status: status, details: details, now: now, calendar: calendar))
                     .padding(14).frame(width: 480, alignment: .leading).editorCard()
             }
         }.padding(16)

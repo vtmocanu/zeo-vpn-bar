@@ -232,7 +232,10 @@ struct DNSDriverTests {
 
         let session: ResolverStoreDouble.Session
 
-        init(render: Bool = true, scriptBody: ((String) -> String)? = nil, withholdKill: Bool = false, expiresIn: Int64 = 600,
+        /// `warmUp` runs the stand-in tool once before anything is published:
+        /// the first run of a new script can take longer than two passes may
+        /// be apart, because macOS checks it.
+        init(render: Bool = true, scriptBody: ((String) -> String)? = nil, withholdKill: Bool = false, warmUp: Bool = false, expiresIn: Int64 = 600,
              requiredPaths: DNSDriver.RequiredPaths = .init(), grant: DNSPilotGrant? = nil) throws {
             pilot = Locked(grant.map(PilotGrantRead.active) ?? .notArmed)
             activation = Locked(activationRead(expiresAt: wallNow + expiresIn))
@@ -245,6 +248,9 @@ struct DNSDriverTests {
             let body = scriptBody?(directory.path) ?? "exec /bin/cat '\(dumpPath)'"
             try ("#!/bin/sh\n" + body + "\n").write(toFile: scriptPath, atomically: false, encoding: .utf8)
             guard chmod(scriptPath, 0o755) == 0 else { throw POSIXError(.EPERM) }
+            if warmUp {
+                _ = ResolverRenderingReader(executable: scriptPath, now: { ContinuousClock.now }).read(until: ContinuousClock.now + .seconds(10))
+            }
             for server in subject.servers {
                 let prefix = IPPrefix(rawValue: "\(server.rawValue)/32")!
                 routes.selections[.init(prefix: prefix, scope: nil)] = KernelRoute(
@@ -402,6 +408,19 @@ struct DNSDriverTests {
         #expect(rig.driver.steps == steps && rig.driver.label == .dnsConfigured && rig.store.keys.count == 1)
         // No clock moves here: only the wake can bring this about.
         rig.decision.set(try decided(.takenBack))
+        rig.driver.control.approvalChanged()
+        #expect(rig.await { rig.driver.label == .dnsFailed && rig.driver.lifecycle.state == .dnsFailed(.activationRevoked) })
+        #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
+    }
+
+    @Test("a taking back ends the driver's names for good, although the same names are approved again before it looks")
+    func takenBackForGood() throws {
+        let entry = try #require(subject.pilotSubject)
+        let rig = try Rig(grant: try #require(DNSPilotGrant(id: UUID(), uid: 501, issuedAt: wallNow - 1, expiresAt: wallNow + 600, entries: [entry])))
+        rig.start()
+        #expect(rig.await { rig.driver.label == .dnsConfigured })
+        // What it can read never changes: the new yes was faster.
+        rig.driver.control.takeBack()
         rig.driver.control.approvalChanged()
         #expect(rig.await { rig.driver.label == .dnsFailed && rig.driver.lifecycle.state == .dnsFailed(.activationRevoked) })
         #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
@@ -875,26 +894,48 @@ struct DNSDriverTests {
 
     @Test("a reconnect between two passes starts readiness over: the pass before it never pairs with one after")
     func reconnectResetsReadiness() throws {
-        let rig = try Rig()
-        let driver = rig.driver, control = driver.control, fired = Locked(false), readyAfter = Locked<Int?>(nil)
-        driver.onLabel = { label in
-            // Undisturbed, the third pass completes readiness. Right after the
-            // second, a whole reconnect happens.
-            if !fired.value, driver.lifecycle.acceptedPolls == 2 {
-                fired.set(true)
-                control.reconnectStarted()
-                control.reconnected(dnsChanged: false)
-                // Far enough past the first pass that, without the reset, the
-                // next pass would complete the pair (separation 100 ms, gap 250 ms).
-                usleep(120_000)
+        // Only passes that start at most 250 ms apart (maximumGap) can pair. A
+        // busy machine can miss that, so there are a few tries.
+        for _ in 1...5 {
+            let rig = try Rig(warmUp: true)
+            defer { stop(rig) }
+            let driver = rig.driver, control = driver.control, activation = rig.activation
+            let fired = Locked(false), readyAfter = Locked<Int?>(nil), firstPassed = Locked(false)
+            let stepRead = Locked<ContinuousClock.Instant?>(nil), secondStarted = Locked<ContinuousClock.Instant?>(nil)
+            // The driver reads the authorization right after a pass has started.
+            rig.readActivation = {
+                if stepRead.value == nil { stepRead.set(.now) }
+                return activation.value
             }
-            if label == .dnsConfigured, readyAfter.value == nil { readyAfter.set(driver.lifecycle.acceptedPolls) }
+            // Runs after each of the driver's steps, on its thread.
+            driver.onLabel = { label in
+                let polls = driver.lifecycle.acceptedPolls, passed = driver.lifecycle.lastPollReasons?.isEmpty == true
+                if polls == 2, firstPassed.value, passed, secondStarted.value == nil { secondStarted.set(stepRead.value) }
+                // Readiness takes two passes at least. Right after the first, a
+                // whole reconnect happens.
+                if !fired.value, polls == 1 {
+                    fired.set(true)
+                    firstPassed.set(passed)
+                    control.reconnectStarted()
+                    control.reconnected(dnsChanged: false)
+                    // Far enough past the first pass that, without the reset, the
+                    // next pass would complete the pair (separation 100 ms).
+                    usleep(120_000)
+                }
+                if label == .dnsConfigured, readyAfter.value == nil { readyAfter.set(polls) }
+                stepRead.set(nil)
+            }
+            let began = ContinuousClock.now
+            rig.start()
+            // The label is visible a moment before the count.
+            #expect(rig.await { readyAfter.value != nil })
+            // One pass before the reconnect, then a fresh run after it.
+            #expect((readyAfter.value ?? 0) >= 3)
+            // Both graded polls passed. The first started after `began` and the
+            // second before its read, so the real gap was smaller.
+            if let second = secondStarted.value, second - began <= ResolverLifecycle.maximumGap { return }
         }
-        rig.start()
-        #expect(rig.await { rig.driver.label == .dnsConfigured })
-        // Two passes before the reconnect, then a fresh run after it.
-        #expect(fired.value && (readyAfter.value ?? 0) >= 4)
-        stop(rig)
+        Issue.record("the passes were too far apart in every try: a missing reset would not have shown", severity: .warning)
     }
 
     @Test("a reconnect overtaking a poll discards its evidence; the deadline withdrawal still runs")

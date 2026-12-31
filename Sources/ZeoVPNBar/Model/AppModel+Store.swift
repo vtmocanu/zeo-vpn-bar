@@ -84,7 +84,8 @@ struct PendingDeletion: Identifiable, Equatable, Sendable {
     }
 }
 
-/// One read of the pending deletions: its order, and the profiles then listed.
+/// One read of the pending deletions: its order, and the profiles then listed,
+/// also those that need a newer version.
 struct CleanupRead: Equatable, Sendable {
     let number: UInt64
     let profiles: [ProfileID]
@@ -119,16 +120,19 @@ extension AppModel {
         guard storeStatus == .ready else {
             catalogReadFailed()
             profiles = []
+            newerProfiles = []
             applyNotificationProfiles()
             pendingDeletions = []
             profilesWithLeaseRecords = []
             profileReadiness = [:]
+            openVPNStates = [:]
             connectionDetails = [:]
             await reloadCertificateDetails()
             settleReadiness()
             return
         }
         await reloadCatalog()
+        await reloadOpenVPN()
         await reloadCertificateDetails()
         await reloadCleanupLists()
         await reloadCredentialSlots()
@@ -150,10 +154,12 @@ extension AppModel {
         switch listing.result {
         case .success(let listed):
             profiles = listed
+            newerProfiles = listing.newer
             catalogIsCurrent = true
             applyNotificationProfiles()
             endControlActionsForRemovedProfiles()
             for profile in listed { namesSeen[profile.id] = profile.displayName }
+            for profile in listing.newer { namesSeen[profile.id] = profile.displayName }
         case .failure(let error):
             catalogReadFailed()
             storeMessage = .profileStore(error)
@@ -218,8 +224,11 @@ extension AppModel {
     /// Call right before reading the pending deletions.
     func beginCleanupRead() -> CleanupRead {
         cleanupReadsBegun &+= 1
-        return CleanupRead(number: cleanupReadsBegun, profiles: profiles.map(\.id))
+        return CleanupRead(number: cleanupReadsBegun, profiles: listedIDs)
     }
+
+    /// Every profile in the sidebar, also those that need a newer version.
+    var listedIDs: [ProfileID] { profiles.map(\.id) + newerProfiles.map(\.id) }
 
     /// Shows the rows of one read and settles the sidebar with them. Refuses a
     /// read that ends after a newer one was shown, or that began before the
@@ -227,7 +236,7 @@ extension AppModel {
     /// profile's row can then not be lost to an older read. Without a current
     /// catalog the rows are shown, but nothing is settled.
     func showPendingDeletions(_ rows: [PendingDeletion], from read: CleanupRead) -> Bool {
-        guard read.number > cleanupReadShown, read.profiles == profiles.map(\.id) else { return false }
+        guard read.number > cleanupReadShown, read.profiles == listedIDs else { return false }
         cleanupReadShown = read.number
         pendingDeletions = rows
         settledSidebar = catalogIsCurrent ? SettledSidebar(profiles: read.profiles, pending: rows.map(\.id)) : nil
@@ -325,7 +334,8 @@ extension AppModel {
                     endpoints: endpoints,
                     backendExtension: validation.backendExtension,
                     networkPolicyExtension: NetworkPolicy.leavingOut(Array(draft.leftOutRoutes), adding: Array(draft.addedRoutes),
-                                                                     names: Array(draft.addedNames), servers: draft.dnsServers)
+                                                                     names: Array(draft.addedNames), servers: draft.dnsServers,
+                                                                     usesGatewayRoutes: draft.usesGatewayRoutes, usesGatewayNames: draft.usesGatewayNames)
                 )
             }
             readinessGeneration &+= 1
@@ -468,15 +478,24 @@ extension AppModel {
         // real result otherwise.
         beginControlDeletion(id)
         applyNotificationCertificates()
+        // The profile then stays in the file. If the record of its deletion
+        // could not be taken back, the next start finishes the deletion.
+        var isRefused = false
         do {
             try await coordinator.deleteProfile(id: id)
             profileMessages[id] = nil
+        } catch RuntimeError.profileStore(.deletionNotTakenBack) {
+            isRefused = true
+            profileMessages[id] = .deletionFinishesLater(name: name)
         } catch let error as RuntimeError {
+            isRefused = error == .profileStore(.profilesFileChanged)
             profileMessages[id] = .runtime(error)
         } catch {
             profileMessages[id] = .unexpected
         }
+        await removeOpenVPNLeftovers()
         await reloadLists()
+        if !isRefused { await removeChecks(ofMissing: [id]) }
         endControlDeletion(id)
         applyNotificationCertificates()
         if isConfirmedGone(id) {
@@ -533,6 +552,7 @@ extension AppModel {
             && storeMessage == nil
             && !pendingDeletions.contains { $0.id == id }
             && !profiles.contains { $0.id == id }
+            && !newerProfiles.contains { $0.id == id }
     }
 
     // MARK: Profile store recovery
@@ -559,6 +579,7 @@ extension AppModel {
     func restoreProfilesFromBackup() async {
         guard canRestoreProfiles, let checks else { return }
         reconnect.disarmAll()
+        let hadChecks = !checks.profiles.isEmpty
         var failure: UIMessage?
         do {
             try await checks.restoreProfiles(of: profileStore)
@@ -572,6 +593,8 @@ extension AppModel {
         } catch {
             failure = .unexpected
         }
+        // The VPNs' checks go first and do not come back.
+        if let reason = failure, hadChecks, case .ready? = checks.state, checks.profiles.isEmpty { failure = .checksWereCleared(reason) }
         // The restore clears the automatic options first, so they can be
         // cleared although it then failed.
         await readLocalPreferences()

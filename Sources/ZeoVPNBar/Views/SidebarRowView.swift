@@ -3,6 +3,7 @@ import VPNCore
 
 enum SidebarItem: Hashable {
     case profile(ProfileID)
+    case newerProfile(ProfileID)
     case pendingDeletion(ProfileID)
     case helper
     case checks
@@ -12,7 +13,8 @@ enum SidebarItem: Hashable {
     /// followed to its pending deletion; without one, nothing is selected.
     static func settled(_ selection: SidebarItem?, profiles: [ProfileID], pending: [ProfileID]) -> SidebarItem? {
         switch selection {
-        case .profile(let id)? where !profiles.contains(id): return pending.contains(id) ? .pendingDeletion(id) : nil
+        case .profile(let id)? where !profiles.contains(id), .newerProfile(let id)? where !profiles.contains(id):
+            return pending.contains(id) ? .pendingDeletion(id) : nil
         case .pendingDeletion(let id)? where !pending.contains(id): return nil
         default: return selection
         }
@@ -22,8 +24,11 @@ enum SidebarItem: Hashable {
     /// when a deleted profile's row goes away, which is before its pending
     /// deletion is known; `settled` decides that one.
     static func chosen(_ new: SidebarItem?, over current: SidebarItem?, profiles: [ProfileID]) -> SidebarItem? {
-        if new == nil, case .profile(let id)? = current, !profiles.contains(id) { return current }
-        return new
+        guard new == nil else { return new }
+        switch current {
+        case .profile(let id)? where !profiles.contains(id), .newerProfile(let id)? where !profiles.contains(id): return current
+        default: return nil
+        }
     }
 }
 

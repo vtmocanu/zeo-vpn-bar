@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import PrivilegedIPC
 import VPNCore
 import VPNRuntime
 
@@ -46,6 +47,8 @@ final class NamesApprovalReview: Identifiable {
     @ObservationIgnored private var attempt: AttemptID?
     @ObservationIgnored private var keptBefore: [KeptNamesApproval] = []
     @ObservationIgnored private var hasStarted = false
+    /// Set with the phase that shows it.
+    @ObservationIgnored private var hint: NamesApprovalState.Reconnect?
 
     init(model: AppModel, profile: VPNProfile) {
         self.model = model
@@ -87,11 +90,13 @@ final class NamesApprovalReview: Identifiable {
         guard let latest = await read() else { return }
         guard latest == proposal, attempt == shownAttempt, isShown(proposal, instead: shown) else { return settle(latest, insteadOf: shown) }
         phase = .sending(proposal)
-        switch await service.approve(proposal, for: profileID, attempt: attempt, through: model.coordinator) {
-        case .approved:
+        let yes = NamesAnswerID()
+        let answer = await service.approve(proposal, for: profileID, attempt: attempt, answer: yes, through: model.coordinator)
+        switch answer {
+        case .approved, .starting:
             phase = .approved(proposal)
             model.namesApprovals[profileID, default: NamesApprovalState()].takeBackProblem = nil
-            sayReconnect(for: proposal)
+            sayHowItGoesOn(for: proposal, yes, said: answer == .starting ? .starting : .nextConnection)
         case .notCurrent:
             if let current = await read() { settle(current, insteadOf: proposal) }
         case .notSaved: phase = .asking(proposal, .notSaved)
@@ -101,16 +106,26 @@ final class NamesApprovalReview: Identifiable {
             // What the helper keeps does not say which yes it came from, so
             // this one stays unknown. A new one for the same names counts from
             // the next connection, though, and the page says so beside it.
+            // The report can name this very proposal later, also when this
+            // reading fails.
+            sayHowItGoesOn(for: proposal, yes, said: .nothing)
             if let kept = try? await service.read(for: profileID).kept, kept.contains(where: { isNew($0, for: proposal) }) {
-                sayReconnect(for: proposal)
+                sayHowItGoesOn(for: proposal, yes, said: .nextConnection)
             }
         }
         await model.reloadNamesApproval(profileID)
     }
 
-    private func sayReconnect(for proposal: NamesProposal) {
-        guard !proposal.isInUse, let attempt else { return }
-        model.namesApprovals[profileID, default: NamesApprovalState()].reconnect = .init(attempt: attempt, names: proposal.names)
+    private func sayHowItGoesOn(for proposal: NamesProposal, _ yes: NamesAnswerID, said: NamesApprovalState.Reconnect.Said) {
+        guard said != .nextConnection || !proposal.isInUse, let attempt else { return }
+        let hint = NamesApprovalState.Reconnect(attempt: attempt, names: proposal.names, token: proposal.token, answer: yes, said: said)
+        (self.hint, model.namesApprovals[profileID, default: NamesApprovalState()].reconnect) = (hint, hint)
+    }
+
+    /// How the approved names go on. Nil when there is nothing to start, or
+    /// when that connection is over.
+    var namesStart: NamesStart? {
+        hint.flatMap { model.namesStart($0, for: profileID) }
     }
 
     /// The window closes. A confirmation after this sends nothing; a yes that
@@ -158,6 +173,9 @@ final class NamesApprovalReview: Identifiable {
         if case .openConnect(let settings)? = profile?.backendExtension { listed.keys = settings.serverPins }
         return NewInProposal(proposal.names, since: keptBefore.map(\.names), profile: listed)
     }
+
+    /// Whether the next connection uses other settings than this one.
+    var policyChanged: Bool { model.policyChangedSinceConnect(profileID) }
 
     /// Whether the names work at this moment, by the helper's report.
     var namesWork: Bool { model.namesWork(for: profileID) }
@@ -216,7 +234,11 @@ enum NamesApprovalText {
     static let howToConfirm = "macOS then asks you to confirm: with Touch ID, your Mac password, or another way it offers, such as Apple Watch. The approval stays until you take it back. If the VPN asks for something else, Zeo asks you again."
     static let ending = "Some names that are approved now are missing from what this VPN asks for; they are last in the list. After you approve, they can stop working, at the latest with the next connection. "
         + "To keep them, cancel and add them first: choose Edit…, then Names under Routes and DNS, and reconnect this VPN."
-    static let nextConnection = "Names that do not work yet start with the next connection. Reconnect this VPN after you approve; it may ask you to sign in again."
+    /// Before the yes. `changed` as for ``start(_:changed:)``.
+    static func whenTheyStart(changed: Bool) -> String {
+        "Names that do not work yet start right after you approve, if this connection allows it. "
+            + (changed ? settingsChanged : "If not, they start with the next connection, which may ask you to sign in again.")
+    }
     static let waiting = "This VPN has names that do not work until you approve them."
     static let waitingWithKept = "This VPN's names or DNS servers are not the ones you approved."
     static let takenBack = "You took back the approval of this VPN, so its names do not work until you approve them again."
@@ -231,6 +253,13 @@ enum NamesApprovalText {
     static let inUse = "The names work now, with an earlier approval that has an end date. Approve them here once, so that they do not stop then."
     static let unreadable = "The helper did not say what is approved for this VPN. If this stays so, take the approval back, reconnect and approve again."
     static let reconnect = "Reconnect this VPN to use the names."
+    static let starting = "Your approval is saved. The names are starting now."
+    static let didNotStart = "The names could not start in this connection."
+    static let couldNotStart = didNotStart + " They start with the next one."
+    /// In place of any promise about the next connection.
+    static let settingsChanged = "The settings of this VPN changed since it connected."
+    static let heldElsewhere = "The names did not start: another VPN uses them, or the DNS entry of an earlier connection is not gone yet. Disconnect the VPN that uses these names, if there is one. Then reconnect this one."
+    static let needsNewApproval = "The names did not start, because this VPN needs another approval now. Choose Review… on its page when it asks."
     static let cleaningUp = "The approval is gone. The helper has not confirmed yet that the names are gone too."
     static let takeBackFailed = "The helper did not confirm that the approval is gone."
     static let takeBackMeaning = "Every approval of this VPN ends, and its names stop working, also while it is connected. The VPN itself stays connected. To use the names again, approve them again and reconnect this VPN."
@@ -261,8 +290,44 @@ enum NamesApprovalText {
     static func reason(_ vpnName: String) -> String { "approve the names and DNS servers of \(vpnName)" }
     static func takeBackTitle(_ vpnName: String) -> String { "Take back the approval for \(vpnName)?" }
 
-    static func approved(_ proposal: NamesProposal, work: Bool) -> String {
-        guard proposal.isInUse else { return "Approved. Reconnect this VPN to use the names." }
+    /// Nil when nothing is left to say. Never that the names work: the page
+    /// shows that. `changed`: the next connection uses other settings, so
+    /// nothing is said about its names.
+    static func start(_ start: NamesStart, changed: Bool = false) -> String? {
+        switch start {
+        case .nextConnection where changed: settingsChanged
+        case .ended(.failed) where changed, .ended(.held(nil)) where changed: didNotStart + " " + settingsChanged
+        case .starting: starting
+        case .ended(.configured), .superseded, .unknown: nil
+        case .ended(.failed), .ended(.held(nil)): couldNotStart + " " + reconnect
+        // A reconnect alone would not help: something else has to be approved.
+        case .ended(.held(.notApproved)), .ended(.held(.approvalExpired)), .ended(.held(.approvalChanged)):
+            needsNewApproval + (changed ? " " + settingsChanged : "")
+        case .ended(.held(let hold?)) where changed: didNotStart + reason(hold) + " " + settingsChanged
+        // While the other VPN is on, a reconnect ends the same way.
+        case .ended(.held(.namesHeld)): heldElsewhere
+        case .ended(.held(let hold?)): couldNotStart + reason(hold) + " " + reconnect
+        case .nextConnection: reconnect
+        }
+    }
+
+    private static func reason(_ hold: EngineNetworkReport.DNSHold) -> String {
+        #if ZEOVPN_ROUTE_SLICE
+        " The reason: " + RouteReportDisplay.reason(hold) + "."
+        #else
+        ""
+        #endif
+    }
+
+    static func approved(_ proposal: NamesProposal, work: Bool, start: NamesStart? = nil, changed: Bool = false) -> String {
+        switch start {
+        case .starting?: return starting
+        case .ended(.configured)?: return work ? "Approved. The names work now." : "Approved. This VPN's page shows which names work."
+        case .superseded?: return "Approved. This VPN's page shows which names work."
+        case .ended?: return start.flatMap { Self.start($0, changed: changed) } ?? ""
+        case .nextConnection?, .unknown?, nil: break
+        }
+        guard proposal.isInUse else { return "Approved. " + (changed ? settingsChanged : reconnect) }
         return work ? "Approved. The names keep working." : "Approved. This approval has no end date."
     }
 

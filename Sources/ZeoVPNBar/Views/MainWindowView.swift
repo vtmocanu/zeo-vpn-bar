@@ -45,6 +45,8 @@ struct ProfilesView: View {
     @State private var checkForm: CheckFormRequest?
     /// The checks as a sheet, while the setup page has no sidebar for them.
     @State private var showsChecks = false
+    @State private var openVPNRequest: OpenVPNImportRequest?
+    @State private var openVPNImport: OpenVPNImportModel?
 
     /// `editor` is an editor that is open from the start.
     init(model: AppModel, editor: ProfileEditor? = nil, selection: SidebarItem? = nil) {
@@ -58,7 +60,9 @@ struct ProfilesView: View {
         // editor survives when the first saved profile replaces the setup page.
         VStack(spacing: 0) {
             if model.showsSetup {
-                SetupView(model: model) { editor = ProfileEditor(model: model, mode: .create, preset: $0) }
+                SetupView(
+                    model: model, add: { editor = ProfileEditor(model: model, mode: .create, preset: $0) },
+                    importOpenVPN: { importOpenVPN(.init()) })
                 ChecksBar(model: model.checks, isOpen: $showsChecks)
             } else {
                 profileList
@@ -78,12 +82,15 @@ struct ProfilesView: View {
         // Here and not on the page, so that an open form outlives the page.
         .sheet(item: $checkForm) { request in
             if let checks = model.checks {
-                CheckFormView(model: checks, check: request.check)
+                CheckFormView(model: checks, request: request)
                     .modifier(QuitQuestionSheet(model: model))
             }
         }
         .modifier(ChecksSheet(app: model, isOpen: $showsChecks))
-        .modifier(WindowRequestConsumer(model: model, editorIsOpen: editor != nil || checkForm != nil || showsChecks) { request in
+        .modifier(OpenVPNImportSheet(model: model, request: $openVPNRequest, sheet: $openVPNImport) { selection = .profile($0) })
+        .modifier(WindowRequestConsumer(
+            model: model, editorIsOpen: editor != nil || checkForm != nil || showsChecks || openVPNRequest != nil || openVPNImport != nil
+        ) { request in
             switch request {
             case .profile(let id): selection = .profile(id)
             case .newProfile: editor = ProfileEditor(model: model, mode: .create)
@@ -96,16 +103,33 @@ struct ProfilesView: View {
         }
     }
 
+    private func importOpenVPN(_ request: OpenVPNImportRequest) {
+        switch model.dependencies.systemActions.certificateFile() {
+        case .dialog: openVPNRequest = request
+        case .file(let url): openVPNImport = model.openVPNImport(of: url, request)
+        case .none: break
+        }
+    }
+
     private var profileList: some View {
         NavigationSplitView {
             List(selection: Binding(
                 get: { selection },
-                set: { selection = SidebarItem.chosen($0, over: selection, profiles: model.profiles.map(\.id)) }
+                set: { selection = SidebarItem.chosen($0, over: selection, profiles: model.listedIDs) }
             )) {
                 Section("Profiles") {
                     ForEach(model.profiles) { profile in
                         sidebarRow(profile)
                             .tag(SidebarItem.profile(profile.id))
+                    }
+                }
+                if !model.newerProfiles.isEmpty {
+                    Section("Needs a newer version") {
+                        ForEach(model.newerProfiles) { profile in
+                            Text(verbatim: DisplayText.sanitize(profile.displayName))
+                                .foregroundStyle(.secondary)
+                                .tag(SidebarItem.newerProfile(profile.id))
+                        }
                     }
                 }
                 if !model.pendingDeletions.isEmpty {
@@ -164,9 +188,17 @@ struct ProfilesView: View {
             if let profile = model.profiles.first(where: { $0.id == id }) {
                 // A question about one profile, such as Delete, must close with
                 // it and never carry over to the next one selected.
-                ProfileDetailView(model: model, profile: profile) {
-                    if let opened = model.editor(for: id) { editor = opened }
-                }
+                ProfileDetailView(
+                    model: model, profile: profile, onEdit: { if let opened = model.editor(for: id) { editor = opened } },
+                    onImport: { importOpenVPN(.init(replacing: id)) })
+                    .id(id)
+            } else {
+                Text("Select a profile.")
+            }
+        case .newerProfile(let id):
+            if let profile = model.newerProfiles.first(where: { $0.id == id }) {
+                NewerProfileView(name: DisplayText.sanitize(profile.displayName), message: model.profileMessages[id]?.text,
+                                 canDelete: model.profileEditingBlock == nil) { Task { await model.deleteProfile(id) } }
                     .id(id)
             } else {
                 Text("Select a profile.")
@@ -182,7 +214,12 @@ struct ProfilesView: View {
             HelperPageView(model: model)
         case .checks:
             if let checks = model.checks {
-                ChecksPageView(model: checks) { checkForm = CheckFormRequest(check: $0) }
+                ChecksPageView(
+                    model: checks, vpns: model.profiles.map { .init(id: $0.id, name: DisplayText.sanitize($0.displayName)) },
+                    newerVPNs: Set(model.newerProfiles.map(\.id))
+                ) {
+                    checkForm = $0
+                }
             }
         case .settings:
             SettingsPageView(model: model)
@@ -203,6 +240,19 @@ struct ProfilesView: View {
     }
 
     private var newProfile: some View {
+        VStack(spacing: 6) {
+            newProfileButton
+            if model.importsOpenVPN {
+                Button("Import OpenVPN File…") { importOpenVPN(.init()) }
+                    .buttonStyle(.link)
+                    .disabled(model.profileEditingBlock != nil)
+            }
+        }
+        .padding(10)
+        .background(.bar)
+    }
+
+    private var newProfileButton: some View {
         Button {
             editor = ProfileEditor(model: model, mode: .create)
         } label: {
@@ -212,8 +262,6 @@ struct ProfilesView: View {
         .accessibilityLabel("New Profile")
         .disabled(model.profileEditingBlock != nil)
         .controlSize(.large)
-        .padding(10)
-        .background(.bar)
     }
 }
 

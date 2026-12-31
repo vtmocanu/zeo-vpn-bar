@@ -9,7 +9,7 @@ What was tried, on 30 December 2026: steps 1 to 4 in a fresh copy of the source,
 - **A free Apple account means building again every 7 days.** Apple's permission for the app (its provisioning profile) then ends, and macOS no longer starts the app. See [Every 7 days, and to update](#every-7-days-and-to-update).
 - **The app is for the Mac that built it.** Do not pass it on to others.
 - **One Zeo per Mac.** The helper's name, the profile folder and the folder for the `zeovpn` tool are the same in every build. Do not run two copies.
-- **A normal build does not apply the VPN's routes or DNS.** It brings the tunnel up and shows what the gateway sent. A route build applies routes too. For DNS it also needs your approval, once per VPN: connect the VPN and choose Review… on its page. [Replacing your own DNS setup](replacing-other-dns.md) shows how.
+- **A normal build does not apply the VPN's routes or DNS.** It brings the tunnel up and shows what the gateway sent. A route build (step 4) also installs the routes that pass its checks. For DNS it needs your approval: connect the VPN and choose Review… on its page. Zeo asks again when the names, the DNS servers, the VPN server or its key change. See [Approve a VPN's names](approve-names.md). Until then names are looked up with the DNS that your Mac already uses, which may not know the VPN's internal names. Routes and DNS servers of your own are in the editor of a route build; see [Usage](usage.md#profiles).
 - **The helper runs as root.** Read what you build, and build only commits from this repository's `main` branch.
 
 ## What you need
@@ -27,6 +27,8 @@ cd zeo-vpn-bar
 devbox install
 export PATH="$PWD/.devbox/nix/profile/default/bin:$PATH"
 ```
+
+The last line holds only for this Terminal window. In a new one, go to the folder with `cd` and run it again before any `task` command below.
 
 ## 2. Name your team and your app
 
@@ -114,7 +116,10 @@ Removing the helper keeps its records in `/Library/Application Support/io.github
 Remove the helper **before** the 7 days end, while the app still starts. Step 3 shows the date. Then:
 
 ```bash
+cd zeo-vpn-bar              # the folder from step 1
 git pull --ff-only          # only if you want the newest version
+devbox install              # only after git pull
+export PATH="$PWD/.devbox/nix/profile/default/bin:$PATH"
 task app:renew-profile UPDATE=1
 ```
 

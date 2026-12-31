@@ -59,4 +59,10 @@ extension View {
     func certificateFileDialog(isPresented: Binding<Bool>, chosen: @escaping (Result<URL, any Error>) -> Void) -> some View {
         fileImporter(isPresented: isPresented, allowedContentTypes: [.pkcs12], onCompletion: chosen)
     }
+
+    func openVPNFileDialog(isPresented: Binding<Bool>, types: [UTType], chosen: @escaping (URL) -> Void) -> some View {
+        fileImporter(isPresented: isPresented, allowedContentTypes: types) { result in
+            if case .success(let url) = result { chosen(url) }
+        }
+    }
 }

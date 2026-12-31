@@ -42,6 +42,10 @@ final class DemoCredentialBackend: CredentialBackend, @unchecked Sendable {
         }
     }
 
+    func slots(forProfile profileID: ProfileID) throws -> [CredentialSlotID] {
+        lock.withLock { saved.keys.filter { $0.profileID == profileID }.map(\.slotID) }
+    }
+
     func delete(_ key: CredentialItemKey) throws -> Bool { lock.withLock { saved.removeValue(forKey: key) != nil } }
 
     func deleteAll(forProfile profileID: ProfileID) throws -> Int {

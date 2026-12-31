@@ -31,13 +31,13 @@ struct OtherDNSDisplay: Equatable, Sendable {
                      notes: (inventory.isComplete ? [] : [Self.unread]) + (overlaps.isEmpty ? [] : [Self.scope, Self.note]) + [Self.when])
     }
 
-    /// The names the gateway sent and those of the profile, without those the
+    /// The names the gateway sent, if the VPN uses them, and those of the profile, without those the
     /// helper reports as left out, and the one it reports as in use. The helper
     /// does not send the full list, so a name that only the approval has can be missing. Nil while the
     /// VPN's names are not in place.
     static func names(_ details: RuntimeConnectionDetails?) -> [DNSDomain]? {
         guard let details, let report = details.network, report.dns == .configured else { return nil }
-        let sent = details.metadata.map { $0.splitDNSDomains + [$0.defaultDomain].compactMap(\.self) } ?? []
+        let sent = !report.usesGatewayNames ? [] : details.metadata.map { $0.splitDNSDomains + [$0.defaultDomain].compactMap(\.self) } ?? []
         let skipped = Set(report.dnsSkippedDomains.map(\.domain))
         let names = Set(sent + report.addedDomains).subtracting(skipped).union([report.dnsPlan?.firstMatchDomain].compactMap(\.self))
         return names.sorted { $0.rawValue < $1.rawValue }

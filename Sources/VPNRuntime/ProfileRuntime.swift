@@ -535,9 +535,9 @@ actor ProfileRuntime {
         return await attempt.session?.reconnect() ?? false
     }
 
-    func approveNames(_ digest: DNSProposalDigest, attemptID: AttemptID) async -> EngineCallOutcome<DNSApproveResult> {
+    func approveNames(_ digest: DNSProposalDigest, answer: NamesAnswerID, attemptID: AttemptID) async -> EngineCallOutcome<DNSApproveResult> {
         guard let attempt = connected(attemptID) else { return .leaseReleased }
-        return await attempt.session?.approveNames(digest) ?? .leaseReleased
+        return await attempt.session?.approveNames(digest, answer: answer) ?? .leaseReleased
     }
 
     func endFrozen(_ attemptID: AttemptID) async {
@@ -726,6 +726,10 @@ actor ProfileRuntime {
         #if ZEOVPN_ROUTE_SLICE
         case .networkReported(let report):
             connectionDetails.network = report
+            publishDetails()
+
+        case .namesAnswerReported(let answer):
+            connectionDetails.namesAnswer = answer
             publishDetails()
         #endif
 

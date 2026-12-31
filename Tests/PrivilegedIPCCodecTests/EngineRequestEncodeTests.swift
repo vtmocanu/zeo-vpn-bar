@@ -30,7 +30,9 @@ private func startRequest(
     extraDomains: [String] = [],
     dnsServers: [String] = [],
     connectURL: String = "https://vpn.example.com/gateway",
-    gateways: ProfileGateways? = nil
+    gateways: ProfileGateways? = nil,
+    usesGatewayNames: Bool = true,
+    usesGatewayRoutes: Bool = true
 ) throws -> EngineStartRequest {
     let clientIdentity: EngineClientIdentity? = try identity.map {
         try EngineClientIdentity(passphrase: SecretBytes(copying: $0.passphrase), pkcs12: SecretBytes(copying: $0.pkcs12))
@@ -50,7 +52,9 @@ private func startRequest(
         includedRoutes: includedRoutes.map { try #require(IPPrefix(rawValue: $0)) },
         extraDomains: extraDomains.map { try #require(DNSDomain(rawValue: $0)) },
         dnsServers: dnsServers.map { try #require(IPAddressLiteral(rawValue: $0)) },
-        gateways: gateways
+        gateways: gateways,
+        usesGatewayNames: usesGatewayNames,
+        usesGatewayRoutes: usesGatewayRoutes
     )
 }
 
@@ -253,7 +257,7 @@ struct EngineRequestEncodeTests {
         for (routes, list) in [([], ""), (["198.51.100.0/24", "192.0.2.0/24"], #""192.0.2.0/24","198.51.100.0/24""#)] {
             let frame = try sliceFrame(routes)
             #expect(frame == """
-            {"operation":"engine.start","payload":{"attemptID":"\(attemptString)","capability":"\(capabilityText)","certificatePassphrase":null,"connectURL":"https://vpn.example.com/gateway","cookie":"sentinel-cookie-7f3a","dnsServers":[],"excludedRoutes":[\(list)],"extraDomains":[],"gatewayAddress":"203.0.113.1","gateways":null,"includedRoutes":[],"leaseID":"\(leaseString)","pkcs12Chunks":null,"profileID":"\(profileString)","protocol":"globalProtect","serverPin":"\(pinString)"},"protocolVersion":\(Self.slice),"requestID":"\(requestIDString)","wireEnvelopeVersion":1}
+            {"operation":"engine.start","payload":{"attemptID":"\(attemptString)","capability":"\(capabilityText)","certificatePassphrase":null,"connectURL":"https://vpn.example.com/gateway","cookie":"sentinel-cookie-7f3a","dnsServers":[],"excludedRoutes":[\(list)],"extraDomains":[],"gatewayAddress":"203.0.113.1","gateways":null,"includedRoutes":[],"leaseID":"\(leaseString)","pkcs12Chunks":null,"profileID":"\(profileString)","protocol":"globalProtect","serverPin":"\(pinString)","usesGatewayNames":true,"usesGatewayRoutes":true},"protocolVersion":\(Self.slice),"requestID":"\(requestIDString)","wireEnvelopeVersion":1}
             """)
             #expect(decoded(frame) == .success(routes.sorted()))
         }
@@ -312,6 +316,25 @@ struct EngineRequestEncodeTests {
         #expect(throws: CodecSemanticError(.invalidArgument)) {
             _ = try WireEnvelopeCodec.encodeEngineStartRequest(
                 requestID: requestID(), protocolVersion: 2, request: startRequest(extraDomains: ["a.example"]))
+        }
+    }
+
+    @Test("whether the gateway's names and routes are used travels as two truth values, and needs a route-slice session too", arguments: [(false, true), (true, false)])
+    func gatewaySwitches(names: Bool, routes: Bool) throws {
+        let frame = text(try WireEnvelopeCodec.encodeEngineStartRequest(
+            requestID: requestID(), protocolVersion: Self.slice, request: startRequest(usesGatewayNames: names, usesGatewayRoutes: routes)))
+        #expect(frame.contains("\"usesGatewayNames\":\(names),\"usesGatewayRoutes\":\(routes)"))
+        guard case .engineStart(let start) = WireEnvelopeCodec.decodeRequest(Data(frame.utf8)) else { Issue.record("expected engine.start"); return }
+        let request = start.takeRequest()
+        #expect(request.usesGatewayNames == names && request.usesGatewayRoutes == routes)
+        for bad in ["null", "0", "\"true\""] {
+            #expect(decodedStart(frame.replacingOccurrences(of: "\"usesGatewayRoutes\":\(routes)", with: "\"usesGatewayRoutes\":\(bad)"))
+                == .failure(CodecSemanticError(.invalidRequest)), "\(bad)")
+        }
+        #expect(decodedStart(frame.replacingOccurrences(of: "\"usesGatewayNames\":\(names),", with: "")) == .failure(CodecSemanticError(.invalidRequest)))
+        #expect(throws: CodecSemanticError(.invalidArgument)) {
+            _ = try WireEnvelopeCodec.encodeEngineStartRequest(
+                requestID: requestID(), protocolVersion: 2, request: startRequest(usesGatewayNames: names, usesGatewayRoutes: routes))
         }
     }
 

@@ -16,6 +16,9 @@ public struct RuntimeConnectionDetails: Equatable, Sendable {
     #if ZEOVPN_ROUTE_SLICE
     /// The current attempt's latest route report (route-only slice).
     public internal(set) var network: EngineNetworkReport?
+    /// The latest yes that `network` is newer than. An older report says
+    /// nothing about how the names of that yes start.
+    public internal(set) var namesAnswer: NamesAnswerID?
     /// What the last ended attempt's route plan did. It is kept after the
     /// attempt's own details are cleared, until a new attempt begins.
     public internal(set) var endedNetwork: EndedNetworkSummary?

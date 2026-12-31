@@ -27,7 +27,10 @@ struct RecoveryDisplayTests {
         #expect(restorable.actions == [.restoreProfiles, .exportDiagnostic])
         #expect(restorable.body[0] == "The file is not valid. It has not been changed.")
         #expect(restorable.body[1].hasPrefix("A valid backup is available."))
+        #expect(restorable.body.last == RecoveryBlock.restoreRemoves)
+        #expect(RecoveryBlock.restoreRemoves.contains("the checks of every VPN, also of a VPN that needs a newer version"))
         let none = Self.profiles()
+        #expect(!none.body.contains(RecoveryBlock.restoreRemoves))
         #expect(none.actions == [.exportDiagnostic])
         #expect(none.body[1].hasPrefix("No valid backup is available"))
         let blocked = Self.profiles(backup: true, cleanup: true)
@@ -88,5 +91,32 @@ struct RecoveryDisplayTests {
         await h.model.restoreProfilesFromBackup()
         #expect(h.model.storeStatus == .ready)
         #expect(h.model.profiles.map(\.displayName) == ["Work VPN"])
+    }
+}
+
+@Test("profiles that would not fit their file: the text says that nothing was saved, and what to do")
+func profilesTooLargeText() {
+    let text = UIMessage.profileStore(.profilesTooLarge).text
+    #expect(text.hasPrefix("Nothing was saved") && text.contains("Remove routes, names or servers") && text.contains("delete a VPN"))
+    #expect(UIMessage.runtime(.profileStore(.profilesTooLarge)).text == text)
+    let full = UIMessage.runtime(.profileStore(.cleanupRecordsFull)).text
+    #expect(full.hasPrefix("Nothing was changed") && full.contains("Quit Zeo and open it again"))
+}
+
+@Suite("A restore that failed after the VPNs' checks were removed")
+struct RestoreAfterClearingTextTests {
+    @Test(arguments: [
+        UIMessage.localPreferences(.newerVersion), .localPreferences(.tooLarge), .checksNotCleared(.notConfirmed),
+        .profileStore(.writeOutcomeUnknown), .unexpected,
+    ])
+    func saysWhatChanged(_ reason: UIMessage) {
+        let text = UIMessage.checksWereCleared(reason).text
+        #expect(!text.contains("Nothing was changed") && !text.contains("could not be changed"))
+        #expect(text.hasSuffix(" The checks of your VPNs were removed and do not come back."))
+    }
+
+    @Test func anUnconfirmedClearingLeavesItOpen() {
+        #expect(UIMessage.checksNotCleared(.notConfirmed).text
+            == "The profiles were not restored, because Zeo could not confirm that the checks of your VPNs were removed. Restore again.")
     }
 }

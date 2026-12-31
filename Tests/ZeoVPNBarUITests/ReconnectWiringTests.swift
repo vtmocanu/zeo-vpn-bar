@@ -565,14 +565,15 @@ struct ReconnectWiringTests {
         return condition()
     }
 
-    @Test("zeovpn disconnect ends a Connect the runtime admitted before the app shows it")
+    @Test("zeovpn disconnect ends a Connect the runtime admitted before the app shows it", .offCooperativePool)
     func disconnectAfterAdmission() async throws {
         let w = try await Self.world()
         defer { w.cleanUp() }
         let (id, coordinator, attempt) = (w.id, w.model.coordinator, AttemptID())
         let permit = w.model.beginManualConnect(id, attempt).permit
-        // Off the main actor, as the runtime's side of a Connect runs.
-        let admitted = Task.detached {
+        // Off the main actor, as the runtime's side of a Connect runs, and off
+        // the shared threads, because this test holds the main actor for it.
+        let admitted = offPoolTask {
             try await coordinator.connect(profileID: id, attemptID: attempt, stillWanted: { permit.isValid })
         }
         #expect(Self.holdMainActor { w.attempts == 1 })
