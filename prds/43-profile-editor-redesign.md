@@ -34,7 +34,7 @@ Acceptance examples:
 
 ## Out of scope
 
-- The menu bar letter field (PRD #46), the "if the connection drops" options (PRD #47, PRD #139), and the Routes and DNS and Checks tabs (PRD #50, PRD #53).
+- The menu bar letter field (PRD #46), the "if the connection drops" options (PRD #47), connect at login (PRD #139), and the Routes and DNS and Checks tabs (PRD #50, PRD #53).
 - Any change to validation rules, limits, error text, or what is stored.
 - Known `Mock deviations`:
   - "Observe server key" and its result panel. It needs a new credential-free network probe with its own review; it is not scheduled.

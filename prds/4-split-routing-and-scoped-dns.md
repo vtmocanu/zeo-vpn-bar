@@ -1031,7 +1031,8 @@ they can be written: `explicit-search` in
 
 - [ ] The measurement has run, and its result is recorded with the decision that follows.
 - [ ] Search domains change the applied plan as specified, within the policy's bounds, and survive a round trip.
-- [ ] The Routes and DNS tab has a control for them in its DNS group, as in the mock `editor-routing.html`. A larger deviation is named in the pull request.
+- [ ] The Routes and DNS tab has a control for them in its DNS group, as in the mock `editor-routing.html`. The pull request has side-by-side pictures, and lists a larger deviation under `Mock deviations` with its reason; an absent list claims parity.
+- [ ] The applied state on a live VPN is recorded on the live acceptance issue #52.
 - [ ] Changing the routes choice leaves the search domains unchanged, and a round trip through the tab preserves every other policy field.
 - [ ] The tab says that a change counts the next time the VPN connects. `docs/configuration.md` is updated.
 

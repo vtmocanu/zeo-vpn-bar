@@ -45,13 +45,13 @@ If one of them fails, VPNs do not get this kind of check, and the form says why.
 
 ### M1: The four proofs
 
-Blocked by: PRD #133's check for this Mac.
+Blocked by: none. They need no part of the check for this Mac.
 
 - The proofs, recorded with method, build and macOS version. Or this PRD closed, with the reason in the form.
 
 ### M2: A VPN's Checks tab
 
-Blocked by: M1.
+Blocked by: M1, PRD #133's check for this Mac, and the root test of PRD #53 (passed on 2026-12-31).
 
 - The kind on the Checks tab. The acceptance example. `docs/usage.md` updated.
 
