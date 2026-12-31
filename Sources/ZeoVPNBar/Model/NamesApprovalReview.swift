@@ -70,19 +70,24 @@ final class NamesApprovalReview: Identifiable {
         case .approved:
             phase = .approved(proposal)
             model.namesApprovals[profileID, default: NamesApprovalState()].takeBackProblem = nil
-            if !proposal.isInUse { model.namesApprovals[profileID]?.reconnectFor = attempt }
+            sayReconnect(for: proposal)
         case .notCurrent: await show(note: .changed)
         case .notSaved: phase = .asking(proposal, .notSaved)
         case .unknown:
             phase = .unknown
             // What the helper keeps does not say which yes it came from, so
-            // this one stays unknown. Whatever is new counts from the next
-            // connection, though, and the page says so.
-            if let kept = try? await service.read(for: profileID).kept, kept != keptBefore, case .since = kept.term, !proposal.isInUse {
-                model.namesApprovals[profileID, default: NamesApprovalState()].reconnectFor = attempt
+            // this one stays unknown. A new one for the same names counts from
+            // the next connection, though, and the page says so beside it.
+            if let kept = try? await service.read(for: profileID).kept, kept != keptBefore, kept.names == proposal.names, case .since = kept.term {
+                sayReconnect(for: proposal)
             }
         }
         await model.reloadNamesApproval(profileID)
+    }
+
+    private func sayReconnect(for proposal: NamesProposal) {
+        guard !proposal.isInUse, let attempt else { return }
+        model.namesApprovals[profileID, default: NamesApprovalState()].reconnect = .init(attempt: attempt, names: proposal.names)
     }
 
     /// The window closes. A confirmation after this sends nothing; a yes that

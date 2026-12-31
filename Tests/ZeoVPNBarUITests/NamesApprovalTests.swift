@@ -208,7 +208,35 @@ struct NamesApprovalTests {
         await b.helper.set { $0.answer = .unknown; $0.savesSilently = isSaved }
         await b.review.approve()
         #expect(b.review.phase == .unknown)
-        #expect(b.model.namesApprovals[b.profile.id]?.reconnectFor == (isSaved ? attempt : nil))
+        #expect(b.model.namesApprovals[b.profile.id]?.reconnect?.attempt == (isSaved ? attempt : nil))
+    }
+
+    @Test("a different approval that is found after a lost answer gets no hint to reconnect")
+    func lostAnswerOtherApproval() async throws {
+        let b = try await Self.bench(try Self.proposal())
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        b.model.runtimeStates[b.profile.id] = .connected(AttemptID())
+        await b.review.start()
+        let other = KeptNamesApproval(names: try Self.proposal(added: []).names, term: .since(Date(timeIntervalSince1970: 1_798_800_000)))
+        await b.helper.set { $0.answer = .unknown; $0.record = other }
+        await b.review.approve()
+        #expect(b.review.phase == .unknown)
+        #expect(b.model.namesApprovals[b.profile.id]?.kept == other)
+        #expect(b.model.namesApprovals[b.profile.id]?.reconnect == nil)
+    }
+
+    @Test("the hint to reconnect goes when another approval takes the place of its own")
+    func hintFollowsItsApproval() async throws {
+        let b = try await Self.bench(try Self.proposal())
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        b.model.runtimeStates[b.profile.id] = .connected(AttemptID())
+        await b.review.start()
+        await b.review.approve()
+        #expect(b.model.namesApprovals[b.profile.id]?.reconnect != nil)
+        let other = KeptNamesApproval(names: try Self.proposal(added: []).names, term: .since(Date(timeIntervalSince1970: 1_798_800_000)))
+        await b.helper.set { $0.record = other }
+        await b.model.reloadNamesApproval(b.profile.id)
+        #expect(b.model.namesApprovals[b.profile.id]?.reconnect == nil)
     }
 
     @Test("a connection that changes during the reading is read again, and the yes goes to the new one")

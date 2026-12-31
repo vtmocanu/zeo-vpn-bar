@@ -95,9 +95,15 @@ struct NamesApprovalState: Equatable, Sendable {
     var takeBackProblem: NamesTakeBackAnswer?
     /// The connection that was up when the user approved names it does not
     /// have. They come with the next one.
-    var reconnectFor: AttemptID?
+    var reconnect: Reconnect?
 
-    var isEmpty: Bool { waiting == nil && kept == nil && !isUnreadable && takeBackProblem == nil && reconnectFor == nil }
+    struct Reconnect: Equatable, Sendable {
+        let attempt: AttemptID
+        /// The approval it is about; the page says it beside no other.
+        let names: ApprovedNames
+    }
+
+    var isEmpty: Bool { waiting == nil && kept == nil && !isUnreadable && takeBackProblem == nil && reconnect == nil }
 }
 
 extension AppModel {
@@ -120,8 +126,8 @@ extension AppModel {
         // left, the names by the latest report.
         let settled = last?.takeBackProblem == .cleaningUp ? namesAreGone(profileID) : state.kept == nil && !state.isUnreadable && isSupported
         if !settled { state.takeBackProblem = last?.takeBackProblem }
-        if let attempt = last?.reconnectFor, attempt == runtimeStates[profileID]?.attemptID, state.isUnreadable || state.kept != nil {
-            state.reconnectFor = attempt
+        if let hint = last?.reconnect, hint.attempt == runtimeStates[profileID]?.attemptID, state.isUnreadable || state.kept?.names == hint.names {
+            state.reconnect = hint
         }
         namesApprovals[profileID] = state
     }
@@ -135,7 +141,7 @@ extension AppModel {
         case .cleaningUp: .cleaningUp
         case .failed, .notSupported: .failed
         }
-        namesApprovals[profileID]?.reconnectFor = nil
+        namesApprovals[profileID]?.reconnect = nil
         await reloadNamesApproval(profileID)
     }
 
