@@ -239,7 +239,9 @@ final class AuthLibraryContext {
             // Library-local key unlock forms are not gateway challenges. The
             // certificate slot reaches the library only through its setter, and
             // the library asks only when that passphrase did not open the file.
-            return refuse(.certificatePassphrase)
+            // It opens the file before the handshake. After a decision on the
+            // server's key, a gateway can have named its own form like that.
+            return refuse(certificateDecided ? .authenticationRejected : .certificatePassphrase)
         }
         do {
             return try fillForm(form)

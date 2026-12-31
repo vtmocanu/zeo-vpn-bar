@@ -92,11 +92,11 @@ struct CertificatePassphraseTests {
 
     /// The control for the test above: with the right one the runner is started.
     @Test func theRightPassphraseGoesOnToTheRunner() async throws {
-        let directory = try Self.directory()
-        let world = try await Self.world(in: directory, launcher: Self.noRunner(in: directory))
+        let world = try await Self.world(in: Self.directory(), launcher: DriverFixture.shared.get().scripted)
         await world.start()
-        #expect(await eventually { world.recorder.kinds.count == 1 })
-        #expect(world.recorder.kinds != [.failed(.certificatePassphrase)])
+        #expect(await eventually { world.recorder.kinds.contains(.authenticated) })
+        #expect(await world.service.starts == 1)
+        #expect(await world.service.identityMatches)
         try await world.close()
     }
 
@@ -130,8 +130,8 @@ struct CertificatePassphraseTests {
         let start = Task { await world.start() }
         #expect(await eventually { !log.processIDs.isEmpty })
         await world.session.stop()
+        #expect(log.allGone, "gone when the stop returns")
         await start.value
-        #expect(log.allGone)
         #expect(await world.service.starts == 0)
         #expect(world.recorder.kinds.isEmpty)
         try await world.close()

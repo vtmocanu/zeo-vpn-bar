@@ -700,6 +700,30 @@ private func send(_ request: borrowing AuthRunnerRequest, to runner: RunnerFixtu
     try gateway.finish()
 }
 
+/// The password was sent by then, so the attempt must count as a sign-in.
+@Test(arguments: ["openconnect_pkcs12", "openconnect_pem"])
+func aGatewayFormNamedLikeTheKeyUnlockIsNotAboutTheCertificate(_ identifier: String) throws {
+    let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    let xml = loginXML.replacingOccurrences(of: "<auth id=\"main\">", with: "<auth id=\"\(identifier)\">")
+    #expect(xml != loginXML)
+    gateway.start(script: [GatewayStep(xml: loginXML), GatewayStep(xml: xml, expected: ["fixture-password"])])
+    runner.start()
+    try sendStart(to: runner, gateway: gateway)
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .failed(let code): #expect(code == .authenticationRejected)
+    case .succeeded: Issue.record("the form was accepted")
+    case .form: Issue.record("the form crossed the socket")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    case .serverKey: Issue.record("unexpected server key")
+    }
+    try runner.finish()
+    try gateway.finish()
+}
+
 @Test func aSeventeenthFieldIsRejectedBeforePrompting() throws {
     let gateway = try GatewayFixture()
     defer { withExtendedLifetime(gateway) {} }
