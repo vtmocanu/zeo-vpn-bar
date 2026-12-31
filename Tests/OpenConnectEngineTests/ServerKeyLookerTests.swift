@@ -107,6 +107,30 @@ struct ServerKeyLookerTests {
         #expect(try opinion(leafOnly, host: "localhost") == .notChecked)
     }
 
+    /// Nothing is added to this Mac here: the test names both lists.
+    @Test(.timeLimit(.minutes(3)))
+    func trustThatNeedsAnAddedIssuerIsReported() async throws {
+        let gateway = try Gateway(sendsIntermediate: true)
+        let seen = try await sighting(of: gateway)
+        let issuer = try gateway.root()
+        func report(host: String = "localhost", builtIn: [SecCertificate]?) throws -> ServerKeyReport {
+            try #require(ServerKeyReport(endpoint: VPNEndpoint(host: host, port: 443), sighting: seen,
+                                         anchors: [issuer], builtInAnchors: { builtIn }))
+        }
+        let added = try report(builtIn: [])
+        #expect(added.opinion == .trusted && added.needsAddedTrust)
+        let builtIn = try report(builtIn: [issuer])
+        #expect(builtIn.opinion == .trusted && !builtIn.needsAddedTrust)
+        let unknown = try report(builtIn: nil)
+        #expect(unknown.opinion == .trusted && !unknown.needsAddedTrust)
+        let otherHost = try report(host: "vpn.example.com", builtIn: [])
+        #expect(otherHost.opinion == .notTrusted && !otherHost.needsAddedTrust)
+        // With the real list of macOS, which does not have this issuer.
+        let real = try #require(ServerKeyReport(endpoint: VPNEndpoint(host: "localhost", port: 443), sighting: seen,
+                                                anchors: [issuer]))
+        #expect(real.opinion == .trusted && real.needsAddedTrust)
+    }
+
     /// What is shown must be what gets trusted, also for a trusted certificate.
     @Test(.timeLimit(.minutes(3)))
     func anotherPinOrAnUnreadableCertificateIsNoReport() async throws {

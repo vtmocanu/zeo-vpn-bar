@@ -22,10 +22,15 @@ public struct ServerKeyReport: Equatable, Sendable {
     public let notBefore: Date
     public let notAfter: Date
     public let opinion: SystemOpinion
+    /// `trusted`, but not by an issuer that came with macOS: only by an issuer
+    /// or certificate that the user or a company added to this Mac. For the
+    /// text only; it changes nothing that the app offers. False also when
+    /// macOS does not say which issuers it came with.
+    public let needsAddedTrust: Bool
 
     public init(
         endpoint: VPNEndpoint, pin: ServerPin, subject: String?, issuer: String?,
-        notBefore: Date, notAfter: Date, opinion: SystemOpinion
+        notBefore: Date, notAfter: Date, opinion: SystemOpinion, needsAddedTrust: Bool = false
     ) {
         self.endpoint = endpoint
         self.pin = pin
@@ -34,21 +39,39 @@ public struct ServerKeyReport: Equatable, Sendable {
         self.notBefore = notBefore
         self.notAfter = notAfter
         self.opinion = opinion
+        self.needsAddedTrust = opinion == .trusted && needsAddedTrust
     }
 
     /// Nil when this app or macOS cannot read the first certificate, or its key
     /// is not the one that `sighting` names: what is shown must be what gets
     /// trusted.
-    /// `anchors` replaces the system's, for tests.
-    init?(endpoint: VPNEndpoint, sighting: ServerKeySighting, anchors: [SecCertificate]? = nil) {
+    /// `anchors` replaces everything this Mac trusts, and `builtInAnchors` what
+    /// came with macOS, for tests.
+    init?(
+        endpoint: VPNEndpoint, sighting: ServerKeySighting, anchors: [SecCertificate]? = nil,
+        builtInAnchors: () -> [SecCertificate]? = Self.anchorsOfMacOS
+    ) {
         guard let leaf = sighting.certificates.first, let certificate = ServerCertificate(der: leaf),
               certificate.pin == sighting.pin,
               SecCertificateCreateWithData(nil, Data(leaf) as CFData) != nil
         else { return nil }
         let opinion: SystemOpinion = sighting.chainOmitted ? .notChecked
             : Self.isTrusted(sighting.certificates, host: endpoint.host, anchors: anchors) ? .trusted : .notTrusted
+        let needsAddedTrust = opinion == .trusted && builtInAnchors().map {
+            !Self.isTrusted(sighting.certificates, host: endpoint.host, anchors: $0)
+        } ?? false
         self.init(endpoint: endpoint, pin: sighting.pin, subject: certificate.subject, issuer: certificate.issuer,
-                  notBefore: certificate.notBefore, notAfter: certificate.notAfter, opinion: opinion)
+                  notBefore: certificate.notBefore, notAfter: certificate.notAfter, opinion: opinion,
+                  needsAddedTrust: needsAddedTrust)
+    }
+
+    /// The issuers that came with macOS, without those added to this Mac.
+    private static func anchorsOfMacOS() -> [SecCertificate]? {
+        var found: CFArray?
+        guard SecTrustSettingsCopyCertificates(.system, &found) == errSecSuccess,
+              let anchors = found as? [SecCertificate], !anchors.isEmpty
+        else { return nil }
+        return anchors
     }
 
     /// The system's TLS policy for `host`, without network access. The first
@@ -61,7 +84,11 @@ public struct ServerKeyReport: Equatable, Sendable {
         guard SecTrustCreateWithCertificates(certificates as CFArray, policy, &trust) == errSecSuccess, let trust,
               SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess
         else { return false }
-        if let anchors, SecTrustSetAnchorCertificates(trust, anchors as CFArray) != errSecSuccess { return false }
+        if let anchors {
+            guard SecTrustSetAnchorCertificates(trust, anchors as CFArray) == errSecSuccess,
+                  SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess
+            else { return false }
+        }
         return SecTrustEvaluateWithError(trust, nil)
     }
 }
