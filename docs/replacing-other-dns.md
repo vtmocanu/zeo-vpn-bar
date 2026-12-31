@@ -18,8 +18,9 @@ The examples use `office.example` for a VPN's name, `192.0.2.53` for its DNS ser
 Do this while your own setup works and the VPN is connected the old way:
 
 ```bash
-scutil --dns > ~/Desktop/dns-before.txt
-netstat -rn -f inet > ~/Desktop/routes-before.txt
+mkdir -p ~/dns-backup
+scutil --dns > ~/dns-backup/dns-before.txt
+netstat -rn -f inet > ~/dns-backup/routes-before.txt
 ls -l /etc/resolver
 networksetup -listallnetworkservices
 networksetup -getdnsservers "Wi-Fi"
@@ -27,7 +28,7 @@ networksetup -getdnsservers "Wi-Fi"
 
 Repeat the last command for each network service you use. "There aren't any DNS Servers set" means that the service takes its servers from the network, which is the normal case.
 
-Keep copies of the forwarder's configuration, of your scripts and of the files in `/etc/resolver`. These two files and the copies can hold internal names and addresses. Do not post them.
+Put copies of the forwarder's configuration, of your scripts and of the files in `/etc/resolver` in the same folder. All of these can hold internal names and addresses. Do not post them.
 
 ## 2. Stop your own setup
 
@@ -47,7 +48,6 @@ Keep this order, so that your Mac always has a DNS server that answers.
 4. Move your own files for the VPN's names out of `/etc/resolver`. Move only files that you or your setup created:
 
    ```bash
-   mkdir -p ~/dns-backup
    sudo mv /etc/resolver/office.example ~/dns-backup/
    ```
 
@@ -78,7 +78,7 @@ dscacheutil -q host -a name server.office.example
 
 `dig`, `host` and `nslookup` do not use these entries. They ask the Mac's normal DNS server, so they can say "not found" although apps find the name. Use `dscacheutil`, or ask the VPN's server directly: `dig @192.0.2.53 server.office.example`.
 
-Compare with your notes from step 1. A route or a name that is missing now is one that your old setup added by itself, or one that Zeo left out. The VPN's page gives the reason for the second case.
+Compare with your notes from step 1. A route or a name that is missing now is one that your old setup added by itself, or one that Zeo left out. The VPN's page gives the reason for the second case. The page also lists other DNS settings for the same names. It does not read files in `/etc/resolver` that are links to files elsewhere, so check those yourself.
 
 Connect your other VPNs one at a time and check each in the same way. Then disconnect them. The entries and routes of each must be gone, and `www.example.org` must still work.
 

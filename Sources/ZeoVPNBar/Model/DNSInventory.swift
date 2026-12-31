@@ -12,18 +12,15 @@ import VPNCore
 struct DNSInventory: Equatable, Sendable {
     /// One configuration that answers for certain names.
     struct Entry: Equatable, Sendable {
-        let domains: [DNSDomain]
+        /// Lowercase, without a dot at the end. Not `DNSDomain`: other
+        /// programs also use names with an underscore.
+        let names: [String]
         /// Each an address, for some with a port or an interface.
         let servers: [String]
-
-        init(domains: [DNSDomain], servers: [String]) {
-            self.domains = domains
-            self.servers = servers
-        }
     }
 
     struct Overlap: Hashable, Sendable {
-        let domain: DNSDomain
+        let name: String
         let servers: [String]
     }
 
@@ -45,8 +42,8 @@ struct DNSInventory: Equatable, Sendable {
         var seen: Set<Overlap> = []
         var found: [Overlap] = []
         for entry in entries {
-            for domain in entry.domains where names.contains(where: { domain == $0 || domain.rawValue.hasSuffix("." + $0.rawValue) }) {
-                let overlap = Overlap(domain: domain, servers: entry.servers)
+            for name in entry.names where names.contains(where: { name == $0.rawValue || name.hasSuffix("." + $0.rawValue) }) {
+                let overlap = Overlap(name: name, servers: entry.servers)
                 if seen.insert(overlap).inserted { found.append(overlap) }
             }
         }
@@ -88,16 +85,19 @@ extension DNSInventory {
                 isComplete = false
                 continue
             }
+            let port = Self.port(value["ServerPort"])
+            if port == nil { isComplete = false }
             // An empty name stands for all names, which no VPN of Zeo has.
-            Self.add(names.filter { !$0.isEmpty }, servers, to: &entries, &isComplete)
+            Self.add(names.filter { !$0.isEmpty }, servers, port: port, to: &entries, &isComplete)
         }
         for file in files {
             guard let text = file.text else {
                 isComplete = false
                 continue
             }
-            let (domain, servers) = Self.resolverFile(text)
-            Self.add([domain ?? file.name], servers, to: &entries, &isComplete)
+            let (domain, servers, port) = Self.resolverFile(text)
+            if port == nil { isComplete = false }
+            Self.add([domain ?? file.name], servers, port: port, to: &entries, &isComplete)
         }
         self.entries = entries
 
@@ -114,17 +114,17 @@ extension DNSInventory {
         self.isComplete = isComplete
     }
 
-    private static func add(_ names: [String], _ servers: [String], to entries: inout [Entry], _ isComplete: inout Bool) {
+    private static func add(_ names: [String], _ servers: [String], port: UInt16?, to entries: inout [Entry], _ isComplete: inout Bool) {
         guard !names.isEmpty else { return }
-        let domains = names.prefix(maximumDomainsPerEntry).compactMap(domain)
-        let known = servers.prefix(maximumServersPerEntry).compactMap { server($0)?.text }
-        if domains.count < names.count || known.count < servers.count { isComplete = false }
-        guard !domains.isEmpty else { return }
+        let valid = names.prefix(maximumDomainsPerEntry).compactMap(name)
+        let known = servers.prefix(maximumServersPerEntry).compactMap { server($0, port: port)?.text }
+        if valid.count < names.count || known.count < servers.count { isComplete = false }
+        guard !valid.isEmpty else { return }
         guard entries.count < maximumEntries else {
             isComplete = false
             return
         }
-        entries.append(Entry(domains: domains, servers: known))
+        entries.append(Entry(names: valid, servers: known))
     }
 
     /// Empty for an absent value, nil for one of another type.
@@ -134,33 +134,51 @@ extension DNSInventory {
     }
 
     /// Other programs also write capitals and a dot at the end.
-    private static func domain(_ text: String) -> DNSDomain? {
-        let text = text.lowercased()
-        return DNSDomain(rawValue: text.hasSuffix(".") ? String(text.dropLast()) : text)
+    private static func name(_ text: String) -> String? {
+        guard text.count <= DNSDomain.maximumBytes + 1 else { return nil }
+        let name = text.hasSuffix(".") ? String(text.dropLast()) : text
+        let labels = name.split(separator: ".", omittingEmptySubsequences: false)
+        let isValid = name.count <= DNSDomain.maximumBytes && labels.allSatisfy { label in
+            (1...63).contains(label.count) && label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
+        }
+        // Only now: some other letters become an ASCII one in lowercase.
+        return isValid ? name.lowercased() : nil
+    }
+
+    /// The usual port for an absent value, nil for no port at all.
+    private static func port(_ value: Any?) -> UInt16? {
+        guard let value else { return 53 }
+        guard let port = (value as? Int).flatMap(UInt16.init(exactly:)), port > 0 else { return nil }
+        return port
     }
 
     /// An address, an IPv4 address with ".port" as resolver files have it, or a
     /// link-local IPv6 address with its interface. Nil for anything else.
-    private static func server(_ text: String) -> (text: String, address: IPAddressLiteral)? {
+    /// `port` is the entry's own, for an address without one; nil when it
+    /// could not be read.
+    private static func server(_ text: String, port: UInt16? = 53) -> (text: String, address: IPAddressLiteral)? {
         guard text.count <= 64 else { return nil }
-        if let address = IPAddressLiteral(rawValue: text) { return (address.rawValue, address) }
+        let suffix = port.map { $0 == 53 ? "" : " port \($0)" } ?? " (port unknown)"
+        if let address = IPAddressLiteral(rawValue: text) { return (address.rawValue + suffix, address) }
         let zoned = text.split(separator: "%", omittingEmptySubsequences: false)
         if zoned.count == 2 {
             guard let address = IPAddressLiteral(rawValue: String(zoned[0])), address.family == .ipv6,
                   address.bytes[0] == 0xfe, address.bytes[1] & 0xc0 == 0x80,
                   (1...Int(IFNAMSIZ)).contains(zoned[1].count), zoned[1].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) })
             else { return nil }
-            return (address.rawValue + "%" + zoned[1], address)
+            return (address.rawValue + "%" + zoned[1] + suffix, address)
         }
         guard let dot = text.lastIndex(of: "."), let port = UInt16(text[text.index(after: dot)...]), port > 0,
               let address = IPAddressLiteral(rawValue: String(text[..<dot])), address.family == .ipv4 else { return nil }
         return ("\(address.rawValue) port \(port)", address)
     }
 
-    /// The two keywords that count here (`man 5 resolver`): the file's name is
+    /// The keywords that count here (`man 5 resolver`): the file's name is
     /// the domain unless `domain` gives another; the last one counts.
-    private static func resolverFile(_ text: String) -> (domain: String?, servers: [String]) {
+    /// `port` is nil when the file gives something that is none.
+    private static func resolverFile(_ text: String) -> (domain: String?, servers: [String], port: UInt16?) {
         var domain: String?
+        var port: UInt16? = 53
         var servers: [String] = []
         // Only a line feed ends a line; one before it can be a carriage return.
         for line in text.unicodeScalars.split(separator: "\n").map(String.init) {
@@ -169,10 +187,11 @@ extension DNSInventory {
             switch words[0] {
             case "domain": domain = String(words[1])
             case "nameserver": servers.append(String(words[1]))
+            case "port": port = Self.port(Int(words[1]) ?? 0)
             default: break
             }
         }
-        return (domain, servers)
+        return (domain, servers, port)
     }
 
     /// The files of a folder, at most ``maximumFiles``; `text` is nil for one
@@ -203,8 +222,8 @@ extension DNSInventory {
     }
 
     /// Only a regular file of the folder itself, read as Latin-1: whatever
-    /// matters in it is ASCII, and comments can be anything. A link is not followed: it can
-    /// lead anywhere. Never waits for a pipe.
+    /// matters in it is ASCII, and comments can be anything. A link is not
+    /// followed: it can lead anywhere. Never waits for a pipe.
     private static func text(of name: String, in folder: Int32) -> String? {
         let descriptor = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard descriptor >= 0 else { return nil }

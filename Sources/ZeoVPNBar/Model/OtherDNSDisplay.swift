@@ -8,7 +8,9 @@ import VPNRuntime
 struct OtherDNSDisplay: Equatable, Sendable {
     static let maximumLines = 8
     static let scope = "Compared with the names this VPN's gateway sent. Names you added yourself can be missing."
-    static let note = "Zeo does not change these settings. The guide “Replacing your own DNS setup” says how to remove a setup you no longer need."
+    static let note = "Zeo does not change these settings. The guide “Replacing your own DNS setup” in Zeo's documentation says how to remove a setup you no longer need."
+    static let unread = "Not all DNS settings of this Mac could be read. Linked files in /etc/resolver are not."
+    static let when = "Checked when this page opens or the VPN's names change. Reopen the page to check again."
 
     let card: RouteCardsDisplay.Card
 
@@ -16,17 +18,17 @@ struct OtherDNSDisplay: Equatable, Sendable {
     init?(_ inventory: DNSInventory, names: [DNSDomain]) {
         let overlaps = inventory.overlaps(names)
         var lines = overlaps.prefix(Self.maximumLines).map { overlap in
-            let line = "Another DNS configuration lists " + Self.text(overlap.domain.rawValue)
+            let line = "Another DNS setting lists " + Self.text(overlap.name)
             return overlap.servers.isEmpty ? line + ". No server address was read." : line + " with " + Self.servers(overlap.servers) + "."
         }
         if overlaps.count > Self.maximumLines { lines.append("and \(overlaps.count - Self.maximumLines) more") }
         if !inventory.localServers.isEmpty {
-            lines.append("macOS lists a loopback DNS server (\(inventory.localServers.map(\.rawValue).joined(separator: ", "))).")
+            // Rightly there for somebody who keeps a forwarder.
+            lines.append("macOS lists a DNS server with a loopback address (\(inventory.localServers.map(\.rawValue).joined(separator: ", "))), usually a forwarder on this Mac. That is fine if you still need it.")
         }
-        let isFound = !lines.isEmpty
-        if !inventory.isComplete { lines.append("Not all DNS settings of this Mac could be read.") }
-        guard !lines.isEmpty else { return nil }
-        card = .init(title: "Other DNS settings on this Mac", parts: [.init(title: "Found", lines: lines)], notes: isFound ? [Self.scope, Self.note] : [])
+        guard !lines.isEmpty || !inventory.isComplete else { return nil }
+        card = .init(title: "Other DNS settings on this Mac", parts: lines.isEmpty ? [] : [.init(title: "Found", lines: lines)],
+                     notes: (inventory.isComplete ? [] : [Self.unread]) + (overlaps.isEmpty ? [] : [Self.scope, Self.note]) + [Self.when])
     }
 
     /// The names the gateway sent, without those the helper reports as left

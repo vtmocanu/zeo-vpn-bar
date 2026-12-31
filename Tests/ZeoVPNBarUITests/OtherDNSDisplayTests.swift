@@ -10,7 +10,7 @@ struct OtherDNSDisplayTests {
     private static func domain(_ text: String) throws -> DNSDomain { try #require(DNSDomain(rawValue: text)) }
 
     private static func inventory(_ entries: [(String, [String])] = [], system: [String] = [], isComplete: Bool = true) throws -> DNSInventory {
-        try .init(entries: entries.map { .init(domains: [try domain($0.0)], servers: $0.1) },
+        try .init(entries: entries.map { .init(names: [$0.0], servers: $0.1) },
                   systemServers: system.map { try #require(IPAddressLiteral(rawValue: $0)) }, isComplete: isComplete)
     }
 
@@ -27,19 +27,24 @@ struct OtherDNSDisplayTests {
                                            system: [local], isComplete: false)
         let card = try #require(OtherDNSDisplay(inventory, names: [try Self.domain("office.example")])).card
         #expect(card.parts.first?.lines == [
-            "Another DNS configuration lists office.example with server 192.0.2.53.",
-            "Another DNS configuration lists lab.office.example with servers 192.0.2.53, 192.0.2.54.",
-            "Another DNS configuration lists x.office.example. No server address was read.",
-            "macOS lists a loopback DNS server (\(local)).",
-            "Not all DNS settings of this Mac could be read.",
+            "Another DNS setting lists office.example with server 192.0.2.53.",
+            "Another DNS setting lists lab.office.example with servers 192.0.2.53, 192.0.2.54.",
+            "Another DNS setting lists x.office.example. No server address was read.",
+            "macOS lists a DNS server with a loopback address (\(local)), usually a forwarder on this Mac. That is fine if you still need it.",
         ])
-        #expect(card.notes == [OtherDNSDisplay.scope, OtherDNSDisplay.note] && card.problem == nil)
+        #expect(card.notes == [OtherDNSDisplay.unread, OtherDNSDisplay.scope, OtherDNSDisplay.note, OtherDNSDisplay.when] && card.problem == nil)
     }
 
-    @Test("an incomplete reading alone is said without the note, and a long list is cut")
+    @Test("a forwarder alone is no reason to say how to remove a setup")
+    func forwarder() throws {
+        let card = try #require(OtherDNSDisplay(Self.inventory(system: ["127.0.0.1"]), names: [Self.domain("office.example")])).card
+        #expect(card.parts.first?.lines.count == 1 && card.notes == [OtherDNSDisplay.when])
+    }
+
+    @Test("an incomplete reading alone is only a note, and a long list is cut")
     func limits() throws {
         let unread = try #require(OtherDNSDisplay(Self.inventory(isComplete: false), names: [])).card
-        #expect(unread.parts.first?.lines == ["Not all DNS settings of this Mac could be read."] && unread.notes.isEmpty)
+        #expect(unread.parts.isEmpty && unread.notes == [OtherDNSDisplay.unread, OtherDNSDisplay.when])
         let many = try Self.inventory((0..<10).map { ("n\($0).office.example", ["192.0.2.53"]) })
         let lines = try #require(OtherDNSDisplay(many, names: [Self.domain("office.example")])).card.parts.first?.lines
         #expect(lines?.count == OtherDNSDisplay.maximumLines + 1 && lines?.last == "and 2 more")
