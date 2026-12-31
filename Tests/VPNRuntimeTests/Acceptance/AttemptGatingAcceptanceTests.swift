@@ -165,7 +165,7 @@ struct AttemptGatingAcceptanceTests {
     /// previous attempt's teardown, so the deletion's begin queues on it before
     /// anything the connect sends there; the connect's catalog read then still
     /// sees a live profile. Only a deletion gate can refuse it.
-    @Test("T3b: a connect issued after deletion began, before the tombstone, is refused")
+    @Test("T3b: a connect issued after deletion began, before the tombstone, is refused", .offCooperativePool)
     func connectAfterDeletionBeganIsRefused() async throws {
         let world = try await Acceptance.World.make()
         try await world.seed(Acceptance.savedA, Acceptance.idA)
@@ -173,20 +173,19 @@ struct AttemptGatingAcceptanceTests {
         _ = try #require(await world.startedSession(a))
 
         let release = world.log.holdOnce(Acceptance.idA, at: .failed(.userCancelled))
-        let cancelling = Task { await world.coordinator.disconnect(profileID: Acceptance.idA) }
+        async let cancelling: Void = world.coordinator.disconnect(profileID: Acceptance.idA)
         #expect(await Acceptance.eventually { world.log.holdReached })
 
-        let deleting = Task { try await world.coordinator.deleteProfile(id: Acceptance.idA) }
-        try await Task.sleep(for: .milliseconds(100))
-        let racing = Task {
-            await Acceptance.runtimeError { _ = try await world.coordinator.connect(profileID: Acceptance.idA) }
-        }
-        try await Task.sleep(for: .milliseconds(100))
+        async let deleting: Void = world.coordinator.deleteProfile(id: Acceptance.idA)
+        await pauseOffPool(milliseconds: 100)
+        async let racing = Acceptance.runtimeError { _ = try await world.coordinator.connect(profileID: Acceptance.idA) }
+        await pauseOffPool(milliseconds: 100)
         release.signal()
 
-        await cancelling.value
-        try await deleting.value
-        #expect(await racing.value == .runtime(.profileDeletionInProgress))
+        await cancelling
+        try await deleting
+        let refusal = await racing
+        #expect(refusal == .runtime(.profileDeletionInProgress))
         #expect(await Acceptance.holds {
             world.engine.sessions(for: Acceptance.idA).count == 1 && world.helper.liveLeases.isEmpty
         })
