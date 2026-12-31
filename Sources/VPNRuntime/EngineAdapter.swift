@@ -34,8 +34,8 @@ public enum EngineFailureReason: String, CaseIterable, Sendable {
 /// An engine's redacted diagnostics for the current attempt: the merged
 /// window the details view shows, plus each producer's own window so a
 /// follower can tell new lines from old ones. Lines produced in the app carry
-/// an exact append count; the helper's window is replaced on each status
-/// poll and has no count, so following it is best-effort.
+/// an exact append count. The helper's window is replaced on each status
+/// poll; following it is exact only when the helper sends its count too.
 public struct EngineDiagnostics: Equatable, Sendable {
     /// The most lines any window holds.
     public static let windowLines = 16
@@ -46,13 +46,16 @@ public struct EngineDiagnostics: Equatable, Sendable {
     /// ``localWindow``.
     public let localAppended: UInt64
     public let localWindow: [EngineDiagnosticLine]
+    /// The same count for the helper's lines; nil when it sent none.
+    public let helperAppended: UInt64?
     public let helperWindow: [EngineDiagnosticLine]
 
-    public init(localAppended: UInt64, localWindow: [EngineDiagnosticLine], helperWindow: [EngineDiagnosticLine]) {
+    public init(localAppended: UInt64, localWindow: [EngineDiagnosticLine], helperAppended: UInt64? = nil, helperWindow: [EngineDiagnosticLine]) {
         let local = Array(localWindow.suffix(Self.windowLines))
         let helper = Array(helperWindow.suffix(Self.windowLines))
         self.localAppended = max(localAppended, UInt64(local.count))
         self.localWindow = local
+        self.helperAppended = helperAppended
         self.helperWindow = helper
         lines = Array((local + helper).suffix(Self.windowLines))
     }
