@@ -118,8 +118,8 @@ protocol EngineLeaseLedger: AnyObject, Sendable {
     /// Every journaled engine record: lease, attempt and interface unit.
     func journaledEngines() -> [(leaseID: LeaseID, attemptID: AttemptID, interfaceUnit: Int)]
     /// Marks an engine whose teardown or protection cleanup is unproven.
-    /// Route-slice builds then refuse new engines and reactivation until
-    /// its record is cleared. Memory only: every startup re-derives it.
+    /// New engines and reactivation are then refused until its record is
+    /// cleared. Memory only: every startup re-derives it.
     func markCleanupPending(leaseID: LeaseID, attemptID: AttemptID)
     func isQuarantined(_ uid: UInt32) -> Bool
     /// Keeps a UID out of the pool until a later sweep finds it empty.

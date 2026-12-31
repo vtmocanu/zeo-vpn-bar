@@ -8,73 +8,11 @@ import PrivilegedLaneSupport
 import VPNCore
 @testable import ZeoVPNHelperCore
 
-/// The standalone route-slice test lane (PRD #4 S7). It is a separate build,
-/// compiled with `ZEOVPN_ROUTE_SLICE` into its own scratch path and staged
-/// from its own path, so the normal lane never carries slice code and never
-/// runs its cases. It spawns the lane's own helper driver directly and never
-/// installs or registers the helper.
-let laneRouteSliceBuild: Bool = {
-    true
-}()
-
-enum RouteSliceLaneGate {
-    /// Entry roles a route-slice build refuses: every case outside S7. Child
-    /// roles that only a parent case launches (the helper driver, the auth and
-    /// live agents, the survivor, the lookup client) and the desktop self-test
-    /// stay available; none of them is a case on its own. The lookup client
-    /// there authenticates its root lane parent and accepts only the fixed
-    /// fixture request.
-    static let normalOnly: Set<LaneRole> = [
-        .rootCases, .live, .liveTemplate, .publicPin, .routeStability, .isolationProbe,
-        .networkSpike, .networkSpikePlan, .networkSpikePromptControl, .networkSpikeProgressControl,
-        .networkSpikeVerify, .networkSpikeCleanup, .networkSpikeWorker,
-    ]
-
-    /// The S7 role exists only in a route-slice build; the normal-only roles
-    /// only in a normal one.
-    static func allowed(_ role: LaneRole, routeSliceBuild: Bool) -> Bool {
-        if role == .routeSliceCases { return routeSliceBuild }
-        return !(routeSliceBuild && normalOnly.contains(role))
-    }
-
+/// The cases with routes and names (PRD #4 S7): `--route-slice-cases`. They
+/// spawn the lane's own helper driver directly and never install or register
+/// the helper.
+enum RouteSliceLaneControls {
     static func selfTest() throws {
-        for role in [LaneRole.rootCases, .live, .networkSpike, .networkSpikeWorker, .publicPin, .routeStability] {
-            guard allowed(role, routeSliceBuild: false), !allowed(role, routeSliceBuild: true) else { throw GuardFailure.executableUnsafe }
-        }
-        guard allowed(.routeSliceCases, routeSliceBuild: true), !allowed(.routeSliceCases, routeSliceBuild: false) else {
-            throw GuardFailure.executableUnsafe
-        }
-        for role in [LaneRole.helperKillDriver, .authAgent, .liveAgent, .selfTest, .survivor, .networkSpikeClient] {
-            guard allowed(role, routeSliceBuild: true), allowed(role, routeSliceBuild: false) else { throw GuardFailure.executableUnsafe }
-        }
-        // The lookup client admitted in both builds takes only its build's requests.
-        let nonce = try NetworkSpikeNonce(hex: "0123456789abcdef")
-        for method in [NetworkSpikeMethod.getaddrinfo, .multiResolver] {
-            let fixture = try NetworkSpikeLookupRequest(owner: nonce, query: nonce, name: .fixture, method: method)
-            let base = try NetworkSpikeLookupRequest(owner: nonce, query: nonce, name: .base, method: method)
-            guard networkSpikeClientAccepts(fixture, routeSliceBuild: true), !networkSpikeClientAccepts(fixture, routeSliceBuild: false),
-                  networkSpikeClientAccepts(base, routeSliceBuild: false), !networkSpikeClientAccepts(base, routeSliceBuild: true)
-            else { throw GuardFailure.executableUnsafe }
-            // The unmatched control is the route-slice build's one other
-            // request; the other non-fixture names stay refused there.
-            let unmatched = try NetworkSpikeLookupRequest(owner: nonce, query: nonce, name: .unmatched, method: method)
-            guard networkSpikeClientAccepts(unmatched, routeSliceBuild: true), networkSpikeClientAccepts(unmatched, routeSliceBuild: false)
-            else { throw GuardFailure.executableUnsafe }
-            for name in [NetworkSpikeLookupName.nested, .short] {
-                let other = try NetworkSpikeLookupRequest(owner: nonce, query: nonce, name: name, method: method)
-                guard !networkSpikeClientAccepts(other, routeSliceBuild: true) else { throw GuardFailure.executableUnsafe }
-            }
-        }
-        // The unmatched control runs only through the graded APIs: never a
-        // raw socket in the route-slice build.
-        let bypass = try NetworkSpikeLookupRequest(owner: nonce, query: nonce, name: .unmatched, method: .bindBypass)
-        guard !networkSpikeClientAccepts(bypass, routeSliceBuild: true) else { throw GuardFailure.executableUnsafe }
-        for build in [true, false] {
-            let request = try NetworkSpikeLookupRequest(owner: nonce, query: nonce, name: build ? .fixture : .base, method: .dscacheutil)
-            guard !networkSpikeClientAccepts(request, routeSliceBuild: build) else { throw GuardFailure.executableUnsafe }
-        }
-        // This binary's own mode decides the entry gate.
-        guard allowed(.routeSliceCases, routeSliceBuild: laneRouteSliceBuild) == laneRouteSliceBuild else { throw GuardFailure.executableUnsafe }
         try journalControls()
         try RootDNSDriftWatch.selfTest()
         try RootDNSSnapshotSeries.selfTest()
@@ -118,7 +56,7 @@ enum RouteSliceLaneGate {
 
     /// The written schema version is read from the bytes, not the decoded
     /// snapshot: an engine-free journal from the production encoder reads as
-    /// written v2 in either build, though a route-slice build decodes it as v5.
+    /// written v2, though it decodes as v5.
     static func journalControls() throws {
         let engineFree = LeaseJournalSnapshot(schemaVersion: LeaseJournalSnapshot.currentSchemaVersion, mode: .active,
                                               leases: [], tombstones: [])
@@ -746,7 +684,7 @@ func rootRouteSliceLANPrecedence(invoking: InvokingIdentity, journey: (RootRoute
     }
 }
 
-/// The opt-in batches of the route-slice lane.
+/// The opt-in batches of `--route-slice-cases`.
 enum RouteSliceOptIn {
     case readiness(RouteSliceReadinessEntry.Selection)
     case pilot(RouteSlicePilotBatch)
@@ -756,6 +694,8 @@ enum RouteSliceOptIn {
     case leaveOut
     /// PRD #4 M5: a local network that takes a range of a connected VPN.
     case localRange
+    /// PRD #4 M5: the Mac's way out moves to another router.
+    case routerChange
     /// PRD #4 M6: a VPN whose gateway does not answer any more.
     case silentVPN
     /// PRD #4: names that start while the VPN is connected.
@@ -770,7 +710,7 @@ enum RouteSliceOptIn {
 /// instead of the S7 set.
 func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: LaneCancellation,
                         selection: RouteSliceOptIn? = nil, policy: RouteSliceQuiescence.Policy = .empty) throws {
-    guard getuid() == 0, geteuid() == 0, laneRouteSliceBuild else { throw GuardFailure.rootRequired }
+    guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
     let invocation = try RootLaneLock()
     defer { withExtendedLifetime(invocation) {} }
     try RootPreflight.check()
@@ -867,6 +807,18 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
             }
             try cleanup()
             report("route-slice-cases", "pass", "network-local-range-and-owned-resource-cleanup")
+            return
+        }
+        if case .routerChange? = selection {
+            try run("network-router-change") {
+                try rootRouteSliceMultiJourney(invoking: invoking, source: source, owner: resources, fixture: fixture, runner: runner,
+                    identity: identity, cancellation: cancellation, members: RootRouteSliceMultiCases.protectionRepoint,
+                    extraResolvers: [RootRouteSliceMultiEvidence.resolver]) { lane in
+                    try rootRouteSliceRouterChange(lane, cancellation: cancellation)
+                }
+            }
+            try cleanup()
+            report("route-slice-cases", "pass", "network-router-change-and-owned-resource-cleanup")
             return
         }
         if case .silentVPN? = selection {

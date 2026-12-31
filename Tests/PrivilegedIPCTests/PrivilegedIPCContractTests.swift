@@ -11,9 +11,9 @@ private let canonicalUUID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 func wireContractFreezesEnvelopeAndLimits() {
     #expect(PrivilegedIPCWireContract.wireEnvelopeVersion == 1)
     #expect(PrivilegedIPCWireContract.negotiationProtocolVersion == 0)
-    // A route-slice build also offers the provisional slice version (0x7F0E
-    // since the app can approve a VPN's names); a normal build offers exactly v1 and v2.
-    // One with OpenVPN too offers the flavour beside its base.
+    // Routes and names have a provisional version, 0x7F0E since the app can
+    // approve a VPN's names. v1 and v2 are for older apps and helpers.
+    // A build with OpenVPN offers a flavour of its own beside its base.
     #expect(PrivilegedIPCWireContract.routeSliceProtocolVersion == 0x7F0E)
     #expect(PrivilegedIPCWireContract.openVPNProtocolVersion == 0x7F8E)
     #if ZEOVPN_OPENVPN
@@ -115,7 +115,7 @@ func operationAndErrorAllowlistsAreExact() {
     ] + routeSliceOnlyErrorCodes)
 }
 
-/// Codes a route-slice build adds after the frozen set.
+/// Codes for sessions with routes, after the frozen set.
 private let routeSliceOnlyErrorCodes = ["routeSliceBusy"]
 
 @Test

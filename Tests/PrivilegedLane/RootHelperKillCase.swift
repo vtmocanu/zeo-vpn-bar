@@ -16,7 +16,7 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
                         networkBeforeKill: ((RootDriverSnapshot, RootDriverConnection) throws -> Void)? = nil,
                         networkAfterKill: ((RootDriverSnapshot) throws -> Void)? = nil,
                         routes: RootRouteSliceCrash? = nil) throws {
-    guard routes == nil || (laneRouteSliceBuild && networkBeforeKill == nil && networkAfterKill == nil) else {
+    guard routes == nil || (networkBeforeKill == nil && networkAfterKill == nil) else {
         throw LaneMessageError.malformedHeader
     }
     try RootPreflight.check()
@@ -131,7 +131,10 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
     }
     func cleanup() throws { try owner.history.attempt(cleanUpOnce) }
     owner.retainJourneyCleanup(cleanup)
+    // The measurements compare the table themselves.
+    let comparesRoutes = routes == nil && networkBeforeKill == nil && networkAfterKill == nil
     do {
+        let routesBefore = comparesRoutes ? try LaneRoutes.capture(interface: nil) : []
         let (gateway, gatewayFD) = try spawn(0)
         // The S7 crash case lets the tunnel come up with the includes pushed;
         // every other caller holds CSTP before the tunnel is up.
@@ -146,7 +149,7 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
         let (helper, helperFD) = try spawn(2)
         driver = helper
         try LaneMessage(kind: .setup, body: JSONEncoder().encode(RootDriverSetup(root: files.path, uid: invoking.uid, gid: invoking.gid,
-            routeSlice: routes == nil ? nil : true, fixtureDNS: routes?.fixtureDNS == true ? true : nil))).write(to: helperFD)
+            fixtureDNS: routes?.fixtureDNS == true ? true : nil))).write(to: helperFD)
         try waitForFixedProgress(descriptor: helperFD, code: "driver-ready", lifetime: .seconds(30))
         // The driver's coordinator created the store; the record must be in
         // place before the agent connects.
@@ -252,7 +255,7 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
         try requireRetainedFile()
         if cancellation.isRequested { throw RootRunFailure.interrupted }
         if routes == nil { report("helper-crash-retained-state", "pass", "owned-0400-identity-and-engine-journal-present-before-recovery") }
-        let runtime = RootRuntimeEnvironment(runner: runner, root: files.path, resources: resources, routeSlice: routes != nil,
+        let runtime = RootRuntimeEnvironment(runner: runner, root: files.path, resources: resources,
                                              fixtureDNS: routes?.fixtureDNS == true)
         recoveryRuntime = runtime
         try RootPreflight.check()
@@ -270,6 +273,7 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
             payload: PayloadEncoders.leaseRecoverRequestPayload(LeaseRecoverRequest(profileID: lease.profileID, operationID: lease.createOperationID)),
             requestID: RequestID(), negotiatedVersion: 2, connection: EngineConnectionToken())
         guard case .success = removal, try readOwnedLaneJournal(files.path).leases.isEmpty else { throw HelperKillFailure.recovery }
+        if comparesRoutes { try LaneRoutes.requireUnchanged(site: "helper-kill-whole-table", before: routesBefore) }
         try LaneMessage(kind: .stop).write(to: gatewayFD)
         guard shutdown(gatewayFD, SHUT_WR) == 0 else { throw LaneMessageError.ioFailure }
         let endDeadline = ContinuousClock.now.advanced(by: .seconds(5))

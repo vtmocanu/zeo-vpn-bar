@@ -66,7 +66,7 @@ public enum ReconnectPolicy {
             return true
         case .userCancelled, .authenticationRejected, .helperDenied, .timedOut, .processExited, .cleanupFailed,
              .credentialStoreFailure, .pinMismatch, .samlRequired, .unsupportedForm, .runnerUntrusted,
-             .interfaceUnavailable, .identityUnavailable, .identityFileFailed, .launchFailed, .engineCrashed,
+             .interfaceUnavailable, .identityUnavailable, .identityFileFailed, .certificatePassphrase, .launchFailed, .engineCrashed,
              .engineExited, .helperStopped, .invalidMetadata, .sessionRejected, .invalidAuthResult,
              .importUnusable, .keychainLocked, .keyPassphrase, .helperTooOld, .serverCertificate, .clientCertificate, .noCommonCipher,
              .serverTooOld, .serverCompression:
@@ -80,10 +80,11 @@ public enum ReconnectPolicy {
 
     /// Whether a try that ended this way before `authenticated` never sent the
     /// password. During sign-in these causes are returned only when no
-    /// candidate reached a certificate decision, which comes first. A server
-    /// that was lost may have got it, so that try counts as a sign-in.
+    /// candidate reached a certificate decision, which comes first. The client
+    /// certificate is opened before any sign-in, too. A server that was lost may
+    /// have got the password, so that try counts as a sign-in.
     static func endedBeforePassword(_ cause: RuntimeFailureCause?) -> Bool {
-        cause == .gatewayUnreachable || cause == .serverNotAnswering || cause == .gatewayRouteUnusable
+        cause == .gatewayUnreachable || cause == .serverNotAnswering || cause == .gatewayRouteUnusable || cause == .certificatePassphrase
     }
 }
 

@@ -14,24 +14,24 @@ import VPNCore
 /// read as v2 with neither, and the next write stores v2.
 ///
 /// Schema v3 is provisional and route-only: an engine may carry the
-/// protection routes it owns. Only route-slice builds read it; other builds
-/// refuse a v3 file before interpreting it. Route-slice builds before M2
-/// wrote v3 while an engine record existed.
+/// protection routes it owns. A helper without routes, which reads up to v2,
+/// refuses a v3 file before interpreting it. The first helpers with routes
+/// (before M2) wrote v3 while an engine record existed.
 ///
 /// Schema v4 is an offline prototype only (`LeaseJournalFormat.v4Prototype`):
 /// an engine's network state may also carry its resolver ownership records.
 /// No production format reads or writes v4.
 ///
-/// Schema v5 is the route-slice writer version from M2 on, with the v3 body.
+/// Schema v5 is the writer version with routes from M2 on, with the v3 body.
 /// From M2 on, validation of every version requires a protection-route key
 /// to be unique across the whole journal, not only within one engine, so a
 /// route moves between engines only by an atomic transfer
-/// (`transferringProtectionRoute`). A route-slice build writes v5 while any engine record exists (see
+/// (`transferringProtectionRoute`). The helper writes v5 while any engine record exists (see
 /// `LeaseJournalCodec.encode`) and still reads v3, migrating it to v5 in
-/// memory. Route-slice builds from before M2 read only up to v3, so they
+/// memory. Helpers from before M2 read only up to v3, so they
 /// refuse a v5 file by its version before interpreting it, and records added
 /// later in M2 can be gated on v5 alone. An engine-free journal is still
-/// written as v2 and stays readable by every build. The first such record
+/// written as v2 and stays readable by every helper. The first such record
 /// is the `changing` protection phase with its previous members: only a v5
 /// file may carry it, and no format below v5 writes it.
 struct LeaseJournalSnapshot: Codable, Equatable {
@@ -427,9 +427,9 @@ enum ProtectionRouteTransferError: Error, Equatable {
 }
 
 /// The closed set of journal formats a codec call may use. Production uses
-/// `production`, selected by the build exactly as before; `v4Prototype` is for
+/// `production`; `normal` models a helper without routes; `v4Prototype` is for
 /// offline tests of the resolver records and is never selected by a build.
-/// `preM2RouteSlice` models the route-slice helper released before M2
+/// `preM2RouteSlice` models the helper with routes from before M2
 /// (reads up to v3, writes v3) and exists only so compatibility tests can
 /// show what an older installed helper does with a newer journal; no build
 /// selects it.
@@ -461,7 +461,7 @@ enum LeaseJournalFormat: Equatable, Sendable {
     var allowsResolvers: Bool { self == .v4Prototype || self == .routeSlice }
 
     /// The version written while any engine carries resolver or guard
-    /// records: v6 in a route-slice build. Nil where none may be written.
+    /// records: v6 in production. Nil where none may be written.
     var dnsVersion: Int? {
         switch self {
         case .routeSlice: 6
@@ -519,16 +519,15 @@ enum LeaseJournalCodec {
     }
 
     /// Writes the current schema version while any engine record exists, and
-    /// v2 otherwise; a route-slice build's current version is v5. In a
-    /// route-slice build any engine record, even one with no network state,
-    /// may stand for an unreaped process or an interface not yet proven
-    /// absent, which only this build's recovery guards; keeping it v5 makes a
-    /// normal helper (which reads up to v2) and a pre-M2 route-slice helper
-    /// (which reads up to v3) refuse the file rather than recover it with
+    /// v2 otherwise; production's current version is v5. Any engine
+    /// record, even one with no network state, may stand for an unreaped
+    /// process or an interface not yet proven absent, which only this
+    /// recovery guards; keeping it v5 makes an older helper without routes
+    /// (which reads up to v2) and one from before M2 (which reads up to v3) refuse the file rather than recover it with
     /// their own rules. With no engine record, and so no cleanup obligation,
     /// the contents are exactly what a v2 helper writes (nil members are
-    /// omitted), so restoring a normal helper after a clean route-slice run
-    /// needs no extra step. A build that cannot write v3 or later refuses
+    /// omitted), so going back to a helper without routes after a clean end
+    /// needs no extra step. A format that cannot write v3 or later refuses
     /// network state rather than writing a v2 journal its own decoder would
     /// reject.
     /// Resolver records are refused, even in memory, by every format that

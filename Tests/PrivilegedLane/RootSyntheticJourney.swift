@@ -80,7 +80,7 @@ func rootSyntheticJourney(
 ) throws {
     guard certificateMode == nil || certificate,
           !killTunnel || certificateMode != .wrongPassphrase,
-          routes == nil || (certificateMode == nil && !killTunnel && laneRouteSliceBuild),
+          routes == nil || (certificateMode == nil && !killTunnel),
           routes?.receipts == nil || routes?.fixtureDNS == true,
           routes?.statusSampling != true || (!certificate && routes?.observeExchange != nil) else { throw LaneMessageError.malformedHeader }
     try RootPreflight.check()
@@ -135,6 +135,11 @@ func rootSyntheticJourney(
     owner.retainJourneyCleanup(cleanup)
 
     do {
+        // Without pushed routes the helper only reads the table.
+        let routesBefore = routes == nil ? try LaneRoutes.capture(interface: nil) : []
+        func requireRoutesAsBefore() throws {
+            if routes == nil { try LaneRoutes.requireUnchanged(site: "journey-whole-table", before: routesBefore) }
+        }
         try files.copyProbe(from: source, invokingUID: invoking.uid)
         let (gateway, gatewayFD) = try spawn(agent: false)
         fixtureChild = gateway
@@ -149,7 +154,7 @@ func rootSyntheticJourney(
         let readyMessage = try LaneMessage.read(from: gatewayFD, deadline: .now.advanced(by: .seconds(15)))
         guard readyMessage.kind == .setup else { throw RootJourneyFailure.gatewaySetup }
         let ready = try RootGatewayReady.decode(readyMessage.body, directory: files.desktopPath, certificate: certificate)
-        let environment = RootRuntimeEnvironment(runner: runner, root: files.path, resources: resources, routeSlice: routes != nil,
+        let environment = RootRuntimeEnvironment(runner: runner, root: files.path, resources: resources,
                                                  fixtureDNS: routes?.fixtureDNS == true)
         runtime = environment
         try RootPreflight.check()
@@ -220,6 +225,7 @@ func rootSyntheticJourney(
             try teardown(resources.interfaceNames.count == 1, "interface-count")
             try teardown(resources.interfaceNames.allSatisfy({ if_nametoindex($0) == 0 }), "interface-remains")
             try teardown(helper.currentHealth().activeLeaseCount == 0, "lease-remains")
+            try requireRoutesAsBefore()
             try waitForFixedProgress(descriptor: gatewayFD, code: "certificate-rejected-at-fixture", lifetime: .seconds(30))
             try stopFixture()
             try cleanup()
@@ -254,6 +260,7 @@ func rootSyntheticJourney(
         try KernelInterfaceSnapshot.read(interfaceNames[0]).requireHostAddresses(
             routes?.hostAddresses ?? [IPAddressLiteral(rawValue: "192.0.2.10")!], mtu: 1400)
         routes?.approval?.send = { try agent.requestApproval() }
+        if routes == nil { try LaneRoutes.requireOnlyHostRows(on: interfaceNames[0]) }
         try routes?.afterUp(interfaceNames[0], files.path, launch.pid, launch.uid)
         if certificate {
             guard let file = launch.identityFile, file.uid == launch.uid, file.gid == launch.uid,
@@ -286,6 +293,7 @@ func rootSyntheticJourney(
             }
             try RunnerVerifier.installed().verifyRunningProcess(launch.pid)
             try KernelInterfaceSnapshot.read(interfaceNames[0]).requireHostAddresses([IPAddressLiteral(rawValue: "192.0.2.10")!], mtu: 1400)
+            if routes == nil { try LaneRoutes.requireOnlyHostRows(on: interfaceNames[0]) }
         }
         let engineEnds = killTunnel || routes?.expectsEngineEnd == true
         if engineEnds {
@@ -311,6 +319,7 @@ func rootSyntheticJourney(
         if engineEnds {
             guard environment.processes.recordedExit(launch.pid) == .signaled(SIGKILL) else { throw RootJourneyFailure.engineTeardown }
         }
+        try requireRoutesAsBefore()
         try routes?.afterTeardown(files.path)
         try stopFixture()
         if let receipts = routes?.receipts {

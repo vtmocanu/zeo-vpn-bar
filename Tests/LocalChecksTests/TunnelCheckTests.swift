@@ -190,12 +190,12 @@ struct TunnelCheckTests {
         let check = try Self.connect()
         await runner.use([check])
         #expect(await runner.run(check).skip == .notConnected)
-        await runner.use(.unavailable(.noRoutesInThisBuild), for: Self.profile)
-        #expect(await runner.run(check).skip == .noRoutesInThisBuild)
-        #expect(await runner.tryOut(check, trial: 1).skip == .noRoutesInThisBuild)
+        await runner.use(.unavailable(.notReady), for: Self.profile)
+        #expect(await runner.run(check).skip == .notReady)
+        #expect(await runner.tryOut(check, trial: 1).skip == .notReady)
         // Another VPN's tunnel is of no use to it.
         await runner.use(.usable(try Self.path()), for: ProfileID())
-        #expect(await runner.run(check).skip == .noRoutesInThisBuild)
+        #expect(await runner.run(check).skip == .notReady)
         #expect(tunnel.used.isEmpty && transport.attemptCount == 0)
     }
 

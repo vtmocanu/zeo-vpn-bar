@@ -3,7 +3,7 @@
 - **Issue:** [#50](https://github.com/vtmocanu/zeo-vpn-bar/issues/50)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Low
-- **Status:** M1 (the cards) is on `main`. M2 (the editor tab) is in progress: the Routes tab has the switches for reported routes and the user's own routes. With PRD #4's names and DNS servers of the user it has its first DNS sections and the name "Routes and DNS". The search domains and the two switches for what the gateway reports come after that. Reviewed on 2026-12-30 against what PRD #4 has on `main`.
+- **Status:** M1 (the cards) is on `main`. M2 (the editor tab) is in progress: the Routes tab has the switches for reported routes and the user's own routes. With PRD #4's names and DNS servers of the user it has its first DNS sections and the name "Routes and DNS". The two switches for what the gateway reports come after that. The search domains, with their control in the tab, moved to [PRD #4's M4](4-split-routing-and-scoped-dns.md#milestones) (2026-12-31). Reviewed on 2026-12-30 against what PRD #4 has on `main`.
 - **Depends on:** PRD #4: its helper report is on `main` and is all that M1 needs; its M4 is open. PRD #42, PRD #43 and PRD #93 (the same addresses on the profile page). Full tunnel belongs to PRD #5.
 - **Design mock:** `prds/mockups/40-ux-redesign/editor-routing.html`, and the routes and names cards of `window.html` (static HTML; open in a browser, or start at `index.html`).
 
@@ -16,7 +16,7 @@ Mock contract:
 
 ## Problem
 
-PRD #4 puts split routes and scoped DNS into builds with the route flag. Normal builds leave them out. On the profile page its report is a plain list without a title, between two cards. What the gateway asked for is in another card further down, and what the user gets and what was left out are hard to compare. PRD #93 adds one more card about the same routes.
+PRD #4 gives each VPN split routes and scoped DNS. On the profile page its report is a plain list without a title, between two cards. What the gateway asked for is in another card further down, and what the user gets and what was left out are hard to compare. PRD #93 adds one more card about the same routes.
 
 PRD #4's network policy (its M4) comes in slices. On `main`, the user can leave out reported routes, with a Routes tab in the editor and a payload for `networkPolicyExtension`. The user's own routes come next, then the DNS settings. The switches for what the gateway reports come later.
 
@@ -27,7 +27,7 @@ PRD #4's report and policy editor, presented as in the mock: routes and names ca
 Acceptance examples:
 
 1. A connected profile's page has a "Routes through this VPN" card with the number of applied routes, what the gateway asked for, what was left out with PRD #4's own reason, and the addresses it shares with another connected VPN. A "Names resolved by this VPN" card has the state of DNS, the resolvers in use, the names the gateway asked for, and what was left out. A build without the route flag shows the page as before.
-2. In the editor's Routes and DNS tab, the Routes group has "Include gateway-reported routes" (the policy's `routes.usePushed` true) and "Use listed routes only" (false). Listed includes and excludes apply in both. DNS has its own group with its own switch for gateway-reported domains. Changing the routes choice leaves excludes, extra domains, server override and search domains unchanged.
+2. In the editor's Routes and DNS tab, the Routes group has "Include gateway-reported routes" (the policy's `routes.usePushed` true) and "Use listed routes only" (false). Listed includes and excludes apply in both. DNS has its own group with its own switch for gateway-reported domains. Changing the routes choice leaves excludes, extra domains and server override unchanged. The same for search domains is a criterion of [PRD #4's M4](4-split-routing-and-scoped-dns.md#milestones).
 3. A listed network inside the local network shows PRD #4's rule in words: the route is skipped so that the local route is kept. The text makes no claim that local devices are reachable.
 4. The tab states that edits apply the next time the profile connects.
 
@@ -63,7 +63,7 @@ Acceptance examples:
 
 **M2, to be confirmed against PRD #4's M4 as merged**
 
-- **Routes and DNS tab.** A new layout over PRD #4's editor model for the network policy. The routes choice is a view over `routes.usePushed`; the include and exclude lists sit beside it; DNS fields (gateway-reported domains switch, extra domains, server override, search domains) form their own labelled group. Every field PRD #4 made editable keeps a control.
+- **Routes and DNS tab.** A new layout over PRD #4's editor model for the network policy. The routes choice is a view over `routes.usePushed`; the include and exclude lists sit beside it; DNS fields (gateway-reported domains switch, extra domains, server override) form their own labelled group. [PRD #4's M4](4-split-routing-and-scoped-dns.md#milestones) adds the search domains there. Every field PRD #4 made editable keeps a control.
 - **Note on the profile slot.** PRD #4 owns the payload of `VPNProfile.networkPolicyExtension` and its codec. This PRD changes neither. The tab builds on the Routes tab of PRD #4's M4, and its switches for single routes stay.
 - No new input is accepted; PRD #4's bounds and validation apply unchanged.
 
@@ -88,14 +88,15 @@ Blocked by: none. PRD #4's report is on `main`.
 
 ### M2: The Routes and DNS tab
 
-Blocked by, both in PRD #4's M4: the search domains and the switches for what the gateway reports. Not blocked, and so built first: the switches for single reported routes (on `main`), the user's own routes, the user's own names and DNS servers, and the notes about when a change counts, local networks and full tunnel.
+Blocked by the switches for what the gateway reports, in PRD #4's M4. The search domains moved there with their criteria and block nothing here. Not blocked, and so built first: the switches for single reported routes (on `main`), the user's own routes, the user's own names and DNS servers, and the notes about when a change counts, local networks and full tunnel.
 
 - The tab with the two-mode control, the advanced group, and the apply-on-next-connect note.
 - `docs/configuration.md` updated.
-- Acceptance: examples 2 to 4; mock parity with `editor-routing.html`, minus the listed deviations.
+- Acceptance: examples 2 to 4; mock parity with `editor-routing.html`, minus the listed deviations and the search domains.
 
 ## Decision Log
 
+- **The search domains moved to PRD #4** (2026-12-31), beside the DNS measurement that decides how they can be written. Their control, its place in the tab and its criteria went with them. Nothing was dropped.
 - **Presentation only.** An earlier draft of this PRD defined its own policy payload, limits and conflict checks; PRD #4 already owns all of that (its M1 freezes the grammar and its M4 ships the editor). Rejected: a second definition that could contradict it.
 - **Show only what the helper reports.** "Reported" is not "installed", and per-item confirmation is not on the wire.
 - **M1 before PRD #4 is complete (2026-12-30).** Its report is on `main` behind the route flag, and the cards only show it. M2 waited for its M4, because there was no policy to edit then.

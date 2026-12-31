@@ -336,7 +336,7 @@ struct EngineTeardownTests {
         _ = fixture.stop(first, profileA, attempt(1))
         #expect(await eventually { fixture.state(first, profileA, attempt(1)) == .exited })
         #expect(fixture.harness.processes.killedFromHelper.contains(7_001), "the fallback kill ran")
-        // Route-slice builds keep the unproven engine record and refuse new
+        // The helper keeps the unproven engine record and refuses new
         // engines instead of quarantining the UID and clearing the record.
         #expect(try fixture.journalEngine(first) != nil)
         #expect(try journalSnapshot(fixture.sandbox).quarantinedIdentities.isEmpty)

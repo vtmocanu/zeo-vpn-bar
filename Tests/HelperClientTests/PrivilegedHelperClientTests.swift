@@ -149,7 +149,7 @@ private final class RequestCounter: @unchecked Sendable {
 
 @Test
 func unofferedSelectedVersionIsRefused() async throws {
-    // An older route-slice helper answering its own slice version to a client
+    // An older helper answering its own version with routes to a client
     // that never offered it.
     let requests = RequestCounter()
     let client = try PrivilegedHelperClient(transport: InProcessTransport(responder: selectingHelper(0x7F04, requests: requests)),

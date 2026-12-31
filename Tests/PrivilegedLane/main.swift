@@ -33,7 +33,7 @@ enum LaneRole: String {
     case liveAgent = "--live-agent"
     case publicPin = "--public-pin"
     case routeStability = "--route-stability-probe"
-    /// The standalone route-slice lane's cases; only a route-slice build accepts it.
+    /// The cases with routes and names.
     case routeSliceCases = "--route-slice-cases"
 
     var requiresRoot: Bool { self == .rootCases || self == .live || self == .helperKillDriver || self == .networkSpikeWorker || self == .networkSpike || self == .networkSpikeVerify || self == .networkSpikeCleanup || self == .routeSliceCases }
@@ -270,7 +270,7 @@ func selfTest() async throws {
         }
     }
     try await control("framing-controls") { try LaneMessage.selfTest() }
-    try await control("route-slice-lane-controls") { try RouteSliceLaneGate.selfTest() }
+    try await control("route-slice-lane-controls") { try RouteSliceLaneControls.selfTest() }
     try await control("framing-cap-controls") { try framingCapControls() }
     try await control("root-cleanup-history-controls") { try RootCleanupHistory.selfTest() }
     try await control("report-controls") { try reportControls() }
@@ -299,7 +299,11 @@ func selfTest() async throws {
     try await control("preflight-controls") { try RootPreflight.selfTest() }
     try await control("route-parser-controls") { try LaneRoutes.selfTest() }
     try await control("route-delta-controls") { try LaneRoutes.deltaControls() }
+    try await control("own-route-rows-controls") { try LaneRoutes.oursControls() }
+    try await control("root-cases-clean-up-controls") { try rootCasesCleanUpControls() }
     try await control("ipv6-attach-controls") { try LaneRoutes.attachControls() }
+    try await control("only-host-rows-controls") { try LaneRoutes.onlyHostRowsControls() }
+    try await control("network-seam-controls") { try RootRuntimeEnvironment.selfTest() }
     try await control("neighbour-controls") { try LaneRoutes.neighbourControls() }
     try await control("reject-flag-controls") { try LaneRoutes.rejectFlagControls() }
     try await control("agent-setup-controls") { try AuthAgentSetup.selfTest() }
@@ -474,10 +478,6 @@ do {
           let role = LaneRole(rawValue: CommandLine.arguments[1]) else {
         report("entry", "fail", "invalid-role"); exit(64)
     }
-    // A route-slice build runs only S7; a normal build never runs it.
-    guard RouteSliceLaneGate.allowed(role, routeSliceBuild: laneRouteSliceBuild) else {
-        report("entry", "fail", laneRouteSliceBuild ? "role-not-in-route-slice-lane" : "route-slice-lane-only"); exit(64)
-    }
     var spikeSelection: NetworkSpikeBatchSelection?
     if role == .networkSpike || role == .networkSpikePlan {
         do { spikeSelection = try NetworkSpikeBatchSelection(arguments: Array(CommandLine.arguments.dropFirst(2))) }
@@ -499,6 +499,7 @@ do {
         // It sends nothing, so it takes no quiescence policy.
         else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "network-leave-out" { selection = .leaveOut }
         else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "network-local-range" { selection = .localRange }
+        else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "network-router-change" { selection = .routerChange }
         else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "network-silent-vpn" { selection = .silentVPN }
         else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "names-while-connected" { selection = .namesWhileConnected }
         else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "names-approved" { selection = .namesApproved }
@@ -628,6 +629,8 @@ do {
             finishLane(0)
         }
         if role == .live {
+            // The first line, before anything is touched.
+            report("live-routes", "explained", "sets-the-routes-of-this-vpn-until-the-run-ends")
             var path = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
             guard proc_pidpath(getpid(), &path, UInt32(path.count)) > 0 else { throw GuardFailure.executableUnsafe }
             let source = String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)

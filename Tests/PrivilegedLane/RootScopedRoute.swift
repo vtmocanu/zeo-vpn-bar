@@ -74,6 +74,13 @@ final class RootScopedRoute {
         needsRemoval = false
     }
 
+    /// Our own route is gone, whatever another program did to the table.
+    func verifyRemoved() throws {
+        guard !needsRemoval, try !LaneRoutes.capture(interface: interface).contains(where: Self.isTarget) else {
+            throw ScopedRouteFailure.changed
+        }
+    }
+
     func verifyRestored() throws {
         guard !needsRemoval else { throw ScopedRouteFailure.changed }
         let after = try LaneRoutes.capture(interface: interface)

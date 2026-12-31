@@ -56,7 +56,6 @@ final class RouteSliceDriftFault: @unchecked Sendable {
 /// D3c's teardown checks still fail the run.
 func rootRouteSliceInvalidationDrift(method: NetworkSpikeMethod, identity: InvokingIdentity, policy: RouteSliceQuiescence.Policy)
     throws -> RouteSliceReadinessBatch.Case {
-    guard RouteSliceReadinessEntry.enabled else { throw GuardFailure.executableUnsafe }
     let evidence = try RootDNSEvidence()
     let protected = try evidence.requireBaseline()
     let observation = RouteSliceReadinessObservation()

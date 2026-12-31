@@ -195,7 +195,7 @@ struct StatusCardDisplay: Equatable, Sendable {
         case .failed(let cause):
             let copy = FailureCopy(cause, offersReplacement: offersReplacement, offersKeyReview: offersKeyReview)
             var actions: [Action] = []
-            if offersReplacement, cause == .authenticationRejected || cause == .keyPassphrase { actions.append(.replaceSavedCredential) }
+            if offersReplacement, [.authenticationRejected, .keyPassphrase, .certificatePassphrase].contains(cause) { actions.append(.replaceSavedCredential) }
             if offersKeyReview, cause == .pinMismatch { actions.append(.reviewServerKey) }
             if control == .connect { actions.append(.tryAgain) }
             return Content(

@@ -50,8 +50,6 @@ extension EngineEnvironment {
         environment.openVPNStaging = stager(.openVPN)
         environment.interfacePresence = POSIXInterfacePresenceObserver()
         environment.networkServices = SystemNetworkServiceReader()
-        // Any other build keeps the unavailable defaults: it cannot read or
-        // change a route or a resolver, whatever calls them.
         environment.routes = POSIXRouteTable()
         environment.networkSnapshot = SystemNetworkSnapshotReader()
         // M3 D2a: real cleanup seams. Nothing publishes or installs a guard

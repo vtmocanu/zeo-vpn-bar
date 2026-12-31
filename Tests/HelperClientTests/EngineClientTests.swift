@@ -60,8 +60,7 @@ private final class BridgingTransport: PrivilegedIPCTransport, @unchecked Sendab
     }
 }
 
-/// The engine protocol version this build's client starts engines on: a
-/// route-slice build starts only on the route-slice version.
+/// The only protocol version the client starts engines on: the one with routes.
 private let engineVersion = PrivilegedIPCWireContract.routeSliceProtocolVersion
 
 /// A codec-level helper that negotiates `selected` and answers the engine

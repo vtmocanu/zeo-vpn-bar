@@ -232,7 +232,7 @@ struct EngineEnvironment: Sendable {
     /// How long the helper waits for a sweeper or a killed child.
     var reapTimeout: Duration = .seconds(5)
     var now: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
-    /// Protection-route cleanup; only route-slice builds journal routes.
+    /// The routing table. Unavailable unless set: nothing is read or changed.
     var routes: any RouteTable = UnavailableRouteTable()
     var interfacePresence: any InterfacePresenceObserver = UnknownInterfacePresenceObserver()
     /// M3 D1d: startup DNS cleanup. Both default to unavailable, so a

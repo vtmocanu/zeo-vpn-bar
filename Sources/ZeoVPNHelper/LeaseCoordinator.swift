@@ -88,8 +88,8 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
     /// Engines whose teardown or protection cleanup is unproven, by lease
     /// and attempt. Memory only; the journal records stay authoritative.
     private var cleanupPending: Set<String> = []
-    /// Route-slice builds refuse new engines and reactivation while any
-    /// engine's cleanup is pending ("trusted cleanup pending").
+    /// New engines and reactivation are refused while any engine's
+    /// cleanup is pending ("trusted cleanup pending").
     private var trustedCleanupPending: Bool {
         !cleanupPending.isEmpty
     }

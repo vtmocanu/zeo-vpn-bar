@@ -21,6 +21,8 @@ enum HelperProbeOutcome: Equatable, Sendable {
     case malformedResponse
     case requestIDMismatch
     case healthy(mode: HelperMode, activeLeaseCount: UInt16)
+    /// It answers, but speaks no version on which a VPN can start.
+    case outdated(mode: HelperMode, activeLeaseCount: UInt16)
 }
 
 /// One observation of the helper. A nil `registration` means the live helper
@@ -89,6 +91,9 @@ enum HelperStatus: Equatable, Sendable {
     /// from a replaced build. Diagnostic only: it offers no new action.
     case notResponding
     case incompatible
+    /// An earlier version's helper: it cannot start a VPN, but can still end
+    /// one, be paused, resumed and removed.
+    case outdated(activeLeaseCount: UInt16)
     case unavailable
     case paused
     case ready(activeLeaseCount: UInt16)
@@ -128,6 +133,10 @@ enum HelperStatus: Equatable, Sendable {
             case .quiescing: return .paused
             case .active: return .ready(activeLeaseCount: count)
             }
+        case .outdated(.quiescing, _):
+            return .paused
+        case .outdated(.active, let count):
+            return .outdated(activeLeaseCount: count)
         }
     }
 
@@ -148,7 +157,8 @@ enum HelperStatus: Equatable, Sendable {
             return .removalNeedsAttention(.manualRecovery)
         case (.needsAttention(.manualRecovery)?, _):
             return resolved
-        case (.needsAttention(let problem)?, .paused), (.needsAttention(let problem)?, .ready):
+        case (.needsAttention(let problem)?, .paused), (.needsAttention(let problem)?, .ready),
+             (.needsAttention(let problem)?, .outdated):
             return .removalNeedsAttention(problem)
         case (.incomplete?, _), (.needsAttention?, _):
             return resolved
@@ -166,6 +176,8 @@ enum HelperStatus: Equatable, Sendable {
             return []
         case .ready:
             return [.removeHelper]
+        case .outdated:
+            return [.openSystemSettings, .checkAgain, .removeHelper]
         case .paused:
             return [.resumeHelper, .removeHelper]
         case .removalIncomplete:
@@ -176,9 +188,7 @@ enum HelperStatus: Equatable, Sendable {
             return [.installHelper]
         case .approvalRequired:
             return [.openSystemSettings, .checkAgain]
-        case .incompatible:
-            return [.openSystemSettings]
-        case .unreachableOrUntrusted, .notResponding:
+        case .unreachableOrUntrusted, .notResponding, .incompatible:
             return [.openSystemSettings, .checkAgain]
         case .unavailable:
             return [.checkAgain]
@@ -193,7 +203,7 @@ enum HelperStatus: Equatable, Sendable {
         case .approvalRequired: return "Helper: approval required"
         case .unreachableOrUntrusted: return "Helper: unreachable or untrusted"
         case .notResponding: return "Helper: not responding"
-        case .incompatible: return "Helper: incompatible version"
+        case .incompatible, .outdated: return "Helper: incompatible version"
         case .unavailable: return "Helper: unavailable"
         case .paused: return "Helper: paused"
         case .ready: return "Helper: ready"
@@ -202,6 +212,9 @@ enum HelperStatus: Equatable, Sendable {
         case .removalNeedsAttention: return "Helper: removal needs attention"
         }
     }
+
+    private static let startCurrentHelper = "turn Zeo VPN Bar off and on in System Settings > "
+        + "General > Login Items & Extensions, or restart the Mac. Both can interrupt a VPN that is still connected. Then check again."
 
     var summary: String {
         switch self {
@@ -221,7 +234,11 @@ enum HelperStatus: Equatable, Sendable {
                 + " (it keeps the registration and approval), turn Zeo VPN Bar off and on in System Settings > "
                 + "General > Login Items & Extensions, or restart the Mac. Then check again."
         case .incompatible:
-            return "The installed privileged helper is incompatible with this version of the app."
+            return "The installed privileged helper is incompatible with this version of the app. "
+                + "It may be an earlier version that is still running: " + Self.startCurrentHelper
+        case .outdated:
+            return "The privileged helper that is running belongs to an earlier version of the app, so connecting is not possible. "
+                + "VPNs that it holds can still be disconnected. To start the right one, " + Self.startCurrentHelper
         case .unavailable:
             return "The privileged helper is unavailable."
         case .paused:

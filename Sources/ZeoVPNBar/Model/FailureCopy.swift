@@ -10,7 +10,7 @@ struct FailureCopy: Equatable, Sendable {
     let nextStep: String?
 
     /// `offersReplacement` is true while the page offers to replace a saved
-    /// credential that the server rejected.
+    /// credential that was rejected or did not open the client certificate.
     init(_ cause: RuntimeFailureCause, offersReplacement: Bool = false, offersKeyReview: Bool = false) {
         switch cause {
         case .userCancelled:
@@ -77,6 +77,12 @@ struct FailureCopy: Equatable, Sendable {
             self.init("The helper could not reserve a local user ID for the VPN engine.", "Disconnect a profile you do not need, then try again.")
         case .identityFileFailed:
             self.init("The client certificate could not be used.", "Choose Edit to check or import it again.")
+        case .certificatePassphrase:
+            self.init(
+                "The passphrase does not open this profile's client certificate.",
+                (offersReplacement ? "Replace the saved passphrase." : "Check the certificate passphrase, then try again.")
+                    + " If it is right, the file may be damaged: import the certificate again."
+            )
         case .launchFailed:
             self.init("The VPN engine could not be started.", Self.tryAgain)
         case .engineCrashed:

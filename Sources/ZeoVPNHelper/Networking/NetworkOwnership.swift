@@ -68,6 +68,10 @@ final class NetworkOwnership: @unchecked Sendable {
         /// protections (phase `applied`, as journaled under the holder) with
         /// their references. The same shape the plans take.
         var view: RouteSlicePlan.OwnershipView = .empty
+        /// Protected addresses that the kernel routes into a helper tunnel
+        /// although the Mac has another way, with the attempt whose look saw it
+        /// first (`follow`).
+        var exposed: [IPAddressLiteral: NetworkOwnership.Attempt] = [:]
         private var nextOrder: UInt64 = 0
 
         func lease(_ leaseID: LeaseID) -> Lease? { leases.first { $0.leaseID == leaseID } }
@@ -496,7 +500,7 @@ extension NetworkOwnership {
     /// with an unresolved write, so no later transaction can see the state
     /// without the marks.
     ///
-    /// The recovery barrier (with `evidence`; route-slice builds): when the
+    /// The recovery barrier (with `evidence`): when the
     /// release may write any protection (the releasing attempt holds one, or
     /// another lease, connected or connecting, is in the table, so the plan may delete, transfer or
     /// install records others hold), every other journaled attempt must be

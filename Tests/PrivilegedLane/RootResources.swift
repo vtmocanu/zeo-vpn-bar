@@ -124,6 +124,11 @@ final class RootResources: @unchecked Sendable {
         lock.withLock { precondition(!cleaned && !cleaning); journeyCleanups.append(cleanup) }
     }
 
+    /// After the clean-up of a run whose cases all passed.
+    func verifyRoutesRestored() throws {
+        for route in lock.withLock({ routes }) { try route.verifyRestored() }
+    }
+
     /// The parent keeps the RPC reader alive during cooperative agent stop.
     /// Engine children belong to the supervisor and are never waitpid'd here;
     /// its bounded teardown verifier must finish before identities/files go.
@@ -206,7 +211,7 @@ final class RootResources: @unchecked Sendable {
             while if_nametoindex(name) != 0 && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
             if if_nametoindex(name) != 0 { firstFailure = firstFailure ?? RootResourceFailure.interfaceRemains }
         }
-        for route in ownedRoutes { attempt { try route.verifyRestored() } }
+        for route in ownedRoutes { attempt { try route.verifyRemoved() } }
         lock.withLock {
             descriptors.forEach { Darwin.close($0) }
             descriptors.removeAll()

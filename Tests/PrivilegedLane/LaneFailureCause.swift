@@ -29,6 +29,7 @@ enum LaneFailureCause {
         case .interfaceUnavailable: "interfaceUnavailable"
         case .identityUnavailable: "identityUnavailable"
         case .identityFileFailed: "identityFileFailed"
+        case .certificatePassphrase: "certificatePassphrase"
         case .launchFailed: "launchFailed"
         case .engineCrashed: "engineCrashed"
         case .engineExited: "engineExited"
@@ -61,7 +62,7 @@ enum LaneFailureCause {
         "userCancelled", "authenticationRejected", "helperDenied-helper", "helperDenied-leaseIntentNotRecorded",
         "timedOut-connecting", "timedOut-disconnecting", "processExited", "cleanupFailed", "credentialStoreFailure",
         "pinMismatch", "samlRequired", "unsupportedForm", "gatewayUnreachable", "gatewayRouteUnusable",
-        "stoppedPassingData", "runnerUntrusted", "interfaceUnavailable", "identityUnavailable", "identityFileFailed", "launchFailed",
+        "stoppedPassingData", "runnerUntrusted", "interfaceUnavailable", "identityUnavailable", "identityFileFailed", "certificatePassphrase", "launchFailed",
         "engineCrashed", "engineExited", "helperStopped", "invalidMetadata", "ipChangedOnReconnect",
         "sessionRejected", "invalidAuthResult", "importUnusable", "keychainLocked", "keyPassphrase", "helperTooOld",
         "serverCertificate", "clientCertificate", "serverNotAnswering", "serverLost", "noCommonCipher", "serverTooOld", "serverCompression",

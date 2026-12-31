@@ -34,7 +34,7 @@ Acceptance examples:
 ## Out of scope
 
 - Changing the engine's own in-tunnel recovery. The option does not turn that off, and its label says so.
-- Connect at login (PRD #54).
+- Connect at login (PRD #139).
 - Notifications for retries and giving up (tracked in #55, needs PRD #49).
 - Retrying after a timeout, an engine exit or crash, or a session the gateway ended. See the Decision Log.
 
@@ -57,7 +57,7 @@ Acceptance examples:
   - Command line: today a plain `zeovpn disconnect` returns at once for a `failed` profile, which is the state a waiting retry is in, and reaches the coordinator directly for a live attempt. The retry invalidation is therefore placed before that state-specific early return. `disconnectAttempt` keeps its expected-attempt guard, so a stale request cannot cancel a newer sequence.
   - Restoring profiles from a backup and entering storage recovery invalidate every sequence before the restored catalog becomes visible.
   - Delays use the system's continuous clock; when a delay has passed and comparing it with the suspending clock shows that the Mac slept (a difference above 100 ms), it starts again from zero.
-- **`LocalPreferences` store (new, in `ProfileStore`). This PRD owns it; PRD #46, #49 and #54 add keys.**
+- **`LocalPreferences` store (new, in `ProfileStore`). This PRD owns it; PRD #46, #49 and #139 add keys.**
   - A separate file beside the profile file, with its own schema version: an app section and a per-profile section keyed by `ProfileID`. The profile file and its schema are not changed, so older builds keep reading profiles.
   - Written with the store's atomic writer. Missing file: defaults. Unreadable file: defaults, and profile storage is unaffected; the file is kept aside for diagnostics at the first change or by a restore, never while loading. A newer schema version: defaults, file untouched, changes refused with a message. Bounded to 256 KiB and one entry per existing profile; entries for unknown profiles are dropped at load.
   - Restoring profiles from a backup clears every profile's automatic-action flags (this PRD's option, and later connect at login), so a restored profile never regains an old automatic action silently. Order: the flags are cleared and that write is confirmed before the restored catalog is written or shown. If the clearing write fails, the restore is refused. An unreadable file is kept aside and replaced first, with that write confirmed. A file from a newer schema version cannot be cleared, so the restore is refused with a message to update the app. The flags live together in one `automatic` object per profile, which is dropped whole, so a flag this build does not know is cleared too. If the app stops between the two writes, the flags are already cleared and the old catalog is still in place, which is safe.

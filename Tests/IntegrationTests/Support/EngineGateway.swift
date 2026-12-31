@@ -16,7 +16,7 @@ enum EngineJourneyBudget {
 /// One TLS owner thread serves real auth, then a real CSTP tunnel. Gateway
 /// fixture assertions measure submitted credentials and the tunnel cookie.
 final class EngineGateway: @unchecked Sendable {
-    /// A route-slice helper applies pushed includes: one documentation
+    /// The helper applies pushed includes: one documentation
     /// network, so the journeys see a pushed route appear and go.
     static let routeSliceInclude = "198.51.100.0/24"
     static let routeSliceHeaders = "\nX-CSTP-Split-Include: 198.51.100.0/255.255.255.0\r"

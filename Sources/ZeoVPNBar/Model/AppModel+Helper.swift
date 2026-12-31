@@ -66,7 +66,7 @@ extension AppModel {
             spacing: helperUnresponsiveSpacing
         )
         setUnresponsiveEpisode(episode)
-        // Manual recovery ends when the helper is ready or explicitly not
+        // Manual recovery ends when the helper is active or explicitly not
         // registered. A transient notFound or unreachable read preserves the
         // phase for the next paused read.
         if helperRemovalPhase == .needsAttention(.manualRecovery),
@@ -166,8 +166,10 @@ extension AppModel {
     }
 
     private static func endsManualRecovery(_ resolved: HelperStatus, registration: HelperRegistrationObservation?) -> Bool {
-        if case .ready = resolved { return true }
-        return registration == .notRegistered
+        switch resolved {
+        case .ready, .outdated: return true
+        default: return registration == .notRegistered
+        }
     }
 
     /// Records the episode a published read left. A new episode replaces

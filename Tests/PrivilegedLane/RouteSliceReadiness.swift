@@ -584,7 +584,6 @@ final class RouteSliceReadinessEgressCase: @unchecked Sendable {
 /// lookup child was reaped and the sampler ended.
 func rootRouteSliceProductionReadiness(method: NetworkSpikeMethod, identity: InvokingIdentity, policy: RouteSliceQuiescence.Policy)
     throws -> RouteSliceReadinessBatch.Case {
-    guard RouteSliceReadinessEntry.enabled else { throw GuardFailure.executableUnsafe }
     let evidence = try RootDNSEvidence()
     _ = try evidence.requireBaseline()
     let observation = RouteSliceReadinessObservation()

@@ -529,8 +529,8 @@ final class EngineSupervisor: @unchecked Sendable {
     }
 
     /// Recovery phase 1 for one journaled engine: signal, sweep, remove the
-    /// identity file and prove the engine released (in route-slice builds,
-    /// its interface absent). No protection route is touched.
+    /// identity file and prove the engine released (its
+    /// interface absent). No protection route is touched.
     private func quiesceJournaled(leaseID: LeaseID, record: LeaseJournalSnapshot.Engine,
                                   ledger: any EngineLeaseLedger) -> (released: Bool, swept: Bool) {
         // Pending from the start: a record kept by any later failure, the
@@ -584,12 +584,12 @@ final class EngineSupervisor: @unchecked Sendable {
     /// journaled engine from before this start remains: here when every
     /// record was cleared, otherwise when the last one is.
     ///
-    /// Route-slice builds recover in two phases: every journaled engine is
+    /// Recovery has two phases: every journaled engine is
     /// quiesced and its interface proven absent before any protection route
     /// is deleted. Tunnel routes are not journaled, so while any interface
     /// survives the helper cannot tell what it still covers: every record
     /// holding protections is kept, cleanup pending; records holding none
-    /// are cleared. Other builds tear each engine down in turn.
+    /// are cleared.
     func recoverAtStartup(journaled: [(leaseID: LeaseID, record: LeaseJournalSnapshot.Engine)]) {
         guard let ledger else { return }
         lock.withLock { previousHelperEngines = Set(journaled.map(\.leaseID)) }
@@ -1272,7 +1272,9 @@ final class EngineSupervisor: @unchecked Sendable {
     /// `routeCheckInterval` until it ends, inside the network section, so no
     /// takeover, release or reconnect overlaps a read. A route that a new
     /// local network holds is taken out first, and comes back when that
-    /// network is gone. A loss is never
+    /// network is gone. The protections follow the Mac to another router,
+    /// also while the transport reconnects: it needs them to get through.
+    /// A loss of a split route is never
     /// repaired: the attempt ends as after a changed route policy, and its
     /// teardown removes the resolver, guards and protections as always.
     private func watchRoutes(of engine: SupervisedEngine, ledger: any EngineLeaseLedger) {
@@ -1283,6 +1285,7 @@ final class EngineSupervisor: @unchecked Sendable {
             case .skipped: break
             case .due: checkRoutes(of: engine, ledger: ledger)
             }
+            followNetwork(beside: engine, ledger: ledger)
             watchRoutes(of: engine, ledger: ledger)
         }
     }
@@ -1310,6 +1313,24 @@ final class EngineSupervisor: @unchecked Sendable {
         guard let name else { return .lost }
         if let current = presence.index(of: name.rawValue) { return current == index ? .standing : .lost }
         return presence.observe(name.rawValue) == .absent ? .lost : .unreadable
+    }
+
+    /// Points the protections of every VPN at the Mac's present way out, in a
+    /// transaction of its own. `engine` only gives the moment: the other
+    /// VPNs' looks find nothing left to do.
+    private func followNetwork(beside engine: SupervisedEngine, ledger: any EngineLeaseLedger) {
+        let routes = environment.routes, processes = environment.processes, snapshot = environment.networkSnapshot
+        _ = network.withSection { table in
+            guard engine.routeCheck != .over, let lease = table.lease(engine.leaseID), lease.attemptID == engine.attemptID,
+                  let tunnels = helperTunnels(table, ownIndex: lease.tunnelIndex, ownUnit: engine.currentReservation?.interfaceUnit ?? -1,
+                                              ledger: ledger) else { return }
+            let facts = NetworkOwnership.ReleaseFacts(ledger: ledger, routes: routes, snapshot: snapshot, repointsEnabled: network.repointsEnabled)
+            let followed = table.follow(facts: facts, helperTunnels: tunnels, observer: .init(leaseID: engine.leaseID, attemptID: engine.attemptID))
+            if let holder = followed.unresolvedHolder { ledger.markCleanupPending(leaseID: holder.leaseID, attemptID: holder.attemptID) }
+            guard !followed.unproven.isEmpty else { return }
+            let affected = lock.withLock { engines.values.filter { followed.unproven.contains($0.leaseID) } }
+            for engine in affected where engine.claimEnd(unproven: .routesUnverified) { engine.killChild(processes) }
+        }
     }
 
     /// One look at the connected attempt's routes, inside the network section.
@@ -1779,7 +1800,7 @@ final class EngineSupervisor: @unchecked Sendable {
     }
 
     /// Whether an engine's record may be cleared: its protection routes are
-    /// removed by the guarded cleanup, and in route-slice builds only once
+    /// removed by the guarded cleanup, and only once
     /// the helper's child is reaped, the UID sweep found no survivors and
     /// the interface is proven absent.
     /// Otherwise the record is kept (with whatever routes remain committed)
@@ -1796,14 +1817,13 @@ final class EngineSupervisor: @unchecked Sendable {
         return releaseProtections(leaseID: leaseID, attemptID: attemptID, ledger: ledger)
     }
 
-    /// Route-slice builds: the child reaped, the UID swept and the interface
+    /// The child reaped, the UID swept and the interface
     /// proven absent, polled here, before the network section is entered.
     private func released(unit: Int, reaped: Bool, swept: Bool) -> Bool {
         return reaped && swept && interfaceAbsent(unit: unit)
     }
 
-    /// Records or withdraws phase-1 evidence for one attempt. Only route-slice
-    /// builds use it, so other builds keep nothing.
+    /// Records or withdraws phase-1 evidence for one attempt.
     private func recordQuiesced(leaseID: LeaseID, attemptID: AttemptID, proven: Bool) {
         let attempt = NetworkOwnership.Attempt(leaseID: leaseID, attemptID: attemptID)
         _ = lock.withLock { proven ? quiesced.insert(attempt).inserted : quiesced.remove(attempt) != nil }
@@ -2127,6 +2147,16 @@ final class EngineSupervisor: @unchecked Sendable {
             let instant = now()
             return instant < deadline && !standing.hasEnded(at: instant)
         }
+        /// Why the start did not go on. An approval that was taken back after
+        /// it was read here can have come before the proposal was there to
+        /// reopen: then it waits for the user now, with the reason.
+        func interrupted() -> DNSStart {
+            guard authorization.isPilot, stands() else { return .skipped(nil) }
+            let fresh = readApprovals()
+            guard DNSAuthorization.bind(fresh, uid: uid, subject: authorizationSubject, now: wall(), at: now()) == nil else { return .skipped(nil) }
+            if start == nil { engine.reopenDNSProposal() }
+            return .skipped(fresh.hold(wanted: authorizationSubject.pilotSubject, uid: uid))
+        }
         // Each guard would also take its server's healthy path from the pushed
         // route, so the servers' own host routes, and those of partners only
         // this tunnel carries, come first.
@@ -2136,7 +2166,7 @@ final class EngineSupervisor: @unchecked Sendable {
         switch DNSServerRoutes.install(pinned, servers: carried, tunnelIndex: tunnelIndex,
                                        heldKeys: Set(owned.tunnelRoutes.map(\.route.prefix) + journaled), table: table, proceed: proceed) {
         case .ready: break
-        case .interrupted: lifecycle.closeSession(); return .skipped(nil)
+        case .interrupted: lifecycle.closeSession(); return interrupted()
         case .failed: lifecycle.closeSession(); return .failed
         case .unresolved(let left): lifecycle.closeSession(); return .hardFailure(left)
         }
@@ -2170,7 +2200,7 @@ final class EngineSupervisor: @unchecked Sendable {
         case .dnsFailed(.interrupted) where lifecycle.record == nil && hostRoutesLost:
             return end(.failed)
         case .dnsFailed(.interrupted) where lifecycle.record == nil:
-            return end(.skipped(nil))
+            return end(interrupted())
         case .dnsFailed where lifecycle.record == nil:
             return end(.hardFailure([]))
         default:

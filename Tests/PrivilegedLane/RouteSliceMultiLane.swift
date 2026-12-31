@@ -226,13 +226,13 @@ func rootRouteSliceMultiJourney(
     cancellation: LaneCancellation, members: [RootRouteSliceMember], extraResolvers: [IPAddressLiteral] = [],
     body: (RootRouteSliceMulti) throws -> Void
 ) throws {
-    guard laneRouteSliceBuild, (1...2).contains(members.count), Set(members.map(\.slot)).count == members.count,
+    guard (1...2).contains(members.count), Set(members.map(\.slot)).count == members.count,
           Set(members.map(\.tunnelAddress)).count == members.count else { throw LaneMessageError.malformedHeader }
     try RootPreflight.check()
     let resources = try RootResources()
     let participants = try members.map { RootRouteSliceParticipant(member: $0, files: try owner.history.withholdingOnError { try RootLaneFiles(identity: invoking) }) }
     let helperFiles = participants[0].files
-    let environment = RootRuntimeEnvironment(runner: runner, root: helperFiles.path, resources: resources, routeSlice: true,
+    let environment = RootRuntimeEnvironment(runner: runner, root: helperFiles.path, resources: resources,
                                              extraResolvers: extraResolvers, fixtureDNS: members.contains { $0.connections != nil })
     var coordinator: LeaseCoordinator?
     func cleanUpOnce() throws {

@@ -16,7 +16,7 @@ final class RootLiveKernelChecks: @unchecked Sendable {
     func observe(_ body: Data) throws {
         let response = try WireEnvelopeCodec.decodeResponseFrame(body)
         guard response.operation == .engineStatus, case .success(let result) = response.body else { return }
-        let status = try ResultPayloadDecoders.decodeEngineStatus(result)
+        let status = try ResultPayloadDecoders.decodeEngineStatus(result, routeSlice: true)
         guard status.engineState == .up, let name = status.interfaceName, let metadata = status.metadata else { return }
         let expected = [metadata.ipv4?.address, metadata.ipv6?.address].compactMap { $0 }
         try KernelInterfaceSnapshot.read(name.rawValue).requireHostAddresses(expected, mtu: Int32(metadata.mtu))

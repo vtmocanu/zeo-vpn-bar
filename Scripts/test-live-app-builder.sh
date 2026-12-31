@@ -25,21 +25,14 @@ printf '#!/bin/bash\nexit 0\n' >"$fixture/Scripts/build-openconnect.sh"
 cat >"$fixture/Scripts/verify-signed-artifacts.sh" <<'STUB'
 #!/bin/bash
 set -euo pipefail
-[[ "$1" == --live && -d "$2" && -f "$3" && "$#" -eq 6 ]]
-[[ "$6" == normal || "$6" == route-slice ]]
-printf '%s\n' "$6" >"$ZEO_TEST_VERIFIER_MODE"
+[[ "$1" == --live && -d "$2" && -f "$3" && "$#" -eq 5 ]]
 [[ "$(cat "$(dirname "$0")/../snapshot-control")" == reviewed ]]
 printf '%s\n' "$(cd "$(dirname "$0")" && pwd -P)" >"$ZEO_TEST_VERIFIER_PATH"
 STUB
 cat >"$temp_dir/tools/xcodebuild" <<'STUB'
 #!/bin/bash
 set -euo pipefail
-# The route-slice define is passed exactly when the run asks for it.
-if [[ "${ZEOVPN_ROUTE_SLICE:-0}" == 1 ]]; then
-    [[ " $* " == *' OTHER_SWIFT_FLAGS=$(inherited) -DZEOVPN_LIVE_XPC -DZEO_SIGNED_INTEGRATION -DZEOVPN_ROUTE_SLICE '* ]]
-else
-    [[ " $* " == *' OTHER_SWIFT_FLAGS=$(inherited) -DZEOVPN_LIVE_XPC -DZEO_SIGNED_INTEGRATION '* && " $* " != *ROUTE_SLICE* ]]
-fi
+[[ " $* " == *' OTHER_SWIFT_FLAGS=$(inherited) -DZEOVPN_LIVE_XPC -DZEO_SIGNED_INTEGRATION '* ]]
 for argument in "$@"; do
     case "$argument" in
         -allowProvisioningUpdates|-allowProvisioningDeviceRegistration)
@@ -90,7 +83,6 @@ export ZEOVPN_LIVE_SHA
 export ZEOVPN_LIVE_RUN=frozen
 export PATH="$temp_dir/tools:$temp_dir/profile-tools:$PATH"
 export ZEO_TEST_VERIFIER_PATH="$temp_dir/verifier-path"
-export ZEO_TEST_VERIFIER_MODE="$temp_dir/verifier-mode"
 # The uncommitted source and local signing data must have different treatment.
 printf 'dirty\n' >"$fixture/snapshot-control"
 printf '// LOCAL_SIGNING_SENTINEL\nDEVELOPMENT_TEAM = ABCDE12345\nZEO_APP_PROVISIONING_PROFILE = 11111111-2222-3333-4444-555555555555\n' >"$fixture/Configurations/LocalSigning.xcconfig"
@@ -119,11 +111,8 @@ assert_fresh_verifier
 [[ "$(cat "$output/source/snapshot-control")" == reviewed ]]
 cmp -s "$fixture/Configurations/LocalSigning.xcconfig" "$output/source/Configurations/LocalSigning.xcconfig"
 [[ "$(cat "$output/source-sha")" == "$ZEOVPN_LIVE_SHA" ]]
-[[ "$(wc -l <"$output/artifact-seal.txt" | tr -d ' ')" == 11 ]]
-[[ "$(cat "$output/build-mode")" == normal && "$(cat "$ZEO_TEST_VERIFIER_MODE")" == normal ]]
-grep -Fx 'mode normal' "$output/artifact-seal.txt" >/dev/null
+[[ "$(wc -l <"$output/artifact-seal.txt" | tr -d ' ')" == 10 ]]
 grep -E '^build-log [0-9a-f]{64}$' "$output/artifact-seal.txt" >/dev/null
-grep -F 'in normal mode' "$temp_dir/output.log" >/dev/null
 for role in app helper runner; do
     for arch in arm64 x86_64; do
         grep -E "^$role $arch [0-9a-f]{40}$" "$output/artifact-seal.txt" >/dev/null
@@ -146,38 +135,12 @@ expect_failure() {
         exit 1
     fi
 }
-# The build mode: recorded, sealed with the compiler log, and never taken from
-# the environment on reverification.
-expect_failure 'ZEOVPN_ROUTE_SLICE must be 0 or 1' env ZEOVPN_LIVE_RUN=bad-mode ZEOVPN_ROUTE_SLICE=yes "$builder"
-expect_failure 'requested route-slice mode, but this run was built in normal mode' env ZEOVPN_ROUTE_SLICE=1 "$builder" --verify
-env ZEOVPN_ROUTE_SLICE=0 "$builder" --verify >>"$temp_dir/output.log" 2>&1
-printf 'route-slice\n' >"$output/build-mode"
-expect_failure 'differs from its receipt' "$builder" --verify
-printf 'slice\n' >"$output/build-mode"
-expect_failure 'build mode record is invalid' "$builder" --verify
-rm "$output/build-mode"
-expect_failure 'build mode record is missing' "$builder" --verify
-printf 'normal\n' >"$temp_dir/mode.original"
-ln -s "$temp_dir/mode.original" "$output/build-mode"
-expect_failure 'build mode record is missing or not a regular file' "$builder" --verify
-rm "$output/build-mode"
-printf 'normal\n' >"$output/build-mode"
+# The compiler log is part of the receipt.
 cp "$output/build.log" "$temp_dir/build-log.original"
 printf 'changed compiler log\n' >>"$output/build.log"
 expect_failure 'differs from its receipt' "$builder" --verify
 cp "$temp_dir/build-log.original" "$output/build.log"
 "$builder" --verify >>"$temp_dir/output.log" 2>&1
-slice_output="$fixture/.build/live-app/$ZEOVPN_LIVE_SHA/slice"
-env ZEOVPN_LIVE_RUN=slice ZEOVPN_ROUTE_SLICE=1 "$builder" >"$temp_dir/slice.log" 2>&1
-[[ "$(cat "$slice_output/build-mode")" == route-slice && "$(cat "$ZEO_TEST_VERIFIER_MODE")" == route-slice ]]
-grep -Fx 'mode route-slice' "$slice_output/artifact-seal.txt" >/dev/null
-grep -F 'in route-slice mode' "$temp_dir/slice.log" >/dev/null
-env ZEOVPN_LIVE_RUN=slice "$builder" --verify >>"$temp_dir/output.log" 2>&1
-[[ "$(cat "$ZEO_TEST_VERIFIER_MODE")" == route-slice ]]
-expect_failure 'requested normal mode, but this run was built in route-slice mode' env ZEOVPN_LIVE_RUN=slice ZEOVPN_ROUTE_SLICE=0 "$builder" --verify
-printf 'normal\n' >"$slice_output/build-mode"
-expect_failure 'differs from its receipt' env ZEOVPN_LIVE_RUN=slice "$builder" --verify
-printf 'route-slice\n' >"$slice_output/build-mode"
 
 # Frozen verification remains independent of the mutable issuance cache.
 mv "$profile_cache" "$temp_dir/cache.saved"

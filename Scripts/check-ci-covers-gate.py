@@ -7,7 +7,7 @@ test target counts only when run-checked-tests.py runs it. It also fails when a 
 when the job `gate` does not wait for every other job and require its success,
 except the long jobs on main when their files were already tested, and the job
 that saves the OpenConnect stack in a pull request. The only condition that a
-step may have is EVEN_AFTER_A_FAILURE; in the job TWO_HALVES every one has it.
+step may have is EVEN_AFTER_A_FAILURE; in the job APP_JOB every one has it.
 It does not check the order of the steps.
 """
 import json
@@ -22,7 +22,7 @@ CHECKED = {"test", "test:tsan", "test:openvpn-runner"}
 # every job. With one, exactly these may be skipped, and must be.
 SKIPPED = ["app", "compile-checks", "openvpn-runner", "thread-sanitizer", "unit-tests"]
 EVEN_AFTER_A_FAILURE = "        if: ${{ !cancelled() }}\n"
-TWO_HALVES = "app"
+APP_JOB = "app"
 DISK_SPACE = f"""      - name: Show the free disk space
 {EVEN_AFTER_A_FAILURE}        run: df -h "$GITHUB_WORKSPACE"
 """
@@ -114,12 +114,12 @@ def main():
         if not condition or condition[1] != wanted:
             problems.append(f"the job {name} can be skipped for another reason")
     # After the two steps that only use an action, nothing but checks under the watch.
-    commands = steps_of.get(TWO_HALVES, [])[2:]
+    commands = steps_of.get(APP_JOB, [])[2:]
     watched = [step for step in commands if (found := re.fullmatch(plain_step, step))
                and EVEN_AFTER_A_FAILURE in step and found[1] != "task"]
     if len(watched) < 2 or [step.rstrip() for step in commands] != [step.rstrip() for step in [*watched, DISK_SPACE]] \
-            or any("run:" in step for step in steps_of.get(TWO_HALVES, [])[:2]):
-        problems.append(f"a step of {TWO_HALVES} can be skipped after a failure, or freeze without an end")
+            or any("run:" in step for step in steps_of.get(APP_JOB, [])[:2]):
+        problems.append(f"a step of {APP_JOB} can be skipped after a failure, or freeze without an end")
 
     if problems:
         sys.exit("\n".join(problems))

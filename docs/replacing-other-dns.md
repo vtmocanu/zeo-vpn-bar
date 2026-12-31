@@ -2,13 +2,13 @@
 
 Many people reach the names of a VPN with their own setup: a DNS forwarder on the Mac, files in `/etc/resolver`, or a script that rewrites the DNS settings after each connect. Zeo VPN Bar can take over that work for its own VPNs. This guide moves you from the one to the other, and back.
 
-**This needs a build with routes and names switched on.** Other builds only show what the VPN's gateway sent and apply none of it. The connection details then say "Received, not applied". Do not remove your own setup in that case.
+**This needs a build that includes the helper, and your approval of the VPN's names.** A build without the helper cannot connect. Keep copies of your own setup until the names have worked through Zeo for some days.
 
 The examples use `office.example` for a VPN's name, `192.0.2.53` for its DNS server and `203.0.113.0/24` for its range. Use your own values.
 
 ## What Zeo does and does not do
 
-- For each connected VPN it adds the VPN's routes, and an entry that sends only the VPN's own names to the VPN's DNS servers. Everything else uses your Mac's normal DNS.
+- For each connected VPN it adds the VPN's routes, except those it must leave out. After your approval, Zeo can add an entry that sends only the VPN's own names to the VPN's DNS servers. Everything else uses your Mac's normal DNS. A VPN can be connected while some of its routes are left out or its names are not in use; its page then says so.
 - When the VPN disconnects it removes what it added.
 - For a short moment while a VPN connects or drops, one of its names can still go to your normal DNS server. That server then sees the name you looked up.
 - It does not change the DNS servers of your Wi-Fi or Ethernet, and it does not touch files, entries or routes of other programs.
@@ -32,6 +32,8 @@ Repeat the last command for each network service you use. "There aren't any DNS 
 Put copies of the forwarder's configuration, of your scripts and of the files in `/etc/resolver` in the same folder. All of these can hold internal names and addresses. Do not post them.
 
 ## 2. Stop your own setup
+
+This switches your own setup off, but deletes nothing: with the copies from step 1 you can [go back](#going-back) at any time. Until step 3 is done, the VPN's names do not work, so choose a moment when you can do without them.
 
 Keep this order, so that your Mac always has a DNS server that answers.
 
@@ -69,7 +71,7 @@ Connect one VPN, then look at its page. The first time, choose Review… under "
 
 Zeo asks again when the VPN asks for other names or DNS servers, or uses a server or key that you have not approved. An earlier approval is kept beside the new one. Take Back… on the same page ends all approvals of this VPN: the names stop working, and the VPN stays connected.
 
-The page shows which routes and names are in place, and which ones Zeo left out and why.
+The page shows how many routes and names are in use, which ones the VPN asked for, and what Zeo left out and why.
 
 ```bash
 scutil --dns
@@ -83,7 +85,9 @@ dscacheutil -q host -a name server.office.example
 
 `dig`, `host` and `nslookup` do not use these entries. They ask the Mac's normal DNS server, so they can say "not found" although apps find the name. Use `dscacheutil`, or ask the VPN's server directly: `dig @192.0.2.53 server.office.example`.
 
-Compare with your notes from step 1. A route or a name that is missing now is one that your old setup added by itself, or one that Zeo left out. The VPN's page gives the reason for the second case. The page also lists other DNS settings for the same names. It does not read files in `/etc/resolver` that are links to files elsewhere, so check those yourself.
+Compare with your notes from step 1. If a route or a name is missing now, your old setup may have added it by itself, Zeo may have left it out, or the VPN's names may not be in use yet, for example because the approval is missing. The VPN's page shows what Zeo knows about the last two. The page also lists other DNS settings for the same names. It does not read files in `/etc/resolver` that are links to files elsewhere, so check those yourself.
+
+If the VPN's names still do not work after the approval, and the page gives no reason that you can correct, [go back](#going-back) to your own setup.
 
 Connect your other VPNs one at a time and check each in the same way. Then disconnect them. The entries and routes of each must be gone, and `www.example.org` must still work.
 

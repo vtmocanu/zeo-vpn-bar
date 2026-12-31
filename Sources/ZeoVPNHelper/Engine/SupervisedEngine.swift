@@ -705,7 +705,7 @@ final class SupervisedEngine: @unchecked Sendable {
         }
     }
 
-    /// Unreadable route checks in a row (route-slice builds); a readable one or a reconnect
+    /// Unreadable route checks in a row; a readable one or a reconnect
     /// starts over.
     private var unreadableRouteChecks = 0
 

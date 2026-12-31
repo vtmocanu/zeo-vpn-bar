@@ -124,7 +124,11 @@ local cases below. The root entry covers local cases 1-8, with the invocation lo
 interrupt handling and owned-resource cleanup. After a case that failed, the
 lane reports `case-failed-owned-resource-cleanup-complete` when what its cases
 owned is proven gone and no clean-up attempt failed; the cause and the exit
-status follow. It does not cover the staged root-owned programs, which are
+status follow. The clean-up, after cases that passed too, ends with a comparison
+of the whole route table with the one before the first case (not yet run). A new row that can be the lane's own
+makes the clean-up incomplete. Any other difference is reported as a
+`route-delta` with `none-of-this-lane`: another program changed the table. The
+case that saw it still failed. It does not cover the staged root-owned programs, which are
 removed afterwards and have a failure record of their own. A non-root invocation refuses
 before installing handlers or touching root state. The live entry ran separately
 and concurrently for both configured real gateways in the user session below.
@@ -806,7 +810,7 @@ prompt and what is typed, and Return must send nothing. All need Accessibility, 
 bar icon, and use the exit statuses above. Neither touches the installed app, the
 Keychain, the helper or a network.
 
-`--examples-check [FOLDER]` needs a build with routes. It starts two stand-ins with the
+`--examples-check [FOLDER]` starts two stand-ins with the
 demo mode's invented VPNs and checks. In one without a VPN it opens a check form above
 the sheet with the checks, types a host, and presses ⌘Q: the question must appear once,
 in the form; Escape and Return must keep the form with its text and the cursor, a second
@@ -905,14 +909,14 @@ revalidates both fixture profiles, and runs the checks:
 
 | Check | What passes |
 |---|---|
-| A: connects with no input | Connected with no prompt, with a new utun of its own carrying the fixture's host route; disconnected by its attempt, none left |
+| A: connects with no input | Connected with no prompt, with a new utun of its own carrying its host route and the `/24` that the fixture sends; disconnected by its attempt, none left |
 | B: needs input, cancelled | Waits for the one-time code with the needs-input notice; cancelling that attempt ends it as `userCancelled` |
 | Two at once | A connected while B waits; both end clean |
 | Quit while waiting | A guarded quit while B waits: the connect exits 75 and `logs --follow` exits 0; after a relaunch B is disconnected, nothing owed |
 | Leases | A fresh read shows the helper ready with no lease and every profile settled |
 
-Split routing is not measured: the normal build applies no split routes, so
-the checks verify the tunnel's own host route only.
+The checks require the tunnel's own host route and the `/24` that the fixture
+sends, both on that `utun`, and nothing else inside that network.
 
 The runner only ever ends attempts it started, and only by their attempt ID.
 If it finds a fixture profile active with an attempt that is not its own, a
@@ -948,9 +952,8 @@ with exit 9.
 `--dns-fixture` (or `ZEOVPN_LIVE_DNS_FIXTURE=1`, with `--phases all`, never
 with `--real-gateways`) runs the fixture checks against a fixture the broker
 starts as you, from its staged copy, and publishes the fixture's resolvers
-for the two fixture profiles only. The live app must be a route-slice build
-(`ZEOVPN_ROUTE_SLICE=1 task app:build-live`); the runner verifies the
-recorded build mode before the password. The fixture state directory and
+for the two fixture profiles only. The runner verifies the live app before the
+password. The fixture state directory and
 both profile IDs from `Scripts/setup-live-fixtures` are written into the
 manifest and shown with its digest before the password.
 
