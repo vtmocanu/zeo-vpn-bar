@@ -229,6 +229,10 @@ candidate="$(mutant OpenVPNProof)"
 planted_executable "$candidate/Contents/MacOS/ZeoVPNBar" "$controls" "$controls ZEOVPN-OPENVPN-PROOF-BUILD-v1"
 expect_rejected "$candidate" 'contains ZEOVPN-OPENVPN-PROOF-BUILD-v1' 'the proof mode in one slice of a build without the engine'
 
+candidate="$(mutant OpenVPNProofElsewhere)"
+planted_executable "$candidate/Contents/Resources/extra" 'nothing' 'nothing ZEOVPN-OPENVPN-PROOF-BUILD-v1'
+expect_rejected "$candidate" 'the OpenVPN proof mode is in another place than expected' 'the proof mode in a program that nothing names'
+
 # A bundle with the engine: a second runner, both hashes of it in every slice of
 # the app and the helper, its licence texts, and the engine nowhere else.
 openvpn_path='Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openvpn-runner'
@@ -281,6 +285,8 @@ planted_executable "$candidate/Contents/MacOS/ZeoVPNBar" \
     "$slice_controls$openvpn_hashes ZEOVPN-OPENVPN-PROOF-BUILD-v1" "$slice_controls$openvpn_hashes ZEOVPN-OPENVPN-PROOF-BUILD-v1"
 expect_openvpn_accepted --openvpn-proof "$candidate" 'a complete proof bundle'
 expect_openvpn_rejected --openvpn "$candidate" 'contains ZEOVPN-OPENVPN-PROOF-BUILD-v1' 'the proof mode in an OpenVPN bundle'
+planted_executable "$candidate/Contents/Resources/extra" 'nothing' 'nothing ZEOVPN-OPENVPN-PROOF-BUILD-v1'
+expect_openvpn_rejected --openvpn-proof "$candidate" 'the OpenVPN proof mode is in another place than expected' 'the proof mode also in another program'
 candidate="$(openvpn_mutant OpenVPNNoLicences)"
 rm "$candidate/Contents/Resources/ThirdPartyLicenses/openvpn/licenses/openssl/LICENSE.txt"
 expect_openvpn_rejected --openvpn "$candidate" 'bundled OpenVPN licence texts are missing or differ' 'an OpenVPN bundle without a licence text'

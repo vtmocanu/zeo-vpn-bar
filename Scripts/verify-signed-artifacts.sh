@@ -80,7 +80,7 @@ verify_effective_entitlements() {
 
 # Modules that contain route-slice code. RunnerTrust contains none: the
 # global define may reach it unused and is not checked there.
-route_slice_modules=(HelperClient ZeoVPNBarUI ZeoVPNHelperCore VPNRuntime OpenConnectEngine PrivilegedIPC OpenConnectRunnerCore)
+route_slice_modules=(HelperClient ZeoVPNBarUI ZeoVPNHelperCore VPNRuntime OpenConnectEngine OpenVPNEngine PrivilegedIPC OpenConnectRunnerCore)
 route_slice_marker='ZEOVPN-ROUTE-SLICE-BUILD-v1'
 # Modules that contain code for ZEOVPN_OPENVPN (PRD #125).
 openvpn_modules=(HelperClient ZeoVPNBarUI ZeoVPNHelperCore PrivilegedIPC)

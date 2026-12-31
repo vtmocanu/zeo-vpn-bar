@@ -21,7 +21,7 @@ expect_failure() {
 write_log() {
     local selected_module="${1:-}" selected_arch="${2:-}" change="${3:-}" module arch flags
     : >"$temp_dir/build.log"
-    for module in HelperClient ZeoVPNBarUI RunnerTrust ZeoVPNHelperCore VPNRuntime OpenConnectEngine PrivilegedIPC OpenConnectRunnerCore; do
+    for module in HelperClient ZeoVPNBarUI RunnerTrust ZeoVPNHelperCore VPNRuntime OpenConnectEngine OpenVPNEngine PrivilegedIPC OpenConnectRunnerCore; do
         for arch in arm64 x86_64; do
             flags='-D ZEOVPN_LIVE_XPC -DZEO_SIGNED_INTEGRATION'
             [[ "${LOG_MODE:-normal}" == normal ]] || flags+=' -D ZEOVPN_ROUTE_SLICE'
@@ -35,6 +35,7 @@ write_log() {
                     slice) flags+=' -DZEOVPN_ROUTE_SLICE' ;;
                     openvpn) flags+=' -DZEOVPN_OPENVPN' ;;
                     proof) flags+=' -D ZEOVPN_OPENVPN_PROOF' ;;
+                    missing-slice-flag) flags="${flags/ -D ZEOVPN_ROUTE_SLICE/}" ;;
                     missing-openvpn) flags="${flags/ -D ZEOVPN_OPENVPN/}" ;;
                     missing-proof) flags="${flags/ -DZEOVPN_OPENVPN_PROOF/}" ;;
                     missing-invocation) continue ;;
@@ -74,7 +75,7 @@ LOG_MODE=route-slice write_log
 "$verifier" --check-live-build-log "$temp_dir/build.log" route-slice >/dev/null
 expect_failure 'a normal live build compiler invocation enables ZEOVPN_ROUTE_SLICE' \
     "$verifier" --check-live-build-log "$temp_dir/build.log" normal
-for module in HelperClient ZeoVPNBarUI ZeoVPNHelperCore VPNRuntime OpenConnectEngine PrivilegedIPC OpenConnectRunnerCore; do
+for module in HelperClient ZeoVPNBarUI ZeoVPNHelperCore VPNRuntime OpenConnectEngine OpenVPNEngine PrivilegedIPC OpenConnectRunnerCore; do
     for arch in arm64 x86_64; do
         LOG_MODE=route-slice write_log "$module" "$arch" missing-slice
         expect_failure "$module $arch compiler invocation omits ZEOVPN_ROUTE_SLICE" \
@@ -106,6 +107,12 @@ for mode in openvpn openvpn-proof; do
     done
 done
 for arch in arm64 x86_64; do
+    # Without it an OpenVPN connection would leave out the user's own routes.
+    for mode in openvpn openvpn-proof; do
+        LOG_MODE="$mode" write_log OpenVPNEngine "$arch" missing-slice-flag
+        expect_failure "OpenVPNEngine $arch compiler invocation omits ZEOVPN_ROUTE_SLICE" \
+            "$verifier" --check-live-build-log "$temp_dir/build.log" "$mode"
+    done
     LOG_MODE=openvpn-proof write_log ZeoVPNBarUI "$arch" missing-proof
     expect_failure "ZeoVPNBarUI $arch compiler invocation omits ZEOVPN_OPENVPN_PROOF" \
         "$verifier" --check-live-build-log "$temp_dir/build.log" openvpn-proof

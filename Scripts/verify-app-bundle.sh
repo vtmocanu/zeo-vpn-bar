@@ -479,6 +479,10 @@ for binary in "$app_executable" "$helper" "${runners[@]}" "$cli"; do
         require_slice_strings "$binary" "$proof_marker"
     fi
 done
+expected_place=''
+[[ "$proof" == NO ]] || expected_place="$app_executable"
+found="$(openvpn_search "$proof_marker")"
+[[ "$found" == "$expected_place" ]] || fail "the OpenVPN proof mode is in another place than expected: $found"
 
 engine=''
 [[ "$openvpn" == NO ]] || engine=', OpenVPN engine'
