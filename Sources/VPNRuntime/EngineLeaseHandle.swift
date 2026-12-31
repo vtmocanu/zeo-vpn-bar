@@ -17,11 +17,16 @@ public protocol HelperEngineService: Sendable {
     func engineStatus(_ request: consuming EngineStatusRequest) async -> EngineCallOutcome<EngineStatusResult>
     func engineStop(_ request: consuming EngineStopRequest) async -> EngineCallOutcome<EngineStopResult>
     func engineReconnect(_ request: consuming EngineReconnectRequest) async -> EngineCallOutcome<EngineReconnectResult>
+    func dnsApprove(_ request: consuming DNSApproveRequest) async -> EngineCallOutcome<DNSApproveResult>
 }
 
 extension HelperEngineService {
     /// For services without engines of their own.
     public func engineReconnect(_ request: consuming EngineReconnectRequest) async -> EngineCallOutcome<EngineReconnectResult> {
+        .failed(.unavailable)
+    }
+
+    public func dnsApprove(_ request: consuming DNSApproveRequest) async -> EngineCallOutcome<DNSApproveResult> {
         .failed(.unavailable)
     }
 }
@@ -206,6 +211,14 @@ public final class EngineLeaseHandle: @unchecked Sendable {
         guard let copy = duplicateCapability() else { return .leaseReleased }
         return await service.engineReconnect(
             EngineReconnectRequest(profileID: profileID, leaseID: leaseID, capability: copy, attemptID: attemptID)
+        )
+    }
+
+    /// Hands on the user's yes to exactly the proposal that `digest` names.
+    public func approveNames(_ digest: DNSProposalDigest) async -> EngineCallOutcome<DNSApproveResult> {
+        guard let copy = duplicateCapability() else { return .leaseReleased }
+        return await service.dnsApprove(
+            DNSApproveRequest(profileID: profileID, leaseID: leaseID, capability: copy, attemptID: attemptID, digest: digest)
         )
     }
 

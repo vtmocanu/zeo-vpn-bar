@@ -565,7 +565,7 @@ struct RouteSliceNetworkReportTests {
             defaultDomain: longDomain, splitDNSDomains: domains,
             ipv4SplitInclude: v4, ipv4SplitExclude: v4, ipv6SplitInclude: v6, ipv6SplitExclude: v6,
             gatewayAddress: address("2001:db8:ffff:ffff:ffff:ffff:ffff:fff3"), overflow: .routePrefixes)
-        let diagnostics = (0..<EngineWireLimits.diagnosticsMaximumLines).map { _ in EngineDiagnosticLine(rawValue: String(repeating: "x", count: 256))! }
+        let diagnostics = (0..<EngineWireLimits.diagnosticsMaximumLines).map { _ in EngineDiagnosticLine(rawValue: String(repeating: "\"", count: 256))! } // twice as long in JSON
         // Owner skips are the largest entries.
         let owned = (0..<EngineNetworkReport.maximumSkipped).map {
             EngineNetworkReport.Skipped.owned(prefix("2001:db8:\(String($0, radix: 16)):ffff:ffff:ffff:ffff:ffff/128"), by: ownerProfile)

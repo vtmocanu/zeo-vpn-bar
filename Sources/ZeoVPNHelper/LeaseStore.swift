@@ -196,6 +196,8 @@ final class LeaseStore {
         case saved
         /// The earlier state stands.
         case unchanged
+        /// The earlier state stands: the user has no room for one more VPN.
+        case full
         /// It counts now, but a power loss could bring the earlier one back.
         case uncertain
     }
@@ -207,9 +209,9 @@ final class LeaseStore {
         guard let data = try? approval.encoded(), data.count <= DNSApproval.maximumBytes, let directory = openApprovals() else { return .unchanged }
         defer { fileSystem.close(directory) }
         try? fileSystem.removeFile(in: directory, name: temporary)
-        guard let names = try? fileSystem.entries(in: directory), always || names.contains(name)
-                  || names.count(where: { $0.hasPrefix("approval-\(approval.uid)-") }) < Self.maximumApprovals,
-              let fd = try? fileSystem.createFile(in: directory, name: temporary, mode: Self.fileMode) else { return .unchanged }
+        guard let names = try? fileSystem.entries(in: directory) else { return .unchanged }
+        guard always || names.contains(name) || names.count(where: { $0.hasPrefix("approval-\(approval.uid)-") }) < Self.maximumApprovals else { return .full }
+        guard let fd = try? fileSystem.createFile(in: directory, name: temporary, mode: Self.fileMode) else { return .unchanged }
         do {
             defer { fileSystem.close(fd) }
             try data.withUnsafeBytes { try fileSystem.write(fd, bytes: $0) }

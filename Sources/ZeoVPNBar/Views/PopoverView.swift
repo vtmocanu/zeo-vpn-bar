@@ -394,6 +394,17 @@ struct PopoverRowView: View {
                 StatusMarkView(mark: row.mark)
                 VStack(alignment: .leading, spacing: 3) {
                     text
+                    if row.namesWait {
+                        Button(action: open) {
+                            Text(verbatim: PopoverRowDisplay.namesWaitText)
+                                .font(.caption)
+                                .foregroundStyle(StatusColor.warning)
+                                .underline()
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text(verbatim: PopoverRowDisplay.namesWaitText + ", " + row.name))
+                        .accessibilityHint("Opens the page of this VPN")
+                    }
                     if row.secondary == .details {
                         Button("Details") { run(.details) }
                             .buttonStyle(PopoverSmallButtonStyle())

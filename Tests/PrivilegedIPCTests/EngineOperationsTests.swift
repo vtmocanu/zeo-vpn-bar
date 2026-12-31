@@ -105,7 +105,7 @@ func excludedRoutes() throws {
 func gateways() throws {
     let alone = try startRequest()
     let own = try #require(alone.connectURL.endpoint), key = alone.serverPin
-    #expect(alone.gateways == ProfileGateways(endpoints: [own], keys: [key]))
+    #expect(alone.gateways == nil)
     let backup = try VPNEndpoint(host: "backup.example.com", port: 8443), otherKey = try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "B", count: 42) + "A="))
     let all = try #require(ProfileGateways(endpoints: [backup, own], keys: [otherKey, key]))
     #expect(try startRequest(gateways: all).gateways == all)
@@ -115,6 +115,8 @@ func gateways() throws {
     for bad in [ProfileGateways(endpoints: [backup], keys: [key]), ProfileGateways(endpoints: [own], keys: [otherKey])] {
         #expect(throws: EngineRequestError.invalidGateways) { _ = try startRequest(gateways: #require(bad)) }
     }
+    let long = try (0..<6).map { try VPNEndpoint(host: "\(Array(repeating: String(repeating: "a", count: 60), count: 4).joined(separator: ".")).x\($0)", port: 443) }
+    #expect(ProfileGateways(endpoints: Array(long.dropLast()), keys: [key]) != nil && ProfileGateways(endpoints: long, keys: [key]) == nil)
     #expect(ProfileGateways(endpoints: [], keys: [key]) == nil && ProfileGateways(endpoints: [own, own], keys: [key]) == nil && ProfileGateways(endpoints: [own], keys: []) == nil)
 }
 

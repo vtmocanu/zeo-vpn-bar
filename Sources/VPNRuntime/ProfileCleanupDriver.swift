@@ -11,6 +11,11 @@ struct ProfileCleanupDriver: Sendable {
     let profileStore: ProfileStore
     let credentialStore: CredentialStore
     let helper: any HelperLeaseService
+    /// Takes the deleted profile's approval of names back; true once none is
+    /// left. A restored backup can bring the profile's ID back, so the entry
+    /// stays until this succeeded. It is asked again on every drive and needs
+    /// no step in the record: asking twice does no harm.
+    var takeBackApproval: @Sendable (ProfileID) async -> Bool = { _ in true }
 
     /// Runs pending and retryable-failed steps. Returns nil when the entry was
     /// finished and removed, otherwise a summary of what is still owed. A step
@@ -106,6 +111,12 @@ struct ProfileCleanupDriver: Sendable {
                 allCompleted = false
                 if !retryable { allRetryable = false }
             }
+        }
+
+        // Last, when the tunnel that used the names is gone.
+        if await !takeBackApproval(profileID) {
+            allCompleted = false
+            failures.append(.helper(.unavailable))
         }
 
         if allCompleted {
