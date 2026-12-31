@@ -224,10 +224,14 @@ final class EngineSupervisor: @unchecked Sendable {
                 let isUndoing = dns.starting == nil && hasNamesStart(leaseID: leaseID, attemptID: attemptID)
                 let driver = dnsDriver(leaseID: leaseID, attemptID: attemptID)
                 let snapshot = driver?.snapshot
+                // A start is told until its end, also while its driver still
+                // proves readiness and has nothing to show itself.
+                let label = dns.starting != nil && snapshot?.label == ResolverLifecycle.Label.none ? nil
+                    : snapshot?.label ?? (isUndoing ? .cleanupPending : dns.failedAtStart ? .dnsFailed : nil)
                 guard let report = Self.networkReport(facts.report, failure: facts.failure, metadata: facts.metadata, retained: retained,
                                                       owners: facts.owners, takeoverFailed: facts.takeoverFailed,
                                                       takeoverFailedPrefixes: facts.takeoverFailedPrefixes,
-                                                      dnsLabel: snapshot?.label ?? (isUndoing ? .cleanupPending : dns.failedAtStart ? .dnsFailed : nil),
+                                                      dnsLabel: label,
                                                       dnsPlan: driver?.reportedPlan, dnsDiagnosis: snapshot?.diagnosis,
                                                       dnsHold: dns.hold, dnsProposal: dns.proposal, dnsChangedSinceConnect: dns.changedSinceConnect,
                                                       dnsStarting: dns.starting, dnsLastStart: dns.lastStart,
