@@ -26,9 +26,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 RUNS = {"test": 1, "test:route-slice": 1, "test:tsan": 2, "test:openvpn-runner": 1}
 # Seconds. The longest silences of good hosted runs were 42 and, with Thread
-# Sanitizer, 198. The OpenVPN runner's task builds its stack first, which can
-# take 5 minutes.
-SILENCE = {"test": 300, "test:route-slice": 300, "test:tsan": 600, "test:openvpn-runner": 600}
+# Sanitizer, 198. The OpenVPN runner's task builds its stack first, silent for
+# a whole library at a time; not yet timed on a hosted Mac.
+SILENCE = {"test": 300, "test:route-slice": 300, "test:tsan": 600, "test:openvpn-runner": 1200}
 # Seconds for the look at a frozen run, for all its processes together.
 SNAPSHOT = 60
 # Seconds to list the processes of a frozen run, and again to see them end.

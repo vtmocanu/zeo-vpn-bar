@@ -1,5 +1,5 @@
 #!/bin/bash
-# Put this folder first on PATH to build with SwiftPM's native build system.
+# Builds with SwiftPM's native build system. Tasks and scripts call it by path.
 # With the default one of Xcode 27, `swift test` cannot load its unsigned test
 # bundles and OpenConnectEngineTests does not link.
 case "${1:-}" in

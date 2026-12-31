@@ -1,6 +1,8 @@
 # Usage
 
-Build and launch the current application with:
+This guide describes every build. The unsigned one below has no usable helper and cannot connect; for real connections, [build and sign Zeo with your own Apple account](build-it-yourself.md). "A build with routes" or "with split routing" means a signed build made with `ZEOVPN_ROUTE_SLICE=1`.
+
+Build and launch the unsigned application with:
 
 ```bash
 Scripts/build-unsigned-app.sh
@@ -61,7 +63,7 @@ In the window you can:
 - Open Helper, under This Mac in the sidebar, to see the privileged helper's state and its next step, and to install, remove, resume or recover it, once a build includes the live helper lane. The page refreshes when you return to the app and on Check Again. The sidebar item shows the state in short, with a mark after a failed action. A profile's page shows one line with Open Helper only while the helper prevents connecting.
 - Restore damaged profile storage from a valid backup, and restore or discard damaged cleanup records. Each problem has its own block with its actions, or the reason why a restore is not offered. You can also remove a retained copy of a restored file; removing that copy only works in the same session, not after a relaunch.
 
-The embedded helper binary exits immediately unless the build defines `ZEOVPN_LIVE_XPC`, so every current build reports "not included in this build" and offers no helper actions; see [Signed verification](signed-verification.md). No connect action is available yet either: OpenVPN has no engine, and the OpenConnect engine needs the privileged helper, so Connect never appears; see [Architecture](architecture.md). Nothing can actually connect yet. Launching a second instance of the app is not prevented.
+In an unsigned build the embedded helper exits at once. Such a build reports "not included in this build", offers no helper actions and never shows Connect for an OpenConnect profile, because that engine needs the helper. An OpenVPN profile cannot connect in any build: it has no engine yet. Launching a second instance of the app is not prevented.
 
 In a build with a usable helper, Connect offers a secure prompt for any missing
 login password or certificate passphrase. Remember starts unchecked, except
@@ -93,7 +95,7 @@ move from your own setup to Zeo, see
 
 Diagnostics show the current attempt's bounded lines and clear when it ends.
 Those paths are verified in the separate [local lane](verification.md);
-the current Development app does not provide the helper needed to reach them.
+an unsigned app does not provide the helper needed to reach them.
 
 ### OpenVPN files
 
@@ -203,7 +205,7 @@ Deleting a VPN deletes its checks. Restoring the profiles from a backup removes 
 The VPN engine recovers a brief drop by itself, with or without this option. When it cannot, the connection ends. With "Start a new connection automatically if this one ends" turned on, the app then starts a new one. The option is on the General tab of the profile editor, is off by default, and takes effect when you save, also for a connection that is already up.
 
 - Only an established connection starts a sequence. A first Connect that fails is not retried.
-- The app retries when the gateway cannot be reached, the route to it is unusable, or the tunnel's address changed when the engine reconnected. It does not retry after any other failure, such as a rejected password, a server key mismatch, VPN routes that were lost or could not be applied, a session the gateway ended, a timeout or an engine error.
+- The app retries when the gateway cannot be reached, the route to it is unusable, the VPN stopped passing data, or the tunnel's address changed when the engine reconnected. It does not retry after any other failure, such as a rejected password, a server key mismatch, VPN routes that were lost or could not be applied, a session the gateway ended, a timeout or an engine error.
 - There are up to 5 tries, after 2, 5, 15, 30 and 60 seconds. The count starts again only after a connection has stayed up for 10 minutes. If the app finds at the end of a pause that the Mac slept during it, a full pause follows.
 - A profile gets at most 10 automatic tries in an hour, and at most 2 that may have signed in. Each of those can send a request to your phone.
 - The profile's row shows "Reconnecting, try 1 of 5" with Cancel, and its page also counts down to the next try. Connect on the page replaces a waiting retry; a try that is already under way is cancelled first, with Cancel.
@@ -285,7 +287,7 @@ Demo mode does not hide other apps, their menu bar icons, or what `zeovpn` print
 
 ## Command line
 
-The app bundle ships a `zeovpn` tool at `ZeoVPNBar.app/Contents/Helpers/zeovpn`. It reads the running app's state from a terminal, connects and disconnects profiles, creates profiles, installs and removes the helper, and quits the app; it adds no capability the popover and window do not already have, and it never talks to the privileged helper itself: helper commands ask the app, which runs its own helper actions. To put it on your `PATH`, link it, for example `ln -s /Applications/ZeoVPNBar.app/Contents/Helpers/zeovpn ~/bin/zeovpn`. The contributors' [unattended live session](verification.md#unattended-live-sessions) drives the app through these commands.
+The app bundle ships a `zeovpn` tool at `ZeoVPNBar.app/Contents/Helpers/zeovpn`. It reads the running app's state from a terminal, connects and disconnects profiles, creates, shows and renames them, installs, resumes and removes the helper, and quits the app; it adds no capability the popover and window do not already have, and it never talks to the privileged helper itself: helper commands ask the app, which runs its own helper actions. To put it on your `PATH`, link it, for example `ln -s /Applications/ZeoVPNBar.app/Contents/Helpers/zeovpn ~/bin/zeovpn`. The contributors' [unattended live session](verification.md#unattended-live-sessions) drives the app through these commands.
 
 ```bash
 zeovpn status            # every profile, its state and, while connected, its interface and received settings
@@ -353,4 +355,4 @@ Exit statuses for `quit`: `0` the app has exited; `75` the app did not quit in t
 
 Exit statuses: `0` success; `7` the named attempt is not the one the app has (nothing changed); `64` wrong command line; `65` no profile has that name or ID, or the name is ambiguous; `69` the app is not running; `71` a system call failed; `75` the app is busy, still loading its profiles, or did not answer in time (try again); `76` the tool and the app are different versions, or the answer could not be read; `77` the control endpoint is not private to this user.
 
-The tool connects to a socket that only the running app creates, in a `0700` directory under the per-user Darwin directory (`getconf DARWIN_USER_DIR`). The app accepts only processes running as the same user, and so does the tool, so any process running as you can read this status and these diagnostics, can connect and disconnect saved profiles (using credentials the app already holds, which changes this Mac's network state through that profile), can create profiles (which holds no credential until you enter one in the app), and can install the helper (which still needs your approval in System Settings the first time) and remove it without the window's confirmation, which stops connecting for every profile until the helper is installed again (never while a profile has an attempt), and can quit the app as its popover does; nothing else can. That process could already quit the app without the tool, so `quit` adds nothing to what it can do; checking the caller's code signature would not narrow this, since it could run the bundled tool. One app instance serves the endpoint at a time: a second instance, including a Development build next to an Integration build, leaves it to the first.
+The tool connects to a socket that only the running app creates, in a `0700` directory under the per-user Darwin directory (`getconf DARWIN_USER_DIR`). The app accepts only processes running as the same user, and so does the tool, so any process running as you can read this status and these diagnostics, can connect and disconnect saved profiles (using credentials the app already holds, which changes this Mac's network state through that profile), can create profiles (which hold no credential until you enter one in the app) and rename them, and can install the helper (which still needs your approval in System Settings the first time) and remove it without the window's confirmation, which stops connecting for every profile until the helper is installed again (never while a profile has an attempt), and can quit the app as its popover does; nothing else can. That process could already quit the app without the tool, so `quit` adds nothing to what it can do; checking the caller's code signature would not narrow this, since it could run the bundled tool. One app instance serves the endpoint at a time: a second instance, including a Development build next to an Integration build, leaves it to the first.

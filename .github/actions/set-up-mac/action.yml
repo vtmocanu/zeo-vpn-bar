@@ -1,5 +1,5 @@
 name: Set up a Mac job
-description: Puts the pinned task and the native build system on PATH, records the toolchain, and restores or builds the OpenConnect stack
+description: Puts the pinned task on PATH, records the toolchain, and restores or builds the OpenConnect stack
 
 outputs:
   key:
@@ -15,9 +15,6 @@ runs:
     - name: Install pinned task
       shell: bash
       run: Scripts/ci-install-task.sh
-    - name: Use the native build system
-      shell: bash
-      run: printf '%s\n' "$GITHUB_WORKSPACE/Scripts/native-swift" >> "$GITHUB_PATH"
     # Fails when the image no longer has the Xcode that DEVELOPER_DIR names, or
     # when that path leads to another build.
     - name: Record and check the toolchain
