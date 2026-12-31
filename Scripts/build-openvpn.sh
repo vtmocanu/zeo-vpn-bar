@@ -9,7 +9,7 @@
 # It has the same shape as Scripts/build-openconnect.sh: a cache for each user
 # under ~/Library/Caches/zeo-vpn-bar/openvpn/stack-<key>, reached through the
 # gitignored symlink .deps/openvpn/active. The key hashes this script, the pin
-# file, the licence texts, the Xcode version and the SDK. The two scripts share
+# file, the licence texts and notices, the Xcode version and the SDK. The two scripts share
 # no code, because a change to the other script would rebuild its stack.
 #
 # Usage:
@@ -20,6 +20,7 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 pins="$root/ThirdParty/openvpn/stack.pins"
 licenses="$root/ThirdParty/openvpn/licenses"
+notices="$root/ThirdParty/openvpn/notices"
 cache_root="$HOME/Library/Caches/zeo-vpn-bar/openvpn"
 sources="$cache_root/sources"
 link="$root/.deps/openvpn/active"
@@ -92,6 +93,9 @@ cache_key() {
         (cd "$licenses" && find . -type f -print | LC_ALL=C sort | while IFS= read -r file; do
             printf 'license %s %s\n' "$file" "$(sha256_of "$file")"
         done)
+        (cd "$notices" && find . -type f -print | LC_ALL=C sort | while IFS= read -r file; do
+            printf 'notice %s %s\n' "$file" "$(sha256_of "$file")"
+        done)
         printf '%s\n' "$xcode_version"
         printf 'sdk %s %s %s\n' "$(xcrun --sdk macosx --show-sdk-version)" \
             "$(xcrun --sdk macosx --show-sdk-build-version)" "${sdk_path##*/}"
@@ -147,6 +151,33 @@ check_licenses() {
     done
 }
 
+# Some files of OpenSSL carry a second notice, which must ship with a program
+# that contains them. Each committed notice is one comment of the file at the
+# same path, without the ending ".txt", and must still stand there word for
+# word. Another file with such a notice stops the build, except code for other
+# systems and processors, which is not compiled here.
+check_notices() {
+    local openssl="$1/${pin_directories[0]}" file relative text notice count=0 status=0
+    while IFS= read -r relative; do
+        count=$((count + 1))
+        [[ -f "$openssl/${relative%.txt}" ]] || fail "the file of the notice $relative is not in the pinned archive"
+        text="$(<"$openssl/${relative%.txt}")"
+        notice="$(<"$notices/openssl/$relative")"
+        [[ -n "$notice" && "$text" == *"$notice"* ]] || fail "the notice $relative differs from the pinned archive"
+    done < <(cd "$notices/openssl" && find . -type f -print | sed 's|^\./||')
+    [[ "$count" -eq 3 ]] || fail "expected three notices of OpenSSL, found $count"
+    (cd "$openssl" && grep -rlE 'Redistributions in binary form' crypto ssl providers include) \
+        >"$work/notice-files" || status=$?
+    [[ "$status" -eq 0 ]] || fail 'the search for notices in OpenSSL failed'
+    while IFS= read -r file; do
+        case "$file" in
+            crypto/LPdir_*.c | include/internal/o_dir.h | crypto/x509/v3_pci.c | crypto/x509/v3_pcia.c) ;;
+            *riscv*) ;;
+            *) fail "$file of OpenSSL carries a notice of its own; add it under ThirdParty/openvpn/notices" ;;
+        esac
+    done <"$work/notice-files"
+}
+
 run_logged() {
     local log="$1"
     shift
@@ -173,6 +204,9 @@ check_library_file_licenses() {
         esac
         grep -Eq 'SPDX-License-Identifier: MPL-2\.0 OR ' "$file" \
             || fail "$relative does not offer MPL-2.0; check its terms and add its notice"
+        # Some files offer MPL-2.0 and still contain older code under other terms.
+        ! grep -Eqi 'the following license|Redistribution and use|Permission is hereby granted' "$file" \
+            || fail "$relative contains a second licence; check its terms and add its notice"
     done < <(tr -s ' \\' '\n\n' <"$dependencies" | grep "^$source/")
     [[ "$count" -gt 50 ]] || fail 'the compiler listed too few files of the library'
 }
@@ -287,6 +321,11 @@ PROGRAM
         strings -a - "$binary" >"$strings_file"
         # The search itself must work: this class is always in the program.
         grep -q 'openvpn::TunBuilderClient::' "$symbols" || fail "$arch self-test has no readable symbols"
+        # Scripts/verify-app-bundle.sh looks for these two texts to prove that
+        # the app does not contain the library.
+        for word in 'OpenVPN core' 'OpenSSL 3.'; do
+            grep -qF "$word" "$strings_file" || fail "$arch self-test does not contain the text \"$word\""
+        done
         if grep 'openvpn::TunMac::' "$symbols" >&2; then
             fail "$arch self-test contains the library's macOS tunnel code"
         fi
@@ -314,6 +353,7 @@ build_stack() {
         [[ -d "$extracted/${pin_directories[$index]}" ]] || fail "${pin_names[$index]} unpacks to another directory"
     done
     check_licenses "$extracted"
+    check_notices "$extracted"
     for arch in "${architectures[@]}"; do
         build_architecture "$arch" "$extracted"
     done

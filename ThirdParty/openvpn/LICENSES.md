@@ -1,8 +1,8 @@
 # Third-party components of the OpenVPN runner
 
-The OpenVPN engine (PRD #125) is not finished. No released app contains the runner or any component below. This file and [licenses/](licenses) are what must ship with the runner when it does.
+The OpenVPN engine (PRD #125) is not finished. No released app contains the runner or any component below. This file, [licenses/](licenses) and [notices/](notices) are what must ship with the runner when it does; `Scripts/verify-app-bundle.sh` fails if the app contains the library or its OpenSSL before that.
 
-`Scripts/build-openvpn.sh` builds the components from the pinned sources in [stack.pins](stack.pins). It compares every licence text with the file in the pinned archive and fails on a difference. It also fails if a file of the OpenVPN library that goes into the program has terms not named here.
+`Scripts/build-openvpn.sh` builds the components from the pinned sources in [stack.pins](stack.pins). It compares every licence text and notice with the pinned archive and fails on a difference. It also fails if a file of the OpenVPN library that goes into the program, or a file of OpenSSL for this system, has terms not named here.
 
 | Component | Version | Licence | Texts |
 |---|---|---|---|
@@ -10,6 +10,8 @@ The OpenVPN engine (PRD #125) is not finished. No released app contains the runn
 | Unicode conversion, in OpenVPN 3 Core | as shipped | Unicode's notice for ConvertUTF | `licenses/openvpn3/LICENSES/LicenseRef-Unicode-CVTUTF.txt` |
 | HTTP helper files from Asio's examples, in OpenVPN 3 Core | as shipped | BSL-1.0 and MPL-2.0 | `licenses/asio/asio/LICENSE_1_0.txt` |
 | OpenSSL (libraries only) | 3.5.10 | Apache-2.0 | `licenses/openssl/LICENSE.txt` |
+| Directory reader by Richard Levitte, in OpenSSL | as shipped | Apache-2.0, also under BSD-2-Clause | `notices/openssl/crypto/LPdir_unix.c.txt`, `notices/openssl/include/internal/o_dir.h.txt` |
+| Proxy certificate extensions by Kungliga Tekniska Högskolan, in OpenSSL | as shipped | Apache-2.0, also under BSD-3-Clause | `notices/openssl/crypto/x509/v3_pci.c.txt` (the same in `v3_pcia.c`) |
 | Asio (headers only) | 1.24.0 | BSL-1.0 | `licenses/asio/asio/COPYING`, `licenses/asio/asio/LICENSE_1_0.txt` |
 | LZ4 (library only) | 1.12.0 | BSD-2-Clause | `licenses/lz4/lib/LICENSE` |
 

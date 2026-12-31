@@ -50,11 +50,16 @@ Acceptance examples:
 The app and the public repository need:
 
 - The MPL-2.0 text, the library's copyright notices, and a line that says where to get the exact source, including our patches if there are any.
-- The licenses of OpenSSL (Apache-2.0), Asio (BSL-1.0), LZ4 (BSD-2-Clause) and the small third-party parts inside the library, for example the Unicode conversion code and `getopt`.
-- An entry for each in `ThirdParty/LICENSES.md` and in the software bill of materials.
+- The licenses of OpenSSL (Apache-2.0), Asio (BSL-1.0), LZ4 (BSD-2-Clause) and the small third-party parts inside the library and inside OpenSSL. The library's `getopt` and its code from Apple's network sample are not compiled into the runner.
+- An entry for each part in `ThirdParty/openvpn/LICENSES.md`, and for each pinned archive in the software bill of materials. The first build that contains the runner also puts that file, `licenses/` and `notices/` into the app, and `Scripts/verify-app-bundle.sh` then demands them, as it does for the other runner.
 - "OpenVPN" is a trademark. Zeo uses it only to name the protocol and the file type, and says that it is not affiliated.
 
-A lawyer has not read this. PRD #3 has the same open point for its LGPL parts.
+By reading, these licenses fit an app under MIT that is given to other people: none of them asks that Zeo's own code gets another license, and each part keeps its own. OpenSSL's Apache-2.0 does not go together with GPL-2.0-only code. No such code is in this runner, and the OpenConnect runner is a separate program without OpenSSL. A lawyer has not read this. PRD #3 has the same open point for its LGPL parts.
+
+Questions for the user, before the first release that contains the runner:
+
+1. **The library's source.** MPL-2.0 asks that whoever gets the app can also get the source of the library's files. Is a link to the library's own release page enough, or does every Zeo release also carry a copy of the pinned archive? Recommended: the copy, because the link can stop working and the duty stays with Zeo.
+2. **A lawyer.** Does one read the license lists of both runners before that release? Recommended: yes.
 
 ## Decisions for the user
 

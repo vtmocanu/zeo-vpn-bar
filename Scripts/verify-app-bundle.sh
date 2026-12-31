@@ -370,6 +370,22 @@ cmp -s "$repository_root/ThirdParty/LICENSES.md" "$bundled_licenses/LICENSES.md"
 diff -r "$repository_root/ThirdParty/licenses" "$bundled_licenses/licenses" >/dev/null \
     || fail 'bundled licence texts are missing or differ from ThirdParty/licenses'
 
+# The OpenVPN engine (PRD #125) is not finished, so no file of the app may
+# contain its library or the OpenSSL that only its runner links. Each of the two
+# has a text that names it. Scripts/build-openvpn.sh proves on every build of
+# the library that a program linked with it contains both texts.
+openvpn_search() {
+    local status=0
+    LC_ALL=C grep -r -a -l -F -- "$1" "$app" || status=$?
+    [[ "$status" -le 1 ]] || fail "the search for \"$1\" in the app failed"
+}
+[[ "$(openvpn_search SystemKeychainBackend)" == *"$app_executable"* ]] \
+    || fail 'the search for the OpenVPN library cannot read the app'
+for text in 'OpenVPN core' 'OpenSSL 3.'; do
+    found="$(openvpn_search "$text")"
+    [[ -z "$found" ]] || fail "the app contains a part of the unfinished OpenVPN engine: $found"
+done
+
 # The in-memory Keychain double lives in a test-only target; neither product
 # may carry it. Both carry the runner's CDHashes, compiled in from the
 # generated identity, in every slice. The ad hoc verifier's marker is the
