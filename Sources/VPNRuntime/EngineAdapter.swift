@@ -1,3 +1,4 @@
+import Foundation
 import PrivilegedIPC
 import VPNCore
 
@@ -92,6 +93,13 @@ public struct EngineDiagnostics: Equatable, Sendable {
     public static let empty = EngineDiagnostics([])
 }
 
+/// One yes of the user on its way to the helper. The same proposal can be
+/// answered twice, so its digest does not tell two of them apart.
+public struct NamesAnswerID: Hashable, Sendable {
+    private let value = UUID()
+    public init() {}
+}
+
 /// What an engine reported for one attempt. Fixed codes and validated values
 /// only: redacted bounded diagnostics, no secrets or profile fields, so an event
 /// cannot be routed by content.
@@ -111,6 +119,9 @@ public enum EngineEventKind: Equatable, Sendable {
     #if ZEOVPN_ROUTE_SLICE
     /// The helper's route report changed.
     case networkReported(EngineNetworkReport)
+    /// The latest report is from a status that was asked for after the answer
+    /// to this yes of the user.
+    case namesAnswerReported(NamesAnswerID)
     #endif
     case failed(EngineFailureReason)
 }
@@ -195,7 +206,7 @@ public protocol EngineSession: AnyObject, Sendable {
     func reconnect() async -> Bool
 
     /// Hands on the user's yes to the names that `digest` stands for.
-    func approveNames(_ digest: DNSProposalDigest) async -> EngineCallOutcome<DNSApproveResult>
+    func approveNames(_ digest: DNSProposalDigest, answer: NamesAnswerID) async -> EngineCallOutcome<DNSApproveResult>
 
     #if ZEOVPN_ROUTE_SLICE
     /// The latest route facts, without waiting.
@@ -206,7 +217,7 @@ public protocol EngineSession: AnyObject, Sendable {
 extension EngineSession {
     /// Sessions without an engine that can do it.
     public func reconnect() async -> Bool { false }
-    public func approveNames(_ digest: DNSProposalDigest) async -> EngineCallOutcome<DNSApproveResult> { .failed(.unavailable) }
+    public func approveNames(_ digest: DNSProposalDigest, answer: NamesAnswerID) async -> EngineCallOutcome<DNSApproveResult> { .failed(.unavailable) }
 }
 
 #if ZEOVPN_ROUTE_SLICE

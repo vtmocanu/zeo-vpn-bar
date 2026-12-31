@@ -180,18 +180,21 @@ public actor ServerKeyLooker {
         return await report(endpoint, sighting, until: deadline)
     }
 
-    /// Evaluating a chain can block and cannot be stopped, so it runs outside
-    /// this actor, and at the deadline or a cancel nobody waits for it. Until it
-    /// has ended there is no other look, so at most one can hang.
+    /// Evaluating a chain can block and cannot be stopped, so it runs on a
+    /// thread of its own, not on one of the few that all tasks share, and at the
+    /// deadline or a cancel nobody waits for it. Until it has ended there is no
+    /// other look, so at most one can hang.
     func report(
         _ endpoint: VPNEndpoint, _ sighting: ServerKeySighting, until deadline: ContinuousClock.Instant
     ) async -> Result<ServerKeyReport, ServerKeyLookFailure> {
         let (answers, answer) = AsyncStream.makeStream(of: Result<ServerKeyReport, ServerKeyLookFailure>.self)
         isEvaluating = true
-        Task.detached { [evaluate] in
+        Thread.detachNewThread { [evaluate] in
             let report = evaluate(endpoint, sighting)
-            await self.evaluationEnded()
-            answer.yield(report.map { .success($0) } ?? .failure(.unusableCertificate))
+            Task {
+                await self.evaluationEnded()
+                answer.yield(report.map { .success($0) } ?? .failure(.unusableCertificate))
+            }
         }
         let timer = Task {
             try await Task.sleep(until: deadline, clock: .continuous)

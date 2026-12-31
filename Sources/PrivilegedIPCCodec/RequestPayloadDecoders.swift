@@ -155,6 +155,8 @@ public enum RequestPayloadDecoders {
         }
         let excludedTexts = try texts("excludedRoutes"), includedTexts = try texts("includedRoutes")
         let nameTexts = try texts("extraDomains"), serverTexts = try texts("dnsServers")
+        guard case .bool(let usesNames)? = payload.member("usesGatewayNames"), case .bool(let usesRoutes)? = payload.member("usesGatewayRoutes")
+        else { throw CodecSemanticError(.invalidRequest) }
 
         let profileID = try requireProfileID(payload)
         let leaseID = try requireLeaseID(payload)
@@ -174,7 +176,8 @@ public enum RequestPayloadDecoders {
             return try EngineStartOpenVPNRequest(
                 profileID: profileID, leaseID: leaseID, capability: capability, attemptID: attemptID, server: server,
                 transport: transport, gatewayAddress: gateway, trustDigest: digest, excludedRoutes: excluded,
-                includedRoutes: included, extraDomains: names, dnsServers: servers, gateways: gateways)
+                includedRoutes: included, extraDomains: names, dnsServers: servers, gateways: gateways,
+                usesGatewayNames: usesNames, usesGatewayRoutes: usesRoutes)
         } catch { throw CodecSemanticError(.invalidArgument) }
     }
 

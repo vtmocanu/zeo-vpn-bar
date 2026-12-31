@@ -77,12 +77,16 @@ Then choose Check Again. On start, the new helper attempts to tear down the VPN 
 
 The Helper page in the main window shows "Paused", the popover shows "Helper: paused", `zeovpn status --json` reports `paused`, and `zeovpn helper install` ends refused (exit 5). Removing the helper pauses it first, and the paused mode is kept on disk with the helper's records, which removal does not delete. A helper registered again later starts in that mode, so it refuses new connections until someone resumes it: resuming is always an explicit step. Choose Resume Helper in the app, or run `zeovpn helper resume`; either one leaves the paused mode, and the helper then reads as ready. If the helper refuses because its records need manual recovery, the app says so and offers Check Again; see the message on the Helper page.
 
+## A VPN is listed under "Needs a newer version"
+
+A newer version of the app saved this VPN with a setting that this version does not know. The other VPNs work. This one cannot be connected or changed here, so that no setting is ignored, and its settings, certificate and saved sign-in stay as they are. Update the app to use it again. You can delete it here; the newer version then loses it too, with its saved sign-in, its checks and its approval of names. Restore from Backup clears its checks and turns its automatic reconnect off, as it does for every VPN. Certificate files that no VPN uses any more are not removed while such a VPN is listed.
+
 ## The window says "Your profiles need attention"
 
 A file that the app keeps on this Mac could not be used. The app does not replace a damaged file by itself. Each problem has its own block, and more than one can show at the same time:
 
 - **Profiles could not be read.** The app could not open the profile list, for example because of its permissions. Fix the cause named in the block, then choose Try Again.
-- **The profile list is damaged.** With a valid backup, Restore from Backup brings the profiles back and keeps a copy of the damaged file. Without one, only Export Diagnostic… is offered; the exported report has no secrets. A restore is refused while the saved checks cannot be read; the message says what to do.
+- **The profile list is damaged.** With a valid backup, Restore from Backup brings the profiles back and keeps a copy of the damaged file. Without one, only Export Diagnostic… is offered; the exported report has no secrets. A restore is refused while the saved checks cannot be read; the message says what to do. It removes the checks of every VPN first, so they are gone also when the restore then fails.
 - **Your profiles were saved by a newer version.** Update the app. Restore is not offered, and the file stays as it is.
 - **Cleanup records are damaged.** Until they are restored or discarded, profiles cannot be changed, deleted or connected, and Restore from Backup is not offered for a damaged profile list. Try Restore Cleanup Records first. Discard… loses pending deletions and helper lease records: saved credentials of deleted profiles may stay in the Keychain, and helper leases may stay until the helper is removed. If only the cleanup records are damaged, this block shows above the profile's page instead.
 
@@ -141,9 +145,13 @@ root, real-gateway and accessibility checks.
 
 macOS asks before an app may contact devices on your local network. Without that permission, a check of a local address may fail, for example with "Could not connect" or "The query could not be sent", the same as for a host that is not there. The app cannot tell the two apart. Look in System Settings, Privacy & Security, Local Network, and turn on Zeo VPN Bar.
 
+## A check of a VPN is skipped
+
+The row says why. "This VPN's tunnel is not ready" passes when the VPN has reconnected. "This version of the app sends no traffic through a VPN" stays: a normal build connects, but has no routes through the tunnel yet. "This VPN has no route to the address" means that the VPN's gateway did not send a route for it, that you switched the route off, or that another connected VPN holds it.
+
 ## The checks file is damaged
 
-The Checks page then shows no checks and runs none, and the file stays as it is. **Start Over** keeps a copy beside it, named `checks.corrupt-` and an ID, and begins with an empty list. It is not offered when the file was saved by a newer version, or when it is too large or not a plain file, because the app cannot know what is in it.
+The Checks page then shows no checks and runs none, and the file stays as it is. **Start Over** keeps a copy beside it, named `checks.corrupt-` and an ID, and begins with an empty list. One check that needs a newer version does not count as damage: it is kept, and the others run. Start Over is not offered when the whole file was saved by a newer version, or when it is too large or not a plain file, because the app cannot know what is in it.
 
 ## Automatic reconnect stopped
 

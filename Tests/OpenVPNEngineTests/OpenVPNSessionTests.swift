@@ -101,11 +101,17 @@ private struct World {
     let keychain = InMemoryCredentialBackend()
     let heard = Heard()
     let folder = TestFolders.run.appending(path: "openvpn-session-\(UUID().uuidString)")
+    let paths: ProfileStorePaths
     let store: ProfileStore
     let profile: VPNProfile
     let lease = LeaseID(), attempt = AttemptID()
     let session: OpenVPNSession
     let listener: Task<Void, Never>
+
+    /// The saved imports, as the app opens them.
+    var imports: OpenVPNProfiles {
+        OpenVPNProfiles(profiles: store, credentials: CredentialStore(backend: keychain), presence: OpenVPNPresence(paths: paths))
+    }
 
     init(
         _ change: (inout OpenVPNSettings) -> Void = { _ in }, needsPassphrase: Bool = false, policy: NetworkPolicy? = nil,
@@ -115,7 +121,8 @@ private struct World {
         shuffle: @escaping @Sendable ([OpenVPNSettings.Server]) -> [OpenVPNSettings.Server] = { $0 }
     ) async throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        store = ProfileStore(paths: ProfileStorePaths(baseDirectory: folder))
+        paths = ProfileStorePaths(baseDirectory: folder)
+        store = ProfileStore(paths: paths)
         try await store.load()
         let credentials = CredentialStore(backend: keychain)
         var settings = OpenVPNSettings(
@@ -123,7 +130,7 @@ private struct World {
             trust: .authority(certificate, mark: .extendedKeyUsage, name: nil))
         settings.clientCertificate = certificate
         change(&settings)
-        let added = try await OpenVPNProfiles(profiles: store, credentials: credentials).add(
+        let added = try await OpenVPNProfiles(profiles: store, credentials: credentials, presence: OpenVPNPresence(paths: paths)).add(
             ImportedOpenVPN(
                 settings: settings, certificate: nil, clientKey: SecretBytes(copying: Array("client key".utf8)),
                 clientKeyNeedsPassphrase: needsPassphrase, controlKey: nil),
@@ -452,8 +459,7 @@ struct OpenVPNSessionTests {
     /// The user edits the profile while the question is open.
     @Test func anAnswerForOtherSettingsStartsNothing() async throws {
         let world = try await askedWorld { _ in [IPAddressLiteral(rawValue: "192.0.2.1")].compactMap(\.self) }
-        try await OpenVPNProfiles(profiles: world.store, credentials: CredentialStore(backend: world.keychain))
-            .setUsername(#require(VPNUsername(rawValue: "user.b")), for: world.profile.id)
+        try await world.imports.setUsername(#require(VPNUsername(rawValue: "user.b")), for: world.profile.id)
         let delivery = try await world.session.submitChallengeResponse(answer("blue"))
         #expect(delivery == .accepted)
         #expect(await eventually { world.heard.kinds.last == .failed(.importUnusable) })
@@ -606,8 +612,7 @@ struct OpenVPNSessionTests {
             $0.username = VPNUsername(rawValue: "user.a")
         })
         guard case .ready(let old) = try await named.store.openVPNRecord(for: named.profile.id) else { throw CancellationError() }
-        try await OpenVPNProfiles(profiles: named.store, credentials: CredentialStore(backend: named.keychain))
-            .setUsername(#require(VPNUsername(rawValue: "user.b")), for: named.profile.id)
+        try await named.imports.setUsername(#require(VPNUsername(rawValue: "user.b")), for: named.profile.id)
         await named.start(CredentialBinding(openVPNSignIn: old.settings), entered: [OpenVPNAdapter.password: "p"])
         #expect(await eventually { named.heard.kinds == [.failed(.importUnusable)] })
         #expect(named.helper.starts.isEmpty)

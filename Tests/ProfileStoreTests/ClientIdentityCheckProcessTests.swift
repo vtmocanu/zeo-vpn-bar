@@ -306,8 +306,14 @@ struct ClientIdentityCheckMisbehaviourTests {
         let log = SpawnLog()
         let launcher = ClientIdentityCheckLauncher(executable: try Self.write("exec /bin/sleep 600", in: base),
                                                    timeout: .seconds(300)) { log.add($0) }
-        let running = Task.detached { _ = try check(launcher, Data([1])) }
-        while log.processIDs.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        let running = offPoolTask { _ = try check(launcher, Data([1])) }
+        defer { running.cancel() }
+        let limit = ContinuousClock.now + .seconds(60)
+        while log.processIDs.isEmpty, ContinuousClock.now < limit {
+            try Task.checkCancellation()
+            await pauseOffPool(milliseconds: 5)
+        }
+        try #require(!log.processIDs.isEmpty, "the child never started")
         running.cancel()
         await #expect(throws: CancellationError.self) { try await running.value }
         #expect(log.processIDs.allSatisfy(isGone))

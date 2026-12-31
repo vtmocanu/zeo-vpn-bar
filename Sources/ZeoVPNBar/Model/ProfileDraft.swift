@@ -32,6 +32,9 @@ struct ProfileDraft: Equatable, Sendable {
     var dnsServers: [IPAddressLiteral] = []
     /// What is typed in the field for one more server, until it is added.
     var newServer = ""
+    /// Whether this VPN asks for the routes, and answers the names, that its
+    /// gateway reports.
+    var usesGatewayRoutes = true, usesGatewayNames = true
 
     init(displayName: String = "", backend: VPNBackend = .openConnect, endpoints: [Endpoint] = [Endpoint()]) {
         self.displayName = displayName
@@ -52,6 +55,8 @@ struct ProfileDraft: Equatable, Sendable {
         addedRoutes = Set(profile.networkPolicyExtension?.includedRoutes ?? [])
         addedNames = Set(profile.networkPolicyExtension?.extraDomains ?? [])
         dnsServers = profile.networkPolicyExtension?.dnsServers ?? []
+        usesGatewayRoutes = profile.networkPolicyExtension?.usesGatewayRoutes ?? true
+        usesGatewayNames = profile.networkPolicyExtension?.usesGatewayNames ?? true
     }
 }
 

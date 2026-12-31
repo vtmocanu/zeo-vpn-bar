@@ -22,12 +22,28 @@ public enum ProfileStoreError: Error, Equatable, Sendable {
     case corruptOriginalUnretainable
     /// Upserting would exceed `VPNProfileContract.maximumProfiles`.
     case profileLimitExceeded
+    /// The profiles file would become larger than ``ProfileStore/load()``
+    /// reads. Nothing was written.
+    case profilesTooLarge
+    /// The cleanup records have no room for another one, with whatever its steps
+    /// may still have to say. Nothing was written.
+    case cleanupRecordsFull
     /// A profile with the same identity already exists in the catalog.
     case duplicateProfileID
     /// The referenced profile is not present in the catalog.
     case profileNotFound
+    /// A newer version of the app wrote the profile, with a part that is not
+    /// known here. It is kept as it is and cannot be used or changed.
+    case madeWithNewerVersion
     /// The stored profile is no longer the version the caller started from.
     case profileChanged
+    /// Another copy of the app wrote the profiles file after it was read, with
+    /// something that this version would lose. Nothing is written until the
+    /// file is read again, at the next start.
+    case profilesFileChanged
+    /// The same during a deletion, whose record could then not be taken back:
+    /// the next start finishes it, with what the other copy wrote.
+    case deletionNotTakenBack
     /// A low-level file operation failed; `code` is the captured `errno`.
     case ioFailure(code: Int32)
     /// Bytes written to disk did not decode back to the intended value.

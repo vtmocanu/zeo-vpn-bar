@@ -89,6 +89,13 @@ actor EngineRecorder: HelperEngineService {
     /// The report every status after a stop carries.
     private var stoppedNetwork: EngineNetworkReport?
     func setStoppedNetwork(_ report: EngineNetworkReport?) { stoppedNetwork = report }
+    /// The next status keeps the values it was asked with until it is let go.
+    private var holdsNextStatus = false
+    private var heldStatus: CheckedContinuation<Void, Never>?
+    var isHoldingStatus: Bool { heldStatus != nil }
+    func holdNextStatus() { holdsNextStatus = true }
+    func releaseStatus() { heldStatus?.resume(); heldStatus = nil }
+    func dnsApprove(_ request: consuming DNSApproveRequest) async -> EngineCallOutcome<DNSApproveResult> { .success(.starting) }
     #endif
     func failStart(_ failure: HelperFailure?) { startFailure = failure }
     func failStatus(_ failure: HelperFailure?) { statusFailure = failure }
@@ -117,6 +124,13 @@ actor EngineRecorder: HelperEngineService {
             stopStatusCount += 1
             return .success(try! EngineStatusResult(engineState: .stopping, interfaceName: nil, metadata: nil, exitReason: nil, diagnostics: []))
         }
+        #if ZEOVPN_ROUTE_SLICE
+        if !isStopped, holdsNextStatus, let old = scriptedStatus {
+            holdsNextStatus = false
+            await withCheckedContinuation { heldStatus = $0 }
+            return .success(old)
+        }
+        #endif
         if !isStopped, let scriptedStatus { return .success(scriptedStatus) }
         let metadata = try! EngineNetworkMetadata(
             ipv4: IPv4Assignment(address: IPAddressLiteral(rawValue: "192.0.2.2")!, netmask: IPAddressLiteral(rawValue: "255.255.255.255")!),

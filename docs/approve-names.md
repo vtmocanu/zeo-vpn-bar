@@ -21,7 +21,7 @@ The internal names of a company or school are usually only in its own phone book
    - **A DNS server, VPN server or key is not what you expect:** choose **Cancel** and ask them too, even if all names look right.
    - **You are not sure:** choose **Cancel**. Nothing breaks, and you can come back later.
 5. macOS asks you to confirm that it is you, with Touch ID, your Mac password or another way it offers. Zeo never sees your Mac password.
-6. Disconnect the VPN and connect it again. Zeo then tries to use the names. The VPN may ask you to sign in again.
+6. The names start at once if the connection allows it. If not, the page says why and what to do: reconnect the VPN, approve again, or disconnect another VPN that uses the same names. If you saved other routes, names or DNS servers for this VPN since it connected, the page says so instead: the next connection uses the new settings and may ask for another approval. A VPN that you reconnect may ask you to sign in again.
 7. Look at **Names resolved by this VPN** on its page. It says whether that worked, and what was left out and why. For example, another connected VPN can already use the same name.
 
 You can hardly tell from looking at them whether DNS servers and keys are right. The safe way is to ask the people who run the VPN to compare the list with theirs. Reach them in a way you already know, such as the phone number of your IT team, and not through a message that asked you to approve.
@@ -81,7 +81,7 @@ If you have not approved anything yet:
 ## If something is not as described
 
 - **There is no Review… button.** The VPN is not connected, it asks for no names, or you approved them already. The page shows what you approved. If the page says that the names or DNS servers changed while the VPN reconnected, disconnect the VPN and connect it again; then the button is there.
-- **You approved, and the names do not work.** Disconnect the VPN and connect it again. If that does not help, look at **Names resolved by this VPN** on its page: it says what was left out and why.
+- **You approved, and the names do not work.** Look at the VPN's page first: under **Names and DNS servers** it says what to do, and **Names resolved by this VPN** says what was left out and why. If the page says nothing about it, disconnect the VPN and connect it again.
 - **Zeo asks again although the names are the same.** The VPN probably used a server or key that you have not approved yet, or its list became shorter. Look for "New" in the list. If nothing is marked, the window says that all of it is in earlier approvals of yours, and you can approve it once more.
 - **You see "Your Mac account has no password".** macOS cannot confirm that it is you without one. Set one in System Settings, then try again.
 - **You used your own DNS setup for these names until now.** See [Replacing your own DNS setup](replacing-other-dns.md).

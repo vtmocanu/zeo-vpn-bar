@@ -90,6 +90,7 @@ final class ProfileEditor {
     private var savedAddedNames: Set<DNSDomain> = []
     private var savedServers: [IPAddressLiteral] = []
     private var savedAddedRoutes: Set<IPPrefix> = []
+    private var savedGatewaySwitches = [true, true]
     @ObservationIgnored private var discarded = false
     /// Ends the store call that checks a certificate file, while one runs.
     @ObservationIgnored private var cancelCertificateCheck: (() -> Void)?
@@ -97,7 +98,7 @@ final class ProfileEditor {
     /// these IDs. The store's unsavedImports protects them until restart,
     /// when the on-disk catalog and startup sweep decide their ownership.
     @ObservationIgnored private var uncertainImports: Set<ClientIdentityID> = []
-    @ObservationIgnored private let model: AppModel
+    @ObservationIgnored let model: AppModel
     /// Then an OpenVPN profile comes only from a file.
     var importsOpenVPN: Bool { model.importsOpenVPN }
     /// What the import of the edited profile holds. Only a new file changes it.
@@ -143,6 +144,7 @@ final class ProfileEditor {
         savedAddedRoutes = draft.addedRoutes
         savedAddedNames = draft.addedNames
         savedServers = draft.dnsServers
+        savedGatewaySwitches = gatewaySwitches
         baseline = Fields(draft: draft, reconnectAutomatically: reconnectAutomatically, menuBarLabel: menuBarLabelText)
         model.openEditors.removeAll { $0.editor == nil }
         model.openEditors.append(OpenEditor(editor: self))
@@ -153,6 +155,12 @@ final class ProfileEditor {
     func mayWrite(_ id: ProfileID) -> Bool {
         guard !discarded || saving else { return false }
         return mode == .edit(id) || mode == .create && saving
+    }
+
+    /// The saved profile; nil until a new one was saved.
+    var profileID: ProfileID? {
+        if case .edit(let id) = mode { return id }
+        return nil
     }
 
     private struct Fields: Equatable {
@@ -291,16 +299,31 @@ final class ProfileEditor {
               LeftOutRoutesDisplay.isAvailable || !savedLeftOutRoutes.isEmpty || !draft.leftOutRoutes.isEmpty
               || !savedAddedRoutes.isEmpty || !draft.addedRoutes.isEmpty
               || !savedAddedNames.isEmpty || !draft.addedNames.isEmpty || !savedServers.isEmpty || !draft.dnsServers.isEmpty
-        else { return [.general, .signInAndTrust] }
-        return [.general, .signInAndTrust, .routes]
+              || (savedGatewaySwitches + gatewaySwitches).contains(false)
+        else { return [.general, .signInAndTrust, .checks] }
+        return [.general, .signInAndTrust, .routes, .checks]
+    }
+
+    private var gatewaySwitches: [Bool] { [draft.usesGatewayRoutes, draft.usesGatewayNames] }
+
+    /// Shown where it has an effect, or where it is off.
+    func showsGatewaySwitch(isOn: Bool) -> Bool { LeftOutRoutesDisplay.isAvailable || !isOn }
+
+    var usesGatewayRoutes: Bool {
+        get { draft.usesGatewayRoutes }
+        set { edit(nil) { $0.usesGatewayRoutes = newValue } }
+    }
+
+    var usesGatewayNames: Bool {
+        get { draft.usesGatewayNames }
+        set { edit(nil) { $0.usesGatewayNames = newValue } }
     }
 
     var routesDisplay: LeftOutRoutesDisplay {
         var reported: ReportedNetwork?
         if case .edit(let id) = mode { reported = model.reportedNetworks[id] }
-        // The servers this profile will use are the ones that need a route.
-        if !draft.dnsServers.isEmpty, let last = reported { reported = .init(routes: last.routes, dnsServers: draft.dnsServers) }
-        return .init(reported: reported, shown: savedLeftOutRoutes, leftOut: draft.leftOutRoutes, added: draft.addedRoutes)
+        return .init(reported: reported, shown: savedLeftOutRoutes, leftOut: draft.leftOutRoutes, added: draft.addedRoutes,
+                     servers: draft.dnsServers, usesGatewayRoutes: draft.usesGatewayRoutes, usesDNS: draft.usesGatewayNames || !draft.addedNames.isEmpty)
     }
 
     func setCarried(_ carried: Bool, _ route: IPPrefix) {
@@ -897,6 +920,7 @@ final class ProfileEditor {
             savedAddedRoutes = draft.addedRoutes
             savedAddedNames = draft.addedNames
             savedServers = draft.dnsServers
+            savedGatewaySwitches = gatewaySwitches
             let unused = importedIdentities
             importedIdentities.removeAll()
             for identity in unused { await discardImport(identity) }

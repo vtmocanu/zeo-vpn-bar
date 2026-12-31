@@ -119,6 +119,7 @@ public final class InMemoryCredentialBackend: CredentialBackend, @unchecked Send
     }
 
     public func deleteAll(forProfile profileID: ProfileID) throws -> Int {
+        lock.withLock { beforeNext.removeValue(forKey: .delete) }?()
         lock.lock()
         defer { lock.unlock() }
         log.append(.deleteAll(profile: profileID.rawValue))
@@ -151,7 +152,7 @@ public final class InMemoryCredentialBackend: CredentialBackend, @unchecked Send
         writeFailure = status
     }
 
-    /// Runs once, before the next item is added or deleted, while other calls
+    /// Runs once, before the next item or profile is added or deleted, while other calls
     /// go on.
     public func setBeforeNext(_ change: Change, _ body: @escaping @Sendable () -> Void) {
         lock.lock()

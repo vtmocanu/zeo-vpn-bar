@@ -78,7 +78,7 @@ let package = Package(
             name: "ZeoVPNAccessibilityLane",
             dependencies: [
                 "ZeoVPNBarUI", "VPNCore", "VPNRuntime", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport",
-                "PrivilegedIPC", "AppControl",
+                "PrivilegedIPC", "AppControl", "OpenConnectEngine",
             ],
             path: "Tests/AccessibilityLane"
         ),
@@ -240,7 +240,7 @@ let package = Package(
             dependencies: ["VPNCore"]
         ),
         .testTarget(name: "OpenVPNImportTests", dependencies: ["TestFolders", "OpenVPNImport", "VPNCore"]),
-        .testTarget(name: "LocalChecksTests", dependencies: ["LocalChecks", "VPNCore"]),
+        .testTarget(name: "LocalChecksTests", dependencies: ["TestFolders", "LocalChecks", "VPNCore"]),
         .testTarget(
             name: "PrivilegedIPCTests",
             dependencies: ["TestFolders", "PrivilegedIPC"]

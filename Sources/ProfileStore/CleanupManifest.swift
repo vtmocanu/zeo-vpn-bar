@@ -122,6 +122,16 @@ struct CleanupManifest: Equatable {
         entries.removeAll { $0.profileID == profileID }
     }
 
+    /// With the longest status in every step: as large as the updates of the
+    /// steps can make it.
+    var atItsLargest: CleanupManifest {
+        var largest = self
+        for index in entries.indices {
+            largest.entries[index].steps = entries[index].steps.map { $0.withStatus(.failed(retryable: false, code: .min)) }
+        }
+        return largest
+    }
+
     var pending: [CleanupEntry] {
         entries.filter { entry in entry.steps.contains(where: \.isPending) }
     }

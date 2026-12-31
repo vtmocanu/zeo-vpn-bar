@@ -279,7 +279,7 @@ struct AppControlActionTests {
         try server.start()
         defer { _ = server.stop(timeout: 1, waitingFor: .followers) }
         let seen = LockedValue<[String]>([])
-        let call = Task.detached { () throws -> ControlActionResult in
+        let call = offPoolTask { () throws -> ControlActionResult in
             try ControlSocketClient(location: location, answerTimeoutSeconds: 60).action(.connect, profile: "Profile A") { state in
                 seen.mutate { $0.append(state.state) }
             }

@@ -23,7 +23,8 @@ struct ProfileDetailView: View {
         var display = ConnectionDetailsDisplay(details)
         #if ZEOVPN_ROUTE_SLICE
         display.cards = details.network.map {
-            RouteCardsDisplay($0, metadata: details.metadata, shared: model.sharedAddresses(of: profile.id), profileNames: profileNames)
+            RouteCardsDisplay($0, metadata: details.metadata, shared: model.sharedAddresses(of: profile.id),
+                              largeShare: model.largeShare(of: profile.id)?.text, profileNames: profileNames)
         }
         #endif
         return display
@@ -64,6 +65,7 @@ struct ProfileDetailView: View {
                 .id(profile.id)
             }
             #endif
+            if let warning = model.noRouteWarning(for: profile) { CertificateWarningView(warning: warning) }
             PopupSwitch(model: model, profileID: profile.id).id(profile.id)
             if let details {
                 let display = display(of: details)
@@ -89,6 +91,15 @@ struct ProfileDetailView: View {
                 EndedRouteView(ended: EndedRouteDisplay(ended, profileNames: profileNames))
             }
             #endif
+            if let checks = model.checks, checks.profiles.contains(profile.id) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Checks")
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                    CheckListView(model: checks, scope: .profile(profile.id))
+                    CheckNote("To add or change checks, edit this VPN and open Checks.")
+                }
+            }
             CredentialsSection(model: model, profileID: profile.id)
             Button("Delete…", role: .destructive) { confirmingDelete = true }
                 .disabled(model.profileEditingBlock != nil)
@@ -97,6 +108,7 @@ struct ProfileDetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         #if ZEOVPN_ROUTE_SLICE
         .task(id: NamesApprovalMoment(profileID: profile.id, state: state, dns: details?.network?.dns, hold: details?.network?.dnsHold, proposal: details?.network?.dnsProposal,
+                                        start: model.namesApprovals[profile.id]?.reconnect.flatMap { model.namesStart($0, for: profile.id) },
                                         isCleanedUp: model.connectionDetails[profile.id]?.endedNetwork?.cleanupConfirmed)) {
             await model.reloadNamesApproval(profile.id)
         }
@@ -106,7 +118,7 @@ struct ProfileDetailView: View {
                 .modifier(QuitQuestionSheet(model: model))
         }
         .sheet(item: $keyReview) { review in
-            ServerKeyReviewView(review: review, editProfile: onEdit)
+            ServerKeyReviewView(review: review, onClose: { keyReview = nil }, editProfile: onEdit)
                 .modifier(QuitQuestionSheet(model: model))
         }
         .confirmationDialog(
@@ -115,7 +127,7 @@ struct ProfileDetailView: View {
             Button("Delete Profile", role: .destructive) { Task { await model.deleteProfile(profile.id) } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Any connection is stopped, then its saved credentials, client certificate copy and helper lease are cleaned up. If a cleanup step fails, the profile stays under Pending deletion until it finishes. This cannot be undone.")
+            Text("Any connection is stopped, then its saved credentials, client certificate copy and helper lease are cleaned up. If a cleanup step fails, the profile stays under Pending deletion until it finishes. The profile's checks are deleted too. This cannot be undone.")
         }
     }
 
@@ -177,6 +189,8 @@ private struct NamesApprovalMoment: Equatable {
     let dns: EngineNetworkReport.DNSState?
     let hold: EngineNetworkReport.DNSHold?
     let proposal: DNSProposalDigest?
+    /// How the names of the last yes go on.
+    let start: NamesStart?
     let isCleanedUp: Bool?
 }
 #endif

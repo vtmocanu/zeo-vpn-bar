@@ -16,6 +16,8 @@ enum UIMessage: Equatable, Sendable {
     case localPreferences(LocalPreferencesError)
     /// The profiles were not restored.
     case checksNotCleared(CheckClearingError)
+    /// The profiles were not restored, but their checks are gone.
+    indirect case checksWereCleared(UIMessage)
     /// The profile itself was saved.
     indirect case reconnectOptionNotSaved(UIMessage)
     /// The profile itself was saved; the option can be on disk or not.
@@ -49,6 +51,8 @@ enum UIMessage: Equatable, Sendable {
     case signInInterrupted(partlySent: Bool)
     case connectUnavailable(ConnectUnavailableReason)
     case profileEditingBlocked(ProfileEditingBlock)
+    /// Another copy changed the profiles during a deletion that stays recorded.
+    case deletionFinishesLater(name: String?)
     case unexpected
 
     var text: String {
@@ -59,6 +63,8 @@ enum UIMessage: Equatable, Sendable {
         case .clientIdentity(let error): return UIText.clientIdentity(error)
         case .localPreferences(let error): return UIText.localPreferences(error)
         case .checksNotCleared(let error): return UIText.checksNotCleared(error)
+        case .checksWereCleared(let reason):
+            return UIText.restoreFailure(reason) + " The checks of your VPNs were removed and do not come back."
         case .reconnectOptionNotSaved(let reason):
             return "The profile was saved, but the automatic reconnect option was not. " + reason.text
         case .reconnectOptionUnconfirmed(let reason):
@@ -103,6 +109,7 @@ enum UIMessage: Equatable, Sendable {
         case .secretTooLong: return "That entry is too long. Nothing was sent."
         case .connectUnavailable(let reason): return reason.text
         case .profileEditingBlocked(let block): return block.text
+        case .deletionFinishesLater(let name): return UIText.deletionFinishesLater(name)
         case .unexpected: return "The action failed unexpectedly."
         }
     }
@@ -169,8 +176,21 @@ enum UIText {
         case .unreadable: return refused + "cannot be read. Choose Start Over on the Checks page, then restore again."
         case .blocked: return refused + "cannot be opened. Make sure that the checks file is a normal file this app may read, then restore again."
         case .newerVersion: return refused + "were written by a newer version of the app. Restore with that version."
-        case .notConfirmed: return refused + "could not be changed. Restore again."
+        case .notConfirmed:
+            return "The profiles were not restored, because Zeo could not confirm that the checks of your VPNs were removed. Restore again."
         case .alreadyRestoring: return "The profiles are being restored already."
+        }
+    }
+
+    /// Why a restore failed after it had removed the VPNs' checks: the usual
+    /// text of a settings file error says that nothing was changed.
+    static func restoreFailure(_ reason: UIMessage) -> String {
+        let refused = "The profiles were not restored, because "
+        switch reason {
+        case .localPreferences(.newerVersion):
+            return refused + "a newer version of Zeo VPN Bar wrote this Mac's settings file. Update the app and restore again."
+        case .localPreferences(.tooLarge): return refused + "this Mac's settings file would become too large."
+        default: return reason.text
         }
     }
 
@@ -249,6 +269,12 @@ enum UIText {
         }
     }
 
+    static func deletionFinishesLater(_ name: String?) -> String {
+        let vpn = name.map { "“\(DisplayText.sanitize($0))”" } ?? "this VPN"
+        return "Another copy of Zeo changed your profiles during the deletion. Zeo finishes deleting \(vpn) at the next start. "
+            + "A change that the other copy made to it meanwhile is deleted too."
+    }
+
     static func profileStore(_ error: ProfileStoreError) -> String {
         switch error {
         case .notLoaded: return "Profile storage has not loaded."
@@ -258,9 +284,18 @@ enum UIText {
         case .backupUnavailable: return "No valid backup is available."
         case .corruptOriginalUnretainable: return "The damaged file cannot be kept safely, so it was not replaced."
         case .profileLimitExceeded: return "The maximum number of profiles is reached."
+        case .profilesTooLarge:
+            return "Nothing was saved, because the file with your VPNs would become too large for Zeo to open again. "
+                + "Remove routes, names or servers from a VPN, or delete a VPN you no longer need, then try again."
+        case .cleanupRecordsFull:
+            return "Nothing was changed, because the cleanup of too many deleted VPNs has not finished. "
+                + "Quit Zeo and open it again, so that it can finish them, then try again."
         case .duplicateProfileID: return "A profile with this identity already exists."
         case .profileNotFound: return "The profile no longer exists."
+        case .madeWithNewerVersion: return "This VPN was made with a newer version of Zeo. This version cannot use it, and keeps it as it is."
         case .profileChanged: return "The profile was changed meanwhile, so nothing was saved."
+        case .profilesFileChanged: return "Another copy of Zeo changed your profiles, so nothing was saved. Quit Zeo and open it again."
+        case .deletionNotTakenBack: return deletionFinishesLater(nil)
         case .ioFailure(let code): return "A file operation failed (error \(code))."
         case .writeVerificationFailed: return "The saved file could not be verified."
         case .writeOutcomeUnknown: return "A file operation failed, and Zeo cannot tell whether the change was stored. Try again."

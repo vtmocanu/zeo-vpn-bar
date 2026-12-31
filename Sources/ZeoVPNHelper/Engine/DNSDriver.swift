@@ -172,6 +172,7 @@ final class DNSDriverControl: @unchecked Sendable {
     private var pendingReconnect: Bool?
     /// The approval changed and is to be read again now.
     private var pendingCheck = false
+    private var takenBackValue = false
     /// The fenced driver finished its own cleanup attempt.
     private var driverDone = false
     /// A supervisor-side claim is in progress.
@@ -234,6 +235,18 @@ final class DNSDriverControl: @unchecked Sendable {
             condition.broadcast()
         }
     }
+
+    /// The user took back what this driver publishes. That holds for good:
+    /// the same names approved again are for another driver.
+    func takeBack() {
+        condition.withLock {
+            takenBackValue = true
+            pendingCheck = true
+            condition.broadcast()
+        }
+    }
+
+    var isTakenBack: Bool { condition.withLock { takenBackValue } }
 
     func takeApprovalCheck() -> Bool {
         condition.withLock {
@@ -399,7 +412,7 @@ final class DNSDriver: @unchecked Sendable {
     private var routeLossPending = false
     /// Test seam: driver steps taken, to prove an idle driver does not spin.
     private(set) var steps = 0
-    /// Test seam: every label the driver publishes, on its thread.
+    /// Every label the driver publishes, on its thread. Set before it runs.
     var onLabel: (@Sendable (ResolverLifecycle.Label) -> Void)?
     /// Test seam: runs after a poll's evidence is collected, before the
     /// authorization is re-read for it.
@@ -577,7 +590,8 @@ final class DNSDriver: @unchecked Sendable {
     /// the driver's thread only, the one that can replace the authorization.
     private func authorized() -> Bool {
         let bound = authorization
-        guard let standing = bound.current(fixture: dependencies.readActivation, approvals: dependencies.readApprovals,
+        guard !(bound.isPilot && control.isTakenBack),
+              let standing = bound.current(fixture: dependencies.readActivation, approvals: dependencies.readApprovals,
                                            now: dependencies.wallNow, at: dependencies.now) else { return false }
         if standing != bound { labelLock.withLock { authorizationValue = standing } }
         return true

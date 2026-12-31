@@ -109,6 +109,6 @@ enum SetupChoice: CaseIterable, Sendable {
 extension AppModel {
     var showsSetup: Bool {
         SetupDisplay.applies(storeStatus: storeStatus, cleanupInRecovery: manifestInRecovery, settled: settledSidebar,
-                             profiles: profiles.count, pendingDeletions: pendingDeletions.count)
+                             profiles: profiles.count + newerProfiles.count, pendingDeletions: pendingDeletions.count)
     }
 }

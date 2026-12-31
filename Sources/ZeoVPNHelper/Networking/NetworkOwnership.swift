@@ -118,6 +118,13 @@ final class NetworkOwnership: @unchecked Sendable {
             adopt(shared: cross.sharedProtections, new: cross.newProtections)
         }
 
+        /// Host routes for DNS servers that the connected attempt added after
+        /// its connect.
+        mutating func addDNSServerRoutes(_ routes: [RouteRequest], leaseID: LeaseID, attemptID: AttemptID) {
+            guard lease(leaseID)?.attemptID == attemptID else { return }
+            view.tunnelRoutes += routes.map { .init(owner: leaseID, route: $0, dnsServer: true) }
+        }
+
         /// A connect apply that succeeded but whose publication was refused
         /// (a stop, an outcome or the deadline at that boundary): its
         /// verified tunnel routes, re-points and protections are tracked, so

@@ -124,6 +124,9 @@ public struct DNSApproveRequest: ~Copyable, Sendable {
 public enum DNSApproveResult: String, CaseIterable, Sendable {
     /// Kept. Names that are not in use yet come with the next connection.
     case nextConnection
+    /// Kept, and the names are being put in place in this connection. No
+    /// promise: the report's `dnsStarting` and `dnsLastStart` say how it goes.
+    case starting
     /// Another proposal waits by now. Nothing was approved.
     case changed
     /// Nothing waits any more. Nothing was approved.

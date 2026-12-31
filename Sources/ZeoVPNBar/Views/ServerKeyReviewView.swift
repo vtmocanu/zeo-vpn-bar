@@ -3,8 +3,8 @@ import SwiftUI
 /// Shows the old and the new key of a server. Return never approves.
 struct ServerKeyReviewView: View {
     let review: ServerKeyReview
+    let onClose: () -> Void
     let editProfile: () -> Void
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -29,7 +29,7 @@ struct ServerKeyReviewView: View {
                     .keyboardShortcut(.defaultAction)
                     .disabled(review.phase == .saving)
                 if review.canApprove {
-                    Button("Trust and Connect") { Task { if await review.approve() { dismiss() } } }
+                    Button("Trust and Connect") { Task { if await review.approve() { onClose() } } }
                 } else if offersEdit {
                     Button("Edit Profile") { close(); editProfile() }
                 }
@@ -55,7 +55,7 @@ struct ServerKeyReviewView: View {
 
     private func close() {
         review.cancel()
-        dismiss()
+        onClose()
     }
 
     @ViewBuilder

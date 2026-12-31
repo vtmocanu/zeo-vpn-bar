@@ -20,6 +20,7 @@ private final class RecordingEngineService: HelperEngineService, @unchecked Send
 
     private let lock = NSLock()
     private var log: [Call] = []
+    private var switches: [[Bool]] = []
     private let capability: [UInt8]
 
     init(capability: [UInt8]) {
@@ -27,6 +28,8 @@ private final class RecordingEngineService: HelperEngineService, @unchecked Send
     }
 
     var calls: [Call] { lock.withLock { log } }
+    /// Names and routes of the gateway, of each OpenVPN start.
+    var gatewaySwitches: [[Bool]] { lock.withLock { switches } }
 
     private func record(_ call: Call) {
         lock.withLock { log.append(call) }
@@ -43,6 +46,8 @@ private final class RecordingEngineService: HelperEngineService, @unchecked Send
     ) async -> EngineCallOutcome<EngineStartOpenVPNResult> {
         let matches = request.withCapabilityBytes { $0.elementsEqual(capability) }
         record(Call(operation: .engineStartOpenVPN, profileID: request.profileID, leaseID: request.leaseID, attemptID: request.attemptID, capabilityMatches: matches))
+        let used = [request.usesGatewayNames, request.usesGatewayRoutes]
+        lock.withLock { switches.append(used) }
         return .success(try! EngineStartOpenVPNResult(engineState: .starting, number: [UInt8](repeating: 1, count: 32)))
     }
 
@@ -133,6 +138,20 @@ struct EngineLeaseHandleTests {
         #expect(service.calls == [.init(
             operation: .engineStartOpenVPN, profileID: handle.profileID, leaseID: handle.leaseID, attemptID: handle.attemptID,
             capabilityMatches: true)])
+    }
+
+    @Test("an OpenVPN start says which of the server's names and routes the user wants, and both without a policy")
+    func anOpenVPNStartCarriesTheGatewaySwitches() async throws {
+        let service = RecordingEngineService(capability: bytes)
+        let handle = EngineLeaseHandle(
+            profileID: ProfileID(), leaseID: LeaseID(), attemptID: AttemptID(), capability: try LeaseCapability(copying: bytes), service: service)
+        var parameters = try openVPNParameters()
+        _ = await handle.startOpenVPN(parameters, channel: .nullDevice)
+        parameters.policy = try NetworkPolicy(excludedRoutes: [], usesGatewayRoutes: false)
+        _ = await handle.startOpenVPN(parameters, channel: .nullDevice)
+        parameters.policy = try NetworkPolicy(excludedRoutes: [], usesGatewayNames: false)
+        _ = await handle.startOpenVPN(parameters, channel: .nullDevice)
+        #expect(service.gatewaySwitches == [[true, true], [true, false], [false, true]])
     }
 
     @Test

@@ -6,6 +6,14 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Added
 
+- In builds with routes: the popover and a VPN's page say when the VPN has routes for 5% or more of all public IPv4 addresses. See [Usage](docs/usage.md).
+- In builds with routes: two switches in the Routes and DNS tab, so that a VPN uses only your own routes, or only your own names, and not what it reports. An earlier version of the app cannot read a profile with one of them off. See [Usage](docs/usage.md).
+- In builds with routes: checks of a VPN, sent only through its tunnel. You add them in the profile's editor; they run after the VPN connects and on their schedule, show on the profile's page and on the Checks page, and are skipped while the VPN is down. In other builds they are always skipped, with that reason. See [Checks](docs/usage.md#checks).
+- A check that a newer version of Zeo made is kept as it is, and the other checks run. Before, one such check stopped all of them and refused Restore from Backup. See [Checks](docs/usage.md#checks).
+- Checks can run every minute, which is now what a new check starts with; checks you already have keep their schedule. The Checks page shows one result for each VPN and for this Mac. See [Checks](docs/usage.md#checks).
+- A check for this Mac that asks for a web page and shows the status of the answer: "Website answers". It follows no redirect, sends no request through a proxy, and sends no cookies or sign-in. See [Website answers](docs/usage.md#website-answers).
+- From this version on, a profile with a setting that only a newer version knows no longer makes all profiles unreadable. It is listed under "Needs a newer version", kept as it is and not connected, and the other VPNs work. See [Troubleshooting](docs/troubleshooting.md).
+- In builds with routes: when you approve the names of a connected VPN, they start at once if the connection allows it. If not, the VPN's page says so, and Zeo tries again when you reconnect. See [Usage](docs/usage.md).
 - In builds with routes: names and DNS servers of your own for an OpenConnect profile, in the Routes and DNS tab of the editor. They need the approval of the VPN's DNS. See [Usage](docs/usage.md).
 - The sign-in questions in the main window take the keyboard. On a very busy Mac, a VPN server's own question can still appear without the cursor; click its first field then. Return submits a password or passphrase; in a VPN server's own question it goes to the next empty field, and Submit sends the answers.
 - In builds with routes: up to 64 routes of your own for an OpenConnect profile, below the switches of the Routes and DNS tab. If any profile has one, a version of the app that cannot read added routes can read none of your profiles, so remove all added routes before you go back to such a version. See [Usage](docs/usage.md).
