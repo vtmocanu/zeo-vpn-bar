@@ -139,7 +139,12 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
         }
         if isAvailable, !usesGatewayRoutes {
             let left = added.filter { route in !off.contains { $0.contains(route) } }
-            if RouteOverlap.leavesNoRoute(added: added, leftOut: leftOut) {
+            #if ZEOVPN_ROUTE_SLICE
+            let hasNone = RouteOverlap.leavesNoRoute(added: added, leftOut: leftOut)
+            #else
+            let hasNone = left.isEmpty
+            #endif
+            if hasNone {
                 warnings.append(Self.noRoute)
             } else if usesDNS {
                 for server in servers where !Self.addresses(for: server).allSatisfy({ address in left.contains { $0.contains(address) } }) {

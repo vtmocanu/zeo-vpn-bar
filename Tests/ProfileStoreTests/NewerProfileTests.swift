@@ -347,7 +347,8 @@ struct NewerProfileTests {
     func editsOfOthers() async throws {
         let kept = try Kept()
         let store = try await kept.open()
-        let a = try #require(await store.profile(id: #require(ProfileID(rawValue: Fixtures.idA))))
+        let idA = try #require(ProfileID(rawValue: Fixtures.idA))
+        let a = try #require(await store.profile(id: idA))
         func order() throws -> [String] {
             let text = String(decoding: try kept.files.readProfiles(), as: UTF8.self)
             return ["Profile A2", "Profile A", "Profile B", "Profile C", "Profile D"]
