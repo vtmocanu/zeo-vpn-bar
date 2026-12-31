@@ -361,8 +361,8 @@ struct RouteSliceApplyTests {
         #expect(!routes.operations.contains(.add(protection)))
     }
 
-    @Test("an unknown read, an exhausted deadline or a stop during apply end the attempt before it is up")
-    func refusalsDeadlineAndStop() async throws {
+    @Test("an unknown read or a stop during apply ends the attempt before it is up")
+    func refusalsAndStop() async throws {
         let unknown = try routedFixture()
         unknown.harness.snapshot.lans = nil
         let (first, _) = try await startSlice(unknown, metadata: try routedMetadata())
@@ -927,8 +927,24 @@ struct RouteSliceScopedDNSTests {
     func configured() async throws {
         let rig = try DNSFixture()
         try rig.activate()
-        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        // What the app would have been told at each write.
+        let fixture = rig.fixture, lease = try fixture.lease(profileA, 1)
+        let guards = Locked<[EngineState?]>([]), resolvers = Locked<[EngineState?]>([])
+        let chained = rig.table.onWrite
+        rig.table.onWrite = {
+            chained?()
+            guards.set(guards.value + [sliceStatus(fixture, lease)?.engineState])
+        }
+        rig.onSession = { $0.onAdd = { resolvers.set(resolvers.value + [sliceStatus(fixture, lease)?.engineState]) } }
+        guard case .success = fixture.supervisor.start(try startRequest(lease, profile: profileA, attempt: attempt(1)),
+                                                       connection: fixture.connection, routeSlice: true) else { Issue.record("refused"); return }
+        let runner = try #require(await fixture.launchedRunner())
+        _ = await eventually { runner.sentCommands.contains("tunnelStart") }
+        runner.push(.tlsConnected)
+        runner.push(.up(pushed))
         #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        #expect(guards.value.count == 1 && resolvers.value.count == 1)
+        #expect(!(guards.value + resolvers.value).contains { $0 == nil || $0 == .up })
         // M3 D5: the status names the published plan.
         let plan = rig.status(lease)?.network?.dnsPlan
         #expect(plan?.servers.map(\.rawValue) == ["198.51.100.53"] && plan?.matchDomainCount == 1 && plan?.skippedServers == [])

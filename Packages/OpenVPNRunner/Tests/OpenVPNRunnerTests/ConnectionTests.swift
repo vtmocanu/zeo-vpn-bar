@@ -348,7 +348,7 @@ final class ConnectionTests {
         let fingerprint = try keys.fingerprint("\(certificate).crt")
         let marked = try Client(keys, server) { $0.trust = .fingerprints([fingerprint], mark: .extendedKeyUsage) }
         defer { marked.finish() }
-        #expect((marked.waitForConnection() != nil) == connects)
+        if connects { #expect(marked.waitForConnection() != nil) } else { #expect(marked.waitForEnd() == .serverCertificate) }
         // The fingerprint itself is right: without the mark both connect.
         let plain = try Client(keys, server) { $0.trust = .fingerprints([fingerprint], mark: nil) }
         defer { plain.finish() }

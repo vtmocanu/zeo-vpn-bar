@@ -150,7 +150,12 @@ import VPNCore
         case "number": try OpenVPNChannel.greet(greeting(8), on: pair.runner, until: soon)
         case "lease": try OpenVPNChannel.greet(greeting(lease: LeaseID()), on: pair.runner, until: soon)
         case "attempt": try OpenVPNChannel.greet(greeting(attempt: AttemptID()), on: pair.runner, until: soon)
-        default: pair.write([0, 0, 0, 9] + Array(repeating: 7, count: OpenVPNGreeting.byteCount - 4), to: pair.runner)
+        default:
+            var bytes: [UInt8] = []
+            try greeting().write { bytes = Array($0) }
+            let other: [UInt8] = [0, 0, 0, 9]
+            try #require(Array(bytes.prefix(4)) != other)
+            pair.write(other + bytes.dropFirst(4), to: pair.runner)
         }
         #expect(await sent == .wrongGreeting)
         #expect(pair.waiting(at: pair.runner) == 0)
@@ -187,13 +192,18 @@ import VPNCore
     @Test func aSilentRunnerEndsAtTheTimeLimitAndOneThatLeavesAtOnce() async throws {
         let pair = try Pair()
         let record = try record()
-        // A part of a greeting does not start the time again.
-        pair.write([0, 0, 0, 2], to: pair.runner)
-        let silent = await failure {
+        // A part of a greeting does not start the time again: that would end
+        // after 6.5 seconds.
+        let begin = ContinuousClock.now
+        async let silent = failure {
             try OpenVPNChannel.start(
-                message(record), on: pair.app, expecting: greeting(), until: .now + .milliseconds(200), isCurrent: { true })
+                message(record), on: pair.app, expecting: greeting(), until: begin + .seconds(4), isCurrent: { true })
         }
-        #expect(silent == .timedOut)
+        try await Task.sleep(until: begin + .milliseconds(2_500))
+        pair.write([0, 0, 0, 2], to: pair.runner)
+        #expect(await silent == .timedOut)
+        let took = ContinuousClock.now - begin
+        #expect(took >= .seconds(4) && took < .seconds(6))
         pair.hangUp(pair.runner)
         let gone = await failure {
             try OpenVPNChannel.start(message(record), on: pair.app, expecting: greeting(), until: soon, isCurrent: { true })
@@ -316,6 +326,14 @@ import VPNCore
         let arrived = cookie.withUnsafeBytes { String(decoding: $0, as: UTF8.self) }
         #expect(arrived == longest)
         #expect(throws: OpenVPNChannelError.closed) { _ = try OpenVPNChannel.receiveQuestion(from: ends[0], until: soon) }
+    }
+
+    @Test func aQuestionWithoutAWordOrOverTheLimitIsRefused() async throws {
+        for (count, reason) in [(0, OpenVPNChannelError.malformed), (OpenVPNQuestion.maximumBytes + 1, .tooLarge)] {
+            let pair = try Pair()
+            pair.write(UInt32(count).bytes, to: pair.runner)
+            #expect(await failure { _ = try OpenVPNChannel.receiveQuestion(from: pair.app, until: soon) } == reason)
+        }
     }
 
     @Test func aRangeWaitsInTheChannel() throws {

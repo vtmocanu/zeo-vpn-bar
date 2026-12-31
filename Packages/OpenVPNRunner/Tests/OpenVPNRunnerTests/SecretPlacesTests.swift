@@ -21,6 +21,8 @@ struct SecretPlacesTests {
         }
     }
 
+    /// The files are those that are there at the end: one that was written and
+    /// removed again meanwhile would not be seen.
     @Test func noMarkerIsInArgumentsEnvironmentFilesOutputLogOrTheHelpersStream() throws {
         let keys = try TestKeys()
         defer { keys.remove() }
@@ -73,7 +75,13 @@ struct SecretPlacesTests {
         let files = try runner.files()
         #expect(files.map(\.lastPathComponent) == [Runner.output])
         for file in files { #expect(Self.found(markers, in: try Data(contentsOf: file)) == []) }
-        #expect(Self.found(markers, in: try runner.systemLog(since: begin)) == [])
+        // The system itself writes a line for this program. Once it is there,
+        // the search has looked in the right place.
+        var log = Data()
+        let deadline = ContinuousClock.now + .seconds(20)
+        repeat { log = try runner.systemLog(since: begin) } while log.range(of: Data("OpenVPNRunner".utf8)) == nil && .now < deadline
+        #expect(log.range(of: Data("OpenVPNRunner".utf8)) != nil, "nothing from the program in the system's log")
+        #expect(Self.found(markers, in: log) == [])
     }
 }
 

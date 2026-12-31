@@ -195,7 +195,9 @@ struct RunnerStartTests {
         defer { program.finish() }
         try program.tell(.openVPNStart(attempt.start()))
         #expect(write(program.app, [0, 0, 0, 1], 4) == 4)
-        usleep(100_000)
+        // The runner has greeted, so it waits for the rest of the start now.
+        var entry = pollfd(fd: program.app, events: Int16(POLLIN), revents: 0)
+        try #require(poll(&entry, 1, 20_000) == 1)
         try program.tell(.stop)
         #expect(try program.event() == .exited(.engineExited))
         #expect(program.exitCode() == 0)
@@ -208,12 +210,13 @@ struct RunnerStartTests {
         #expect(program.exitCode() == OpenVPNRunnerMain.fault)
     }
 
+    /// Long before the start's own time limit, which has the same exit code.
     @Test func aHelperThatIsGoneEndsIt() throws {
-        let program = try Program(), attempt = try attempt()
+        let program = try Program(patience: .seconds(120)), attempt = try attempt()
         defer { program.finish() }
         try program.tell(.openVPNStart(attempt.start()))
         shutdown(program.helper, SHUT_RDWR)
-        #expect(program.exitCode() != nil)
+        #expect(program.exitCode() == OpenVPNRunnerMain.fault)
     }
 
     @Test func aSecondCommandOrOneOfTheOtherRunnerIsAFault() throws {
@@ -472,6 +475,9 @@ final class RunnerConnectionTests {
         server.restart()
         #expect(try program.event() == .reconnecting)
         #expect(try program.event() == .metadata(metadata))
+        // Nothing else was said about it.
+        try program.tell(.stop)
+        #expect(try program.event() == .exited(.engineExited))
     }
 
     @Test func aServerWithAnotherAuthorityIsNotAccepted() throws {

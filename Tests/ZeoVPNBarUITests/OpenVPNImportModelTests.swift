@@ -80,6 +80,33 @@ struct OpenVPNImportModelTests {
         #expect(harness.model.openVPNUsername(id) == "user.b")
     }
 
+    /// Read from the files again, not from the model that saved it.
+    private func savedUsername(_ id: ProfileID, _ harness: UIHarness) async throws -> String? {
+        let store = ProfileStore(paths: harness.paths, migrators: [])
+        try await store.load()
+        guard case .ready(let record) = try await store.openVPNRecord(for: id) else { throw CancellationError() }
+        return record.settings.username?.rawValue
+    }
+
+    @Test("a name typed at the first import is saved, and a blank one at a new import keeps it")
+    func usernameIsSaved() async throws {
+        let harness = try await UIHarness.make(openVPN: true)
+        let model = OpenVPNImportModel(app: harness.model)
+        await model.open(try write(Self.text(), in: harness))
+        model.username = "user.a"
+        await model.save()
+        let id = try #require(harness.model.profiles.first?.id)
+        #expect(try await savedUsername(id, harness) == "user.a")
+
+        let again = OpenVPNImportModel(app: harness.model, replacing: id)
+        await again.open(try write(Self.text("cipher AES-256-GCM"), "New.ovpn", in: harness))
+        again.username = ""
+        await again.save()
+        guard case .saved = again.stage else { Issue.record("not saved: \(again.stage)"); return }
+        #expect(try await savedUsername(id, harness) == "user.a")
+        #expect(harness.model.openVPNUsername(id) == "user.a")
+    }
+
     @Test("a refused file names its line and stores nothing")
     func refuses() async throws {
         let harness = try await UIHarness.make(openVPN: true)
@@ -325,6 +352,7 @@ struct OpenVPNImportModelTests {
             return editor.openVPNImport?.certificate?.expiry?.hasPrefix("Expired on ") == true
         })
 
+        // Shows only that both pages can be laid out.
         for tab in [ProfileEditorTab.general, .signInAndTrust] {
             let host = NSHostingView(rootView: ProfileEditorView(editor: editor, tab: tab))
             host.frame = NSRect(x: 0, y: 0, width: 720, height: 680)
@@ -375,7 +403,8 @@ struct OpenVPNImportModelTests {
         let next = await harness.restarted(identityValidator: UnpackingValidator(), notifications: later, before: setUp)
         defer { next.model.certificateTimer?.cancel() }
         #expect(next.model.certificateWarning(for: profile) == warning)
-        for _ in 0..<50 { await Task.yield() }
+        // Time enough for one that should not come.
+        try await Task.sleep(for: .milliseconds(500))
         #expect(later.presented == 0)
 
         // A new import counts as a new certificate.
@@ -427,7 +456,8 @@ struct OpenVPNImportModelTests {
         defer { model.certificateTimer?.cancel() }
         let profile = try #require(model.profiles.first { $0.id == id })
         #expect(model.certificateWarning(for: profile) == nil && model.popoverRows.first?.warning == nil)
-        for _ in 0..<50 { await Task.yield() }
+        // Time enough for one that should not come.
+        try await Task.sleep(for: .milliseconds(500))
         #expect(delivery.questions == 0 && delivery.presented == 0)
     }
 
