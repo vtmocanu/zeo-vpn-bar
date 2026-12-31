@@ -21,7 +21,7 @@ The internal names of a company or school are usually only in its own phone book
    - **A DNS server, VPN server or key is not what you expect:** choose **Cancel** and ask them too, even if all names look right.
    - **You are not sure:** choose **Cancel**. Nothing breaks, and you can come back later.
 5. macOS asks you to confirm that it is you, with Touch ID, your Mac password or another way it offers. Zeo never sees your Mac password.
-6. The names start at once if the connection allows it. If not, the page says why and what to do: reconnect the VPN, approve again, or disconnect another VPN that uses the same names. A VPN that you reconnect may ask you to sign in again.
+6. The names start at once if the connection allows it. If not, the page says why and what to do: reconnect the VPN, approve again, or disconnect another VPN that uses the same names. If you saved other routes, names or DNS servers for this VPN since it connected, the page says so instead: the next connection uses the new settings and may ask for another approval. A VPN that you reconnect may ask you to sign in again.
 7. Look at **Names resolved by this VPN** on its page. It says whether that worked, and what was left out and why. For example, another connected VPN can already use the same name.
 
 You can hardly tell from looking at them whether DNS servers and keys are right. The safe way is to ask the people who run the VPN to compare the list with theirs. Reach them in a way you already know, such as the phone number of your IT team, and not through a message that asked you to approve.

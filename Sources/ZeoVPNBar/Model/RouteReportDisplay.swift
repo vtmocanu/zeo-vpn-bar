@@ -57,7 +57,9 @@ struct RouteReportDisplay: Equatable, Sendable {
         // The state is still the one from before the yes.
         if isStarting, !ended { return "DNS starting: you approved the names" }
         let label = switch state {
-        case .publicationHeld: "DNS held: " + (hold.map(Self.reason) ?? "pushed DNS is not published in this build")
+        // Without a reason from the helper. A build that publishes no names
+        // reports no DNS state, so it never gets here.
+        case .publicationHeld: "DNS held: " + (hold.map(Self.reason) ?? "the names could not be put in place")
         case .notApplied: "DNS not applied"
         case .configured: ended ? "DNS last seen configured" : "DNS configured"
         case .failed: "DNS failed"
@@ -241,6 +243,14 @@ extension AppModel {
         return NamesStart(hint, report: connectedReport(of: profileID), answer: connectionDetails[profileID]?.namesAnswer)
     }
 
+    /// Whether the user saved other routes, names or DNS servers for this VPN
+    /// than its connection was started with. The next one uses those, so
+    /// nothing is known then about its names. False without a report.
+    func policyChangedSinceConnect(_ profileID: ProfileID) -> Bool {
+        guard let report = connectedReport(of: profileID), let profile = profiles.first(where: { $0.id == profileID }) else { return false }
+        return !report.wasStarted(with: profile.networkPolicyExtension)
+    }
+
     private static func lostApproval(_ report: EngineNetworkReport) -> Bool {
         report.dns == .failed && report.dnsDiagnosis?.failure == .activationRevoked
     }
@@ -257,6 +267,16 @@ extension AppModel {
         return Set(report.skipped.filter { [.localNetwork, .localNetworkUnreachable, .localNetworkGone].contains($0.reason) }.map(\.prefix))
     }
 }
+
+extension EngineNetworkReport {
+    /// Whether its attempt was started with exactly this policy. The order of
+    /// the DNS servers does not count: an approval does not look at it either.
+    func wasStarted(with policy: NetworkPolicy?) -> Bool {
+        leftOutRoutes == policy?.excludedRoutes ?? [] && addedRoutes == policy?.includedRoutes ?? []
+            && addedDomains == policy?.extraDomains ?? [] && Set(ownDNSServers) == Set(policy?.dnsServers ?? [])
+            && usesGatewayRoutes == policy?.usesGatewayRoutes ?? true && usesGatewayNames == policy?.usesGatewayNames ?? true
+    }
+}
 #else
 import VPNCore
 
@@ -268,6 +288,7 @@ extension AppModel {
     func namesStart(_ hint: NamesApprovalState.Reconnect, for profileID: ProfileID) -> NamesStart? {
         hint.attempt == runtimeStates[profileID]?.attemptID ? NamesStart(hint, report: nil, answer: nil) : nil
     }
+    func policyChangedSinceConnect(_ profileID: ProfileID) -> Bool { false }
     func localRanges(of profileID: ProfileID) -> Set<IPPrefix> { [] }
 }
 #endif
