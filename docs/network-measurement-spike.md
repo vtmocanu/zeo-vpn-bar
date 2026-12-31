@@ -260,7 +260,7 @@ after Task's `--` separator are rejected before printer execution.
 | truncation | udpTruncation | 9 min |
 | resolver-options | implicitSearch, emptySearch, dnsInterfaceScope | 16 min |
 | match-domains-nosearch | matchDomainsNoSearch (lane only) | 8 min |
-| explicit-search | explicitSearch (without `bindBypass`, lane only) | 4 min 45 s |
+| explicit-search | explicitSearch (without `bindBypass`, lane only) | 5 min |
 | resolver-selection | nestedDomains, equalDomainOrder | 12 min |
 | negative-cache | cachedNegative | 12 min |
 | store-lifetime | sameSessionReplacement, otherSessionReplacement | No API lookups |
@@ -3290,8 +3290,10 @@ domains, with and without the final dot, shows whether macOS also tries it
 with a search domain added: neither resolver is for that name as it is, but
 the fixture answers it with either domain added. The lookup's outcome and the
 fixture's own count (`fixtureReceiptCount`, questions with the lookup's nonce)
-are read separately: a count without an answer means that an expanded question
-arrived and the lookup still failed. A count of zero means only that none
+are read separately: a count without an answer means that a question
+arrived and the lookup still failed. The fixture also takes the name as it is,
+so the relative name shows a search only when the absolute one, asked right
+after it in the same state, brought no question at all. A count of zero means only that none
 reached the fixture, not that none was sent elsewhere.
 
 `bindBypass` does not run, because it never added a search domain in

@@ -441,6 +441,7 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
         // Every lookup has a fresh name, so no cached answer counts.
         _ = try c.lookup(.short, variant: .searchOmitted, seconds: 10)
         _ = try c.lookup(.unmatchedRelative, variant: .searchOmittedOutside, seconds: 5)
+        _ = try c.lookup(.unmatched, variant: .searchOmittedAbsolute, seconds: 5)
         let searching = try NetworkSpikeSelectionPlan.searching()
         _ = try store.replace(previous: primary.0, old: primary.1, value: .dns(searching), channel: channel)
         try c.publication(searching)
@@ -450,9 +451,9 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
         _ = try c.lookup(.short, seconds: 10)
         // Names outside both domains, one that may still be searched and one
         // that may not. No resolver of this case is for them as they are. The
-        // fixture answers every name below its zone, so an answer means that
-        // the question came with a search domain added, and from which server.
-        // `fixtureReceiptCount` says so too when the lookup itself had no answer.
+        // fixture answers every name below its zone, also one that arrives
+        // without a search domain. So a question for the relative name shows a
+        // search only when the absolute one, asked next, brought none.
         _ = try c.lookup(.unmatchedRelative, variant: .searchExplicitOutside, seconds: 5)
         _ = try c.lookup(.unmatched, variant: .searchExplicitAbsolute, seconds: 5)
     } else if id == .implicitSearch || id == .emptySearch {
