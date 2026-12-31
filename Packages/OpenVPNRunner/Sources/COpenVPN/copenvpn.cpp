@@ -91,7 +91,6 @@ class Session final : public ClientAPI::OpenVPNClient {
         credentials.username = text(options.username);
         credentials.password = text(options.password);
         credentials.response = text(options.response);
-        has_code_ = !credentials.response.empty();
         const ClientAPI::Status provided = provide_creds(credentials);
         wipe(credentials.password);
         wipe(credentials.response);
@@ -185,21 +184,6 @@ class Session final : public ClientAPI::OpenVPNClient {
     // pinned release; the tests against a real server fail if one changes.
     void log(const ClientAPI::LogInfo &line) override {
         const std::string &value = line.text;
-        // Said before a sign-in is written for the server. The library keeps
-        // the code until the server gives a token, and would send it again at a
-        // retry, a reconnect and a renewal of the keys; without a valid token
-        // it would send the password alone. After the code only a token may
-        // follow. This is the way out that the library takes itself when a
-        // password is missing.
-        if (has_code_ && starts_with(value, "Creds: ")) {
-            const bool is_first = !code_sent_ && starts_with(value, "Creds: StaticChallenge");
-            const bool is_token = code_sent_ && value.find("/SessionID") != std::string::npos;
-            if (!is_first && !is_token) {
-                end_with(COPENVPN_END_SIGN_IN_AGAIN);
-                throw ErrorCode(Error::NEED_CREDS, true, "code already used");
-            }
-            code_sent_ = true;
-        }
         if (starts_with(value, "Rejected due to pull-filter: [cipher]")
             || starts_with(value, "Rejected due to pull-filter: [auth]")) {
             end_with(COPENVPN_END_CIPHER);
@@ -300,12 +284,6 @@ class Session final : public ClientAPI::OpenVPNClient {
         // No cipher known means that the library's text changed: better no
         // connection than one that nobody has checked.
         if (refused_ || ended_ || stop_requested_) return -1;
-        // The same for the line about the code: without it, nobody would know
-        // when the code is sent again.
-        if (has_code_ && !code_sent_) {
-            end_with(COPENVPN_END_OTHER);
-            return -1;
-        }
         // The time can also be over between two ticks.
         if (end_if_late()) return -1;
         copenvpn_record record;
@@ -350,8 +328,6 @@ class Session final : public ClientAPI::OpenVPNClient {
     bool answered_ = false;
     bool transport_failed_ = false;
     bool refused_ = false;
-    bool has_code_ = false;
-    bool code_sent_ = false;
     copenvpn_record record_{};
 };
 

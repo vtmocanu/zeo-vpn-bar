@@ -97,8 +97,9 @@ struct copenvpn_options {
     struct copenvpn_bytes configuration;
     struct copenvpn_bytes username;
     struct copenvpn_bytes password;
-    /* A one-time code. It is sent once: when the server asks again, the run
-     * ends with COPENVPN_END_SIGN_IN_AGAIN. */
+    /* A one-time code. The configuration then has auth-nocache, so that the
+     * library sends it once: when the server asks again and has given no token,
+     * the run ends with COPENVPN_END_SIGN_IN_AGAIN. */
     struct copenvpn_bytes response;
     struct copenvpn_bytes key_passphrase;
     /* AES-CBC, for this connection only. BF-CBC and DES cannot be allowed. */

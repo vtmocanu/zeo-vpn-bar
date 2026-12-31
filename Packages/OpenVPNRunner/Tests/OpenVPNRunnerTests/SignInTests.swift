@@ -84,19 +84,43 @@ final class SignInTests {
         #expect(server.desk?.requests == [Self.withCode])
     }
 
-    /// Whether the server still knows its token after it started over is its own
-    /// matter. Neither the code nor the password goes out again.
-    @Test func aTokenIsTheOnlyThingThatFollowsACode() throws {
-        let server = try TestServer(keys, options: ["explicit-exit-notify 1", "auth-gen-token 60"], signIn: { _ in .accept })
+    /// The server gives a token, takes it at one renewal of the keys and refuses
+    /// it at the next. Neither the code nor the password goes out again.
+    @Test func aRefusedTokenDoesNotBringTheCodeOrThePasswordBack() throws {
+        let tokens = Counter()
+        let server = try TestServer(keys, options: ["reneg-sec 5", "auth-gen-token 0 external-auth"], signIn: { request in
+            request.password.hasPrefix("SESS_ID") && tokens.next() > 1 ? .refuse : .accept
+        })
         defer { server.stop() }
         let client = try client(server, code: "123456")
         defer { client.finish() }
         #expect(client.waitForConnection() != nil)
-        server.restart()
-        if !client.waitForSecondConnection() { #expect(client.waitForEnd() == .signInNeeded) }
+        #expect(client.waitForEnd() == .signInNeeded)
         let requests = try #require(server.desk?.requests)
         #expect(requests.first == Self.withCode)
-        #expect(requests.dropFirst().allSatisfy { $0.password.hasPrefix("SESS_ID") })
+        #expect(requests.count == 3 && requests.dropFirst().allSatisfy { $0.password.hasPrefix("SESS_ID") })
+    }
+
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        func next() -> Int { lock.withLock { count += 1; return count } }
+    }
+
+    /// The server never answers the first sign-in, and the connection starts
+    /// over before there was a tunnel.
+    @Test func aRetryBeforeTheFirstConnectionDoesNotSendTheCodeAgain() throws {
+        let server = try TestServer(keys, options: ["explicit-exit-notify 1"], signIn: { _ in .wait })
+        defer { server.stop() }
+        let client = try client(server, code: "123456")
+        defer { client.finish() }
+        let deadline = ContinuousClock.now + .seconds(20)
+        while server.desk?.requests.isEmpty == true, ContinuousClock.now < deadline { usleep(20_000) }
+        server.restart()
+        // Whether the library notices the restart or its own time ends.
+        let end = client.waitForEnd()
+        #expect(end == .signInNeeded || end == .handshake)
+        #expect(server.desk?.requests == [Self.withCode])
     }
 
     /// Without a code, the same password is the sign-in of a reconnect, unless

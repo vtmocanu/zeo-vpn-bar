@@ -193,7 +193,7 @@ final class TestServer {
 /// server's management socket.
 final class SignInDesk: @unchecked Sendable {
     struct Request: Equatable { let username: String, password: String }
-    enum Answer { case accept, refuse, ask(String) }
+    enum Answer { case accept, refuse, ask(String), wait }
 
     /// Short, and relative to the server's folder: a socket's path has 103 bytes
     /// at most.
@@ -251,6 +251,7 @@ final class SignInDesk: @unchecked Sendable {
                 lock.withLock { received.append(request) }
                 switch box.answer(request) {
                 case .accept: say("client-auth-nt \(client)")
+                case .wait: break
                 case .refuse: say("client-deny \(client) \"no\"")
                 case .ask(let question): say("client-deny \(client) \"question\" \"\(question)\"")
                 }

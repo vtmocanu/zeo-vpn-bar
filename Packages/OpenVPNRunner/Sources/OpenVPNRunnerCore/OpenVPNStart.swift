@@ -15,7 +15,7 @@ public struct OpenVPNStart: ~Copyable {
     public var controlKey: SecretBytes?
     public var username: String?
     public var password: SecretBytes?
-    /// Sent once.
+    /// Sent once, with the password, which is then forgotten as well.
     public var code: SecretBytes?
     public var cipher: OpenVPN.Cipher = .aes256GCM
     /// The user accepted the warning about AES-CBC for this profile.

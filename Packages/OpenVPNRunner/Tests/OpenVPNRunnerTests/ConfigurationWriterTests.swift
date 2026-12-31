@@ -29,6 +29,22 @@ private func text(_ value: borrowing SecretBytes) -> String {
         ])
     }
 
+    /// What makes the library send a code only once.
+    @Test func aCodeAlwaysMakesTheLibraryForgetThePassword() throws {
+        var start = try start()
+        start.username = "user.a"
+        start.password = SecretBytes(copying: Array("password".utf8))
+        var lines = try ConfigurationWriter.publicLines(start)
+        #expect(lines.contains("auth-user-pass") && !lines.contains("auth-nocache"))
+        start.code = SecretBytes(copying: Array("123456".utf8))
+        lines = try ConfigurationWriter.publicLines(start)
+        #expect(lines.contains("auth-nocache"))
+        start.password = nil
+        var refused = false
+        do { _ = try ConfigurationWriter.publicLines(start) } catch { refused = true }
+        #expect(refused)
+    }
+
     /// The settings file is no proof that the import has checked them.
     @Test func timesAndRoutesHaveTheLimitsOfTheImport() throws {
         let times: [(OpenVPN.Timing, Bool)] = [
