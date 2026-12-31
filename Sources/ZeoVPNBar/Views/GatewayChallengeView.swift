@@ -46,8 +46,11 @@ struct GatewayChallengeView: View {
         .onAppear {
             session.show(identity)
             model.watch(session)
-            // One turn later, as in the prompt for passwords.
-            Task { @MainActor in if focus == nil { focus = Self.emptyField(of: form, entries: [:]) } }
+        }
+        // After a yield, as in the prompt for passwords.
+        .task {
+            await Task.yield()
+            if !Task.isCancelled, focus == nil { focus = Self.emptyField(of: form, entries: [:]) }
         }
         .onDisappear { session.show(nil) }
     }

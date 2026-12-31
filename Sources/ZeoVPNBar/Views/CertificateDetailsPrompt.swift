@@ -28,8 +28,11 @@ struct CertificateDetailsPrompt: View {
                     }
                     .accessibilityLabel(Text("Cancel showing details"))
                 }
-                // One turn later, as in a sign-in question.
-                .onAppear { Task { @MainActor in focused = true } }
+                // After a yield, as in the prompt for passwords.
+                .task {
+                    await Task.yield()
+                    if !Task.isCancelled { focused = true }
+                }
             } else if editor.certificateCard.offersDetails {
                 Button("Show details") { editor.requestCertificateDetails() }
             }
