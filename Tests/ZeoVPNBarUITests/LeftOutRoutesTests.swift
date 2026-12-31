@@ -207,8 +207,8 @@ struct LeftOutRoutesTests {
         #expect(LeftOutRoutesDisplay.applies(whileConnected: true, isAvailable: false) == nil)
     }
 
-    @Test("the footer says on the Routes and DNS tab, without scrolling, when a change counts; other tabs only during a connection")
-    func footer() async throws {
+    @Test("which note says when a change counts: always the one about routes on the Routes and DNS tab, the general one elsewhere during a connection")
+    func appliesNote() async throws {
         let profile = try UIFixtures.profile(UIFixtures.nameA)
         let h = try await UIHarness.make(profiles: [profile])
         defer { try? FileManager.default.removeItem(at: h.base) }

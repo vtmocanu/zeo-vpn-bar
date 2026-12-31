@@ -369,11 +369,14 @@ struct PopoverRenderTests {
         }
     }
 
-    @Test("the editor's Routes and DNS tab: before a report, filled in, with mistakes, with only the user's own, and in the smallest window")
+    @Test("the editor's Routes and DNS tab: before a report, filled in, with mistakes, with only the user's own, during a connection, and in the smallest window")
     func routesTab() async throws {
-        let profile = try UIFixtures.profile("Work VPN")
+        let profile = try VPNProfile(
+            displayName: "Work VPN", backend: .openConnect, endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443)],
+            backendExtension: .openConnect(OpenConnectEditorTests.settings()))
         let h = try await UIHarness.make(profiles: [profile])
         defer { try? FileManager.default.removeItem(at: h.base) }
+        let small = NSSize(width: 620, height: 480)
         func editor() -> ProfileEditor { ProfileEditor(model: h.model, mode: .edit(profile.id)) }
         func fill(_ editor: ProfileEditor) {
             for route in ["198.51.100.0/24", "203.0.113.0/26"] { editor.typedRoute = route; editor.addTypedRoute() }
@@ -394,7 +397,7 @@ struct PopoverRenderTests {
         fill(filled)
         #expect(filled.fieldErrors.isEmpty && filled.draft.addedRoutes.count == 2 && filled.addedNames.count == 2)
         try write(filled, "routes-tab-filled")
-        try write(filled, "routes-tab-small", NSSize(width: 620, height: 480))
+        try write(filled, "routes-tab-small", small)
         let wrong = editor()
         wrong.typedRoute = "vpn.example.com"
         wrong.addTypedRoute()
@@ -409,5 +412,11 @@ struct PopoverRenderTests {
         own.usesGatewayRoutes = false
         own.usesGatewayNames = false
         try write(own, "routes-tab-own")
+        h.model.runtimeStates[profile.id] = .connected(AttemptID())
+        let connected = editor()
+        fill(connected)
+        #expect(connected.appliesOnNextConnect && !connected.needsConfiguration)
+        try write(connected, "routes-tab-connected")
+        try write(connected, "routes-tab-connected-small", small)
     }
 }
