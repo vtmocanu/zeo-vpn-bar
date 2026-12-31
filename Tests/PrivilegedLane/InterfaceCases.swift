@@ -177,8 +177,13 @@ enum LaneRoutes {
     static func mayBeOurs(_ row: String) -> Bool {
         let fields = row.split(separator: " ").map(String.init)
         guard fields.count >= 4 else { return true }
-        if fields[3].hasPrefix("feth") { return true }
-        if fields[3].hasPrefix("utun"), Int(fields[3].dropFirst(4)).map({ $0 >= 256 }) ?? true { return true }
+        // The interface, and the one an address is scoped to: a tunnel's own
+        // link-local address has its row on the loopback interface.
+        let scopes = fields[0...1].compactMap { $0.split(separator: "%").dropFirst().first?.split(separator: "/").first.map(String.init) }
+        for name in [fields[3]] + scopes {
+            if name.hasPrefix("feth") { return true }
+            if name.hasPrefix("utun"), Int(name.dropFirst(4)).map({ $0 >= 256 }) ?? true { return true }
+        }
         for address in fields[0...1] {
             if ["192.0.2", "198.51.100", "203.0.113", "2001:db8"].contains(where: { network in
                 address == network || [".", "/", ":"].contains { address.hasPrefix(network + $0) }
@@ -208,12 +213,12 @@ enum LaneRoutes {
     static func oursControls() throws {
         let theirs: Set<String> = [
             "default 198.19.10.1 UGScg en0", "198.19.10/28 link#4 UCS en0", "198.19.10.1 link#4 UHLWIir en0", "198.19.128/17 198.19.128.1 UGSc utun9",
-            "192.0.20.1 link#4 UHLWI en0", "198.19.10.2 aa:bb:cc:dd:ee:ff HOST-CACHE-NEIGHBOUR en0", "198.19.10.3 link#4 HOST-CACHES en0",
+            "192.0.20.1 link#4 UHLWI en0", "ff02::1%utun9 link#8 UHLI lo0", "198.19.10.2 aa:bb:cc:dd:ee:ff HOST-CACHE-NEIGHBOUR en0", "198.19.10.3 link#4 HOST-CACHES en0",
         ]
         let own: Set<String> = [
             "198.19.10.9 198.19.10.1 UGHS en0", "192.0.2.10 192.0.2.10 UH lo0", "203.0.113/26 link#30 UCS en5", "198.51.100.77 link#42 UHIS utun3",
             "2001:db8::/64 link#9 UC en0", "ff02::%utun256/32 link#9 UmCI utun256", "198.19.99/24 link#31 UCS feth4096",
-            "198.19.98/24 192.0.2.1 UGSc en0", "short row",
+            "198.19.98/24 192.0.2.1 UGSc en0", "ff02::1%utun256 link#9 UHLI lo0", "short row",
         ]
         let before: Set<String> = ["198.19.10.8 198.19.10.1 UGHS en0"]
         guard theirs.allSatisfy({ !mayBeOurs($0) }), own.allSatisfy(mayBeOurs),
