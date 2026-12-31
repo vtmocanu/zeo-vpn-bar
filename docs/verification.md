@@ -817,9 +817,26 @@ deletes that check, and expects the icon's text to change with it. Whether the b
 itself can be seen on the icon is for a person to judge from the two pictures in FOLDER,
 which must be private and need Screen Recording. It ends with the exit statuses above.
 
+`--window-check PART [FOLDER]` starts one stand-in with invented VPNs and scripted
+gateways and checks one part, each in at most three minutes:
+
+| Part | What it checks |
+| --- | --- |
+| `cards` | Connect, Disconnect, Enter, Submit, Cancel, a server's question, a wrong pin with Try again, and Delete, each in the card, the sidebar and the popover |
+| `reconnect` | A lost gateway that comes back, the three ways to cancel a retry, Connect during a pause, and giving up after five tries. The pauses are asked for as in the app but pass at once |
+| `many` | 16 VPNs in the popover, Tab, ⌘O, the smallest window, and ⌘Q with a VPN on |
+| `icon` | The icon's text and width with up to five VPNs, without letters, and after a failure |
+| `light`, `dark` | Pictures of the popover, the pages, the check form and the editor, and a certificate import without the system's dialog |
+| `setup` | Pictures of the setup page |
+
+Pictures go to FOLDER, which must be private; a person judges them. It ends with
+the exit statuses above. ⌘Q on the stand-in only says that the app would quit.
+
 Not covered on the installed app: importing a certificate, dragging a server, ⌘Q, ⌘O, tab order, many
 profiles, Enter, reconnecting, a credential that could not be saved, which letter the icon shows
-and its frame, the question before quitting, the setup page, and cleanup owed.
+and its frame, the question before quitting, the setup page, and cleanup owed. The window check
+covers most of them on a stand-in, but not the unsaved credential, cleanup owed, a certificate
+file chosen in the system's dialog, or a real gateway.
 
 ## Unattended live sessions
 

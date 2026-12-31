@@ -373,7 +373,7 @@ final class LiveContext {
         return (process.terminationStatus, output)
     }
 
-    private func zeovpn(_ arguments: [String], seconds: Double) throws -> (exit: Int32, output: Data)? {
+    func zeovpn(_ arguments: [String], seconds: Double) throws -> (exit: Int32, output: Data)? {
         try tool(target.tool, target.toolPrefix + arguments, seconds: seconds)
     }
 

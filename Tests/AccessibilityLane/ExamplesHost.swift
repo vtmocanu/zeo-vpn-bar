@@ -44,7 +44,7 @@ func runExamplesHost(_ folder: RehearsalFolder, isEmpty: Bool) throws {
 }
 
 @MainActor
-private func prepareExamples(_ place: URL, isEmpty: Bool) async throws -> (AppModel, Demo?) {
+func prepareExamples(_ place: URL, isEmpty: Bool) async throws -> (AppModel, Demo?) {
     let quit: @MainActor @Sendable () -> Void = { signInEvent("quit") }
     guard isEmpty else {
         let demo = try await DemoComposition.start(in: place, quit: DemoQuit(question: { nil }, quit: quit))

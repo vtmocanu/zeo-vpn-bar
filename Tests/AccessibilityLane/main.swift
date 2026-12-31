@@ -38,6 +38,10 @@ enum AccessibilityRole: String {
     /// The argument is a private folder for pictures.
     case examplesCheck = "--examples-check"
     case examplesHost = "--examples-host"
+    /// "PART [FOLDER]": one part of the checks of the popover, the window, the
+    /// reconnect and the icon, on a stand-in. FOLDER is a private one for pictures.
+    case windowCheck = "--window-check"
+    case windowHost = "--window-host"
     case rehearsalHost = "--rehearsal-host"
     case rehearsalTool = "--rehearsal-tool"
 }
@@ -127,6 +131,14 @@ do {
     case .examplesHost:
         guard CommandLine.arguments.count == 4, CommandLine.arguments[2].hasPrefix("/"), ["empty", "examples"].contains(CommandLine.arguments[3]) else { exit(64) }
         try runExamplesHost(RehearsalFolder(url: URL(fileURLWithPath: CommandLine.arguments[2])), isEmpty: CommandLine.arguments[3] == "empty")
+    case .windowCheck:
+        let words = Array(CommandLine.arguments.dropFirst(2))
+        guard (1...2).contains(words.count), let part = WindowCheck.Part(rawValue: words[0]), words.count == 1 || words[1].hasPrefix("/") else { exit(64) }
+        setvbuf(stdout, nil, _IOLBF, 0)
+        exit(LiveCheck.windows(part, evidence: words.count == 2 ? URL(fileURLWithPath: words[1]) : nil).rawValue)
+    case .windowHost:
+        guard CommandLine.arguments.count == 4, CommandLine.arguments[2].hasPrefix("/"), let scene = WindowScene(rawValue: CommandLine.arguments[3]) else { exit(64) }
+        try runWindowHost(RehearsalFolder(url: URL(fileURLWithPath: CommandLine.arguments[2])), scene)
     case .rehearsalHost:
         guard CommandLine.arguments.count == 3, CommandLine.arguments[2].hasPrefix("/") else { exit(64) }
         try runRehearsalHost(RehearsalFolder(url: URL(fileURLWithPath: CommandLine.arguments[2])))
