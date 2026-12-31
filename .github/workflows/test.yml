@@ -183,6 +183,8 @@ jobs:
         run: task test:public-content-scanner
       - name: Check public content
         run: task check:public-content
+      - name: Tracked objects
+        run: task check:tracked-objects
       # With fake literals: the real scan needs a local pattern file and never
       # runs in CI. On a Mac, because its shell and tools are the ones it uses.
       - name: Self-test the private-content scanner
