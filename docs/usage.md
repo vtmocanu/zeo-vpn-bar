@@ -73,9 +73,7 @@ In a build with routes, two cards show them instead. **Routes through this VPN**
 has the number of routes the helper installed, the ranges the gateway asked for,
 what the helper left out and why, and the addresses that another connected VPN
 has routes for too. A range that a local network uses too can be left out of the
-VPN; the card then says so, and traffic to it may go outside the VPN although
-the VPN shows as connected. Which local networks can take a range is explained
-under [Settings and notifications](#settings-and-notifications). **Names resolved by this VPN** has the state of DNS, the
+VPN; see [When your local network uses the same addresses](#when-your-local-network-uses-the-same-addresses). **Names resolved by this VPN** has the state of DNS, the
 names the gateway asked for and what was left out. The helper reports how many
 routes and names are in use, not which ones, so the lists say what was asked for.
 Until it has reported, the page says that it waits for the report. After the
@@ -152,6 +150,31 @@ In a build with routes, the app watches every connected VPN whose names use the 
 
 This happens with and without automatic reconnect. The times start anew after a wake, while the Mac has no network, and while the VPN engine repairs the connection. A VPN that still receives anything is never interrupted, and one whose DNS servers never answered only gets the warning. A VPN that nobody uses while its DNS servers are down is reconnected once and then keeps the warning. A program that uses the VPN in the background counts as use. If the app cannot ask any DNS server of the VPN, the connection details say that it cannot notice if the VPN stops passing data. This has been tried with a test server only, not yet with a real VPN gateway.
 
+### When your local network uses the same addresses
+
+This is about builds with routes. Your home, a hotel or an office you visit can use the same private addresses as a network behind the VPN: many routers come with the same range. Each address can then lead to only one of them.
+
+If a private local network of ordinary size (IPv4 /16 or smaller, IPv6 /64 or smaller) holds all addresses of one of the VPN's routes, the VPN leaves them to the local network:
+
+- Your local devices, such as a printer, should stay reachable. The VPN's machines with these addresses are not, and **traffic to these addresses goes outside the VPN although the VPN shows as connected**. The VPN's other routes stay.
+- It is the same when you join such a network while connected. The helper checks every 5 seconds and takes its route out when two checks in a row find that network. If it cannot confirm that the local network has the addresses again, the card says that it may not be reachable.
+- The popover says "Part of this VPN may go outside it", a notification can say it too, and the routes card lists the range with "overlaps a local network".
+- When you leave that network, Zeo tries to put the route back by itself. Until it is back, the card says so.
+
+In these cases it is different:
+
+- **The VPN has a wider route**, and your network is only a part of it. Normally macOS has a route of its own for your network. The VPN then keeps its route, only the addresses of your network stay local, and Zeo does not report this.
+- **The local network is larger, or its addresses are public.** It could be a network that wants to draw the VPN's traffic to itself, so the VPN gets its routes if macOS allows it. If the network has exactly the same range as a VPN route, macOS can keep the network's route. The card then says "another route already holds it", and there is no notification.
+- **A DNS server of the VPN has one of these addresses.** If you are already in the network when you connect, Zeo does not use that server. Without another one it does not apply the VPN's DNS, and names that only the VPN knows do not work. If you join the network later, Zeo keeps the route to that server, and local devices in that range cannot be reached until you disconnect. If macOS replaces that route anyway, the VPN can disconnect.
+- **The route would take the way to this Mac's router.** Zeo leaves it out.
+
+What you can do:
+
+- To reach the VPN's machines, use another network, for example your phone's hotspot. If it is your own router, you can give your home network another private range; your devices then get new addresses.
+- On a network you do not trust, disconnect the VPN and do not use these addresses: a device there can pretend to be a machine of the VPN.
+
+Automated tests cover these rules, and how macOS chooses between such routes was measured with simulated network interfaces. A Mac that changes between two real networks has not been tried yet.
+
 ## Settings and notifications
 
 Settings, under This Mac in the main window's sidebar, has the app's own options. They are kept on this Mac.
@@ -161,7 +184,7 @@ Settings, under This Mac in the main window's sidebar, has the app's own options
 - "Ask before quitting while a VPN is connected" is on by default. Quit in the menu bar popover, and ⌘Q or Quit in the app's menu while the main window is in front, then name the VPNs they disconnect and wait for your answer. Escape keeps the app running, and pressing ⌘Q again changes nothing. Return quits in the popover only. `zeovpn quit`, logging out, restarting and shutting down never ask. Quit and ⌘Q also ask, whatever this option says, while the profile editor or a check form has unsaved changes; Return and Escape then keep the app running. While a form or the Checks sheet is open, ⌘Q asks at its bottom. If a dialog covers the place for a question that is due, ⌘Q only beeps.
 - "A VPN needs me to sign in" notifies you when a VPN waits for a password, an answer or a locked Keychain. The notification goes away when the question does.
 - "A VPN drops or fails to connect" notifies you when a connection ends without your doing. It stays until you connect again. While automatic reconnect tries again, that one notification stays and the tries add none; it goes away when a try connects or asks you something. If you were asked and that try then fails, you get a new one. When automatic reconnect gives up after at least one try, a second notification says that the VPN stays disconnected and takes the place of the first.
-- In a build with routes, the same option also notifies you when a part of a connected VPN may go outside it, because of a local network with the same addresses: at the connect, or later when you change networks. The profile's row in the popover says so for as long as it lasts, and the routes card lists the ranges. When that network is gone, Zeo tries to put the VPN's routes back by itself, and the notice goes once they are back. On a network you do not trust, disconnect the VPN and do not use those addresses. Only a private network of ordinary size (IPv4 /16 or smaller, IPv6 /64 or smaller) can take routes this way; against any other the VPN keeps its routes, and the card says so. While connected, the VPN also keeps a route that one of its DNS servers needs. There are two exceptions. A VPN route that would take the way to this Mac's router is left out. And when such a network has exactly the same range as a VPN route, macOS keeps the network's route. The card then says "another route already holds it", and there is no notification.
+- In a build with routes, the same option also notifies you when a part of a connected VPN may go outside it, because of a local network with the same addresses: at the connect, or later when you change networks. The profile's row in the popover says so for as long as it lasts, and the routes card lists the ranges. The notice goes once the VPN's routes are back. See [When your local network uses the same addresses](#when-your-local-network-uses-the-same-addresses).
 - "A VPN reconnects by itself" notifies you when automatic reconnect has restored a connection and it has held for one minute; time asleep does not count. It goes away when that connection ends. In a build with routes, it also comes when the app has reconnected a [VPN that stopped passing data](#a-vpn-that-stops-passing-data) and data arrives again. There is none if the connection drops earlier, if the VPN engine is repairing the tunnel at that moment, or if you answered a question for it.
 - "A client certificate expires soon" notifies you when the warning on the profile's page starts, 45 days before the expiry, and again at 7 days. Each comes once per certificate, also if you restart the app, and none is new on the last day. A restart of the app removes it from Notification Center; the warning in the app stays.
 - "A check starts failing" notifies you about the [checks](#checks) that have the option for it. There is one notification for all of them. When another check starts failing, a new one takes its place, such as "2 checks are failing", also if you dismissed the first. The number is not changed when some of them recover, and the notification goes away when none is failing any more. It does not say which check, because a check's title contains a host or an address. After a restart of the app the counting starts again.
