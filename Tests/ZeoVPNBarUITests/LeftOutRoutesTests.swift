@@ -7,7 +7,7 @@ import VPNCore
 @testable import VPNRuntime
 @testable import ZeoVPNBarUI
 
-// The editor's Routes tab. Documentation addresses only.
+// The editor's Routes and DNS tab. Documentation addresses only.
 
 private func prefix(_ text: String) -> IPPrefix { IPPrefix(rawValue: text)! }
 private func routes(_ texts: String...) -> Set<IPPrefix> { Set(texts.map(prefix)) }
@@ -88,7 +88,7 @@ struct LeftOutRoutesTests {
         #expect(h.model.profiles == [profile])
     }
 
-    @Test("65 routes off are refused on the Routes tab and the draft is kept")
+    @Test("65 routes off are refused on the Routes and DNS tab and the draft is kept")
     func tooMany() async throws {
         let profile = try UIFixtures.profile(UIFixtures.nameA)
         let h = try await UIHarness.make(profiles: [profile])

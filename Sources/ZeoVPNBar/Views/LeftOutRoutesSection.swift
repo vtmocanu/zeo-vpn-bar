@@ -1,7 +1,7 @@
 import SwiftUI
 import VPNCore
 
-/// The Routes tab: one switch per route the VPN reported, and the routes the
+/// The routes on the Routes and DNS tab: one switch per route the VPN reported, and the routes the
 /// user adds.
 struct LeftOutRoutesSection: View {
     let editor: ProfileEditor
@@ -48,7 +48,6 @@ struct LeftOutRoutesSection: View {
                 }
                 .padding(.top, 8)
             }
-            if let note = LeftOutRoutesDisplay.applies(whileConnected: editor.routesNeedNewConnection) { EditorNote(note) }
         }
     }
 
