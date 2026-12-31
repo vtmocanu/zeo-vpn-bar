@@ -67,10 +67,10 @@ good() {
     jq '{workflow_runs: [.]}' "$work/first" >"$work/runs"
     jq '.run_attempt = 2' "$work/first" >"$work/second"
     jq -n --arg head "$head" '
-        ["already-tested", "openconnect-stack", "unit-tests", "route-slice-tests", "thread-sanitizer", "compile-checks",
-         "app-and-lanes", "scans", "gate"]
+        ["already-tested", "openconnect-stack", "unit-tests", "thread-sanitizer", "compile-checks", "app-and-route-slice",
+         "scans", "gate"]
         | {total_count: length, jobs: map({name: ., run_id: 7, run_attempt: 1, head_sha: $head, status: "completed",
-            conclusion: "success"})}' >"$work/jobs"
+            conclusion: (if . == "openconnect-stack" then "skipped" else "success" end)})}' >"$work/jobs"
 }
 # A first attempt that lost one job, and a second one that repeated it.
 repeated() {
@@ -178,6 +178,9 @@ unfit first '.run_attempt = 2'
 unfit first '.id = 8'
 unfit jobs '.jobs[2].conclusion = "skipped"'
 unfit jobs '.jobs[2].conclusion = "failure"'
+unfit jobs '.jobs[1].conclusion = "success"'
+unfit jobs '.jobs[1].conclusion = "failure"'
+unfit jobs '.jobs[-1].conclusion = "skipped"'
 unfit jobs '.jobs[2].status = "in_progress"'
 unfit jobs ".jobs[2].head_sha = \"$zeros\""
 unfit jobs '.jobs[2].run_id = 8'

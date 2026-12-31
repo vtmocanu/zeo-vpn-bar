@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Runs a test target and fails when it did not run what it should.
 
-Usage: Scripts/run-checked-tests.py test|test:route-slice|test:tsan
+Usage: Scripts/run-checked-tests.py TASK
 
 Swift Testing reports success when a condition skips a test, when a test
 cancels itself, and when a filter matches nothing. So this fails when a test is
 skipped or cancelled that is not listed in Tests/allowed-skips.txt, when a run
 has no test, or when a run is missing. In a workflow it passes on the number of
 tests, so that two jobs can be compared. After a failure it repeats the lines of
-the failed tests at the end.
+the failed tests at the end. Those checks are for test, test:route-slice and
+test:tsan; any other task only has to succeed.
 
 A run that prints nothing for the time in SILENCE is frozen: this prints which
 functions the test processes are in, ends them and fails.
@@ -254,9 +255,12 @@ def run(command, silence):
 
 
 def main():
-    if len(sys.argv) != 2 or sys.argv[1] not in RUNS:
+    if len(sys.argv) != 2 or not re.fullmatch(r"[a-z][a-z0-9:-]*", sys.argv[1]):
         sys.exit(__doc__)
     target = sys.argv[1]
+    if target not in RUNS:
+        status, _ = run(["task", target], SILENCE["test"])
+        sys.exit(status if status >= 0 else 1)
     may_skip = allowed((ROOT / "Tests/allowed-skips.txt").read_text(), target)
     status, lines = run(["task", target], SILENCE[target])
     if status:

@@ -20,7 +20,8 @@
 # - The pull request pointed to main from its first day, and no other one ever
 #   came from that branch. So the run cannot have tested another merge.
 # - The owner started every attempt of the run, and in the last one every job of
-#   this workflow file ended with success, and there was no other job.
+#   this workflow file ended with success, and there was no other job. Only the
+#   job that saves the OpenConnect stack is skipped in a pull request, and must be.
 set -uo pipefail
 
 # The ruleset protect-main-integrity as the maintainer checked it: active, for the
@@ -77,7 +78,7 @@ jq -e --argjson ruleset "$ruleset" '[.[] | select(.ruleset_id == $ruleset) | .ty
 
 path=.github/workflows/test.yml
 jobs="$(awk '/^[^ #]/ { on = ($0 == "jobs:") } on && /^  [a-z][a-z-]*:$/ { gsub(/[ :]/, ""); print }' "$path")"
-grep -qx gate <<<"$jobs" || everything 'the jobs of the workflow cannot be read'
+[[ "$(grep -xE 'gate|openconnect-stack' <<<"$jobs" | sort)" == $'gate\nopenconnect-stack' ]] || everything 'the jobs of the workflow cannot be read'
 expected="$(jq -Rnc '[inputs] | sort' <<<"$jobs")" || everything 'the jobs cannot be listed'
 
 pulls="$(ask "commits/$merge/pulls?per_page=100")" || everything 'GitHub did not name the pull request'
@@ -122,7 +123,8 @@ while read -r run last; do
     if jq -e --arg head "$head" --argjson run "$run" --argjson last "$last" --argjson expected "$expected" '
         .total_count == (.jobs | length)
         and all(.jobs[]; (.run_attempt | IN(range(1; $last + 1))) and .run_id == $run and .head_sha == $head
-            and .status == "completed" and .conclusion == "success")
+            and .status == "completed"
+            and .conclusion == (if .name == "openconnect-stack" then "skipped" else "success" end))
         and ([.jobs[].name] | sort) == $expected' <<<"$listed" >/dev/null; then
         printf 'run=%s\n' "$run"
         printf 'Run %s has tested exactly these files.\n' "$run" >&2
