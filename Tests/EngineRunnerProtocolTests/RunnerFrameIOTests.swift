@@ -187,7 +187,11 @@ struct RunnerFrameIOTests {
         // sees partial reads of both the prefix and the body. It is no task: the
         // readers block, and one for each stream can hold every thread of the
         // shared pool, so a writer that needs one of them would never start.
+        // Whichever side ends early shuts its end down, so the other one does
+        // not wait for it. The closure keeps the pair open until then.
+        defer { shutdown(pair.right, SHUT_RDWR) }
         Thread.detachNewThread {
+            defer { shutdown(writer, SHUT_WR) }
             let bytes = prefix(UInt32(body.count)) + body
             var offset = 0
             while offset < bytes.count {
