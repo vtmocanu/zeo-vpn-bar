@@ -46,7 +46,8 @@ public final class InMemoryCredentialBackend: CredentialBackend, @unchecked Send
     /// How many more items ``add(_:secret:binding:)`` stores before every
     /// write and deletion fails, as if the app had ended there.
     private var addsBeforeTheEnd: Int?
-    private var beforeNextAdd: (@Sendable () -> Void)?
+    public enum Change: Sendable { case add, delete }
+    private var beforeNext: [Change: @Sendable () -> Void] = [:]
     /// When set, ``delete(_:)`` and ``deleteAll(forProfile:)`` throw
     /// ``CredentialStore/CredentialStoreError/keychainFailure(status:)`` with this status.
     private var deleteFailure: Int32?
@@ -84,10 +85,7 @@ public final class InMemoryCredentialBackend: CredentialBackend, @unchecked Send
     }
 
     public func add(_ key: CredentialItemKey, secret: borrowing SecretBytes, binding: CredentialBinding) throws {
-        lock.withLock { () -> (@Sendable () -> Void)? in
-            defer { beforeNextAdd = nil }
-            return beforeNextAdd
-        }?()
+        lock.withLock { beforeNext.removeValue(forKey: .add) }?()
         lock.lock()
         defer { lock.unlock() }
         log.append(.add(account: key.account))
@@ -111,6 +109,7 @@ public final class InMemoryCredentialBackend: CredentialBackend, @unchecked Send
     }
 
     public func delete(_ key: CredentialItemKey) throws -> Bool {
+        lock.withLock { beforeNext.removeValue(forKey: .delete) }?()
         lock.lock()
         defer { lock.unlock() }
         log.append(.delete(account: key.account))
@@ -152,11 +151,12 @@ public final class InMemoryCredentialBackend: CredentialBackend, @unchecked Send
         writeFailure = status
     }
 
-    /// Runs once, before the next item is added, while other calls go on.
-    public func setBeforeNextAdd(_ body: @escaping @Sendable () -> Void) {
+    /// Runs once, before the next item is added or deleted, while other calls
+    /// go on.
+    public func setBeforeNext(_ change: Change, _ body: @escaping @Sendable () -> Void) {
         lock.lock()
         defer { lock.unlock() }
-        beforeNextAdd = body
+        beforeNext[change] = body
     }
 
     /// Nil takes the limit away; failures that it set stay.

@@ -92,6 +92,15 @@ import VPNCore
         }
     }
 
+    private final class Fault: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        var isOn: Bool {
+            get { lock.withLock { value } }
+            set { lock.withLock { value = newValue } }
+        }
+    }
+
     private static let certificate = "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n"
 
     private func imported(_ hosts: String..., key: String = "first") throws -> ImportedOpenVPN {
@@ -537,7 +546,7 @@ import VPNCore
         let id = try await openVPN.add(imported("a.example.com"), name: "Work VPN").id
         let gate = Gate()
         gate.arm()
-        rig.keychain.setBeforeNextAdd { try? gate.pass() }
+        rig.keychain.setBeforeNext(.add) { try? gate.pass() }
         let replacement = Task { try await openVPN.replace(id, with: imported("b.example.com", key: "second")) }
         while !gate.isWaiting { try await Task.sleep(for: .milliseconds(5)) }
         // Complete, with its clean-up, before the new settings are written.
@@ -548,6 +557,31 @@ import VPNCore
         await #expect(throws: OpenVPNProfiles.Failure.notSaved) { try await replacement.value }
         #expect(rig.keychain.itemCount == 0)
         #expect(rig.settingsFiles.isEmpty)
+    }
+
+    /// The deletion has begun but is not certain, so it may be undone by a
+    /// crash. The settings file already names the new import.
+    @Test func anUncertainDeletionDuringANewImportKeepsTheKeys() async throws {
+        let rig = try Rig()
+        let gate = Gate(), fault = Fault()
+        let store = ProfileStore(paths: rig.paths, migrators: [], writer: AtomicFileWriter { phase in
+            if phase == .directorySync, fault.isOn { throw ProfileStoreError.ioFailure(code: EIO) }
+        })
+        try await store.load()
+        let openVPN = OpenVPNProfiles(profiles: store, credentials: CredentialStore(backend: rig.keychain))
+        let id = try await openVPN.add(imported("a.example.com"), name: "Work VPN").id
+        gate.arm()
+        // The old key is deleted after the settings and before the profile.
+        rig.keychain.setBeforeNext(.delete) { try? gate.pass() }
+        let replacement = Task { try await openVPN.replace(id, with: imported("b.example.com", key: "second")) }
+        while !gate.isWaiting { try await Task.sleep(for: .milliseconds(5)) }
+        fault.isOn = true
+        await #expect(throws: ProfileStoreError.savedNotSynced) { try await store.deleteProfile(id: id, cleanupSteps: []) }
+        fault.isOn = false
+        gate.open()
+        await #expect(throws: OpenVPNProfiles.Failure.leftBehind) { try await replacement.value }
+        #expect(rig.keychain.itemCount == 2)
+        #expect(rig.settingsFiles == [id.rawValue])
     }
 
     /// The file on the disk counts, not the list that was loaded earlier.

@@ -105,7 +105,10 @@ public actor OpenVPNProfiles {
         do {
             try await profiles.publishOpenVPNProfile(id, newName: nil, endpoints: record.settings.endpoints)
         } catch ProfileStoreError.profileNotFound, ProfileStoreError.profileDeletionPending {
-            // Deleted meanwhile, so the new settings and keys belong to nothing.
+            // Deleted meanwhile. The new settings and keys go only once it is
+            // certain that the profile stays deleted; until then they are left
+            // to the clean-up of a later start.
+            guard (try? await profiles.leftoverOpenVPNProfiles())?.contains(id) == true else { throw Failure.leftBehind }
             throw await remove(id) ? Failure.notSaved : .leftBehind
         } catch {
             // The new import is in use. The status says that the servers differ.
