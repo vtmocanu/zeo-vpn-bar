@@ -85,25 +85,24 @@ struct WebsiteRequestTests {
         request.queue.sync { request.changed(to: .cancelled) }
     }
 
-    @Test("a proxy that the system falls back to is not asked for the page")
+    @Test("a direct connection is preferred, and a proxy that is used anyway is not asked for the page")
     func proxy() async throws {
-        let direct = try LocalServer(["HTTP/1.1 200 OK\r\n\r\n"]), closed = try ClosedPort(type: SOCK_STREAM)
+        let direct = try #require(WebsiteRequest(try WebsiteAddress("http://page.example.com"), at: try address(loopback)))
+        #expect(direct.connection.parameters.preferNoProxies)
+
         let proxy = try LocalProxy()
         let port = try #require(NWEndpoint.Port(rawValue: proxy.port))
         var configuration = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: .ipv4(.loopback), port: port))
         configuration.allowFailover = false
-        let host = try address(loopback)
-        #expect(await WebsiteRequest.run(try WebsiteAddress("http://page.example.com:\(direct.port)"), at: host, proxies: [configuration]) == Self.answered(200))
-        #expect(proxy.received.isEmpty)
-        let outcome = await WebsiteRequest.run(try WebsiteAddress("http://page.example.com:\(closed.port)/secret"), at: host, proxies: [configuration])
+        // An address for documentation: only the proxy hears of it.
+        let outcome = await WebsiteRequest.run(try WebsiteAddress("http://page.example.com/secret"), at: try address("192.0.2.1"), proxies: [configuration])
         // The proxy was asked to connect and agreed, so only the check itself can
         // have stopped. The second entry is what came after that: nothing.
         #expect(outcome == .failed)
         for _ in 0..<200 where proxy.received.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
         let received = proxy.received
-        #expect(received.count == 2 && received.first?.hasPrefix("CONNECT ") == true && received.last == "", "\(received)")
+        #expect(received.count == 2 && received.first?.hasPrefix("CONNECT 192.0.2.1:80 ") == true && received.last == "", "\(received)")
         #expect(proxy.happened == [.request, .wrote, .left])
-        withExtendedLifetime(closed) {}
     }
 
     // MARK: Encrypted

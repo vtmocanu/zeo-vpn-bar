@@ -60,7 +60,7 @@ If one of them fails, VPNs do not get this kind of check, and the form says why.
 
 - A local server in the tests: each status class, redirect, silence, slow answer, endless header, interim answers, garbage, a closed connection.
 - TLS with test certificates: trusted, expired, wrong name, unknown issuer, incomplete chain. The certificates name a local server for the missing issuer and one for revocation; neither may be contacted, with certificates that macOS has not seen before. The test's own issuer is handed to the check in the test; nothing is added to a keychain.
-- The bytes of the request are compared whole: nothing but what this text lists. With a proxy set, a server that can be reached directly is asked directly, and one that cannot is never asked through the proxy.
+- The bytes of the request are compared whole: nothing but what this text lists. The connection prefers the direct way, and one that goes through a proxy anyway ends before the request is sent.
 - A redirect to a second local server leaves that server without a connection.
 - The file: version 5 only with such a check; an older version refuses it and leaves it alone.
 

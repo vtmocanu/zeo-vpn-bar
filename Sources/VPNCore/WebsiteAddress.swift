@@ -49,21 +49,21 @@ public struct WebsiteAddress: Hashable, Sendable {
 
     /// Host and port, by the rules of a connection check. Nil for anything else.
     static func endpoint(_ authority: Substring, isEncrypted: Bool) -> VPNEndpoint? {
-        let host: Substring, port: Substring?
+        let host: String, port: Substring?
         if authority.hasPrefix("[") {
             guard let end = authority.firstIndex(of: "]") else { return nil }
-            host = authority[authority.index(after: authority.startIndex)..<end]
+            host = authority[authority.index(after: authority.startIndex)..<end].lowercased()
             let after = authority[authority.index(after: end)...]
-            guard after.isEmpty || after.hasPrefix(":"), IPAddressLiteral(rawValue: String(host))?.family == .ipv6 else { return nil }
+            guard after.isEmpty || after.hasPrefix(":"), IPAddressLiteral(rawValue: host)?.family == .ipv6 else { return nil }
             port = after.isEmpty ? nil : after.dropFirst()
         } else {
             let parts = authority.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-            host = parts[0]
+            host = String(parts[0])
             // More than one colon is an IPv6 address without its brackets.
             guard parts.count == 1 || !parts[1].contains(":") else { return nil }
             port = parts.count == 2 ? parts[1] : nil
         }
-        return try? CheckDefinition.endpoint(host: String(host), port: port.map(String.init) ?? String(usualPort(isEncrypted)))
+        return try? CheckDefinition.endpoint(host: host, port: port.map(String.init) ?? String(usualPort(isEncrypted)))
     }
 
     /// Only the characters of a path in RFC 3986 and those in `more`, with whole

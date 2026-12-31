@@ -1,5 +1,5 @@
 import Dispatch
-import Foundation
+import struct Foundation.Data
 import Network
 import Security
 import VPNCore
@@ -17,7 +17,7 @@ import VPNCore
 final class WebsiteRequest: @unchecked Sendable {
     let queue = DispatchQueue(label: "zeo.check.website")
     private let site: WebsiteAddress
-    private let connection: NWConnection
+    let connection: NWConnection
     private let trust: ServerTrust?
     private var head = ResponseHead()
     private var continuation: CheckedContinuation<AttemptOutcome, Never>?
@@ -25,7 +25,8 @@ final class WebsiteRequest: @unchecked Sendable {
     private var hasSent = false
 
     /// `anchors` are a test's own issuers, trusted beside those of this Mac, and
-    /// `proxies` its own proxies.
+    /// `proxies` its own proxies. Those are used at once: no address
+    /// of this Mac makes the system fall back to one.
     static func run(
         _ site: WebsiteAddress, at address: IPAddressLiteral, anchors: [SecCertificate] = [], proxies: [ProxyConfiguration] = []
     ) async -> AttemptOutcome {
@@ -55,7 +56,7 @@ final class WebsiteRequest: @unchecked Sendable {
         self.site = site
         trust = site.isEncrypted ? ServerTrust(host: site.endpoint.host, anchors: anchors, queue: queue) : nil
         let parameters = NWParameters(tls: trust?.options, tcp: NWProtocolTCP.Options())
-        parameters.preferNoProxies = true
+        parameters.preferNoProxies = proxies.isEmpty
         if !proxies.isEmpty {
             let context = NWParameters.PrivacyContext(description: "zeo.check.test")
             context.proxyConfigurations = proxies
