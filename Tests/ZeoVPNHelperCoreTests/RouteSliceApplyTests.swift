@@ -64,6 +64,8 @@ private func startOpenVPNSlice(_ fixture: EngineFixture, _ lease: CreatedLease, 
             fixture.supervisor.stop(profileID: profileA, leaseID: lease.leaseID, attemptID: attempt(n - 1), capability: $0)
         }
         #expect(await eventually { sliceStatus(fixture, lease, attempt: n - 1)?.engineState == .exited })
+        // As the kernel does when the interface goes; the next one has the same index here.
+        fixture.harness.routes.purge(interfaceIndex: otherNet.interfaceIndex)
     }
     let digest = try #require(OpenVPNTrustDigest(rawValue: OpenVPNTrustDigest.prefix + String(repeating: rules, count: 32)))
     let gateways = isListed ? ProfileGateways(endpoints: try ["vpn.example.com", "backup.example.com"].map { try VPNEndpoint(host: $0, port: port) }, checks: [.openVPNTrust(digest)]) : nil
