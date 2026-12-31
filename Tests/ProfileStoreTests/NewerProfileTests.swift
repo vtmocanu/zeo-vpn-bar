@@ -273,6 +273,42 @@ struct NewerProfileTests {
         #expect(try kept.files.readProfiles() == before)
     }
 
+    @Test("a deletion is refused before it is recorded, and a certificate step waits, while the file has another newer profile")
+    func deletionWithAStaleCatalog() async throws {
+        let kept = try Kept()
+        let store = try await kept.open()
+        let identity = try kept.addIdentityFile()
+        try kept.files.writeProfiles(rootJSON(profiles: [
+            newerJSON(policy: #"{"payload":{"file":"\#(identity.rawValue)"},"schemaVersion":100}"#),
+        ]))
+        let before = try kept.files.readProfiles()
+        for id in [Fixtures.idA, Fixtures.idB] {
+            await #expect(throws: ProfileStoreError.profileChanged) {
+                try await store.deleteProfile(id: #require(ProfileID(rawValue: id)), cleanupSteps: [])
+            }
+        }
+        #expect(try await store.cleanupEntries().isEmpty)
+        await #expect(throws: ProfileStoreError.profileChanged) { try await store.removeClientIdentity(identity) }
+        #expect(kept.hasFile(identity))
+        #expect(try kept.files.readProfiles() == before)
+    }
+
+    @Test("a file that became unreadable after it was read is not overwritten", arguments: [
+        #"{"profiles":[],"schemaVersion":2}"#, #"{"profiles":"#, "",
+    ])
+    func unreadableMeanwhile(contents: String) async throws {
+        let kept = try Kept()
+        try kept.files.writeProfiles(rootJSON(profiles: [profileObjectJSON(id: Fixtures.idA)]))
+        let store = try await kept.reopen()
+        try kept.files.writeProfiles(contents)
+        await #expect(throws: ProfileStoreError.profileChanged) { try await store.upsert(Fixtures.profile(id: Fixtures.idC)) }
+        await #expect(throws: ProfileStoreError.profileChanged) {
+            try await store.deleteProfile(id: #require(ProfileID(rawValue: Fixtures.idA)), cleanupSteps: [])
+        }
+        #expect(try kept.files.readProfiles() == Data(contents.utf8))
+        #expect(try await store.cleanupEntries().isEmpty)
+    }
+
     @Test("it counts for the limit")
     func limit() throws {
         var catalog = try decode(newerJSON()).get()

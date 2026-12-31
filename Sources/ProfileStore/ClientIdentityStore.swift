@@ -182,6 +182,8 @@ extension ProfileStore {
         guard catalog.holders(of: identity).allSatisfy(manifest.isTombstoned) else {
             throw ClientIdentityError.identityInUse
         }
+        // One that is only in the file may use it, too.
+        try requireSameNewerProfiles()
         let directory: Int32
         do {
             directory = try ClientIdentityFileReader.openDirectory(

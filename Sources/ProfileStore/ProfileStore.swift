@@ -458,6 +458,9 @@ public actor ProfileStore {
         try requireManifestReady()
         try confirmLastWrite()
         guard catalog.contains(id) else { throw ProfileStoreError.profileNotFound }
+        // Before the record: once that exists, the sign-in and the approval go,
+        // also when the profile itself could then not be removed.
+        try requireSameNewerProfiles()
 
         var nextManifest = manifest
         nextManifest.record(profileID: id, steps: cleanupSteps)
@@ -803,6 +806,20 @@ public actor ProfileStore {
         if case .failure(let failure) = try installManifest(next) { try failure.throwUnlessStored() }
     }
 
+    /// Refuses with `profileChanged` when the file has other profiles of a newer
+    /// version than the catalog, or cannot be read as one: another copy of the
+    /// app may have written it since it was read, and what this version does not
+    /// understand would be lost. A file that is gone has nothing to lose, and
+    /// one from before a migration is kept as the backup.
+    func requireSameNewerProfiles() throws { try requireSameNewerProfiles(in: primaryBytes()) }
+
+    private func requireSameNewerProfiles(in file: Data?) throws {
+        guard let file, !pendingMigrationBackup else { return }
+        guard case .success(let stored) = ProfilesCodec.decodeStrict(file), stored.newer == catalog.newer else {
+            throw ProfileStoreError.profileChanged
+        }
+    }
+
     /// Whether the file still holds the catalog that is in memory.
     func fileMatchesCatalog() throws -> Bool {
         guard let data = try primaryBytes() else { return catalog.entries.isEmpty }
@@ -814,11 +831,7 @@ public actor ProfileStore {
     /// holds now.
     private func installProfiles(_ next: ProfileCatalog, over before: Data?) throws -> Result<Void, WriteFailure> {
         unconfirmedUpdate = nil
-        // Another copy of the app may have written the file since it was read.
-        // A newer version's profile in it cannot be merged here, only lost.
-        if let before, case .success(let stored) = ProfilesCodec.decodeStrict(before), stored.newer != catalog.newer {
-            throw ProfileStoreError.profileChanged
-        }
+        try requireSameNewerProfiles(in: before)
         let attempt = WriteTracker.Attempt(before: before, after: try ProfilesCodec.encode(next), value: next)
         do {
             try writeProfiles(next)
