@@ -3,8 +3,8 @@
 - **Issue:** [#45](https://github.com/vtmocanu/zeo-vpn-bar/issues/45)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Medium
-- **Status:** In progress
-- **Depends on:** PRD #41 (the popover). Not startable until #41 is merged.
+- **Status:** In progress. M1 is on `main` (#121) and switched off, until a check on a real screen that includes Command-Tab and Mission Control. M2 is open.
+- **Depends on:** PRD #41 (the popover), merged.
 - **Design mock:** `prds/mockups/40-ux-redesign/popover-password.html`, `popover-signin.html` (static HTML; open in a browser, or start at `index.html`).
 
 Mock contract:
