@@ -161,23 +161,29 @@ struct FixtureLaunchTests {
         let stub = try StubFixture(body: "/usr/bin/touch '\(marker)'")
         for failing in 0..<4 {
             var calls = 0
-            var ends: [(Int32, ino_t)] = []
+            var ends: [(number: Int32, inode: ino_t, held: Int32)] = []
+            defer { for end in ends { close(end.held) } }
             #expect(throws: FixtureLaunchFailure.closeOnExec(EBADF)) {
                 try FixtureLaunch.start(executable: stub.script, stateDirectory: "/state", user: stub.user, errorLog: stub.errorLog,
                                         markCloseOnExec: { descriptor in
                                             defer { calls += 1 }
                                             var info = stat()
-                                            if fstat(descriptor, &info) == 0 { ends.append((descriptor, info.st_ino)) }
+                                            if fstat(descriptor, &info) == 0 {
+                                                let held = fcntl(descriptor, F_DUPFD_CLOEXEC, 0)
+                                                if held >= 0 { ends.append((descriptor, info.st_ino, held)) }
+                                            }
                                             if calls == failing { errno = EBADF; return -1 }
                                             return fcntl(descriptor, F_SETFD, FD_CLOEXEC)
                                         })
             }
             #expect(ends.count == failing + 1)
             // Each pipe end seen is closed: its number is free, or another
-            // suite's descriptor reused it (a different inode).
-            for (descriptor, inode) in ends {
+            // suite's descriptor reused it (a different inode). macOS gives a
+            // closed pipe's inode to the next one, so each end is held open
+            // here until it is compared.
+            for end in ends {
                 var info = stat()
-                #expect(fstat(descriptor, &info) != 0 || info.st_ino != inode)
+                #expect(fstat(end.number, &info) != 0 || info.st_ino != end.inode)
             }
         }
         usleep(200_000)
