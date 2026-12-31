@@ -8,7 +8,7 @@ import VPNCore
 @MainActor
 @Suite("ZeoVPNBar: a profile of a newer version")
 struct NewerProfileUITests {
-    private static let newerID = "22222222-2222-4222-8222-222222222222"
+    nonisolated private static let newerID = "22222222-2222-4222-8222-222222222222"
 
     private static func json(id: String, name: String, policy: String = "null") -> String {
         #"{"backend":"openConnect","backendExtension":null,"displayName":"\#(name)","#

@@ -45,7 +45,8 @@ struct ServerKeyKeyboardTests {
         let answers = Answers()
         let question = ServerKeyQuestion(report: Self.report(try VPNEndpoint(host: "vpn.example.com", port: 443), opinion), purpose: .connect)
         try await Self.inWindow(ServerKeyQuestionView(question: question, compared: true) { answers.all.append($0) }) { window in
-            #expect(try Self.pressReturn(in: window))
+            let tookReturn = try Self.pressReturn(in: window)
+            #expect(tookReturn)
             #expect(await eventually { !answers.all.isEmpty })
             #expect(answers.all == [false])
         }
@@ -67,11 +68,13 @@ struct ServerKeyKeyboardTests {
         let closed = Closed()
         let shown = review.phase
         try await Self.inWindow(ServerKeyReviewView(review: review, onClose: { closed.phases.append(review.phase) }, editProfile: {})) { window in
-            #expect(try Self.pressReturn(in: window))
+            let tookReturn = try Self.pressReturn(in: window)
+            #expect(tookReturn)
             #expect(await eventually { !closed.phases.isEmpty })
             // An approval leaves this phase before it closes the window.
             #expect(closed.phases == [shown] && review.phase == shown)
-            #expect(try await h.model.profileStore.profile(id: profile.id) == profile)
+            let stored = try await h.model.profileStore.profile(id: profile.id)
+            #expect(stored == profile)
         }
     }
 }
