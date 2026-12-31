@@ -40,6 +40,27 @@ void wipe(std::string &value) {
     value.clear();
 }
 
+// Straight into the string that is wiped later, with no copy in between.
+void copy(std::string &to, const copenvpn_bytes &from) {
+    if (from.count > 0) to.assign(from.bytes, from.count);
+}
+
+// Both are wiped on every way out, also when something throws.
+struct WipedConfig final : ClientAPI::Config {
+    ~WipedConfig() {
+        wipe(content);
+        wipe(privateKeyPassword);
+    }
+};
+
+struct WipedCredentials final : ClientAPI::ProvideCreds {
+    ~WipedCredentials() {
+        wipe(password);
+        wipe(response);
+        wipe(dynamicChallengeCookie);
+    }
+};
+
 bool starts_with(const std::string &value, const char *prefix) {
     return value.compare(0, std::strlen(prefix), prefix) == 0;
 }
@@ -85,9 +106,9 @@ class Session final : public ClientAPI::OpenVPNClient {
     // False when it is not the first call.
     bool prepare(const copenvpn_options &options) {
         if (claimed_.exchange(true)) return false;
-        ClientAPI::Config config;
-        config.content = text(options.configuration);
-        config.privateKeyPassword = text(options.key_passphrase);
+        WipedConfig config;
+        copy(config.content, options.configuration);
+        copy(config.privateKeyPassword, options.key_passphrase);
         config.guiVersion = "zeo";
         // The library has one limit for the start and for a reconnect. Both are
         // kept here instead, in clock_tick.
@@ -102,29 +123,25 @@ class Session final : public ClientAPI::OpenVPNClient {
         config.tlsCertProfileOverride = "preferred";
         config.clockTickMS = 200;
         const ClientAPI::EvalConfig evaluated = eval_config(config);
-        wipe(config.content);
-        wipe(config.privateKeyPassword);
         if (evaluated.error) {
             prepared_ = true;
             return true;
         }
 
-        ClientAPI::ProvideCreds credentials;
+        WipedCredentials credentials;
         credentials.username = text(options.username);
-        credentials.password = text(options.password);
-        credentials.response = text(options.response);
+        copy(credentials.response, options.response);
         if (options.question.count > 0) {
             // The library sends the answer in the place of a password, and
             // would send it again until it has a token. It stops before a
             // second time only if it had a password and has forgotten it. This
             // one is never sent.
-            credentials.dynamicChallengeCookie = text(options.question);
+            copy(credentials.dynamicChallengeCookie, options.question);
             credentials.password = "unused";
+        } else {
+            copy(credentials.password, options.password);
         }
         const ClientAPI::Status provided = provide_creds(credentials);
-        wipe(credentials.password);
-        wipe(credentials.response);
-        wipe(credentials.dynamicChallengeCookie);
         has_key_passphrase_ = options.key_passphrase.count > 0;
         connect_timeout_ = std::chrono::seconds(options.connect_timeout_seconds);
         answer_timeout_ = std::chrono::seconds(options.answer_timeout_seconds);
