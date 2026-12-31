@@ -57,15 +57,17 @@ public struct ServerKeyReport: Equatable, Sendable {
         else { return nil }
         // One date for both checks, so that only the issuers differ.
         let now = Date()
-        func evaluate(_ anchors: [SecCertificate]?) -> OSStatus? {
+        func evaluate(_ anchors: [SecCertificate]?) -> Evaluation? {
             Self.evaluate(sighting.certificates, host: endpoint.host, at: now, anchors: anchors)
         }
-        let opinion: SystemOpinion = sighting.chainOmitted ? .notChecked
-            : evaluate(anchors) == errSecSuccess ? .trusted : .notTrusted
-        // Any other error says nothing about where the trust comes from.
+        let whole = sighting.chainOmitted ? nil : evaluate(anchors)
+        let opinion: SystemOpinion = sighting.chainOmitted ? .notChecked : whole?.isTrusted == true ? .trusted : .notTrusted
+        // Two things together show it: the trusted chain ends at a certificate
+        // that did not come with macOS, and without such ones there is no trust.
         var needsAddedTrust = false
-        if opinion == .trusted, let builtIn = builtInAnchors(), let status = evaluate(builtIn) {
-            needsAddedTrust = status == errSecNotTrusted || status == errSecCreateChainFailed
+        if opinion == .trusted, let end = whole?.end, let builtIn = builtInAnchors(),
+           !builtIn.contains(where: { SecCertificateCopyData($0) as Data == end }), let alone = evaluate(builtIn) {
+            needsAddedTrust = !alone.isTrusted
         }
         self.init(endpoint: endpoint, pin: sighting.pin, subject: certificate.subject, issuer: certificate.issuer,
                   notBefore: certificate.notBefore, notAfter: certificate.notAfter, opinion: opinion,
@@ -83,10 +85,10 @@ public struct ServerKeyReport: Equatable, Sendable {
 
     /// The system's TLS policy for `host` at `date`, without network access. The
     /// first certificate is the server's, the others only help to build the
-    /// chain. `errSecSuccess` is trust, and nil a check that was not made.
+    /// chain. Nil is a check that was not made.
     private static func evaluate(
         _ chain: [[UInt8]], host: String, at date: Date, anchors: [SecCertificate]?
-    ) -> OSStatus? {
+    ) -> Evaluation? {
         let certificates = chain.compactMap { SecCertificateCreateWithData(nil, Data($0) as CFData) }
         guard certificates.count == chain.count else { return nil }
         var trust: SecTrust?
@@ -100,9 +102,15 @@ public struct ServerKeyReport: Equatable, Sendable {
                   SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess
             else { return nil }
         }
-        var error: CFError?
-        if SecTrustEvaluateWithError(trust, &error) { return errSecSuccess }
-        return error.flatMap { OSStatus(exactly: CFErrorGetCode($0)) }
+        let isTrusted = SecTrustEvaluateWithError(trust, nil)
+        let used = SecTrustCopyCertificateChain(trust) as? [SecCertificate]
+        return Evaluation(isTrusted: isTrusted, end: used?.last.map { SecCertificateCopyData($0) as Data })
+    }
+
+    private struct Evaluation {
+        let isTrusted: Bool
+        /// The last certificate of the chain that macOS built.
+        let end: Data?
     }
 }
 
