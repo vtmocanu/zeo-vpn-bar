@@ -76,7 +76,7 @@ let package = Package(
             name: "ZeoVPNAccessibilityLane",
             dependencies: [
                 "ZeoVPNBarUI", "VPNCore", "VPNRuntime", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport",
-                "PrivilegedIPC", "AppControl",
+                "PrivilegedIPC", "AppControl", "OpenConnectEngine",
             ],
             path: "Tests/AccessibilityLane"
         ),

@@ -117,7 +117,7 @@ struct ProfileDetailView: View {
                 .modifier(QuitQuestionSheet(model: model))
         }
         .sheet(item: $keyReview) { review in
-            ServerKeyReviewView(review: review, editProfile: onEdit)
+            ServerKeyReviewView(review: review, onClose: { keyReview = nil }, editProfile: onEdit)
                 .modifier(QuitQuestionSheet(model: model))
         }
         .confirmationDialog(
