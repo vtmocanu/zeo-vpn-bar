@@ -225,7 +225,7 @@ struct RunnerStartTests {
 @Suite("What the runner tells the helper", .timeLimit(.minutes(1)))
 struct VoiceTests {
     /// Reads all events on a thread of its own, so that the voice never waits
-    /// for a full socket.
+    /// for a full socket. The socket is the listener's from then on.
     private final class Listener: @unchecked Sendable {
         private let done = DispatchSemaphore(value: 0)
         private var events: [TunnelRunnerEvent] = []
@@ -241,6 +241,7 @@ struct VoiceTests {
                         try frame.withUnsafeBytes { events.append(try RunnerFrameCodec.decodeTunnelEvent($0)) }
                     }
                 } catch RunnerProtocolError.endOfStream {} catch { failure = error }
+                close(socket)
                 done.signal()
             }
         }
@@ -256,6 +257,8 @@ struct VoiceTests {
     @Test func reconnectsDoNotPushOutTheFirstNotes() throws {
         var ends: [Int32] = [-1, -1]
         try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
+        var mine = ends
+        defer { for end in mine { close(end) } }
         var limit = timeval(tv_sec: 5, tv_usec: 0)
         let size = socklen_t(MemoryLayout<timeval>.size)
         try #require(setsockopt(ends[0], SOL_SOCKET, SO_RCVTIMEO, &limit, size) == 0)
@@ -273,6 +276,7 @@ struct VoiceTests {
         let old = OpenVPNProtection(cipher: .aes256CBC, digest: .sha256, unpacksCompression: true)
         let new = OpenVPNProtection(cipher: .aes256GCM, digest: nil, unpacksCompression: false)
         let listener = Listener(ends[0])
+        mine = [ends[1]]
         voice.say(.network(report, new))
         voice.say(.connected)
         let rounds = EngineRunnerProtocolContract.diagnosticRetainedLines + 1
@@ -286,8 +290,6 @@ struct VoiceTests {
         }
         shutdown(ends[1], SHUT_WR)
         let events = try listener.all()
-        // The listener is done, so nothing uses them any more.
-        for end in ends { close(end) }
         let notes = events.compactMap { if case .diagnostic(let line) = $0 { line.rawValue } else { nil } }
         let repairs = events.count { $0 == .reconnecting }
         #expect(notes == [OpenVPNNote.allTraffic, .unreadableRoute, .oldCipher, .compression].map(\.rawValue))
