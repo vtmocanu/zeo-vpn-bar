@@ -195,6 +195,7 @@ final class ConnectionTests {
         #expect(report.metadata.gatewayAddress.rawValue == TestServer.address)
         #expect(report.wantsAllTraffic)
         #expect(report.otherOmissions == 1)
+        #expect(!report.wantsBlocking)
         #expect(protection == OpenVPNProtection(cipher: .aes256GCM, digest: nil, unpacksCompression: false))
         try exchange(first, second)
         first.connection.stop()
@@ -469,6 +470,47 @@ final class ConnectionTests {
         server.thaw()
         #expect(client.waitForSecondConnection())
         #expect(client.networkReports == 1)
+    }
+
+    /// Neither the file nor the server can switch the check off.
+    @Test(arguments: [false, true])
+    func aSilenceIsNoticedWithoutTheLibrarysCheck(pushed: Bool) throws {
+        let server = try TestServer(keys, oneClient: true, options: pushed ? ["push \"ping-restart 0\""] : [])
+        defer { server.stop() }
+        let client = try Client(keys, server) {
+            if !pushed { $0.timing.pingRestart = 0 }
+            $0.silenceTimeoutSeconds = 4
+        }
+        defer { client.finish() }
+        try #require(client.waitForConnection() != nil)
+        try #require(client.isStillInItsFirstConnection)
+        server.freeze()
+        #expect(client.waitForReconnecting())
+        server.thaw()
+        #expect(client.waitForSecondConnection())
+        #expect(client.networkReports == 1)
+    }
+
+    /// The pings of a server count, without any other traffic.
+    @Test func aServerThatPingsIsNotSilent() throws {
+        let server = try TestServer(keys, options: ["ping 1", "push \"ping-restart 0\""])
+        defer { server.stop() }
+        let client = try Client(keys, server) { $0.silenceTimeoutSeconds = 4 }
+        defer { client.finish() }
+        try #require(client.waitForConnection() != nil)
+        usleep(8_000_000)
+        #expect(client.isStillInItsFirstConnection)
+    }
+
+    @Test(arguments: ["block-ipv6", "block-ipv4", "block-outside-dns"])
+    func theWishToBlockOtherTrafficIsReported(option: String) throws {
+        let server = try TestServer(keys, options: ["push \"\(option)\""])
+        defer { server.stop() }
+        let client = try Client(keys, server)
+        defer { client.finish() }
+        let report = try #require(client.waitForConnection()?.0)
+        #expect(report.wantsBlocking)
+        #expect(report.otherOmissions == 0)
     }
 
     /// Where the Mac has slept since its start, the other clock is ahead.

@@ -90,6 +90,7 @@ class Session final : public ClientAPI::OpenVPNClient {
         // kept here instead, in clock_tick.
         config.connTimeout = 0;
         reconnect_timeout_ = std::chrono::seconds(options.reconnect_timeout_seconds);
+        silence_timeout_ = std::chrono::seconds(options.silence_timeout_seconds);
         config.compressionMode = options.allow_compression ? "asym" : "no";
         config.enableNonPreferredDCAlgorithms = options.allow_cbc;
         config.tlsVersionMinOverride = "tls_1_2";
@@ -160,7 +161,23 @@ class Session final : public ClientAPI::OpenVPNClient {
 
     void clock_tick() override {
         if (stop_requested_ || ended_) return stop();
-        end_if_late();
+        if (!end_if_late()) reconnect_if_silent();
+    }
+
+    // The library waits up to seven days when the file or the server says so.
+    // A server that sends nothing at all while nobody uses the VPN looks the
+    // same as a dead one, so this limit is long.
+    void reconnect_if_silent() {
+        if (!connected_) return;
+        const auto now = Clock::now();
+        const auto packets = transport_stats().packetsIn;
+        if (packets != packets_in_) {
+            packets_in_ = packets;
+            last_heard_ = now;
+        } else if (now - last_heard_ >= silence_timeout_) {
+            last_heard_ = now;
+            reconnect(0);
+        }
     }
 
     bool end_if_late() {
@@ -190,6 +207,7 @@ class Session final : public ClientAPI::OpenVPNClient {
         } else if (event.name == "CONNECTED") {
             connected_ = true;
             is_first_ = false;
+            last_heard_ = Clock::now();
             callbacks_.state(callbacks_.context, COPENVPN_STATE_CONNECTED);
         } else if (event.name == "RECONNECTING") {
             // Also said for each further attempt, which gets no new time.
@@ -314,6 +332,9 @@ class Session final : public ClientAPI::OpenVPNClient {
     bool tun_builder_set_proxy_https(const std::string &, int) override { return omit(COPENVPN_OMITTED_PROXY); }
     bool tun_builder_add_wins_server(const std::string &) override { return omit(COPENVPN_OMITTED_WINS); }
 
+    bool tun_builder_set_allow_family(int, bool allow) override { return allow || omit(COPENVPN_OMITTED_BLOCK); }
+    bool tun_builder_set_allow_local_dns(bool allow) override { return allow || omit(COPENVPN_OMITTED_BLOCK); }
+
     int tun_builder_establish() override {
         // No cipher known means that the library's text changed: better no
         // connection than one that nobody has checked.
@@ -361,6 +382,10 @@ class Session final : public ClientAPI::OpenVPNClient {
     Clock::time_point answer_deadline_;
     bool is_first_ = true;
     std::chrono::seconds reconnect_timeout_{0};
+    std::chrono::seconds silence_timeout_{0};
+    // When the count of the server's packets last changed.
+    Clock::time_point last_heard_;
+    long long packets_in_ = 0;
     // Since the start, or since the last connection was lost.
     bool answered_ = false;
     bool transport_failed_ = false;
