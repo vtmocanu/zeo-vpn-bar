@@ -264,7 +264,10 @@ extension AppModel {
         // left, the names by the latest report.
         let settled = last?.takeBackProblem == .cleaningUp ? namesAreGone(profileID) : state.kept.isEmpty && !state.isUnreadable && isSupported
         if !settled { state.takeBackProblem = last?.takeBackProblem }
-        if let hint = last?.reconnect, let start = namesStart(hint, for: profileID), !start.isSettled, state.isUnreadable || state.kept.contains(where: { $0.names == hint.names }) {
+        // After a lost answer the helper can still be busy with the yes, so an
+        // approval that is not there yet proves nothing.
+        if let hint = last?.reconnect, let start = namesStart(hint, for: profileID), !start.isSettled,
+           hint.said == .nothing || state.isUnreadable || state.kept.contains(where: { $0.names == hint.names }) {
             state.reconnect = hint
         }
         namesApprovals[profileID] = state

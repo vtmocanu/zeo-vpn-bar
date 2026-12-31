@@ -42,12 +42,12 @@ struct NamesApprovalTests {
         func approve(_ proposal: NamesProposal, for profileID: ProfileID, attempt: AttemptID?, answer: NamesAnswerID, through coordinator: RuntimeCoordinator) async -> NamesApprovalAnswer {
             approvals.append(proposal)
             attempts.append(attempt)
-            if [.approved, .starting].contains(answer) || savesSilently {
+            if [.approved, .starting].contains(self.answer) || savesSilently {
                 record = KeptNamesApproval(names: proposal.names, term: .since(Date(timeIntervalSince1970: 1_798_700_000)))
                 self.proposal = nil
             }
             if failsAfterApproval { isSilent = true }
-            return answer
+            return self.answer
         }
 
         func takeBack(for profileID: ProfileID) async -> NamesTakeBackAnswer {
@@ -707,6 +707,28 @@ struct NamesApprovalTests {
         #expect(b.review.phase == .unknown && b.model.namesApprovals[b.profile.id]?.saysReconnect == false)
         Self.show(try Self.startReport(starting: shown.token), answer: nil, in: b, attempt: attempt)
         await b.helper.set { $0.isSilent = false }
+        await b.model.reloadNamesApproval(b.profile.id)
+        #expect(b.model.namesApprovals[b.profile.id]?.shownHint != nil && b.review.namesStart == .starting)
+    }
+
+    @Test("after a lost answer an approval that is not there yet proves nothing, and the later report is still understood")
+    func lostAnswerSavedLater() async throws {
+        let shown = try Self.proposal(), attempt = AttemptID()
+        let b = try await Self.bench(shown)
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        b.model.runtimeStates[b.profile.id] = .connected(attempt)
+        await b.review.start()
+        await b.helper.set { $0.answer = .unknown }
+        await b.review.approve()
+        await b.model.reloadNamesApproval(b.profile.id)
+        let early = try #require(b.model.namesApprovals[b.profile.id])
+        #expect(early.kept.isEmpty && early.reconnect != nil && early.shownHint == nil && !early.saysReconnect)
+        let names = shown.names
+        await b.helper.set {
+            $0.record = KeptNamesApproval(names: names, term: .since(Date(timeIntervalSince1970: 1_798_700_000)))
+            $0.proposal = nil
+        }
+        Self.show(try Self.startReport(starting: shown.token), answer: nil, in: b, attempt: attempt)
         await b.model.reloadNamesApproval(b.profile.id)
         #expect(b.model.namesApprovals[b.profile.id]?.shownHint != nil && b.review.namesStart == .starting)
     }
