@@ -54,6 +54,7 @@ extension NamesProposal.Reason {
     init(_ reason: DNSApprovalResult.Reason) {
         self = switch reason {
         case .first: .first
+        case .takenBack: .takenBack
         case .gateways: .gateways
         case .settings: .settings
         }

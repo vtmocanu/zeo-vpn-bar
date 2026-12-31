@@ -629,6 +629,8 @@ struct NamesApprovalTests {
         #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal()), work: false) == NamesApprovalText.waiting)
         #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal(reason: .settings), kept: [kept]), work: false) == NamesApprovalText.waitingWithKept)
         #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal(reason: .gateways), kept: [kept]), work: false) == NamesApprovalText.otherServer)
+        #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal(reason: .takenBack)), work: false) == NamesApprovalText.takenBack)
+        #expect(NamesProposal.Reason(.takenBack) == .takenBack && NamesProposal.Reason(.first) == .first)
         #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal(inUse: true), kept: [kept]), work: true) == NamesApprovalText.inUse)
         // Covered is not working: another VPN can have the names.
         #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal(inUse: true), kept: [kept]), work: false) == NamesApprovalText.covered)

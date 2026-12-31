@@ -70,11 +70,12 @@ struct NamesApprovalView: View {
             .accessibilityAddTraits(.isHeader)
         if let note { Text(verbatim: NamesApprovalText.note(note)).foregroundStyle(StatusColor.warning) }
         if !proposal.isInUse, proposal.reason == .gateways { Text(verbatim: NamesApprovalText.otherServer).foregroundStyle(StatusColor.warning) }
+        if !proposal.isInUse, proposal.reason == .takenBack { Text(verbatim: NamesApprovalText.takenBack) }
         Text(verbatim: NamesApprovalText.meaning)
         if review.isUnlisted {
             Text(verbatim: NamesApprovalText.unlisted).foregroundStyle(StatusColor.warning)
         } else if !proposal.names.gateways.isEmpty {
-            Text(verbatim: NamesApprovalText.gateways)
+            Text(verbatim: proposal.names.gateways.count == 1 ? NamesApprovalText.oneGateway : NamesApprovalText.gateways)
         }
         if let new = NamesApprovalText.new(review.new, hasEarlier: review.hasEarlier, isInUse: proposal.isInUse) {
             Text(verbatim: new).foregroundStyle(review.new.isEmpty ? Color.primary : StatusColor.warning)

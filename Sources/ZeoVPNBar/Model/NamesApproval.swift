@@ -10,7 +10,8 @@ struct ApprovedNames: Equatable, Sendable {
     let servers: [IPAddressLiteral]
     let gatewayNames: [DNSDomain]
     let addedNames: [DNSDomain]
-    /// Every server of the profile. Each key counts for each of them.
+    /// Every server of the profile, or the connected one alone. Each key
+    /// counts for each of them.
     var gateways: [VPNEndpoint] = []
     var keys: [ServerPin] = []
 
@@ -29,6 +30,8 @@ struct NamesProposal: Equatable, Sendable {
     /// Why the VPN asks, by the helper.
     enum Reason: Equatable, Sendable {
         case first
+        /// The user took back what was approved, and approved nothing since.
+        case takenBack
         /// The same list as approved, at a server or with a key that was not.
         case gateways
         /// Other names or DNS servers.
@@ -115,8 +118,8 @@ enum NamesApprovalAnswer: Equatable, Sendable {
     case notCurrent
     /// The helper could not keep it. Nothing was approved.
     case notSaved
-    /// The helper keeps as many for this profile as it can. Nothing was
-    /// approved, and none was dropped.
+    /// The helper keeps as many as it can, for this profile or of profiles.
+    /// Nothing was approved, and none was dropped.
     case full
     /// It is not known whether the helper took the yes.
     case unknown

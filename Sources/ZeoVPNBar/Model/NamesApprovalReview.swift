@@ -216,8 +216,10 @@ enum NamesApprovalText {
     static let nextConnection = "Names that do not work yet start with the next connection. Reconnect this VPN after you approve; it may ask you to sign in again."
     static let waiting = "This VPN's names do not work until you approve them."
     static let waitingWithKept = "This VPN's names or DNS servers are not the ones you approved."
+    static let takenBack = "You took back the approval of this VPN, so its names do not work until you approve them again."
     static let otherServer = "This VPN's server, or its key, is not one that you approved, so it needs your approval again."
     static let gateways = "The approval counts for all servers of this VPN in this list, with any of the keys in it."
+    static let oneGateway = "The approval counts only for the server in this list, with any of the keys in it."
     static let unlisted = "The server and port in this list are not in this VPN's profile now. The approval counts for no other server."
     static let newMark = "New"
     static let newFromGateway = "This VPN sends names or DNS servers that you did not approve before. They are marked “New”."
@@ -264,7 +266,7 @@ enum NamesApprovalText {
         case .notConfirmed: "macOS could not confirm that it is you, so nothing was approved."
         case .noPassword: "Your Mac account has no password, so macOS cannot confirm that it is you. Set one in System Settings, then try again."
         case .notSaved: "The helper could not save the approval, so nothing was approved. Try again."
-        case .full: "The helper cannot keep another approval for this VPN, so nothing was approved. Cancel, choose Take Back… on this VPN's page, then approve again."
+        case .full: "The helper has no room for another approval, so nothing was approved. If this VPN already has approvals, choose Cancel, then Take Back… on its page, and approve again."
         case .noDialog: "macOS could not ask you to confirm, so nothing was approved. Try again."
         }
     }
@@ -276,6 +278,7 @@ enum NamesApprovalText {
         if waiting.isInUse { return work ? inUse : covered }
         return switch waiting.reason {
         case .first: Self.waiting
+        case .takenBack: takenBack
         case .gateways: otherServer
         case .settings: waitingWithKept
         }
