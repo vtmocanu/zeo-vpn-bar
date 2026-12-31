@@ -18,3 +18,15 @@ gnutls 3.8.13 CVE-2025-32990 GNUTLS-SA-2025-07-08-3, fixed in 3.8.10
 gnutls 3.8.13 CVE-2026-33845 GNUTLS-SA-2026-04-29-3, fixed in 3.8.13
 gnutls 3.8.13 CVE-2026-3833 GNUTLS-SA-2026-04-29-5, fixed in 3.8.13
 gnutls 3.8.13 CVE-2026-3832 GNUTLS-SA-2026-04-29-12, fixed in 3.8.13
+#
+# The OpenSSL rule: no fixed release exists yet. OpenSSL rates it Low and plans
+# 3.5.11 for 2027-01-26 (https://openssl-library.org/news/secadv/20261222.txt).
+# The advisory's worst case, about a minute of CPU time, needs an application
+# that goes on after every error in the certificate chain, at a depth of 100.
+# The OpenVPN library (verify_callback_client in openvpn/openssl/ssl/sslctx.hpp,
+# 3.11.9) does not waive an error of an issuer, and it sets the depth to 16.
+# That limits the cost; it does not remove it. If a profile names the server
+# certificate's fingerprint, an error of that one certificate can be waived.
+# No released app contains this library yet. Raise the pin when 3.5.11 is out;
+# this rule then stops matching and fails the scan until it is removed.
+openssl 3.5.10 CVE-2026-120664 OpenSSL advisory 2026-12-22, no fixed release yet, errors of issuers are not waived
