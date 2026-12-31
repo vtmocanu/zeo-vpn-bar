@@ -87,6 +87,8 @@ public final class LiveXPCTransport: PrivilegedIPCTransport, @unchecked Sendable
     public var helperConnection: HelperConnectionNumber { HelperConnectionNumber(interruptions: interruptions.value) }
 
     public func send(_ request: Data, channel: FileHandle, over connection: HelperConnectionNumber) async throws -> Data {
+        // The helper can still end before the system has told us. No VPN of this
+        // connection is left then: the helper ran them.
         guard connection.interruptions == interruptions.value else {
             throw PrivilegedHelperClientError.helperUnavailableOrUntrusted
         }

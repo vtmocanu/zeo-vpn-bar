@@ -27,6 +27,9 @@ public actor PrivilegedHelperClient {
     /// The version selected by the last successful negotiation, or `0` before one.
     public var selectedProtocolVersion: UInt16 { negotiatedVersion }
 
+    /// The connection that the next request goes over.
+    public nonisolated var helperConnection: HelperConnectionNumber { transport.helperConnection }
+
     /// Selects an operation-protocol version. Must succeed before any other call.
     @discardableResult
     public func negotiate() async throws -> NegotiateResult {

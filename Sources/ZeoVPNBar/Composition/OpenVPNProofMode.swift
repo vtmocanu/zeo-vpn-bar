@@ -92,8 +92,11 @@ actor OpenVPNProof {
     private let other: ProfileID, openVPN: ProfileID, silent: ProfileID
     /// The OpenVPN profile that was asked for last.
     private var latest: ProfileID
-    /// How many helper connections had been opened when the other VPN was up.
-    private var connectionOfOther: Int?
+    /// The helper connection that the other VPN came up on.
+    private var connectionOfOther: HelperConnectionNumber?
+    /// The start with a socket has worked, so one with a pipe differs from it
+    /// only in the descriptor.
+    private var hasConnected = false
 
     init(folder: URL) async throws {
         let base = folder.appending(path: "store-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -101,8 +104,7 @@ actor OpenVPNProof {
             at: base, withIntermediateDirectories: false, attributes: [.posixPermissions: NSNumber(value: 0o700)])
         let credentials = CredentialStore(backend: ProofCredentials())
         let app = AppComposition.make(
-            profileStorePaths: ProfileStorePaths(baseDirectory: base), credentials: credentials,
-            connectionOpened: { [watch] in watch.opened() })
+            profileStorePaths: ProfileStorePaths(baseDirectory: base), credentials: credentials)
         guard let client = app.engineService as? PrivilegedHelperClient else { throw Refusal.other("no helper client") }
         self.client = client
         service = ProofEngineService(client)
@@ -151,7 +153,7 @@ actor OpenVPNProof {
         case ("health", nil, nil): return await health()
         case ("connect-other", nil, nil):
             let answer = await connect(other)
-            connectionOfOther = answer.result == "connected" ? watch.connections : nil
+            connectionOfOther = answer.result == "connected" ? client.helperConnection : nil
             return answer
         case ("state-other", nil, nil): return await state(other)
         case ("disconnect-other", nil, nil): return await disconnect([other])
@@ -198,15 +200,19 @@ actor OpenVPNProof {
         latest = openVPN
         service.reset()
         let answer = await connect(openVPN)
+        if answer.result == "connected" { hasConnected = true }
         guard case .failed(.helperTooOld) = await coordinator.state(of: openVPN) else { return answer }
         let version = await client.selectedProtocolVersion
         return Answer(
             result: "helper-cannot", by: PrivilegedIPCWireContract.hasOpenVPN(version) ? "answer" : "version",
-            version: "0x" + String(version, radix: 16), sameConnection: watch.connections == connectionOfOther)
+            version: "0x" + String(version, radix: 16), sameConnection: client.helperConnection == connectionOfOther)
     }
 
-    /// The same start, with a pipe where the helper wants a socket.
+    /// The same start, with a pipe where the helper wants a socket. The helper
+    /// gives no reason of its own for a wrong descriptor, so the start that
+    /// worked before is what shows it.
     private func connectWithPipe() async -> Answer {
+        guard hasConnected else { return .blocked("no start with a socket has worked before") }
         latest = openVPN
         service.reset(sendingPipe: true)
         let answer = await connect(openVPN)
@@ -255,12 +261,9 @@ actor OpenVPNProof {
 /// Counts what shows that a connection is still the same one.
 private final class ProofWatch: @unchecked Sendable {
     private let lock = NSLock()
-    private var helperConnections = 0
     private var up: Set<ProfileID> = [], reconnecting: Set<ProfileID> = []
     private var counts: [ProfileID: Int] = [:]
 
-    var connections: Int { lock.withLock { helperConnections } }
-    func opened() { lock.withLock { helperConnections += 1 } }
     func count(_ id: ProfileID) -> Int { lock.withLock { counts[id, default: 0] } }
 
     func state(_ id: ProfileID, _ state: ProfileRuntimeState) {

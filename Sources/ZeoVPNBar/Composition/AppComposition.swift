@@ -71,12 +71,10 @@ enum AppComposition {
     }
 
     /// The production graph over the given profile-store location.
-    /// `connectionOpened` is called for each connection to the helper.
     static func make(
-        profileStorePaths: ProfileStorePaths, credentials: CredentialStore = CredentialStore(),
-        connectionOpened: @escaping @Sendable () -> Void = {}
+        profileStorePaths: ProfileStorePaths, credentials: CredentialStore = CredentialStore()
     ) -> AppDependencies {
-        let client = try? PrivilegedHelperClient(transport: transport(connectionOpened))
+        let client = try? PrivilegedHelperClient(transport: transport())
         let leaseService: any HelperLeaseService = client ?? UnavailableHelperLeaseService()
         let store = ProfileStore(
             paths: profileStorePaths,
@@ -109,12 +107,11 @@ enum AppComposition {
         )
     }
 
-    private static func transport(_ opened: @escaping @Sendable () -> Void) -> any PrivilegedIPCTransport {
+    private static func transport() -> any PrivilegedIPCTransport {
         #if ZEOVPN_LIVE_XPC
         // Without a valid helper requirement every send fails as a missing helper.
         return ReopeningTransport { invalidated in
             guard let requirement = try? ClientPeerTrust.authorizedHelperRequirement() else { return nil }
-            opened()
             return LiveXPCTransport(helperRequirement: requirement, invalidated: invalidated)
         }
         #else
