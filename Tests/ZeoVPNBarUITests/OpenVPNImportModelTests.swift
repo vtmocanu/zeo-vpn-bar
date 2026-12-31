@@ -214,6 +214,30 @@ struct OpenVPNImportModelTests {
         #expect(((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).isEmpty)
     }
 
+    @Test("the question before a deletion says what of an import goes and what stays")
+    func deletionQuestion() {
+        let openVPN = UIText.deletion(.openVPN), openConnect = UIText.deletion(.openConnect)
+        #expect(openVPN.contains("keys in the Keychain") && openVPN.contains("The file you imported is not deleted."))
+        #expect(!openVPN.contains("certificate copy"))
+        #expect(openConnect.contains("client certificate copy") && !openConnect.contains("imported"))
+        for text in [openVPN, openConnect] { #expect(text.hasSuffix("This cannot be undone.") && !text.contains("  ")) }
+    }
+
+    @Test("a setting inside a connection block and one that is missing are named in plain words")
+    func refusalTexts() async throws {
+        let harness = try await UIHarness.make(openVPN: true)
+        func lines(_ text: String) async throws -> [String] {
+            let model = OpenVPNImportModel(app: harness.model)
+            await model.open(try write(text, in: harness))
+            guard case .refused(let lines, _) = model.stage else { return [] }
+            return lines
+        }
+        let block = "client\ndev tun\nauth-user-pass\npeer-fingerprint \(Self.fingerprint)\n<connection>\nremote vpn.example.com\nauth SHA256\n</connection>\n"
+        #expect(try await lines(block) == ["Line 7, auth: Zeo does not support this setting inside a connection block."])
+        #expect(try await lines(Self.text().replacingOccurrences(of: "dev tun\n", with: ""))
+            == ["dev: the file does not have this setting, and Zeo needs it."])
+    }
+
     @Test("old settings are named in one sentence, and default routing is not applied")
     func warnings() async throws {
         let harness = try await UIHarness.make(openVPN: true)

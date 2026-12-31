@@ -212,6 +212,19 @@ enum UIText {
         }
     }
 
+    /// What the question before a deletion says goes and stays.
+    static func deletion(_ backend: VPNBackend) -> String {
+        let what = switch backend {
+        case .openConnect: "its saved credentials, client certificate copy and helper lease are cleaned up."
+        case .openVPN: "its saved credentials, its keys in the Keychain and its helper lease are cleaned up. "
+            + "Its servers, certificates and username can stay in a file on this Mac until the backup of the profiles no longer has this VPN. "
+            + "The file you imported is not deleted."
+        }
+        return "Any connection is stopped, then " + what
+            + " If a cleanup step fails, the profile stays under Pending deletion until it finishes."
+            + " The profile's checks are deleted too. This cannot be undone."
+    }
+
     static func keychain(status: Int32) -> String {
         switch status {
         case -34018:

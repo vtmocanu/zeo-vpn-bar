@@ -225,7 +225,7 @@ enum RuntimeText {
         case .engineExited: return "the engine exited"
         case .helperStopped: return "the helper stopped the engine"
         case .invalidMetadata: return "the gateway sent invalid network settings"
-        case .ipChangedOnReconnect: return "the tunnel address changed on reconnect"
+        case .ipChangedOnReconnect: return "the VPN's network settings changed on reconnect"
         case .sessionRejected: return "the gateway ended the session; sign in again"
         case .invalidAuthResult: return "the sign-in result could not be used"
         case .importUnusable: return "the imported settings or keys are missing or damaged, or a new file was imported in the meantime"
