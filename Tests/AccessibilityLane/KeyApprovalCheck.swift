@@ -50,9 +50,8 @@ final class KeyApprovalCheck {
         }
     }
 
-    /// No wait is needed: an answer to the review writes in one step, and the
-    /// stand-in reads behind it. An answer to the editor's question takes more
-    /// steps, so there `saveHasEnded` or the closed editor comes first.
+    /// Only after the work that could change it has ended: `saveHasEnded` or
+    /// the closed editor for a new key, `reviewHasClosed` for a changed one.
     private func requireStored(_ expected: Stored, _ reason: StaticString) throws {
         guard try stored() == expected else { throw LiveStop.failed(reason) }
     }
@@ -208,6 +207,13 @@ final class KeyApprovalCheck {
         }
     }
 
+    /// The review loses its title while it saves, but its sheet stays until the
+    /// save has ended. A press that came through although the sheet had closed
+    /// is what the stand-in waits for before it reads the store.
+    private func reviewHasClosed() throws {
+        _ = try c.clock.wait(10, "review-stayed-open") { try c.mainWindow().flatMap { try sheets(in: $0).isEmpty ? true : nil } }
+    }
+
     /// The review, after a sign-in that the changed key ended.
     private func openReview(_ text: String) throws -> AXUIElement {
         if try pageButton([Self.review]) == nil {
@@ -231,6 +237,7 @@ final class KeyApprovalCheck {
         let review = try openReview(ServerKeyReview.notTrusted)
         guard try approval("Trust and Connect", in: review) == nil else { throw LiveStop.failed("approval-for-a-key-that-is-not-trusted") }
         try close(ServerKeyReview.title, with: Self.returnKey, "return-did-not-close")
+        try reviewHasClosed()
         try requireStored(before, "pin-replaced-without-an-approval")
     }
 
@@ -244,6 +251,7 @@ final class KeyApprovalCheck {
             guard let approve = try approval("Trust and Connect", in: review), c.isEnabled(approve) else { throw LiveStop.failed("approval-missing") }
             if key == Self.returnKey { try picture("key-changed") }
             try close(ServerKeyReview.title, with: key, "key-did-not-cancel")
+            try reviewHasClosed()
             try requireStored(before, "pin-replaced-without-an-approval")
         }
         let review = try openReview(Self.trusted)
@@ -253,6 +261,7 @@ final class KeyApprovalCheck {
         _ = try c.clock.wait(8, "password-not-asked-again") {
             try c.mainWindow().flatMap { try says("Enter credentials", in: $0, skipping: Self.sidebar) ? true : nil }
         }
+        try reviewHasClosed()
         guard host.said("password-used").isEmpty else { throw LiveStop.failed("saved-password-used-for-the-new-key") }
         try requireStored(Stored(profiles: before.profiles, changed: .shown, new: before.new), "pin-not-replaced")
     }
