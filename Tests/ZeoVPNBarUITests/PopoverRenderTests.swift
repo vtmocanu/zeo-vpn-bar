@@ -4,7 +4,7 @@ import ProfileStore
 import SwiftUI
 import Testing
 import VPNCore
-import VPNRuntime
+@testable import VPNRuntime
 @testable import ZeoVPNBarUI
 
 let renderDirectory = ProcessInfo.processInfo.environment["ZEOVPN_RENDER_DIR"]
