@@ -74,6 +74,7 @@ tasks:
       - task: check:ci-covers-gate
       - task: test:public-content-scanner
       - task: check:public-content
+      - task: check:tracked-objects
       - task: scan:secrets
       - task: check:integration-settings
       - task: check:signed-verifier-controls
@@ -221,6 +222,12 @@ tasks:
     cmds:
       - Scripts/check-public-content.sh
 
+  check:tracked-objects:
+    desc: Refuse tracked links and submodules, which the signed live build refuses too, and copies that differ from their original
+    cmds:
+      - Scripts/test-tracked-objects.sh
+      - Scripts/check-tracked-objects.sh
+
   check:integration-settings:
     desc: Verify the Integration build settings
     cmds:
@@ -245,6 +252,7 @@ tasks:
       - Scripts/test-live-app-verifier.sh
       - Scripts/test-live-app-builder.sh
       - Scripts/test-live-app-snapshot.sh
+      - Scripts/check-live-app-snapshot.sh --commit .
       - Scripts/test-renew-app-profile.sh
       - Scripts/test-helper-journal-check.sh
 
