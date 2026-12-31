@@ -35,11 +35,6 @@ private func bytes(of secret: borrowing SecretBytes) -> Data {
 private final class CountingValidator: ClientIdentityValidating, @unchecked Sendable {
     private let lock = NSLock()
     private var calls = 0
-    let isAvailable: Bool
-
-    init(available: Bool = true) {
-        isAvailable = available
-    }
 
     var count: Int { lock.withLock { calls } }
 
@@ -77,7 +72,7 @@ private func profile(
     )
 }
 
-@Suite("ProfileStore: PKCS#12 validation without a keychain", .enabled(if: PKCS12Validation.isAvailable))
+@Suite("ProfileStore: PKCS#12 validation without a keychain")
 struct PKCS12ValidationTests {
     @Test
     func importKeepsAnOwnerOnlyByteIdenticalCopy() async throws {
@@ -136,22 +131,6 @@ struct PKCS12ValidationTests {
 
 @Suite("ProfileStore: client identity import and read rules")
 struct ClientIdentityImportTests {
-    /// The macOS 14 branch: refused before the source is opened (a missing
-    /// source still answers the platform error) and before any validation.
-    @Test
-    func withoutMemoryOnlyValidationImportIsRefusedBeforeAnyRead() async throws {
-        let base = Fixtures.makeBase()
-        let files = StoreFiles(base: base)
-        let counter = CountingValidator(available: false)
-        let store = try await loadedStore(files, validator: counter)
-        let missing = base.appendingPathComponent("absent.p12")
-        await #expect(throws: ClientIdentityError.importRequiresMacOS15) {
-            _ = try await store.importClientIdentity(from: missing, passphrase: fixturePassphrase())
-        }
-        #expect(counter.count == 0)
-        #expect(identityFiles(files).isEmpty)
-    }
-
     @Test
     func thePassphraseIsCappedAt1024Bytes() async throws {
         let base = Fixtures.makeBase()
@@ -258,7 +237,6 @@ final class BlockingValidator: ClientIdentityValidating, @unchecked Sendable {
     private var entered = false
     private var released = false
     private let details: ClientIdentityDetails?
-    let isAvailable = true
 
     init(details: ClientIdentityDetails? = nil) { self.details = details }
 

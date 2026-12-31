@@ -5,7 +5,7 @@ import PackageDescription
 let package = Package(
     name: "ZeoVPNBar",
     platforms: [
-        .macOS(.v14),
+        .macOS(.v15),
     ],
     products: [
         .library(name: "VPNCore", targets: ["VPNCore"]),
@@ -15,6 +15,7 @@ let package = Package(
         .library(name: "RunnerTrust", targets: ["RunnerTrust"]),
         .library(name: "OpenConnectRunnerCore", targets: ["OpenConnectRunnerCore"]),
         .library(name: "ProfileStore", targets: ["ProfileStore"]),
+        .library(name: "OpenVPNImport", targets: ["OpenVPNImport"]),
         .library(name: "CredentialStore", targets: ["CredentialStore"]),
         .library(name: "HelperClient", targets: ["HelperClient"]),
         .library(name: "ZeoVPNHelperCore", targets: ["ZeoVPNHelperCore"]),
@@ -88,6 +89,9 @@ let package = Package(
         // A strict, bounded JSON scanner that rejects duplicate keys: the
         // profile store and the control channel's create request. Foundation only.
         .target(name: "StrictJSON"),
+        // Reads an OpenVPN file into typed settings (PRD #125). It opens no
+        // path. Nothing in the app uses it while the engine is switched off.
+        .target(name: "OpenVPNImport", dependencies: ["VPNCore"]),
         // The fixture DNS activation record (PRD #4 M3): pure decoding, shared
         // by the helper that reads it and the session broker that writes it.
         .target(name: "FixtureDNSRecord", dependencies: ["VPNCore", "StrictJSON"]),
@@ -198,7 +202,7 @@ let package = Package(
             name: "ZeoVPNBarUI",
             dependencies: [
                 "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "HelperClient", "VPNRuntime",
-                "OpenConnectEngine", "AppControl", "LocalChecks",
+                "OpenConnectEngine", "AppControl", "LocalChecks", "OpenVPNImport",
             ],
             path: "Sources/ZeoVPNBar",
             // Read-only use: which DNS settings this Mac has (DNSInventory).
@@ -215,6 +219,7 @@ let package = Package(
             name: "VPNCoreTests",
             dependencies: ["VPNCore"]
         ),
+        .testTarget(name: "OpenVPNImportTests", dependencies: ["TestFolders", "OpenVPNImport", "VPNCore"]),
         .testTarget(name: "LocalChecksTests", dependencies: ["LocalChecks", "VPNCore"]),
         .testTarget(
             name: "PrivilegedIPCTests",
@@ -289,7 +294,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ZeoVPNBarUITests",
-            dependencies: ["TestFolders", "ZeoVPNBarUI", "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "HelperClient", "VPNRuntime", "OpenConnectEngine", "AppControl", "LocalChecks"]
+            dependencies: ["TestFolders", "ZeoVPNBarUI", "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "HelperClient", "VPNRuntime", "OpenConnectEngine", "AppControl", "LocalChecks", "OpenVPNImport"]
         ),
         .testTarget(
             name: "SessionBrokerTests",

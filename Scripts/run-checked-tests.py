@@ -8,8 +8,8 @@ cancels itself, and when a filter matches nothing. So this fails when a test is
 skipped or cancelled that is not listed in Tests/allowed-skips.txt, when a run
 has no test, or when a run is missing. In a workflow it passes on the number of
 tests, so that two jobs can be compared. After a failure it repeats the lines of
-the failed tests at the end. Those checks are for test, test:route-slice and
-test:tsan; any other task only has to succeed.
+the failed tests at the end. Those checks are for test, test:route-slice,
+test:tsan and test:openvpn-runner; any other task only has to succeed.
 
 A run that prints nothing for the time in SILENCE is frozen: this prints which
 functions the test processes are in, ends them and fails.
@@ -24,10 +24,11 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-RUNS = {"test": 1, "test:route-slice": 1, "test:tsan": 2}
+RUNS = {"test": 1, "test:route-slice": 1, "test:tsan": 2, "test:openvpn-runner": 1}
 # Seconds. The longest silences of good hosted runs were 42 and, with Thread
-# Sanitizer, 198.
-SILENCE = {"test": 300, "test:route-slice": 300, "test:tsan": 600}
+# Sanitizer, 198. The OpenVPN runner's task builds its stack first, which can
+# take 5 minutes.
+SILENCE = {"test": 300, "test:route-slice": 300, "test:tsan": 600, "test:openvpn-runner": 600}
 # Seconds for the look at a frozen run, for all its processes together.
 SNAPSHOT = 60
 # Seconds to list the processes of a frozen run, and again to see them end.

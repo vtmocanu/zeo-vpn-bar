@@ -144,6 +144,7 @@ struct ModelStopTests {
         func update(_ key: CredentialItemKey, secret: borrowing SecretBytes, binding: CredentialBinding) throws {
             try backend.update(key, secret: secret, binding: binding)
         }
+        func slots(forProfile profileID: ProfileID) throws -> [CredentialSlotID] { try backend.slots(forProfile: profileID) }
         func delete(_ key: CredentialItemKey) throws -> Bool {
             lock.withLock { begun = true }
             // Also ends if the test failed before it opened this.

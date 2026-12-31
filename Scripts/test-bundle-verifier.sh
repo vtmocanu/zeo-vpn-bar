@@ -209,6 +209,15 @@ candidate="$(mutant ExtraHelper)"
 cp "$candidate/$runner_path" "$candidate/Contents/Helpers/extra"
 expect_rejected "$candidate" 'Contents/Helpers holds something other than the runner and the command-line tool' 'extra file beside the runner'
 
+# The unfinished OpenVPN engine: its library or its OpenSSL in a program of the
+# app, and in a file at any other place.
+candidate="$(mutant OpenVPNLibrary)"
+planted_executable "$candidate/Contents/MacOS/ZeoVPNBar" "$controls" "$controls OpenVPN core"
+expect_rejected "$candidate" 'the app contains a part of the unfinished OpenVPN engine' 'the OpenVPN library in one slice of the app'
+candidate="$(mutant OpenVPNOpenSSL)"
+printf 'OpenSSL 3.5.10' >"$candidate/Contents/Resources/extra"
+expect_rejected "$candidate" 'the app contains a part of the unfinished OpenVPN engine' 'OpenSSL in a resource file'
+
 # Command-line tool controls (PRD #8).
 cli_path='Contents/Helpers/zeovpn'
 # A universal ad hoc binary holding the given strings, standing in for the

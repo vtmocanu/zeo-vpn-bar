@@ -163,6 +163,9 @@ final class AppModel {
     /// editor opens for them: it would show, and later save, the old name.
     var renaming: Set<ProfileID> = []
 
+    /// What is known about the imports of the listed OpenVPN profiles.
+    var openVPNStates: [ProfileID: OpenVPNProfiles.Status] = [:]
+
     // MARK: Client certificates
 
     /// What the certificates of saved profiles show about themselves. One
@@ -506,6 +509,7 @@ final class AppModel {
         do {
             try await coordinator.resumeCleanup()
             cleanupResumeMessage = nil
+            await removeOpenVPNLeftovers()
         } catch let error as RuntimeError {
             cleanupResumeMessage = .runtime(error)
         } catch {

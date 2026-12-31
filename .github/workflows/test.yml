@@ -15,13 +15,13 @@ name: test
 # not restore any cache of this workflow.
 #
 # After a merge, main has often exactly the files that the pull request's run has
-# tested. already-tested then names that run and the 4 long macOS jobs are
+# tested. already-tested then names that run and the 5 long macOS jobs are
 # skipped; see Scripts/find-tested-run.sh for when a run counts. In every other
 # case, and when anything is unclear, all jobs run. A run started by hand always
 # runs everything.
 #
 # At most 5 macOS jobs of one account run at a time, and GitHub has few Macs with
-# this Xcode, so a pull request asks for 4 and a merge of tested files for 1.
+# this Xcode, so a pull request asks for 5 and a merge of tested files for 1.
 on:
   push:
     branches: [main]
@@ -101,6 +101,25 @@ jobs:
         with:
           path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ steps.mac.outputs.key }}
           key: openconnect-stack-${{ steps.mac.outputs.key }}
+
+  # Its task builds the OpenVPN stack, which no job saves.
+  openvpn-runner:
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || !github.event.repository.private) && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.already-tested.result != 'success' || needs.already-tested.outputs.run == '') }}
+    needs: already-tested
+    runs-on: xcode-27
+    timeout-minutes: 60
+    # As in unit-tests.
+    env:
+      SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 8
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up
+        uses: ./.github/actions/set-up-mac
+      - name: Run the OpenVPN runner's tests
+        run: Scripts/run-checked-tests.py test:openvpn-runner
 
   unit-tests:
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || !github.event.repository.private) && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.already-tested.result != 'success' || needs.already-tested.outputs.run == '') }}
@@ -270,11 +289,11 @@ jobs:
         run: task test:checked-tests
 
   # The one check to require. A failed, cancelled or skipped job fails it. Only
-  # when already-tested names a run may the 4 long jobs be skipped, and in a pull
+  # when already-tested names a run may the 5 long jobs be skipped, and in a pull
   # request openconnect-stack is.
   gate:
     if: always() && (github.event_name == 'workflow_dispatch' || !github.event.repository.private)
-    needs: [already-tested, openconnect-stack, unit-tests, thread-sanitizer, compile-checks, app-and-route-slice, scans]
+    needs: [already-tested, openconnect-stack, openvpn-runner, unit-tests, thread-sanitizer, compile-checks, app-and-route-slice, scans]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -292,7 +311,7 @@ jobs:
             skipped='["openconnect-stack"]'
           elif [[ "$TESTED_RUN" =~ ^[1-9][0-9]*$ ]]; then
             echo "These files were tested by run $TESTED_RUN."
-            skipped='["app-and-route-slice", "compile-checks", "thread-sanitizer", "unit-tests"]'
+            skipped='["app-and-route-slice", "compile-checks", "openvpn-runner", "thread-sanitizer", "unit-tests"]'
           fi
           jq -e --argjson skipped "$skipped" 'del(.["already-tested"]) | length > 0
             and all(to_entries[]; .value.result == (if .key | IN($skipped[]) then "skipped" else "success" end))' <<<"$RESULTS" >/dev/null

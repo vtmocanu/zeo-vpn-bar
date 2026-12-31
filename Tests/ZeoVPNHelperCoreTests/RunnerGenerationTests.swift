@@ -33,7 +33,7 @@ private final class SignedRunners: Sendable {
             let source = directory + "/\(tag).c"
             try Data("static const char tag[] = \"\(tag)\";\nint main(void) { return (int)sizeof(tag); }\n".utf8)
                 .write(to: URL(fileURLWithPath: source))
-            try Self.run("/usr/bin/xcrun", ["clang", "-arch", "arm64", "-arch", "x86_64", "-mmacosx-version-min=14.0", "-o", output, source])
+            try Self.run("/usr/bin/xcrun", ["clang", "-arch", "arm64", "-arch", "x86_64", "-mmacosx-version-min=15.0", "-o", output, source])
             try Self.run("/usr/bin/codesign", ["-f", "-s", "-", "-i", RunnerCodeIdentity.runnerIdentifier, "-o", "runtime", output])
         }
         var hashes: [RunnerArchitecture: RunnerCodeDirectoryHash] = [:]

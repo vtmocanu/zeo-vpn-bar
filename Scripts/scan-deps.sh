@@ -1,7 +1,7 @@
 #!/bin/bash
-# Scans the pinned OpenConnect stack for published vulnerabilities: builds a
-# CycloneDX SBOM from ThirdParty/openconnect-stack.pins with
-# Scripts/generate-openconnect-sbom.sh and matches it with grype, which matches
+# Scans the pinned OpenConnect and OpenVPN stacks for published vulnerabilities:
+# builds a CycloneDX SBOM from ThirdParty/openconnect-stack.pins and
+# ThirdParty/openvpn/stack.pins with Scripts/generate-openconnect-sbom.sh and matches it with grype, which matches
 # components by CPE (the C libraries have no package-ecosystem identifier).
 # Any match at or above the threshold fails the scan, and the failure names
 # each component, version and vulnerability.
@@ -31,9 +31,10 @@
 #   --config, so a .grype.yaml in the working directory or the home directory
 #   cannot ignore anything.
 # - First, a control scans the same pins with every component set to an old
-#   release that has a published high or critical CVE; each of those CVEs must
-#   be reported against its component and the scan must fail. This proves
-#   each CPE still matches the database. The control applies the ignore rules
+#   release that has a published CVE; each of those CVEs must be reported
+#   against its component and the scan must fail. This proves each CPE still
+#   matches the database. A component that the database does not know at all
+#   (Asio) is named on every run as not covered. The control applies the ignore rules
 #   too, and one ignored vulnerability must still be reported against the old
 #   GnuTLS, proving the rules are scoped to the pinned version.
 # - A threshold control scans only the old release of one component whose
@@ -49,7 +50,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-pins="$root/ThirdParty/openconnect-stack.pins"
+pins=("$root/ThirdParty/openconnect-stack.pins" "$root/ThirdParty/openvpn/stack.pins")
 ignores="$root/ThirdParty/openconnect-stack.vuln-ignores"
 
 fail() {
@@ -153,13 +154,14 @@ has_match() {
         "$temp_dir/matches.txt"
 }
 
-# Control: every component at an old release with a known high or critical
-# CVE, which the scan must report and fail on.
+# Control: every component at an old release with a known CVE, which the scan
+# must report. At least one is high or critical, so the scan must fail.
 control_pins="$temp_dir/control.pins"
 control_expected="$temp_dir/control-expected.txt"
 : >"$control_pins"
 : >"$control_expected"
-while read -r name version hash url; do
+uncovered=()
+while read -r name version hash url extra; do
     [[ -z "$name" || "$name" == \#* ]] && continue
     case "$name" in
         gmp) old=6.2.1 cve=CVE-2021-43618 ;;
@@ -167,14 +169,20 @@ while read -r name version hash url; do
         libtasn1) old=4.18.0 cve=CVE-2021-46848 ;;
         gnutls) old=3.6.13 cve=CVE-2020-13777 ;;
         openconnect) old=8.09 cve=CVE-2020-12823 ;;
+        openssl) old=3.0.6 cve=CVE-2022-3602 ;;
+        lz4) old=1.9.3 cve=CVE-2021-3520 ;;
+        openvpn3) old=3.8.3 cve=CVE-2023-6247 ;;
+        asio) uncovered+=("$name $version"); continue ;;
         *) fail "control: no known-vulnerable release for $name; add one" ;;
     esac
+    # The OpenVPN stack's pins name the archive's directory before the URL.
+    url="${extra:-$url}"
     printf '%s %s %s %s\n' "$name" "$old" "$hash" "${url//$version/$old}" >>"$control_pins"
     printf '%s %s %s\n' "$name" "$old" "$cve" >>"$control_expected"
     [ "$name" != gnutls ] || control_gnutls="$old"
     [ "$name" != "$threshold_component" ] \
         || printf '%s %s %s %s\n' "$name" "$old" "$hash" "${url//$version/$old}" >"$temp_dir/threshold.pins"
-done <"$pins"
+done < <(cat "${pins[@]}")
 [ -s "$temp_dir/threshold.pins" ] || fail "control: no pin named $threshold_component for the threshold control"
 "$root/Scripts/generate-openconnect-sbom.sh" "$control_pins" >"$temp_dir/control.json"
 run_grype "$temp_dir/control.json" >/dev/null
@@ -198,9 +206,9 @@ awk '$1 == "match" && tolower($2) == "high" { high = 1 } $1 == "match" && tolowe
     || fail "control: grype did not fail on a High match with --fail-on $fail_on (exit $scan_status)"
 printf 'control passed: each component matched its known CVE at an old release, a High match alone failed the scan, and the ignore rules stayed scoped to their versions\n'
 
-# The pinned stack.
-pin_count="$(grep -c -v -E '^[[:space:]]*(#|$)' "$pins")"
-"$root/Scripts/generate-openconnect-sbom.sh" "$pins" >"$temp_dir/sbom.json"
+# The pinned stacks.
+pin_count="$(cat "${pins[@]}" | grep -c -v -E '^[[:space:]]*(#|$)')"
+"$root/Scripts/generate-openconnect-sbom.sh" "${pins[@]}" >"$temp_dir/sbom.json"
 component_count="$(grep -c '"type": "library"' "$temp_dir/sbom.json")"
 [ "$component_count" -eq "$pin_count" ] \
     || fail "the SBOM has $component_count components for $pin_count pins"
@@ -211,7 +219,7 @@ case "$scan_status" in
     "$found_status")
         printf '\n' >&2
         blocking_matches >&2
-        fail "grype found the vulnerabilities above at or above $fail_on severity in the pinned stack"
+        fail "grype found the vulnerabilities above at or above $fail_on severity in the pinned stacks"
         ;;
     *) fail "grype could not complete the scan (exit $scan_status)" ;;
 esac
@@ -221,4 +229,7 @@ while read -r name version vulnerability; do
 done <"$rules"
 printf 'ignored by rule (see ThirdParty/openconnect-stack.vuln-ignores):\n'
 awk '$1 == "ignored" { printf "  %s %s: %s (%s)\n", $3, $4, $5, $2 }' "$temp_dir/matches.txt"
+for component in ${uncovered[@]+"${uncovered[@]}"}; do
+    printf 'not covered: %s has no entry in the vulnerability database; check its releases by hand\n' "$component"
+done
 printf 'dependency scan passed: %s pinned components, nothing at or above %s\n' "$component_count" "$fail_on"

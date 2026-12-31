@@ -13,12 +13,11 @@ private func contents(_ data: Data) -> SecretBytes { SecretBytes(copying: Array(
 private func date(_ text: String) throws -> Date { try Date(text, strategy: .iso8601) }
 
 private struct StubValidator: ClientIdentityValidating {
-    var isAvailable = true
     var details: ClientIdentityDetails?
     func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails? { details }
 }
 
-@Suite("ProfileStore: details of a validated certificate", .enabled(if: PKCS12Validation.isAvailable))
+@Suite("ProfileStore: details of a validated certificate")
 struct ClientIdentityDetailsValidationTests {
     @Test(arguments: [
         (ClientIdentityFixtures.rsaIdentity, "RSA test identity", "2036-12-31T23:59:59Z"),
@@ -222,7 +221,6 @@ struct ClientIdentityDetailsStoreTests {
 
     @Test
     func aWrongPassphraseStoresNothing() async throws {
-        guard PKCS12Validation.isAvailable else { return }
         let w = try await Self.world(validator: SystemClientIdentityValidator())
         defer { w.remove() }
         let identity = try await w.savedCopy()
