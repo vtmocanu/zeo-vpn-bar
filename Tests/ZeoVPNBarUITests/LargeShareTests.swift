@@ -21,8 +21,12 @@ struct LargeShareTests {
             ipv4SplitInclude: (11..<11 + count).map { try #require(IPPrefix(rawValue: "\($0).0.0.0/8")) },
             ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [],
             gatewayAddress: #require(IPAddressLiteral(rawValue: "203.0.113.10")), overflow: [])
+        // More is left out than listed only once the list is full.
+        let skipped = try (0..<(overflow > 0 ? EngineNetworkReport.maximumSkipped : 0)).map {
+            EngineNetworkReport.Skipped(prefix: try #require(IPPrefix(rawValue: "192.0.2.\($0)/32")), reason: .overCap)
+        }
         details.network = !reported ? nil : try EngineNetworkReport(
-            installedRouteCount: count, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0, skipped: [],
+            installedRouteCount: count, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0, skipped: skipped,
             skippedOverflow: overflow, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: nil)
         model.runtimeStates[profile.id] = .connected(attempt)
         model.connectionDetails[profile.id] = details

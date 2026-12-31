@@ -594,7 +594,8 @@ struct NamesApprovalTests {
                 skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: skipped.count, failure: nil, dns: dns, dnsPlan: dns == .configured ? plan : nil,
                 dnsSkippedDomains: skipped,
                 dnsDiagnosis: dns != .failed ? nil : try failure.map { try .init(failure: $0, added: true, gradedPolls: 1, evidenceMisses: 0, ungradedPolls: 0, lastPoll: .passed) },
-                dnsHold: hold, dnsProposal: proposal, dnsChangedSinceConnect: hasChanged)
+                // A report without a DNS state never says that it changed.
+                dnsHold: hold, dnsProposal: proposal, dnsChangedSinceConnect: hasChanged && dns != nil)
             b.model.connectionDetails[b.profile.id] = details
             b.model.runtimeStates[b.profile.id] = state ?? .connected(attempt)
             return try #require(b.model.popoverRows.first).namesWait
