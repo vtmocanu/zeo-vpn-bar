@@ -85,7 +85,7 @@ struct ConnectionDetailsTests {
         await coordinator.endFrozen(profileID: profile.id, attemptID: attempt)
         #expect(session.stopCount == 1)
         guard case .failed(let cause) = await coordinator.state(of: profile.id) else { Issue.record("expected failed"); return }
-        #expect(cause == RuntimeFailureCause(.gatewayUnreachable))
+        #expect(cause == .stoppedPassingData)
     }
 
     /// The engine's order at the first up: a connected state never shows

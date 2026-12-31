@@ -109,12 +109,13 @@ struct TunnelProbeTests {
     func packets() async throws {
         let responder = try LocalResponder { [Self.header($0)] }
         let probe = try Self.probe([loopback], port: responder.port)
-        let before = try #require(probe.receivedPackets())
+        let before = try #require(probe.packets())
         #expect(await probe.ask() == .answered)
         #expect(probe.isPresent)
         // The question and its answer.
-        #expect(try #require(probe.receivedPackets()) >= before + 2)
-        #expect(InterfaceCounter.receivedPackets(interfaceIndex: 0) == nil)
-        #expect(InterfaceCounter.receivedPackets(interfaceIndex: 65_000) == nil)
+        let after = try #require(probe.packets())
+        #expect(after.received >= before.received + 2 && after.sent >= before.sent + 2)
+        #expect(InterfaceCounter.packets(interfaceIndex: 0) == nil)
+        #expect(InterfaceCounter.packets(interfaceIndex: 65_000) == nil)
     }
 }

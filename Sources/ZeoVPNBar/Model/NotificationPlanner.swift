@@ -45,7 +45,7 @@ struct NotificationText: Equatable, Sendable {
             body = "Automatic reconnect restored the connection."
         case .rescued:
             title = "\(subject) reconnected"
-            body = "Nothing arrived through it any more, so Zeo VPN Bar made a new connection."
+            body = "Nothing arrived through it any more, so Zeo VPN Bar reconnected it."
         // No number of days that would be wrong tomorrow.
         case .certificateSoon:
             title = "\(subject)'s client certificate expires soon"

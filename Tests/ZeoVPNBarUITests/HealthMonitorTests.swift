@@ -12,6 +12,11 @@ private final class Bench {
     let id = ProfileID()
     let attempt = AttemptID()
     var reading: HealthMonitor.Reading? = .init(isAnswered: false, received: 100)
+    /// The first look is answered: the servers are known to answer.
+    var answersFirst = true
+    /// Whether something else than the questions is sent.
+    var isUsed = true
+    private var sent: UInt64 = 0
     var isOnline = true
     /// Whether a request leads to a reconnect.
     var engineReconnects = true
@@ -55,7 +60,9 @@ private final class Bench {
     private func look(_ subject: HealthMonitor.Subject) -> HealthMonitor.Reading? {
         asked.append(subject)
         duringLook?()
-        return reading
+        sent += isUsed ? 41 : 1
+        let isFirst = answersFirst && asked.count == 1
+        return reading.map { .init(isAnswered: $0.isAnswered || isFirst, received: $0.received, sent: sent) }
     }
 
     /// The engine makes the connection that was asked for.
@@ -97,10 +104,10 @@ private final class Bench {
         }
     }
 
-    func subject(_ attemptID: AttemptID? = nil, server: String = "192.0.2.53") throws -> HealthMonitor.Subject {
+    func subject(_ attemptID: AttemptID? = nil, server: String = "192.0.2.53", domain: String = "corp.example") throws -> HealthMonitor.Subject {
         .init(
             attemptID: attemptID ?? attempt, interfaceName: try #require(TunnelInterfaceName(rawValue: "utun256")),
-            servers: [try #require(IPAddressLiteral(rawValue: server))], domain: try #require(DNSDomain(rawValue: "corp.example")))
+            servers: [try #require(IPAddressLiteral(rawValue: server))], domain: try #require(DNSDomain(rawValue: domain)))
     }
 
     func connect(server: String = "192.0.2.53", isRepairing: Bool = false) throws {
@@ -132,6 +139,34 @@ struct HealthMonitorTests {
         try await bench.rounds(1)
         #expect(bench.acts == ["reconnect", "end"])
         #expect(bench.asked.allSatisfy { $0 == bench.asked.first })
+    }
+
+    @Test("an idle connection whose servers never answered is never touched")
+    func neverAnswered() async throws {
+        let bench = Bench()
+        bench.answersFirst = false
+        try bench.connect()
+        try await bench.rounds(500)
+        #expect(bench.acts.isEmpty && bench.isDegraded)
+    }
+
+    @Test("the same servers with a name they never answer end nothing")
+    func otherName() async throws {
+        let bench = Bench()
+        try bench.connect()
+        try await bench.rounds(3)
+        bench.monitor.connectionChanged(bench.id, try bench.subject(domain: "lab.example"), isRepairing: false, requested: nil)
+        try await bench.rounds(100)
+        #expect(bench.acts.isEmpty && bench.isDegraded)
+    }
+
+    @Test("an idle connection whose servers went down is reconnected once and not ended")
+    func idle() async throws {
+        let bench = Bench()
+        bench.isUsed = false
+        try bench.connect()
+        try await bench.rounds(200)
+        #expect(bench.acts == ["reconnect"] && bench.isDegraded)
     }
 
     /// The repair was over before the app looked: only the count tells.
@@ -287,7 +322,7 @@ struct HealthMonitorTests {
         #expect(!bench.isDegraded && bench.acts.isEmpty)
     }
 
-    @Test("other servers of the same attempt keep what is known; another attempt starts from nothing")
+    @Test("other servers of the same attempt end nothing before one of them answered; another attempt starts from nothing")
     func otherSubject() async throws {
         let bench = Bench()
         try bench.connect()
@@ -296,8 +331,8 @@ struct HealthMonitorTests {
         bench.monitor.connectionChanged(bench.id, nil, isRepairing: false, requested: nil)
         #expect(!bench.isDegraded)
         try bench.connect(server: "192.0.2.54")
-        try await bench.rounds(Self.untilRescue)
-        #expect(bench.acts == ["reconnect", "end"])
+        try await bench.rounds(Self.untilRescue * 3)
+        #expect(bench.acts == ["reconnect"] && bench.isDegraded)
         #expect(bench.asked.last == (try bench.subject(server: "192.0.2.54")))
 
         bench.monitor.connectionChanged(bench.id, try bench.subject(AttemptID()), isRepairing: false, requested: nil)

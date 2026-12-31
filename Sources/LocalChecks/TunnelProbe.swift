@@ -70,12 +70,19 @@ public struct TunnelProbe: Sendable {
     /// Whether the interface is still the one that was asked through.
     public var isPresent: Bool { path.isPresent }
 
-    /// The packets the tunnel has received since it was made. Nil when the
-    /// interface is gone or the system does not tell.
-    public func receivedPackets() -> UInt64? {
+    /// The tunnel's packets since it was made. Nil when the interface is gone
+    /// or the system does not tell.
+    public func packets() -> TunnelPackets? {
         guard path.isPresent else { return nil }
-        return InterfaceCounter.receivedPackets(interfaceIndex: path.interfaceIndex)
+        return InterfaceCounter.packets(interfaceIndex: path.interfaceIndex)
     }
+}
+
+public struct TunnelPackets: Equatable, Sendable {
+    public let received: UInt64
+    /// With those the system could not hand to the VPN's program. Packets that
+    /// still wait because the program does not read are in neither count.
+    public let sent: UInt64
 }
 
 /// One question to one server. Any answer means that the server is there, also
@@ -146,9 +153,9 @@ final class LivenessQuery: SocketWork {
 }
 
 enum InterfaceCounter {
-    /// The system's 64-bit count of packets that came in on an interface. For
-    /// a tunnel these are the packets the VPN's program handed over.
-    static func receivedPackets(interfaceIndex: UInt32) -> UInt64? {
+    /// The system's 64-bit counts of an interface. For a tunnel, received are
+    /// the packets the VPN's program handed over.
+    static func packets(interfaceIndex: UInt32) -> TunnelPackets? {
         var name: [Int32] = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, Int32(bitPattern: interfaceIndex)]
         var size = 0
         guard interfaceIndex != 0, sysctl(&name, UInt32(name.count), nil, &size, nil, 0) == 0 else { return nil }
@@ -161,7 +168,7 @@ enum InterfaceCounter {
             // The interface's own record is the first one.
             let record = raw.loadUnaligned(as: if_msghdr2.self)
             guard Int32(record.ifm_type) == RTM_IFINFO2, UInt32(record.ifm_index) == interfaceIndex else { return nil }
-            return record.ifm_data.ifi_ipackets
+            return TunnelPackets(received: record.ifm_data.ifi_ipackets, sent: record.ifm_data.ifi_opackets &+ record.ifm_data.ifi_oerrors)
         }
     }
 }

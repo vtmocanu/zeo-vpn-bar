@@ -712,7 +712,7 @@ struct NotificationPlannerTests {
             "A VPN could not connect | Open Zeo VPN Bar for details.",
             "A VPN stays disconnected | Automatic reconnect has stopped. Open Zeo VPN Bar for details.",
             "A VPN reconnected | Automatic reconnect restored the connection.",
-            "A VPN reconnected | Nothing arrived through it any more, so Zeo VPN Bar made a new connection.",
+            "A VPN reconnected | Nothing arrived through it any more, so Zeo VPN Bar reconnected it.",
             "A VPN's client certificate expires soon | Open Zeo VPN Bar for details.",
             "A VPN's client certificate expires within 7 days | Open Zeo VPN Bar for details.",
         ])

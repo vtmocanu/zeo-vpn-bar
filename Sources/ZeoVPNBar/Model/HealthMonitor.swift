@@ -34,6 +34,7 @@ final class HealthMonitor {
     struct Reading: Equatable, Sendable {
         let isAnswered: Bool
         let received: UInt64?
+        var sent: UInt64?
     }
 
     struct Dependencies {
@@ -65,7 +66,7 @@ final class HealthMonitor {
     @ObservationIgnored private var watches: [ProfileID: Watch] = [:]
     /// What was known when the last watch of a profile stopped. The same
     /// attempt can be watched again, and a rescue it used stays used.
-    @ObservationIgnored private var kept: [ProfileID: (attemptID: AttemptID, known: Known)] = [:]
+    @ObservationIgnored private var kept: [ProfileID: (subject: Subject, known: Known)] = [:]
 
     private struct Known {
         var health = TunnelHealth()
@@ -104,7 +105,12 @@ final class HealthMonitor {
         }
         stop(profileID)
         let watch = Watch(subject, isRepairing: isRepairing, now: dependencies.now())
-        if let kept = kept[profileID], kept.attemptID == subject.attemptID { watch.known = kept.known }
+        if let kept = kept[profileID], kept.subject.attemptID == subject.attemptID {
+            watch.known = kept.known
+            if kept.subject.domain != subject.domain || Set(kept.subject.servers) != Set(subject.servers) {
+                watch.known.health.questionChanged()
+            }
+        }
         watches[profileID] = watch
         watch.task = Task { [weak self, sleep = dependencies.sleep] in
             while (try? await sleep(Self.interval)) != nil, !Task.isCancelled {
@@ -119,7 +125,7 @@ final class HealthMonitor {
     private func stop(_ profileID: ProfileID) {
         guard let watch = watches.removeValue(forKey: profileID) else { return }
         watch.task?.cancel()
-        kept[profileID] = (watch.subject.attemptID, watch.known)
+        kept[profileID] = (watch.subject, watch.known)
         if degraded[profileID] != nil { degraded[profileID] = nil }
     }
 
@@ -135,7 +141,7 @@ final class HealthMonitor {
             // The repair can be over before the app sees it. What was asked
             // and counted before it says nothing about the new connection.
             if isNew(&watch.known) { watch.isDisturbed = true }
-        } else if var last = kept[profileID], last.attemptID == requested.attemptID {
+        } else if var last = kept[profileID], last.subject.attemptID == requested.attemptID {
             _ = isNew(&last.known)
             kept[profileID] = last
         }
@@ -143,6 +149,7 @@ final class HealthMonitor {
 
     private func round(_ profileID: ProfileID, _ watch: Watch) async {
         guard isQuiet(watch) else { return watch.known.health.pause() }
+        watch.known.health.willAsk(watch.subject.servers.count)
         let reading = await dependencies.look(watch.subject)
         // The answer can come after the end of what was asked about, and a
         // disturbance during the wait makes the silence worthless.
@@ -150,7 +157,8 @@ final class HealthMonitor {
         guard isQuiet(watch), let reading else { return watch.known.health.pause() }
         let attemptID = watch.subject.attemptID
         let wasRescued = watch.known.health.isRescued
-        let step = watch.known.health.round(at: watch.last.continuous, answered: reading.isAnswered, received: reading.received)
+        let step = watch.known.health.round(at: watch.last.continuous, answered: reading.isAnswered, received: reading.received,
+                                             sent: reading.sent)
         let shown = watch.known.health.isDegraded ? attemptID : nil
         if degraded[profileID] != shown { degraded[profileID] = shown }
         if wasRescued, !watch.known.health.isRescued {

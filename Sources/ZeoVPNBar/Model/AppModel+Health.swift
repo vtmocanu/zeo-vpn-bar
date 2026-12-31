@@ -51,7 +51,7 @@ extension AppModel {
     }
 
     nonisolated static let silentServers = "This VPN's DNS servers do not answer. Its names may not work."
-    nonisolated static let cannotNoticeFreeze = "No DNS server of this VPN can be asked, so the app cannot notice when it stops passing data"
+    nonisolated static let cannotNoticeFreeze = "The app cannot notice if this VPN stops passing data, because it can ask none of its DNS servers"
 
     /// The warning about a connection whose DNS servers are silent. While the
     /// engine repairs it, that is what is shown.
@@ -79,6 +79,7 @@ extension AppModel {
         let answer = await probe.ask()
         // The interface can be gone, or another one, since the question.
         guard answer != .notAsked, probe.isPresent else { return nil }
-        return .init(isAnswered: answer == .answered, received: probe.receivedPackets())
+        let packets = probe.packets()
+        return .init(isAnswered: answer == .answered, received: packets?.received, sent: packets?.sent)
     }
 }

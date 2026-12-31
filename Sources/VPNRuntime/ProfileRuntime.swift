@@ -534,7 +534,7 @@ actor ProfileRuntime {
 
     func endFrozen(_ attemptID: AttemptID) async {
         guard let attempt = connected(attemptID), !connectionDetails.isReconnecting else { return }
-        await end(attempt, .failure(RuntimeFailureCause(.gatewayUnreachable)))
+        await end(attempt, .failure(.stoppedPassingData))
     }
 
     // MARK: Attempt driver
