@@ -9,10 +9,13 @@ private final class Connections: @unchecked Sendable {
     private var reports: [@Sendable () -> Void] = []
     private var dead: Set<Int> = []
     private var sends = 0
+    private var channels: [Int32] = []
     private var unavailable = false
 
     var opened: Int { lock.withLock { reports.count } }
     var sent: Int { lock.withLock { sends } }
+    /// The descriptors that came with a send.
+    var received: [Int32] { lock.withLock { channels } }
     func setUnavailable(_ value: Bool) { lock.withLock { unavailable = value } }
 
     func open(_ invalidated: @escaping @Sendable () -> Void) -> (any PrivilegedIPCTransport)? {
@@ -26,6 +29,7 @@ private final class Connections: @unchecked Sendable {
     func kill(_ number: Int) { _ = lock.withLock { dead.insert(number) } }
     func report(_ number: Int) { lock.withLock { reports[number - 1] }() }
 
+    fileprivate func take(_ channel: Int32) { lock.withLock { channels.append(channel) } }
     fileprivate func answer(_ number: Int) throws -> Data {
         try lock.withLock {
             sends += 1
@@ -38,6 +42,10 @@ private final class Connections: @unchecked Sendable {
         let number: Int
         let owner: Connections
         func send(_ request: Data) async throws -> Data { try owner.answer(number) }
+        func send(_ request: Data, channel: FileHandle) async throws -> Data {
+            owner.take(channel.fileDescriptor)
+            return try owner.answer(number)
+        }
     }
 }
 
@@ -82,6 +90,32 @@ private final class Connections: @unchecked Sendable {
         connections.report(1)
         #expect(try await transport.send(Data()) == Data([2]))
         #expect(connections.opened == 2)
+    }
+
+    @Test func aDescriptorGoesOverTheOpenConnection() async throws {
+        let transport = transport
+        _ = try await transport.send(Data())
+        let channel = FileHandle.nullDevice
+        #expect(try await transport.send(Data(), channel: channel) == Data([1]))
+        #expect(connections.received == [channel.fileDescriptor])
+        #expect(connections.opened == 1)
+    }
+
+    /// A new connection may be to a helper that does not have the method.
+    @Test func aDescriptorOpensNoConnection() async throws {
+        let transport = transport
+        func sendDescriptor() async {
+            await #expect(throws: PrivilegedHelperClientError.helperUnavailableOrUntrusted) {
+                try await transport.send(Data(), channel: .nullDevice)
+            }
+        }
+        await sendDescriptor()
+        #expect(connections.opened == 0)
+        _ = try await transport.send(Data())
+        connections.report(1)
+        await sendDescriptor()
+        #expect(connections.opened == 1)
+        #expect(connections.received.isEmpty)
     }
 
     @Test func aConnectionThatCannotOpenIsTriedAgain() async throws {
