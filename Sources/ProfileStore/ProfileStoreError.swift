@@ -31,6 +31,10 @@ public enum ProfileStoreError: Error, Equatable, Sendable {
     case madeWithNewerVersion
     /// The stored profile is no longer the version the caller started from.
     case profileChanged
+    /// Another copy of the app wrote the profiles file after it was read, with
+    /// something that this version would lose. Nothing is written until the
+    /// file is read again, at the next start.
+    case profilesFileChanged
     /// A low-level file operation failed; `code` is the captured `errno`.
     case ioFailure(code: Int32)
     /// Bytes written to disk did not decode back to the intended value.

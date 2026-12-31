@@ -262,6 +262,7 @@ enum UIText {
         case .profileNotFound: return "The profile no longer exists."
         case .madeWithNewerVersion: return "This VPN was made with a newer version of Zeo. This version cannot use it, and keeps it as it is."
         case .profileChanged: return "The profile was changed meanwhile, so nothing was saved."
+        case .profilesFileChanged: return "Another copy of Zeo changed your profiles, so nothing was saved. Quit Zeo and open it again."
         case .ioFailure(let code): return "A file operation failed (error \(code))."
         case .writeVerificationFailed: return "The saved file could not be verified."
         case .writeOutcomeUnknown: return "A file operation failed, and Zeo cannot tell whether the change was stored. Try again."

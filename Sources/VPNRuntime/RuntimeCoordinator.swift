@@ -606,7 +606,7 @@ public actor RuntimeCoordinator {
             return .settingsChanged
         case .notInRecovery, .backupUnavailable, .corruptOriginalUnretainable, .profileLimitExceeded,
              .duplicateProfileID, .ioFailure, .writeVerificationFailed, .writeOutcomeUnknown, .savedNotSynced, .leaseIntentLimitExceeded,
-             .leaseIntentConflict, .madeWithNewerVersion:
+             .leaseIntentConflict, .madeWithNewerVersion, .profilesFileChanged:
             return .profileStore(storeError)
         }
     }

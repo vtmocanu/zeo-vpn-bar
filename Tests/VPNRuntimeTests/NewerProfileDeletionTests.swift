@@ -51,7 +51,7 @@ struct NewerProfileDeletionTests {
         // Another copy of the app changed it after it was read: nothing goes.
         let changed = Self.root([a.replacingOccurrences(of: ":99}", with: ":100}"), b])
         try changed.write(to: paths.profilesFile)
-        await #expect(throws: RuntimeError.settingsChanged) { try await coordinator.deleteProfile(id: RuntimeFixtures.idA) }
+        await #expect(throws: RuntimeError.profileStore(.profilesFileChanged)) { try await coordinator.deleteProfile(id: RuntimeFixtures.idA) }
         #expect(try Data(contentsOf: paths.profilesFile) == changed)
         #expect(try await store.cleanupEntries().isEmpty)
         #expect(backend.storedAccounts.count == 2)

@@ -266,10 +266,10 @@ struct NewerProfileTests {
 
         #expect(try await store.removeUnreferencedClientIdentities().isEmpty)
         #expect(kept.hasFile(identity))
-        await #expect(throws: ProfileStoreError.profileChanged) {
+        await #expect(throws: ProfileStoreError.profilesFileChanged) {
             try await store.rename(#require(ProfileID(rawValue: Fixtures.idA)), to: "Other", admit: { _ in true })
         }
-        await #expect(throws: ProfileStoreError.profileChanged) { try await store.upsert(Fixtures.profile(id: Fixtures.idC)) }
+        await #expect(throws: ProfileStoreError.profilesFileChanged) { try await store.upsert(Fixtures.profile(id: Fixtures.idC)) }
         #expect(try kept.files.readProfiles() == before)
     }
 
@@ -283,12 +283,12 @@ struct NewerProfileTests {
         ]))
         let before = try kept.files.readProfiles()
         for id in [Fixtures.idA, Fixtures.idB] {
-            await #expect(throws: ProfileStoreError.profileChanged) {
+            await #expect(throws: ProfileStoreError.profilesFileChanged) {
                 try await store.deleteProfile(id: #require(ProfileID(rawValue: id)), cleanupSteps: [])
             }
         }
         #expect(try await store.cleanupEntries().isEmpty)
-        await #expect(throws: ProfileStoreError.profileChanged) { try await store.removeClientIdentity(identity) }
+        await #expect(throws: ProfileStoreError.profilesFileChanged) { try await store.removeClientIdentity(identity) }
         #expect(kept.hasFile(identity))
         #expect(try kept.files.readProfiles() == before)
     }
@@ -301,12 +301,54 @@ struct NewerProfileTests {
         try kept.files.writeProfiles(rootJSON(profiles: [profileObjectJSON(id: Fixtures.idA)]))
         let store = try await kept.reopen()
         try kept.files.writeProfiles(contents)
-        await #expect(throws: ProfileStoreError.profileChanged) { try await store.upsert(Fixtures.profile(id: Fixtures.idC)) }
-        await #expect(throws: ProfileStoreError.profileChanged) {
+        await #expect(throws: ProfileStoreError.profilesFileChanged) { try await store.upsert(Fixtures.profile(id: Fixtures.idC)) }
+        await #expect(throws: ProfileStoreError.profilesFileChanged) {
             try await store.deleteProfile(id: #require(ProfileID(rawValue: Fixtures.idA)), cleanupSteps: [])
         }
         #expect(try kept.files.readProfiles() == Data(contents.utf8))
         #expect(try await store.cleanupEntries().isEmpty)
+    }
+
+    @Test("a file written by another copy while this one saves is not replaced")
+    func writtenDuringASave() async throws {
+        let kept = try Kept()
+        let known = profileObjectJSON(id: Fixtures.idA, displayName: "Profile A")
+        try kept.files.writeProfiles(rootJSON(profiles: [known]))
+        let theirs = Data(rootJSON(profiles: [known, newerJSON()]).utf8)
+        let file = kept.files.paths.profilesFile
+        let writer = AtomicFileWriter { phase in
+            if phase == .afterTempWrite { try theirs.write(to: file) }
+        }
+        let store = ProfileStore(paths: kept.files.paths, migrators: [], writer: writer)
+        try await store.load()
+        await #expect(throws: ProfileStoreError.self) { try await store.upsert(Fixtures.profile(id: Fixtures.idC)) }
+        #expect(try kept.files.readProfiles() == theirs)
+    }
+
+    @Test("after a migration only the file that was migrated may be replaced", arguments: [false, true])
+    func replacedAfterAMigration(isReplaced: Bool) async throws {
+        let kept = try Kept()
+        let known = profileObjectJSON(id: Fixtures.idA, displayName: "Profile A")
+        let old = rootJSON(schemaVersion: "0", profiles: [known])
+        try kept.files.writeProfiles(old)
+        let store = ProfileStore(paths: kept.files.paths, migrators: [SchemaZeroToOneMigrator()])
+        try await store.load()
+        let id = try #require(ProfileID(rawValue: Fixtures.idA))
+        guard isReplaced else {
+            try await store.deleteProfile(id: id, cleanupSteps: [])
+            #expect(try kept.files.readBackup() == Data(old.utf8))
+            #expect(try ProfilesCodec.decodeStrict(kept.files.readProfiles()).get().entries.isEmpty)
+            return
+        }
+        let identity = try kept.addIdentityFile()
+        try kept.files.writeProfiles(rootJSON(profiles: [known, newerJSON()]))
+        let theirs = try kept.files.readProfiles()
+        await #expect(throws: ProfileStoreError.profilesFileChanged) { try await store.deleteProfile(id: id, cleanupSteps: []) }
+        await #expect(throws: ProfileStoreError.profilesFileChanged) { try await store.removeClientIdentity(identity) }
+        await #expect(throws: ProfileStoreError.profilesFileChanged) { try await store.upsert(Fixtures.profile(id: Fixtures.idC)) }
+        #expect(try await store.cleanupEntries().isEmpty)
+        #expect(kept.hasFile(identity))
+        #expect(try kept.files.readProfiles() == theirs)
     }
 
     @Test("it counts for the limit")

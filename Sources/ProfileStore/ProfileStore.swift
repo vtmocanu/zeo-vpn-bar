@@ -71,9 +71,9 @@ public actor ProfileStore {
     /// protects them.
     var unsavedImports: Set<ClientIdentityID> = []
 
-    /// True after an in-memory migration, until the next save preserves the
-    /// pre-migration original as the backup.
-    private var pendingMigrationBackup = false
+    /// The file as it was before an in-memory migration, until the next save
+    /// preserves it as the backup.
+    private var migratedOriginal: Data?
     /// A corrupt original preserved by a restore, retained until discarded.
     private var pendingQuarantine: URL?
     /// A corrupt manifest preserved by a manifest restore, retained until
@@ -205,7 +205,7 @@ public actor ProfileStore {
                 case .success(let decoded):
                     catalog = decoded
                     recovery = nil
-                    pendingMigrationBackup = migrationSteps > 0
+                    migratedOriginal = migrationSteps > 0 ? data : nil
                 case .failure(let reason):
                     recovery = makeReport(reason, byteCount: data.count, hash: hash, version: version)
                 }
@@ -404,7 +404,7 @@ public actor ProfileStore {
         guard profilesWrite.open != nil, let written = try profilesWrite.resolve({ try primaryBytes() }) else { return false }
         catalog = written
         // The file from before the migration is already in the backup.
-        pendingMigrationBackup = false
+        migratedOriginal = nil
         return true
     }
 
@@ -732,7 +732,7 @@ public actor ProfileStore {
             break
         }
 
-        pendingMigrationBackup = false
+        migratedOriginal = nil
         do {
             try writeProfiles(restored, over: damaged)
         } catch {
@@ -771,7 +771,7 @@ public actor ProfileStore {
         try readCorruptProfilesAgain()
         guard recovery != nil else { throw ProfileStoreError.notInRecovery }
         try POSIXFile.removeIfPresent(paths.profilesFile)
-        pendingMigrationBackup = false
+        migratedOriginal = nil
         profilesWrite = WriteTracker(needsSync: true)
         catalog = ProfileCatalog()
         recovery = nil
@@ -806,17 +806,17 @@ public actor ProfileStore {
         if case .failure(let failure) = try installManifest(next) { try failure.throwUnlessStored() }
     }
 
-    /// Refuses with `profileChanged` when the file has other profiles of a newer
+    /// Refuses with `profilesFileChanged` when the file has other profiles of a newer
     /// version than the catalog, or cannot be read as one: another copy of the
     /// app may have written it since it was read, and what this version does not
     /// understand would be lost. A file that is gone has nothing to lose, and
-    /// one from before a migration is kept as the backup.
+    /// the one that was migrated here is kept as the backup.
     func requireSameNewerProfiles() throws { try requireSameNewerProfiles(in: primaryBytes()) }
 
     private func requireSameNewerProfiles(in file: Data?) throws {
-        guard let file, !pendingMigrationBackup else { return }
+        guard let file, file != migratedOriginal else { return }
         guard case .success(let stored) = ProfilesCodec.decodeStrict(file), stored.newer == catalog.newer else {
-            throw ProfileStoreError.profileChanged
+            throw ProfileStoreError.profilesFileChanged
         }
     }
 
@@ -834,7 +834,7 @@ public actor ProfileStore {
         try requireSameNewerProfiles(in: before)
         let attempt = WriteTracker.Attempt(before: before, after: try ProfilesCodec.encode(next), value: next)
         do {
-            try writeProfiles(next)
+            try writeProfiles(next, checksNewerProfiles: true)
             catalog = next
             profilesWrite.wrote()
             return .success(())
@@ -869,14 +869,17 @@ public actor ProfileStore {
 
     /// With `damaged`, fails if the file holds something else just before it is
     /// replaced: another copy of the app, or a person, may have repaired it.
-    private func writeProfiles(_ catalog: ProfileCatalog, over damaged: POSIXFile.ReadOutcome? = nil) throws {
+    /// With `checksNewerProfiles`, the file is looked at once more at that moment.
+    private func writeProfiles(
+        _ catalog: ProfileCatalog, over damaged: POSIXFile.ReadOutcome? = nil, checksNewerProfiles: Bool = false
+    ) throws {
         let data = try ProfilesCodec.encode(catalog)
         try writer.writeAtomically(
             data,
             to: paths.profilesFile,
             backup: paths.profilesBackupFile,
             directory: paths.storeDirectory,
-            preserveExistingPrimaryAsBackup: pendingMigrationBackup,
+            preserveExistingPrimaryAsBackup: migratedOriginal != nil,
             readCap: ProfileStoreLimits.maximumProfilesFileBytes,
             verify: { written in
                 guard case .success(let decoded) = ProfilesCodec.decodeStrict(written), decoded == catalog,
@@ -884,9 +887,10 @@ public actor ProfileStore {
                 else {
                     throw ProfileStoreError.writeVerificationFailed
                 }
+                if checksNewerProfiles { try requireSameNewerProfiles() }
             }
         )
-        pendingMigrationBackup = false
+        migratedOriginal = nil
     }
 
     /// `damaged` as in ``writeProfiles(_:over:)``.
