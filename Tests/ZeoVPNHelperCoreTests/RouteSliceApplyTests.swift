@@ -1003,8 +1003,14 @@ struct RouteSliceScopedDNSTests {
         runner.push(.reconnecting)
         runner.push(.metadata(try routedMetadata(dns: ["192.0.2.54"], split: ["corp.test"])))
         #expect(await eventually { rig.status(lease)?.metadata?.dnsServers == [address("192.0.2.54")] && rig.status(lease)?.engineState == .up })
-        rig.clockOffset.set(DNSDriver.revalidationInterval + .seconds(1))
-        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        // Only a configured entry is read again at its next check, so a second
+        // check shows that the first one found nothing wrong.
+        for check in 1...2 {
+            let before = rig.store.reads
+            rig.clockOffset.set((DNSDriver.revalidationInterval + .seconds(1)) * check)
+            #expect(await eventually { rig.store.reads > before }, "check \(check)")
+        }
+        #expect(rig.status(lease)?.network?.dns == .configured)
         #expect(rig.store.keys.count == 1)
     }
 
@@ -1976,11 +1982,10 @@ struct RouteSliceScopedDNSTests {
             #expect(await eventually { rig.status(a)?.engineState == .exited })
             #expect(rig.store.keys == [first])
         }
-        for key in rig.store.keys where key != first {
-            guard case .entry(let entry) = rig.store.value(key) else { Issue.record("no entry"); continue }
-            #expect(!entry.matchDomains.contains(DNSDomain(rawValue: "corp.test")!))
-        }
-        #expect(rig.store.keys.contains(first))
+        #expect(rig.store.keys.contains(first) && rig.store.keys.count == 2)
+        let second = try #require(rig.store.keys.first { $0 != first })
+        let rest = try ResolverEntry(servers: [address("203.0.113.153")], matchDomains: [DNSDomain(rawValue: "lab.test")!], interfaceName: nil)
+        #expect(rig.store.value(second) == .entry(rest))
         #expect(sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.engineState == .up)
     }
 
