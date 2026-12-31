@@ -230,7 +230,8 @@ struct VoiceTests {
 
         init(_ socket: Int32) {
             Thread.detachNewThread { [self] in
-                var budget = RunnerStreamBudget()
+                // The test has no pauses between the reconnects, a server has.
+                var budget = RunnerStreamBudget(framesPerSecond: 1_000, burst: 1_000)
                 do {
                     while true {
                         let frame = try RunnerFrameIO.readFrame(from: socket, stream: .tunnelToHelper, budget: &budget)
