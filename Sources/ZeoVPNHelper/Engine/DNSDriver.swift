@@ -390,6 +390,7 @@ final class DNSDriver: @unchecked Sendable {
     private let labelLock = NSLock()
     private var labelValue: ResolverLifecycle.Label
     private var diagnosisValue: EngineNetworkReport.DNSDiagnosis?
+    private var phaseValue: Phase
     /// Polls whose evidence could not be collected; the driver's thread only.
     private var evidenceMisses = 0
     /// Polls whose collected evidence was not graded; the driver's thread only.
@@ -424,6 +425,7 @@ final class DNSDriver: @unchecked Sendable {
         self.publishedDomains = publishedDomains ?? authorization.approvedDomains; self.heldDomains = heldDomains
         self.reader = reader; self.dependencies = dependencies
         labelValue = lifecycle.label
+        phaseValue = Phase(lifecycle.state)
         let start = dependencies.now()
         nextPoll = start
         nextRevalidation = start.advanced(by: Self.revalidationInterval)
@@ -434,8 +436,21 @@ final class DNSDriver: @unchecked Sendable {
 
     /// The label and its diagnosis from the same completed step, so a status
     /// never mixes observations of different steps (M3 D3c).
-    var snapshot: (label: ResolverLifecycle.Label, diagnosis: EngineNetworkReport.DNSDiagnosis?) {
-        labelLock.withLock { (labelValue, diagnosisValue) }
+    var snapshot: (label: ResolverLifecycle.Label, phase: Phase, diagnosis: EngineNetworkReport.DNSDiagnosis?) {
+        labelLock.withLock { (labelValue, phaseValue, diagnosisValue) }
+    }
+
+    /// What a driver without a label is doing: both phases may have an entry.
+    enum Phase: Equatable, Sendable {
+        case proving, withdrawing, other
+
+        init(_ state: ResolverLifecycle.State) {
+            self = switch state {
+            case .published: .proving
+            case .withdrawing: .withdrawing
+            default: .other
+            }
+        }
     }
 
     /// The driver's thread body. `cleaned` runs only when the driver itself
@@ -492,7 +507,8 @@ final class DNSDriver: @unchecked Sendable {
     private func publishLabel() {
         let label = pendingFailure == nil ? lifecycle.label : .dnsFailedCleanupPending
         let diagnosis = label == .none ? nil : diagnosis()
-        labelLock.withLock { labelValue = label; diagnosisValue = diagnosis }
+        let phase = Phase(lifecycle.state)
+        labelLock.withLock { labelValue = label; phaseValue = phase; diagnosisValue = diagnosis }
         onLabel?(label)
     }
 
