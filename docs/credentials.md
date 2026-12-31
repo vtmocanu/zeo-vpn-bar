@@ -59,9 +59,9 @@ Signing in from the popover is built but switched off for now: Enter and Answer 
 | Another profile is chosen | Emptied | Emptied |
 | The popover closes | Emptied | Not affected |
 | Switching to another app | Emptied | Kept |
-| Screen lock or system sleep | Emptied | Emptied |
+| Screen lock or system sleep | Emptied | Password and passphrase emptied; answers to a server's question kept |
 
-A display that turns off without a lock empties nothing in the main window; in the popover it may. Mission Control, and another window that covers the popover completely, empty the popover too. If macOS does not accept the app's request to be told about sleep, the popover takes no sign-in text, and the main window empties its fields on a screen lock, but not on sleep alone; everything else in the table still applies.
+A display that turns off without a lock empties nothing in the main window; in the popover it may. Mission Control, and another window that covers the popover completely, empty the popover too. If macOS does not accept the app's request to be told about sleep, the popover takes no sign-in text, and the main window empties its password and passphrase fields on a screen lock, but not on sleep alone; everything else in the table still applies.
 
 A press that is refused before anything is sent, for example because an entry is too long, leaves the fields as they are.
 

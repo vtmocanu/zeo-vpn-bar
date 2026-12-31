@@ -98,7 +98,7 @@ the current Development app does not provide the helper needed to reach them.
 
 Choose Enter or Answer in a profile's row. The main window opens on that profile with the sign-in. Cancel there ends the connection attempt.
 
-The attempt waits while you use another app, and the window keeps a half-typed answer. It empties its fields when you choose another profile, when the screen locks or when the Mac goes to sleep. If the app cannot find out about sleep, sleep alone does not empty them.
+The attempt waits while you use another app, and the window keeps a half-typed answer. It empties its fields when you choose another profile. Password and passphrase fields are also emptied when the screen locks or the Mac goes to sleep; if the app cannot find out about sleep, sleep alone does not empty them. Answers to a question from the VPN server stay in both cases.
 
 "That sign-in prompt has already ended. Nothing was sent." means that the sign-in you saw was no longer current when the app handled your answer: the attempt had ended, or it was asking for something else.
 
