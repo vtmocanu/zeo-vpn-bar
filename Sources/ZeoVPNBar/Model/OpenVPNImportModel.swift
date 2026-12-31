@@ -186,6 +186,10 @@ final class OpenVPNImportModel: Identifiable {
         guard canSave, let openVPN = app.dependencies.openVPN, let result = imported.take() else { return }
         isSaving = true
         defer { isSaving = false }
+        if let replacing {
+            app.importReplacements.insert(replacing)
+            app.applyNotificationCertificates()
+        }
         do {
             let id: ProfileID
             if let replacing {
@@ -207,6 +211,10 @@ final class OpenVPNImportModel: Identifiable {
                 : "The new import could not be saved. The profile is unchanged. Choose the file again.")
         }
         await app.reloadLists()
+        if let replacing {
+            app.importReplacements.remove(replacing)
+            app.applyNotificationCertificates()
+        }
     }
 
     /// Drops the keys when the window closes.

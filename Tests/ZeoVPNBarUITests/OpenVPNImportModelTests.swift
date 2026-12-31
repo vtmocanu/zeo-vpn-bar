@@ -382,6 +382,36 @@ struct OpenVPNImportModelTests {
         #expect(await eventually { later.presented == 1 })
     }
 
+    @MainActor
+    private final class Seen { var isWithdrawn: Bool? }
+
+    @Test("while a new import is saved, no notice about the old certificate is there or comes")
+    func noNoticeDuringAReplacement() async throws {
+        let delivery = FakeDelivery()
+        let harness = try await UIHarness.make(openVPN: true, identityValidator: UnpackingValidator(), notifications: delivery)
+        let app = harness.model, seen = Seen()
+        app.certificateNotices = NotificationCenter()
+        defer { app.certificateTimer?.cancel() }
+        let (id, expires) = try await importWithCertificate(harness)
+        app.certificateDate = { expires.addingTimeInterval(-20 * 86_400) }
+        app.refreshCertificateExpiry()
+        #expect(await eventually { delivery.shown.count == 1 })
+        // The old key goes once the new settings are on the disk. The app
+        // still knows only the old import then.
+        harness.backend.setBeforeNext(.delete) {
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated {
+                    app.refreshCertificateExpiry()
+                    seen.isWithdrawn = delivery.shown.isEmpty
+                }
+            }
+        }
+        _ = try await importWithCertificate(harness, replacing: id)
+        #expect(seen.isWithdrawn == true)
+        #expect(app.importReplacements.isEmpty)
+        #expect(await eventually { delivery.shown.count == 1 && delivery.presented == 2 })
+    }
+
     @Test("without the engine a stored import gives no warning and no notification")
     func expiryIsNotToldWithoutTheEngine() async throws {
         let harness = try await UIHarness.make(openVPN: true, identityValidator: UnpackingValidator())

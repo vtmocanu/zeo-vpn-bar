@@ -91,7 +91,7 @@ extension AppModel {
 
     /// The list of profiles is behind the store until this has ended.
     private func isReplacingOrDeleting(_ profileID: ProfileID) -> Bool {
-        identitySaves.contains(profileID) || controlDeletions[profileID] != nil
+        identitySaves.contains(profileID) || importReplacements.contains(profileID) || controlDeletions[profileID] != nil
     }
 
     /// Call whenever the date or the certificates' details were read, and when
