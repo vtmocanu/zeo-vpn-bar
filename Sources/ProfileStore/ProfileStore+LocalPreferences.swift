@@ -68,6 +68,16 @@ extension ProfileStore {
         try persistLocalPreferences(tree)
     }
 
+    /// Keeps that the user turned off the warning about this profile's share of
+    /// all public addresses, in percent. A failure can still leave the new
+    /// value on disk, as with ``setReconnectAutomatically(_:for:)``.
+    public func setDismissedShare(_ percent: Int, of profileID: ProfileID) throws {
+        guard try profile(id: profileID) != nil else { throw ProfileStoreError.profileNotFound }
+        var tree = pruned(try editableLocalPreferences())
+        tree.setDismissedShare(percent, of: profileID)
+        try persistLocalPreferences(tree)
+    }
+
     /// Stores the profile's menu bar label, normalized; nil removes it. No two
     /// profiles can have the same one. A failure can still leave the new value
     /// on disk, as with ``setReconnectAutomatically(_:for:)``.

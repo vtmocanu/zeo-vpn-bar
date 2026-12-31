@@ -53,6 +53,12 @@ public struct LocalPreferences: Equatable, Sendable {
         tree.dismissedOverlap(a, b)
     }
 
+    /// The share of all public addresses, in percent, at which the user turned
+    /// off the warning about this profile.
+    public func dismissedShare(of profileID: ProfileID) -> Int? {
+        tree.dismissedShare(of: profileID)
+    }
+
     public func isOn(_ preference: AppPreference) -> Bool {
         tree.appPreference(preference)
     }
@@ -103,6 +109,7 @@ struct LocalPreferencesTree: Equatable, Sendable {
         static let menuBarLabel = "menuBarLabel"
         static let hiddenInPopup = "hiddenInPopup"
         static let dismissedOverlaps = "dismissedOverlaps"
+        static let dismissedShare = "dismissedShare"
         static let certificateNotice = "certificateNotice"
         static let certificate = "certificate"
         static let stage = "stage"
@@ -231,6 +238,20 @@ struct LocalPreferencesTree: Equatable, Sendable {
         dismissed[other] = .string(digest)
         entry[Key.dismissedOverlaps] = .object(dismissed)
         profiles[holder] = .object(entry)
+    }
+
+    /// A value of the wrong type reads as absent.
+    func dismissedShare(of profileID: ProfileID) -> Int? {
+        guard case .object(let entry)? = profiles[profileID.rawValue],
+              case .number(let token)? = entry[Key.dismissedShare], let percent = integerValue(from: token),
+              (0...100).contains(percent) else { return nil }
+        return percent
+    }
+
+    mutating func setDismissedShare(_ percent: Int, of profileID: ProfileID) {
+        var entry = Self.object(profiles[profileID.rawValue])
+        entry[Key.dismissedShare] = .number(String(percent))
+        profiles[profileID.rawValue] = .object(entry)
     }
 
     private static func ordered(_ a: ProfileID, _ b: ProfileID) -> (holder: String, other: String) {

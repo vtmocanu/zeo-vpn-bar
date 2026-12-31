@@ -58,6 +58,8 @@ struct RouteCardsTests {
         #expect(Self.lines(card, "Left out by the helper") == ["192.0.2.0/24: overlaps a local network", "203.0.113.0/25: used by Lab"])
         #expect(card.parts.last?.lines == ["198.51.100.64/26: Lab is used"])
         #expect(card.parts.last?.notes == shared.notes && !shared.notes.isEmpty)
+        let large = RouteCardsDisplay(report, metadata: metadata, shared: [], largeShare: "It takes much.", profileNames: [:])
+        #expect(large.routes.state == "It takes much." && large.names.state == Self.cards(report, metadata: metadata).names.state)
         // The fixture's DNS settings were cut, not its ranges.
         #expect(!card.notes.contains { $0.contains("than the app keeps") })
         #expect(Self.cards(report, metadata: metadata).names.notes == ["The gateway sent more DNS settings than the app keeps."])
