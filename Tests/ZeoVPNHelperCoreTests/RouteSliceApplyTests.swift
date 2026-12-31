@@ -1792,7 +1792,7 @@ struct RouteSliceScopedDNSTests {
         twoProfiles(rig)
         let (a, _) = try await startSlice(rig.fixture, metadata: try routedMetadata(includes: ["198.51.100.0/25"], split: ["corp.test"]))
         let first = try #require(rig.store.keys.first)
-        _ = try await startOtherWithDNS(rig, launch: 1, domain: "corp.test", also: ["lab.test"]) {
+        let b = try await startOtherWithDNS(rig, launch: 1, domain: "corp.test", also: ["lab.test"]) {
             // Another program writes A's entry, so it outlives A's session.
             rig.store.foreignUpdate(first, to: rig.store.value(first))
             _ = a.capabilityBytes.withUnsafeBytes {
@@ -1806,6 +1806,7 @@ struct RouteSliceScopedDNSTests {
             #expect(!entry.matchDomains.contains(DNSDomain(rawValue: "corp.test")!))
         }
         #expect(rig.store.keys.contains(first))
+        #expect(sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.engineState == .up)
     }
 
     @Test("one reason per name: a published name is not listed, one with two reasons only once")
