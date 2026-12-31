@@ -785,8 +785,10 @@ struct NamesApprovalTests {
                 #expect(text?.localizedCaseInsensitiveContains("reconnect") == false && text?.contains("next") == false, "\(end)")
             }
         }
-        // It already says that another approval comes first.
-        #expect(NamesApprovalText.start(.ended(.held(.notApproved)), changed: true) == NamesApprovalText.needsNewApproval)
+        // Another approval comes first, and the settings changed too.
+        for hold in [EngineNetworkReport.DNSHold.notApproved, .approvalExpired, .approvalChanged] {
+            #expect(NamesApprovalText.start(.ended(.held(hold)), changed: true) == NamesApprovalText.needsNewApproval + " " + NamesApprovalText.settingsChanged)
+        }
         for start in [NamesStart.starting, .ended(.configured), .superseded, .unknown] {
             #expect(NamesApprovalText.start(start, changed: true) == NamesApprovalText.start(start))
         }

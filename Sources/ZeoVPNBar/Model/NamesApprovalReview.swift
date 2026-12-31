@@ -301,7 +301,8 @@ enum NamesApprovalText {
         case .ended(.configured), .superseded, .unknown: nil
         case .ended(.failed), .ended(.held(nil)): couldNotStart + " " + reconnect
         // A reconnect alone would not help: something else has to be approved.
-        case .ended(.held(.notApproved)), .ended(.held(.approvalExpired)), .ended(.held(.approvalChanged)): needsNewApproval
+        case .ended(.held(.notApproved)), .ended(.held(.approvalExpired)), .ended(.held(.approvalChanged)):
+            needsNewApproval + (changed ? " " + settingsChanged : "")
         case .ended(.held(let hold?)) where changed: didNotStart + reason(hold) + " " + settingsChanged
         // While the other VPN is on, a reconnect ends the same way.
         case .ended(.held(.namesHeld)): heldElsewhere
