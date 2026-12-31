@@ -210,13 +210,19 @@ extension AppModel {
         }
     }
 
-    /// Whether the names of the current connection work, by the helper's report.
-    func namesWork(for profileID: ProfileID) -> Bool { connectedReport(of: profileID)?.dns == .configured }
+    /// Whether the names of the current connection work, by the helper's
+    /// report: all that are approved, so none that another VPN has.
+    func namesWork(for profileID: ProfileID) -> Bool {
+        guard let report = connectedReport(of: profileID) else { return false }
+        return report.dns == .configured && !report.dnsSkippedDomains.contains { $0.reason == .heldByOtherVPN }
+    }
 
     /// Whether the names lack an approval in this connection and only a new
     /// one can ask: the server sent other names or DNS servers meanwhile.
+    /// Not while the tunnel repairs itself: the helper asks nothing then, and
+    /// the question can come back.
     func namesNeedNewConnection(for profileID: ProfileID) -> Bool {
-        guard let report = connectedReport(of: profileID), report.dnsProposal == nil else { return false }
+        guard connectionDetails[profileID]?.isReconnecting != true, let report = connectedReport(of: profileID), report.dnsProposal == nil else { return false }
         return switch report.dnsHold {
         case .notApproved, .approvalExpired, .approvalChanged: true
         default: Self.lostApproval(report)

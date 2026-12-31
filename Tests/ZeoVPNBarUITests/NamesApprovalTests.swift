@@ -519,6 +519,9 @@ struct NamesApprovalTests {
         #expect(try waits(.configured, proposal: digest, skipped: [.init(domain: name, reason: .notApproved)]))
         #expect(b.model.namesWork(for: b.profile.id) && b.model.namesApprovals.isEmpty)
 
+        // Another VPN has one of the names.
+        #expect(try !waits(.configured, proposal: digest, skipped: [.init(domain: name, reason: .heldByOtherVPN)]) && !b.model.namesWork(for: b.profile.id))
+
         // An approval that ended during the connection, and one that the user took back in it.
         failure = .activationRevoked
         #expect(try waits(.failed, proposal: digest) && !b.model.namesWork(for: b.profile.id))
@@ -538,6 +541,11 @@ struct NamesApprovalTests {
         #expect(try !waits(.failed, proposal: nil) && b.model.namesNeedNewConnection(for: b.profile.id))
         failure = nil
         #expect(try !waits(.publicationHeld, .approvalChanged, proposal: nil) && b.model.namesNeedNewConnection(for: b.profile.id))
+        // The tunnel repairs itself: the question can come back.
+        b.model.connectionDetails[b.profile.id]?.isReconnecting = true
+        #expect(!b.model.namesNeedNewConnection(for: b.profile.id))
+        b.model.connectionDetails[b.profile.id]?.isReconnecting = false
+        #expect(b.model.namesNeedNewConnection(for: b.profile.id))
         #expect(try !waits(.publicationHeld, .namesHeld, proposal: nil) && !b.model.namesNeedNewConnection(for: b.profile.id))
         #expect(try !waits(.publicationHeld, .approvalChanged, proposal: digest, state: .disconnected) && !b.model.namesNeedNewConnection(for: b.profile.id))
     }
