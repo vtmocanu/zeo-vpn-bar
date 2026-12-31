@@ -194,9 +194,14 @@ enum LaneRoutes {
     /// Nothing of this lane is left in the table. A change by another program
     /// is no error here: it is reported, and the case that saw it failed.
     static func requireNoneOfOurs(site: String, before: Set<String>) throws {
-        let after = try capture(interface: nil)
+        try requireNoneOfOurs(before: before, after: capture(interface: nil)) {
+            reportDelta(site: site, before: before, after: $0, testInterface: nil)
+        }
+    }
+
+    static func requireNoneOfOurs(before: Set<String>, after: Set<String>, reportChange: (Set<String>) -> Void) throws {
         guard withoutNeighbours(after) != withoutNeighbours(before) else { return }
-        reportDelta(site: site, before: before, after: after, testInterface: nil)
+        reportChange(after)
         guard ours(before: before, after: after).isEmpty else { throw InterfaceCaseFailure.remained }
     }
 

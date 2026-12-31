@@ -300,6 +300,7 @@ func selfTest() async throws {
     try await control("route-parser-controls") { try LaneRoutes.selfTest() }
     try await control("route-delta-controls") { try LaneRoutes.deltaControls() }
     try await control("own-route-rows-controls") { try LaneRoutes.oursControls() }
+    try await control("root-cases-clean-up-controls") { try rootCasesCleanUpControls() }
     try await control("ipv6-attach-controls") { try LaneRoutes.attachControls() }
     try await control("only-host-rows-controls") { try LaneRoutes.onlyHostRowsControls() }
     try await control("network-seam-controls") { try RootRuntimeEnvironment.selfTest() }

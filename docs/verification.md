@@ -124,8 +124,8 @@ local cases below. The root entry covers local cases 1-8, with the invocation lo
 interrupt handling and owned-resource cleanup. After a case that failed, the
 lane reports `case-failed-owned-resource-cleanup-complete` when what its cases
 owned is proven gone and no clean-up attempt failed; the cause and the exit
-status follow. Before it, the whole route table is compared once more with the
-one before the first case (not yet run). A new row that can be the lane's own
+status follow. The clean-up, after cases that passed too, ends with a comparison
+of the whole route table with the one before the first case (not yet run). A new row that can be the lane's own
 makes the clean-up incomplete. Any other difference is reported as a
 `route-delta` with `none-of-this-lane`: another program changed the table. The
 case that saw it still failed. It does not cover the staged root-owned programs, which are
