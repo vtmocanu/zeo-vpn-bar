@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import SessionBrokerCore
 @testable import SessionBrokerRuntime
 import TestFolders
@@ -391,6 +392,15 @@ func eventually(_ seconds: Double = 5, _ condition: @escaping @Sendable () -> Bo
         let script = try stubs.script("lane", "/bin/sleep 1000 &\nexit 0")
         var unknownState = LaneSystem.real
         unknownState.state = { _ in .unknown }
+        // launchd can reap the killed stray before the next listing, and then
+        // nothing is left to ask about: the first listing stays.
+        let listed = OSAllocatedUnfairLock<[pid_t]?>(initialState: nil)
+        unknownState.members = { group in
+            listed.withLock { first in
+                if first == nil { first = LaneRun.groupMembers(group) }
+                return first
+            }
+        }
         let first = try await result(try start(script, stubs, system: unknownState))
         #expect(first.strayProcesses == 1)
         #expect(!first.groupCleared)
