@@ -136,8 +136,10 @@ struct RootRuntimeEnvironment {
     /// route can be exercised without touching the machine's DNS.
     /// `fixtureDNS` (M3 D3c cases only, beside `routeSlice`) adds the
     /// production resolver store and guard table, as the root helper has.
+    /// `documentationYields` lets a test network of documentation addresses
+    /// take a range from a VPN, as an ordinary private network does.
     init(runner: URL, root: String, resources: RootResources, routeSlice: Bool = false, extraResolvers: [IPAddressLiteral] = [],
-         fixtureDNS: Bool = false) {
+         fixtureDNS: Bool = false, documentationYields: Bool = false) {
         let processes = RootRuntimeProcesses(resources: resources, root: root)
         let channels = RootRuntimeChannels()
         self.processes = processes
@@ -153,6 +155,7 @@ struct RootRuntimeEnvironment {
             environment.routes = POSIXRouteTable()
             environment.interfacePresence = POSIXInterfacePresenceObserver()
             environment.networkSnapshot = LaneResolverSnapshot(extra: extraResolvers)
+            if documentationYields { environment.localNetworkYields = { LaterLocalNetwork.yields($0) } }
         }
         precondition(!fixtureDNS || routeSlice, "fixture DNS runs only beside the route seams")
         if fixtureDNS {
@@ -163,7 +166,7 @@ struct RootRuntimeEnvironment {
             environment.guardTable = SystemResolverGuardTable()
         }
 #else
-        precondition(!routeSlice && extraResolvers.isEmpty && !fixtureDNS, "route seams exist only in a route-slice lane build")
+        precondition(!routeSlice && extraResolvers.isEmpty && !fixtureDNS && !documentationYields, "route seams exist only in a route-slice lane build")
 #endif
         self.environment = environment
     }

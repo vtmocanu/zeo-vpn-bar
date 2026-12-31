@@ -22,6 +22,9 @@ struct RootRouteSliceMember {
     let tunnelAddress: String
     /// The ranges its profile leaves out.
     var leftOut: [String] = []
+    /// Its gateway leaves a new connection unanswered once, and its agent
+    /// asks for one when the lane signals it.
+    var freezes = false
 
     var profileID: ProfileID { AuthAgentSetup.profiles[slot]!.id }
 }
@@ -89,6 +92,7 @@ final class RootRouteSliceMulti {
         participant.gateway = gateway
         let gatewaySetup: [String: Any] = ["directory": files.desktopPath, "clientCertificate": false,
                                            "splitIncludes": member.includes, "tunnelAddress": member.tunnelAddress]
+            .merging(member.freezes ? ["freezes": true] : [:]) { $1 }
         try LaneMessage(kind: .setup, body: JSONSerialization.data(withJSONObject: gatewaySetup)).write(to: gateway.channel)
         let readyMessage = try LaneMessage.read(from: gateway.channel, deadline: .now.advanced(by: .seconds(15)))
         guard readyMessage.kind == .setup else { throw RootJourneyFailure.gatewaySetup }
@@ -105,11 +109,12 @@ final class RootRouteSliceMulti {
                                    host: ready.host, port: ready.port, pin: ready.pin, identityFile: nil)
         setup.profileSlot = member.slot
         if !member.leftOut.isEmpty { setup.leftOut = member.leftOut }
+        if member.freezes { setup.longHold = true; setup.reconnectOnSignal = true }
         let recorder = participant.recorder
         let relay = RootAgentRelay(descriptor: agent.channel, router: HelperServiceFactory.makeRouter(sharing: helper),
                                    observeReply: { try recorder.observe($0) })
         participant.relay = relay
-        relay.start()
+        relay.start(lifetime: .seconds(member.freezes ? 660 : 180))
         try LaneMessage(kind: .setup, body: JSONEncoder().encode(setup)).write(to: agent.channel)
         let deadline = ContinuousClock.now.advanced(by: .seconds(120))
         while !relay.hasConnected && !relay.hasFailed && relay.terminalProgress == nil && ContinuousClock.now < deadline {
@@ -189,7 +194,7 @@ final class RootRouteSliceMulti {
 func rootRouteSliceMultiJourney(
     invoking: InvokingIdentity, source: String, owner: RootResources, fixture: String, runner: URL, identity: RunnerCodeIdentity,
     cancellation: LaneCancellation, members: [RootRouteSliceMember], extraResolvers: [IPAddressLiteral] = [],
-    body: (RootRouteSliceMulti) throws -> Void
+    documentationYields: Bool = false, body: (RootRouteSliceMulti) throws -> Void
 ) throws {
     guard laneRouteSliceBuild, (1...2).contains(members.count), Set(members.map(\.slot)).count == members.count,
           Set(members.map(\.tunnelAddress)).count == members.count else { throw LaneMessageError.malformedHeader }
@@ -198,7 +203,7 @@ func rootRouteSliceMultiJourney(
     let participants = try members.map { RootRouteSliceParticipant(member: $0, files: try RootLaneFiles(identity: invoking)) }
     let helperFiles = participants[0].files
     let environment = RootRuntimeEnvironment(runner: runner, root: helperFiles.path, resources: resources, routeSlice: true,
-                                             extraResolvers: extraResolvers)
+                                             extraResolvers: extraResolvers, documentationYields: documentationYields)
     var coordinator: LeaseCoordinator?
     func cleanup() throws {
         try resources.cleanUp(files: helperFiles, stopEngines: {}, enginesGone: {
