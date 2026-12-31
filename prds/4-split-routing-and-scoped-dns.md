@@ -1041,10 +1041,11 @@ they can be written: `explicit-search` in
 ## Where to pick up
 
 **Current (2026-12-31).** Routes and scoped DNS work with two real profiles
-in route-slice builds (see "DNS pilot: first use with two real profiles"),
-and the code is on `main` switched off: the normal production helper
-environment supplies no route-table or resolver-store access
-(`ProductionNetworkAccessTests`). This PRD stays open.
+(see "DNS pilot: first use with two real profiles"; those were route-slice
+builds). Every build has them now: the route-slice build and its switch are gone,
+and the production helper reads and writes the route table and the resolver store
+(`ProductionNetworkAccessTests`). No build without the switch has run as root or
+with a real gateway yet. This PRD stays open.
 
 Passed as root with stand-in gateways on 2026-12-31: leaving out reported
 routes (M4), a local network that takes a route (M5) and a silent gateway (M6);
@@ -1061,14 +1062,14 @@ network change in the session of 2026-12-30 passed.
 
 Built with automated tests, without a root case or a run with a real gateway
 that has passed: the user's own routes and DNS servers, the switches for what the
-gateway reports (M4), the approval in the app, and names that start while the VPN
-is connected (M3).
+gateway reports (M4), the approval in the app, names that start while the VPN
+is connected (M3), and protection routes that follow the Mac to another router
+(M5, root case `network-router-change`; see "Network monitor (helper)").
 
 Still to do:
 
-- M1b: routes and names in every build, not only in route-slice builds.
-- M5: re-point protection routes when the main network changes; see "Network
-  monitor (helper)".
+- M1b: the root cases and a run with real gateways, with a build that has no switch.
+- M5: the root case `network-router-change`, and a real change of network.
 - M4: search domains, with the criteria under "Search domains" above. First a
   measurement: macOS may use a match domain as a search domain by itself.
 - With real gateways: sleep and wake, a restart of the Mac, a helper crash,

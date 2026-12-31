@@ -16,7 +16,7 @@ Mock contract:
 
 ## Problem
 
-PRD #4 puts split routes and scoped DNS into builds with the route flag. Normal builds leave them out. On the profile page its report is a plain list without a title, between two cards. What the gateway asked for is in another card further down, and what the user gets and what was left out are hard to compare. PRD #93 adds one more card about the same routes.
+PRD #4 gives each VPN split routes and scoped DNS. On the profile page its report is a plain list without a title, between two cards. What the gateway asked for is in another card further down, and what the user gets and what was left out are hard to compare. PRD #93 adds one more card about the same routes.
 
 PRD #4's network policy (its M4) comes in slices. On `main`, the user can leave out reported routes, with a Routes tab in the editor and a payload for `networkPolicyExtension`. The user's own routes come next, then the DNS settings. The switches for what the gateway reports come later.
 
