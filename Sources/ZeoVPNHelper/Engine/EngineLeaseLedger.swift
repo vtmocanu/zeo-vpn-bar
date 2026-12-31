@@ -94,6 +94,8 @@ protocol EngineLeaseLedger: AnyObject, Sendable {
     func hasDNSResolver(profileID: ProfileID) -> Bool
     /// Leaves what an attempt would publish for the user to approve.
     func proposePilot(_ proposal: DNSPilotProposal) -> Bool
+    /// Removes what an earlier attempt left there for this user and profile.
+    func withdrawPilotProposal(uid: UInt32, profileID: ProfileID)
     /// Every guard prefix journaled under any lease but `leaseID`.
     func dnsGuardPrefixes(excludingLease leaseID: LeaseID) -> [IPPrefix]
     /// Every other lease with a resolver record, and the attempt it belongs

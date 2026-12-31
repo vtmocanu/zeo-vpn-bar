@@ -1976,7 +1976,13 @@ final class EngineSupervisor: @unchecked Sendable {
                                                             isAnswered: !isMissing && bound?.expiresAt == nil, at: environment.now()), for: start)
             }
             // For the administrator's command, where its folder exists.
-            if isMissing, let proposal = DNSPilotProposal(uid: uid, proposedAt: wall(), subject: wanted) { _ = ledger.proposePilot(proposal) }
+            if isMissing {
+                if let proposal = DNSPilotProposal(uid: uid, proposedAt: wall(), subject: wanted) { _ = ledger.proposePilot(proposal) }
+            } else if bound?.isPilot == true {
+                // Nothing is asked for any more. An older request may name
+                // more than the profile does now; it would stop a renewal.
+                ledger.withdrawPilotProposal(uid: uid, profileID: wanted.profileID)
+            }
         }
         guard namesFree else { return .skipped(.namesHeld) }
         guard let authorization = bound else {

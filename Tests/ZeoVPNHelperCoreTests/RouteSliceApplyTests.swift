@@ -1849,6 +1849,32 @@ struct RouteSliceScopedDNSTests {
         #expect(DNSPilotProposal.parse(try Data(contentsOf: URL(fileURLWithPath: path))) == proposal)
     }
 
+    enum EarlierRequest: CaseIterable { case ownOfMoreNames, otherUser, unreadable, held }
+
+    @Test("a connection whose names are all approved removes the user's earlier request, and nothing else", arguments: EarlierRequest.allCases)
+    func coveredRequestIsRemoved(earlier: EarlierRequest) async throws {
+        let rig = try DNSFixture()
+        try rig.grant()
+        let folder = rig.fixture.sandbox.root + "/dns-pilot", path = folder + "/" + DNSPilotProposal.fileName(for: profileA.rawValue)
+        // Asked for while the profile still had one more name.
+        let subject = try #require(DNSPilotSubject(
+            profileID: profileA, endpoint: try VPNEndpoint(host: "vpn.example.com", port: 443),
+            serverPin: ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!,
+            servers: [address("198.51.100.53")], domains: [DNSDomain(rawValue: "corp.test")!], profileDomains: [DNSDomain(rawValue: "extra.test")!]))
+        let request = try #require(DNSPilotProposal(uid: earlier == .otherUser ? 502 : 501, proposedAt: DNSFixture.wall - 5, subject: subject))
+        let bytes = earlier == .unreadable ? Data("{".utf8) : try request.encoded()
+        #expect(FileManager.default.createFile(atPath: path, contents: bytes) && chmod(path, 0o600) == 0)
+        // The administrator's command may be reading it.
+        let fd = open(folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        defer { close(fd) }
+        if earlier == .held { #expect(flock(fd, LOCK_EX | LOCK_NB) == 0) }
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        #expect(flock(fd, LOCK_UN) == 0)
+        #expect((try? Data(contentsOf: URL(fileURLWithPath: path))) == (earlier == .ownOfMoreNames ? nil : bytes))
+        #expect(FileManager.default.fileExists(atPath: folder + "/grant.json"))
+    }
+
     @Test("a grant file that cannot be trusted is not answered with a proposal", arguments: [true, false])
     func refusedGrantNoProposal(wrongMode: Bool) async throws {
         let rig = try DNSFixture()

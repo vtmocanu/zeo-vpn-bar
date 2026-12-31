@@ -663,6 +663,13 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         guard isOperational, let store else { return false }
         return store.writePilotProposal(proposal)
     }
+
+    func withdrawPilotProposal(uid: UInt32, profileID: ProfileID) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard isOperational, let store else { return }
+        store.removePilotProposal(uid: uid, profileID: profileID)
+    }
     #endif
 
     // MARK: Helpers

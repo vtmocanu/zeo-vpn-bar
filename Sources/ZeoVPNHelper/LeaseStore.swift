@@ -177,6 +177,19 @@ final class LeaseStore {
         return true
     }
 
+    /// Removes this user's proposal for the profile, and nothing that does
+    /// not read as one. Never waits, like the write; what stays is safe, it
+    /// only has to be answered.
+    func removePilotProposal(uid: UInt32, profileID: ProfileID) {
+        let name = DNSPilotProposal.fileName(for: profileID.rawValue)
+        guard let directory = try? fileSystem.openDirectory(in: rootFD, name: Self.pilotDirectoryName) else { return }
+        defer { fileSystem.close(directory) }
+        guard Self.isPrivateDirectory(try? fileSystem.status(of: directory), owner: expectedOwnerUID), fileSystem.tryLock(directory),
+              case .bytes(let data) = readPrivateRecord(directory: Self.pilotDirectoryName, name: name, limit: DNSPilotProposal.maximumBytes),
+              let proposal = DNSPilotProposal.parse(data), proposal.uid == uid, proposal.subject.profileID == profileID else { return }
+        try? fileSystem.removeFile(in: directory, name: name)
+    }
+
     // MARK: Approvals of names in the app
 
     static let approvalDirectoryName = "dns-approvals"
