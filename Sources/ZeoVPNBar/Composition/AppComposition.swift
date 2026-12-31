@@ -4,6 +4,7 @@ import Foundation
 import HelperClient
 import LocalChecks
 import OpenConnectEngine
+import OpenVPNEngine
 import PrivilegedIPC
 import ProfileStore
 import VPNCore
@@ -42,6 +43,9 @@ struct AppDependencies: Sendable {
     var notifications: @MainActor @Sendable () -> any NotificationDelivery = { NoNotificationDelivery() }
     /// Injected graphs default to none, so no test registers a login item.
     var loginItem: any LoginItemService = LoginItemNotIncluded()
+    /// Imported OpenVPN profiles. Without it nothing offers an import, which
+    /// is the only switch of the window's part (PRD #125).
+    var openVPN: OpenVPNProfiles?
     /// Injected graphs default to none, so no test opens a dialog.
     var systemActions: any SystemActions = NoSystemActions()
     /// Keeps the user's approvals of names and DNS servers. Injected graphs
@@ -63,6 +67,9 @@ enum AppComposition {
         dependencies.ownerConfirmation = SystemOwnerConfirmation()
         let network = NetworkPresence()
         dependencies.isOnline = { network.isPresent }
+        #if ZEOVPN_OPENVPN
+        dependencies.openVPN = OpenVPNProfiles(profiles: dependencies.profileStore, credentials: dependencies.credentialStore)
+        #endif
         #if ZEOVPN_LIVE_XPC
         dependencies.loginItem = SystemLoginItem()
         #endif
@@ -77,14 +84,21 @@ enum AppComposition {
             paths: profileStorePaths,
             identityCheck: .separateProcess(executable: Bundle.main.executableURL)
         )
+        let credentials = CredentialStore()
+        let openConnect = OpenConnectAdapter(profileStore: store, paths: profileStorePaths)
+        #if ZEOVPN_OPENVPN
+        let adapters: [any EngineAdapter] = [openConnect, OpenVPNAdapter(profiles: store, credentials: credentials)]
+        #else
+        let adapters: [any EngineAdapter] = [openConnect]
+        #endif
         // One for the whole app, so only one look runs at a time.
         let looker = ServerKeyLooker()
         return AppDependencies(
             profileStore: store,
-            credentialStore: CredentialStore(),
+            credentialStore: credentials,
             helperLeaseService: leaseService,
             helperStatusSource: statusSource(client: client),
-            adapters: EngineAdapterRegistry(adapters: [OpenConnectAdapter(profileStore: store, paths: profileStorePaths)]),
+            adapters: EngineAdapterRegistry(adapters: adapters),
             clock: ContinuousClock(),
             timeouts: .default,
             helperRemoval: removalSource(client: client),

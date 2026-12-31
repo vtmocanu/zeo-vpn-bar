@@ -163,6 +163,11 @@ final class AppModel {
     /// editor opens for them: it would show, and later save, the old name.
     var renaming: Set<ProfileID> = []
 
+    /// What is known about the imports of the listed OpenVPN profiles.
+    var openVPNStates: [ProfileID: OpenVPNProfiles.Status] = [:]
+    /// Until its new import was read, no notice is due for the old one.
+    @ObservationIgnored var importReplacements: Set<ProfileID> = []
+
     // MARK: Client certificates
 
     /// What the certificates of saved profiles show about themselves. One
@@ -259,6 +264,9 @@ final class AppModel {
     // MARK: Credentials
 
     var credentialSlots: [ProfileID: [CredentialSlotDescriptor]] = [:]
+    /// Slots with a saved entry that the profile does not ask for now, or
+    /// whose settings cannot be read. They can only be forgotten.
+    var unaskedSlots: [ProfileID: [CredentialSlotDescriptor]] = [:]
     var credentialStates: [CredentialKey: CredentialState] = [:]
     var credentialReadFailures: [CredentialKey: UIMessage] = [:]
     var forgetting: Set<CredentialKey> = []
@@ -506,6 +514,7 @@ final class AppModel {
         do {
             try await coordinator.resumeCleanup()
             cleanupResumeMessage = nil
+            await removeOpenVPNLeftovers()
         } catch let error as RuntimeError {
             cleanupResumeMessage = .runtime(error)
         } catch {

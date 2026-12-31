@@ -259,7 +259,7 @@ struct PKCS12IterationBoundTests {
 
     /// The bound runs before any Security call: a file declaring 50,000,000
     /// MAC iterations is refused at once rather than decoded.
-    @Test(.enabled(if: PKCS12Validation.isAvailable), .timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(1)))
     func validationRefusesAnOverCapFileBeforeDecoding() throws {
         let file = DER.pfx(DER.plainContent(DER.certBag()), mac: DER.macData(iterations: 50_000_000))
         let started = Date()

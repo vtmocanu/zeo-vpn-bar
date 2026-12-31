@@ -9,6 +9,7 @@ struct ProfileDetailView: View {
     let model: AppModel
     let profile: VPNProfile
     let onEdit: () -> Void
+    var onImport: () -> Void = {}
     @State private var confirmingDelete = false
     @State private var keyReview: ServerKeyReview?
     @State private var namesReview: NamesApprovalReview?
@@ -49,8 +50,11 @@ struct ProfileDetailView: View {
             if let warning = model.certificateWarning(for: profile) {
                 CertificateWarningView(warning: warning)
                     .background(CertificateWarningProbe(model: model, content: .init(
-                        profileID: profile.id, certificate: AppModel.clientIdentity(profile.backendExtension), warning: warning
+                        profileID: profile.id, certificate: model.clientCertificate(of: profile), warning: warning
                     )))
+            }
+            if profile.backend == .openVPN {
+                OpenVPNProfileSection(model: model, profileID: profile.id, importAgain: onImport)
             }
             #if ZEOVPN_ROUTE_SLICE
             if let approval = model.namesApprovals[profile.id], !approval.isEmpty || approval.asksForNewConnection(model.namesNeedNewConnection(for: profile.id)) {
@@ -142,7 +146,7 @@ struct ProfileDetailView: View {
                 state: state, control: model.connectControl(for: profile), details: details,
                 reconnect: model.shownReconnect(profile.id), message: model.profileMessages[profile.id],
                 offersReplacement: model.offersReplacement(profile.id), offersKeyReview: model.offersKeyReview(profile),
-                warning: model.healthWarning(for: profile.id)
+                warning: model.healthWarning(for: profile.id), connectionNotices: model.openVPNNotices(for: profile)
             ),
             perform: { action in Task { await perform(action) } },
             retryTitle: { ReconnectStatusView(model: model, profileID: profile.id) },
@@ -274,7 +278,7 @@ struct CredentialsSection: View {
     let profileID: ProfileID
 
     var body: some View {
-        let slots = model.credentialSlots[profileID] ?? []
+        let slots = model.credentialSlots[profileID, default: []] + model.unaskedSlots[profileID, default: []]
         let undeclared = model.forgottenSlotsWithoutDescriptor(profileID)
         if !slots.isEmpty || !undeclared.isEmpty {
             VStack(alignment: .leading, spacing: 10) {

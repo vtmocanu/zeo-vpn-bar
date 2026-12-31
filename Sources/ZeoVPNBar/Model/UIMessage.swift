@@ -144,7 +144,6 @@ enum UIText {
     static func clientIdentity(_ error: ClientIdentityError) -> String {
         switch error {
         case .identityInUse: return "That client certificate is already referenced by a profile."
-        case .importRequiresMacOS15: return "Importing a client certificate requires macOS 15 or later."
         case .fileNotFound: return "The client certificate file could not be found."
         case .notRegularFile: return "Choose a regular file, rather than a symbolic link or directory."
         case .fileTooLarge: return "The client certificate file exceeds the 30,720-byte limit."
@@ -155,6 +154,7 @@ enum UIText {
         case .wrongPassphrase: return "The passphrase is wrong or the client certificate file is damaged."
         case .notPKCS12: return "macOS cannot decode this PKCS#12 file. Its export format may be unsupported."
         case .noIdentity: return "The file does not contain a certificate with its private key."
+        case .severalIdentities: return "The file contains several certificates with private keys, and Zeo cannot tell which one to use."
         case .iterationCountTooHigh: return "The file's protection requires more work than the import limit allows."
         case .unsupportedProtection: return "The file uses protection that cannot be safely validated."
         case .checkDidNotFinish:

@@ -93,6 +93,43 @@ struct FailureCopy: Equatable, Sendable {
             self.init("The gateway rejected the VPN session.", "Try again to start a new sign-in.")
         case .invalidAuthResult:
             self.init("The result of the sign-in could not be used.", Self.tryAgain)
+        case .importUnusable:
+            self.init(
+                "The imported settings or keys of this profile are missing, damaged, or were changed during the sign-in.",
+                "Try again. If it happens again, import the file again."
+            )
+        case .keyPassphrase:
+            self.init(
+                "The passphrase does not open the private key of this profile. Nothing was sent to the server.",
+                offersReplacement ? "If the saved passphrase is out of date, replace it." : "Check the passphrase, then try again."
+            )
+        case .keychainLocked:
+            self.init("A key of this profile could not be read, because the Keychain is locked.", "Unlock this Mac, then try again.")
+        case .helperTooOld:
+            self.init("The installed helper cannot run this kind of VPN.", "Update the helper, then try again.")
+        case .serverCertificate:
+            self.init(
+                "The server's certificate is not one that this profile accepts, so this attempt was stopped.",
+                "Ask your VPN administrator whether the server has changed, and for a new file."
+            )
+        case .clientCertificate:
+            self.init(
+                "The client certificate of this profile was not accepted. It may have expired.",
+                "Ask your VPN administrator for a new file."
+            )
+        case .serverNotAnswering:
+            self.init(
+                "The server did not answer. That also happens when the TLS key of the file is not the server's.",
+                "Check this Mac's network connection, then try again. If it happens again, ask your VPN administrator for a new file."
+            )
+        case .serverLost:
+            self.init("The connection to the server was lost.", "Check this Mac's network connection, then try again.")
+        case .noCommonCipher:
+            self.init("The server and this profile have no common encryption.", "Ask your VPN administrator for a new file.")
+        case .serverTooOld:
+            self.init("The server is too old for a safe connection.", "Ask your VPN administrator to update the server.")
+        case .serverCompression:
+            self.init("The server demands compression that this profile does not allow.", "Ask your VPN administrator for a new file.")
         #if ZEOVPN_ROUTE_SLICE
         case .networkApplyFailed:
             // Also when a route went missing or could not be checked later.

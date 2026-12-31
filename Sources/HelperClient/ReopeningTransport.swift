@@ -32,6 +32,21 @@ public final class ReopeningTransport: PrivilegedIPCTransport, @unchecked Sendab
         return try await transport.send(request)
     }
 
+    public var helperConnection: HelperConnectionNumber {
+        lock.withLock {
+            guard let current else { return HelperConnectionNumber(opened: generation + 1) }
+            return HelperConnectionNumber(opened: generation, interruptions: current.helperConnection.interruptions)
+        }
+    }
+
+    /// Opens nothing, and does not use a connection that was opened since.
+    public func send(_ request: Data, channel: FileHandle, over connection: HelperConnectionNumber) async throws -> Data {
+        guard let transport = lock.withLock({ generation == connection.opened ? current : nil }) else {
+            throw PrivilegedHelperClientError.helperUnavailableOrUntrusted
+        }
+        return try await transport.send(request, channel: channel, over: connection)
+    }
+
     private func transport() -> (any PrivilegedIPCTransport)? {
         lock.withLock {
             if let current { return current }

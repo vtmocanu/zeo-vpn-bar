@@ -60,6 +60,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Changed
 
+- Zeo needs macOS 15 Sequoia or newer; before, it was macOS 14. macOS 14 was never tested, and importing a client certificate did not work there. Not yet tested on macOS 15 itself. See [Installation](docs/installation.md).
 - A Disconnect that comes right after a Connect, before the connection attempt exists, now stops it. Before, the profile connected anyway. A `zeovpn connect` that is waiting then ends refused (exit 5).
 - The menu bar icon opens a popover instead of a text menu: one row per profile with a status mark, its state in plain words, a switch to connect and disconnect, and a button when the profile needs you. The icon itself shows whether a profile is connected, needs you or has failed. See [Usage](docs/usage.md).
 - The profile editor has two tabs, General and Sign-in and trust. Servers can be reordered with buttons or by dragging, invalid fields are marked as you type and counted in the footer, and Save and connect saves a profile and starts its connection in one step. See [Usage](docs/usage.md).

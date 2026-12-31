@@ -120,6 +120,55 @@ public enum RequestPayloadDecoders {
         return EngineReconnectRequest(profileID: profileID, leaseID: leaseID, capability: capability, attemptID: attemptID)
     }
 
+    /// Decodes an `engine.startOpenVPN`: first the key set and the JSON types
+    /// (`invalidRequest`), then every value (`invalidArgument`). The host must
+    /// be in the form that ``VPNEndpoint`` writes, because the runner compares
+    /// it.
+    public static func decodeEngineStartOpenVPN(_ payload: JSONValue) throws -> EngineStartOpenVPNRequest {
+        try requireExactKeys(payload, .engineStartOpenVPN)
+        func text(_ key: String) throws -> String {
+            guard let value = payload.member(key).flatMap(CodecScalars.string(from:)) else { throw CodecSemanticError(.invalidRequest) }
+            return value
+        }
+        let host = try text("host"), transportText = try text("transport")
+        let gatewayText = try text("gatewayAddress"), digestText = try text("trustDigest")
+        func texts(_ key: String) throws -> [String] {
+            guard case .array(let elements)? = payload.member(key) else { throw CodecSemanticError(.invalidRequest) }
+            return try elements.map { element in
+                guard let text = CodecScalars.string(from: element) else { throw CodecSemanticError(.invalidRequest) }
+                return text
+            }
+        }
+        func all<T>(_ texts: [String], _ read: (String) -> T?) throws -> [T] {
+            try texts.map { text in
+                guard let value = read(text) else { throw CodecSemanticError(.invalidArgument) }
+                return value
+            }
+        }
+        guard case .number? = payload.member("port") else { throw CodecSemanticError(.invalidRequest) }
+        let excludedTexts = try texts("excludedRoutes"), includedTexts = try texts("includedRoutes")
+        let nameTexts = try texts("extraDomains"), serverTexts = try texts("dnsServers")
+
+        let profileID = try requireProfileID(payload)
+        let leaseID = try requireLeaseID(payload)
+        let attemptID = try requireAttemptID(payload)
+        let capability = try requireCapability(payload)
+        guard let port = payload.member("port").flatMap(CodecScalars.uint16(from:)),
+              let server = try? VPNEndpoint(host: host, port: Int(port)), server.host == host,
+              let transport = OpenVPN.Transport(rawValue: transportText),
+              let gateway = IPAddressLiteral(rawValue: gatewayText),
+              let digest = OpenVPNTrustDigest(rawValue: digestText)
+        else { throw CodecSemanticError(.invalidArgument) }
+        let excluded = try all(excludedTexts, IPPrefix.init(rawValue:)), included = try all(includedTexts, IPPrefix.init(rawValue:))
+        let names = try all(nameTexts, DNSDomain.init(rawValue:)), servers = try all(serverTexts, IPAddressLiteral.init(rawValue:))
+        do {
+            return try EngineStartOpenVPNRequest(
+                profileID: profileID, leaseID: leaseID, capability: capability, attemptID: attemptID, server: server,
+                transport: transport, gatewayAddress: gateway, trustDigest: digest, excludedRoutes: excluded,
+                includedRoutes: included, extraDomains: names, dnsServers: servers)
+        } catch { throw CodecSemanticError(.invalidArgument) }
+    }
+
     // MARK: Field helpers
 
     static func requireProfileID(_ payload: JSONValue) throws -> ProfileID {

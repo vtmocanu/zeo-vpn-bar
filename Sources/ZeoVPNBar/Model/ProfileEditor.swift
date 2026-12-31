@@ -98,6 +98,13 @@ final class ProfileEditor {
     /// when the on-disk catalog and startup sweep decide their ownership.
     @ObservationIgnored private var uncertainImports: Set<ClientIdentityID> = []
     @ObservationIgnored private let model: AppModel
+    /// Then an OpenVPN profile comes only from a file.
+    var importsOpenVPN: Bool { model.importsOpenVPN }
+    /// What the import of the edited profile holds. Only a new file changes it.
+    var openVPNImport: OpenVPNProfileDisplay? {
+        guard case .edit(let id) = mode, draft.backend == .openVPN else { return nil }
+        return model.openVPNDisplay(id)
+    }
     /// What the fields held when the editor opened or last saved the profile.
     private var baseline: Fields?
     /// Names this editor's server list in a drag, so a row dragged from
@@ -280,7 +287,7 @@ final class ProfileEditor {
     /// A new profile has reported nothing yet. A build that cannot leave
     /// routes out shows the tab only for a profile that has changed some.
     var tabs: [ProfileEditorTab] {
-        guard case .edit = mode, draft.backend == .openConnect,
+        guard case .edit = mode, draft.backend == .openConnect || importsOpenVPN,
               LeftOutRoutesDisplay.isAvailable || !savedLeftOutRoutes.isEmpty || !draft.leftOutRoutes.isEmpty
               || !savedAddedRoutes.isEmpty || !draft.addedRoutes.isEmpty
               || !savedAddedNames.isEmpty || !draft.addedNames.isEmpty || !savedServers.isEmpty || !draft.dnsServers.isEmpty
@@ -427,7 +434,7 @@ final class ProfileEditor {
 
     var certificateCard: CertificateCardDisplay {
         CertificateCardDisplay(
-            status: certificateStatus, details: draftDetails, canReadDetails: Self.canReadDetails,
+            status: certificateStatus, details: draftDetails,
             now: model.certificateNow, calendar: model.certificateCalendar()
         )
     }
@@ -435,11 +442,6 @@ final class ProfileEditor {
     private var draftDetails: CertificateCardDisplay.Details? {
         guard let identity = draft.openConnect?.clientIdentityID else { return nil }
         return detailsRead[identity] ?? model.certificateDetails[identity].map { .known($0) } ?? .missing
-    }
-
-    private static var canReadDetails: Bool {
-        if #available(macOS 15, *) { return true }
-        return false
     }
 
     /// Whether the passphrase entry of Show details is open.

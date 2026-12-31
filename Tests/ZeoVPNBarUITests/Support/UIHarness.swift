@@ -4,7 +4,7 @@ import Foundation
 @testable import LocalChecks
 import OpenConnectEngine
 import PrivilegedIPC
-import ProfileStore
+@testable import ProfileStore
 import TestFolders
 import Testing
 import VPNCore
@@ -154,9 +154,13 @@ struct UIHarness {
     static func make(
         profiles: [VPNProfile] = [],
         policy: CredentialPersistencePolicy = .allowed,
+        engine: FakeEngineAdapter? = nil,
         helperObservation: HelperObservation = FixedHelperStatusSource.ready,
         beforeLoad: ((URL) async throws -> Void)? = nil,
+        openVPN: Bool = false,
         lookAtServerKey: (@Sendable (VPNEndpoint) async -> Result<ServerKeyReport, ServerKeyLookFailure>)? = nil,
+        identityValidator: any ClientIdentityValidating = SystemClientIdentityValidator(),
+        notifications: FakeDelivery? = nil,
         start: Bool = true
     ) async throws -> UIHarness {
         let base = UIFixtures.makeBase()
@@ -171,9 +175,12 @@ struct UIHarness {
             base: base,
             backend: backend,
             helper: ScriptedHelperLeaseService(),
-            engine: FakeEngineAdapter(policy: policy),
+            engine: engine ?? FakeEngineAdapter(policy: policy),
             status: FixedHelperStatusSource(helperObservation),
-            lookAtServerKey: lookAtServerKey
+            openVPN: openVPN,
+            lookAtServerKey: lookAtServerKey,
+            identityValidator: identityValidator,
+            notifications: notifications
         )
         if start { await harness.model.start() }
         return harness
@@ -181,14 +188,21 @@ struct UIHarness {
 
     /// A new model over the same files, Keychain double, and helper: an app
     /// restart.
-    func restarted() async -> UIHarness {
+    func restarted(
+        openVPN: Bool? = nil, identityValidator: any ClientIdentityValidating = SystemClientIdentityValidator(),
+        notifications: FakeDelivery? = nil, before: @MainActor (AppModel) -> Void = { _ in }
+    ) async -> UIHarness {
         let next = Self.build(
             base: base,
             backend: backend,
             helper: helper,
             engine: engine,
-            status: status
+            status: status,
+            openVPN: openVPN ?? model.importsOpenVPN,
+            identityValidator: identityValidator,
+            notifications: notifications
         )
+        before(next.model)
         await next.model.start()
         return next
     }
@@ -199,12 +213,16 @@ struct UIHarness {
         helper: ScriptedHelperLeaseService,
         engine: FakeEngineAdapter,
         status: FixedHelperStatusSource,
-        lookAtServerKey: (@Sendable (VPNEndpoint) async -> Result<ServerKeyReport, ServerKeyLookFailure>)? = nil
+        openVPN: Bool,
+        lookAtServerKey: (@Sendable (VPNEndpoint) async -> Result<ServerKeyReport, ServerKeyLookFailure>)? = nil,
+        identityValidator: any ClientIdentityValidating = SystemClientIdentityValidator(),
+        notifications: FakeDelivery? = nil
     ) -> UIHarness {
         let paths = ProfileStorePaths(baseDirectory: base)
         let credentialStore = CredentialStore(backend: backend)
+        let profileStore = ProfileStore(paths: paths, migrators: [], writer: AtomicFileWriter(), identityValidator: identityValidator)
         var dependencies = AppDependencies(
-            profileStore: ProfileStore(paths: paths),
+            profileStore: profileStore,
             credentialStore: credentialStore,
             helperLeaseService: helper,
             helperStatusSource: status,
@@ -213,7 +231,16 @@ struct UIHarness {
             timeouts: .default,
             checks: { ChecksModel(store: CheckStore(paths: paths), runner: CheckRunner(transport: SampleTransport(), clock: ContinuousClock())) }
         )
+        if openVPN { dependencies.openVPN = OpenVPNProfiles(profiles: profileStore, credentials: credentialStore) }
         if let lookAtServerKey { dependencies.lookAtServerKey = lookAtServerKey }
+        if let notifications { dependencies.notifications = { notifications } }
+        let model = AppModel(dependencies: dependencies).ignoringUnresponsiveHelper()
+        if notifications != nil {
+            // As the app does at launch.
+            model.notificationSettle = {}
+            model.notificationUntilShown = {}
+            model.notifications.activate { [weak model] in model?.openFromNotification($0) }
+        }
         return UIHarness(
             base: base,
             paths: paths,
@@ -222,7 +249,7 @@ struct UIHarness {
             helper: helper,
             engine: engine,
             status: status,
-            model: AppModel(dependencies: dependencies).ignoringUnresponsiveHelper()
+            model: model
         )
     }
 

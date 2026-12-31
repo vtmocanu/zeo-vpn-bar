@@ -110,26 +110,8 @@ public struct SystemKeychainBackend: CredentialBackend {
     }
 
     public func deleteAll(forProfile profileID: ProfileID) throws -> Int {
-        var query = serviceQuery()
-        query[kSecMatchLimit] = kSecMatchLimitAll
-        query[kSecReturnAttributes] = true
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        switch status {
-        case errSecSuccess: break
-        case errSecItemNotFound: return 0
-        default: throw mapStatus(status)
-        }
-
-        guard let items = result as? [[String: Any]] else { return 0 }
-        let prefix = "\(profileID.rawValue):"
         var removed = 0
-        for item in items {
-            guard let account = item[kSecAttrAccount as String] as? String,
-                  account.hasPrefix(prefix)
-            else {
-                continue
-            }
+        for account in try accounts(forProfile: profileID) {
             var deletion = serviceQuery()
             deletion[kSecAttrAccount] = account
             let deleteStatus = SecItemDelete(deletion as CFDictionary)
@@ -140,6 +122,29 @@ public struct SystemKeychainBackend: CredentialBackend {
             }
         }
         return removed
+    }
+
+    public func slots(forProfile profileID: ProfileID) throws -> [CredentialSlotID] {
+        try accounts(forProfile: profileID).compactMap {
+            CredentialSlotID(rawValue: String($0.dropFirst(profileID.rawValue.count + 1)))
+        }
+    }
+
+    private func accounts(forProfile profileID: ProfileID) throws -> [String] {
+        var query = serviceQuery()
+        query[kSecMatchLimit] = kSecMatchLimitAll
+        query[kSecReturnAttributes] = true
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        switch status {
+        case errSecSuccess: break
+        case errSecItemNotFound: return []
+        default: throw mapStatus(status)
+        }
+
+        guard let items = result as? [[String: Any]] else { return [] }
+        let prefix = "\(profileID.rawValue):"
+        return items.compactMap { $0[kSecAttrAccount as String] as? String }.filter { $0.hasPrefix(prefix) }
     }
 
     // MARK: Queries

@@ -21,7 +21,7 @@
 # - No sources, generates, or status on any target. A fingerprinted target
 #   prints "up to date" and runs nothing, which reads like a pass.
 #   deps:openconnect keeps its cache check in Scripts/build-openconnect.sh,
-#   which names the cached stack it reuses.
+#   which names the cached stack it reuses, and deps:openvpn does the same.
 # - No dotenv and no dynamic (sh) vars: nothing from a local env file reaches
 #   a gate, and listing targets runs no shell. User-supplied scalar arguments
 #   use shellQuote before command interpolation.
@@ -30,7 +30,7 @@
 #   stretches (see the thread-sanitizer note in the workflow), so running them concurrently would
 #   trade a trustworthy verdict for speed.
 # - One scratch path per build variant: .build (default flags), .build/live-xpc,
-#   .build/route-slice and .build/tsan. SwiftPM recompiles everything when the
+#   .build/route-slice, .build/openvpn and .build/tsan. SwiftPM recompiles everything when the
 #   flags of a scratch path change, so variants that share one path make each
 #   gate rebuild what the last one had built.
 # - output: prefixed streams each target's output as it runs, labelled by
@@ -81,6 +81,7 @@ tasks:
       - task: build
       - task: build:release
       - task: test
+      - task: test:openvpn-runner
       - task: check:move-only-secrets
       - task: check:forged-removal
       - task: build:live-xpc
@@ -121,6 +122,27 @@ tasks:
     cmds:
       - Scripts/build-openconnect.sh
 
+  deps:openvpn:
+    desc: Build or reuse the pinned OpenVPN stack (about 3 minutes uncached, about a second cached)
+    cmds:
+      - Scripts/build-openvpn.sh
+
+  test:openvpn-runner:
+    desc: Run the tests of the OpenVPN runner, which no app contains yet, against a server on this Mac
+    cmds:
+      - task: deps:openvpn
+      - |
+        set -eu
+        server="$(Packages/OpenVPNRunner/TestServer/build.sh)"
+        ZEO_OPENVPN_TEST_SERVER="$server" swift test --package-path Packages/OpenVPNRunner
+      - swift build --package-path Packages/OpenVPNRunner --product OpenVPNRunner
+      - Scripts/check-openvpn-runner.sh Packages/OpenVPNRunner/.build/debug/OpenVPNRunner
+      - |
+        if Scripts/check-openvpn-runner.sh Scripts/check-openvpn-runner.sh 2>/dev/null; then
+            echo 'error: the runner check accepts a file that is no program' >&2
+            exit 1
+        fi
+
   test:
     desc: Run the unit tests
     cmds:
@@ -154,6 +176,12 @@ tasks:
     cmds:
       - task: test:engine-driver
       - Scripts/check-test-folders.py swift test --scratch-path .build/route-slice -Xswiftc -DZEOVPN_ROUTE_SLICE --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenConnectEngineTests|ZeoVPNBarUITests|AppControlTests|OpenConnectEndToEndTests|OpenConnectRunnerTests'
+
+  test:openvpn:
+    desc: Build with the OpenVPN switch and the route slice it needs, and run the suites that the switch changes
+    cmds:
+      - task: deps:openconnect
+      - Scripts/check-test-folders.py swift test --scratch-path .build/openvpn -Xswiftc -DZEOVPN_ROUTE_SLICE -Xswiftc -DZEOVPN_OPENVPN --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenVPNEngineTests|OpenVPNImportTests|OpenVPNChannelTests|ZeoVPNBarUITests|AppControlTests'
 
   build:live-xpc:
     desc: Build modules and tests with the live XPC lane compiled in, in the scratch path check:forged-removal uses
@@ -391,7 +419,7 @@ tasks:
       - Scripts/scan-secrets.sh
 
   scan:deps:
-    desc: Scan the pinned OpenConnect stack for published CVEs with grype, with its own controls (CI only; not in gate)
+    desc: Scan the pinned OpenConnect and OpenVPN stacks for published CVEs with grype, with its own controls (CI only; not in gate)
     cmds:
       - Scripts/scan-deps.sh
 

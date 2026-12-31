@@ -24,7 +24,8 @@ func launchReservedProbe(
         "ZeoVPNPrivilegedLane".withCString { name in
             role.withCString { mode in
                 var request = zeovpn_tunnel_launch(executable_path: path, argument_zero: name, mode_argument: mode,
-                    uid: uid, gid: uid, socket_descriptor: channel, tunnel_descriptor: placeholder, identity_descriptor: -1)
+                    uid: uid, gid: uid, socket_descriptor: channel, tunnel_descriptor: placeholder, identity_descriptor: -1,
+                    channel_descriptor: -1)
                 return zeovpn_launch_tunnel(&request)
             }
         }

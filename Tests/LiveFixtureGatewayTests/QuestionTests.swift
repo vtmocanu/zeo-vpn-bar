@@ -103,7 +103,7 @@ struct LiveQuestionTests {
 @Suite("Live fixture: the real runner and more questions", .serialized, .offCooperativePool, .timeLimit(.minutes(2)))
 struct LiveQuestionRealRunnerTests {
     @Test func twoQuestionsArriveAsTwoPrompts() throws {
-        let harness = try LiveHarness(slot: .slotC)
+        let harness = try LiveHarness(slot: .slotC, limits: patientLimits())
         let auth = try AuthRun()
         try auth.start(port: harness.port, pin: harness.server.pin, password: "fixture-password")
         guard case .form(let first) = try auth.step() else { Issue.record("expected the first question"); return }
@@ -121,7 +121,7 @@ struct LiveQuestionRealRunnerTests {
     }
 
     @Test func aChoiceListArrivesWithItsLabelsAndTheChoiceIsSent() throws {
-        let harness = try LiveHarness(slot: .slotD)
+        let harness = try LiveHarness(slot: .slotD, limits: patientLimits())
         let auth = try AuthRun()
         try auth.start(port: harness.port, pin: harness.server.pin, password: "fixture-password")
         guard case .form(let form) = try auth.step() else { Issue.record("expected the question"); return }

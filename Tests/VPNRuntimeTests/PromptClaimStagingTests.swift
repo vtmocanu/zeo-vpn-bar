@@ -44,6 +44,7 @@ private final class BusyBackend: CredentialBackend, @unchecked Sendable {
     func update(_ key: CredentialItemKey, secret: borrowing SecretBytes, binding: CredentialBinding) throws {
         try memory.update(key, secret: secret, binding: binding)
     }
+    func slots(forProfile profileID: ProfileID) throws -> [CredentialSlotID] { try memory.slots(forProfile: profileID) }
     func delete(_ key: CredentialItemKey) throws -> Bool { try memory.delete(key) }
     func deleteAll(forProfile profileID: ProfileID) throws -> Int { try memory.deleteAll(forProfile: profileID) }
 }
@@ -71,7 +72,7 @@ struct PromptClaimStagingTests {
             profileStore: h.profileStore, credentialStore: store, helper: h.helper,
             clock: h.clock, timeouts: .default, observer: nil
         ))
-        let attempt = try await runtime.connect(profile: a, adapter: h.adapter, promptingFor: [])
+        let attempt = try await runtime.connect(profile: a, adapter: h.adapter, signIn: h.adapter.plainSignIn(a), promptingFor: [])
         let claim = try await runtime.claimPrompt(attemptID: attempt, displayed: both)
 
         let binding = CredentialBinding(profile: a)

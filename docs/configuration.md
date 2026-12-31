@@ -40,8 +40,7 @@ A returned gateway whose host is absent is refused with `invalidAuthResult`.
 
 AnyConnect profiles can refer to an imported encrypted client identity by
 opaque ID. Certificate bytes and passphrases are not stored in profile JSON.
-Import and replacement require macOS 15 or newer; see
-[Credential storage](credentials.md). Changing or removing the selected
+See [Credential storage](credentials.md). Changing or removing the selected
 certificate requires an idle profile with no outstanding lease or cleanup.
 
 Received gateway routes, DNS servers and domains are validated metadata.

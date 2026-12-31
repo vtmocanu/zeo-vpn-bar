@@ -79,6 +79,7 @@ secret_types=(
     PrivilegedIPC:LeaseRemoveRequest
     PrivilegedIPC:EngineClientIdentity
     PrivilegedIPC:EngineStartRequest
+    PrivilegedIPC:EngineStartOpenVPNRequest
     PrivilegedIPC:EngineStatusRequest
     PrivilegedIPC:EngineStopRequest
     PrivilegedIPC:EngineReconnectRequest
@@ -109,6 +110,9 @@ secret_containers=(
     # PKCS#12) from the starting reply until client.p12 is written and
     # tunnelStart is sent, or teardown; stores only the request and a lock.
     ZeoVPNHelperCore:EngineStartHandoff
+    # PRD #125 M3: one start's lease capability, while a worker checks the
+    # descriptor that came with it.
+    ZeoVPNHelperCore:OpenVPNRequestHandoff
     # Marked: it stores SecretCell, not a root, so it is an owner by
     # definition. The root AttemptCredentials stores it (member `box`), so it
     # is listed to have its own fields checked instead of being trusted as an
@@ -139,6 +143,16 @@ secret_containers=(
     # Private, move-only: one certificate file and its passphrase in the
     # check process, from standard input until the check ends.
     ProfileStore:ClientIdentityCheckProcess.Request
+    # Move-only: the keys of an OpenVPN file from its import until they are in
+    # the Keychain. Beside them only public settings and certificates.
+    VPNCore:ImportedOpenVPN
+    # PRD #125 M3: one import's keys on their way to its runner.
+    OpenVPNChannel:OpenVPNStartMessage
+    # Internal: carries that message into the thread that sends it.
+    OpenVPNEngine:StartHolder
+    OpenVPNImport:OpenVPNFile.Parts
+    # Private: takes one key out of a closure that returns copyable values only.
+    OpenVPNImport:OpenVPNFile.Box
 )
 
 # Listed containers that store no root, each with the root member that stores
@@ -169,6 +183,11 @@ permitted_types=(
     UInt64
     # A left-out route: only a checked address and its length, no free text.
     IPPrefix
+    # The settings of an OpenVPN file without its keys, and what is public in
+    # its certificates.
+    OpenVPNSettings OpenVPNRecord ImportedCertificate ImportedCertificateSummary
+    # An OpenVPN start: udp or tcp, and a digest of which servers are accepted.
+    OpenVPN OpenVPN.Transport OpenVPNTrustDigest
     OpenConnectAuthGroup VPNUsername VPNEndpoint RunnerFilePath GatewayAuthForm GatewayAuthFieldName
     EngineDiagnosticLine AuthFailureCode PrivilegedIPCTransportErrorCode PrivilegedIPCErrorCode
     FrameOperation HelperFailure
@@ -222,6 +241,9 @@ production_modules=(
     HelperClient
     OpenConnectEngine
     OpenConnectRunnerCore
+    OpenVPNChannel
+    OpenVPNEngine
+    OpenVPNImport
     PrivilegedIPC
     PrivilegedIPCCodec
     ProfileStore
@@ -448,7 +470,7 @@ done
 # them, since the queries read every module together.
 mkdir -p "$temp_dir/graphs" "$temp_dir/extracted"
 sdk="$(xcrun --show-sdk-path)"
-target="$(uname -m)-apple-macosx14.0"
+target="$(uname -m)-apple-macosx15.0"
 graph_job() {
     local module="${production_modules[$1]}" status=0
     mkdir "$temp_dir/extracted/$module"

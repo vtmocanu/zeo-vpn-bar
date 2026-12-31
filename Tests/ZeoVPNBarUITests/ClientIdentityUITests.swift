@@ -128,32 +128,6 @@ struct ClientIdentityUITests {
         #expect(h.model.identitySaves.isEmpty)
     }
 
-    @Test("macOS-14 store refusal happens before reading a missing source; format and passphrase errors keep distinct text")
-    func availabilityAndErrors() async throws {
-        let base = UIFixtures.makeBase()
-        defer { try? FileManager.default.removeItem(at: base) }
-        let store = ProfileStore(paths: ProfileStorePaths(baseDirectory: base), migrators: [],
-                                 writer: AtomicFileWriter(), identityValidator: UnavailableIdentityValidator())
-        let rig = AccRig.make(paths: ProfileStorePaths(baseDirectory: base))
-        let dependencies = rig.dependencies
-        let model = AppModel(dependencies: AppDependencies(profileStore: store,
-            credentialStore: dependencies.credentialStore, helperLeaseService: dependencies.helperLeaseService,
-            helperStatusSource: dependencies.helperStatusSource, adapters: dependencies.adapters,
-            clock: dependencies.clock, timeouts: dependencies.timeouts))
-        await model.start()
-        let editor = ProfileEditor(model: model, mode: .create)
-        editor.configureOpenConnect()
-        var entry = "fixture-passphrase"
-        guard let secret = SecretEntry.take(&entry, maximumBytes: 1_024) else { throw ProbeFailure.missingSecret }
-        let imported = editor.importClientIdentity(from: base.appendingPathComponent("missing.p12"), passphrase: secret)
-        let task = try #require(imported)
-        await task.value
-        #expect(editor.formMessage == .clientIdentity(.importRequiresMacOS15))
-        #expect(editor.draft.openConnect?.clientIdentityID == nil)
-        #expect(!FileManager.default.fileExists(atPath: base.appendingPathComponent("missing.p12").path))
-        #expect(UIText.clientIdentity(.notPKCS12) != UIText.clientIdentity(.wrongPassphrase))
-    }
-
     @Test("failed copy removal keeps a visible retry obligation and releases it after the directory is repaired")
     func cleanupRetry() async throws {
         let h = try await UIHarness.make()
@@ -590,20 +564,13 @@ struct ClientIdentityUITests {
         }
         #expect(refused == before)
         SecretEntry.clear(&refused)
-        let errors: [ClientIdentityError] = [.identityInUse, .importRequiresMacOS15, .fileNotFound, .notRegularFile,
+        let errors: [ClientIdentityError] = [.identityInUse, .fileNotFound, .notRegularFile,
             .fileTooLarge, .fileEmpty, .readFailed(code: 5), .passphraseTooLong, .passphraseNotUTF8, .wrongPassphrase,
-            .notPKCS12, .noIdentity, .iterationCountTooHigh, .unsupportedProtection, .validationFailed(status: -1)]
+            .notPKCS12, .noIdentity, .severalIdentities, .iterationCountTooHigh, .unsupportedProtection, .validationFailed(status: -1)]
         #expect(Set(errors.map(UIText.clientIdentity)).count == errors.count)
         #expect(errors.allSatisfy { !UIText.clientIdentity($0).isEmpty && UIText.clientIdentity($0).count < 256 })
         #expect(UIText.clientIdentity(.notPKCS12).contains("export format may be unsupported"))
         #expect(UIText.clientIdentity(.wrongPassphrase).contains("or the client certificate file is damaged"))
-    }
-}
-
-private struct UnavailableIdentityValidator: ClientIdentityValidating {
-    let isAvailable = false
-    func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails? {
-        throw ClientIdentityError.validationFailed(status: -1)
     }
 }
 
@@ -639,7 +606,6 @@ final class CancellableIdentityValidator: ClientIdentityValidating, @unchecked S
     private let lock = NSLock()
     private var hasEntered = false
     private var wasCancelled = false
-    let isAvailable = true
 
     var entered: Bool { lock.withLock { hasEntered } }
     var sawCancel: Bool { lock.withLock { wasCancelled } }
@@ -655,7 +621,6 @@ final class CancellableIdentityValidator: ClientIdentityValidating, @unchecked S
 }
 
 struct GatedIdentityValidator: ClientIdentityValidating {
-    let isAvailable = true
     let gate: M8IdentityGate
     func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails? {
         gate.wait()

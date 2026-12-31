@@ -117,6 +117,19 @@ struct LeftOutRoutesTests {
         host.layoutSubtreeIfNeeded()
     }
 
+    @Test("an OpenVPN profile has the tab in a build that has OpenVPN, and what is set there is saved", arguments: [false, true])
+    func openVPN(hasOpenVPN: Bool) async throws {
+        let profile = try VPNProfile(
+            displayName: "Profile A", backend: .openVPN, endpoints: [VPNEndpoint(host: "vpn.example.com", port: 1_194)])
+        let h = try await UIHarness.make(profiles: [profile], openVPN: hasOpenVPN)
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        #expect(editor.tabs.contains(.routes) == (hasOpenVPN && LeftOutRoutesDisplay.isAvailable))
+        editor.setCarried(false, prefix("203.0.113.0/24"))
+        #expect(await editor.save())
+        #expect(h.model.profiles.first?.networkPolicyExtension?.excludedRoutes == [prefix("203.0.113.0/24")])
+    }
+
     @Test("the tab always says when a change counts, except where routes have no effect")
     func applies() {
         let idle = LeftOutRoutesDisplay.applies(whileConnected: false, isAvailable: true)

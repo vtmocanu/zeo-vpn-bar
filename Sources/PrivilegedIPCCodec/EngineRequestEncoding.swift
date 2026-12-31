@@ -53,6 +53,42 @@ extension WireEnvelopeCodec {
         return frame
     }
 
+    /// Encodes an `engine.startOpenVPN` request frame into wipeable storage.
+    /// Throws `invalidArgument` for a session that does not have it.
+    public static func encodeEngineStartOpenVPNRequest(
+        requestID: RequestID,
+        protocolVersion: UInt16,
+        request: borrowing EngineStartOpenVPNRequest
+    ) throws -> SecretBytes {
+        guard PrivilegedIPCWireContract.hasOpenVPN(protocolVersion) else { throw CodecSemanticError(.invalidArgument) }
+        var frame: SecretBytes?
+        let (profileID, leaseID, attemptID) = (request.profileID, request.leaseID, request.attemptID)
+        let (server, transport, gateway) = (request.server, request.transport, request.gatewayAddress)
+        let digest = request.trustDigest
+        func texts(_ values: [String]) -> JSONValue { .array(values.map { .string($0) }) }
+        let excluded = texts(request.excludedRoutes.map(\.rawValue)), included = texts(request.includedRoutes.map(\.rawValue))
+        let names = texts(request.extraDomains.map(\.rawValue)), servers = texts(request.dnsServers.map(\.rawValue))
+        try request.withCapabilityBytes { capability in
+            frame = try encodeFrame(envelope(.engineStartOpenVPN, requestID: requestID, protocolVersion: protocolVersion, payload: [
+                ("attemptID", .json(.string(attemptID.rawValue))),
+                ("capability", .base64URL(capability)),
+                ("dnsServers", .json(servers)),
+                ("excludedRoutes", .json(excluded)),
+                ("extraDomains", .json(names)),
+                ("gatewayAddress", .json(.string(gateway.rawValue))),
+                ("host", .json(.string(server.host))),
+                ("includedRoutes", .json(included)),
+                ("leaseID", .json(.string(leaseID.rawValue))),
+                ("port", .json(CodecScalars.numberToken(server.port))),
+                ("profileID", .json(.string(profileID.rawValue))),
+                ("transport", .json(.string(transport.rawValue))),
+                ("trustDigest", .json(.string(digest.rawValue))),
+            ]))
+        }
+        guard let frame = frame.take() else { throw CodecSemanticError(.internalFailure) }
+        return frame
+    }
+
     /// Encodes an `engine.status` request frame into wipeable storage.
     public static func encodeEngineStatusRequest(
         requestID: RequestID,

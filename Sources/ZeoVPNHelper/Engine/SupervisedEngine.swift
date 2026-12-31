@@ -1,6 +1,7 @@
 import EngineRunnerProtocol
 import Foundation
 import PrivilegedIPC
+import RunnerTrust
 import VPNCore
 
 /// Identifies the connection whose router started an engine.
@@ -26,6 +27,22 @@ final class SupervisedEngine: @unchecked Sendable {
         case exited
     }
 
+    /// What only an OpenVPN engine has. No key and no password: those go from
+    /// the app to the runner.
+    struct OpenVPNStart: Sendable {
+        let server: VPNEndpoint
+        let transport: OpenVPN.Transport
+        let trustDigest: OpenVPNTrustDigest
+        /// The app was told the same number.
+        let number: [UInt8]
+        /// The attempt is up before this or it ends.
+        let deadline: ContinuousClock.Instant
+        /// The engine's own, closed after the launch or when there is none.
+        let channel: RunnerChannelEnd
+    }
+
+    let openVPN: OpenVPNStart?
+    var kind: RunnerKind { openVPN == nil ? .openConnect : .openVPN }
     let leaseID: LeaseID
     let profileID: ProfileID
     let attemptID: AttemptID
@@ -37,6 +54,7 @@ final class SupervisedEngine: @unchecked Sendable {
 
     private let lock = NSLock()
     private var stage = Stage.preparing
+    private var cleanupComplete = false
     private var stopRequested = false
     /// The first decided outcome wins; `.some(nil)` is a requested stop.
     private var decided: EngineExitReason??
@@ -272,8 +290,10 @@ final class SupervisedEngine: @unchecked Sendable {
         leftOutRoutes: [IPPrefix] = [],
         addedRoutes: [IPPrefix] = [],
         addedDomains: [DNSDomain] = [],
-        ownDNSServers: [IPAddressLiteral] = []
+        ownDNSServers: [IPAddressLiteral] = [],
+        openVPN: OpenVPNStart? = nil
     ) {
+        self.openVPN = openVPN
         self.routeSlice = routeSlice
         self.dnsSubject = dnsSubject
         self.leftOutRoutes = leftOutRoutes
@@ -328,7 +348,8 @@ final class SupervisedEngine: @unchecked Sendable {
                 metadata: state == .starting ? nil : sentMetadata,
                 exitReason: reason,
                 diagnostics: diagnostics,
-                diagnosticsAppended: diagnosticsAppended
+                diagnosticsAppended: diagnosticsAppended,
+                cleanupComplete: state == .exited && cleanupComplete
             )
         }
     }
@@ -356,6 +377,27 @@ final class SupervisedEngine: @unchecked Sendable {
             stopRequested = true
             return (reaped ? nil : processID, channel, startSent)
         }
+    }
+
+    /// As ``requestStop(_:)`` for an OpenVPN attempt whose time to come up is
+    /// over. Nil when it is up, has time left, or ends already. In the same
+    /// locked step as an "up", so a late one never revives the attempt.
+    func requestStopAfterStartLimit(
+        now: ContinuousClock.Instant
+    ) -> (processID: Int32?, channel: (any TunnelChannel)?, startSent: Bool)? {
+        lock.withLock {
+            guard let openVPN, now >= openVPN.deadline, stage == .preparing || stage == .launched, !stopRequested, decided == nil else {
+                return nil
+            }
+            decided = .some(.gatewayUnreachable)
+            stopRequested = true
+            return (reaped ? nil : processID, channel, startSent)
+        }
+    }
+
+    /// Whether the time limit of the start still counts.
+    var isComingUp: Bool {
+        lock.withLock { openVPN != nil && !stopRequested && decided == nil && (stage == .preparing || stage == .launched) }
     }
 
     /// The shortest time between two reconnects that the app asks for. The
@@ -609,9 +651,12 @@ final class SupervisedEngine: @unchecked Sendable {
         }
     }
 
-    func markExited() {
+    /// `cleanupComplete`: proven, for an OpenVPN engine, that nothing of it is
+    /// left.
+    func markExited(cleanupComplete: Bool = false) {
         lock.withLock {
             if decided == nil { decided = .some(.engineCrashed) }
+            self.cleanupComplete = cleanupComplete
             stage = .exited
         }
     }

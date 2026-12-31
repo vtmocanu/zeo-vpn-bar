@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "OpenConnectEngineTestDriver",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v15)],
     products: [.executable(name: "OpenConnectEngineTestDriver", targets: ["OpenConnectEngineTestDriver"])],
     dependencies: [.package(name: "ZeoVPNBar", path: "../../../..")],
     targets: [.executableTarget(

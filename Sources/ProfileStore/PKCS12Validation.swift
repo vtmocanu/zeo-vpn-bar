@@ -6,10 +6,9 @@ import VPNCore
 /// a certificate with its private key, without importing anything into a
 /// keychain. Returns the display details of that certificate, if it can.
 ///
-/// `kSecImportToMemoryOnly` exists from macOS 15; the SDK documents that
-/// without it `SecPKCS12Import` imports into the default keychain. On macOS 14
-/// no Security call is made and validation is refused. Before any Security
-/// call, ``PKCS12IterationBound`` refuses a file whose visible iteration counts
+/// The SDK documents that `SecPKCS12Import` imports into the default keychain
+/// without `kSecImportToMemoryOnly`, so that option is always set. Before any
+/// Security call, ``PKCS12IterationBound`` refuses a file whose visible iteration counts
 /// exceed its cap.
 ///
 /// Residuals:
@@ -25,13 +24,16 @@ import VPNCore
 ///   encrypted `SafeContents` are not visible before decryption, so neither
 ///   is bounded. The separate process has a time limit.
 enum PKCS12Validation {
-    static var isAvailable: Bool {
-        if #available(macOS 15, *) { return true }
-        return false
+    static func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails? {
+        let found = try identities(contents, passphrase: passphrase)
+        // With several identities the app cannot say which one is used.
+        guard found.count == 1, let identity = found[0][kSecImportItemIdentity as String] else { return nil }
+        return details(of: identity as! SecIdentity)
     }
 
-    static func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails? {
-        guard #available(macOS 15, *) else { throw ClientIdentityError.importRequiresMacOS15 }
+    /// What the file holds of certificates with their private key, at least
+    /// one, each with the certificates above it.
+    static func identities(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> [[String: Any]] {
         try contents.withUnsafeBytes { try PKCS12IterationBound.check($0) }
         let password = try passphrase.withUnsafeBytes { bytes -> CFString in
             let text = bytes.withMemoryRebound(to: UInt8.self) { units in
@@ -69,17 +71,13 @@ enum PKCS12Validation {
         default:
             throw ClientIdentityError.validationFailed(status: status)
         }
-        let entries = (items as? [[String: Any]]) ?? []
-        let identities = entries.compactMap { $0[kSecImportItemIdentity as String] }
-        guard let identity = identities.first else { throw ClientIdentityError.noIdentity }
-        // With several identities the app cannot say which one is used.
-        guard identities.count == 1 else { return nil }
-        return details(of: identity as! SecIdentity)
+        let found = ((items as? [[String: Any]]) ?? []).filter { $0[kSecImportItemIdentity as String] != nil }
+        guard !found.isEmpty else { throw ClientIdentityError.noIdentity }
+        return found
     }
 
     /// Only for display, so a value that cannot be read is missing and never
     /// an error: the file already passed validation.
-    @available(macOS 15, *)
     private static func details(of identity: SecIdentity) -> ClientIdentityDetails? {
         var certificate: SecCertificate?
         guard SecIdentityCopyCertificate(identity, &certificate) == errSecSuccess, let certificate else { return nil }

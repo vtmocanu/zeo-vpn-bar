@@ -131,7 +131,7 @@ struct CapturingAdapter: EngineAdapter {
     let capture: EngineEventCapture
     var backend: VPNBackend { wrapped.backend }
     func credentialSlots(for profile: VPNProfile) -> [CredentialSlotDescriptor] { wrapped.credentialSlots(for: profile) }
-    func readiness(for profile: VPNProfile) -> EngineProfileReadiness { wrapped.readiness(for: profile) }
+    func readiness(for profile: VPNProfile) async -> EngineProfileReadiness { await wrapped.readiness(for: profile) }
     func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession {
         CapturingSession(wrapped: wrapped.makeSession(profile: profile, attemptID: attemptID, lease: lease), capture: capture)
     }

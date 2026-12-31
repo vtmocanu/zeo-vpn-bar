@@ -41,7 +41,6 @@ Acceptance examples:
   - Step 3 names the popover's switches (#41) and the letters (#46). Sign-in in the popover is added by PRD #45.
   - The introduction leaves out "each one only touches its own routes and domains", which is not true before PRD #4.
   - The finished step 1 keeps a small Remove Helper button.
-  - On macOS 14 the AnyConnect choice says that importing a client certificate needs macOS 15.
   - "See checks" is omitted (#48).
   - Step 1 describes the helper as what creates the VPN's network interface. "Routes and DNS rules" is added when PRD #4 lands.
 

@@ -64,8 +64,13 @@ struct HonestyAndHygieneTests {
         #expect(model.profiles.count == VPNBackend.allCases.count)
 
         for profile in model.profiles {
+            #if ZEOVPN_OPENVPN
+            // Installed, and incomplete without an import.
+            let installed = true
+            #else
             let installed = profile.backend == .openConnect
-            #expect(model.connectControl(for: profile) == (installed ? .unavailable(.profileIncomplete) : .notInstalled(profile.backend)))
+            #endif
+            #expect(model.connectControl(for: profile) == (installed ? .unavailable(profile.backend == .openVPN ? .importIncomplete : .profileIncomplete) : .notInstalled(profile.backend)))
             #expect(model.credentialSlots[profile.id] == [])
             await model.connect(profile.id)
             #expect(model.promptedSlots(profile.id).isEmpty)

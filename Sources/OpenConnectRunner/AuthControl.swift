@@ -127,6 +127,7 @@ final class AuthControl: @unchecked Sendable {
                         switch consume command {
                         case .stop: self.endInput(protocolViolation: false)
                         case .tunnelStart: self.endInput(protocolViolation: true)
+                        case .openVPNStart: self.endInput(protocolViolation: true)
                         case .reconnect(let deadline):
                             self.pauseStanding(until: deadline)
                             continue
