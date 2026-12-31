@@ -187,24 +187,35 @@ private actor BoundCheckClient {
         }
     }
 
-    /// Whether the product's sockets sent something with the current path. One
-    /// that did not get as far as its bound socket within the second says so.
+    /// What became of the product's sockets with the current path, and then the
+    /// same for an address that they refuse to bind for: the second pair shows
+    /// that a socket that was not bound is seen as one.
     private func useSockets(_ slot: Int, _ address: String) async throws -> [String] {
         let profile = try profile(slot)
         guard let path = paths[slot], states[profile] == .usable(path), let resolver = IPAddressLiteral(rawValue: address),
+              let unbindable = IPAddressLiteral(rawValue: "2001:db8::1"),
               let name = DNSDomain(rawValue: BoundCheckNames.label(BoundCheckNames.query, address) + ".example.test") else { throw LaneMessageError.malformedHeader }
-        // The binding is asked for the moment in which the socket is opened, bound and first used.
-        func sockets(_ reached: OSAllocatedUnfairLock<Bool>) -> TunnelSockets {
+        let question = DNSQuestion(name: name, type: .a)
+        return try await use(path, of: profile, question, at: resolver) + use(path, of: profile, question, at: unbindable)
+    }
+
+    private func use(_ path: TunnelPath, of profile: ProfileID, _ question: DNSQuestion, at address: IPAddressLiteral) async throws -> [String] {
+        // The binding is asked for the moment in which the socket is opened,
+        // bound and, only when that worked, first used. It is still open then.
+        func sockets(_ type: Int32, _ step: OSAllocatedUnfairLock<String>) -> TunnelSockets {
             TunnelSockets(binding: TunnelBinding(path: path) { [states] use in
-                let isDone = states.whileCurrent(path, of: profile, use) && path.isPresent
-                if isDone { reached.withLock { $0 = true } }
-                return isDone
+                states.whileCurrent(path, of: profile) {
+                    let before = Self.sockets(type, boundTo: path.interfaceIndex)
+                    use()
+                    let isBound = !Self.sockets(type, boundTo: path.interfaceIndex).subtracting(before).isEmpty
+                    step.withLock { $0 = isBound ? "used" : "not-bound" }
+                }
             })
         }
-        let (queryReached, connectionReached) = (OSAllocatedUnfairLock(initialState: false), OSAllocatedUnfairLock(initialState: false))
-        let (forQuery, forConnection) = (sockets(queryReached), sockets(connectionReached))
-        let query = Task { await forQuery.query(DNSQuestion(name: name, type: .a), resolver: resolver) }
-        let connection = Task { await forConnection.connect(to: resolver, port: 443) }
+        let (queryStep, connectionStep) = (OSAllocatedUnfairLock(initialState: "not-reached"), OSAllocatedUnfairLock(initialState: "not-reached"))
+        let (forQuery, forConnection) = (sockets(SOCK_DGRAM, queryStep), sockets(SOCK_STREAM, connectionStep))
+        let query = Task { await forQuery.query(question, resolver: address) }
+        let connection = Task { await forConnection.connect(to: address, port: 443) }
         defer {
             query.cancel()
             connection.cancel()
@@ -213,11 +224,24 @@ private actor BoundCheckClient {
         try await Task.sleep(for: .seconds(1))
         query.cancel()
         connection.cancel()
-        let (queryEnd, connectionEnd) = (await query.value, await connection.value)
-        func end(_ name: String, _ reached: OSAllocatedUnfairLock<Bool>, isSent: Bool) -> String {
-            reached.withLock { $0 } ? name + (isSent ? "-used" : "-not-sent") : name + "-not-reached"
+        let isRefused = (await query.value == .notSent, await connection.value == .notSent)
+        func end(_ name: String, _ step: OSAllocatedUnfairLock<String>, _ isRefused: Bool) -> String {
+            let step = step.withLock { $0 }
+            return name + "-" + (step == "used" && isRefused ? "not-sent" : step)
         }
-        return [end("query", queryReached, isSent: queryEnd != .notSent), end("connection", connectionReached, isSent: connectionEnd != .notSent)]
+        return [end("query", queryStep, isRefused.0), end("connection", connectionStep, isRefused.1)]
+    }
+
+    /// This program's open IPv4 sockets of a type that are bound to an interface.
+    private static func sockets(_ type: Int32, boundTo index: UInt32) -> Set<Int32> {
+        func option(_ descriptor: Int32, _ level: Int32, _ name: Int32) -> UInt32? {
+            var value: UInt32 = 0
+            var length = socklen_t(MemoryLayout<UInt32>.size)
+            return getsockopt(descriptor, level, name, &value, &length) == 0 ? value : nil
+        }
+        return Set((0 ..< min(getdtablesize(), 4096)).filter {
+            option($0, SOL_SOCKET, SO_TYPE) == UInt32(type) && option($0, IPPROTO_IP, IP_BOUND_IF) == index
+        })
     }
 
     /// The period of this path is over, whatever the number now belongs to.

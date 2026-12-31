@@ -164,10 +164,12 @@ struct BoundCheckPlan {
         return ends.contains("skipped-route-unknown") ? .waySaidNothing : .skipped
     }
 
-    /// Whether each of the product's sockets got as far as its first use. That
-    /// the system then sent nothing is a proper end.
+    /// Whether each of the product's sockets was bound and then used. That the
+    /// system sent nothing is a proper end. The last two ends are the control:
+    /// sockets that the product does not bind have to be seen as not bound.
     static func areUsed(_ ends: [String]) -> Bool {
-        ends.count == 2 && zip(ends, ["query", "connection"]).allSatisfy { [$1 + "-used", $1 + "-not-sent"].contains($0) }
+        ends.count == 4 && zip(ends, ["query", "connection"]).allSatisfy { [$1 + "-used", $1 + "-not-sent"].contains($0) }
+            && ends.suffix(2) == ["query-not-bound", "connection-not-bound"]
     }
 
     /// At least one packet of every kind of socket, the product's and the plain ones.
@@ -236,14 +238,17 @@ struct BoundCheckPlan {
               counts(seen(frames + [frames[0]], .tunnel(1)), to: inside, in: 1)[.query] == 2 else { throw GuardFailure.executableUnsafe }
         let (away, unknown) = ("skipped-routed-elsewhere", "skipped-route-unknown")
         let all = [away, away, away]
+        let unbound = ["query-not-bound", "connection-not-bound"]
         guard skipping(all, sent: [:], to: inside) == .skipped, skipping([away, unknown, away], sent: [:], to: inside) == .waySaidNothing,
               skipping([away, "timed-out", away], sent: [:], to: inside) == .used, skipping([away, away], sent: [:], to: inside) == .used,
               skipping([away, "skipped-no-route", away], sent: [:], to: inside) == .used,
               frames.prefix(3).allSatisfy({ skipping(all, sent: seen([$0], .elsewhere), to: inside) == .used }),
               frames.suffix(2).allSatisfy({ skipping(all, sent: seen([$0], .tunnel(1)), to: inside) == .skipped }),
               skipping(all, sent: seen(frames, .tunnel(1)), to: gone) == .skipped,
-              areUsed(["query-not-sent", "connection-used"]), !areUsed(["query-not-reached", "connection-used"]), !areUsed(["query-used"]),
-              !areUsed(["query-used", "query-used"]) else { throw GuardFailure.executableUnsafe }
+              areUsed(["query-not-sent", "connection-used"] + unbound), !areUsed(["query-not-reached", "connection-used"] + unbound),
+              !areUsed(["query-not-bound", "connection-used"] + unbound), !areUsed(["query-used", "query-used"] + unbound),
+              !areUsed(["query-used", "connection-used"]), !areUsed(["query-used", "connection-used", "query-not-sent", "connection-not-bound"]),
+              !areUsed(["query-used", "connection-used", "query-not-reached", "connection-not-reached"]) else { throw GuardFailure.executableUnsafe }
     }
 }
 
@@ -536,7 +541,7 @@ func rootRouteSliceBoundCheck(
             let own = try capture.watch(settle)
             try require(step + "-sockets", own)
             _ = countsByKind(step + "-sockets", own, destination, in: tunnel)
-            guard BoundCheckPlan.areUsed(used) else { throw inconclusive(step + "-sockets-not-reached") }
+            guard BoundCheckPlan.areUsed(used) else { throw inconclusive(step + "-sockets-not-proven") }
         }
         let probes = try client.order(.probe(slot: slot, address: text(destination))).probes ?? []
         let seen = try capture.watch(settle)
