@@ -562,7 +562,7 @@ struct RouteSliceApplyTests {
                                                                .noUsableRoute, .overCap]
         #expect(Set(serverReasons.map(EngineSupervisor.wireServerReason)).count == EngineNetworkReport.DNSServerSkipReason.allCases.count)
         let domainReasons: [RouteSliceDNSPlan.DomainReason] = [.specialPurpose, .requiresVPNWideDNS, .tooMany, .serversUnreachable]
-        #expect(Set(domainReasons.map(EngineSupervisor.wireDomainReason)) == Set(EngineNetworkReport.DNSDomainSkipReason.allCases).subtracting([.notApproved]))
+        #expect(Set(domainReasons.map(EngineSupervisor.wireDomainReason)) == Set(EngineNetworkReport.DNSDomainSkipReason.allCases).subtracting([.notApproved, .heldByOtherVPN]))
         // Every metadata domain accepted, every server usable: within bounds.
         let domains = (0..<EngineNetworkMetadata.maximumSplitDNSDomains).map { DNSDomain(rawValue: "d\($0).corp.test")! }
             + [DNSDomain(rawValue: "corp.test")!]
@@ -1589,8 +1589,8 @@ struct RouteSliceScopedDNSTests {
         return lease
     }
 
-    /// Profile B pushing its own DNS server and `domain`.
-    private func startOtherWithDNS(_ rig: DNSFixture, launch: Int, domain: String) async throws -> CreatedLease {
+    /// Profile B pushing its own DNS server, `domain` and `also`.
+    private func startOtherWithDNS(_ rig: DNSFixture, launch: Int, domain: String, also: [String] = []) async throws -> CreatedLease {
         let b = try rig.fixture.lease(profileB, 2), gateway = address("192.0.2.77")
         guard case .success = rig.fixture.supervisor.start(try startRequest(b, profile: profileB, attempt: attempt(2), gateway: gateway),
                                                            connection: rig.fixture.connection, routeSlice: true) else {
@@ -1601,7 +1601,7 @@ struct RouteSliceScopedDNSTests {
         runner.push(.tlsConnected)
         runner.push(.up(try EngineNetworkMetadata(
             ipv4: IPv4Assignment(address: address("198.51.100.201"), netmask: address("255.255.255.255")), ipv6: nil, mtu: 1_400,
-            dnsServers: [address("203.0.113.153")], defaultDomain: nil, splitDNSDomains: [DNSDomain(rawValue: domain)!],
+            dnsServers: [address("203.0.113.153")], defaultDomain: nil, splitDNSDomains: ([domain] + also).map { DNSDomain(rawValue: $0)! },
             ipv4SplitInclude: [prefix("203.0.113.128/25")], ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [],
             gatewayAddress: gateway, overflow: [])))
         _ = await eventually { [.up, .exited].contains(sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.engineState) }
@@ -1727,6 +1727,62 @@ struct RouteSliceScopedDNSTests {
         #expect(rig.store.keys.count == (publishes ? 2 : 1) && Set(kept).isSubset(of: Set(rig.store.keys)))
         if !publishes { #expect(sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.network?.dnsHold == .namesHeld) }
         #expect(rig.status(a)?.engineState == .up)
+    }
+
+    @Test("a name both VPNs want stays with the first; the later one publishes its other names, and keeps only those from others")
+    func pilotSameName() async throws {
+        let rig = try DNSFixture()
+        try rig.grant(second: (["203.0.113.153"], ["corp.test", "lab.test"]))
+        twoProfiles(rig)
+        let onlyA = try routedMetadata(includes: ["198.51.100.0/25"], split: ["corp.test"])
+        let (a, _) = try await startSlice(rig.fixture, metadata: onlyA)
+        let first = try #require(rig.store.keys.first)
+        let b = try await startOtherWithDNS(rig, launch: 1, domain: "corp.test", also: ["lab.test"])
+        func later() -> EngineNetworkReport? { sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.network }
+        #expect(rig.store.keys.count == 2 && later()?.dnsHold == nil)
+        let second = try #require(rig.store.keys.first { $0 != first })
+        let rest = try ResolverEntry(servers: [address("203.0.113.153")], matchDomains: [DNSDomain(rawValue: "lab.test")!], interfaceName: nil)
+        #expect(rig.store.value(second) == .entry(rest))
+
+        // B's approval has the name, but B does not publish it: once A is off
+        // it is free, and A gets it again.
+        _ = a.capabilityBytes.withUnsafeBytes {
+            rig.fixture.supervisor.stop(profileID: profileA, leaseID: a.leaseID, attemptID: attempt(1), capability: $0)
+        }
+        #expect(await eventually { rig.status(a)?.engineState == .exited && rig.store.keys == [second] })
+        guard case .success = rig.fixture.supervisor.start(try startRequest(a, profile: profileA, attempt: attempt(3)),
+                                                           connection: rig.fixture.connection, routeSlice: true) else { Issue.record("refused"); return }
+        let runner = try #require(await rig.fixture.launchedRunner(2))
+        _ = await eventually { runner.sentCommands.contains("tunnelStart") }
+        runner.push(.tlsConnected)
+        runner.push(.up(onlyA))
+        #expect(await eventually { sliceStatus(rig.fixture, a, attempt: 3)?.engineState == .up })
+        #expect(rig.store.keys.count == 2 && sliceStatus(rig.fixture, a, attempt: 3)?.network?.dnsHold == nil)
+    }
+
+    @Test("beside a name both want, one that lies inside another VPN's still holds them all")
+    func pilotSameAndNestedName() async throws {
+        let rig = try DNSFixture()
+        try rig.grant(second: (["203.0.113.153"], ["corp.test", "a." + "corp.test", "lab.test"]))
+        twoProfiles(rig)
+        _ = try await startSlice(rig.fixture, metadata: try routedMetadata(includes: ["198.51.100.0/25"], split: ["corp.test"]))
+        let b = try await startOtherWithDNS(rig, launch: 1, domain: "corp.test", also: ["a." + "corp.test", "lab.test"])
+        #expect(sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.network?.dnsHold == .namesHeld && rig.store.keys.count == 1)
+    }
+
+    @Test("names another VPN has are listed first, also when the list is longer than the wire allows")
+    func heldNamesReported() throws {
+        let metadata = try routedMetadata(split: ["corp.test", "printer.local"])
+        func names(_ count: Int, _ label: String) -> [DNSDomain] { (0..<count).map { DNSDomain(rawValue: "\(label)\($0).test")! } }
+        let routes = RouteSlicePlan.Plan(outcome: .planned, tunnelRoutes: [], protections: [], reusedHostRoutes: [], skipped: [],
+                                         dnsServersNotApplied: 0, dnsDomainsNotApplied: 0)
+        let applied = RouteSliceApplier.Report(plan: routes, installed: [], foreignRoutes: [])
+        for (held, waiting) in [(1, 1), (64, 32)] {
+            let report = try #require(EngineSupervisor.networkReport(applied, failure: nil, metadata: metadata, retained: 0,
+                                                                     unapprovedDomains: names(waiting, "w"), heldDomains: names(held, "h")))
+            #expect(report.dnsSkippedDomains.prefix(held).allSatisfy { $0.reason == .heldByOtherVPN })
+            #expect(report.dnsSkippedDomains.count == min(held + 1 + waiting, EngineNetworkReport.maximumDNSDomains))
+        }
     }
 
     @Test("a takeover keeps the DNS server's host route, adds the freed prefix, and DNS stays configured")

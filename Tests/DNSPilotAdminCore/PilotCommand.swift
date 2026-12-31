@@ -199,7 +199,8 @@ public struct PilotCommand {
             for other in entries[(index + 1)...] {
                 for name in one.allDomains {
                     if let clash = other.allDomains.first(where: { DNSDomainOverlap.overlaps(name, $0) }) {
-                        print("Note: two VPNs want competing names (\(name.rawValue), \(clash.rawValue)). Only the first to connect gets its DNS.")
+                        print("Note: two VPNs want competing names (\(name.rawValue), \(clash.rawValue)). "
+                            + (name == clash ? "Only the first to connect gets this name." : "Only the first to connect gets its DNS."))
                     }
                 }
             }

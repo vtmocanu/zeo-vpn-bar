@@ -19,7 +19,7 @@ public enum PrivilegedIPCWireContract {
     /// routes the user adds (`includedRoutes`, `addedRoutes`; M4), and from
     /// 0x7F0A when it gained the names the user adds (`extraDomains`,
     /// `addedDomains`) and the DNS servers they set (`dnsServers`,
-    /// `ownDNSServers`; M4). 0x7F09
+    /// `ownDNSServers`; M4) and the skip reason `heldByOtherVPN` (M3). 0x7F09
     /// was M5 alone and is in no installed build. Mismatched slice builds so
     /// refuse at negotiation instead of at a status decode. Only the current value is
     /// offered, so an app and helper from different slice builds negotiate
