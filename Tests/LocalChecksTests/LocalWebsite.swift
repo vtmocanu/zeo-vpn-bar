@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import Security
 import TestFolders
+import Testing
 @testable import LocalChecks
 
 /// A server on the loopback address that takes any number of connections and
@@ -254,6 +255,6 @@ final class LocalTLSServer {
     /// thread than the one that started the server, and can then wait forever.
     deinit {
         process.terminate()
-        _ = ended.wait(timeout: .now() + 10)
+        if ended.wait(timeout: .now() + 10) == .timedOut { Issue.record("the TLS server did not end") }
     }
 }
