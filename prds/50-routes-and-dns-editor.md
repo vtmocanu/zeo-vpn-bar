@@ -42,6 +42,9 @@ Acceptance examples:
   - "May become unreachable" for a local-network overlap: PRD #4 skips such a route, so the text says that.
   - An error for a resolver outside the listed networks: PRD #4 adds a host route for a usable server, so no such error exists. Whatever PRD #4 reports for an unusable server is shown.
   - "Another profile claims this domain" before saving, unless PRD #4 exposes that conflict to the editor; otherwise it appears after connect as a skipped item.
+  - An entry is typed into one field with Add below the list, and is not edited in its row: it is checked before it is in the list. To change one, remove it and add it again.
+  - "Remove" as a word, where the mock has an x: the word says what the button does.
+  - "Everything" stands at the end of the Routes group, not at the top, while it cannot be used. It moves to the top when PRD #5 makes it usable.
 
 ## Modules and seams
 
