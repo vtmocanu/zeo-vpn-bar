@@ -220,7 +220,8 @@ extension AppModel {
     }
 
     /// Whether only a new connection can ask for the names: the server sent
-    /// other names or DNS servers meanwhile. The helper says so. Not while
+    /// other names or DNS servers at some reconnect, perhaps not at the last
+    /// one. The helper says so. Not while
     /// the names work: an approval that is kept can cover the new ones too.
     /// Not during a repair either, or before the names are settled after it.
     func namesNeedNewConnection(for profileID: ProfileID) -> Bool {
