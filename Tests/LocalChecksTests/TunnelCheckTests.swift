@@ -146,6 +146,40 @@ struct TunnelCheckTests {
         #expect(tunnel.questions.isEmpty && tunnel.connection.attemptCount == 0)
     }
 
+    @Test("an address in a network left out of the VPN is skipped before any socket, given, asked or found")
+    func leftOut() async throws {
+        var path = try Self.path()
+        path.localNetworks = [try #require(IPPrefix(rawValue: "198.51.100.0/28")), try #require(IPPrefix(rawValue: "2001:db8::/32"))]
+        let found = CheckObservation.addresses([try address("192.0.2.1"), try address("198.51.100.7")])
+        // Every host would answer, so only the rule can keep a check from passing.
+        let tunnel = FakeTunnel(answer: found, connections: ["192.0.2.1": .connected, "198.51.100.7": .connected, "198.51.100.16": .connected])
+        let runner = Self.runner(tunnel)
+        let inside = try Self.connect("198.51.100.7"), outside = try Self.connect("198.51.100.16"), resolver = try Self.query(resolver: "198.51.100.7")
+        let named = try Self.named(), refused = try Self.named(.isRefused)
+        await runner.use([inside, outside, resolver, named, refused])
+        await runner.use(.usable(path), for: Self.profile)
+        #expect(await runner.run(inside).skip == .localNetwork)
+        #expect(await runner.tryOut(inside, trial: 1).skip == .localNetwork)
+        #expect(await runner.run(resolver).skip == .localNetwork)
+        #expect(tunnel.questions.isEmpty && tunnel.connection.attemptCount == 0)
+        // One of the name's addresses is enough, whatever the check expects.
+        #expect(await runner.run(named).skip == .localNetwork)
+        #expect(await runner.run(refused).skip == .localNetwork)
+        #expect(tunnel.questions.count == 2 && tunnel.connection.attemptCount == 0)
+        // A check that only asks connects to nothing, so an answer from there is a result.
+        let asking = try Self.query()
+        await runner.use([inside, outside, resolver, named, refused, asking])
+        #expect(try CheckRunnerTests.finished(await runner.run(asking)).observation == found)
+        #expect(tunnel.connection.attemptCount == 0)
+        // The first address behind the range is not in it.
+        #expect(try CheckRunnerTests.finished(await runner.run(outside)).observation == .connected(address("198.51.100.16")))
+        // Without the network the same check runs.
+        path.localNetworks = []
+        await runner.use(.usable(path), for: Self.profile)
+        #expect(try CheckRunnerTests.finished(await runner.run(inside)).observation == .connected(address("198.51.100.7")))
+        await runner.stop()
+    }
+
     // MARK: Runner
 
     @Test("without a usable tunnel nothing starts, saved or tried out, and the reason is the caller's")

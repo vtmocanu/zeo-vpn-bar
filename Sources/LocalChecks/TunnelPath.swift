@@ -4,7 +4,8 @@ import struct Foundation.UUID
 import VPNCore
 
 /// One VPN's tunnel for as long as it can be used without a break. After any
-/// break, also one the engine repaired itself, there is a new one.
+/// break, also one the engine repaired itself, there is a new one, and also
+/// when other local networks are left out: a result holds for one set of them.
 public struct TunnelPath: Hashable, Sendable {
     public struct Period: Hashable, Sendable {
         private let id = UUID()
@@ -16,6 +17,10 @@ public struct TunnelPath: Hashable, Sendable {
     /// The system's number for the interface when the period began. It gives a
     /// name again to another interface, so both have to fit.
     public let interfaceIndex: UInt32
+    /// The ranges of this Mac's local networks that the VPN leaves out. A
+    /// socket bound to the tunnel can still reach an address there through a
+    /// wider route of the VPN, which other programs do not use for it.
+    public var localNetworks: Set<IPPrefix> = []
 
     /// Nil when there is no such interface.
     public init?(period: Period = Period(), interfaceName: String) {
@@ -25,6 +30,8 @@ public struct TunnelPath: Hashable, Sendable {
         self.interfaceName = interfaceName
         interfaceIndex = index
     }
+
+    func leavesOut(_ address: IPAddressLiteral) -> Bool { localNetworks.contains { $0.contains(address) } }
 
     var isPresent: Bool { if_nametoindex(interfaceName) == interfaceIndex }
 }
@@ -38,6 +45,8 @@ public enum CheckSkip: Hashable, Sendable {
     case noRoutesInThisBuild
     /// The system took nothing for this address through the tunnel.
     case noRoute
+    /// An address it needs is in a local network that the VPN leaves out.
+    case localNetwork
     /// Not yet known to stay inside the tunnel.
     case ipv6
 }
