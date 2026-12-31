@@ -77,6 +77,12 @@ routes and names are in use, not which ones, so the lists say what was asked for
 Until it has reported, the page says that it waits for the report. After the
 connection ended, the cards show what the helper last reported about it.
 
+If all the addresses of one of the VPN's routes are also in your local network
+when you connect, the VPN leaves that route out. Traffic to those addresses may
+then go outside the VPN, although the VPN shows as connected.
+The card says "overlaps a local network". Look at this list when you are on a
+network you do not trust.
+
 Diagnostics show the current attempt's bounded lines and clear when it ends.
 Those paths are verified in the separate [local lane](verification.md);
 the current Development app does not provide the helper needed to reach them.
