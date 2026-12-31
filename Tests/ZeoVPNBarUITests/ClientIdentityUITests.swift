@@ -592,7 +592,7 @@ struct ClientIdentityUITests {
         SecretEntry.clear(&refused)
         let errors: [ClientIdentityError] = [.identityInUse, .importRequiresMacOS15, .fileNotFound, .notRegularFile,
             .fileTooLarge, .fileEmpty, .readFailed(code: 5), .passphraseTooLong, .passphraseNotUTF8, .wrongPassphrase,
-            .notPKCS12, .noIdentity, .iterationCountTooHigh, .unsupportedProtection, .validationFailed(status: -1)]
+            .notPKCS12, .noIdentity, .severalIdentities, .iterationCountTooHigh, .unsupportedProtection, .validationFailed(status: -1)]
         #expect(Set(errors.map(UIText.clientIdentity)).count == errors.count)
         #expect(errors.allSatisfy { !UIText.clientIdentity($0).isEmpty && UIText.clientIdentity($0).count < 256 })
         #expect(UIText.clientIdentity(.notPKCS12).contains("export format may be unsupported"))

@@ -95,10 +95,56 @@ struct ClientIdentityCheckProcessTests {
             try launcher.validate(SecretBytes(copying: Array(ClientIdentityFixtures.withIdentity)),
                                   passphrase: SecretBytes(copying: [0xFF, 0xFE]))
         }
-        for error in [ClientIdentityError.iterationCountTooHigh, .unsupportedProtection, .validationFailed(status: -50)] {
+        for error in [ClientIdentityError.iterationCountTooHigh, .unsupportedProtection, .severalIdentities, .validationFailed(status: -50)] {
             let reply = try #require(ClientIdentityCheckReply(error)?.encoded())
             #expect(throws: error) { try ClientIdentityCheckReply(decoding: reply)?.details() }
         }
+    }
+
+    /// OpenSSL reads the text, as the VPN library does later. The separate
+    /// process and this one give the same.
+    @Test
+    func unpackingGivesACertificateAndItsKey() throws {
+        for file in [ClientIdentityFixtures.rsaIdentity, ClientIdentityFixtures.ecIdentity, ClientIdentityFixtures.chainIdentity] {
+            let passphrase = secret(ClientIdentityFixtures.fixturePassphrase)
+            let text = try launcher().unpack(SecretBytes(copying: Array(file)), passphrase: passphrase).withUnsafeBytes { Data($0) }
+            #expect(try PKCS12Unpacking.unpack(SecretBytes(copying: Array(file)), passphrase: passphrase) == text)
+            let certificateKey = try Self.openssl(["x509", "-noout", "-pubkey"], text)
+            let key = try Self.openssl(["pkey", "-pubout"], text)
+            #expect(!key.isEmpty && key == certificateKey)
+        }
+        let chain = try launcher().unpack(SecretBytes(copying: Array(ClientIdentityFixtures.chainIdentity)),
+                                          passphrase: secret(ClientIdentityFixtures.fixturePassphrase))
+        let blocks = chain.withUnsafeBytes { String(decoding: $0, as: UTF8.self) }.components(separatedBy: "BEGIN CERTIFICATE").count - 1
+        #expect(blocks >= 2)
+    }
+
+    private static func openssl(_ arguments: [String], _ input: Data) throws -> Data {
+        let process = Process()
+        process.executableURL = URL(filePath: "/usr/bin/openssl")
+        process.arguments = arguments
+        let (source, result) = (Pipe(), Pipe())
+        (process.standardInput, process.standardOutput, process.standardError) = (source, result, FileHandle.nullDevice)
+        try process.run()
+        try source.fileHandleForWriting.write(contentsOf: input)
+        try source.fileHandleForWriting.close()
+        let output = try result.fileHandleForReading.readToEnd() ?? Data()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+        return output
+    }
+
+    @Test
+    func unpackingKeepsEveryRefusal() throws {
+        func unpack(_ file: Data, _ passphrase: String = ClientIdentityFixtures.fixturePassphrase) throws {
+            _ = try launcher().unpack(SecretBytes(copying: Array(file)), passphrase: secret(passphrase))
+        }
+        #expect(throws: ClientIdentityError.wrongPassphrase) { try unpack(ClientIdentityFixtures.rsaIdentity, "not-the-pass") }
+        #expect(throws: ClientIdentityError.noIdentity) { try unpack(ClientIdentityFixtures.certificateOnly) }
+        #expect(throws: ClientIdentityError.severalIdentities) { try unpack(ClientIdentityFixtures.twoIdentities) }
+        #expect(throws: ClientIdentityError.notPKCS12) { try unpack(Data("not a certificate".utf8)) }
+        // The file that crashes the framework ends the child only.
+        #expect(throws: ClientIdentityError.checkDidNotFinish) { try unpack(ClientIdentityFixtures.explicitCurve) }
     }
 
     @Test
@@ -120,6 +166,8 @@ struct ClientIdentityCheckProcessTests {
         ([ClientIdentityCheckProcess.argument], Data([0, 0, 0, 1, 0, 0, 0, 0, 1, 2]), EX_DATAERR),
         ([ClientIdentityCheckProcess.argument, "more"], Data(), EX_USAGE),
         (["more", ClientIdentityCheckProcess.argument], Data(), EX_USAGE),
+        ([ClientIdentityCheckProcess.unpackArgument], Data(), EX_DATAERR),
+        ([ClientIdentityCheckProcess.argument, ClientIdentityCheckProcess.unpackArgument], Data(), EX_USAGE),
     ])
     func aMalformedStartIsRefused(arguments: [String], input: Data, status: Int32) throws {
         let process = Process()

@@ -19,12 +19,44 @@ struct ClientIdentityCheckLauncher: ClientIdentityValidating {
     /// Blocks its thread for as long as the child runs, as the check itself
     /// did. Cancelling the calling task ends the child.
     func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails? {
+        try ask(ClientIdentityCheckProcess.argument, contents, passphrase) { child, deadline in
+            let answer = try child.receive(limit: ClientIdentityCheckReply.maximumBytes, until: deadline)
+            guard try child.exitedNormally(until: deadline), let reply = ClientIdentityCheckReply(decoding: answer) else {
+                throw ClientIdentityError.checkDidNotFinish
+            }
+            return try reply.details()
+        }
+    }
+
+    /// The child sends the length of its reply, the reply, and after a good one
+    /// the certificates and the key.
+    func unpack(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> SecretBytes {
+        try ask(ClientIdentityCheckProcess.unpackArgument, contents, passphrase) { child, deadline in
+            let length = try child.receive(count: 4, until: deadline).reduce(0) { $0 << 8 | Int($1) }
+            guard (1...ClientIdentityCheckReply.maximumBytes).contains(length) else { throw ClientIdentityError.checkDidNotFinish }
+            let answer = try child.receive(count: length, until: deadline)
+            let text = try child.receiveSecret(limit: ClientIdentityContract.maximumUnpackedBytes, until: deadline)
+            guard try child.exitedNormally(until: deadline), let reply = ClientIdentityCheckReply(decoding: answer) else {
+                throw ClientIdentityError.checkDidNotFinish
+            }
+            _ = try reply.details()
+            guard text.count > 0 else { throw ClientIdentityError.checkDidNotFinish }
+            return text
+        }
+    }
+
+    /// Starts a child for `mode`, gives it the file and the passphrase, and
+    /// lets `read` take its answer.
+    private func ask<Answer: ~Copyable>(
+        _ mode: String, _ contents: borrowing SecretBytes, _ passphrase: borrowing SecretBytes,
+        _ read: (inout Child, ContinuousClock.Instant) throws -> Answer
+    ) throws -> Answer {
         guard contents.count <= ClientIdentityContract.maximumFileBytes else { throw ClientIdentityError.fileTooLarge }
         guard passphrase.count <= ClientIdentityContract.maximumPassphraseBytes else { throw ClientIdentityError.passphraseTooLong }
         guard let executable else { throw ClientIdentityError.checkDidNotFinish }
         try Task.checkCancellation()
         let deadline = ContinuousClock.now.advanced(by: timeout)
-        var child = try Self.spawn(executable)
+        var child = try Self.spawn(executable, mode)
         didSpawn?(child.processID)
         defer { child.end() }
 
@@ -33,11 +65,7 @@ struct ClientIdentityCheckLauncher: ClientIdentityValidating {
         try contents.withUnsafeBytes { try child.send($0, until: deadline) }
         try passphrase.withUnsafeBytes { try child.send($0, until: deadline) }
         guard shutdown(child.socket, SHUT_WR) == 0 else { throw ClientIdentityError.checkDidNotFinish }
-        let answer = try child.receive(limit: ClientIdentityCheckReply.maximumBytes, until: deadline)
-        guard try child.exitedNormally(until: deadline), let reply = ClientIdentityCheckReply(decoding: answer) else {
-            throw ClientIdentityError.checkDidNotFinish
-        }
-        return try reply.details()
+        return try read(&child, deadline)
     }
 
     // MARK: The child
@@ -84,6 +112,47 @@ struct ClientIdentityCheckLauncher: ClientIdentityValidating {
             }
         }
 
+        /// Exactly `count` bytes.
+        func receive(count: Int, until deadline: ContinuousClock.Instant) throws -> Data {
+            var answer = Data(count: count)
+            try answer.withUnsafeMutableBytes { buffer in
+                var done = 0
+                while done < count {
+                    let read = try receive(into: UnsafeMutableRawBufferPointer(rebasing: buffer[done...]), until: deadline)
+                    guard read > 0 else { throw ClientIdentityError.checkDidNotFinish }
+                    done += read
+                }
+            }
+            return answer
+        }
+
+        /// The rest of the stream, without a copy that is not wiped.
+        func receiveSecret(limit: Int, until deadline: ContinuousClock.Instant) throws -> SecretBytes {
+            var output = try SecretBytesBuilder(capacity: limit)
+            let chunk = UnsafeMutableRawBufferPointer.allocate(byteCount: 4_096, alignment: 1)
+            defer {
+                _ = memset_s(chunk.baseAddress, chunk.count, 0, chunk.count)
+                chunk.deallocate()
+            }
+            while true {
+                let count = try receive(into: chunk, until: deadline)
+                if count == 0 { return output.finish() }
+                guard count <= limit - output.count else { throw ClientIdentityError.checkDidNotFinish }
+                try output.append(contentsOf: UnsafeRawBufferPointer(rebasing: chunk[..<count]))
+            }
+        }
+
+        /// One read; 0 is the end of the stream.
+        private func receive(into buffer: UnsafeMutableRawBufferPointer, until deadline: ContinuousClock.Instant) throws -> Int {
+            while true {
+                try wait(for: POLLIN, until: deadline)
+                let count = Darwin.read(socket, buffer.baseAddress, buffer.count)
+                if count < 0, errno == EINTR || errno == EAGAIN { continue }
+                guard count >= 0 else { throw ClientIdentityError.checkDidNotFinish }
+                return count
+            }
+        }
+
         mutating func exitedNormally(until deadline: ContinuousClock.Instant) throws -> Bool {
             var status: Int32 = 0
             while true {
@@ -126,7 +195,7 @@ struct ClientIdentityCheckLauncher: ClientIdentityValidating {
         }
     }
 
-    private static func spawn(_ executable: URL) throws -> Child {
+    private static func spawn(_ executable: URL, _ argument: String) throws -> Child {
         let failure = ClientIdentityError.checkDidNotFinish
         var sockets: [Int32] = [-1, -1]
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0 else { throw failure }
@@ -172,7 +241,7 @@ struct ClientIdentityCheckLauncher: ClientIdentityValidating {
         else { throw failure }
 
         let path = strdup(executable.path)
-        let mode = strdup(ClientIdentityCheckProcess.argument)
+        let mode = strdup(argument)
         defer {
             free(path)
             free(mode)

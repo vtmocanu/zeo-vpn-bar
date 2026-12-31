@@ -92,6 +92,29 @@ struct OpenVPNImportModelTests {
         #expect(model.stage == .parts(Array(parts.dropFirst())))
     }
 
+    /// The fixture holds no authority, so the file names the server's
+    /// certificate itself.
+    @Test("a PKCS#12 file waits for its passphrase, and a wrong one can be corrected")
+    func pkcs12() async throws {
+        let harness = try await UIHarness.make(openVPN: true)
+        let model = OpenVPNImportModel(app: harness.model)
+        await model.open(try write(Self.text("pkcs12 client.p12"), in: harness))
+        guard case .parts(let parts) = model.stage, let part = parts.first else { Issue.record("no parts"); return }
+        let source = harness.base.appending(path: "client.p12")
+        try M8IdentityFixture.data.write(to: source)
+        await model.add(source, for: part)
+        #expect(model.locked?.name == "client.p12" && model.stage == .parts(parts))
+        await model.unlock(SecretBytes(copying: Array("wrong".utf8)))
+        #expect(model.partMessage == UIMessage.clientIdentity(.wrongPassphrase) && model.locked != nil)
+        await model.unlock(SecretBytes(copying: Array(M8IdentityFixture.passphrase.utf8)))
+        #expect(model.partMessage == nil && model.locked == nil)
+        #expect(review(model)?.certificate != nil)
+        await model.save()
+        #expect(model.endNote == OpenVPNImportModel.keyNote)
+        let id = try #require(harness.model.profiles.first?.id)
+        guard case .complete = harness.model.openVPNStates[id] else { Issue.record("not complete"); return }
+    }
+
     @Test("a link, a folder, an empty and a too large file are refused")
     func files() async throws {
         let harness = try await UIHarness.make(openVPN: true)
