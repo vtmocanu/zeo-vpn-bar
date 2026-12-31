@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 import VPNCore
 @testable import ProfileStore
@@ -92,4 +93,23 @@ func olderVersionWithoutMigratorEntersRecovery() async throws {
 private func hasTempArtifact(in directory: URL) -> Bool {
     let contents = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
     return contents.contains { $0.lastPathComponent.hasPrefix(".tmp.") }
+}
+
+@Test("after a migration, a first write that fails once it is in place keeps the older file, and the next one refreshes the backup")
+func aFailedFirstWriteAfterAMigration() async throws {
+    let base = Fixtures.makeBase()
+    defer { try? FileManager.default.removeItem(at: base) }
+    let files = StoreFiles(base: base)
+    let original = rootJSON(schemaVersion: "0", profiles: [profileObjectJSON(id: Fixtures.idA, displayName: "Legacy")])
+    try files.writeProfiles(original)
+    let failing = OSAllocatedUnfairLock(initialState: true)
+    let store = ProfileStore(paths: files.paths, migrators: [SchemaZeroToOneMigrator()], writer: AtomicFileWriter(failureHook: { phase in
+        if phase == .afterRename, failing.withLock({ $0 }) { throw ProfileStoreError.ioFailure(code: EIO) }
+    }))
+    try await store.load()
+    try await store.upsert(Fixtures.profile())
+    #expect(try files.readBackup() == Data(original.utf8))
+    failing.withLock { $0 = false }
+    try await store.upsert(Fixtures.profile(endpoints: [("192.0.2.9", 8443)]))
+    #expect(try files.readBackup() == files.readProfiles())
 }

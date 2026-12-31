@@ -175,6 +175,10 @@ extension ProfileStore {
     public func removeClientIdentity(_ identity: ClientIdentityID) throws {
         try requireLoaded()
         try requireReady()
+        try syncProfiles()
+        // A deleted profile no longer holds its copy, once that is durable.
+        // Records that need recovery name no deleted profile.
+        if manifestState == .ready { try syncCleanupRecords() }
         if let holder = catalog.profile(referencing: identity), !manifest.isTombstoned(holder.id) {
             throw ClientIdentityError.identityInUse
         }
@@ -212,6 +216,7 @@ extension ProfileStore {
         try requireLoaded()
         try requireReady()
         try requireManifestReady()
+        try syncProfiles()
 
         let fd = paths.identitiesDirectory.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else {
