@@ -177,7 +177,7 @@ enum NamesApprovalText {
     static let takeBackFailed = "The helper did not confirm that the approval is gone."
     static let takeBackMeaning = "This VPN's names stop working, also while it is connected. The VPN itself stays connected. To use the names again, approve them again and reconnect this VPN."
     static let nothingWaits = "This VPN does not ask for an approval now. Connect it, or close this window if its names already work."
-    static let ended = "Nothing was approved, because this VPN does not ask for it any more. If it was disconnected, connect it and choose Review… again."
+    static let ended = "Nothing was approved, because this VPN does not ask for it now. Once it is connected again, choose Review… to see whether it still asks."
     static let unavailable = "The helper did not answer, so nothing was approved. Try again."
     static let unknown = "The helper did not answer, so it is not known whether the approval counts. This VPN's page shows it once the helper answers."
 
