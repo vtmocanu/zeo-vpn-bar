@@ -78,10 +78,7 @@ public enum OpenVPNRunnerMain {
             tunnel: tunnel, onEvent: voice.say) else { return .other }
         brake.attach(connection)
         defer { brake.detach() }
-        let end = connection.run(request)
-        // Later than at the start of a connection it is a new sign-in, and the
-        // app may not have seen that there was a connection.
-        if end == .challenge, voice.wasUp { return .signInNeeded }
+        let end = connection.run(request).inRun(hadAnswer: voice.hadAnswer, wasUp: voice.wasUp)
         // Before the helper hears of the end: the app reads it then. When this
         // fails, the app says that it cannot show the question.
         if end == .challenge, let question = connection.takeQuestion() {
@@ -199,6 +196,8 @@ final class Voice {
     private var noted: Set<OpenVPNNote> = []
 
     var wasUp: Bool { phase != .comingUp }
+    /// Something came back from the server, at any time in this run.
+    private(set) var hadAnswer = false
 
     init(socket: Int32, brake: Brake) {
         self.socket = socket
@@ -214,7 +213,8 @@ final class Voice {
 
     private func tell(_ event: OpenVPNConnectionEvent) throws {
         switch event {
-        case .waiting, .answered: break
+        case .waiting: break
+        case .answered: hadAnswer = true
         case .network(let report, let protection):
             metadata = report.metadata
             if report.wantsAllTraffic {
@@ -257,11 +257,22 @@ final class Voice {
 }
 
 extension OpenVPNConnectionEnd {
+    /// What the app must know about the whole run, because it may not have seen
+    /// each step. It asks a question only at the start of a connection, and it
+    /// goes to another server only when this one has got nothing.
+    func inRun(hadAnswer: Bool, wasUp: Bool) -> OpenVPNConnectionEnd {
+        switch self {
+        case .challenge where wasUp: .signInNeeded
+        case .unreachable where hadAnswer, .noAnswer where hadAnswer: .serverLost
+        default: self
+        }
+    }
+
     /// The codes that all runners share. The note says more.
     var exitCode: TunnelExitCode {
         switch self {
         case .serverCertificate: .pinMismatch
-        case .unreachable, .noAnswer: .gatewayUnreachable
+        case .unreachable, .noAnswer, .serverLost: .gatewayUnreachable
         case .clientCertificate, .signInRejected, .signInNeeded, .challenge: .sessionRejected
         case .invalidNetworkSettings: .invalidMetadata
         case .settingsChanged: .ipChangedOnReconnect
@@ -275,6 +286,7 @@ extension OpenVPNConnectionEnd {
         case .invalidConfiguration: .invalidConfiguration
         case .unreachable: .unreachable
         case .noAnswer: .noAnswer
+        case .serverLost: .serverLost
         case .serverCertificate: .serverCertificate
         case .clientCertificate: .clientCertificate
         case .signInRejected: .signInRejected

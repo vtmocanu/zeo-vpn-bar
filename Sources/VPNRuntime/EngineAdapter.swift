@@ -39,6 +39,9 @@ public enum EngineFailureReason: String, CaseIterable, Sendable {
     case clientCertificate
     /// Nothing came back. A wrong TLS key looks the same.
     case serverNotAnswering
+    /// The server answered before, so it may have got the sign-in, or it is
+    /// not known whether it did.
+    case serverLost
     case noCommonCipher
     case serverTooOld
     /// The server insists on a compression that is not allowed.

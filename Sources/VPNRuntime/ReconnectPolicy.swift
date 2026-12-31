@@ -62,7 +62,7 @@ public enum ReconnectPolicy {
     /// default case, so a new cause must be classified here before it builds.
     public static func isEligible(_ cause: RuntimeFailureCause) -> Bool {
         switch cause {
-        case .gatewayUnreachable, .serverNotAnswering, .gatewayRouteUnusable, .stoppedPassingData, .ipChangedOnReconnect:
+        case .gatewayUnreachable, .serverNotAnswering, .serverLost, .gatewayRouteUnusable, .stoppedPassingData, .ipChangedOnReconnect:
             return true
         case .userCancelled, .authenticationRejected, .helperDenied, .timedOut, .processExited, .cleanupFailed,
              .credentialStoreFailure, .pinMismatch, .samlRequired, .unsupportedForm, .runnerUntrusted,
@@ -82,7 +82,8 @@ public enum ReconnectPolicy {
 
     /// Whether a try that ended this way before `authenticated` never sent the
     /// password. During sign-in these causes are returned only when no
-    /// candidate reached a certificate decision, which comes first.
+    /// candidate reached a certificate decision, which comes first. A server
+    /// that was lost may have got it, so that try counts as a sign-in.
     static func endedBeforePassword(_ cause: RuntimeFailureCause?) -> Bool {
         cause == .gatewayUnreachable || cause == .serverNotAnswering || cause == .gatewayRouteUnusable
     }

@@ -106,7 +106,8 @@ private struct World {
         _ change: (inout OpenVPNSettings) -> Void = { _ in }, needsPassphrase: Bool = false,
         lookUp: @escaping @Sendable (String) async -> [IPAddressLiteral] = { _ in
             ["2001:db8::1", "192.0.2.1", "192.0.2.2"].compactMap(IPAddressLiteral.init(rawValue:))
-        }
+        },
+        shuffle: @escaping @Sendable ([OpenVPNSettings.Server]) -> [OpenVPNSettings.Server] = { $0 }
     ) async throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         store = ProfileStore(paths: ProfileStorePaths(baseDirectory: folder))
@@ -126,7 +127,7 @@ private struct World {
             profileID: profile.id, leaseID: lease, attemptID: attempt,
             capability: try LeaseCapability(copying: [UInt8](repeating: 0x5A, count: LeaseCapability.byteCount)), service: helper)
         session = OpenVPNSession(
-            profile: profile, attemptID: attempt, lease: handle, profiles: store, credentials: credentials, lookUp: lookUp)
+            profile: profile, attemptID: attempt, lease: handle, profiles: store, credentials: credentials, lookUp: lookUp, shuffle: shuffle)
         listener = Task { [session, heard] in for await event in session.events { heard.add(event.kind) } }
     }
 
@@ -320,6 +321,77 @@ struct OpenVPNSessionTests {
         await world.finish()
     }
 
+    /// The server that asked is gone. Another one does not know the question.
+    @Test func theAnswerGoesToNoOtherServer() async throws {
+        let world = try await askedWorld { _ in ["192.0.2.1", "192.0.2.2"].compactMap(IPAddressLiteral.init(rawValue:)) }
+        world.helper.say(TestHelper.status(.starting))
+        _ = try await world.session.submitChallengeResponse(answer("blue"))
+        #expect(await eventually { world.helper.starts.count == 2 })
+        _ = try OpenVPNChannel.receiveStart(from: world.greet(), until: .now + .seconds(20))
+        world.helper.say(TestHelper.status(.exited, reason: .gatewayUnreachable, note: .noAnswer, cleanupComplete: true))
+        // It has got the password, so this counts as a sign-in.
+        #expect(await eventually { world.heard.kinds.last == .failed(.serverLost) })
+        #expect(world.helper.starts.count == 2)
+        await world.finish()
+    }
+
+    // MARK: Several servers
+
+    /// None of them has got the sign-in, so each gets the same one.
+    @Test(arguments: [false, true])
+    func aSilentServerLeadsToTheNext(isShuffled: Bool) async throws {
+        let world = try await World({
+            $0.shufflesServers = isShuffled
+            $0.asksForPassword = true
+            $0.username = VPNUsername(rawValue: "user.a")
+            $0.challenge = .init(question: "Code", showsAnswer: true)
+        }, shuffle: { $0.reversed() })
+        world.helper.say(TestHelper.status(.exited, reason: .gatewayUnreachable, note: .noAnswer, cleanupComplete: true))
+        async let started: Void = world.start(entered: [OpenVPNAdapter.password: "a password", OpenVPNAdapter.code: "123456"])
+        for number in 1...4 {
+            #expect(await eventually { world.helper.starts.count == number })
+            let message = try OpenVPNChannel.receiveStart(from: world.greet(), until: .now + .seconds(20))
+            let entered = [Self.text(message.password), Self.text(message.code)]
+            #expect(entered == ["a password", "123456"])
+        }
+        await started
+        #expect(await eventually { world.heard.kinds.last == .failed(.serverNotAnswering) })
+        let starts = world.helper.starts, hosts = isShuffled ? ["b", "a"] : ["a", "b"]
+        #expect(starts.map(\.server.host) == (hosts + hosts).map { "\($0).example.com" })
+        #expect(starts.map(\.address.rawValue) == ["192.0.2.1", "192.0.2.1", "192.0.2.2", "192.0.2.2"])
+        #expect(Set(starts.map(\.attempt)).count == 4)
+        #expect(world.heard.kinds.filter { if case .failed = $0 { true } else { false } }.count == 1)
+        await world.finish()
+    }
+
+    /// The server may have got the sign-in, something may still run, or the
+    /// answer is one that another server would not change.
+    @Test(arguments: [
+        (.gatewayUnreachable, .serverLost, true, .failed(.serverLost)), (.gatewayUnreachable, nil, true, .failed(.serverLost)),
+        (.gatewayUnreachable, .noAnswer, false, .failed(.serverNotAnswering)), (.sessionRejected, .signInRejected, true, .authenticationRejected),
+        (.pinMismatch, .serverCertificate, true, .failed(.serverCertificate)),
+    ] as [(EngineExitReason, OpenVPNNote?, Bool, EngineEventKind)])
+    func anyOtherEndLeadsToNoOtherServer(reason: EngineExitReason, note: OpenVPNNote?, isClean: Bool, end: EngineEventKind) async throws {
+        let world = try await World()
+        world.helper.say(TestHelper.status(.exited, reason: reason, note: note, cleanupComplete: isClean))
+        async let started: Void = world.start()
+        #expect(await eventually { world.heard.kinds.last == end })
+        await world.finish()
+        await started
+        #expect(world.helper.starts.count == 1)
+    }
+
+    @Test func aNameWithoutAnAddressLeadsToTheNextServer() async throws {
+        let world = try await World(lookUp: { host in
+            host == "a.example.com" ? [] : [IPAddressLiteral(rawValue: "192.0.2.9")].compactMap(\.self)
+        })
+        async let started: Void = world.start()
+        #expect(await eventually { world.helper.starts.count == 1 })
+        #expect(world.helper.starts.first?.server.host == "b.example.com")
+        await world.finish()
+        await started
+    }
+
     /// The helper has not proven that nothing of the runner is left.
     @Test func nobodyIsAskedWithoutAProvenCleanup() async throws {
         let world = try await askedWorld(cleanupComplete: false) { _ in [IPAddressLiteral(rawValue: "192.0.2.1")].compactMap(\.self) }
@@ -367,6 +439,7 @@ struct OpenVPNSessionTests {
     }
 
     @Test(arguments: [
+        (.gatewayUnreachable, .serverLost, .serverLost), (.gatewayUnreachable, .oldCipher, .serverLost),
         (.gatewayUnreachable, .noAnswer, .serverNotAnswering), (.gatewayUnreachable, .unreachable, .gatewayUnreachable),
         (.sessionRejected, .clientCertificate, .clientCertificate), (.engineExited, .noCommonCipher, .noCommonCipher),
         (.engineExited, .serverTooOld, .serverTooOld), (.engineExited, .serverCompression, .serverCompression),

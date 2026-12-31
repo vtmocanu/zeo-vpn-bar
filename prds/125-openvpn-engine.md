@@ -164,7 +164,9 @@ The warning is one sentence at import and one line on the profile's page: "This 
   - `EngineSupervisor.signalJournaledProcess`: after a crash of the helper it stops only a process from a known staging folder. It must ask both, or an OpenVPN runner would be left running.
   - `removeUnreferencedGenerations` and the start of the helper: clean both folders.
   - `EngineStartHandoff.makeTunnelStart` builds a command with a cookie, so OpenVPN gets a hand-over of its own, without secrets.
-- **Name lookup.** The app looks up the server's name before the start, as for a protected gateway today, and tries one address per start. A server that does not answer leads to the next address or `remote`. After a rejected sign-in no other server is tried.
+- **Name lookup.** The app looks up the server's name before the start, as for a protected gateway today, and tries one address per start. A server that does not answer leads to the next one: first the first address of each `remote`, in the file's order or shuffled, then their further addresses.
+  - The runner ends after 10 seconds without any answer. A server that answers has 30 seconds, and the whole connect stays within the app's 60 seconds, so about five silent servers are tried in one connect. A name has 10 seconds to be found when there are other servers.
+  - Zeo goes on only when the runner says that nothing at all came back in its run, and the helper has proven that nothing of it is left. Then no server has got the password or the code, and the next one gets the same. After any other end, such as a rejected sign-in or a wrong certificate, no other server is tried. An answer to a server's question goes to no other server.
 - **One-time codes.** `static-challenge`: the prompt has a field for the code before the connection starts. A challenge that the server sends after the password (`CRV1`) ends the attempt with a typed answer. The runner leaves the question for the app in the private channel, where the helper does not read, and ends. Zeo shows it, and a second runner sends the answer once, to the same address and without the password.
   - The answer holds the question, the server's opaque state and the user name that the server gave. The state is a secret in memory with a size limit; the question is untrusted text and is cleaned and shortened like gateway text.
   - It is valid once, only for the same address, port, transport and settings, and only until the prompt closes. The new start goes to exactly the address that asked, without a new name lookup and without the next server of the list, because only that server may know the state. If it does not answer any more, the sign-in begins again from the start.
@@ -272,7 +274,7 @@ Every milestone is safe to merge alone, with the switch off.
 
 **Blocked by:** M3
 
-- [ ] Several servers in order, or shuffled when the file says so; UDP and TCP. Until then only the first server and its first IPv4 address are tried.
+- [ ] Several servers in order, or shuffled when the file says so; UDP and TCP. Written, not yet run.
 - [ ] Sleep, wake, a change of network and a server restart lead back to a working connection or to a clear failure, within the time limits of today.
 - [ ] A long session renews its keys without a new code when the server gave a session token, and asks when it did not.
 

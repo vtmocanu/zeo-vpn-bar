@@ -122,6 +122,8 @@ struct FailureCopy: Equatable, Sendable {
                 "The server did not answer. That also happens when the TLS key of the file is not the server's.",
                 "Check this Mac's network connection, then try again. If it happens again, ask your VPN administrator for a new file."
             )
+        case .serverLost:
+            self.init("The connection to the server was lost.", "Check this Mac's network connection, then try again.")
         case .noCommonCipher:
             self.init("The server and this profile have no common encryption.", "Ask your VPN administrator for a new file.")
         case .serverTooOld:

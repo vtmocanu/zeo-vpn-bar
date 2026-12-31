@@ -236,6 +236,7 @@ enum RuntimeText {
         case .serverCertificate: return "the server's certificate was not accepted"
         case .clientCertificate: return "the client certificate was not accepted"
         case .serverNotAnswering: return "the server did not answer"
+        case .serverLost: return "the connection to the server was lost"
         case .noCommonCipher: return "the server and this profile have no common encryption"
         case .serverTooOld: return "the server is too old"
         case .serverCompression: return "the server demands compression that this profile does not allow"
