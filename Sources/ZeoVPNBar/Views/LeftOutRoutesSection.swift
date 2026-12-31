@@ -13,10 +13,7 @@ struct LeftOutRoutesSection: View {
                 Toggle(LeftOutRoutesDisplay.useGatewayRoutes, isOn: $editor.usesGatewayRoutes).toggleStyle(.switch)
                 if !editor.usesGatewayRoutes { EditorNote(LeftOutRoutesDisplay.gatewayRoutesOff) }
             }
-            if editor.usesGatewayRoutes {
-                Text(verbatim: LeftOutRoutesDisplay.meaning)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            if let meaning = display.switchMeaning { EditorNote(meaning) }
             EditorNote(display.source)
             if !display.rows.isEmpty {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -60,7 +57,7 @@ struct LeftOutRoutesSection: View {
     @ViewBuilder
     private func addedRoutes(_ display: LeftOutRoutesDisplay) -> some View {
         Text("Added by you").font(.headline).padding(.top, 8)
-        EditorNote(LeftOutRoutesDisplay.addedMeaning)
+        EditorNote(display.addedMeaning)
         if !display.added.isEmpty {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(display.added) { row in
