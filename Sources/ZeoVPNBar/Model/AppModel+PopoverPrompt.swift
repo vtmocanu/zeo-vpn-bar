@@ -18,10 +18,14 @@ extension AppModel {
         promptedSlots(profileID, of: attemptID).reduce(into: [:]) { $0[$1.id] = promptExplanation(profileID, of: attemptID, $1) }
     }
 
-    /// Whether a saved entry was not used because the server or its pin changed.
-    func promptFollowsServerChange(_ profileID: ProfileID, of attemptID: AttemptID) -> Bool {
-        guard let details = connectionDetails[profileID], details.attemptID == attemptID, let context = details.credentialPrompt else { return false }
-        return promptedSlots(profileID, of: attemptID).contains { context.reasons[$0.id] == .savedForOtherServer }
+    /// The warning when a saved entry was not used because what it was saved
+    /// for has changed: the server or its pin, or an OpenVPN profile's file or
+    /// user name.
+    func promptChangeWarning(_ profileID: ProfileID, of attemptID: AttemptID) -> String? {
+        guard let details = connectionDetails[profileID], details.attemptID == attemptID, let context = details.credentialPrompt,
+              promptedSlots(profileID, of: attemptID).contains(where: { context.reasons[$0.id] == .savedForOtherServer }) else { return nil }
+        return context.backend == .openVPN
+            ? "The username or the file of this VPN changed. If you did not change it, cancel." : PopoverPromptView.serverChangedText
     }
 
     /// Shows a profile's password prompt in the popover. False when that is not

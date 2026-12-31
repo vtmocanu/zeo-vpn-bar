@@ -68,6 +68,13 @@ public actor RuntimeCoordinator {
         try await signIn(profileID: profileID)?.slots ?? []
     }
 
+    /// The slots that may have a saved entry, also when the profile does not
+    /// ask for them now or its settings cannot be read.
+    public func savableSlots(profileID: ProfileID) async throws -> [CredentialSlotDescriptor] {
+        let profile = try await liveProfile(profileID)
+        return adapters.adapter(for: profile.backend)?.credentialSlots(for: profile).filter { $0.persistencePolicy == .allowed } ?? []
+    }
+
     /// Nil means no adapter; an installed adapter distinguishes ready profiles
     /// from ones whose backend settings have not been supplied yet.
     public func readiness(profileID: ProfileID) async throws -> EngineProfileReadiness? {

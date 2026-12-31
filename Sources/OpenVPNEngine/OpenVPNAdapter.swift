@@ -36,8 +36,20 @@ public struct OpenVPNAdapter: EngineAdapter {
         return record
     }
 
-    /// The profile alone does not tell; ``signIn(for:)`` does.
-    public func credentialSlots(for profile: VPNProfile) -> [CredentialSlotDescriptor] { [] }
+    /// All that can be saved. Which of them this import asks for the profile
+    /// alone does not tell; ``signIn(for:)`` does.
+    public func credentialSlots(for profile: VPNProfile) -> [CredentialSlotDescriptor] {
+        [Self.passphraseSlot, Self.passwordSlot].compactMap(\.self)
+    }
+
+    private static let passphraseSlot = descriptor(keyPassphrase, .passphrase, .allowed, "Key passphrase")
+    private static let passwordSlot = descriptor(password, .password, .allowed, "Login password")
+
+    private static func descriptor(
+        _ id: CredentialSlotID, _ kind: CredentialSlotKind, _ policy: CredentialPersistencePolicy, _ label: String
+    ) -> CredentialSlotDescriptor? {
+        try? CredentialSlotDescriptor(id: id, kind: kind, persistencePolicy: policy, label: label)
+    }
 
     /// The keys of the import are not among the slots, because nobody is asked
     /// for them: the session reads them.
@@ -48,19 +60,14 @@ public struct OpenVPNAdapter: EngineAdapter {
 
     /// In the order of the questions. A code is never remembered.
     static func slots(_ record: OpenVPNRecord) -> [CredentialSlotDescriptor] {
-        func slot(
-            _ id: CredentialSlotID, _ kind: CredentialSlotKind, _ policy: CredentialPersistencePolicy, _ label: String
-        ) -> CredentialSlotDescriptor? {
-            try? CredentialSlotDescriptor(id: id, kind: kind, persistencePolicy: policy, label: label)
-        }
         let settings = record.settings
         return [
-            record.clientKeyNeedsPassphrase ? slot(keyPassphrase, .passphrase, .allowed, "Key passphrase") : nil,
-            settings.asksForPassword ? slot(password, .password, .allowed, "Login password") : nil,
+            record.clientKeyNeedsPassphrase ? passphraseSlot : nil,
+            settings.asksForPassword ? passwordSlot : nil,
             settings.challenge.flatMap { question in
                 // A text that no label can hold still leaves a field.
-                question.label.flatMap { slot(code, .password, .forbidden, $0) }
-                    ?? slot(code, .password, .forbidden, "One-time code")
+                question.label.flatMap { descriptor(code, .password, .forbidden, $0) }
+                    ?? descriptor(code, .password, .forbidden, "One-time code")
             },
         ].compactMap(\.self)
     }

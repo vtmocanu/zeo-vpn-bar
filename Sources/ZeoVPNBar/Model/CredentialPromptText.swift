@@ -15,6 +15,9 @@ enum CredentialPromptText {
         case .passphrase: "passphrase"
         }
         switch context.reasons[slot.id] {
+        case .savedForOtherServer? where context.backend == .openVPN:
+            return "The username or the file of this VPN changed after this \(noun) was saved. "
+                + "If you did not change it, cancel. " + use
         case .savedForOtherServer?:
             return "The server of this VPN, or its pin, changed after this \(noun) was saved. "
                 + "If you did not change it, cancel. " + use

@@ -142,6 +142,8 @@ struct OpenVPNImportView: View {
                         .accessibilityLabel("Username")
                     if model.usernameIsWrong {
                         Text("This username cannot be used.").foregroundStyle(StatusColor.bad)
+                    } else if model.keepsUsername {
+                        EditorNote("Without a new username, this VPN keeps the one it has.")
                     } else {
                         EditorNote("Zeo asks for the password when you connect.")
                     }

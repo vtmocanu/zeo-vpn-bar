@@ -68,6 +68,9 @@ struct OpenVPNImportModelTests {
         let again = OpenVPNImportModel(app: harness.model, replacing: id)
         await again.open(try write(Self.text(), "New.ovpn", in: harness))
         #expect(again.username == "user.a")
+        #expect(!again.keepsUsername)
+        again.username = ""
+        #expect(again.keepsUsername && again.canSave)
         again.username = "user.b"
         await again.save()
         #expect(harness.model.openVPNUsername(id) == "user.b")
