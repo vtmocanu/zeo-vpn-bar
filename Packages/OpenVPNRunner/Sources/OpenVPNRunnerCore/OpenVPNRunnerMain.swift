@@ -103,7 +103,7 @@ private enum HelperLine {
 
 /// Ends the connection when the helper or the app says so or is gone, at any
 /// time: while the start is awaited, before the connection and during it.
-private final class Brake: @unchecked Sendable {
+final class Brake: @unchecked Sendable {
     private let lock = NSLock()
     private let channel: Int32
     private var isPulled = false
@@ -177,13 +177,14 @@ private final class Brake: @unchecked Sendable {
 
 /// Turns the connection's events into the helper's. Only the connection's
 /// thread uses it.
-private final class Voice {
+final class Voice {
     private enum Phase { case comingUp, up, reconnecting }
 
     private let socket: Int32
     private let brake: Brake
     private var phase = Phase.comingUp
     private var metadata: EngineNetworkMetadata?
+    private var noted: Set<OpenVPNNote> = []
 
     init(socket: Int32, brake: Brake) {
         self.socket = socket
@@ -202,9 +203,12 @@ private final class Voice {
         case .waiting, .answered: break
         case .network(let report, let protection):
             metadata = report.metadata
-            if report.wantsAllTraffic { try HelperLine.write(.allTraffic, to: socket) }
-            if report.unreadableRoutes > 0 { try HelperLine.write(.unreadableRoute, to: socket) }
-            if report.otherOmissions > 0 { try HelperLine.write(.otherSettingsLeftOut, to: socket) }
+            if report.wantsAllTraffic {
+                try note(.allTraffic)
+                if report.hasOnlyOwnNetworks { try note(.noOtherRoute) }
+            }
+            if report.unreadableRoutes > 0 { try note(.unreadableRoute) }
+            if report.otherOmissions > 0 { try note(.otherSettingsLeftOut) }
             try describe(protection)
         case .protection(let protection): try describe(protection)
         case .connected:
@@ -226,8 +230,15 @@ private final class Voice {
     }
 
     private func describe(_ protection: OpenVPNProtection) throws {
-        if protection.cipher.isCBC { try HelperLine.write(.oldCipher, to: socket) }
-        if protection.unpacksCompression { try HelperLine.write(.compression, to: socket) }
+        if protection.cipher.isCBC { try note(.oldCipher) }
+        if protection.unpacksCompression { try note(.compression) }
+    }
+
+    /// Once for each connection. The helper keeps only the last lines, and one
+    /// that is repeated at every reconnect would push out the others.
+    private func note(_ note: OpenVPNNote) throws {
+        guard noted.insert(note).inserted else { return }
+        try HelperLine.write(note, to: socket)
     }
 }
 

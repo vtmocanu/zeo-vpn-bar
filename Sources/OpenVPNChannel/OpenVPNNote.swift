@@ -4,6 +4,8 @@
 public enum OpenVPNNote: String, CaseIterable, Sendable {
     /// The server wants to carry all traffic. That is not applied.
     case allTraffic = "openvpn: the server asks for all traffic"
+    /// Only beside `allTraffic`: no route but the one to the VPN's own network.
+    case noOtherRoute = "openvpn: the server sends no other route"
     case unreadableRoute = "openvpn: a route of the server could not be read"
     case otherSettingsLeftOut = "openvpn: proxy or WINS settings were left out"
     /// AES-CBC is in use. Old, not broken.

@@ -36,12 +36,10 @@ extension AppModel {
         let notes = details.diagnostics.compactMap { OpenVPNNote(rawValue: $0.rawValue) }
         var notices: [StatusCardDisplay.Notice] = []
         if notes.contains(.allTraffic) {
-            // The runner always reports the VPN's own network as a route.
-            let isAlone = details.metadata.map { $0.ipv4SplitInclude.count <= 1 } ?? false
             notices.append(.init(
                 kind: .warning,
                 text: "This server wants to carry all your traffic. Zeo does not do that yet."
-                    + (isAlone ? " This VPN carries only its own network." : "")))
+                    + (notes.contains(.noOtherRoute) ? " It sends no route but the one to the VPN's own network." : "")))
         }
         // Not which way the traffic goes: that depends on the kind of route.
         if notes.contains(.unreadableRoute) {
