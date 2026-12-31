@@ -17,12 +17,14 @@ public struct NewerCheck: Equatable, Sendable {
     }
 
     /// The same ones, after `old` became `new`: one whose predecessor is gone
-    /// comes after the nearest earlier check that is left.
+    /// comes after the nearest earlier check that is left. In the order in which
+    /// the file then has them.
     static func placed(_ newer: [Self], from old: [CheckDefinition], among new: [CheckDefinition]) -> [Self] {
         let left = Set(new.map(\.id))
-        return newer.map { check in
+        let placed = newer.map { check in
             let before = old.firstIndex { $0.id == check.after }.map { old[...$0] } ?? []
             return Self(id: check.id, scope: check.scope, json: check.json, after: before.last { left.contains($0.id) }?.id)
         }
+        return placed.filter { $0.after == nil } + new.flatMap { known in placed.filter { $0.after == known.id } }
     }
 }

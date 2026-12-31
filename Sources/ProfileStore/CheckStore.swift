@@ -123,19 +123,18 @@ public actor CheckStore {
     }
 
     /// Removes the checks of these VPNs, also those that only a newer version
-    /// can run.
+    /// can run. Looks at the file as it is now, and writes only if it has one.
+    /// A file that cannot be used stays as it is.
     public func removeChecks(of profiles: Set<ProfileID>) throws {
-        try keepChecks { scope in
-            if case .profile(let profile) = scope { !profiles.contains(profile) } else { true }
-        }
-    }
-
-    private func keepChecks(where isKept: (CheckDefinition.Scope) -> Bool) throws {
         let snapshot = snapshot()
         state = Self.state(of: snapshot)
-        guard case .ready(let old, let newer) = state else { throw CheckStoreError.unavailable }
-        let checks = old.filter { isKept($0.scope) }
-        try write(checks, NewerCheck.placed(newer.filter { isKept($0.scope) }, from: old, among: checks), over: snapshot)
+        guard case .ready(let old, let newer) = state else { return }
+        func isKept(_ scope: CheckDefinition.Scope) -> Bool {
+            if case .profile(let profile) = scope { !profiles.contains(profile) } else { true }
+        }
+        let checks = old.filter { isKept($0.scope) }, others = newer.filter { isKept($0.scope) }
+        guard checks.count < old.count || others.count < newer.count else { return }
+        try write(checks, NewerCheck.placed(others, from: old, among: checks), over: snapshot)
     }
 
     // MARK: Restoring profiles
@@ -234,6 +233,9 @@ extension ProfileStorePaths {
 /// ``newestNeeds``. It is kept as a ``NewerCheck``, and the others run. So whoever
 /// adds a kind of check or a field raises that number, and writes it into those
 /// checks only. A check without such a mark that is not understood is damage.
+/// If a version that reads file version 5 but not "needs" was ever installed,
+/// the first version that writes "needs" also raises the file to version 6: the
+/// other one would call the file damaged and offer to start over.
 enum CheckFile {
     private static let versions = 1...5
     /// The highest "needs" that this version can run. 5 stands for everything up
