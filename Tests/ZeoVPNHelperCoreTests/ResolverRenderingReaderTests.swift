@@ -1,6 +1,7 @@
 #if ZEOVPN_ROUTE_SLICE
 import Darwin
 import Foundation
+import TestFolders
 import Testing
 @testable import ZeoVPNHelperCore
 
@@ -34,7 +35,7 @@ struct ResolverRenderingReaderTests {
         func file(_ name: String) -> String { directory.appendingPathComponent(name).path }
 
         init(_ body: (Script) -> String) throws {
-            directory = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-render-\(UUID().uuidString)")
+            directory = TestFolders.run.appendingPathComponent("zeo-render-\(UUID().uuidString)")
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
             try ("#!/bin/sh\n" + body(self) + "\n").write(toFile: path, atomically: false, encoding: .utf8)
             guard chmod(path, 0o755) == 0 else { throw POSIXError(.EPERM) }

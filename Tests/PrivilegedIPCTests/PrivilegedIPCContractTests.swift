@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import TestFolders
 import Testing
 import VPNCore
 @testable import PrivilegedIPC
@@ -10,11 +11,11 @@ private let canonicalUUID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 func wireContractFreezesEnvelopeAndLimits() {
     #expect(PrivilegedIPCWireContract.wireEnvelopeVersion == 1)
     #expect(PrivilegedIPCWireContract.negotiationProtocolVersion == 0)
-    // A route-slice build also offers the provisional slice version (0x7F08
-    // since M4 leaves out routes); a normal build offers exactly v1 and v2.
+    // A route-slice build also offers the provisional slice version (0x7F0C
+    // since the app can approve a VPN's names); a normal build offers exactly v1 and v2.
     #if ZEOVPN_ROUTE_SLICE
-    #expect(PrivilegedIPCWireContract.routeSliceProtocolVersion == 0x7F08)
-    #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2, 0x7F08])
+    #expect(PrivilegedIPCWireContract.routeSliceProtocolVersion == 0x7F0C)
+    #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2, 0x7F0C])
     #else
     #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2])
     #endif
@@ -72,6 +73,10 @@ func operationAndErrorAllowlistsAreExact() {
         "engine.start",
         "engine.status",
         "engine.stop",
+        "engine.reconnect",
+        "dns.approval",
+        "dns.approve",
+        "dns.withdraw",
         "error",
     ])
     #expect(!PrivilegedIPCOperation.error.isRequestOperation)
@@ -87,6 +92,10 @@ func operationAndErrorAllowlistsAreExact() {
         "engine.start",
         "engine.status",
         "engine.stop",
+        "engine.reconnect",
+        "dns.approval",
+        "dns.approve",
+        "dns.withdraw",
     ])
     #expect(PrivilegedIPCErrorCode.allCases.map(\.rawValue) == [
         "invalidRequest",
@@ -376,7 +385,7 @@ func helperRequirementKeepsItsFixedIdentifier() {
 @Test
 func bundleRequirementLoaderUsesValidatedInfoValues() throws {
     let fixtureTeamID = "ABCDE12345"
-    let bundleURL = FileManager.default.temporaryDirectory
+    let bundleURL = TestFolders.run
         .appendingPathComponent(UUID().uuidString)
         .appendingPathExtension("bundle")
     let contentsURL = bundleURL.appendingPathComponent("Contents")

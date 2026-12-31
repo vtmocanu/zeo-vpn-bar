@@ -37,6 +37,84 @@ private final class Signals: @unchecked Sendable {
     #expect(signals.abandoned.wait(timeout: .now() + 2) == .timedOut)
 }
 
+@Test func aRescueRunsOnceAndASecondLimitThenExpires() {
+    let signals = Signals(), rescued = DispatchSemaphore(value: 0)
+    let watchdog = StallWatchdog(limit: .milliseconds(400), grace: .milliseconds(50), rescue: { if $0() { rescued.signal() } },
+                                 interrupt: { signals.interrupted.signal() }, abandon: { signals.abandoned.signal() })
+    let started = DispatchTime.now()
+    watchdog.arm()
+    #expect(rescued.wait(timeout: .now() + 10) == .success)
+    #expect(!watchdog.expired)
+    // A retry after the rescue neither extends the limit nor gives another one.
+    watchdog.arm()
+    #expect(signals.interrupted.wait(timeout: .now() + 10) == .success)
+    #expect(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds >= 750_000_000)
+    #expect(watchdog.expired && rescued.wait(timeout: .now() + 0.5) == .timedOut)
+    #expect(signals.abandoned.wait(timeout: .now() + 10) == .success)
+}
+
+@Test func aConfirmedReconnectAfterTheRescueEndsTheLimitAndTheNextOneHasItsOwnRescue() {
+    let signals = Signals(), rescued = DispatchSemaphore(value: 0)
+    let watchdog = StallWatchdog(limit: .milliseconds(300), grace: .milliseconds(50), rescue: { if $0() { rescued.signal() } },
+                                 interrupt: { signals.interrupted.signal() }, abandon: { signals.abandoned.signal() })
+    for _ in 0..<2 {
+        watchdog.arm()
+        #expect(rescued.wait(timeout: .now() + 10) == .success)
+        watchdog.disarm()
+    }
+    #expect(signals.interrupted.wait(timeout: .now() + 1) == .timedOut && !watchdog.expired)
+}
+
+/// The rescue acted, then the reconnect was confirmed, then the loop ended
+/// because of the rescue: the reconnect it starts with has a limit and no
+/// rescue. Without the confirmation the running limit is not extended.
+@Test(arguments: [true, false]) func theLoopAfterARescueHasALimitAndNoSecondRescue(confirmed: Bool) {
+    let signals = Signals(), rescued = DispatchSemaphore(value: 0)
+    let watchdog = StallWatchdog(limit: .milliseconds(500), grace: .milliseconds(50), rescue: { if $0() { rescued.signal() } },
+                                 interrupt: { signals.interrupted.signal() }, abandon: { signals.abandoned.signal() })
+    let started = DispatchTime.now()
+    watchdog.arm()
+    #expect(rescued.wait(timeout: .now() + 10) == .success)
+    if confirmed { watchdog.disarm() }
+    #expect(signals.interrupted.wait(timeout: started + 0.8) == .timedOut)
+    watchdog.armAfterRescue()
+    #expect(signals.interrupted.wait(timeout: .now() + 10) == .success)
+    let took = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1e9
+    #expect(confirmed ? took >= 1.25 : took < 1.25, "took \(took)")
+    #expect(watchdog.expired && rescued.wait(timeout: .now()) == .timedOut)
+}
+
+@Test func aRescueThatBlocksDoesNotHoldUpTheLimit() {
+    let signals = Signals(), entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+    let watchdog = StallWatchdog(limit: .milliseconds(100), grace: .milliseconds(50), rescue: { _ in entered.signal(); release.wait() },
+                                 interrupt: { signals.interrupted.signal() }, abandon: { signals.abandoned.signal() })
+    defer { release.signal() }
+    watchdog.arm()
+    #expect(entered.wait(timeout: .now() + 10) == .success)
+    #expect(signals.interrupted.wait(timeout: .now() + 10) == .success)
+}
+
+/// The reconnect is confirmed after the limit, but before the rescue acts:
+/// the rescue is told no, also when the next reconnect already runs.
+@Test(arguments: [false, true]) func aLateRescueNeverActsOnAnotherReconnect(nextRuns: Bool) {
+    let signals = Signals(), entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+    let answered = DispatchSemaphore(value: 0), acted = DispatchSemaphore(value: 0)
+    let watchdog = StallWatchdog(limit: .milliseconds(200), grace: .milliseconds(50), rescue: { stillDue in
+        entered.signal(); release.wait()
+        if stillDue() { acted.signal() }
+        answered.signal()
+    }, interrupt: { signals.interrupted.signal() }, abandon: { signals.abandoned.signal() })
+    watchdog.arm()
+    #expect(entered.wait(timeout: .now() + 10) == .success)
+    watchdog.disarm()
+    if nextRuns { watchdog.arm() }
+    release.signal()
+    #expect(answered.wait(timeout: .now() + 10) == .success)
+    #expect(acted.wait(timeout: .now()) == .timedOut)
+    watchdog.finish()
+    release.signal()
+}
+
 @Test(arguments: [true, false]) func aSettledOrFinishedSessionNeverExpires(finishes: Bool) {
     let signals = Signals(), watchdog = signals.watchdog(limit: 500)
     watchdog.arm()

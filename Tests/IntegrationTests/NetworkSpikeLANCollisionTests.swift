@@ -328,6 +328,36 @@ struct NetworkSpikeLANCollisionTests {
         #expect(selection.online == [.matchDomainsNoSearch])
     }
 
+    @Test("the explicit search case publishes the product's value plus one search domain below its match domain, as a lane-only batch")
+    func explicitSearch() throws {
+        let searching = try NetworkSpikeSelectionPlan.searching(), nested = try NetworkSpikeSelectionPlan.nested()
+        var expected = try NetworkSpikeDNSConfiguration(productShape: true).dictionary(nonce: nonce)
+        #expect(expected["SearchDomains"] == nil)
+        expected["SearchDomains"] = ["lab." + nonce.label + ".a.test"]
+        #expect(NSDictionary(dictionary: searching.dictionary(nonce: nonce)).isEqual(to: expected))
+        #expect(searching.searchDomain(nonce: nonce) == nested.domain(nonce: nonce) && searching.server != nested.server)
+        #expect(throws: NetworkSpikeOwnershipError.bounds) { try NetworkSpikeDNSConfiguration(search: .nested) }
+        #expect(NetworkSpikeCase.explicitSearch.measurement == .resolverSelection)
+        #expect(NetworkSpikePlan.methods(for: .explicitSearch) == [.getaddrinfo, .dscacheutil, .multiResolver])
+        let selection = try NetworkSpikeBatchSelection(arguments: ["--batches", "explicit-search", "--online-preflight-confirmed"])
+        #expect(selection.online == [.explicitSearch])
+        // A control that failed leaves a later answer inconclusive, a good one too.
+        for outcome in [NetworkSpikeLookupOutcome.firstAnswer, .secondAnswer, .noSuchHost] {
+            func grade(_ prerequisites: Bool) -> NetworkSpikeDisposition {
+                NetworkSpikeInterpretation.disposition(outcome: outcome, receipts: 1, matched: 0, prerequisites: prerequisites, captureCovered: false, requiresCoverage: false)
+            }
+            #expect(grade(false) == .inconclusive && grade(true) == .observed)
+        }
+        // The fixture answers a name outside once a search domain is added to it.
+        let outside = nonce.label + ".unmatched.a.test." + (searching.searchDomain(nonce: nonce) ?? "")
+        let wire: [UInt8] = [0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0] + outside.split(separator: ".").flatMap { [UInt8($0.utf8.count)] + Array($0.utf8) } + [0, 0, 1, 0, 1]
+        let question = try NetworkSpikeDNS.question(Data(wire))
+        #expect(question.matches(nonce: nonce, zone: .a))
+        // The two names outside differ only in the dot that rules out a search.
+        func asked(_ name: NetworkSpikeLookupName) throws -> NetworkSpikeLookupRequest { try .init(owner: nonce, query: nonce, name: name, method: .getaddrinfo) }
+        #expect(try asked(.unmatched).queryName == asked(.unmatchedRelative).queryName + "." && asked(.unmatched).hostname == asked(.unmatchedRelative).hostname)
+    }
+
     // MARK: Measurement 7c
 
     @Test("the split batch runs both controls first, then unsplit and split tunnel prefixes against an equal LAN")

@@ -7,6 +7,18 @@ import VPNRuntime
 enum PromptIdentity: Hashable, Sendable {
     case credentials(ProfileID, AttemptID)
     case challenge(ProfileID, AttemptID, ChallengePromptID)
+
+    var profileID: ProfileID {
+        switch self {
+        case .credentials(let profileID, _), .challenge(let profileID, _, _): return profileID
+        }
+    }
+
+    var attemptID: AttemptID {
+        switch self {
+        case .credentials(_, let attemptID), .challenge(_, let attemptID, _): return attemptID
+        }
+    }
 }
 
 /// What one surface shows for its open prompt, without the typed text: that
@@ -78,6 +90,12 @@ final class PromptSession {
         result.slots[slot] = message
     }
 
+    /// Shows why Cancel did not work, unless `key` is no longer what is shown.
+    func refuseCancel(_ key: Key?, _ message: UIMessage) {
+        guard let key, key == self.key else { return }
+        result.refusal = message
+    }
+
     /// Whether a submission has not reported back yet.
     var isSubmitting: Bool { pending != nil }
 
@@ -109,7 +127,8 @@ final class PromptSession {
 
     /// Starts a submission from what `key` showed; nil if that is gone, which
     /// the notice then says, or if another one is under way. The popover submits all its fields, so all are
-    /// emptied. The window submits one slot and keeps what is typed for others.
+    /// emptied. The window submits one slot and keeps what is typed for others;
+    /// the answers to a server's question are all taken before.
     func begin(_ key: Key) -> Submission? {
         guard accepts(key) else {
             if key.identity != identity {

@@ -124,6 +124,53 @@ struct DNSPilotGrantTests {
         }
     }
 
+    @Test("names of the profile: approved apart from the gateway's, covered by an added name too, and published only while asked for")
+    func profileNames() throws {
+        func asking(_ names: [String], domains: [String] = ["corp.example", "lab.example"]) throws -> DNSPilotSubject {
+            let base = try subject(domains: domains)
+            return try #require(DNSPilotSubject(profileID: base.profileID, endpoint: base.endpoint, serverPin: base.serverPin, servers: base.servers,
+                                                domains: base.domains, profileDomains: names.map(domain)))
+        }
+        func names(_ grant: DNSPilotGrant, _ asked: DNSPilotSubject) -> [String]? { grant.extraDomains(for: asked, uid: 501)?.map(\.rawValue) }
+        let approved = try grant(entries: [asking(["one.example", "two.example"])])
+        #expect(try DNSPilotGrant.parse(approved.encoded(), now: now) == approved)
+        #expect(try names(approved, asking(["two.example", "one.example"])) == ["two.example", "one.example"])
+        // One taken out of the profile is not published any more, a new one waits for an approval.
+        #expect(try names(approved, asking(["two.example"])) == ["two.example"] && names(approved, asking([])) == [])
+        #expect(try approved.decision(for: asking(["one.example", "new.example"]), uid: 501) == .changed)
+        #expect(try names(approved, asking(["new.example", "one.example"])) == ["one.example"])
+        // Neither list stands in for the other, although the names together are the same.
+        #expect(try approved.decision(for: asking(["two.example"], domains: ["corp.example", "lab.example", "one.example"]), uid: 501) == .changed)
+        #expect(try names(approved, asking(["two.example"], domains: ["corp.example", "lab.example", "one.example"])) == nil)
+        #expect(try grant(entries: [asking([], domains: ["corp.example", "one.example"])])
+            .decision(for: asking(["one.example"], domains: ["corp.example"]), uid: 501) == .changed)
+        // The approval's own names cover the profile's and are published without it.
+        let own = try grant(entries: [#require(asking([]).adding([domain("one.example"), domain("two.example")]))])
+        #expect(try names(own, asking(["two.example"])) == ["two.example", "one.example"] && names(own, asking([])) == ["one.example", "two.example"])
+        // In both lists: once on the wire, and it stays when the profile drops it.
+        let both = try grant(entries: [#require(asking(["one.example", "two.example"]).adding([domain("one.example")]))])
+        #expect(both.entries[0].allDomains.map(\.rawValue) == ["corp.example", "lab.example", "one.example", "two.example"])
+        #expect(try DNSPilotGrant.parse(both.encoded(), now: now) == both)
+        #expect(try names(both, asking(["one.example", "two.example"])) == ["one.example", "two.example"] && names(both, asking([])) == ["one.example"])
+        // Names of the approval alone are nothing that a connection asks for.
+        let base = try subject()
+        #expect(DNSPilotSubject(profileID: base.profileID, endpoint: base.endpoint, serverPin: base.serverPin, servers: base.servers,
+                                domains: [], extraDomains: [domain("one.example")]) == nil)
+        // A gateway that names nothing itself.
+        #expect(try names(grant(entries: [asking(["one.example"], domains: [])]), asking(["one.example"], domains: [])) == ["one.example"])
+        #expect(try names(grant(entries: [asking(["one.example"], domains: [])]), asking(["two.example"], domains: [])) == nil)
+        // A connection's proposal carries them, in its own member.
+        let proposal = try #require(DNSPilotProposal(uid: 501, proposedAt: now, subject: asking(["one.example"])))
+        #expect(try DNSPilotProposal.parse(proposal.encoded()) == proposal)
+        for value in [[String](), ["One.example"], ["corp.example"], ["example"], ["one.example", "one.example"]] {
+            #expect(try refusal { root in
+                var entries = root["entries"] as? [[String: Any]] ?? []
+                entries[0]["profileDomains"] = value
+                root["entries"] = entries
+            } == .invalidEntry)
+        }
+    }
+
     @Test("domains overlap when equal or nested on a label boundary")
     func overlap() {
         #expect(DNSDomainOverlap.overlaps(domain("lab.example"), domain("lab.example")))
@@ -139,25 +186,74 @@ struct DNSPilotGrantTests {
         let wanted = DNSAuthorization.Subject(profileID: base.profileID, endpoint: base.endpoint, pin: base.serverPin,
                                               servers: base.servers, domains: base.domains)
         let grant = try grant()
-        #expect(DNSAuthorization.bind(.active(grant), uid: nil, subject: wanted, now: now, at: instant) == nil)
-        #expect(DNSAuthorization.bind(.active(grant), uid: 502, subject: wanted, now: now, at: instant) == nil)
-        #expect(DNSAuthorization.bind(PilotGrantRead.absent, uid: 501, subject: wanted, now: now, at: instant) == nil)
-        let bound = try #require(DNSAuthorization.bind(.active(grant), uid: 501, subject: wanted, now: now, at: instant))
-        #expect(bound.isPilot && bound.unusedPartners.isEmpty && bound.holds(.active(grant), now: now + 1, at: instant))
-        #expect(!bound.holds(.active(grant), now: now + 600, at: instant))
-        #expect(!bound.holds(.active(grant), now: now, at: instant.advanced(by: .seconds(600))))
-        #expect(!bound.holds(PilotGrantRead.absent, now: now, at: instant) && !bound.holds(FixtureActivationRead.absent, now: now, at: instant))
+        #expect(DNSAuthorization.bind(.init(grant: .active(grant)), uid: nil, subject: wanted, now: now, at: instant) == nil)
+        #expect(DNSAuthorization.bind(.init(grant: .active(grant)), uid: 502, subject: wanted, now: now, at: instant) == nil)
+        #expect(DNSAuthorization.bind(.init(grant: .absent), uid: 501, subject: wanted, now: now, at: instant) == nil)
+        let bound = try #require(DNSAuthorization.bind(.init(grant: .active(grant)), uid: 501, subject: wanted, now: now, at: instant))
+        #expect(bound.isPilot && bound.unusedPartners.isEmpty && bound.stands(.active(grant), now: now + 1, at: instant))
+        #expect(!bound.stands(.active(grant), now: now + 600, at: instant))
+        #expect(!bound.stands(.active(grant), now: now, at: instant.advanced(by: .seconds(600))))
+        #expect(!bound.stands(.absent, now: now, at: instant) && !bound.holds(FixtureActivationRead.absent, now: now, at: instant))
         // The added names are bound with the grant.
         let added = try #require(base.adding([domain("extra.example")]))
         let extended = try self.replacement(id: grantID, entries: [added])
-        let wider = try #require(DNSAuthorization.bind(.active(extended), uid: 501, subject: wanted, now: now, at: instant))
-        #expect(bound.publishedDomains == base.domains && wider.publishedDomains == base.domains + [domain("extra.example")])
-        #expect(wider.holds(.active(extended), now: now, at: instant) && !wider.holds(.active(grant), now: now, at: instant))
-        #expect(!bound.holds(.active(extended), now: now, at: instant))
+        let wider = try #require(DNSAuthorization.bind(.init(grant: .active(extended)), uid: 501, subject: wanted, now: now, at: instant))
+        #expect(bound.approvedDomains == base.domains && wider.approvedDomains == base.domains + [domain("extra.example")])
+        #expect(wider.stands(.active(extended), now: now, at: instant) && !wider.stands(.active(grant), now: now, at: instant))
+        #expect(!bound.stands(.active(extended), now: now, at: instant))
         let replacement = try self.replacement()
-        #expect(!bound.holds(.active(replacement), now: now, at: instant))
+        #expect(!bound.stands(.active(replacement), now: now, at: instant))
+    }
+
+    @Test("a yes in the app: it counts alone, covers what is in place without an end, and never takes a name from the running connection")
+    func userDecision() throws {
+        let base = try subject(), other = domain("added.example")
+        func wanted(_ own: [DNSDomain]) -> DNSAuthorization.Subject {
+            .init(profileID: base.profileID, endpoint: base.endpoint, pin: base.serverPin, servers: base.servers, domains: base.domains, profileDomains: own)
+        }
+        func approvals(_ decision: DNSApproval.Decision, grant: PilotGrantRead) throws -> DNSApprovals {
+            .init(user: .decided(try #require(DNSApproval(uid: 501, profileID: base.profileID, decidedAt: now, decision: decision))), grant: grant)
+        }
+        func approved(_ own: [DNSDomain]) throws -> DNSApproval.Decision {
+            let subject = try #require(wanted(own).pilotSubject)
+            return .approved([try #require(DNSApproval.Yes(subject, gateways: #require(ProfileGateways(endpoints: [subject.endpoint], keys: [subject.serverPin])), approvedAt: now))])
+        }
+        let grant = PilotGrantRead.active(try grant())
+        // Without an end, and only for the user it is for.
+        let yes = try approvals(approved([other]), grant: .notArmed)
+        let bound = try #require(DNSAuthorization.bind(yes, uid: 501, subject: wanted([other]), now: now, at: instant))
+        #expect(bound.isPilot && bound.expiresAt == nil && bound.unapprovedDomains.isEmpty)
+        #expect(bound.current(yes, now: .max, at: instant.advanced(by: .seconds(1 << 30))) == bound)
+        #expect(DNSAuthorization.bind(yes, uid: nil, subject: wanted([other]), now: now, at: instant) == nil)
+        // A grant that would fit does not stand in for it.
+        for read in [try approvals(.takenBack, grant: grant), DNSApprovals(user: .unreadable, grant: grant)] {
+            #expect(DNSAuthorization.bind(read, uid: 501, subject: wanted([]), now: now, at: instant) == nil)
+            #expect(bound.current(read, now: now, at: instant) == nil)
+        }
+        // Its record gone: nothing stands, also with a grant that fits.
+        #expect(bound.current(.init(grant: grant), now: now, at: instant) == nil)
+        // It takes over from the grant and its end.
+        let earlier = try #require(DNSAuthorization.bind(.init(grant: grant), uid: 501, subject: wanted([]), now: now, at: instant))
+        let moved = try #require(earlier.current(try approvals(approved([]), grant: grant), now: now, at: instant))
+        #expect(moved.expiresAt == nil && moved.expiryInstant == nil && moved.approvedDomains == earlier.approvedDomains && moved.isPilot)
+        #expect(earlier.current(try approvals(approved([]), grant: .absent), now: now + 10_000, at: instant.advanced(by: .seconds(10_000))) == moved)
+        // Taking back ends the grant's publication too.
+        #expect(earlier.current(try approvals(.takenBack, grant: grant), now: now, at: instant) == nil)
+        // The grant had a name of its own that the yes does not have: it
+        // stays until the grant ends.
+        let wide = PilotGrantRead.active(try replacement(entries: [try #require(base.adding([other]))]))
+        let wider = try #require(DNSAuthorization.bind(.init(grant: wide), uid: 501, subject: wanted([]), now: now, at: instant))
+        let less = try approvals(approved([]), grant: wide)
+        #expect(wider.current(less, now: now, at: instant) == wider)
+        #expect(wider.current(less, now: now + 600, at: instant) == nil)
     }
 
     private func replacement(id: UUID = UUID(), entries: [DNSPilotSubject]? = nil) throws -> DNSPilotGrant { try grant(id: id, entries: entries) }
+}
+
+private extension DNSAuthorization {
+    func stands(_ grant: PilotGrantRead, now: Int64, at instant: ContinuousClock.Instant) -> Bool {
+        current(DNSApprovals(grant: grant), now: now, at: instant) == self
+    }
 }
 #endif

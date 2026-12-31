@@ -42,7 +42,7 @@ struct CrossLeaseLegacyCase: CustomTestStringConvertible, Sendable {
     func inputs() throws -> (single: RouteSlicePlan.Input, cross: RouteSlicePlan.Input) {
         let lease = F.Lease.number(1, gateway: gateway)
         var single = RouteSlicePlan.Input(
-            leaseID: lease.id, metadata: try F.metadata(lease, push), leftOutRoutes: push.leftOut.map(F.prefix),
+            leaseID: lease.id, metadata: try F.metadata(lease, push), leftOutRoutes: push.leftOut.map(F.prefix), addedRoutes: push.added.map(F.prefix),
             tunnelIndex: lease.tunnel, helperTunnelInterfaces: [lease.tunnel],
             helperTunnelHosts: [lease.hostV4, lease.hostV6], localNetworks: lans.map(F.prefix), systemResolvers: resolvers.map(F.address),
             kernelRoutes: rows, journaledProtections: [])

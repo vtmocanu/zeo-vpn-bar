@@ -29,6 +29,7 @@ actor OpenConnectSession: EngineSession {
     private var polling: Task<Void, Never>?
     private var lastStatus: EngineStatusResult?
     private var helperDiagnostics: [EngineDiagnosticLine] = []
+    private var helperDiagnosticsAppended: UInt64?
     private var lastPublishedDiagnostics = EngineDiagnostics.empty
     private var diagnostics: [EngineDiagnosticLine] = []
     /// Every app-side line appended this attempt, retained or not.
@@ -52,6 +53,10 @@ actor OpenConnectSession: EngineSession {
     private static let invalidPKCS12Line = rejectionLine("invalidPKCS12")
     private static let disallowedIdentityLine = rejectionLine("clientIdentityNotAllowed")
     private static let invalidExcludedRoutesLine = rejectionLine("invalidExcludedRoutes")
+    private static let invalidIncludedRoutesLine = rejectionLine("invalidIncludedRoutes")
+    private static let invalidExtraDomainsLine = rejectionLine("invalidExtraDomains")
+    private static let invalidDNSServersLine = rejectionLine("invalidDNSServers")
+    private static let invalidGatewaysLine = rejectionLine("invalidGateways")
 
     private static func rejectionLine(_ caseName: String) -> EngineDiagnosticLine? {
         EngineDiagnosticLine(rawValue: "auth result rejected: " + caseName)
@@ -64,6 +69,10 @@ actor OpenConnectSession: EngineSession {
         case .invalidPKCS12: invalidPKCS12Line
         case .clientIdentityNotAllowed: disallowedIdentityLine
         case .invalidExcludedRoutes: invalidExcludedRoutesLine
+        case .invalidIncludedRoutes: invalidIncludedRoutesLine
+        case .invalidExtraDomains: invalidExtraDomainsLine
+        case .invalidDNSServers: invalidDNSServersLine
+        case .invalidGateways: invalidGatewaysLine
         }
     }
 
@@ -170,16 +179,22 @@ actor OpenConnectSession: EngineSession {
                         let passphrase = try Self.copyCredential(credentials, slot: OpenConnectAdapter.certificatePassphrase, maximum: 1_024)
                         identity = try EngineClientIdentity(passphrase: passphrase, pkcs12: pkcs12)
                     } else { identity = nil }
-                    // Only a route-slice helper applies routes, so only it
-                    // is told which ones the user leaves out.
+                    // Only a route-slice helper applies routes and DNS, so
+                    // only it is told what the user changed about them.
                     #if ZEOVPN_ROUTE_SLICE
                     let excludedRoutes = profile.networkPolicyExtension?.excludedRoutes ?? []
+                    let includedRoutes = profile.networkPolicyExtension?.includedRoutes ?? []
+                    let extraDomains = profile.networkPolicyExtension?.extraDomains ?? []
+                    let dnsServers = profile.networkPolicyExtension?.dnsServers ?? []
+                    let gateways = ProfileGateways(endpoints: profile.endpoints, keys: settings.serverPins)
                     #else
-                    let excludedRoutes: [IPPrefix] = []
+                    let excludedRoutes: [IPPrefix] = [], includedRoutes: [IPPrefix] = [], extraDomains: [DNSDomain] = []
+                    let dnsServers: [IPAddressLiteral] = [], gateways: ProfileGateways? = nil
                     #endif
                     let parameters = try EngineStartParameters(
                         engineProtocol: settings.engineProtocol, connectURL: connectURL, gatewayAddress: gateway,
-                        serverPin: pin, cookie: cookie, clientIdentity: identity, excludedRoutes: excludedRoutes
+                        serverPin: pin, cookie: cookie, clientIdentity: identity, excludedRoutes: excludedRoutes,
+                        includedRoutes: includedRoutes, extraDomains: extraDomains, dnsServers: dnsServers, gateways: gateways
                     )
                     guard !stopping else { return }
                     #if ZEOVPN_ROUTE_SLICE
@@ -272,6 +287,16 @@ actor OpenConnectSession: EngineSession {
         output.finish()
     }
 
+    func reconnect() async -> Bool {
+        guard engineStarted, !stopping, case .success(.requested) = await lease.reconnect() else { return false }
+        return true
+    }
+
+    func approveNames(_ digest: DNSProposalDigest) async -> EngineCallOutcome<DNSApproveResult> {
+        guard engineStarted, !stopping else { return .leaseReleased }
+        return await lease.approveNames(digest)
+    }
+
     private func stopEngine() async {
         guard engineStarted else { return }
         if let engineStop { await engineStop.value; return }
@@ -315,6 +340,8 @@ actor OpenConnectSession: EngineSession {
             case .success(let status):
                 guard !stopping else { return }
                 helperDiagnostics = status.diagnostics
+                // At its highest value the count stands still and says nothing.
+                helperDiagnosticsAppended = status.diagnosticsAppended.flatMap { $0 < EngineWireLimits.diagnosticsMaximumCount ? $0 : nil }
                 publishDiagnostics()
                 #if ZEOVPN_ROUTE_SLICE
                 // Before any state event, so the details are complete before
@@ -362,7 +389,8 @@ actor OpenConnectSession: EngineSession {
         // The count is part of the comparison: a repeated line that leaves
         // both windows unchanged is still a new line.
         let snapshot = EngineDiagnostics(
-            localAppended: diagnosticsAppended, localWindow: diagnostics, helperWindow: helperDiagnostics
+            localAppended: diagnosticsAppended, localWindow: diagnostics,
+            helperAppended: helperDiagnosticsAppended, helperWindow: helperDiagnostics
         )
         guard snapshot != lastPublishedDiagnostics else { return }
         lastPublishedDiagnostics = snapshot

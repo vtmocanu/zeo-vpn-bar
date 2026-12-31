@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import RunnerTrust
+import TestFolders
 
 /// Universal (arm64 and x86_64) C children built with clang and signed ad hoc
 /// with codesign, so the verifier is tested against real code signatures
@@ -36,7 +37,7 @@ final class RunnerChildFixture: Sendable {
     let entitledIdentity: RunnerCodeIdentity
 
     private init() throws {
-        let base = FileManager.default.temporaryDirectory
+        let base = TestFolders.run
             .appendingPathComponent("zeo-runner-trust-\(UUID().uuidString.lowercased())")
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: false)
         guard let resolved = realpath(base.path, nil) else { throw FixtureError.toolFailed("realpath") }
@@ -131,6 +132,8 @@ final class RunnerChildFixture: Sendable {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: tool)
         task.arguments = arguments
+        // clang leaves an empty folder there for each build for two architectures.
+        task.environment = ProcessInfo.processInfo.environment.merging(["TMPDIR": TestFolders.run.path]) { $1 }
         let output = Pipe()
         task.standardOutput = output
         task.standardError = output

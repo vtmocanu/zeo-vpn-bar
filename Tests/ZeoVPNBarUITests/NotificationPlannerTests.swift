@@ -294,6 +294,22 @@ struct NotificationPlannerTests {
         #expect(rig.shown.isEmpty)
     }
 
+    @Test("a frozen connection that was renewed is told, also one that the user made, but not an older one or one in view")
+    func rescued() {
+        var rig = Rig()
+        let attempt = AttemptID()
+        rig.state(.connecting(attempt))
+        rig.state(.connected(attempt))
+        rig.apply(rig.planner.connectionRescued(rig.id, AttemptID(), visible: .init()))
+        rig.apply(rig.planner.connectionRescued(rig.id, attempt, visible: .init(connectedProfile: rig.id)))
+        #expect(rig.posts == 0)
+        rig.apply(rig.planner.connectionRescued(rig.id, attempt, visible: .init()))
+        rig.apply(rig.planner.connectionRescued(rig.id, attempt, visible: .init()))
+        #expect(rig.titles == ["A VPN reconnected"] && rig.posts == 2)
+        rig.state(.disconnecting(attempt))
+        #expect(rig.shown.isEmpty)
+    }
+
     @Test("no word about a connection that dropped, was made by the user or with their help, or is in view")
     func notReconnected() {
         var rig = Rig(), attempt = Self.restored(&rig)
@@ -683,6 +699,32 @@ struct NotificationPlannerTests {
         #expect(rig.shown.isEmpty)
     }
 
+    @Test("each range that a local network takes is told once, and the notification goes when none is left")
+    func localRanges() throws {
+        var rig = Rig(settings: .init(showsNames: true))
+        let first = try #require(IPPrefix(rawValue: "198.51.100.0/24")), second = try #require(IPPrefix(rawValue: "203.0.113.0/24"))
+        rig.state(.connected(AttemptID()))
+        rig.apply(rig.planner.localRangesChanged(rig.id, []))
+        #expect(rig.posts == 0)
+        rig.apply(rig.planner.localRangesChanged(rig.id, [first]))
+        rig.apply(rig.planner.localRangesChanged(rig.id, [first]))
+        #expect(rig.titles == ["Part of Work VPN may go outside it"] && rig.posts == 1)
+        rig.apply(rig.planner.localRangesChanged(rig.id, [first, second]))
+        #expect(rig.shown.count == 1 && rig.posts == 2)
+        // Fewer is no news, and the reason still holds.
+        rig.apply(rig.planner.localRangesChanged(rig.id, [second]))
+        #expect(rig.shown.count == 1 && rig.posts == 2)
+        let id = try #require(rig.shown.first?.id)
+        let isStillNeeded = rig.planner.isStillNeeded(id, visible: .init(connectedProfile: rig.id))
+        #expect(isStillNeeded)
+        rig.apply(rig.planner.localRangesChanged(rig.id, []))
+        #expect(rig.shown.isEmpty)
+        rig.apply(rig.planner.localRangesChanged(rig.id, [first]))
+        #expect(rig.shown.count == 1 && rig.posts == 3)
+        rig.apply(rig.planner.settingsChanged(.init(ended: false)))
+        #expect(rig.shown.isEmpty)
+    }
+
     @Test("every sentence is one of these")
     func sentences() {
         let all = NotificationText.Reason.allCases.map { reason in
@@ -696,8 +738,10 @@ struct NotificationPlannerTests {
             "A VPN could not connect | Open Zeo VPN Bar for details.",
             "A VPN stays disconnected | Automatic reconnect has stopped. Open Zeo VPN Bar for details.",
             "A VPN reconnected | Automatic reconnect restored the connection.",
+            "A VPN reconnected | Nothing arrived through it any more, so Zeo VPN Bar reconnected it.",
             "A VPN's client certificate expires soon | Open Zeo VPN Bar for details.",
             "A VPN's client certificate expires within 7 days | Open Zeo VPN Bar for details.",
+            "Part of a VPN may go outside it | The reason is a local network with the same addresses. Open Zeo VPN Bar for details.",
         ])
         #expect([1, 2, 16].map { NotificationText(failingChecks: $0).title } == ["A check is failing", "2 checks are failing", "16 checks are failing"])
         #expect(NotificationText(failingChecks: 2).body == "Open Zeo VPN Bar for details.")

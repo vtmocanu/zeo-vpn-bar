@@ -85,7 +85,8 @@ func rootSyntheticJourney(
           routes?.statusSampling != true || (!certificate && routes?.observeExchange != nil) else { throw LaneMessageError.malformedHeader }
     try RootPreflight.check()
     let resources = try RootResources()
-    let files = try RootLaneFiles(identity: invoking)
+    // A failed start can leave its directory, before any clean-up knows of it.
+    let files = try owner.history.withholdingOnError { try RootLaneFiles(identity: invoking) }
     var runtime: RootRuntimeEnvironment?
     var coordinator: LeaseCoordinator?
     var relay: RootAgentRelay?
@@ -112,7 +113,7 @@ func rootSyntheticJourney(
         try stopLaneFixture(fixtureChild, channel: fixtureChannel)
     }
 
-    func cleanup() throws {
+    func cleanUpOnce() throws {
         // The record goes first: a helper still up then revokes its
         // publication. A refused withdrawal is reported; the process, engine,
         // route and interface cleanup below still runs, and the run's files
@@ -131,6 +132,7 @@ func rootSyntheticJourney(
             return coordinator.engineSupervisor.sweep(uid: uid, gid: uid)
         })
     }
+    func cleanup() throws { try owner.history.attempt(cleanUpOnce) }
 
     // The invocation retains this ledger, files, relay and coordinator even
     // when this journey's first cleanup attempt fails.

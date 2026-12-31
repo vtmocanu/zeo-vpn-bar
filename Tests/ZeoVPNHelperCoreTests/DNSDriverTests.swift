@@ -2,6 +2,7 @@
 import Darwin
 import Foundation
 import PrivilegedIPC
+import TestFolders
 import Testing
 import VPNCore
 @testable import ZeoVPNHelperCore
@@ -43,6 +44,13 @@ struct DNSAuthorizationTests {
         #expect(DNSAuthorization.bind(activationRead(domains: ["b.test"]), subject: subject, now: wallNow, at: base) == nil)
         let bound = try #require(DNSAuthorization.bind(activationRead(), subject: subject, now: wallNow, at: base))
         #expect(bound.expiresAt == wallNow + 600 && bound.subject.servers.count == 2 && bound.unusedPartners.count == 2 && !bound.isPilot)
+        // A fixture has one list, so it cannot say whose name one is: the same names with one from the profile never bind.
+        for (domains, own) in [([], ["a.test"]), (["a.test"], ["b.test"])] {
+            var mixed = DNSAuthorization.Subject(profileID: subject.profileID, endpoint: subject.endpoint, pin: subject.pin, servers: subject.servers,
+                                                 domains: domains.map { DNSDomain(rawValue: $0)! })
+            mixed.profileDomains = own.map { DNSDomain(rawValue: $0)! }
+            #expect(DNSAuthorization.bind(activationRead(domains: domains + own), subject: mixed, now: wallNow, at: base) == nil)
+        }
     }
 
     @Test("holds only for the same owner, run, expiry and entry, before the initial expiry")
@@ -196,6 +204,8 @@ struct DNSDriverTests {
         /// The pilot grant as the driver reads it; the authorization is bound
         /// from it when the rig was made with one.
         let pilot: Locked<PilotGrantRead>
+        /// The user's own decision in the app, beside it.
+        let decision = Locked<UserApprovalRead>(.none)
         /// Section entries to refuse (as a timed-out acquisition), first come first refused.
         let sectionRefusals = Locked(0)
         private let reads = Locked<(@Sendable () -> FixtureActivationRead)?>(nil)
@@ -226,7 +236,7 @@ struct DNSDriverTests {
              requiredPaths: DNSDriver.RequiredPaths = .init(), grant: DNSPilotGrant? = nil) throws {
             pilot = Locked(grant.map(PilotGrantRead.active) ?? .notArmed)
             activation = Locked(activationRead(expiresAt: wallNow + expiresIn))
-            directory = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-driver-\(UUID().uuidString)")
+            directory = TestFolders.run.appendingPathComponent("zeo-driver-\(UUID().uuidString)")
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
             let dumpPath = directory.appendingPathComponent("dump").path
             let dump = DNSDriverTests.primary + (render ? "\n" + DNSDriverTests.rendered : "") + "\n" + DNSDriverTests.scoped
@@ -245,7 +255,7 @@ struct DNSDriverTests {
             let sections = self.sections, outsideWrites = self.outsideWrites, inside = Locked(false), onSection = self.onSection
             let wall = self.wall, attemptCurrent = self.attemptCurrent, restartSessions = self.restartSessions
             let onRestartSession = self.onRestartSession, store = self.store, refusals = self.sectionRefusals
-            let table = self.table, pilot = self.pilot
+            let table = self.table, pilot = self.pilot, decision = self.decision
             table.onWrite = { if !inside.value { outsideWrites.set(outsideWrites.value + 1) } }
             session = store.session()
             let lifecycle = ResolverLifecycle(attempt: DNSDriverTests.attempt, tunnelIndex: DNSDriverTests.tunnel, session: session,
@@ -256,7 +266,7 @@ struct DNSDriverTests {
                   case .advanced(.published) = lifecycle.publish(),
                   let authorization = grant == nil
                     ? DNSAuthorization.bind(activation.value, subject: subject, now: wallNow, at: clock.now)
-                    : DNSAuthorization.bind(pilot.value, uid: 501, subject: subject, now: wallNow, at: clock.now)
+                    : DNSAuthorization.bind(.init(grant: pilot.value), uid: 501, subject: subject, now: wallNow, at: clock.now)
             else { throw POSIXError(.EINVAL) }
             driver = DNSDriver(
                 lifecycle: lifecycle, authorization: authorization, tunnelIndex: DNSDriverTests.tunnel, plannedGuards: DNSDriverTests.guards,
@@ -265,7 +275,7 @@ struct DNSDriverTests {
                     ? ResolverRenderingReader(executable: scriptPath, now: { clock.now }, signal: { _, _ in 0 }, reapGrace: .milliseconds(50))
                     : ResolverRenderingReader(executable: scriptPath, now: { clock.now }),
                 dependencies: .init(now: { clock.now }, wallNow: { wall.value }, readActivation: { reads.value?() ?? activation.value },
-                                    readPilotGrant: { pilot.value },
+                                    readApprovals: { .init(user: decision.value, grant: pilot.value) },
                                     routes: routes, guardTable: table, inSection: { work in
                                         // One step: a test's reset must not be overwritten.
                                         if refusals.update({ count in
@@ -364,6 +374,35 @@ struct DNSDriverTests {
         #expect(rig.driver.snapshot.diagnosis?.failure == .activationRevoked)
         #expect(rig.table.rows == guards && !guards.isEmpty && rig.store.keys.count == 1)
         rig.sectionRefusals.set(0)
+        #expect(rig.await { rig.driver.label == .dnsFailed && rig.driver.lifecycle.state == .dnsFailed(.activationRevoked) })
+        #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
+    }
+
+    @Test("a yes in the app takes over from the grant at once and outlives it; taking it back withdraws without waiting for the next check")
+    func approvalTakesOver() throws {
+        let entry = try #require(subject.pilotSubject)
+        let grant = try #require(DNSPilotGrant(id: UUID(), uid: 501, issuedAt: wallNow - 1, expiresAt: wallNow + 600, entries: [entry]))
+        func decided(_ decision: DNSApproval.Decision) throws -> UserApprovalRead {
+            .decided(try #require(DNSApproval(uid: 501, profileID: subject.profileID, decidedAt: wallNow, decision: decision)))
+        }
+        let rig = try Rig(grant: grant)
+        rig.start()
+        #expect(rig.await { rig.driver.label == .dnsConfigured })
+        rig.decision.set(try decided(.approved([#require(DNSApproval.Yes(entry, gateways: #require(ProfileGateways(endpoints: [entry.endpoint], keys: [entry.serverPin])), approvedAt: wallNow))])))
+        rig.driver.control.approvalChanged()
+        #expect(rig.await { rig.driver.authorization.expiresAt == nil })
+        // Past the grant's end nothing goes, and the driver does not spin.
+        rig.pilot.set(.invalid(.expired))
+        rig.wall.set(wallNow + 700)
+        rig.clock.advance(.seconds(700))
+        #expect(rig.await { rig.driver.steps > 0 && rig.driver.label == .dnsConfigured })
+        usleep(200_000)
+        let steps = rig.driver.steps
+        usleep(300_000)
+        #expect(rig.driver.steps == steps && rig.driver.label == .dnsConfigured && rig.store.keys.count == 1)
+        // No clock moves here: only the wake can bring this about.
+        rig.decision.set(try decided(.takenBack))
+        rig.driver.control.approvalChanged()
         #expect(rig.await { rig.driver.label == .dnsFailed && rig.driver.lifecycle.state == .dnsFailed(.activationRevoked) })
         #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
     }

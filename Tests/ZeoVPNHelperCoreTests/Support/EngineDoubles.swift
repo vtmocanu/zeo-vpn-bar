@@ -256,6 +256,7 @@ final class FakeRunner: TunnelChannel, @unchecked Sendable {
     private var ended = false
     private var exitValue: ChildExit?
     private var sent: [String] = []
+    private var reconnects: [UInt64] = []
     private var cookieValue: [UInt8]?
     private var passphraseValue: [UInt8]?
     private var obeysStopValue = true
@@ -310,6 +311,13 @@ final class FakeRunner: TunnelChannel, @unchecked Sendable {
         return sent
     }
 
+    /// The deadlines of the reconnect commands.
+    var sentReconnects: [UInt64] {
+        condition.lock()
+        defer { condition.unlock() }
+        return reconnects
+    }
+
     var receivedCookie: [UInt8]? {
         condition.lock()
         defer { condition.unlock() }
@@ -337,6 +345,11 @@ final class FakeRunner: TunnelChannel, @unchecked Sendable {
             sent.append("tunnelStart")
             cookieValue = cookie
             passphraseValue = passphrase
+            condition.unlock()
+        case .reconnect(let deadline):
+            condition.lock()
+            sent.append("reconnect")
+            reconnects.append(deadline)
             condition.unlock()
         case .stop:
             condition.lock()
@@ -570,6 +583,35 @@ struct TestScheduler: EngineScheduler {
     }
 }
 
+/// Keeps back the work that was handed over since `hold`, until `release`.
+final class HoldingScheduler: EngineScheduler, @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: [@Sendable () -> Void]?
+
+    func hold() { lock.withLock { held = [] } }
+
+    var heldCount: Int { lock.withLock { held?.count ?? 0 } }
+
+    /// Does the work before it returns.
+    func release() {
+        let work = lock.withLock {
+            defer { held = nil }
+            return held ?? []
+        }
+        for item in work { item() }
+    }
+
+    func run(_ work: @escaping @Sendable () -> Void) {
+        let isHeld = lock.withLock {
+            held?.append(work)
+            return held != nil
+        }
+        if !isHeld { TestScheduler().run(work) }
+    }
+
+    func run(after delay: Duration, _ work: @escaping @Sendable () -> Void) { TestScheduler().run(after: delay, work) }
+}
+
 /// A manually advanced clock.
 final class TestClock: @unchecked Sendable {
     private let lock = NSLock()
@@ -640,23 +682,35 @@ func startRequest(
     withIdentity: Bool = false,
     capabilityBytes: [UInt8]? = nil,
     gateway: IPAddressLiteral = fixtureGateway,
-    leftOut: [String] = []
+    leftOut: [String] = [],
+    added: [String] = [],
+    names: [String] = [],
+    servers: [String] = [],
+    host: String = "vpn.example.com",
+    allHosts: [String]? = nil
 ) throws -> EngineStartRequest {
     let identity: EngineClientIdentity? = withIdentity
         ? try EngineClientIdentity(passphrase: SecretBytes(copying: fixturePassphrase), pkcs12: SecretBytes(copying: fixturePKCS12))
         : nil
+    let pin = ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!
+    // The connection's own server when none are named; an empty list is not sent.
+    let gateways = ProfileGateways(endpoints: try (allHosts ?? [host]).map { try VPNEndpoint(host: $0, port: 443) }, keys: [pin])
     return try EngineStartRequest(
         profileID: profile,
         leaseID: lease.leaseID,
         capability: try LeaseCapability(copying: capabilityBytes ?? lease.capabilityBytes),
         attemptID: attemptID,
         engineProtocol: withIdentity ? .anyConnect : .globalProtect,
-        connectURL: EngineConnectURL(rawValue: "https://vpn.example.com")!,
+        connectURL: EngineConnectURL(rawValue: "https://" + host)!,
         gatewayAddress: gateway,
-        serverPin: ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!,
+        serverPin: pin,
         cookie: SecretBytes(copying: fixtureCookie),
         clientIdentity: identity,
-        excludedRoutes: leftOut.map { IPPrefix(rawValue: $0)! }
+        excludedRoutes: leftOut.map { IPPrefix(rawValue: $0)! },
+        includedRoutes: added.map { IPPrefix(rawValue: $0)! },
+        extraDomains: names.map { DNSDomain(rawValue: $0)! },
+        dnsServers: servers.map { IPAddressLiteral(rawValue: $0)! },
+        gateways: gateways
     )
 }
 
@@ -722,10 +776,26 @@ final class FakeNetworkSnapshot: NetworkSnapshotReader, @unchecked Sendable {
     var resolvers: [IPAddressLiteral]? = []
     var onRead: (@Sendable (Int) -> Void)?
     private(set) var reads = 0
-    func localNetworks() -> [IPPrefix]? {
+    /// Documentation ranges stand for private ones.
+    var yielding: @Sendable (IPPrefix) -> Bool = { $0.length >= 16 }
+    func yields(_ network: IPPrefix) -> Bool { lock.withLock { yielding }(network) }
+    func attachedSubnets() -> [IPPrefix]? {
         let (count, hook, value) = lock.withLock { reads += 1; return (reads, onRead, lans) }
         hook?(count)
         return value
     }
+    /// The same networks, on interface 5.
+    /// Runs once, after the next answer of `attachedNetworks` was taken.
+    var afterAttachedRead: (@Sendable () -> Void)?
+    func attachedNetworks() -> [LocalNetwork]? {
+        let (answer, then) = lock.withLock {
+            defer { afterAttachedRead = nil }
+            return (attached ?? lans?.map { LocalNetwork(prefix: $0, interfaceIndex: 5) }, afterAttachedRead)
+        }
+        then?()
+        return answer
+    }
+    /// Set: what a read finds that comes after the plan's.
+    var attached: [LocalNetwork]?
     func systemResolvers() -> [IPAddressLiteral]? { lock.withLock { resolvers } }
 }

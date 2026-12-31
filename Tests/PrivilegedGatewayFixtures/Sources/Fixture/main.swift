@@ -79,6 +79,10 @@ struct GatewaySetup: Decodable {
     /// Only `true`, only beside `fixtureDNS`: hold the tunnel for up to
     /// eleven minutes instead of two.
     var longHold: Bool? = nil
+    /// Only `true`, only beside split includes: once the client connects
+    /// anew, leave that connection unanswered until the client gives it up,
+    /// answer the next one, and report the marker the lane sends then.
+    var freezes: Bool? = nil
     var assignedAddress: FixtureTunnelAddress { tunnelAddress ?? .first }
     /// The scoped DNS the D3c cases push: one documentation server and one
     /// `.test` domain, the same tuple as the live fixture's slot A.
@@ -86,7 +90,7 @@ struct GatewaySetup: Decodable {
     static func decode(_ body: Data) throws -> GatewaySetup {
         guard let fields = try JSONSerialization.jsonObject(with: body) as? [String: Any],
               Set(fields.keys).isSubset(of: ["directory", "clientCertificate", "certificateMode", "splitIncludes", "tunnelAddress",
-                                             "fixtureDNS", "answerDNS", "longHold"])
+                                             "fixtureDNS", "answerDNS", "longHold", "freezes"])
         else { throw FixtureFailure.configuration }
         let setup = try JSONDecoder().decode(Self.self, from: body)
         guard setup.directory.hasPrefix("/"), !setup.directory.contains("\0"),
@@ -94,6 +98,8 @@ struct GatewaySetup: Decodable {
               setup.tunnelAddress == nil || setup.splitIncludes != nil,
               setup.fixtureDNS == nil || setup.fixtureDNS == true && setup.splitIncludes?.contains(.firstDocumentation) == true,
               setup.longHold == nil || setup.longHold == true && setup.fixtureDNS == true,
+              setup.freezes == nil || setup.freezes == true && setup.splitIncludes != nil && setup.fixtureDNS == nil
+                && setup.certificateMode == nil,
               setup.answerDNS == nil || setup.answerDNS == true && setup.fixtureDNS == true else {
             throw FixtureFailure.configuration
         }
@@ -159,6 +165,94 @@ func answerTunnelDNS(_ gateway: OpaquePointer, address: String) throws {
     switch end {
     case .stopped, .disconnected, .closed: return
     case .idle, .frameTimedOut, .invalidFrame, .receiveFailed, .sendFailed, .receiptFailed: throw FixtureFailure.gateway
+    }
+}
+
+/// How reading the tunnel ended.
+enum TunnelDrain: Equatable {
+    /// The marker came through it.
+    case marker
+    /// The client closed or broke the connection.
+    case closed
+    /// The lane spoke first: its stop follows.
+    case stopped
+
+    /// The frozen-VPN case's limits. The lane's own are shorter, so it says
+    /// what was missing before this fixture gives up.
+    static let untilAsked = Duration.seconds(150), whileHeld = Duration.seconds(200), forMarker = Duration.seconds(60)
+    static let forRequest = Duration.seconds(30)
+
+    /// Reads what the client sends until one of these ends. Throws when
+    /// `limit` is over or the read itself fails.
+    static func run(limit: Duration, marker: String? = nil, receive: (inout [UInt8]) -> Int32) throws -> TunnelDrain {
+        let deadline = ContinuousClock.now.advanced(by: limit), wanted = marker.map { Array($0.utf8) }
+        var recent: [UInt8] = []
+        while ContinuousClock.now < deadline {
+            var buffer = [UInt8](repeating: 0, count: 4_096)
+            let count = receive(&buffer)
+            switch count {
+            case -ETIMEDOUT: continue
+            case -ECANCELED: return .stopped
+            case 0, -EPROTO: return .closed
+            case 1...Int32(buffer.count): break
+            default: throw FixtureFailure.gateway
+            }
+            guard let wanted else { continue }
+            recent = Array((recent + buffer.prefix(Int(count))).suffix(8_192))
+            guard recent.count >= wanted.count else { continue }
+            if recent.indices.dropLast(wanted.count - 1).contains(where: { recent[$0..<($0 + wanted.count)].elementsEqual(wanted) }) { return .marker }
+        }
+        throw FixtureFailure.gateway
+    }
+
+    static func selfTest() throws {
+        /// Gives the pieces one by one, then `end`.
+        func drain(_ pieces: [[UInt8]], end: Int32, marker: String? = "marker") -> TunnelDrain? {
+            var pieces = pieces
+            return try? run(limit: .milliseconds(200), marker: marker) { buffer in
+                guard !pieces.isEmpty else { return end }
+                let piece = pieces.removeFirst()
+                buffer.replaceSubrange(0..<piece.count, with: piece)
+                return Int32(piece.count)
+            }
+        }
+        let text = Array("xmarkerx".utf8)
+        guard drain([text], end: 0) == .marker, drain([Array(text.prefix(4)), Array(text.suffix(4))], end: 0) == .marker,
+              drain([], end: 0) == .closed, drain([Array("marke".utf8)], end: 0) == .closed, drain([Array("marke".utf8)], end: -EPROTO) == .closed,
+              drain([text], end: 0, marker: nil) == .closed, drain([], end: -ECANCELED) == .stopped,
+              drain([], end: -ETIMEDOUT) == nil, drain([], end: -EINVAL) == nil else { throw FixtureFailure.protocolViolation }
+    }
+}
+
+/// The frozen-VPN case, after its tunnel stands: the first new connection
+/// gets no answer to its tunnel request, the second one does.
+func serveFreeze(_ gateway: OpaquePointer, headers: String) throws {
+    func drain(_ limit: Duration, marker: String? = nil) throws -> TunnelDrain {
+        try TunnelDrain.run(limit: limit, marker: marker) { fake_gateway_data_recv(gateway, &$0, UInt32($0.count), 1_000, 3) }
+    }
+    func nextTunnelRequest() throws {
+        // One call waits ten seconds for a connection; none starts later.
+        let deadline = ContinuousClock.now.advanced(by: TunnelDrain.forRequest)
+        var result = fake_gateway_read_request(gateway)
+        while result == -ETIMEDOUT && ContinuousClock.now < deadline { result = fake_gateway_read_request(gateway) }
+        guard result == 0, fake_gateway_request_contains(gateway, "CONNECT /CSCOSSLC/tunnel") == 1,
+              fake_gateway_request_contains(gateway, "fixture-cookie") == 1 else { throw FixtureFailure.gateway }
+    }
+    func progress(_ code: String) throws { try LaneMessage(kind: .progress, body: Data(code.utf8)).write(to: 3) }
+    guard fake_gateway_data_phase(gateway) == 0 else { throw FixtureFailure.gateway }
+    guard try drain(TunnelDrain.untilAsked) == .closed else { return }
+    try nextTunnelRequest()
+    try progress("reconnect-held")
+    guard fake_gateway_data_phase(gateway) == 0 else { throw FixtureFailure.gateway }
+    guard try drain(TunnelDrain.whileHeld) == .closed else { return }
+    try nextTunnelRequest()
+    guard headers.withCString({ fake_gateway_cstp_response(gateway, 200, $0) }) == 0,
+          fake_gateway_data_phase(gateway) == 0 else { throw FixtureFailure.gateway }
+    try progress("tunnel-reconnected")
+    switch try drain(TunnelDrain.forMarker, marker: FixtureFreezeMarker.text) {
+    case .marker: try progress("marker-received")
+    case .closed: throw FixtureFailure.gateway
+    case .stopped: break
     }
 }
 
@@ -235,6 +329,11 @@ func serve(_ setup: GatewaySetup) throws {
         try stop()
         return
     }
+    if setup.freezes == true {
+        try serveFreeze(gateway, headers: headers)
+        try stop()
+        return
+    }
     if setup.certificateMode == .reconnect {
         let trigger = try LaneMessage.read(from: 3, deadline: .now.advanced(by: .seconds(30)))
         guard trigger.kind == .progress, trigger.body == Data("reconnect".utf8) else { throw FixtureFailure.protocolViolation }
@@ -307,7 +406,16 @@ func selfTest() async throws {
     guard try GatewaySetup.decode(JSONSerialization.data(withJSONObject: answering)).answerDNS == true else {
         throw FixtureFailure.protocolViolation
     }
-    for refused in [["fixtureDNS": true], ["fixtureDNS": false, "splitIncludes": ["192.0.2.0/24"]],
+    try TunnelDrain.selfTest()
+    var freezing = base
+    freezing["splitIncludes"] = ["198.51.100.0/24"]
+    freezing["freezes"] = true
+    guard try GatewaySetup.decode(JSONSerialization.data(withJSONObject: freezing)).freezes == true else {
+        throw FixtureFailure.protocolViolation
+    }
+    for refused in [["freezes": true], ["freezes": false, "splitIncludes": ["198.51.100.0/24"]],
+                    ["freezes": true, "fixtureDNS": true, "splitIncludes": ["192.0.2.0/24"]],
+                    ["fixtureDNS": true], ["fixtureDNS": false, "splitIncludes": ["192.0.2.0/24"]],
                     ["fixtureDNS": true, "splitIncludes": ["198.51.100.0/24"]],
                     ["answerDNS": true, "splitIncludes": ["192.0.2.0/24"]],
                     ["longHold": true, "splitIncludes": ["192.0.2.0/24"]],

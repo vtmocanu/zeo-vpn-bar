@@ -4,6 +4,7 @@ import FixtureDNSRecord
 import Foundation
 import SessionBrokerCore
 @testable import SessionBrokerRuntime
+import TestFolders
 import Testing
 
 // MARK: Fakes
@@ -114,7 +115,7 @@ private final class FixtureCase: @unchecked Sendable {
 
     init(script: String, setupState: String? = nil, probe: FixtureOwnerState = .alive,
          window: Duration = .seconds(2), configure: (inout FixtureDNSRuntime, FixtureCase.Box) -> Void = { _, _ in }) throws {
-        var template = Array((NSTemporaryDirectory() + "fixture-session-XXXXXX").utf8CString)
+        var template = Array((TestFolders.run.path + "/fixture-session-XXXXXX").utf8CString)
         base = String(cString: try #require(mkdtemp(&template)))
         stateDirectory = base + "/state"
         helperRoot = base + "/helper"
@@ -283,7 +284,7 @@ private func reaped(_ pid: pid_t) -> Bool {
 
     @Test("the system check uses the strict scutil parse")
     func systemCheckIsStrict() throws {
-        var template = Array((NSTemporaryDirectory() + "fixture-tools-XXXXXX").utf8CString)
+        var template = Array((TestFolders.run.path + "/fixture-tools-XXXXXX").utf8CString)
         let directory = String(cString: try #require(mkdtemp(&template)))
         defer { try? FileManager.default.removeItem(atPath: directory) }
         func tool(_ name: String, _ text: String) throws -> String {
@@ -302,7 +303,7 @@ private func reaped(_ pid: pid_t) -> Bool {
 
     @Test("the system check reads resolver file contents, whatever the file is called")
     func resolverFileContents() throws {
-        var template = Array((NSTemporaryDirectory() + "fixture-tools-XXXXXX").utf8CString)
+        var template = Array((TestFolders.run.path + "/fixture-tools-XXXXXX").utf8CString)
         let directory = String(cString: try #require(mkdtemp(&template)))
         defer { try? FileManager.default.removeItem(atPath: directory) }
         func tool(_ name: String, _ text: String) throws -> String {

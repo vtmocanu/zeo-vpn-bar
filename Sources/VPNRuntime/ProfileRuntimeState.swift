@@ -41,6 +41,8 @@ public enum RuntimeFailureCause: Equatable, Sendable {
     case unsupportedForm
     case gatewayUnreachable
     case gatewayRouteUnusable
+    /// Nothing arrived through the tunnel, also after the rescue.
+    case stoppedPassingData
     case runnerUntrusted
     case interfaceUnavailable
     case identityUnavailable

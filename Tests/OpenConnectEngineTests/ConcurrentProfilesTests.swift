@@ -3,6 +3,7 @@ import CredentialStoreTestSupport
 import Foundation
 import PrivilegedIPC
 import ProfileStore
+import TestFolders
 import Testing
 import VPNCore
 import VPNRuntime
@@ -11,7 +12,7 @@ import VPNRuntime
 @Suite("OpenConnect adapter: independent concurrent profiles", .serialized, .timeLimit(.minutes(1)))
 struct ConcurrentProfilesTests {
     @Test func cancellingOneAuthAttemptDoesNotStopTheOtherProfileAndBothCanTunnel() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-concurrent-profiles-\(UUID())")
+        let directory = TestFolders.run.appendingPathComponent("zeo-concurrent-profiles-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let paths = ProfileStorePaths(baseDirectory: directory)

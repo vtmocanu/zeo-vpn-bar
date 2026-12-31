@@ -4,6 +4,7 @@ import Foundation
 import RunnerTrust
 import SessionBrokerCore
 @testable import SessionBrokerRuntime
+import TestFolders
 import Testing
 
 /// A temporary tree owned by the test user: `root/build` holds the "build
@@ -20,7 +21,7 @@ final class StagingFixture {
     private(set) var entries: [String: (String, Int, String)] = [:]
 
     init() throws {
-        root = FileManager.default.temporaryDirectory.appendingPathComponent("broker-staging-\(UUID().uuidString)")
+        root = TestFolders.run.appendingPathComponent("broker-staging-\(UUID().uuidString)")
         build = root.appendingPathComponent("build")
         try FileManager.default.createDirectory(at: build, withIntermediateDirectories: true)
         #expect(chmod(root.path, 0o755) == 0)
@@ -408,7 +409,7 @@ final class StagingFixture {
     }
 
     @Test func theIdentifierOfEachArchitectureIsRead() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("identity-\(UUID().uuidString)")
+        let directory = TestFolders.run.appendingPathComponent("identity-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
         func run(_ tool: String, _ arguments: [String]) throws {

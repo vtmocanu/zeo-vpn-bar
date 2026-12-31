@@ -419,7 +419,7 @@ private final class CleanupAuditWriteGate: @unchecked Sendable {
         case .afterRename:
             renamedValue = true
             armed = false
-        case .beforeRename:
+        case .beforeRename, .directorySync:
             break
         }
     }

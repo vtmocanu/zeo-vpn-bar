@@ -28,7 +28,8 @@ enum RouteSliceDNSPlan {
         /// The plan keeps this address on the physical path.
         case protected
         /// A foreign route more specific than a default route, or a foreign
-        /// route at the key the tunnel route would need, covers it.
+        /// route at the key the tunnel route would need, covers it, or it is
+        /// this Mac's router.
         case routedElsewhere
         /// No tunnel route covers it and the best foreign route is not one
         /// usable default (none, down, reject, ambiguous or unusable hop).
@@ -58,6 +59,9 @@ enum RouteSliceDNSPlan {
 
     struct Input: Sendable {
         let metadata: EngineNetworkMetadata
+        /// The names the user adds. Kept apart from the gateway's, and without
+        /// a default: no plan may forget them.
+        let addedDomains: [DNSDomain]
         /// As in `RouteSlicePlan.Input`: a server in one of them is not used.
         let leftOutRoutes: [IPPrefix]
         let tunnelIndex: UInt32
@@ -86,18 +90,28 @@ enum RouteSliceDNSPlan {
         /// Tunnel host routes for usable servers a broader installed tunnel
         /// route already carries.
         var pinnedRoutes: [RouteRequest] = []
-        /// Pushed split domains, then the default domain, deduplicated.
+        /// Pushed split domains, then the default domain, deduplicated; after
+        /// `adding`, all names to publish.
         let matchDomains: [DNSDomain]
+        /// The user's names that the gateway did not push, not yet approved.
+        var profileDomains: [DNSDomain] = []
         let skippedServers: [SkippedServer]
         let skippedDomains: [SkippedDomain]
 
         /// Publish only with at least one usable server and one domain.
-        var publishes: Bool { !servers.isEmpty && !matchDomains.isEmpty }
+        var publishes: Bool { !servers.isEmpty && !(matchDomains.isEmpty && profileDomains.isEmpty) }
 
-        /// This plan with the names an approval adds; servers and routes stay.
+        /// This plan with the approved names beside the gateway's: the
+        /// profile's and those of the approval. Servers and routes stay.
         func adding(_ extra: [DNSDomain]) -> Plan {
             Plan(servers: servers, serverRoutes: serverRoutes, pinnedRoutes: pinnedRoutes, matchDomains: matchDomains + extra,
                  skippedServers: skippedServers, skippedDomains: skippedDomains)
+        }
+
+        /// This plan without `held`: names that another VPN has.
+        func without(_ held: [DNSDomain]) -> Plan {
+            Plan(servers: servers, serverRoutes: serverRoutes, pinnedRoutes: pinnedRoutes, matchDomains: matchDomains.filter { !held.contains($0) },
+                 profileDomains: profileDomains, skippedServers: skippedServers, skippedDomains: skippedDomains)
         }
     }
 
@@ -131,10 +145,11 @@ enum RouteSliceDNSPlan {
               input.tunnelRoutes.count + input.remainingRouteCapacity <= RouteSlicePlan.maximumTunnelRoutes
         else { throw .invalidInput }
 
-        var (matchDomains, skippedDomains) = domains(metadata)
+        let requested = domains(metadata, added: input.addedDomains)
+        var matchDomains = requested.pushed, profileDomains = requested.added, skippedDomains = requested.skipped
         // Without an accepted domain nothing would be published: no server
         // is considered and no route is proposed.
-        guard !matchDomains.isEmpty else {
+        guard !(matchDomains.isEmpty && profileDomains.isEmpty) else {
             return Plan(servers: [], serverRoutes: [], matchDomains: [], skippedServers: [], skippedDomains: skippedDomains)
         }
 
@@ -165,6 +180,8 @@ enum RouteSliceDNSPlan {
         var capacity = input.remainingRouteCapacity
         for server in local.candidates {
             if server == metadata.gatewayAddress { skipped.append(.init(server: server, reason: .gateway)); continue }
+            // This Mac's router: no host route may take it into the tunnel.
+            if foreign.contains(where: { $0.prefix.length == 0 && $0.nextHop == .address(server) }) { skipped.append(.init(server: server, reason: .routedElsewhere)); continue }
             if hosts.contains(server) { skipped.append(.init(server: server, reason: .helperHost)); continue }
             if protected.contains(server) { skipped.append(.init(server: server, reason: .protected)); continue }
             let selected: ProtectedRouteModel.Route?
@@ -201,16 +218,27 @@ enum RouteSliceDNSPlan {
             servers.append(server)
         }
         if servers.isEmpty {
-            skippedDomains += matchDomains.map { .init(domain: $0, reason: .serversUnreachable) }
+            skippedDomains += (matchDomains + profileDomains).map { .init(domain: $0, reason: .serversUnreachable) }
             matchDomains = []
+            profileDomains = []
         }
         return Plan(servers: servers, serverRoutes: serverRoutes, pinnedRoutes: pinnedRoutes, matchDomains: matchDomains,
-                    skippedServers: skipped, skippedDomains: skippedDomains)
+                    profileDomains: profileDomains, skippedServers: skipped, skippedDomains: skippedDomains)
+    }
+
+    struct RequestedDomains: Equatable, Sendable {
+        let pushed: [DNSDomain]
+        /// The user's names that are not pushed as well.
+        let added: [DNSDomain]
+        let skipped: [SkippedDomain]
+        var isEmpty: Bool { pushed.isEmpty && added.isEmpty }
     }
 
     /// Pushed split domains, then the default domain: a server pushing only a
-    /// default domain still gets that domain answered by its resolver.
-    static func domains(_ metadata: EngineNetworkMetadata) -> ([DNSDomain], [SkippedDomain]) {
+    /// default domain still gets that domain answered by its resolver. The
+    /// user's names, already checked as a profile's, fill what is left of the
+    /// limit.
+    static func domains(_ metadata: EngineNetworkMetadata, added: [DNSDomain]) -> RequestedDomains {
         var seen: Set<DNSDomain> = [], kept: [DNSDomain] = [], skipped: [SkippedDomain] = []
         for domain in metadata.splitDNSDomains + [metadata.defaultDomain].compactMap({ $0 }) where seen.insert(domain).inserted {
             switch RequestedPolicyClaims.specialDomainReason(domain) {
@@ -221,7 +249,9 @@ enum RouteSliceDNSPlan {
             case .some: skipped.append(.init(domain: domain, reason: .specialPurpose))
             }
         }
-        return (kept, skipped)
+        let own = added.filter { seen.insert($0).inserted }, room = maximumDomains - kept.count
+        skipped += own.dropFirst(room).map { .init(domain: $0, reason: .tooMany) }
+        return .init(pushed: kept, added: Array(own.prefix(room)), skipped: skipped)
     }
 
     private static func reason(_ reason: DNSCandidateSelection.Reason) -> ServerReason {

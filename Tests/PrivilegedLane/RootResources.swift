@@ -23,6 +23,8 @@ final class RootResources: @unchecked Sendable {
     private var routes: [RootScopedRoute] = []
     private var descriptors: Set<Int32> = []
     private var journeyCleanups: [() throws -> Void] = []
+    /// Every clean-up attempt of this invocation, its journeys' included.
+    let history = RootCleanupHistory()
     private var cleaned = false
     private var cleaning = false
 

@@ -4,6 +4,7 @@ import Foundation
 import LocalChecks
 import PrivilegedIPC
 import ProfileStore
+import TestFolders
 import Testing
 import VPNCore
 import VPNRuntime
@@ -26,7 +27,7 @@ enum AccFixtures {
     }
 
     static func temporaryPaths() -> ProfileStorePaths {
-        let base = FileManager.default.temporaryDirectory
+        let base = TestFolders.run
             .appendingPathComponent("zeovpnbar-acceptance-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         return ProfileStorePaths(baseDirectory: base)

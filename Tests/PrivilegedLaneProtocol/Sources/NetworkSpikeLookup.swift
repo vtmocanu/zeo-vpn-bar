@@ -2,7 +2,7 @@ import Foundation
 
 /// `fixture` is measurement 18's fixed route-slice name: one fresh label
 /// under the synthetic gateway's pushed domain, answered by it alone.
-public enum NetworkSpikeLookupName: String, Codable, Sendable { case base, nested, unmatched, short, fixture }
+public enum NetworkSpikeLookupName: String, Codable, Sendable { case base, nested, unmatched, short, fixture, unmatchedRelative }
 public enum NetworkSpikeLookupOutcome: String, Codable, CaseIterable, Sendable {
     case firstAnswer, secondAnswer, otherAnswer, noSuchHost, temporaryFailure, serverFailure, negativeAnswer, noAnswer, otherFailure, deadline
 }
@@ -24,13 +24,14 @@ public struct NetworkSpikeLookupRequest: Codable, Sendable {
         case .short: query.label
         case .base: query.label + ".probe." + owner.label + ".a.test"
         case .nested: query.label + ".probe.lab." + owner.label + ".a.test"
-        case .unmatched: query.label + ".unmatched.a.test"
+        case .unmatched, .unmatchedRelative: query.label + ".unmatched.a.test"
         case .fixture: query.label + "." + NetworkSpikeLookupRequest.fixtureDomain
         }
     }
     /// What every API is asked: absolute, so search-domain expansion cannot
-    /// produce another name. The wire question carries the same labels.
-    public var queryName: String { hostname + (name == .short ? "" : ".") }
+    /// produce another name. The wire question carries the same labels. Only
+    /// the short and the relative name leave that expansion open.
+    public var queryName: String { hostname + ([.short, .unmatchedRelative].contains(name) ? "" : ".") }
     /// The route-slice fixture's pushed domain and its one IPv4 answer.
     public static let fixtureDomain = "a.fixture.test"
     public static let fixtureAnswer = "203.0.113.65"

@@ -43,7 +43,7 @@ struct PopoverView: View {
         // with a Group (seen on a real screen, not in a hosted view). A reader
         // that goes away counts as losing the window.
         VStack(spacing: 0) {
-            if let prompt { signIn(prompt) } else { list }
+            if let prompt { signIn(prompt) } else if let question { answer(question) } else { list }
         }
         .background(PopoverWindowReader(watcher: watcher))
         .onChange(of: isCurrent) { model.followPopoverPrompt(session) }
@@ -69,7 +69,7 @@ struct PopoverView: View {
 
     /// The prompt still is the one its attempt waits for.
     private var isCurrent: Bool {
-        guard case .credentials(let id, _)? = session.identity else { return false }
+        guard let id = session.identity?.profileID else { return false }
         return model.offersPopoverSignIn(in: session) && model.popoverPromptIdentity(id) == session.identity
     }
 
@@ -92,6 +92,30 @@ struct PopoverView: View {
             shown: { probe?.shown(prompt.key, $0) }
         )
         .id(prompt.key)
+        .frame(width: PopoverContentView.width)
+    }
+
+    private struct Question {
+        let key: PromptSession.Key
+        let profile: VPNProfile
+        let form: GatewayChallengeDisplay
+    }
+
+    private var question: Question? {
+        guard isCurrent, let key = session.key, let form = model.question(key.identity),
+              let profile = model.profiles.first(where: { $0.id == key.identity.profileID }) else { return nil }
+        return Question(key: key, profile: profile, form: form)
+    }
+
+    private func answer(_ question: Question) -> some View {
+        PopoverQuestionView(
+            name: DisplayText.sanitize(question.profile.displayName), form: question.form, session: session,
+            submit: { model.submitAnswers(&$0, selections: $1, for: question.form, from: question.key, in: session, error: &$2) },
+            cancel: { model.cancelTyped(from: question.key, in: session) },
+            back: { model.leavePopoverPrompt(from: question.key, in: session) },
+            shown: { probe?.shown(question.key, $0) }
+        )
+        .id(question.key)
         .frame(width: PopoverContentView.width)
     }
 
@@ -143,6 +167,30 @@ struct CappedHeight: Layout {
     }
 }
 
+/// Lays the scroll bar over the rows, also where macOS always shows it beside
+/// them: otherwise a coloured row and the lines end before the menu's edge.
+struct OverlayScroller: NSViewRepresentable {
+    final class Marker: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+        }
+
+        override func layout() {
+            super.layout()
+            apply()
+        }
+
+        private func apply() {
+            guard let scroll = enclosingScrollView, scroll.scrollerStyle != .overlay else { return }
+            scroll.scrollerStyle = .overlay
+        }
+    }
+
+    func makeNSView(context: Context) -> Marker { Marker() }
+    func updateNSView(_ view: Marker, context: Context) { view.needsLayout = true }
+}
+
 /// The popover's content. It reads values only, so it can be shown without a
 /// running model.
 struct PopoverContentView: View {
@@ -155,7 +203,7 @@ struct PopoverContentView: View {
     let perform: (PopoverActions.Action, ProfileID) -> Void
     /// Opens the main window, on what is asked for when given.
     let open: (WindowRequest?) -> Void
-    /// Enter in a row; opens the main window unless it is given.
+    /// Enter or Answer in a row; opens the main window unless it is given.
     var enter: ((ProfileID) -> Void)?
     let quit: () -> Void
     var confirmQuit: () -> Void = {}
@@ -207,7 +255,7 @@ struct PopoverContentView: View {
                 Divider()
                 Text(verbatim: pending)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StatusColor.quiet)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
             }
@@ -218,7 +266,7 @@ struct PopoverContentView: View {
                 Text(verbatim: "Version " + display.version)
             }
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(StatusColor.quiet)
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
             Divider()
@@ -264,7 +312,7 @@ struct PopoverContentView: View {
                 if let counts = display.header {
                     Text(verbatim: counts)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(StatusColor.quiet)
                 }
             }
             Spacer()
@@ -282,7 +330,7 @@ struct PopoverContentView: View {
         switch display.content {
         case .loading:
             Text("Loading profiles…")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(StatusColor.quiet)
                 .frame(maxWidth: .infinity)
                 .padding(20)
         case .storageNeedsAttention:
@@ -314,7 +362,7 @@ struct PopoverContentView: View {
             CappedHeight(maximum: 440) {
                 ViewThatFits(in: .vertical) {
                     list(rows)
-                    ScrollView { list(rows) }
+                    ScrollView { list(rows).background(OverlayScroller()) }
                 }
             }
         }
@@ -348,7 +396,7 @@ struct PopoverContentView: View {
             Text(verbatim: title)
             Spacer()
             Text(verbatim: shortcut)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(StatusColor.quiet)
                 .accessibilityHidden(true)
         }
         .padding(.vertical, 6)
@@ -370,6 +418,17 @@ struct PopoverRowView: View {
                 StatusMarkView(mark: row.mark)
                 VStack(alignment: .leading, spacing: 3) {
                     text
+                    if row.namesWait {
+                        Button(action: open) {
+                            Text(verbatim: PopoverRowDisplay.namesWaitText)
+                                .font(.caption)
+                                .foregroundStyle(StatusColor.warning)
+                                .underline()
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text(verbatim: PopoverRowDisplay.namesWaitText + ", " + row.name))
+                        .accessibilityHint("Opens the page of this VPN")
+                    }
                     if row.secondary == .details {
                         Button("Details") { run(.details) }
                             .buttonStyle(PopoverSmallButtonStyle())
@@ -406,14 +465,14 @@ struct PopoverRowView: View {
             ForEach(row.notes, id: \.self) { note in
                 Text(verbatim: note)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StatusColor.quiet)
             }
             if let facts = row.facts {
                 Text(verbatim: facts)
                     .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StatusColor.quiet)
             }
-            if let warning = row.warning {
+            ForEach(row.warnings, id: \.self) { warning in
                 Text(verbatim: warning)
                     .font(.caption)
                     .foregroundStyle(StatusColor.warning)
@@ -452,7 +511,7 @@ struct PopoverRowView: View {
     }
 
     private func run(_ kind: PopoverRowDisplay.Secondary) {
-        if let action = kind.action { perform(action) } else if kind == .enter { enter() } else { open() }
+        if let action = kind.action { perform(action) } else if kind == .enter || kind == .answer { enter() } else { open() }
     }
 
     @ViewBuilder

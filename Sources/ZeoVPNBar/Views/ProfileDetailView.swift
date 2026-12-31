@@ -1,3 +1,4 @@
+import PrivilegedIPC
 import SwiftUI
 import VPNCore
 import VPNRuntime
@@ -10,6 +11,7 @@ struct ProfileDetailView: View {
     let onEdit: () -> Void
     @State private var confirmingDelete = false
     @State private var keyReview: ServerKeyReview?
+    @State private var namesReview: NamesApprovalReview?
 
     private var state: ProfileRuntimeState { model.runtimeStates[profile.id] ?? .disconnected }
     private var details: RuntimeConnectionDetails? {
@@ -27,6 +29,8 @@ struct ProfileDetailView: View {
     }
 
     #if ZEOVPN_ROUTE_SLICE
+    @State private var otherDNS: (question: OtherDNSQuestion, display: OtherDNSDisplay?)?
+
     /// Display names by profile, for a route another profile holds.
     private var profileNames: [ProfileID: String] { RouteOwnerNames.of(model.profiles) }
     #endif
@@ -48,10 +52,31 @@ struct ProfileDetailView: View {
                         profileID: profile.id, certificate: AppModel.clientIdentity(profile.backendExtension), warning: warning
                     )))
             }
+            #if ZEOVPN_ROUTE_SLICE
+            if let approval = model.namesApprovals[profile.id], !approval.isEmpty || approval.asksForNewConnection(model.namesNeedNewConnection(for: profile.id)) {
+                NamesApprovalCard(model: model, profile: profile, state: approval) {
+                    namesReview = NamesApprovalReview(model: model, profile: profile)
+                }
+                .id(profile.id)
+            }
+            #endif
             PopupSwitch(model: model, profileID: profile.id).id(profile.id)
             if let details {
                 let display = display(of: details)
+                #if ZEOVPN_ROUTE_SLICE
+                // Without the VPN's names in place there is no question, and
+                // with them this view shows their card, so the task has a view.
+                let question = OtherDNSQuestion(details)
+                ConnectionDetailsView(details: display).task(id: question) {
+                    guard let question else { return }
+                    let answer = await question.answer()
+                    guard !Task.isCancelled else { return }
+                    otherDNS = (question, answer)
+                }
+                if let otherDNS, otherDNS.question == question, let found = otherDNS.display { RouteCardView(card: found.card) }
+                #else
                 ConnectionDetailsView(details: display)
+                #endif
                 DiagnosticsView(lines: display.diagnostics).pageCard()
             }
             #if ZEOVPN_ROUTE_SLICE
@@ -66,6 +91,16 @@ struct ProfileDetailView: View {
                 .padding(.top, 8)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        #if ZEOVPN_ROUTE_SLICE
+        .task(id: NamesApprovalMoment(profileID: profile.id, state: state, dns: details?.network?.dns, hold: details?.network?.dnsHold, proposal: details?.network?.dnsProposal,
+                                        isCleanedUp: model.connectionDetails[profile.id]?.endedNetwork?.cleanupConfirmed)) {
+            await model.reloadNamesApproval(profile.id)
+        }
+        #endif
+        .sheet(item: $namesReview) { review in
+            NamesApprovalView(review: review)
+                .modifier(QuitQuestionSheet(model: model))
+        }
         .sheet(item: $keyReview) { review in
             ServerKeyReviewView(review: review, editProfile: onEdit)
                 .modifier(QuitQuestionSheet(model: model))
@@ -92,11 +127,11 @@ struct ProfileDetailView: View {
                     .disabled(model.profileEditingBlock != nil || model.renaming.contains(profile.id))
             }
             Text(verbatim: ProfileSummary.text(profile))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(StatusColor.quiet)
                 .fixedSize(horizontal: false, vertical: true)
             if let block = model.profileEditingBlock {
                 Text(verbatim: block.text)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StatusColor.quiet)
             }
         }
     }
@@ -106,7 +141,8 @@ struct ProfileDetailView: View {
             display: StatusCardDisplay(
                 state: state, control: model.connectControl(for: profile), details: details,
                 reconnect: model.shownReconnect(profile.id), message: model.profileMessages[profile.id],
-                offersReplacement: model.offersReplacement(profile.id), offersKeyReview: model.offersKeyReview(profile)
+                offersReplacement: model.offersReplacement(profile.id), offersKeyReview: model.offersKeyReview(profile),
+                warning: model.healthWarning(for: profile.id)
             ),
             perform: { action in Task { await perform(action) } },
             retryTitle: { ReconnectStatusView(model: model, profileID: profile.id) },
@@ -129,6 +165,18 @@ struct ProfileDetailView: View {
     }
 }
 
+#if ZEOVPN_ROUTE_SLICE
+/// A change of any part can change what waits for an approval.
+private struct NamesApprovalMoment: Equatable {
+    let profileID: ProfileID
+    let state: ProfileRuntimeState
+    let dns: EngineNetworkReport.DNSState?
+    let hold: EngineNetworkReport.DNSHold?
+    let proposal: DNSProposalDigest?
+    let isCleanedUp: Bool?
+}
+#endif
+
 /// Whether the menu bar popup lists the profile while it is idle. Saved at once.
 struct PopupSwitch: View {
     static let title = "Show in menu bar popup"
@@ -149,7 +197,7 @@ struct PopupSwitch: View {
             .accessibilityHint(Self.note)
             Text(verbatim: Self.note)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(StatusColor.quiet)
                 .accessibilityHidden(true)
             if let failure {
                 Text(verbatim: SettingsDisplay.saveProblem(failure))
@@ -211,7 +259,7 @@ struct LeaseCleanupSection: View {
                 Text(verbatim: lines.headline)
                 ForEach(Array(lines.details.enumerated()), id: \.offset) { _, detail in
                     Text(verbatim: detail)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(StatusColor.quiet)
                 }
                 Button("Retry Cleanup") { Task { await model.retryCleanup(profileID) } }
             }
@@ -238,7 +286,7 @@ struct CredentialsSection: View {
                     HStack(alignment: .firstTextBaseline) {
                         Text(verbatim: DisplayText.sanitize(slot.label))
                         Text(verbatim: display.text)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(StatusColor.quiet)
                         Spacer(minLength: 0)
                         if display.offersForget {
                             Button(display.forgetTitle) {

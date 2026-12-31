@@ -232,13 +232,24 @@ extension WireEnvelopeCodec {
         let urlText = try text("connectURL")
         let gatewayText = try text("gatewayAddress")
         let pinText = try text("serverPin")
-        var excludedTexts: [String] = []
-        if let value = members["excludedRoutes"] {
+        /// Empty when the session has no such member.
+        func texts(_ key: String) throws -> [String] {
+            guard let value = members[key] else { return [] }
             guard case .array(let elements) = value else { throw CodecSemanticError(.invalidRequest) }
-            for element in elements {
+            return try elements.map { element in
                 guard let text = CodecScalars.string(from: element) else { throw CodecSemanticError(.invalidRequest) }
-                excludedTexts.append(text)
+                return text
             }
+        }
+        let excludedTexts = try texts("excludedRoutes"), includedTexts = try texts("includedRoutes"), extraTexts = try texts("extraDomains")
+        let serverTexts = try texts("dnsServers")
+        // Null, as absent, when the app names none.
+        let gateways: ProfileGateways?
+        switch members["gateways"] {
+        case nil, .null?: gateways = nil
+        case let value?:
+            guard let decoded = ProfileGatewaysCodec.decode(value) else { throw CodecSemanticError(.invalidArgument) }
+            gateways = decoded
         }
         guard secrets.cookiePresence == .string,
               secrets.passphrasePresence == .string || secrets.passphrasePresence == .null,
@@ -260,7 +271,11 @@ extension WireEnvelopeCodec {
             throw CodecSemanticError(.invalidArgument)
         }
         let excludedRoutes = excludedTexts.compactMap(IPPrefix.init(rawValue:))
-        guard excludedRoutes.count == excludedTexts.count else { throw CodecSemanticError(.invalidArgument) }
+        let includedRoutes = includedTexts.compactMap(IPPrefix.init(rawValue:))
+        let extraDomains = extraTexts.compactMap(DNSDomain.init(rawValue:))
+        let dnsServers = serverTexts.compactMap(IPAddressLiteral.init(rawValue:))
+        guard excludedRoutes.count == excludedTexts.count, includedRoutes.count == includedTexts.count,
+              extraDomains.count == extraTexts.count, dnsServers.count == serverTexts.count else { throw CodecSemanticError(.invalidArgument) }
         let capability: LeaseCapability
         do {
             capability = try LeaseCapability(
@@ -299,7 +314,11 @@ extension WireEnvelopeCodec {
                 serverPin: serverPin,
                 cookie: cookie,
                 clientIdentity: identity.take(),
-                excludedRoutes: excludedRoutes
+                excludedRoutes: excludedRoutes,
+                includedRoutes: includedRoutes,
+                extraDomains: extraDomains,
+                dnsServers: dnsServers,
+                gateways: gateways
             )
         } catch {
             throw CodecSemanticError(.invalidArgument)

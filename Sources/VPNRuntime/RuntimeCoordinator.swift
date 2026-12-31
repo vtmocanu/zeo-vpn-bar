@@ -1,4 +1,5 @@
 import CredentialStore
+import PrivilegedIPC
 import ProfileStore
 import VPNCore
 
@@ -22,6 +23,7 @@ public actor RuntimeCoordinator {
         adapters: EngineAdapterRegistry = .none,
         clock: any Clock<Duration> = ContinuousClock(),
         timeouts: RuntimeTimeouts = .default,
+        takeBackApproval: @escaping @Sendable (ProfileID) async -> Bool = { _ in true },
         observer: RuntimeStateObserver? = nil,
         detailsObserver: RuntimeDetailsObserver? = nil,
         attemptEndObserver: RuntimeAttemptEndObserver? = nil
@@ -34,6 +36,7 @@ public actor RuntimeCoordinator {
                 engineService: engineService,
                 clock: clock,
                 timeouts: timeouts,
+                takeBackApproval: takeBackApproval,
                 observer: observer,
                 detailsObserver: detailsObserver,
                 attemptEndObserver: attemptEndObserver
@@ -356,6 +359,26 @@ public actor RuntimeCoordinator {
         try await runtime.disconnect(expectedAttempt: expectedAttempt)
     }
 
+    /// Asks for a new connection with the sign-in the attempt has, because its
+    /// tunnel receives nothing any more. Whether the engine was told; false,
+    /// too, when another attempt (or none) is current.
+    @discardableResult
+    public func reconnectFrozen(profileID: ProfileID, attemptID: AttemptID) async -> Bool {
+        await runtimes[profileID]?.reconnectFrozen(attemptID) ?? false
+    }
+
+    /// Hands on the user's yes to the names that a connected attempt waits to
+    /// use. `leaseReleased` when another attempt (or none) is current.
+    public func approveNames(_ digest: DNSProposalDigest, profileID: ProfileID, attemptID: AttemptID) async -> EngineCallOutcome<DNSApproveResult> {
+        await runtimes[profileID]?.approveNames(digest, attemptID: attemptID) ?? .leaseReleased
+    }
+
+    /// Ends a connection that receives nothing any more, as a lost one. Does
+    /// nothing when another attempt (or none) is current.
+    public func endFrozen(profileID: ProfileID, attemptID: AttemptID) async {
+        await runtimes[profileID]?.endFrozen(attemptID)
+    }
+
     // MARK: Cleanup
 
     /// Deletes a profile: gates new work, ends the active attempt and its owned
@@ -389,7 +412,11 @@ public actor RuntimeCoordinator {
             } catch {
                 // The manifest is written before the catalog, so a later failure
                 // may still have recorded the entry: proceed from it if present.
-                entry = try? await cleanupEntry(for: id)
+                // If that cannot be told, the store refuses new connections.
+                do { entry = try await cleanupEntry(for: id) } catch {
+                    await runtime.abandonDeletion()
+                    throw error
+                }
                 if entry == nil {
                     await runtime.abandonDeletion()
                     throw Self.mapStore(error)
@@ -400,7 +427,7 @@ public actor RuntimeCoordinator {
             await runtime.abandonDeletion()
             throw RuntimeError.profileNotFound
         }
-        await finish(entry, runtime: runtime)
+        try await finish(entry, runtime: runtime)
         do { _ = try await profileStore.removeUnreferencedClientIdentities() }
         catch { throw Self.mapStore(error) }
     }
@@ -425,7 +452,7 @@ public actor RuntimeCoordinator {
     public func retryCleanup(profileID: ProfileID, includingPermanentFailures: Bool) async throws {
         try await requireManifestReady()
         if let entry = try await cleanupEntry(for: profileID) {
-            await finish(
+            try await finish(
                 entry,
                 runtime: runtime(for: profileID),
                 includingPermanentFailures: includingPermanentFailures
@@ -451,8 +478,11 @@ public actor RuntimeCoordinator {
         } catch {
             throw Self.mapStore(error)
         }
+        // A deletion that cannot go on yet must not leave another profile's
+        // tunnel, routes and DNS behind.
+        var refusal: (any Error)?
         for entry in entries {
-            await finish(entry, runtime: runtime(for: entry.profileID))
+            do { try await finish(entry, runtime: runtime(for: entry.profileID)) } catch { refusal = refusal ?? error }
         }
 
         let orphans = try await unreferencedIntents()
@@ -464,6 +494,7 @@ public actor RuntimeCoordinator {
             _ = await runtime(for: profileID).recoverOrphanedIntents(orphans)
             await dropIfIdle(profileID)
         }
+        if let refusal { throw refusal }
         do { _ = try await profileStore.removeUnreferencedClientIdentities() }
         catch { throw Self.mapStore(error) }
     }
@@ -477,11 +508,14 @@ public actor RuntimeCoordinator {
         return created
     }
 
+    /// Removes nothing before the record of the deletion is durable: otherwise
+    /// a power cut could bring the profile back without its credentials.
     private func finish(
         _ entry: CleanupEntry,
         runtime: ProfileRuntime,
         includingPermanentFailures: Bool = false
-    ) async {
+    ) async throws {
+        do { try await profileStore.syncCleanupRecords() } catch { throw Self.mapStore(error) }
         if await runtime.driveDeletion(entry, includingPermanentFailures: includingPermanentFailures) {
             runtimes[entry.profileID] = nil
         }
@@ -567,7 +601,7 @@ public actor RuntimeCoordinator {
         case .profileChanged:
             return .settingsChanged
         case .notInRecovery, .backupUnavailable, .corruptOriginalUnretainable, .profileLimitExceeded,
-             .duplicateProfileID, .ioFailure, .writeVerificationFailed, .leaseIntentLimitExceeded,
+             .duplicateProfileID, .ioFailure, .writeVerificationFailed, .writeOutcomeUnknown, .savedNotSynced, .leaseIntentLimitExceeded,
              .leaseIntentConflict:
             return .profileStore(storeError)
         }

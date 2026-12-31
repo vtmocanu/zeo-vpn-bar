@@ -31,6 +31,12 @@ final class RouteTableDouble: RouteTable, @unchecked Sendable {
     /// Runs inside every change, before it takes effect, outside the lock.
     var onChange: (@Sendable (RouteRequest) -> Void)?
 
+    /// The next N dumps fail.
+    private var failDumps = 0
+    func failNextDumps(_ count: Int) { lock.withLock { failDumps = count } }
+    /// Runs inside every delete, before it takes effect, outside the lock.
+    var onDelete: (@Sendable (RouteRequest) -> Void)?
+
     init(rows: [KernelRoute] = []) { self.rows = rows }
 
     private func key(_ prefix: IPPrefix, scoped: Bool, index: UInt32) -> String { "\(prefix.rawValue)|\(scoped ? index : 0)" }
@@ -43,6 +49,7 @@ final class RouteTableDouble: RouteTable, @unchecked Sendable {
 
     func routes(of family: IPAddressLiteral.Family) throws -> [KernelRoute] {
         try record(.routes)
+        try lock.withLock { if failDumps > 0 { failDumps -= 1; throw RouteTableError.timedOut } }
         lock.withLock { onRoutes }?()
         return lock.withLock { rows.filter { $0.prefix.address.family == family } }
     }
@@ -80,6 +87,7 @@ final class RouteTableDouble: RouteTable, @unchecked Sendable {
 
     func delete(_ request: RouteRequest) throws {
         try record(.delete(request))
+        lock.withLock { onDelete }?(request)
         try lock.withLock {
             let k = key(request.prefix, scoped: request.scoped, index: request.interfaceIndex)
             guard let index = rows.firstIndex(where: { key($0.prefix, scoped: $0.isScoped, index: $0.interfaceIndex) == k }) else { throw RouteTableError.notFound }
@@ -91,6 +99,9 @@ final class RouteTableDouble: RouteTable, @unchecked Sendable {
     func replace(_ row: KernelRoute, with replacement: KernelRoute) {
         lock.withLock { if let index = rows.firstIndex(of: row) { rows[index] = replacement } }
     }
+
+    /// Injects a failure, or takes it away, while other threads use the table.
+    func fail(_ operation: Operation, with error: RouteTableError?) { lock.withLock { failures[operation] = error } }
 
     /// Another writer's row appearing, or one going away.
     func place(_ row: KernelRoute) { lock.withLock { rows.append(row) } }

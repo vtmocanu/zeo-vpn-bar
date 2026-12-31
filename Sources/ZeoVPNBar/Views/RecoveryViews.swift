@@ -26,7 +26,7 @@ struct RecoveryView: View {
             }
             if let message = model.storeMessage {
                 Text(verbatim: message.text)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(StatusColor.bad)
             }
         }
     }
@@ -54,11 +54,12 @@ struct PendingDeletionView: View {
                 ForEach(Array(row.steps.enumerated()), id: \.offset) { _, step in
                     outcome(step.outcome, step.text)
                 }
+                if let rest = row.rest { Text(verbatim: rest) }
             }
             .pageCard()
             if let message = model.profileMessages[row.id] {
                 Text(verbatim: message.text)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(StatusColor.bad)
             }
             HStack {
                 Button("Retry Cleanup") { Task { await model.retryCleanup(row.id) } }
@@ -81,7 +82,7 @@ struct PendingDeletionView: View {
             Group {
                 switch outcome {
                 case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(StatusColor.good)
-                case .pending: Image(systemName: "clock").foregroundStyle(.secondary)
+                case .pending: Image(systemName: "clock").foregroundStyle(StatusColor.quiet)
                 case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(StatusColor.warning)
                 }
             }

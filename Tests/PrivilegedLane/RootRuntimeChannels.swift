@@ -24,6 +24,7 @@ final class RootRuntimeChannels: TunnelChannelFactory, @unchecked Sendable {
                 try wrapped.send(.tunnelStart(start))
                 recordStart()
             case .stop: try wrapped.send(.stop)
+            case .reconnect(let deadline): try wrapped.send(.reconnect(deadline: deadline))
             }
         }
         func nextEvent() throws -> TunnelRunnerEvent { try wrapped.nextEvent() }

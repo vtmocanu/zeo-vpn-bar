@@ -8,7 +8,7 @@ import VPNCore
 /// never coerced. These mirror `PayloadEncoders` one-for-one, so an
 /// encode/decode round trip is total for every operation.
 public enum ResultPayloadDecoders {
-    private static func requireExactKeys(_ value: JSONValue, _ operation: PrivilegedIPCOperation) throws {
+    static func requireExactKeys(_ value: JSONValue, _ operation: PrivilegedIPCOperation) throws {
         guard let keys = operation.successResultKeys, value.objectKeys == Set(keys) else {
             throw ResponseDecodeError.malformed
         }
@@ -127,8 +127,9 @@ public enum ResultPayloadDecoders {
         }
     }
 
-    /// A route-slice session requires `network` (object or null); any other
-    /// session refuses it, null included.
+    /// A route-slice session requires `network` (object or null) and
+    /// `diagnosticsAppended` (number or null); any other session refuses them,
+    /// null included.
     public static func decodeEngineStatus(_ value: JSONValue, routeSlice: Bool = false) throws -> EngineStatusResult {
         let version = routeSlice ? PrivilegedIPCWireContract.routeSliceProtocolVersion : 2
         guard let keys = PrivilegedIPCOperation.engineStatus.successResultKeys(protocolVersion: version), value.objectKeys == Set(keys) else {
@@ -138,6 +139,11 @@ public enum ResultPayloadDecoders {
         if routeSlice, let raw = value.member("network"), raw != .null {
             guard let report = EngineNetworkReportCodec.decode(raw) else { throw ResponseDecodeError.malformed }
             network = report
+        }
+        var appended: UInt64?
+        if routeSlice, let raw = value.member("diagnosticsAppended"), raw != .null {
+            guard let count = CodecScalars.uint64(from: raw) else { throw ResponseDecodeError.malformed }
+            appended = count
         }
         let state = try engineState(value)
         guard let interfaceValue = value.member("interfaceName"),
@@ -166,6 +172,7 @@ public enum ResultPayloadDecoders {
                 metadata: metadata,
                 exitReason: exitReason,
                 diagnostics: diagnostics,
+                diagnosticsAppended: appended,
                 network: network
             )
         } catch {
@@ -180,6 +187,13 @@ public enum ResultPayloadDecoders {
         } catch {
             throw ResponseDecodeError.malformed
         }
+    }
+
+    public static func decodeEngineReconnect(_ value: JSONValue) throws -> EngineReconnectResult {
+        try requireExactKeys(value, .engineReconnect)
+        guard let token = value.member("outcome").flatMap(CodecScalars.string(from:)),
+              let result = EngineReconnectResult(rawValue: token) else { throw ResponseDecodeError.malformed }
+        return result
     }
 
     // MARK: Helpers

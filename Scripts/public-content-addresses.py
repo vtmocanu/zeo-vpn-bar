@@ -57,6 +57,12 @@ ALLOWED = {
     "Tests/ZeoVPNHelperCoreTests/NetworkServiceAddressesTests.swift": frozenset({
         "127.0.0.1", "fe80::1", "fe80::1%en0",
     }),
+    "Tests/ZeoVPNBarUITests/DNSInventoryTests.swift": frozenset({
+        "127.0.0.1", "fe80::1%en0",
+    }),
+    "Tests/ZeoVPNBarUITests/OtherDNSDisplayTests.swift": frozenset({
+        "127.0.0.1",
+    }),
     "Tests/IntegrationTests/NetworkSpikeReadinessRoutesTests.swift": frozenset({
         "fe80::1%en0", "fe80::1", "fe80::1%nowhere",
     }),

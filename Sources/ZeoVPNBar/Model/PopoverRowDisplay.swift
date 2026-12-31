@@ -53,6 +53,12 @@ struct PopoverRowDisplay: Equatable, Sendable, Identifiable {
     let facts: String?
     /// A warning that holds whatever the runtime state is.
     let warning: String?
+    /// The lines of ``warning``. Each is a text of its own in the row, so that
+    /// one that wraps does not run into the next.
+    var warnings: [String] { warning?.split(separator: "\n").map(String.init) ?? [] }
+    /// Names of the connected VPN wait for the user's yes on its page.
+    let namesWait: Bool
+    static let namesWaitText = "Names wait for your approval"
     let primary: Primary
     let secondary: Secondary?
 
@@ -63,8 +69,9 @@ struct PopoverRowDisplay: Equatable, Sendable, Identifiable {
     init(
         id: ProfileID, name: String, state: ProfileRuntimeState, details: RuntimeConnectionDetails?,
         control: ConnectControl, canRetryCleanup: Bool, warning: String? = nil,
-        reconnect: ReconnectStatus? = nil
+        reconnect: ReconnectStatus? = nil, namesWait: Bool = false
     ) {
+        self.namesWait = namesWait
         self.id = id
         self.name = DisplayText.sanitize(name)
         self.warning = warning

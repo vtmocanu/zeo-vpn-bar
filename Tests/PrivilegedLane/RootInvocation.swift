@@ -23,21 +23,25 @@ func runRootCases(invoking: InvokingIdentity, runner: URL, cancellation: LaneCan
     sweepEnvironment.processes = POSIXEngineProcesses()
     let sweeper = EngineSupervisor(environment: sweepEnvironment)
 
+    var caseFailed = false
+
     func checkInterruption() throws {
         if cancellation.isRequested { throw RootRunFailure.interrupted }
     }
     func run(_ name: String, _ operation: () throws -> Void) throws {
         try checkInterruption()
         do { try operation() }
-        catch { report(name, "fail", "root-case-failed"); throw error }
+        catch { caseFailed = true; report(name, "fail", "root-case-failed"); throw error }
         try checkInterruption()
     }
     func cleanup() throws {
-        try resources.cleanUp(files: files, stopEngines: {}, enginesGone: { true }, sweep: { uid in sweeper.sweep(uid: uid, gid: uid) })
+        try resources.history.attempt {
+            try resources.cleanUp(files: files, stopEngines: {}, enginesGone: { true }, sweep: { uid in sweeper.sweep(uid: uid, gid: uid) })
+        }
     }
     do {
         try files.copyProbe(from: source, invokingUID: invoking.uid)
-        try run("interface-and-host-routes") { try rootInterfaceCases() }
+        try run("interface-and-host-routes") { try rootInterfaceCases(owner: resources) }
         try run("production-drop-probe") {
             try rootIsolationCase(files: files, resources: resources, source: source, invokingUID: invoking.uid)
         }
@@ -78,6 +82,10 @@ func runRootCases(invoking: InvokingIdentity, runner: URL, cancellation: LaneCan
         let failure = error
         do { try cleanup() }
         catch { report("root-cleanup", "fail", "owned-resource-cleanup-incomplete"); throw error }
+        // The cause follows as the entry record, with the exit status it always had.
+        if let record = resources.history.cleanRecord(caseFailed: caseFailed, interrupted: cancellation.isRequested, failure: failure) {
+            report("root-cases", "fail", record)
+        }
         throw failure
     }
 }

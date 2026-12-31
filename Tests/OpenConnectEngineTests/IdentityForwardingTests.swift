@@ -2,6 +2,7 @@ import Foundation
 import OpenConnectRunnerTestSupport
 import PrivilegedIPC
 import ProfileStore
+import TestFolders
 import Testing
 import VPNCore
 import VPNRuntime
@@ -11,7 +12,7 @@ import VPNRuntime
 @Suite("OpenConnect adapter: bounded client identity forwarding", .serialized, .timeLimit(.minutes(1)))
 struct IdentityForwardingTests {
     @Test func aValidatedEncryptedCopyAndPassphraseReachOnlyTheEngineStart() async throws {
-        let base = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-identity-forward-\(UUID())")
+        let base = TestFolders.run.appendingPathComponent("zeo-identity-forward-\(UUID())")
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: base) }
         let source = base.appendingPathComponent("source.p12")

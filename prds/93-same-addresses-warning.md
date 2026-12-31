@@ -3,7 +3,7 @@
 - **Issue:** [#93](https://github.com/vtmocanu/zeo-vpn-bar/issues/93)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Medium
-- **Status:** In progress. Plan reviewed; code not run yet.
+- **Status:** Implementation complete: one pull request (#98).
 - **Depends on:** PRD #4 (routes and the helper's route report, "Profile overlap") and PRD #41 (the popup). Only in builds with routes switched on (`ZEOVPN_ROUTE_SLICE`).
 - **Design mock:** none.
 

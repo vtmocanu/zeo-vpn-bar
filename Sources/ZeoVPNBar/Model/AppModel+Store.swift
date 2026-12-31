@@ -72,6 +72,12 @@ struct PendingDeletion: Identifiable, Equatable, Sendable {
 
     var hasPermanentFailure: Bool { steps.contains(where: \.isPermanentFailure) }
 
+    /// With every step done, only what no step records can be left.
+    var rest: String? {
+        steps.allSatisfy { $0.outcome == .done }
+            ? "These steps are done. What is left is to take back the approval of its names, or to record the result. Retry Cleanup tries again." : nil
+    }
+
     var title: String {
         if let name { return DisplayText.sanitize(name) + " (" + shortID + ")" }
         return "Profile " + shortID
@@ -248,9 +254,11 @@ extension AppModel {
     /// Creates or updates a profile from a draft that already validated.
     /// Create mints a new profile ID; edit keeps the existing profile ID.
     /// `onStored` gets the exact profile once it is written. With `expected`
-    /// an edit is refused if the stored settings are no longer those.
+    /// an edit is refused if the stored settings are no longer those. A caller
+    /// that can save again passes the same `newID` each time: a save that was
+    /// reported as failed can have stored the profile.
     func save(
-        _ draft: ProfileDraft, mode: ProfileEditorMode, expecting expected: VPNProfile? = nil,
+        _ draft: ProfileDraft, mode: ProfileEditorMode, newID: ProfileID = ProfileID(), expecting expected: VPNProfile? = nil,
         onStored: (VPNProfile) -> Void = { _ in }
     ) async -> ProfileSaveOutcome {
         if let block = profileEditingBlock { return .failed(.profileEditingBlocked(block)) }
@@ -278,13 +286,13 @@ extension AppModel {
         }
         let validation = ProfileDraftValidator.validate(effectiveDraft)
         guard let endpoints = validation.endpoints, validation.isValid else { return .invalid }
+        var releasedIdentity: ClientIdentityID?
         do {
             let profile: VPNProfile
-            var releasedIdentity: ClientIdentityID?
             switch mode {
             case .create:
                 profile = try VPNProfile(
-                    id: ProfileID(),
+                    id: newID,
                     displayName: draft.displayName,
                     backend: draft.backend,
                     endpoints: endpoints,
@@ -316,7 +324,8 @@ extension AppModel {
                     backend: existing.backend,
                     endpoints: endpoints,
                     backendExtension: validation.backendExtension,
-                    networkPolicyExtension: NetworkPolicy.leavingOut(Array(draft.leftOutRoutes))
+                    networkPolicyExtension: NetworkPolicy.leavingOut(Array(draft.leftOutRoutes), adding: Array(draft.addedRoutes),
+                                                                     names: Array(draft.addedNames), servers: draft.dnsServers)
                 )
             }
             readinessGeneration &+= 1
@@ -337,6 +346,15 @@ extension AppModel {
             }
             await reloadLists()
             return .saved(profile.id)
+        } catch let error as ProfileStoreError where error == .savedNotSynced || error == .writeOutcomeUnknown {
+            // The new version is or may be the one in use. Its certificate must
+            // not get the old one's passphrase, which can be typed again. The
+            // old copy itself stays.
+            if releasedIdentity != nil, case .edit(let id) = mode {
+                await forget(id, OpenConnectEditorSlots.certificatePassphrase)
+            }
+            await reloadLists()
+            return .failed(.profileStore(error))
         } catch let error as ProfileStoreError {
             await reloadReadiness()
             return .failed(.profileStore(error))
@@ -463,6 +481,7 @@ extension AppModel {
         applyNotificationCertificates()
         if isConfirmedGone(id) {
             reconnect.remove(id)
+            forgetNamesApproval(id)
             notice = .profileDeleted(name: name)
         }
     }
@@ -616,6 +635,9 @@ extension AppModel {
         guard manifestInRecovery else { return }
         do {
             try await profileStore.discardCorruptManifest()
+            storeMessage = nil
+        } catch ProfileStoreError.notInRecovery {
+            // The file turned out to be good, so nothing was discarded.
             storeMessage = nil
         } catch let error as ProfileStoreError {
             storeMessage = .profileStore(error)

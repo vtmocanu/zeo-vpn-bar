@@ -16,16 +16,16 @@ private let a = F.Lease.number(1), b = F.Lease.number(2)
 private let owners = [a.id: ProfileID(), b.id: ProfileID()]
 
 private func wire(_ metadata: EngineNetworkMetadata, _ plan: RouteSlicePlan.Plan, foreign: [RouteRequest] = [], dnsRoutes: [RouteRequest] = [],
-                  dnsPlan: EngineNetworkReport.DNSPlan? = nil, leftOut: [String] = []) throws -> EngineNetworkReport {
+                  dnsPlan: EngineNetworkReport.DNSPlan? = nil, leftOut: [String] = [], added: [String] = []) throws -> EngineNetworkReport {
     var report = RouteSliceApplier.Report(plan: plan, installed: plan.tunnelRoutes.filter { !foreign.contains($0) }, foreignRoutes: foreign)
     report.dnsServerRoutes = dnsRoutes
     return try #require(EngineSupervisor.networkReport(report, failure: nil, metadata: metadata, retained: 0, owners: owners,
                                                        dnsLabel: dnsPlan == nil ? nil : .dnsConfigured, dnsPlan: dnsPlan,
-                                                       leftOutRoutes: leftOut.map(F.prefix)))
+                                                       leftOutRoutes: leftOut.map(F.prefix), addedRoutes: added.map(F.prefix)))
 }
 
 private func appRoutes(_ metadata: EngineNetworkMetadata, _ report: EngineNetworkReport) -> Set<IPPrefix> {
-    Set(RouteOverlap.routes(metadata, excludes: metadata.ipv4SplitExclude + metadata.ipv6SplitExclude + report.leftOutRoutes,
+    Set(RouteOverlap.routes(metadata, added: report.addedRoutes, excludes: metadata.ipv4SplitExclude + metadata.ipv6SplitExclude + report.leftOutRoutes,
                             skipped: report.skipped).compactMap(\.prefix))
 }
 
@@ -44,6 +44,10 @@ private let cases: [RouteOverlapPlanCase] = [
     .init(testDescription: "ranges the user leaves out, in both families and beside an exclude",
           push: Push(v4: ["198.51.100.0/24", "203.0.113.0/24"], v4Exclude: ["198.51.100.64/26"], v6: ["2001:db8:7::/48"],
                      leftOut: ["198.51.100.0/28", "203.0.113.0/24", "2001:db8:7:1::/64"])),
+    .init(testDescription: "routes the user adds: a repeated one, one with excludes inside, one excluded whole",
+          push: Push(v4: ["198.51.100.0/24"], v4Exclude: ["203.0.113.64/26", "192.0.2.0/24"],
+                     leftOut: ["203.0.113.0/28"], added: ["192.0.2.0/25", "198.51.100.0/24", "203.0.113.0/24", "2001:db8:7::/48"])),
+    .init(testDescription: "only routes the user adds", push: Push(added: ["203.0.113.0/24"])),
     .init(testDescription: "an include the excludes remove", push: Push(v4: ["198.51.100.0/25", "203.0.113.0/24"], v4Exclude: ["198.51.100.0/24"])),
     .init(testDescription: "includes that leave the same pieces", push: Push(v4: ["198.51.100.0/24", "198.51.100.0/25"], v4Exclude: ["198.51.100.128/25"])),
     .init(testDescription: "too wide, with excludes", push: Push(v4: ["0.0.0.0/0", "198.51.100.0/24"], v4Exclude: ["203.0.113.0/24"], v6: ["::/0"])),
@@ -59,9 +63,11 @@ struct RouteOverlapPlanTests {
     func planned(_ item: RouteOverlapPlanCase) throws {
         var network = F.Network()
         network.lans = item.lans.map(F.prefix)
+        // An attached network has its own route, also the router's way.
+        if !item.lans.isEmpty { network.baseRows.append(F.lanV4) }
         let plan = try network.connect(a, item.push, cap: item.cap)
         let metadata = try F.metadata(a, item.push)
-        let report = try wire(metadata, plan, leftOut: item.push.leftOut)
+        let report = try wire(metadata, plan, leftOut: item.push.leftOut, added: item.push.added)
         #expect(report.skippedOverflow == 0)
         #expect(appRoutes(metadata, report) == Set(plan.tunnelRoutes.map(\.prefix)))
         #expect(Int(report.installedRouteCount) == appRoutes(metadata, report).count)
@@ -128,12 +134,12 @@ struct RouteOverlapPlanTests {
             splitDNSDomains: [DNSDomain(rawValue: "corp.test")!], ipv4SplitInclude: base.ipv4SplitInclude, ipv4SplitExclude: [],
             ipv6SplitInclude: [], ipv6SplitExclude: [], gatewayAddress: base.gatewayAddress, overflow: [])
         let dnsPlan = try RouteSliceDNSPlan.make(.init(
-            metadata: metadata, leftOutRoutes: [], tunnelIndex: lease.tunnel, tunnelRoutes: plan.tunnelRoutes, protectedAddresses: [],
+            metadata: metadata, addedDomains: [], leftOutRoutes: [], tunnelIndex: lease.tunnel, tunnelRoutes: plan.tunnelRoutes, protectedAddresses: [],
             helperTunnelHosts: [lease.hostV4, lease.hostV6], systemResolvers: [], localNetworks: [], kernelRoutes: network.baseRows,
             helperTunnelInterfaces: [lease.tunnel], remainingRouteCapacity: 10))
         #expect(dnsPlan.servers == servers.map(F.address))
         let guards = ResolverGuardPlan.make(servers: dnsPlan.servers, loopbackIndex: 1, facts: .init(
-            declaredUnused: Set(declared.map(F.address)), localNetworks: [], localAddresses: [], gateway: metadata.gatewayAddress,
+            declaredUnused: Set(declared.map(F.address)), localNetworks: [], attachedSubnets: [], localAddresses: [], gateway: metadata.gatewayAddress,
             systemResolvers: [], protectedAddresses: [], helperTunnelHosts: [lease.hostV4], otherLeaseServers: [], otherLeaseGuards: [],
             kernelRoutes: network.kernelRoutes.filter { $0.prefix.address.family == .ipv4 },
             carrier: .init(tunnelIndex: lease.tunnel, tunnelRoutes: plan.tunnelRoutes, remainingCapacity: 10)))

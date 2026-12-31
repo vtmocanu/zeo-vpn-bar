@@ -101,6 +101,9 @@ struct AuthAgentSetup: Codable {
     var longHold: Bool? = nil
     /// The ranges the profile leaves out, stored as the app stores them.
     var leftOut: [String]? = nil
+    /// Only `true`: on SIGUSR1, ask once for a new connection with the
+    /// sign-in the session has, the way the app does for a frozen VPN.
+    var reconnectOnSignal: Bool? = nil
 
     /// The fixed lane profiles by slot: ID and display name.
     static let profiles: [Int: (id: ProfileID, name: String)] = [
@@ -112,7 +115,8 @@ struct AuthAgentSetup: Codable {
     static func decode(_ bytes: Data) throws -> Self {
         guard let fields = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
               Set(fields.keys).isSubset(of: ["directory", "runner", "arm64Hash", "x86Hash", "host", "port", "pin", "identityFile",
-                                             "certificateMode", "profileSlot", "statusSampling", "longHold", "leftOut"])
+                                             "certificateMode", "profileSlot", "statusSampling", "longHold", "leftOut",
+                                             "reconnectOnSignal"])
         else { throw LaneMessageError.malformedHeader }
         let setup = try JSONDecoder().decode(Self.self, from: bytes)
         var info = stat()
@@ -128,6 +132,7 @@ struct AuthAgentSetup: Codable {
               setup.certificateMode == nil || setup.identityFile != nil,
               setup.profileSlot.map({ profiles[$0] != nil && setup.certificateMode == nil }) ?? true,
               setup.longHold != false,
+              setup.reconnectOnSignal.map({ $0 && setup.longHold == true && setup.certificateMode == nil }) ?? true,
               setup.leftOut.map({ isLeftOut($0) && setup.certificateMode == nil }) ?? true,
               setup.statusSampling.map({ $0 && setup.certificateMode == nil && (setup.profileSlot ?? 1) == 1 }) ?? true
         else { throw LaneMessageError.malformedHeader }
@@ -187,6 +192,12 @@ struct AuthAgentSetup: Codable {
             do { decoded = try decode(JSONSerialization.data(withJSONObject: leaving)) } catch LaneMessageError.malformedHeader { decoded = nil }
             guard decoded?.leftOut == (isValid ? list : nil) else { throw LaneMessageError.ioFailure }
         }
+        // A reconnect on a signal: only true, only beside the long hold.
+        for (extra, isValid) in [(["reconnectOnSignal": true, "longHold": true], true), (["reconnectOnSignal": true], false),
+                                 (["reconnectOnSignal": false, "longHold": true], false)] {
+            let decoded = try? decode(JSONSerialization.data(withJSONObject: fields.merging(extra) { $1 }))
+            guard (decoded?.reconnectOnSignal == true) == isValid else { throw LaneMessageError.ioFailure }
+        }
         // Status sampling: only true, only for slot A, never with a certificate mode.
         var sampled = fields
         sampled["statusSampling"] = true
@@ -231,10 +242,32 @@ final class LaneCancellation: @unchecked Sendable {
     func request() { lock.withLock { requested = true } }
 }
 
+/// The attempt the runtime last named, for a reconnect the lane asks for.
+private final class LaneReconnectRequest: @unchecked Sendable {
+    private let lock = NSLock()
+    private var requested = false
+    private var attempt: AttemptID?
+    func request() { lock.withLock { requested = true } }
+    func observe(_ details: RuntimeConnectionDetails) { lock.withLock { attempt = details.attemptID } }
+    /// Whether one was asked for since the last call, and for which attempt.
+    func take() -> (isRequested: Bool, attempt: AttemptID?) {
+        lock.withLock { defer { requested = false }; return (requested, attempt) }
+    }
+}
+
 func runAuthAgent() async throws {
     guard CommandLine.arguments.count == 2 else { throw LaneMessageError.malformedHeader }
     let cancellation = LaneCancellation()
     signal(SIGTERM, SIG_IGN)
+    signal(SIGUSR1, SIG_IGN)
+    let asked = LaneReconnectRequest()
+    let reconnectSignal = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .global())
+    reconnectSignal.setEventHandler { asked.request() }
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        reconnectSignal.setRegistrationHandler { continuation.resume() }
+        reconnectSignal.resume()
+    }
+    defer { reconnectSignal.cancel() }
     let stop = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
     stop.setEventHandler { cancellation.request() }
     // Registration, rather than resume alone, proves the kernel signal source
@@ -279,7 +312,7 @@ func runAuthAgent() async throws {
         username: VPNUsername(rawValue: "fixture-user"), serverPins: [pin], clientIdentityID: identity)
     let profile = try VPNProfile(id: id, displayName: setup.profile.name, backend: .openConnect,
         endpoints: [endpoint], backendExtension: .openConnect(settings),
-        networkPolicyExtension: NetworkPolicy.leavingOut((setup.leftOut ?? []).compactMap(IPPrefix.init(rawValue:))))
+        networkPolicyExtension: NetworkPolicy.leavingOut((setup.leftOut ?? []).compactMap(IPPrefix.init(rawValue:)), adding: [], names: [], servers: []))
     try await store.upsert(profile)
     let credentials = CredentialStore(backend: InMemoryCredentialBackend())
     let adapter = OpenConnectAdapter(profileStore: store, paths: paths,
@@ -296,6 +329,7 @@ func runAuthAgent() async throws {
     let runtime = RuntimeCoordinator(profileStore: store, credentialStore: credentials, helper: client,
         engineService: client, adapters: EngineAdapterRegistry(adapters: [engineAdapter]), detailsObserver: { _, details in
             if setup.certificateMode == .reconnect { reconnect.observe(details) }
+            asked.observe(details)
         })
     var sampler: Task<(ending: AgentStatusSampler.Ending, sent: Int), Never>?
     /// Stops the sampler and waits for it, so no status request follows.
@@ -321,6 +355,11 @@ func runAuthAgent() async throws {
                     sampler = AgentStatusSampler.start(handle, stopped: { cancellation.isRequested })
                 }
                 try transport.progress(.connected)
+            }
+            let wanted = asked.take()
+            if wanted.isRequested {
+                guard setup.reconnectOnSignal == true, connected, let attempt = wanted.attempt,
+                      await runtime.reconnectFrozen(profileID: id, attemptID: attempt) else { throw LaneMessageError.ioFailure }
             }
             // No handle yet while authenticating; never more than one.
             if sampling, leases.handleCount > 1 { throw LaneMessageError.ioFailure }

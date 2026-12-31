@@ -35,7 +35,7 @@ struct DemoSettingsGroup: View {
     private func caption(_ text: String) -> some View {
         Text(verbatim: text)
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(StatusColor.quiet)
             .fixedSize(horizontal: false, vertical: true)
     }
 
