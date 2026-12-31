@@ -681,7 +681,7 @@ struct NamesApprovalTests {
 
         let failed = EngineNetworkReport.DNSLastStart(digest: token, end: .held(.namesHeld))
         Self.show(try Self.startReport(last: failed), answer: yes, in: b, attempt: attempt)
-        #expect(text() == NamesApprovalText.heldByOtherVPN)
+        #expect(text() == NamesApprovalText.heldElsewhere)
         await b.model.reloadNamesApproval(b.profile.id)
         #expect(b.model.namesApprovals[b.profile.id]?.reconnect != nil)
 
