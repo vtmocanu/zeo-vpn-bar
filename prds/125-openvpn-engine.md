@@ -165,7 +165,7 @@ The warning is one sentence at import and one line on the profile's page: "This 
   - It is valid once, only for the same address, port, transport and settings, and only until the prompt closes. The new start goes to exactly the address that asked, without a new name lookup and without the next server of the list, because only that server may know the state. If it does not answer any more, the sign-in begins again from the start.
   - The new start sends the state and the response, not the password and not an earlier code. A failure of any kind drops both, and the next attempt begins with a fresh sign-in.
 - **Keeping the connection.** The library reconnects by itself, within the limits that the OpenConnect runner has. A reconnect never sends an earlier one-time code or challenge response. If it comes back with another address, the attempt ends and starts again. If the server wants a new code, the attempt ends and Zeo asks.
-- **Failures** are fixed codes with one plain sentence each: server not reachable, server certificate not accepted, sign-in rejected, client certificate rejected or expired, no common cipher, server too old, invalid network settings. The library's log lines pass today's redaction before they are shown.
+- **Failures** are fixed codes with one plain sentence each (the helper keeps the exit codes that all runners share, and the runner adds one fixed diagnostic line that the app reads back as a type; the line refines the code and never replaces it): server not reachable, server certificate not accepted, sign-in rejected, client certificate rejected or expired, no common cipher, server too old, invalid network settings. The library's log lines pass today's redaction before they are shown.
 
 ## Testing decisions
 
@@ -272,6 +272,7 @@ Every milestone is safe to merge alone, with the switch off.
 
 **Blocked by:** M4, M5, and a passed root lane
 
+- [ ] First, before the root lane, which needs it: a build with the switch holds the runner, signed, with its identity in the app and the helper, and the bundle check knows it. A build without the switch stays as it is.
 - [ ] The switch is on in every build that can connect, and the runner is signed and checked like the first one.
 - [ ] README, usage, configuration, troubleshooting, architecture and the plan in `docs/prd-plan.md` describe what works and what does not.
 - [ ] An `acceptance` issue lists the live test with Profile C and what it cannot show.
