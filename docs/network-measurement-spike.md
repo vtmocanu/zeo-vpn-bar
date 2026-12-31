@@ -3292,8 +3292,9 @@ the fixture answers it with either domain added. The lookup's outcome and the
 fixture's own count (`fixtureReceiptCount`, questions with the lookup's nonce)
 are read separately: a count without an answer means that a question
 arrived and the lookup still failed. The fixture also takes the name as it is,
-so the relative name shows a search only when the absolute one, asked right
-after it in the same state, brought no question at all. A count of zero means only that none
+and does not record which form arrived. So a question for the relative name,
+with none for the absolute one asked right after it in the same state, is
+consistent with a search; it does not prove it. A count of zero means only that none
 reached the fixture, not that none was sent elsewhere.
 
 `bindBypass` does not run, because it never added a search domain in

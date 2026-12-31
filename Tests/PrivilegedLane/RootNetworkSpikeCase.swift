@@ -452,8 +452,8 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
         // Names outside both domains, one that may still be searched and one
         // that may not. No resolver of this case is for them as they are. The
         // fixture answers every name below its zone, also one that arrives
-        // without a search domain. So a question for the relative name shows a
-        // search only when the absolute one, asked next, brought none.
+        // without a search domain. So a question for the relative name is
+        // consistent with a search when the absolute one, asked next, brings none.
         _ = try c.lookup(.unmatchedRelative, variant: .searchExplicitOutside, seconds: 5)
         _ = try c.lookup(.unmatched, variant: .searchExplicitAbsolute, seconds: 5)
     } else if id == .implicitSearch || id == .emptySearch {
