@@ -60,6 +60,7 @@ struct ProfileDetailView: View {
                 .id(profile.id)
             }
             #endif
+            if let warning = AppModel.noRouteWarning(for: profile) { CertificateWarningView(warning: warning) }
             PopupSwitch(model: model, profileID: profile.id).id(profile.id)
             if let details {
                 let display = display(of: details)

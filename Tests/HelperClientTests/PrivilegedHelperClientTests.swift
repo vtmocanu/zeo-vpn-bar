@@ -153,7 +153,7 @@ func unofferedSelectedVersionIsRefused() async throws {
     // that never offered it.
     let requests = RequestCounter()
     let client = try PrivilegedHelperClient(transport: InProcessTransport(responder: selectingHelper(0x7F04, requests: requests)),
-                                            supportedProtocolVersions: [1, 0x7F0C])
+                                            supportedProtocolVersions: [1, 0x7F0D])
     await #expect(throws: PrivilegedHelperClientError.malformedResponse) {
         _ = try await client.negotiate()
     }
@@ -164,10 +164,10 @@ func unofferedSelectedVersionIsRefused() async throws {
 @Test
 func offeredSelectedVersionIsKept() async throws {
     let requests = RequestCounter()
-    let client = try PrivilegedHelperClient(transport: InProcessTransport(responder: selectingHelper(0x7F0C, requests: requests)),
-                                            supportedProtocolVersions: [1, 0x7F0C])
+    let client = try PrivilegedHelperClient(transport: InProcessTransport(responder: selectingHelper(0x7F0D, requests: requests)),
+                                            supportedProtocolVersions: [1, 0x7F0D])
     let negotiated = try await client.negotiate()
-    #expect(negotiated.selectedProtocolVersion == 0x7F0C)
-    #expect(await client.selectedProtocolVersion == 0x7F0C)
+    #expect(negotiated.selectedProtocolVersion == 0x7F0D)
+    #expect(await client.selectedProtocolVersion == 0x7F0D)
     #expect(requests.count == 1)
 }

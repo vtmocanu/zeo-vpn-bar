@@ -30,10 +30,11 @@ struct RouteCardsDisplay: Equatable, Sendable {
     init(_ report: EngineNetworkReport, metadata: EngineNetworkMetadata?, shared: [SharedAddressesDisplay], profileNames: [ProfileID: String]) {
         let texts = RouteReportDisplay(report, ended: false, profileNames: profileNames)
         let overflow = metadata?.overflow ?? []
-        func received(_ title: String, _ lines: [String], always: Bool = false, isCut: Bool = false) -> Part? {
+        func received(_ title: String, _ lines: [String], always: Bool = false, isCut: Bool = false, isUsed: Bool = true) -> Part? {
             guard always || !lines.isEmpty else { return nil }
             let shown = lines.map { GatewayDisplayText($0, maximumCharacters: 253).value }
-            return Part(title: title, lines: shown.isEmpty ? [isCut ? "No entries retained" : "None received"] : shown)
+            return Part(title: title, lines: shown.isEmpty ? [isCut ? "No entries retained" : "None received"] : shown,
+                        notes: isUsed || lines.isEmpty ? [] : ["Not used: switched off in the profile."])
         }
 
         var routes = Self.routes(report, texts, title: "Routes through this VPN", summary: "\(report.installedRouteCount) applied")
@@ -41,7 +42,7 @@ struct RouteCardsDisplay: Equatable, Sendable {
         if let metadata {
             asked = [
                 received("Asked for by the gateway", (metadata.ipv4SplitInclude + metadata.ipv6SplitInclude).map(\.rawValue),
-                         always: true, isCut: overflow.contains(.routePrefixes)),
+                         always: true, isCut: overflow.contains(.routePrefixes), isUsed: report.usesGatewayRoutes),
                 received("Excluded by the gateway", (metadata.ipv4SplitExclude + metadata.ipv6SplitExclude).map(\.rawValue)),
             ]
         }
@@ -56,7 +57,8 @@ struct RouteCardsDisplay: Equatable, Sendable {
             let split = metadata.splitDNSDomains.map(\.rawValue)
             let standard = metadata.defaultDomain.map(\.rawValue).flatMap { split.contains($0) ? nil : $0 }
             names.parts = [
-                received("Asked for by the gateway", split + [standard].compactMap(\.self), always: true, isCut: overflow.contains(.splitDNSDomains)),
+                received("Asked for by the gateway", split + [standard].compactMap(\.self), always: true, isCut: overflow.contains(.splitDNSDomains),
+                         isUsed: report.usesGatewayNames),
                 received("DNS servers sent by the gateway", metadata.dnsServers.map(\.rawValue)),
             ].compactMap(\.self) + names.parts
         }

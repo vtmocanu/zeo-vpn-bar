@@ -20,11 +20,11 @@ private let otherNet = RouteRequest(prefix: prefix("198.51.100.0/25"), gateway: 
 private let serverHost = RouteRequest(prefix: prefix("198.51.100.53/32"), gateway: .link(index: 9), interfaceIndex: 9, scoped: false)
 
 private func routedMetadata(includes: [String] = ["203.0.113.0/24", "198.51.100.0/25"], dns: [String] = ["198.51.100.53"],
-                            overflow: EngineNetworkOverflow = [], split: [String] = [], defaultDomain: String? = nil) throws -> EngineNetworkMetadata {
+                            overflow: EngineNetworkOverflow = [], split: [String] = [], defaultDomain: String? = nil, excludes: [String] = []) throws -> EngineNetworkMetadata {
     try EngineNetworkMetadata(
         ipv4: IPv4Assignment(address: address("198.51.100.200"), netmask: address("255.255.255.255")), ipv6: nil, mtu: 1_400,
         dnsServers: dns.map(address), defaultDomain: defaultDomain.map { DNSDomain(rawValue: $0)! }, splitDNSDomains: split.map { DNSDomain(rawValue: $0)! },
-        ipv4SplitInclude: includes.map(prefix), ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [],
+        ipv4SplitInclude: includes.map(prefix), ipv4SplitExclude: excludes.map(prefix), ipv6SplitInclude: [], ipv6SplitExclude: [],
         gatewayAddress: fixtureGateway, overflow: overflow)
 }
 
@@ -38,10 +38,11 @@ private func sliceStatus(_ fixture: EngineFixture, _ lease: CreatedLease, profil
 
 /// Starts a route-slice engine and brings its runner up with `metadata`.
 private func startSlice(_ fixture: EngineFixture, metadata: EngineNetworkMetadata, leftOut: [String] = [],
-                        added: [String] = [], names: [String] = [], servers: [String] = []) async throws -> (CreatedLease, FakeRunner) {
+                        added: [String] = [], names: [String] = [], servers: [String] = [],
+                        usesNames: Bool = true, usesRoutes: Bool = true) async throws -> (CreatedLease, FakeRunner) {
     let lease = try fixture.lease(profileA, 1)
     guard case .success = fixture.supervisor.start(try startRequest(lease, profile: profileA, attempt: attempt(1), leftOut: leftOut, added: added,
-                                                                    names: names, servers: servers),
+                                                                    names: names, servers: servers, usesNames: usesNames, usesRoutes: usesRoutes),
                                                    connection: fixture.connection, routeSlice: true) else {
         throw LeaseTestError.unexpectedBody
     }
@@ -642,6 +643,39 @@ struct RouteSliceApplyTests {
         #expect(ended.dnsServersNotApplied == 0)
     }
 
+    @Test("without the gateway's routes only the user's are installed, also one that the gateway sends too; the status still says what it sent")
+    func gatewayRoutesOff() async throws {
+        let fixture = try routedFixture(), sent = try routedMetadata()
+        let (lease, runner) = try await startSlice(fixture, metadata: sent, added: ["198.51.100.0/25"], usesRoutes: false)
+        let status = try #require(sliceStatus(fixture, lease))
+        #expect(status.engineState == .up && status.metadata == sent && status.network?.installedRouteCount == 1)
+        #expect(status.network?.usesGatewayRoutes == false && status.network?.usesGatewayNames == true)
+        #expect(fixture.harness.routes.operations.contains(.add(otherNet)) && !fixture.harness.routes.operations.contains(.add(gatewayNet)))
+        // Other routes of the gateway at a reconnect change nothing: they are not used.
+        runner.push(.reconnecting)
+        let other = try routedMetadata(includes: ["192.0.2.0/24"])
+        runner.push(.metadata(other))
+        #expect(await eventually { sliceStatus(fixture, lease)?.metadata == other && sliceStatus(fixture, lease)?.engineState == .up })
+        #expect(sliceStatus(fixture, lease)?.network?.installedRouteCount == 1 && sliceStatus(fixture, lease)?.network?.failure == nil)
+        // Its excludes are used, so another one ends the attempt.
+        runner.push(.reconnecting)
+        runner.push(.metadata(try routedMetadata(includes: ["192.0.2.0/24"], excludes: ["198.51.100.0/28"])))
+        #expect(await eventually { sliceStatus(fixture, lease)?.exitReason == .networkApplyFailed })
+        #expect(sliceStatus(fixture, lease)?.network?.failure == .changed)
+    }
+
+    @Test("without the gateway's routes: a cut list still ends the attempt, and without any added route the VPN is up with none")
+    func gatewayRoutesOffLimits() async throws {
+        let cut = try routedFixture()
+        let (first, _) = try await startSlice(cut, metadata: try routedMetadata(overflow: .routePrefixes), added: ["198.51.100.0/25"], usesRoutes: false)
+        #expect(await eventually { sliceStatus(cut, first)?.exitReason == .networkApplyFailed })
+        #expect(sliceStatus(cut, first)?.network?.failure == .metadataOverflow)
+        let bare = try routedFixture()
+        let (second, _) = try await startSlice(bare, metadata: try routedMetadata(), usesRoutes: false)
+        #expect(sliceStatus(bare, second)?.engineState == .up && sliceStatus(bare, second)?.network?.installedRouteCount == 0)
+        #expect(!bare.harness.routes.operations.contains(.add(gatewayNet)) && !bare.harness.routes.operations.contains(.add(otherNet)))
+    }
+
     @Test("a reconnect changing only overflow: DNS or search kinds keep the engine up; route truncation ends it with identical prefix lists")
     func reconnectOverflowOnly() async throws {
         let fixture = try routedFixture()
@@ -983,6 +1017,58 @@ struct RouteSliceScopedDNSTests {
         #expect(rig.status(lease)?.engineState == .up && rig.status(lease)?.network?.dns == .publicationHeld)
         #expect(rig.status(lease)?.network?.dnsHold == hold && rig.status(lease)?.metadata == pushed)
         #expect(rig.store.keys.isEmpty && rig.table.installs == 0)
+    }
+
+    @Test("without the gateway's names its servers answer only the user's, and nothing waits for the gateway's", arguments: [[String](), ["192.0.2.53"]])
+    func gatewayNamesOff(own: [String]) async throws {
+        let rig = try DNSFixture(alsoRendered: ["extra.test"])
+        try rig.grant(domains: [], own: ["extra.test"])
+        // With own servers the gateway's go too.
+        let sent = try routedMetadata(dns: own.isEmpty ? ["198.51.100.53"] : own, overflow: .splitDNSDomains, split: ["corp.test"], defaultDomain: "corp.test")
+        let (lease, runner) = try await startSlice(rig.fixture, metadata: sent, names: ["extra.test"], servers: own.isEmpty ? [] : ["198.51.100.53"], usesNames: false)
+        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        #expect(rig.status(lease)?.metadata == sent && rig.status(lease)?.network?.usesGatewayNames == false)
+        #expect(rig.status(lease)?.network?.dnsPlan?.matchDomainCount == 1 && rig.status(lease)?.network?.dnsSkippedDomains.isEmpty == true)
+        // Other names of the gateway at a reconnect are no change of what is used.
+        runner.push(.reconnecting)
+        let other = try routedMetadata(dns: sent.dnsServers.map(\.rawValue), split: ["lab.test"])
+        runner.push(.metadata(other))
+        #expect(await eventually { rig.status(lease)?.metadata == other && rig.status(lease)?.engineState == .up })
+        rig.clockOffset.set(DNSDriver.revalidationInterval + .seconds(1))
+        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        #expect(rig.status(lease)?.network?.dnsChangedSinceConnect == false && rig.store.keys.count == 1)
+    }
+
+    @Test("an approval of the gateway's names and the user's does not cover the user's alone: they wait for a new one")
+    func gatewayNamesOffNeedsApproval() async throws {
+        let rig = try DNSFixture()
+        try rig.grant(own: ["extra.test"])
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed, names: ["extra.test"], usesNames: false)
+        #expect(rig.status(lease)?.engineState == .up && rig.status(lease)?.network?.dns == .publicationHeld)
+        #expect(rig.status(lease)?.network?.dnsHold == .approvalChanged && rig.store.keys.isEmpty)
+    }
+
+    @Test("without the gateway's names and with none of the user's there is no DNS and no question")
+    func noNameLeft() async throws {
+        let rig = try DNSFixture()
+        try rig.grant()
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed, usesNames: false)
+        #expect(rig.status(lease)?.engineState == .up && rig.status(lease)?.network?.dns == .notApplied)
+        #expect(rig.status(lease)?.network?.dnsProposal == nil && rig.store.keys.isEmpty && rig.table.installs == 0)
+    }
+
+    @Test("without the gateway's routes no host route is made for its DNS server: the names are held until an added route leads there", arguments: [false, true])
+    func gatewayRoutesOffHoldsNames(added: Bool) async throws {
+        let rig = try DNSFixture()
+        try rig.grant()
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed, added: added ? ["198.51.100.0/25"] : [], usesRoutes: false)
+        #expect(rig.status(lease)?.engineState == .up)
+        if added {
+            #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        } else {
+            #expect(rig.status(lease)?.network?.dns == .publicationHeld && rig.status(lease)?.network?.dnsHold == nil)
+            #expect(rig.serverHostAdds == 0 && rig.store.keys.isEmpty && rig.table.installs == 0)
+        }
     }
 
     @Test("one of two own DNS servers loses its route while connected: the whole entry goes, the VPN stays up", arguments: ["198.51.100.53", "198.51.100.61"])

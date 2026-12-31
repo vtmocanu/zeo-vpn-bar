@@ -8,6 +8,7 @@ public enum EngineNetworkReportCodec {
     static let keys: Set<String> = [
         "addedDomains", "addedRoutes", "dns", "dnsDomainsNotApplied", "dnsServersNotApplied", "failure", "installedRouteCount", "leftOutRoutes", "ownDNSServers", "protectionRouteCount",
         "requestedReconnects", "retainedProtectionCount", "reusedHostRouteCount", "skipped", "skippedOverflow",
+        "usesGatewayNames", "usesGatewayRoutes",
     ]
 
     public static func payload(_ report: EngineNetworkReport) -> JSONValue {
@@ -30,6 +31,8 @@ public enum EngineNetworkReportCodec {
             "reusedHostRouteCount": CodecScalars.numberToken(report.reusedHostRouteCount),
             "skipped": .array(report.skipped.map(skippedPayload)),
             "skippedOverflow": CodecScalars.numberToken(report.skippedOverflow),
+            "usesGatewayNames": .bool(report.usesGatewayNames),
+            "usesGatewayRoutes": .bool(report.usesGatewayRoutes),
         ])
     }
 
@@ -44,7 +47,8 @@ public enum EngineNetworkReportCodec {
               case .array(let rawAdded)? = value.member("addedRoutes"), rawAdded.count <= NetworkPolicy.maximumIncludedRoutes,
               case .array(let rawNames)? = value.member("addedDomains"), rawNames.count <= NetworkPolicy.maximumExtraDomains,
               case .array(let rawServers)? = value.member("ownDNSServers"), rawServers.count <= NetworkPolicy.maximumDNSServers,
-              let failureValue = value.member("failure"), let dnsValue = value.member("dns")
+              let failureValue = value.member("failure"), let dnsValue = value.member("dns"),
+              case .bool(let usesNames)? = value.member("usesGatewayNames"), case .bool(let usesRoutes)? = value.member("usesGatewayRoutes")
         else { return nil }
         let dns: EngineNetworkReport.DNSState?, dnsPlan: EngineNetworkReport.DNSPlan?
         var dnsSkippedDomains: [EngineNetworkReport.SkippedDNSDomain] = []
@@ -95,6 +99,7 @@ public enum EngineNetworkReportCodec {
                                         dnsServersNotApplied: servers, dnsDomainsNotApplied: domains, failure: failure, dns: dns,
                                         dnsPlan: dnsPlan, dnsSkippedDomains: dnsSkippedDomains, dnsDiagnosis: dnsDiagnosis, dnsHold: dnsHold, dnsProposal: dnsProposal, dnsChangedSinceConnect: dnsChanged,
                                         leftOutRoutes: leftOut, addedRoutes: added, addedDomains: names, ownDNSServers: ownServers,
+                                        usesGatewayNames: usesNames, usesGatewayRoutes: usesRoutes,
                                         requestedReconnects: reconnects)
     }
 

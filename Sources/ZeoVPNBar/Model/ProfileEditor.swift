@@ -90,6 +90,7 @@ final class ProfileEditor {
     private var savedAddedNames: Set<DNSDomain> = []
     private var savedServers: [IPAddressLiteral] = []
     private var savedAddedRoutes: Set<IPPrefix> = []
+    private var savedGatewaySwitches = [true, true]
     @ObservationIgnored private var discarded = false
     /// Ends the store call that checks a certificate file, while one runs.
     @ObservationIgnored private var cancelCertificateCheck: (() -> Void)?
@@ -136,6 +137,7 @@ final class ProfileEditor {
         savedAddedRoutes = draft.addedRoutes
         savedAddedNames = draft.addedNames
         savedServers = draft.dnsServers
+        savedGatewaySwitches = gatewaySwitches
         baseline = Fields(draft: draft, reconnectAutomatically: reconnectAutomatically, menuBarLabel: menuBarLabelText)
         model.openEditors.removeAll { $0.editor == nil }
         model.openEditors.append(OpenEditor(editor: self))
@@ -284,8 +286,24 @@ final class ProfileEditor {
               LeftOutRoutesDisplay.isAvailable || !savedLeftOutRoutes.isEmpty || !draft.leftOutRoutes.isEmpty
               || !savedAddedRoutes.isEmpty || !draft.addedRoutes.isEmpty
               || !savedAddedNames.isEmpty || !draft.addedNames.isEmpty || !savedServers.isEmpty || !draft.dnsServers.isEmpty
+              || (savedGatewaySwitches + gatewaySwitches).contains(false)
         else { return [.general, .signInAndTrust] }
         return [.general, .signInAndTrust, .routes]
+    }
+
+    private var gatewaySwitches: [Bool] { [draft.usesGatewayRoutes, draft.usesGatewayNames] }
+
+    /// Shown where it has an effect, or where it is off.
+    func showsGatewaySwitch(isOn: Bool) -> Bool { LeftOutRoutesDisplay.isAvailable || !isOn }
+
+    var usesGatewayRoutes: Bool {
+        get { draft.usesGatewayRoutes }
+        set { edit(nil) { $0.usesGatewayRoutes = newValue } }
+    }
+
+    var usesGatewayNames: Bool {
+        get { draft.usesGatewayNames }
+        set { edit(nil) { $0.usesGatewayNames = newValue } }
     }
 
     var routesDisplay: LeftOutRoutesDisplay {
@@ -293,7 +311,8 @@ final class ProfileEditor {
         if case .edit(let id) = mode { reported = model.reportedNetworks[id] }
         // The servers this profile will use are the ones that need a route.
         if !draft.dnsServers.isEmpty, let last = reported { reported = .init(routes: last.routes, dnsServers: draft.dnsServers) }
-        return .init(reported: reported, shown: savedLeftOutRoutes, leftOut: draft.leftOutRoutes, added: draft.addedRoutes)
+        return .init(reported: reported, shown: savedLeftOutRoutes, leftOut: draft.leftOutRoutes, added: draft.addedRoutes,
+                     usesGatewayRoutes: draft.usesGatewayRoutes, usesDNS: draft.usesGatewayNames || !draft.addedNames.isEmpty)
     }
 
     func setCarried(_ carried: Bool, _ route: IPPrefix) {
@@ -895,6 +914,7 @@ final class ProfileEditor {
             savedAddedRoutes = draft.addedRoutes
             savedAddedNames = draft.addedNames
             savedServers = draft.dnsServers
+            savedGatewaySwitches = gatewaySwitches
             let unused = importedIdentities
             importedIdentities.removeAll()
             for identity in unused { await discardImport(identity) }

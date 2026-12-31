@@ -116,6 +116,7 @@ final class EngineSupervisor: @unchecked Sendable {
         #endif
         let leftOutRoutes = request.excludedRoutes, addedRoutes = request.includedRoutes, addedDomains = request.extraDomains
         let ownDNSServers = request.dnsServers
+        let usesGatewayNames = request.usesGatewayNames, usesGatewayRoutes = request.usesGatewayRoutes
         let engine = SupervisedEngine(
             leaseID: leaseID,
             profileID: profileID,
@@ -128,7 +129,9 @@ final class EngineSupervisor: @unchecked Sendable {
             leftOutRoutes: leftOutRoutes,
             addedRoutes: addedRoutes,
             addedDomains: addedDomains,
-            ownDNSServers: ownDNSServers
+            ownDNSServers: ownDNSServers,
+            usesGatewayNames: usesGatewayNames,
+            usesGatewayRoutes: usesGatewayRoutes
         )
         #if ZEOVPN_ROUTE_SLICE
         // Read before the lock (a ledger call); an engine journaled after
@@ -221,6 +224,7 @@ final class EngineSupervisor: @unchecked Sendable {
                                                       addedRoutes: engine.addedRoutes, addedDomains: engine.addedDomains,
                                                       unapprovedDomains: driver?.authorization.unapprovedDomains ?? [], heldDomains: driver?.heldDomains ?? [],
                                                       publishedDomains: driver?.publishedDomains ?? [], ownDNSServers: engine.ownDNSServers,
+                                                      usesGatewayNames: engine.usesGatewayNames, usesGatewayRoutes: engine.usesGatewayRoutes,
                                                       localRanges: engine.localRanges,
                                                       requestedReconnects: engine.requestedReconnects),
                       let withReport = try? EngineStatusResult(engineState: status.engineState, interfaceName: status.interfaceName,
@@ -1296,7 +1300,7 @@ final class EngineSupervisor: @unchecked Sendable {
                               dnsHold: EngineNetworkReport.DNSHold? = nil, dnsProposal: DNSProposalDigest? = nil, dnsChangedSinceConnect: Bool = false, leftOutRoutes: [IPPrefix] = [],
                               addedRoutes: [IPPrefix] = [], addedDomains: [DNSDomain] = [],
                               unapprovedDomains: [DNSDomain] = [], heldDomains: [DNSDomain] = [], publishedDomains: [DNSDomain] = [],
-                              ownDNSServers: [IPAddressLiteral] = [], localRanges: [IPPrefix: LocalRange] = [:],
+                              ownDNSServers: [IPAddressLiteral] = [], usesGatewayNames: Bool = true, usesGatewayRoutes: Bool = true, localRanges: [IPPrefix: LocalRange] = [:],
                               requestedReconnects: Int = 0) -> EngineNetworkReport? {
         guard let metadata, report != nil || failure != nil else { return nil }
         let dns = RouteSlicePlan.dnsNotApplied(metadata)
@@ -1378,7 +1382,7 @@ final class EngineSupervisor: @unchecked Sendable {
             dnsHold: dnsState == .publicationHeld ? dnsHold : nil, dnsProposal: dnsState == nil || dnsChangedSinceConnect ? nil : dnsProposal,
             dnsChangedSinceConnect: dnsState != nil && dnsChangedSinceConnect, leftOutRoutes: leftOutRoutes,
             addedRoutes: addedRoutes, addedDomains: addedDomains, ownDNSServers: ownDNSServers,
-            requestedReconnects: min(requestedReconnects, Int(UInt16.max)))
+            usesGatewayNames: usesGatewayNames, usesGatewayRoutes: usesGatewayRoutes, requestedReconnects: min(requestedReconnects, Int(UInt16.max)))
     }
 
     /// M3 D5: the published plan as the status reports it. Nil only if it

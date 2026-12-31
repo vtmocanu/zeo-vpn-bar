@@ -250,6 +250,10 @@ public struct EngineNetworkReport: Equatable, Sendable {
     /// The DNS servers the user set in place of the gateway's for this
     /// attempt, in their order; empty when it uses the gateway's.
     public let ownDNSServers: [IPAddressLiteral]
+    /// Whether this attempt was started to use the names, and the routes,
+    /// that the gateway reports.
+    public let usesGatewayNames: Bool
+    public let usesGatewayRoutes: Bool
     /// Skipped entries omitted beyond `maximumSkipped`.
     public let skippedOverflow: UInt32
     public let dnsServersNotApplied: UInt16
@@ -286,7 +290,8 @@ public struct EngineNetworkReport: Equatable, Sendable {
                 skipped: [Skipped], skippedOverflow: Int, dnsServersNotApplied: Int, dnsDomainsNotApplied: Int,
                 failure: Failure?, dns: DNSState? = nil, dnsPlan: DNSPlan? = nil, dnsSkippedDomains: [SkippedDNSDomain] = [],
                 dnsDiagnosis: DNSDiagnosis? = nil, dnsHold: DNSHold? = nil, dnsProposal: DNSProposalDigest? = nil, dnsChangedSinceConnect: Bool = false, leftOutRoutes: [IPPrefix] = [], addedRoutes: [IPPrefix] = [],
-                addedDomains: [DNSDomain] = [], ownDNSServers: [IPAddressLiteral] = [], requestedReconnects: Int = 0) throws {
+                addedDomains: [DNSDomain] = [], ownDNSServers: [IPAddressLiteral] = [],
+                usesGatewayNames: Bool = true, usesGatewayRoutes: Bool = true, requestedReconnects: Int = 0) throws {
         let counts = [installedRouteCount, protectionRouteCount, reusedHostRouteCount, retainedProtectionCount,
                       dnsServersNotApplied, dnsDomainsNotApplied]
         guard counts.allSatisfy({ (0...Self.maximumCount).contains($0) }), skipped.count <= Self.maximumSkipped,
@@ -311,6 +316,8 @@ public struct EngineNetworkReport: Equatable, Sendable {
         self.addedRoutes = addedRoutes
         self.addedDomains = addedDomains
         self.ownDNSServers = ownDNSServers
+        self.usesGatewayNames = usesGatewayNames
+        self.usesGatewayRoutes = usesGatewayRoutes
         self.dns = dns
         self.dnsPlan = dnsPlan
         self.dnsSkippedDomains = dnsSkippedDomains
