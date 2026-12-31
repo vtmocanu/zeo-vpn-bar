@@ -135,6 +135,9 @@ struct TunnelBinding: Sendable {
     /// Does what it is given while the period of `path` lasts and cannot end;
     /// false, and nothing done, when it is over.
     let whileCurrent: @Sendable (_ use: () -> Void) -> Bool
+    /// For tests: a socket that was bound has just been used for the first
+    /// time, whether the system sent anything or not. It is still open.
+    var didUse: (@Sendable (_ descriptor: Int32) -> Void)?
 
     /// Only inside ``whileCurrent``.
     func bind(_ descriptor: Int32, family: Int32) -> Bool {

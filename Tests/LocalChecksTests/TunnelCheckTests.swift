@@ -534,4 +534,35 @@ struct TunnelCheckTests {
         #expect(await (try Self.sockets()).connect(to: try address("::1"), port: listener.port) == .notSent)
         #expect(TunnelPath(interfaceName: "zeo-none") == nil)
     }
+
+    @Test("a socket says that it was used only when it was bound, also when nothing was sent")
+    func saysItWasUsed() async throws {
+        let path = try Self.path(), bound = OSAllocatedUnfairLock(initialState: [UInt32]()), asked = OSAllocatedUnfairLock(initialState: 0)
+        var binding = TunnelBinding(path: path) { use in
+            asked.withLock { $0 += 1 }
+            use()
+            return true
+        }
+        binding.didUse = { descriptor in
+            var index: UInt32 = 0
+            var length = socklen_t(MemoryLayout<UInt32>.size)
+            _ = getsockopt(descriptor, IPPROTO_IP, IP_BOUND_IF, &index, &length)
+            let seen = index
+            bound.withLock { $0.append(seen) }
+        }
+        let query = try DNSMessageTests.query()
+        // The binding is refused for this family, so the first use must not follow.
+        let sockets = TunnelSockets(binding: binding, resolverPort: 53)
+        #expect(await sockets.connect(to: try address("::1"), port: 443) == .notSent)
+        #expect(await sockets.query(query, resolver: try address("::1")) == .notSent)
+        #expect(asked.withLock { $0 } == 2 && bound.withLock { $0 }.isEmpty)
+        // Bound to loopback, this address has no way: used, and nothing sent.
+        #expect(await sockets.connect(to: try address("192.0.2.1"), port: 443) == .notSent)
+        #expect(bound.withLock { $0 } == [path.interfaceIndex])
+        let listener = try LocalSocket(type: SOCK_STREAM), responder = try LocalResponder { [SystemCheckTransportTests.good($0)] }
+        #expect(listen(listener.descriptor, 1) == 0)
+        #expect(await sockets.connect(to: try address(loopback), port: listener.port) == .connected)
+        _ = await TunnelSockets(binding: binding, resolverPort: responder.port).query(query, resolver: try address(loopback))
+        #expect(bound.withLock { $0 } == [path.interfaceIndex, path.interfaceIndex, path.interfaceIndex])
+    }
 }

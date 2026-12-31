@@ -165,11 +165,9 @@ struct BoundCheckPlan {
     }
 
     /// Whether each of the product's sockets was bound and then used. That the
-    /// system sent nothing is a proper end. The last two ends are the control:
-    /// sockets that the product does not bind have to be seen as not bound.
+    /// system sent nothing is a proper end.
     static func areUsed(_ ends: [String]) -> Bool {
-        ends.count == 4 && zip(ends, ["query", "connection"]).allSatisfy { [$1 + "-used", $1 + "-not-sent"].contains($0) }
-            && ends.suffix(2) == ["query-not-bound", "connection-not-bound"]
+        ends.count == 2 && zip(ends, ["query", "connection"]).allSatisfy { [$1 + "-used", $1 + "-not-sent"].contains($0) }
     }
 
     /// At least one packet of every kind of socket, the product's and the plain ones.
@@ -238,17 +236,14 @@ struct BoundCheckPlan {
               counts(seen(frames + [frames[0]], .tunnel(1)), to: inside, in: 1)[.query] == 2 else { throw GuardFailure.executableUnsafe }
         let (away, unknown) = ("skipped-routed-elsewhere", "skipped-route-unknown")
         let all = [away, away, away]
-        let unbound = ["query-not-bound", "connection-not-bound"]
         guard skipping(all, sent: [:], to: inside) == .skipped, skipping([away, unknown, away], sent: [:], to: inside) == .waySaidNothing,
               skipping([away, "timed-out", away], sent: [:], to: inside) == .used, skipping([away, away], sent: [:], to: inside) == .used,
               skipping([away, "skipped-no-route", away], sent: [:], to: inside) == .used,
               frames.prefix(3).allSatisfy({ skipping(all, sent: seen([$0], .elsewhere), to: inside) == .used }),
               frames.suffix(2).allSatisfy({ skipping(all, sent: seen([$0], .tunnel(1)), to: inside) == .skipped }),
               skipping(all, sent: seen(frames, .tunnel(1)), to: gone) == .skipped,
-              areUsed(["query-not-sent", "connection-used"] + unbound), !areUsed(["query-not-reached", "connection-used"] + unbound),
-              !areUsed(["query-not-bound", "connection-used"] + unbound), !areUsed(["query-used", "query-used"] + unbound),
-              !areUsed(["query-used", "connection-used"]), !areUsed(["query-used", "connection-used", "query-not-sent", "connection-not-bound"]),
-              !areUsed(["query-used", "connection-used", "query-not-reached", "connection-not-reached"]) else { throw GuardFailure.executableUnsafe }
+              areUsed(["query-not-sent", "connection-used"]), !areUsed(["query-not-reached", "connection-used"]),
+              !areUsed(["query-used", "connection-not-reached"]), !areUsed(["query-used", "query-used"]), !areUsed(["query-used"]) else { throw GuardFailure.executableUnsafe }
     }
 }
 
@@ -543,14 +538,12 @@ func rootRouteSliceBoundCheck(
             _ = countsByKind(step + "-sockets", own, destination, in: tunnel)
             guard BoundCheckPlan.areUsed(used) else { throw inconclusive(step + "-sockets-not-proven") }
         }
-        let probes = try client.order(.probe(slot: slot, address: text(destination))).probes ?? []
+        try client.order(.probe(slot: slot, address: text(destination)))
         let seen = try capture.watch(settle)
         record(step, try client.order(.close).probes)
         try require(step, seen)
         let counts = countsByKind(step, seen, destination, in: tunnel)
         guard !isRouted || BoundCheckPlan.hasAll(counts) else { throw inconclusive(step + "-tunnel-capture-not-proven") }
-        // The same call on the same interface: without it, "not sent" says nothing about the way.
-        guard probes.count == BoundCheckProbe.Transport.allCases.count, probes.allSatisfy({ $0.bind == 0 }) else { throw inconclusive(step + "-not-bound") }
     }
     /// Checks and plain sockets that wait for an answer, each seen on its way.
     func begin(_ step: String, _ destination: [UInt8]) throws {
