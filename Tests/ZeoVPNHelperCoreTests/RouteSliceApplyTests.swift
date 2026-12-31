@@ -2578,6 +2578,8 @@ struct RouteSliceNamesWhileConnectedTests {
         supervisor.set(nil)
         #expect(seen.value?.dnsStarting == nil && seen.value?.dnsLastStart == .init(digest: digest, end: .held(.notApproved)))
         #expect(seen.value?.dnsProposal != nil && seen.value?.dnsProposal != digest)
+        // What it added may still be there, so nothing says that it is gone.
+        #expect(seen.value?.dns == .cleanupPending && seen.value?.dnsHold == nil)
         #expect(await eventually { rig.store.keys.isEmpty && rig.table.rows.isEmpty } && rig.status(lease)?.engineState == .up)
         #expect(await eventually { withdraw(rig) == .withdrawn })
         #expect(rig.status(lease)?.network?.dnsLastStart?.end == .held(.notApproved))

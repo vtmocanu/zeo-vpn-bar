@@ -218,12 +218,16 @@ final class EngineSupervisor: @unchecked Sendable {
                 // Before the driver: the end of a start is never older than
                 // the driver's label beside it.
                 let dns = engine.dnsFacts
+                // A start that is over may still be removing what it added.
+                // Asked before the driver, which is registered before the
+                // start is forgotten.
+                let isUndoing = dns.starting == nil && hasNamesStart(leaseID: leaseID, attemptID: attemptID)
                 let driver = dnsDriver(leaseID: leaseID, attemptID: attemptID)
                 let snapshot = driver?.snapshot
                 guard let report = Self.networkReport(facts.report, failure: facts.failure, metadata: facts.metadata, retained: retained,
                                                       owners: facts.owners, takeoverFailed: facts.takeoverFailed,
                                                       takeoverFailedPrefixes: facts.takeoverFailedPrefixes,
-                                                      dnsLabel: snapshot?.label ?? (dns.failedAtStart ? .dnsFailed : nil),
+                                                      dnsLabel: snapshot?.label ?? (isUndoing ? .cleanupPending : dns.failedAtStart ? .dnsFailed : nil),
                                                       dnsPlan: driver?.reportedPlan, dnsDiagnosis: snapshot?.diagnosis,
                                                       dnsHold: dns.hold, dnsProposal: dns.proposal, dnsChangedSinceConnect: dns.changedSinceConnect,
                                                       dnsStarting: dns.starting, dnsLastStart: dns.lastStart,
