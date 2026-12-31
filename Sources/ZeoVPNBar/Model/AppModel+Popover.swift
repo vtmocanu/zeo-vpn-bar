@@ -26,6 +26,8 @@ struct PopoverDisplay: Equatable, Sendable {
     var hidden: String?
     /// The connected VPNs that have routes for the same addresses.
     var sameAddresses: SameAddressesDisplay?
+    /// The connected VPNs that take a large share of all public addresses.
+    var largeShares: [LargeShareDisplay] = []
     /// How many checks failed. It opens the Checks page.
     var failedChecks: String?
     let pendingDeletions: String?
@@ -111,6 +113,7 @@ extension AppModel {
             content: content,
             hidden: storeStatus == .ready && !hidden.isEmpty && !shown.isEmpty ? "\(hidden.count) hidden" : nil,
             sameAddresses: storeStatus == .ready ? sameAddresses : nil,
+            largeShares: storeStatus == .ready ? largeShares : [],
             failedChecks: MenuBarIconDisplay.failedChecks(checks?.failedChecks.count ?? 0),
             pendingDeletions: pending == 0 ? nil : pending == 1 ? "1 deletion pending" : "\(pending) deletions pending",
             helper: helperStatus.title,

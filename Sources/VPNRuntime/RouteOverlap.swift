@@ -20,6 +20,31 @@ public struct RouteOverlap: Equatable, Sendable {
             self.metadata = metadata
             self.report = report
         }
+
+        /// How much of all public addresses the routes in use cover, without
+        /// those the user added, and whichever VPN is used where another one
+        /// has a smaller route. Not complete when the helper skipped more
+        /// than it listed: then it can be less. Nil without routes.
+        public var publicShare: (percent: Int, isComplete: Bool)? {
+            guard hasRoutes, let used else { return nil }
+            let routes = RouteOverlap.routes(used, excludes: excludes, skipped: report.skipped)
+            return (PublicShare.percent(of: routes.compactMap(\.prefix)), report.skippedOverflow == 0)
+        }
+
+        /// With truncated routes the helper applies none.
+        fileprivate var hasRoutes: Bool {
+            (report.failure == nil || report.failure == .takeoverFailed) && !metadata.overflow.contains(.routePrefixes)
+        }
+
+        /// What the gateway sent, without its routes when the user does not
+        /// use them: the helper installs none of them then.
+        fileprivate var used: EngineNetworkMetadata? {
+            try? metadata.using(dnsServersOf: [], gatewayRoutes: report.usesGatewayRoutes)
+        }
+
+        /// What the user leaves out of this VPN, the helper cuts out like the
+        /// gateway's excludes, so it is not asked for either.
+        fileprivate var excludes: [IPPrefix] { metadata.ipv4SplitExclude + metadata.ipv6SplitExclude + report.leftOutRoutes }
     }
 
     public struct Part: Equatable, Sendable {
@@ -184,15 +209,10 @@ public struct RouteOverlap: Equatable, Sendable {
 
         init?(_ vpn: VPN) {
             let report = vpn.report
-            // With truncated routes the helper applies none.
-            guard report.failure == nil || report.failure == .takeoverFailed,
-                  !vpn.metadata.overflow.contains(.routePrefixes) else { return nil }
+            guard vpn.hasRoutes else { return nil }
             id = vpn.id
-            // What the user leaves out of this VPN, the helper cuts out like the
-            // gateway's excludes, so it is not asked for either.
-            guard let used = try? vpn.metadata.using(dnsServersOf: [], gatewayRoutes: report.usesGatewayRoutes) else { return nil }
-            let excludes = vpn.metadata.ipv4SplitExclude + vpn.metadata.ipv6SplitExclude + report.leftOutRoutes
-            routes = RouteOverlap.routes(used, added: report.addedRoutes, excludes: excludes, skipped: report.skipped)
+            guard let used = vpn.used else { return nil }
+            routes = RouteOverlap.routes(used, added: report.addedRoutes, excludes: vpn.excludes, skipped: report.skipped)
             skips = report.skipped.filter { $0.reason == .ownedByOtherProfile }
             asked = AddressRange.joined((routes + skips.map { AddressBlock($0.prefix) }).map(\.range))
             isComplete = report.skippedOverflow == 0

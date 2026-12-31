@@ -46,6 +46,35 @@ private func text(_ overlap: RouteOverlap?) -> [String] {
 
 @Suite("Route overlap")
 struct RouteOverlapTests {
+    @Test("the share of all public addresses is that of the routes in use, without what the user added")
+    func publicShare() throws {
+        // Built from numbers, so that no text here is an address of someone.
+        let wide = (11..<23).map { "\($0).0.0.0/8" }
+        #expect(try #require(try vpn(a, wide).publicShare) == (5, true))
+        #expect(try #require(try vpn(a, wide, excludes: [wide[0]]).publicShare).percent == 4)
+        #expect(try #require(try vpn(a, wide, leftOut: [wide[0]]).publicShare).percent == 4)
+        // The user does not use what the gateway sends.
+        #expect(try #require(try vpn(a, wide, installed: 0, usesRoutes: false).publicShare) == (0, true))
+        // Another VPN has one.
+        #expect(try #require(try vpn(a, wide, skipped: [.owned(net(wide[0]), by: b)]).publicShare).percent == 4)
+        // More was skipped than listed.
+        #expect(try #require(try vpn(a, wide, overflow: 3).publicShare) == (5, false))
+        // No route is applied.
+        #expect(try vpn(a, wide, failure: .deadline).publicShare == nil)
+        #expect(try vpn(a, wide, truncated: .routePrefixes).publicShare == nil)
+
+        // The user added the last one; it counts once the gateway sends it too.
+        func added(to sent: [String]) throws -> Int? {
+            let vpn = try vpn(a, sent), report = vpn.report
+            return RouteOverlap.VPN(id: a, metadata: vpn.metadata, report: try Report(
+                installedRouteCount: 12, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0, skipped: report.skipped,
+                skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: nil, addedRoutes: [net(wide[11])]
+            )).publicShare?.percent
+        }
+        #expect(try added(to: Array(wide.dropLast())) == 4)
+        #expect(try added(to: wide) == 5)
+    }
+
     @Test("the same route in both: the VPN that has it is used")
     func sameRoute() throws {
         let overlaps = RouteOverlap.find([

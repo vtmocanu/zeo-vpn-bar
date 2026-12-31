@@ -15,6 +15,7 @@ struct PopoverView: View {
     private let probe: PopoverSignInProbe?
     /// Why the line about shared addresses could not be turned off.
     @State private var sameAddressesFailure: String?
+    @State private var largeShareFailures: [ProfileID: String] = [:]
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
 
@@ -53,6 +54,7 @@ struct PopoverView: View {
         .onDisappear {
             asksToQuit = false
             sameAddressesFailure = nil
+            largeShareFailures = [:]
             session.clear(.dismissed)
         }
         .onChange(of: model.quitQuestion == nil) { asksToQuit = false }
@@ -133,7 +135,9 @@ struct PopoverView: View {
             keepsEditing: model.hasUnsavedChanges,
             keepRunning: { asksToQuit = false },
             hideSameAddresses: { pair in Task { sameAddressesFailure = await model.hideSameAddresses(pair)?.text } },
-            sameAddressesFailure: sameAddressesFailure
+            sameAddressesFailure: sameAddressesFailure,
+            hideLargeShare: { share in Task { largeShareFailures[share.id] = await model.hideLargeShare(share)?.text } },
+            largeShareFailures: largeShareFailures
         )
     }
 
@@ -213,6 +217,8 @@ struct PopoverContentView: View {
     var keepRunning: () -> Void = {}
     var hideSameAddresses: (SameAddressesDisplay.Pair) -> Void = { _ in }
     var sameAddressesFailure: String?
+    var hideLargeShare: (LargeShareDisplay) -> Void = { _ in }
+    var largeShareFailures: [ProfileID: String] = [:]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -231,6 +237,10 @@ struct PopoverContentView: View {
             if let shared = display.sameAddresses {
                 Divider()
                 sameAddresses(shared)
+            }
+            ForEach(display.largeShares) { share in
+                Divider()
+                largeShare(share)
             }
             if let hidden = display.hidden {
                 Divider()
@@ -280,21 +290,35 @@ struct PopoverContentView: View {
     }
 
     private func sameAddresses(_ shared: SameAddressesDisplay) -> some View {
+        addressLine(shared.text, failure: sameAddressesFailure) {
+            Button("Details") { open(.profile(shared.details)) }
+                .accessibilityLabel("Details about the shared addresses")
+            if let pair = shared.pair {
+                Button("Don't show again") { hideSameAddresses(pair) }
+                    .buttonStyle(PopoverSmallButtonStyle(opensWindow: false))
+                    .accessibilityHint("Comes back when the shared addresses change")
+            }
+        }
+    }
+
+    private func largeShare(_ share: LargeShareDisplay) -> some View {
+        addressLine(share.text, failure: largeShareFailures[share.id]) {
+            Button("Details") { open(.profile(share.id)) }
+                .accessibilityLabel("Details about the addresses of this VPN")
+            Button("Don't show again for this VPN") { hideLargeShare(share) }
+                .buttonStyle(PopoverSmallButtonStyle(opensWindow: false))
+                .accessibilityHint("Comes back when the number is clearly higher")
+        }
+    }
+
+    private func addressLine(_ text: String, failure: String?, @ViewBuilder buttons: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: shared.text)
-            if let sameAddressesFailure {
-                Text(verbatim: "The line could not be turned off. " + sameAddressesFailure)
+            Text(verbatim: text)
+            if let failure {
+                Text(verbatim: "The line could not be turned off. " + failure)
                     .foregroundStyle(StatusColor.bad)
             }
-            HStack(spacing: 16) {
-                Button("Details") { open(.profile(shared.details)) }
-                    .accessibilityLabel("Details about the shared addresses")
-                if let pair = shared.pair {
-                    Button("Don't show again") { hideSameAddresses(pair) }
-                        .buttonStyle(PopoverSmallButtonStyle(opensWindow: false))
-                        .accessibilityHint("Comes back when the shared addresses change")
-                }
-            }
+            HStack(spacing: 16) { buttons() }
             .buttonStyle(PopoverSmallButtonStyle())
         }
         .font(.caption)

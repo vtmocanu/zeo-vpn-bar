@@ -22,7 +22,8 @@ struct ProfileDetailView: View {
         var display = ConnectionDetailsDisplay(details)
         #if ZEOVPN_ROUTE_SLICE
         display.cards = details.network.map {
-            RouteCardsDisplay($0, metadata: details.metadata, shared: model.sharedAddresses(of: profile.id), profileNames: profileNames)
+            RouteCardsDisplay($0, metadata: details.metadata, shared: model.sharedAddresses(of: profile.id),
+                              largeShare: model.largeShare(of: profile.id)?.text, profileNames: profileNames)
         }
         #endif
         return display

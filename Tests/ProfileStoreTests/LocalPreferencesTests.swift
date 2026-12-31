@@ -161,6 +161,28 @@ func anOverlapIsTurnedOffOncePerPairAndGoesWithEitherProfile() async throws {
 }
 
 @Test
+func theShareAtWhichAWarningWasTurnedOffIsKeptAndGoesWithTheProfile() async throws {
+    let h = try await PreferencesHarness()
+    var store = try await h.open()
+    #expect(await store.localPreferences.dismissedShare(of: h.idA) == nil)
+    try await store.setDismissedShare(23, of: h.idA)
+    store = try await h.open()
+    #expect(await store.localPreferences.dismissedShare(of: h.idA) == 23)
+    #expect(await store.localPreferences.dismissedShare(of: h.idB) == nil)
+    let stranger = try #require(ProfileID(rawValue: Fixtures.idC))
+    await #expect(throws: ProfileStoreError.profileNotFound) { try await store.setDismissedShare(23, of: stranger) }
+    try await store.deleteProfile(id: h.idA, cleanupSteps: [])
+    #expect(await store.localPreferences.dismissedShare(of: h.idA) == nil)
+
+    for wrong in [#""23""#, "101", "-1", "2.5", "true"] {
+        try h.write(#"{"profiles":{"\#(Fixtures.idB)":{"dismissedShare":\#(wrong)}},"schemaVersion":1}"#)
+        store = try await h.open()
+        #expect(await store.localPreferences.condition == .ready)
+        #expect(await store.localPreferences.dismissedShare(of: h.idB) == nil)
+    }
+}
+
+@Test
 func anUnknownProfileCannotGetTheOption() async throws {
     let h = try await PreferencesHarness()
     let store = try await h.open()
