@@ -185,7 +185,8 @@ struct DNSApprovalTests {
         #expect(record.narrowed(to: try gateways(["new.example.com", "backup.example.com", "vpn.example.com"], keys: [otherPin, pin])) == record)
         // Nothing is left: still the user's own decision, so no grant counts.
         let empty = record.narrowed(to: try gateways(["new.example.com"]))
-        #expect(empty.decision == .approved([]) && DNSApproval.parse(try empty.encoded(), uid: 501, profileID: profile) == empty)
+        let bytes = try empty.encoded()
+        #expect(empty.decision == .approved([]) && DNSApproval.parse(bytes, uid: 501, profileID: profile) == empty)
         let taken = try #require(DNSApproval(uid: 501, profileID: profile, decidedAt: now, decision: .takenBack))
         #expect(taken.narrowed(to: try gateways()) == taken)
     }

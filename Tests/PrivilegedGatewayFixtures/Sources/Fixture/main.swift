@@ -83,6 +83,12 @@ struct GatewaySetup: Decodable {
     /// anew, leave that connection unanswered until the client gives it up,
     /// answer the next one, and report the marker the lane sends then.
     var freezes: Bool? = nil
+    /// Only beside `fixtureDNS`: take this many connections one after the
+    /// other, each with its own sign-in, the next one when the lane says so.
+    var connections: Int? = nil
+    /// The lane's word for the next connection, and how long it may take: it
+    /// watches for up to two minutes what a connection leaves behind.
+    static let nextConnection = "next-connection", untilNext = Duration.seconds(240)
     var assignedAddress: FixtureTunnelAddress { tunnelAddress ?? .first }
     /// The scoped DNS the D3c cases push: one documentation server and one
     /// `.test` domain, the same tuple as the live fixture's slot A.
@@ -90,7 +96,7 @@ struct GatewaySetup: Decodable {
     static func decode(_ body: Data) throws -> GatewaySetup {
         guard let fields = try JSONSerialization.jsonObject(with: body) as? [String: Any],
               Set(fields.keys).isSubset(of: ["directory", "clientCertificate", "certificateMode", "splitIncludes", "tunnelAddress",
-                                             "fixtureDNS", "answerDNS", "longHold", "freezes"])
+                                             "fixtureDNS", "answerDNS", "longHold", "freezes", "connections"])
         else { throw FixtureFailure.configuration }
         let setup = try JSONDecoder().decode(Self.self, from: body)
         guard setup.directory.hasPrefix("/"), !setup.directory.contains("\0"),
@@ -100,6 +106,7 @@ struct GatewaySetup: Decodable {
               setup.longHold == nil || setup.longHold == true && setup.fixtureDNS == true,
               setup.freezes == nil || setup.freezes == true && setup.splitIncludes != nil && setup.fixtureDNS == nil
                 && setup.certificateMode == nil,
+              setup.connections == nil || (2...4).contains(setup.connections ?? 0) && setup.fixtureDNS == true && setup.answerDNS == nil,
               setup.answerDNS == nil || setup.answerDNS == true && setup.fixtureDNS == true else {
             throw FixtureFailure.configuration
         }
@@ -297,13 +304,16 @@ func serve(_ setup: GatewaySetup) throws {
     <config-auth client="vpn" type="complete" aggregate-auth-version="2">
     <session-token>fixture-cookie</session-token><auth id="success"/></config-auth>
     """
-    for response in [login, complete] {
+    func signIn() throws {
+        for response in [login, complete] {
+            guard fake_gateway_read_request(gateway) == 0,
+                  response.withCString({ fake_gateway_respond(gateway, $0) }) == 0 else { throw FixtureFailure.gateway }
+        }
         guard fake_gateway_read_request(gateway) == 0,
-              response.withCString({ fake_gateway_respond(gateway, $0) }) == 0 else { throw FixtureFailure.gateway }
+              fake_gateway_request_contains(gateway, "CONNECT /CSCOSSLC/tunnel") == 1,
+              fake_gateway_request_contains(gateway, "fixture-cookie") == 1 else { throw FixtureFailure.gateway }
     }
-    guard fake_gateway_read_request(gateway) == 0,
-          fake_gateway_request_contains(gateway, "CONNECT /CSCOSSLC/tunnel") == 1,
-          fake_gateway_request_contains(gateway, "fixture-cookie") == 1 else { throw FixtureFailure.gateway }
+    try signIn()
     if setup.certificateMode == .helperCrash {
         guard fake_gateway_client_authenticated(gateway) == 1 else { throw FixtureFailure.gateway }
         try LaneMessage(kind: .progress, body: Data("cstp-connect-held".utf8)).write(to: 3)
@@ -324,6 +334,13 @@ func serve(_ setup: GatewaySetup) throws {
     """ + FixtureSplitInclude.headers(setup.splitIncludes ?? []) + (setup.fixtureDNS == true ? GatewaySetup.fixtureDNSHeaders : "")
     guard headers.withCString({ fake_gateway_cstp_response(gateway, 200, $0) }) == 0 else { throw FixtureFailure.gateway }
     try LaneMessage(kind: .progress, body: Data("tunnel-established".utf8)).write(to: 3)
+    for _ in 1..<(setup.connections ?? 1) {
+        let next = try LaneMessage.read(from: 3, deadline: .now.advanced(by: GatewaySetup.untilNext))
+        guard next.kind == .progress, next.body == Data(GatewaySetup.nextConnection.utf8) else { throw FixtureFailure.protocolViolation }
+        try signIn()
+        guard headers.withCString({ fake_gateway_cstp_response(gateway, 200, $0) }) == 0 else { throw FixtureFailure.gateway }
+        try LaneMessage(kind: .progress, body: Data("tunnel-established".utf8)).write(to: 3)
+    }
     if setup.answerDNS == true {
         try answerTunnelDNS(gateway, address: setup.assignedAddress.rawValue)
         try stop()
@@ -405,6 +422,13 @@ func selfTest() async throws {
     answering["answerDNS"] = true
     guard try GatewaySetup.decode(JSONSerialization.data(withJSONObject: answering)).answerDNS == true else {
         throw FixtureFailure.protocolViolation
+    }
+    // Several connections: two to four, only beside fixtureDNS, never beside answers.
+    for (extra, isValid) in [(["connections": 4], true), (["connections": 1], false), (["connections": 5], false),
+                             (["connections": 2, "answerDNS": true], false)] as [([String: Any], Bool)] {
+        guard ((try? GatewaySetup.decode(JSONSerialization.data(withJSONObject: pushed.merging(extra) { $1 }))) != nil) == isValid else {
+            throw FixtureFailure.protocolViolation
+        }
     }
     try TunnelDrain.selfTest()
     var freezing = base

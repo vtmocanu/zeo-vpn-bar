@@ -2535,14 +2535,22 @@ struct RouteSliceNamesWhileConnectedTests {
         }
     }
 
+    /// For work that the rig's own doubles keep: it may hold the supervisor
+    /// only weakly, or neither would ever go.
+    private static func status(_ supervisor: EngineSupervisor, _ lease: CreatedLease) -> EngineStatusResult? {
+        let answer = lease.capabilityBytes.withUnsafeBytes {
+            supervisor.status(profileID: profileA, leaseID: lease.leaseID, attemptID: attempt(1), capability: $0, routeSliceSession: true)
+        }
+        return if case .success(let status) = answer { status } else { nil }
+    }
+
     /// The runner says that it reconnects; back when the engine knows.
     private func reconnecting(_ rig: DNSFixture, _ lease: CreatedLease, _ runner: FakeRunner) -> @Sendable () -> Void {
-        let fixture = rig.fixture
-        return { [weak fixture] in
+        return { [weak supervisor = rig.fixture.supervisor] in
             runner.push(.reconnecting)
             for _ in 0..<2_000 {
-                guard let fixture else { return }
-                if sliceStatus(fixture, lease)?.engineState == .reconnecting { return }
+                guard let supervisor else { return }
+                if Self.status(supervisor, lease)?.engineState == .reconnecting { return }
                 usleep(1_000)
             }
             Issue.record("the engine never saw the reconnect")
@@ -2600,8 +2608,12 @@ struct RouteSliceNamesWhileConnectedTests {
     func stopped(added: Bool) async throws {
         let rig = try DNSFixture()
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
-        let digest = try waiting(rig, lease), fixture = rig.fixture
-        let stop: @Sendable () -> Void = { [weak fixture] in _ = fixture?.stop(lease, profileA, attempt(1)) }
+        let digest = try waiting(rig, lease)
+        let stop: @Sendable () -> Void = { [weak supervisor = rig.fixture.supervisor] in
+            _ = lease.capabilityBytes.withUnsafeBytes {
+                supervisor?.stop(profileID: profileA, leaseID: lease.leaseID, attemptID: attempt(1), capability: $0)
+            }
+        }
         if added { afterTheAdd(rig, stop) } else { beforeTheFirstWrite(rig, stop) }
         #expect(approve(rig, lease, digest) == .starting)
         #expect(await eventually { rig.status(lease)?.engineState == .exited })
@@ -2659,16 +2671,15 @@ struct RouteSliceNamesWhileConnectedTests {
     func takenBack(added: Bool) async throws {
         let rig = try DNSFixture()
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
-        let digest = try waiting(rig, lease), supervisor = Locked<EngineSupervisor?>(rig.fixture.supervisor), seen = Locked<EngineNetworkReport?>(nil)
-        let fixture = rig.fixture
-        let takeBack: @Sendable () -> Void = { [weak fixture] in
-            _ = supervisor.value?.withdrawDNS(profileID: profileA, connection: fixtureConnection)
-            if let fixture { seen.set(sliceStatus(fixture, lease)?.network) }
+        let digest = try waiting(rig, lease), seen = Locked<EngineNetworkReport?>(nil)
+        let takeBack: @Sendable () -> Void = { [weak supervisor = rig.fixture.supervisor] in
+            guard let supervisor else { return }
+            _ = supervisor.withdrawDNS(profileID: profileA, connection: fixtureConnection)
+            seen.set(Self.status(supervisor, lease)?.network)
         }
         if added { afterTheAdd(rig, takeBack) } else { beforeTheFirstWrite(rig, takeBack) }
         #expect(approve(rig, lease, digest) == .starting)
         #expect(await eventually { seen.value != nil })
-        supervisor.set(nil)
         #expect(seen.value?.dnsStarting == nil && seen.value?.dnsLastStart == .init(digest: digest, end: .held(.notApproved)))
         #expect(seen.value?.dnsProposal != nil && seen.value?.dnsProposal != digest)
         // What it added may still be there, so nothing says that it is gone.
@@ -2687,14 +2698,14 @@ struct RouteSliceNamesWhileConnectedTests {
     func approvedAgain(added: Bool) async throws {
         let rig = try DNSFixture()
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
-        let digest = try waiting(rig, lease), fixture = rig.fixture, second = Locked<DNSProposalDigest?>(nil), answer = Locked<DNSApproveResult?>(nil)
-        let again: @Sendable () -> Void = { [weak fixture] in
-            guard let fixture else { return }
-            _ = fixture.supervisor.withdrawDNS(profileID: profileA, connection: fixtureConnection)
-            guard let next = sliceStatus(fixture, lease)?.network?.dnsProposal else { return }
+        let digest = try waiting(rig, lease), second = Locked<DNSProposalDigest?>(nil), answer = Locked<DNSApproveResult?>(nil)
+        let again: @Sendable () -> Void = { [weak supervisor = rig.fixture.supervisor] in
+            guard let supervisor else { return }
+            _ = supervisor.withdrawDNS(profileID: profileA, connection: fixtureConnection)
+            guard let next = Self.status(supervisor, lease)?.network?.dnsProposal else { return }
             second.set(next)
             let result = lease.capabilityBytes.withUnsafeBytes {
-                fixture.supervisor.approveDNS(profileID: profileA, leaseID: lease.leaseID, attemptID: attempt(1), digest: next, capability: $0, connection: fixtureConnection)
+                supervisor.approveDNS(profileID: profileA, leaseID: lease.leaseID, attemptID: attempt(1), digest: next, capability: $0, connection: fixtureConnection)
             }
             if case .success(let value) = result { answer.set(value) }
         }

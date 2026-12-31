@@ -502,6 +502,7 @@ do {
         else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "network-local-range" { selection = .localRange }
         else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "network-silent-vpn" { selection = .silentVPN }
         else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "names-while-connected" { selection = .namesWhileConnected }
+        else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "names-approved" { selection = .namesApproved }
         else { report("entry", "fail", "invalid-arguments"); exit(64) }
         if CommandLine.arguments.count == 4 {
             switch CommandLine.arguments[3] {

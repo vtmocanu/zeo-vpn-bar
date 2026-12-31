@@ -31,8 +31,11 @@ final class RootCleanupHistory: @unchecked Sendable {
     /// `interrupted` is read after the clean-up, which a signal can reach too.
     func cleanRecord(caseFailed: Bool, interrupted: Bool, failure: any Error) -> String? {
         guard caseFailed, !interrupted, !(failure is RootRunFailure) else { return nil }
-        return lock.withLock { completed && !failed } ? Self.caseFailedClean : nil
+        return isClean ? Self.caseFailedClean : nil
     }
+
+    /// A clean-up was complete, and none ever failed.
+    var isClean: Bool { lock.withLock { completed && !failed } }
 
     static func selfTest() throws {
         let cause = RootResourceFailure.forcedChild
