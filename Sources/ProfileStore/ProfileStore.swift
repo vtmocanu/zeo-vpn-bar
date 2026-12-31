@@ -411,20 +411,21 @@ public actor ProfileStore {
     }
 
     /// Whether the profile file is there, can be read and holds exactly the
-    /// profiles in memory. Another program can have replaced it since.
+    /// profiles in memory, also those of a newer version. Another program can
+    /// have replaced it since.
     func isProfilesFileCurrent() -> Bool {
         guard let data = try? primaryBytes(), case .success(let stored) = ProfilesCodec.decodeStrict(data) else { return false }
-        return stored.profiles == catalog.profiles
+        return stored == catalog
     }
 
-    /// The backup's profiles, or nil when it cannot be read. Without a backup
-    /// there are none.
+    /// The backup's profiles, also those of a newer version, or nil when it
+    /// cannot be read. Without a backup there are none.
     func backupProfileIDs() -> Set<ProfileID>? {
         switch try? POSIXFile.read(at: paths.profilesBackupFile, cap: ProfileStoreLimits.maximumProfilesFileBytes) {
         case .missing?: return []
         case .data(let data)?:
             guard case .success(let backup) = ProfilesCodec.decodeStrict(data) else { return nil }
-            return Set(backup.profiles.map(\.id))
+            return backup.ids
         case .oversize?, .notRegularFile?, nil: return nil
         }
     }

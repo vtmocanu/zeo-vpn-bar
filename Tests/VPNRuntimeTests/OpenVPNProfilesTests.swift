@@ -496,6 +496,29 @@ import VPNCore
         #expect(rig.settingsFiles == [id.rawValue])
     }
 
+    /// A newer Zeo has the profile in its file, or only in the backup, with a
+    /// setting that this version does not know.
+    @Test(arguments: [true, false])
+    func aProfileOfANewerVersionKeepsItsParts(isInBackup: Bool) async throws {
+        let rig = try Rig()
+        let (store, openVPN) = try await rig.start()
+        let id = try await openVPN.add(imported("a.example.com"), name: "Work VPN").id
+        try await store.deleteProfile(id: id, cleanupSteps: [])
+        try await store.removeCleanupEntry(profileID: id)
+        let keys = rig.keychain.itemCount
+        let newer = #"{"profiles":[{"backend":"openVPN","backendExtension":null,"displayName":"Work VPN","#
+            + #""endpoints":[{"host":"a.example.com","port":1194}],"id":"\#(id.rawValue)","#
+            + #""networkPolicyExtension":{"payload":{},"schemaVersion":99}}],"schemaVersion":1}"#
+        try Data(newer.utf8).write(to: isInBackup ? rig.paths.profilesBackupFile : rig.paths.profilesFile)
+        // As it runs, and after a start that reads the file.
+        try await openVPN.removeLeftovers()
+        let next = try await rig.start()
+        #expect(await next.store.listing().newer.count == (isInBackup ? 0 : 1))
+        try await next.openVPN.removeLeftovers()
+        #expect(rig.settingsFiles == [id.rawValue])
+        #expect(keys > 0 && rig.keychain.itemCount == keys)
+    }
+
     @Test func nothingIsRemovedWithoutAProfileFile() async throws {
         let rig = try Rig()
         let id = try await rig.start().openVPN.add(imported("a.example.com"), name: "Work VPN").id
