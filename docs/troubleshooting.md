@@ -153,7 +153,14 @@ macOS asks before an app may contact devices on your local network. Without that
 
 ## A check of a VPN is skipped
 
-The row says why. "This VPN's tunnel is not ready" passes when the VPN has reconnected. "This VPN has no route to the address" means that the VPN's gateway did not send a route for it, that you switched the route off, or that another connected VPN holds it. "In a local network that this VPN leaves out" means that this Mac is in a network with the same addresses. The check runs again when the Mac has left that network. "Other programs reach an address of this check through" something else means that macOS does not send them into this VPN's tunnel, so the check would not show what they see. When another VPN is named, compare the routes on the pages of both VPNs before you switch one off: this VPN may have no route for the address at all. When no VPN is named, the way goes through your local network, another program, or a VPN that Zeo cannot name: `route -n get` and the address shows the interface.
+The row says why:
+
+- **"This VPN's tunnel is not ready"** passes when the VPN has reconnected.
+- **"Other programs do not reach an address of this check through this VPN"**: macOS sends them another way, so the check would not show what they see. Most often the VPN has no route for the address: its gateway did not send one, or you switched it off. Look at the routes on the VPN's page. If the route is there, your local network, another program or a VPN that Zeo cannot name has the way. `route -n get` followed by the address shows which interface it is.
+- **"Other programs reach an address of this check through"** another VPN: compare the routes on the pages of both VPNs before you switch one off. This VPN may have no route for the address at all.
+- **"In a local network that this VPN leaves out"**: this Mac is in a network with the same addresses. The check runs again when the Mac has left it.
+- **"This VPN has no route to the address"**: macOS has no way to it at all, or the tunnel does not take it. Look at the routes on the VPN's page.
+- **"macOS did not say which way other programs would take"**: run the check again.
 
 ## The checks file is damaged
 
