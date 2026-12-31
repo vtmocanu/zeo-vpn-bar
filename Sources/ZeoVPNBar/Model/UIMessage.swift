@@ -49,6 +49,8 @@ enum UIMessage: Equatable, Sendable {
     case signInInterrupted(partlySent: Bool)
     case connectUnavailable(ConnectUnavailableReason)
     case profileEditingBlocked(ProfileEditingBlock)
+    /// Another copy changed the profiles during a deletion that stays recorded.
+    case deletionFinishesLater(name: String?)
     case unexpected
 
     var text: String {
@@ -103,6 +105,7 @@ enum UIMessage: Equatable, Sendable {
         case .secretTooLong: return "That entry is too long. Nothing was sent."
         case .connectUnavailable(let reason): return reason.text
         case .profileEditingBlocked(let block): return block.text
+        case .deletionFinishesLater(let name): return UIText.deletionFinishesLater(name)
         case .unexpected: return "The action failed unexpectedly."
         }
     }
@@ -249,6 +252,12 @@ enum UIText {
         }
     }
 
+    static func deletionFinishesLater(_ name: String?) -> String {
+        let vpn = name.map { "“\(DisplayText.sanitize($0))”" } ?? "this VPN"
+        return "Another copy of Zeo changed your profiles during the deletion. Zeo finishes deleting \(vpn) at the next start. "
+            + "A change that the other copy made to it meanwhile is deleted too."
+    }
+
     static func profileStore(_ error: ProfileStoreError) -> String {
         switch error {
         case .notLoaded: return "Profile storage has not loaded."
@@ -263,6 +272,7 @@ enum UIText {
         case .madeWithNewerVersion: return "This VPN was made with a newer version of Zeo. This version cannot use it, and keeps it as it is."
         case .profileChanged: return "The profile was changed meanwhile, so nothing was saved."
         case .profilesFileChanged: return "Another copy of Zeo changed your profiles, so nothing was saved. Quit Zeo and open it again."
+        case .deletionNotTakenBack: return deletionFinishesLater(nil)
         case .ioFailure(let code): return "A file operation failed (error \(code))."
         case .writeVerificationFailed: return "The saved file could not be verified."
         case .writeOutcomeUnknown: return "A file operation failed, and Zeo cannot tell whether the change was stored. Try again."

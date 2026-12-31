@@ -55,7 +55,8 @@ struct NewerProfileDeletionTests {
                 takenBack.withLock { $0 += 1 }
                 return true
             })
-        await #expect(throws: RuntimeError.profileStore(.profilesFileChanged)) { try await coordinator.deleteProfile(id: RuntimeFixtures.idA) }
+        let refusal = RuntimeError.profileStore(recordStays ? .deletionNotTakenBack : .profilesFileChanged)
+        await #expect(throws: refusal) { try await coordinator.deleteProfile(id: RuntimeFixtures.idA) }
 
         #expect(try Data(contentsOf: file) == theirs)
         #expect(backend.storedAccounts.count == 1)

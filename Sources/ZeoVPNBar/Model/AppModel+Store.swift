@@ -474,6 +474,8 @@ extension AppModel {
         do {
             try await coordinator.deleteProfile(id: id)
             profileMessages[id] = nil
+        } catch RuntimeError.profileStore(.deletionNotTakenBack) {
+            profileMessages[id] = .deletionFinishesLater(name: name)
         } catch let error as RuntimeError {
             profileMessages[id] = .runtime(error)
         } catch {

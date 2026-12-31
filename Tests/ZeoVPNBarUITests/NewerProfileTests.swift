@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import VPNCore
 @testable import ProfileStore
-@testable import ZeoVPNBar
+@testable import ZeoVPNBarUI
 
 @MainActor
 @Suite("ZeoVPNBar: a profile of a newer version")
@@ -42,6 +42,38 @@ struct NewerProfileUITests {
         #expect(h.model.pendingDeletions.isEmpty)
         #expect(h.model.notice == .profileDeleted(name: "Profile B"))
         #expect(try Data(contentsOf: h.paths.profilesFile) == Data(#"{"profiles":[\#(other)],"schemaVersion":1}"#.utf8))
+    }
+
+    @Test("a deletion during which another copy writes the file says whether it is given up or finished later", arguments: [false, true])
+    func writtenDuringTheDeletion(recordStays: Bool) async throws {
+        let theirs = Data(#"{"profiles":[\#(Self.newer.replacingOccurrences(of: ":99}", with: ":100}"))],"schemaVersion":1}"#.utf8)
+        let h = try await UIHarness.make(beforeLoad: { directory in
+            try Data(#"{"profiles":[\#(Self.newer)],"schemaVersion":1}"#.utf8).write(to: directory.appendingPathComponent("profiles.json"))
+        }, makeStore: { paths in
+            ProfileStore(paths: paths, migrators: [], writer: AtomicFileWriter { phase in
+                // Only once the deletion is recorded: then the other copy
+                // writes, and after that the record is to go again.
+                guard phase == .afterTempWrite, let records = try? Data(contentsOf: paths.manifestFile),
+                      records.range(of: Data(Self.newerID.utf8)) != nil else { return }
+                if try Data(contentsOf: paths.profilesFile) != theirs {
+                    try theirs.write(to: paths.profilesFile)
+                } else if recordStays {
+                    throw ProfileStoreError.ioFailure(code: EIO)
+                }
+            })
+        })
+        let id = try #require(ProfileID(rawValue: Self.newerID))
+        await h.model.deleteProfile(id)
+        #expect(try Data(contentsOf: h.paths.profilesFile) == theirs)
+        #expect(h.model.notice == nil)
+        #expect(h.model.pendingDeletions.map(\.id) == (recordStays ? [id] : []))
+        let text = try #require(h.model.profileMessages[id]?.text)
+        #expect(text == (recordStays
+            ? "Another copy of Zeo changed your profiles during the deletion. Zeo finishes deleting “Profile B” at the next start. A change that the other copy made to it meanwhile is deleted too."
+            : "Another copy of Zeo changed your profiles, so nothing was saved. Quit Zeo and open it again."))
+        let next = await h.restarted()
+        #expect(next.model.newerProfiles.count == (recordStays ? 0 : 1))
+        #expect(next.model.pendingDeletions.isEmpty)
     }
 
     @Test("alone it keeps the normal window, so that nobody thinks the VPN is gone")
