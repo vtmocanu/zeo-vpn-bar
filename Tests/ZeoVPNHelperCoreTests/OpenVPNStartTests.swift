@@ -1,0 +1,441 @@
+import Darwin
+import Foundation
+import PrivilegedIPC
+@testable import PrivilegedIPCCodec
+import Testing
+import VPNCore
+@testable import ZeoVPNHelperCore
+
+// `engine.startOpenVPN` from the frame and its descriptor to the launch, with
+// real sockets and doubles for everything that needs root.
+
+private let version = PrivilegedIPCWireContract.openVPNProtocolVersion
+
+/// Collects the answers to one request.
+private final class Answers: @unchecked Sendable {
+    private let lock = NSLock()
+    private var given: [(Data?, NSError?)] = []
+
+    var count: Int { lock.withLock { given.count } }
+    func add(_ data: Data?, _ error: NSError?) { lock.withLock { given.append((data, error)) } }
+
+    func body() throws -> ResponseBody {
+        let first = try #require(lock.withLock { given.first })
+        #expect(first.1 == nil)
+        let frame = try WireEnvelopeCodec.decodeResponseFrame(try #require(first.0))
+        #expect(frame.requestID == requestID)
+        return frame.body
+    }
+
+    var code: PrivilegedIPCErrorCode? {
+        guard case .failure(let error)? = try? body() else { return nil }
+        return error.code
+    }
+
+    var number: [UInt8]? {
+        guard case .success(let value)? = try? body() else { return nil }
+        return try? ResultPayloadDecoders.decodeEngineStartOpenVPN(value).number
+    }
+}
+
+private let requestID = RequestID(rawValue: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")!
+
+/// The app's end, and the runner's end as the app sends it.
+private final class Ends: @unchecked Sendable {
+    let app: Int32
+    let runner: FileHandle
+
+    init(_ type: Int32 = SOCK_STREAM) throws {
+        var ends: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, type, 0, &ends) == 0)
+        app = ends[0]
+        runner = FileHandle(fileDescriptor: ends[1], closeOnDealloc: true)
+    }
+
+    deinit { Darwin.close(app) }
+
+    /// Nobody holds the runner's end any more.
+    var isOver: Bool {
+        var byte: UInt8 = 0
+        return recv(app, &byte, 1, MSG_DONTWAIT) == 0
+    }
+}
+
+private func startFrame(
+    _ lease: CreatedLease, _ attemptID: AttemptID, capability: [UInt8]? = nil, version: UInt16 = version
+) throws -> Data {
+    let request = try EngineStartOpenVPNRequest(
+        profileID: profileA, leaseID: lease.leaseID, capability: LeaseCapability(copying: capability ?? lease.capabilityBytes),
+        attemptID: attemptID, server: VPNEndpoint(host: "vpn.example.com", port: 1_194), transport: .udp,
+        gatewayAddress: fixtureGateway,
+        trustDigest: #require(OpenVPNTrustDigest(rawValue: OpenVPNTrustDigest.prefix + String(repeating: "0a", count: 32))),
+        excludedRoutes: [])
+    return try WireEnvelopeCodec.encodeEngineStartOpenVPNRequest(requestID: requestID, protocolVersion: version, request: request)
+        .withUnsafeBytes { Data($0) }
+}
+
+private func negotiate(_ router: HelperRequestRouter, _ version: UInt16 = version) throws {
+    let request = NegotiateRequest(supportedProtocolVersions: try SupportedProtocolVersions([version]))
+    let frame = WireEnvelopeCodec.encodeRequestFrame(
+        requestID: requestID, protocolVersion: 0, operation: .negotiate, payload: PayloadEncoders.negotiateRequestPayload(request))
+    guard case .success = try WireEnvelopeCodec.decodeResponseFrame(#require(router.handle(frame).0)).body else {
+        Issue.record("negotiation failed")
+        return
+    }
+}
+
+/// Keeps back the time limit of a check until the test lets it pass, so that a
+/// busy Mac does not end a start. Everything else runs as usual.
+private final class LimitScheduler: EngineScheduler, @unchecked Sendable {
+    private let lock = NSLock()
+    private var limits: [@Sendable () -> Void] = []
+
+    func passLimits() {
+        let due = lock.withLock {
+            defer { limits = [] }
+            return limits
+        }
+        for limit in due { limit() }
+    }
+
+    func run(_ work: @escaping @Sendable () -> Void) { TestScheduler().run(work) }
+
+    func run(after delay: Duration, _ work: @escaping @Sendable () -> Void) {
+        guard delay == PendingOpenVPNStart.limit else { return TestScheduler().run(after: delay, work) }
+        lock.withLock { limits.append(work) }
+    }
+}
+
+private struct StartFixture {
+    /// Stands still unless a test moves it.
+    let clock = TestClock()
+    let scheduler = LimitScheduler()
+    let engines: EngineFixture
+    let router: HelperRequestRouter
+    let lease: CreatedLease
+    var harness: EngineHarness { engines.harness }
+
+    /// `check` runs before the real check of a descriptor.
+    init(before check: @escaping @Sendable () -> Void = {}) throws {
+        let scheduler = scheduler
+        engines = try EngineFixture(clock: clock, configure: { $0.scheduler = scheduler })
+        router = HelperRequestRouter(
+            healthProvider: FoundationHealthProvider(), coordinator: engines.coordinator, engineSupervisor: engines.supervisor,
+            protocolVersions: [1, 2, version],
+            checkChannel: { handle in
+                check()
+                return RunnerChannelEnd(taking: handle)
+            })
+        try negotiate(router)
+        lease = try engines.lease(profileA, 1)
+    }
+
+    func start(_ ends: Ends, _ attemptID: AttemptID = attempt(1), capability: [UInt8]? = nil) throws -> Answers {
+        let answers = Answers()
+        router.handle(try startFrame(lease, attemptID, capability: capability), channel: ends.runner) { answers.add($0, $1) }
+        return answers
+    }
+
+    func stop(_ attemptID: AttemptID = attempt(1), capability: [UInt8]? = nil) throws -> ResponseBody {
+        let request = EngineStopRequest(
+            profileID: profileA, leaseID: lease.leaseID, capability: try LeaseCapability(copying: capability ?? lease.capabilityBytes),
+            attemptID: attemptID)
+        let frame = try WireEnvelopeCodec.encodeEngineStopRequest(requestID: requestID, protocolVersion: version, request: request)
+            .withUnsafeBytes { Data($0) }
+        return try WireEnvelopeCodec.decodeResponseFrame(#require(router.handle(frame).0)).body
+    }
+
+    func status(_ attemptID: AttemptID = attempt(1)) -> EngineStatusResult? {
+        lease.capabilityBytes.withUnsafeBytes {
+            let answer = engines.supervisor.status(
+                profileID: profileA, leaseID: lease.leaseID, attemptID: attemptID, capability: $0, routeSliceSession: true)
+            guard case .success(let status) = answer else { return nil }
+            return status
+        }
+    }
+
+    /// The router still answers other requests.
+    func answersHealth() throws -> Bool {
+        let frame = WireEnvelopeCodec.encodeRequestFrame(
+            requestID: requestID, protocolVersion: version, operation: .health, payload: PayloadEncoders.healthRequestPayload())
+        guard case .success = try WireEnvelopeCodec.decodeResponseFrame(#require(router.handle(frame).0)).body else { return false }
+        return true
+    }
+}
+
+@Suite("Helper: an OpenVPN start and its descriptor")
+struct OpenVPNStartTests {
+    @Test
+    func theRunnerOfItsKindGetsTheChannelAndTheHelperKeepsNone() async throws {
+        let fixture = try StartFixture()
+        let ends = try Ends()
+        let answers = try fixture.start(ends)
+        #expect(await eventually { answers.count == 1 })
+        #expect(answers.number?.count == 32)
+        #expect(await eventually { fixture.harness.processes.launches.count == 1 })
+        let launch = try #require(fixture.harness.processes.launches.first)
+        #expect(launch.kind == .openVPN && launch.executablePath == fakeStagedOpenVPNRunner)
+        #expect(launch.hasDescriptorsOfItsKind)
+        // The double keeps no copy, as a real launch would: nobody has one now.
+        #expect(await eventually { ends.isOver })
+        #expect(answers.count == 1)
+        _ = try fixture.stop()
+        #expect(await eventually { fixture.status()?.engineState == .exited })
+    }
+
+    @Test
+    func eachStartHasANumberOfItsOwn() async throws {
+        let first = try StartFixture(), second = try StartFixture()
+        let ends = [try Ends(), try Ends()]
+        let one = try first.start(ends[0]), two = try second.start(ends[1])
+        #expect(await eventually { one.count == 1 && two.count == 1 })
+        withExtendedLifetime(ends) {}
+        #expect(one.number != nil && one.number != two.number)
+    }
+
+    @Test
+    func onlyOneConnectedStreamSocketOfThisMacIsTaken() throws {
+        func handle(_ descriptor: Int32) -> FileHandle { FileHandle(fileDescriptor: descriptor, closeOnDealloc: true) }
+        let good = try Ends()
+        let taken = try #require(RunnerChannelEnd(taking: good.runner))
+        #expect(!good.isOver)
+        #expect(taken.withDescriptorForLaunch { fcntl($0, F_GETFD) & FD_CLOEXEC } == FD_CLOEXEC)
+        taken.close()
+        #expect(good.isOver)
+        #expect(taken.withDescriptorForLaunch { $0 } == nil)
+
+        #expect(try RunnerChannelEnd(taking: Ends(SOCK_DGRAM).runner) == nil)
+        #expect(RunnerChannelEnd(taking: handle(open("/dev/null", O_RDWR | O_CLOEXEC))) == nil)
+        var pipes: [Int32] = [-1, -1]
+        try #require(pipe(&pipes) == 0)
+        #expect(RunnerChannelEnd(taking: handle(pipes[0])) == nil && RunnerChannelEnd(taking: handle(pipes[1])) == nil)
+        #expect(RunnerChannelEnd(taking: handle(socket(AF_UNIX, SOCK_STREAM, 0))) == nil)
+        #expect(RunnerChannelEnd(taking: handle(socket(AF_INET, SOCK_STREAM, 0))) == nil)
+
+        // One that listens.
+        let path = "/tmp/zeo-\(UUID().uuidString.prefix(8))"
+        let listening = socket(AF_UNIX, SOCK_STREAM, 0)
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8) }
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listening, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        defer { unlink(path) }
+        try #require(bound == 0 && listen(listening, 1) == 0)
+        #expect(RunnerChannelEnd(taking: handle(listening)) == nil)
+    }
+
+    @Test
+    func aWrongDescriptorStartsNothing() async throws {
+        let fixture = try StartFixture()
+        let ends = try Ends(SOCK_DGRAM)
+        let answers = try fixture.start(ends)
+        #expect(await eventually { answers.count == 1 })
+        #expect(answers.code == .invalidArgument)
+        #expect(fixture.status() == nil)
+        // The next start is taken.
+        let good = try Ends()
+        let next = try fixture.start(good)
+        #expect(await eventually { next.count == 1 })
+        #expect(next.number != nil)
+        withExtendedLifetime(good) {}
+    }
+
+    @Test
+    func anAppThatIsGoneStartsNothing() async throws {
+        let fixture = try StartFixture()
+        let answers = try fixture.start(Ends())
+        #expect(await eventually { answers.count == 1 })
+        #expect(answers.code == .invalidArgument)
+    }
+
+    @Test
+    func aWrongCapabilityClosesTheChannel() async throws {
+        let fixture = try StartFixture()
+        let ends = try Ends()
+        let answers = try fixture.start(ends, capability: [UInt8](repeating: 0x55, count: 32))
+        #expect(await eventually { answers.count == 1 && ends.isOver })
+        #expect(answers.code == .notFound)
+        #expect(fixture.harness.processes.launches.isEmpty)
+    }
+
+    /// The check hangs for longer than the limit.
+    @Test
+    func aCheckThatHangsEndsAtTheTimeLimit() async throws {
+        let gate = Gate()
+        let fixture = try StartFixture(before: { gate.wait() })
+        let ends = try Ends()
+        let answers = try fixture.start(ends)
+        #expect(await eventually { gate.hasWaiter })
+        #expect(answers.count == 0)
+        // Nothing else waits for it, and a second start is refused.
+        #expect(try fixture.answersHealth())
+        let second = try fixture.start(Ends(), attempt(2))
+        #expect(second.count == 1 && second.code == .conflict)
+        #expect(answers.count == 0)
+        fixture.scheduler.passLimits()
+        #expect(await eventually { answers.count == 1 })
+        #expect(answers.code == .internalFailure)
+        // The start is over, but its worker is not.
+        let third = try fixture.start(Ends(), attempt(3))
+        #expect(third.count == 1 && third.code == .conflict)
+
+        gate.release()
+        #expect(await eventually { ends.isOver })
+        // The worker is free again.
+        let good = try Ends()
+        #expect(await eventually {
+            guard let next = try? fixture.start(good, attempt(4)) else { return false }
+            // A refusal is given at once, an admitted start later.
+            return next.count == 0 || next.code != .conflict
+        })
+        #expect(answers.count == 1)
+        #expect(fixture.status() == nil)
+    }
+
+    @Test("a check that ends just before the limit is admitted, one that ends at it is not", arguments: [1_999, 2_000])
+    func theLimit(milliseconds: Int) async throws {
+        let gate = Gate()
+        let fixture = try StartFixture(before: { gate.wait() })
+        let ends = try Ends()
+        let answers = try fixture.start(ends)
+        #expect(await eventually { gate.hasWaiter })
+        fixture.clock.advance(by: .milliseconds(milliseconds))
+        gate.release()
+        #expect(await eventually { answers.count == 1 })
+        if milliseconds < 2_000 {
+            #expect(answers.number != nil)
+            // The limit has nothing left to end.
+            fixture.scheduler.passLimits()
+            #expect(fixture.status()?.engineState != .exited)
+        } else {
+            #expect(answers.code == .internalFailure)
+            #expect(fixture.status() == nil)
+            #expect(await eventually { ends.isOver })
+        }
+    }
+
+    @Test
+    func aStopEndsAPendingStartButOnlyWithTheRightCapability() async throws {
+        let gate = Gate()
+        let fixture = try StartFixture(before: { gate.wait() })
+        let ends = try Ends()
+        let answers = try fixture.start(ends)
+        #expect(await eventually { gate.hasWaiter })
+        for body in [try fixture.stop(capability: [UInt8](repeating: 0x55, count: 32)), try fixture.stop(attempt(2))] {
+            #expect(errorCode(body) == .notFound)
+        }
+        #expect(answers.count == 0)
+        guard case .success(let value) = try fixture.stop() else { Issue.record("stop refused"); return }
+        #expect(try ResultPayloadDecoders.decodeEngineStop(value).engineState == .exited)
+        #expect(await eventually { answers.count == 1 })
+        #expect(answers.code == .conflict)
+        gate.release()
+        #expect(await eventually { ends.isOver })
+        #expect(fixture.status() == nil && fixture.harness.processes.launches.isEmpty)
+        #expect(answers.count == 1)
+    }
+
+    @Test
+    func theEndOfTheConnectionEndsAPendingStart() async throws {
+        let gate = Gate()
+        let fixture = try StartFixture(before: { gate.wait() })
+        let ends = try Ends()
+        let answers = try fixture.start(ends)
+        #expect(await eventually { gate.hasWaiter })
+        fixture.router.connectionInvalidated()
+        #expect(await eventually { answers.count == 1 })
+        #expect(answers.code == .internalFailure)
+        gate.release()
+        #expect(await eventually { ends.isOver })
+        #expect(fixture.status() == nil && fixture.harness.processes.launches.isEmpty)
+        let late = try fixture.start(Ends(), attempt(2))
+        #expect(late.count == 1 && late.code == .internalFailure)
+    }
+
+    @Test
+    func aFailedLaunchEndsTheChannel() async throws {
+        let fixture = try StartFixture()
+        fixture.harness.processes.launchFailure = true
+        let ends = try Ends()
+        let answers = try fixture.start(ends)
+        #expect(await eventually { ends.isOver && fixture.status()?.engineState == .exited })
+        #expect(answers.number != nil)
+        #expect(fixture.status()?.exitReason == .launchFailed)
+    }
+
+    @Test
+    func theMethodWithADescriptorTakesNothingElse() throws {
+        let fixture = try StartFixture()
+        func answer(_ frame: Data) throws -> Answers {
+            let answers = Answers()
+            fixture.router.handle(frame, channel: try Ends().runner) { answers.add($0, $1) }
+            #expect(answers.count == 1)
+            return answers
+        }
+        let health = WireEnvelopeCodec.encodeRequestFrame(
+            requestID: requestID, protocolVersion: version, operation: .health, payload: PayloadEncoders.healthRequestPayload())
+        #expect(try answer(health).code == .invalidRequest)
+        let ordinary = try WireEnvelopeCodec.encodeEngineStartRequest(
+            requestID: requestID, protocolVersion: version, request: startRequest(fixture.lease, profile: profileA, attempt: attempt(1)))
+            .withUnsafeBytes { Data($0) }
+        #expect(try answer(ordinary).code == .invalidRequest)
+        #expect(fixture.status() == nil)
+        // On a session without OpenVPN it does not even know its own.
+        let older = HelperRequestRouter(
+            healthProvider: FoundationHealthProvider(), coordinator: nil, engineSupervisor: nil, protocolVersions: [1, 2])
+        try negotiate(older, 2)
+        let answers = Answers()
+        older.handle(
+            WireEnvelopeCodec.encodeRequestFrame(requestID: requestID, protocolVersion: 2, operation: .engineStartOpenVPN, payload: .object([:])),
+            channel: try Ends().runner) { answers.add($0, $1) }
+        #expect(answers.code == .unknownOperation)
+    }
+}
+
+/// Serves each connection of an anonymous listener with the given router.
+private final class ChannelListener: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
+    let listener = NSXPCListener.anonymous()
+    private let router: HelperRequestRouter
+
+    init(_ router: HelperRequestRouter) {
+        self.router = router
+        super.init()
+        listener.delegate = self
+        listener.resume()
+    }
+
+    func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
+        HelperConnectionBinding.bind(connection, router: router, takesChannels: true)
+        return true
+    }
+}
+
+@Suite("Helper: an OpenVPN start over a real connection")
+struct OpenVPNStartConnectionTests {
+    @Test(.timeLimit(.minutes(1)))
+    func theDescriptorArrivesAndBothMethodsWork() async throws {
+        let fixture = try StartFixture()
+        let server = ChannelListener(fixture.router)
+        defer { server.listener.invalidate() }
+        let client = NSXPCConnection(listenerEndpoint: server.listener.endpoint)
+        client.remoteObjectInterface = NSXPCInterface(with: PrivilegedIPCChannelService.self)
+        client.resume()
+        defer { client.invalidate() }
+        let ends = try Ends(), started = Answers(), health = Answers()
+        let proxy = try #require(client.remoteObjectProxyWithErrorHandler { started.add(nil, $0 as NSError) } as? PrivilegedIPCChannelService)
+        proxy.perform(
+            WireEnvelopeCodec.encodeRequestFrame(
+                requestID: requestID, protocolVersion: version, operation: .health, payload: PayloadEncoders.healthRequestPayload())
+        ) { health.add($0, $1) }
+        proxy.perform(try startFrame(fixture.lease, attempt(1)), channel: ends.runner) { started.add($0, $1) }
+        #expect(await eventually(timeout: .seconds(50)) { started.count == 1 && health.count == 1 })
+        #expect(started.number?.count == 32)
+        #expect(health.code == nil)
+        #expect(await eventually(timeout: .seconds(50)) { fixture.harness.processes.launches.count == 1 })
+        // The app closes its own copy after the answer; the helper has none.
+        try ends.runner.close()
+        #expect(await eventually(timeout: .seconds(50)) { ends.isOver })
+    }
+}

@@ -27,7 +27,20 @@ final class SupervisedEngine: @unchecked Sendable {
         case exited
     }
 
-    let kind: RunnerKind
+    /// What only an OpenVPN engine has. No key and no password: those go from
+    /// the app to the runner.
+    struct OpenVPNStart: Sendable {
+        let server: VPNEndpoint
+        let transport: OpenVPN.Transport
+        let trustDigest: OpenVPNTrustDigest
+        /// The app was told the same number.
+        let number: [UInt8]
+        /// The engine's own, closed after the launch or when there is none.
+        let channel: RunnerChannelEnd
+    }
+
+    let openVPN: OpenVPNStart?
+    var kind: RunnerKind { openVPN == nil ? .openConnect : .openVPN }
     let leaseID: LeaseID
     let profileID: ProfileID
     let attemptID: AttemptID
@@ -178,7 +191,6 @@ final class SupervisedEngine: @unchecked Sendable {
     }
 
     init(
-        kind: RunnerKind = .openConnect,
         leaseID: LeaseID,
         profileID: ProfileID,
         attemptID: AttemptID,
@@ -187,9 +199,10 @@ final class SupervisedEngine: @unchecked Sendable {
         handoff: EngineStartHandoff,
         routeSlice: Bool = false,
         dnsSubject: DNSSubject? = nil,
-        leftOutRoutes: [IPPrefix] = []
+        leftOutRoutes: [IPPrefix] = [],
+        openVPN: OpenVPNStart? = nil
     ) {
-        self.kind = kind
+        self.openVPN = openVPN
         self.routeSlice = routeSlice
         self.dnsSubject = dnsSubject
         self.leftOutRoutes = leftOutRoutes

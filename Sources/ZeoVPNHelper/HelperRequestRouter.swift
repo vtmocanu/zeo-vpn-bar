@@ -26,16 +26,24 @@ public final class HelperRequestRouter: @unchecked Sendable {
     private let helperVersions: SupportedProtocolVersions
     private let healthProvider: HelperHealthProviding
     private let coordinator: PrivilegedOperationCoordinating?
-    private let engineSupervisor: EngineSupervisor?
+    let engineSupervisor: EngineSupervisor?
     /// The connection this router serves.
     let connection: EngineConnectionToken
-    private let lock = NSLock()
-    private var negotiatedVersion = PrivilegedIPCWireContract.negotiationProtocolVersion
+    let lock = NSLock()
+    private(set) var negotiatedVersion = PrivilegedIPCWireContract.negotiationProtocolVersion
     /// Set once the connection is invalidated. A later start, lease or
     /// lifecycle request is refused, so no engine can outlive the connection
     /// and nothing can end up owned by a connection that is gone, by
     /// arriving after the invalidation handler ran.
-    private var invalidated = false
+    private(set) var invalidated = false
+    /// `engine.startOpenVPN` (see `PendingOpenVPNStart`), all under `lock`.
+    var pendingOpenVPNStart: PendingOpenVPNStart?
+    /// A worker has a descriptor in hand, for a pending start or for one that
+    /// was cancelled.
+    var checksChannel = false
+    var openVPNStartCount: UInt64 = 0
+    /// A test seam: the check that can hang.
+    let checkChannel: @Sendable (FileHandle) -> RunnerChannelEnd?
 
     public convenience init(
         healthProvider: HelperHealthProviding = FoundationHealthProvider(),
@@ -49,8 +57,10 @@ public final class HelperRequestRouter: @unchecked Sendable {
         coordinator: PrivilegedOperationCoordinating?,
         engineSupervisor: EngineSupervisor?,
         clientUID: UInt32? = nil,
-        protocolVersions: [UInt16] = PrivilegedIPCWireContract.supportedProtocolVersions
+        protocolVersions: [UInt16] = PrivilegedIPCWireContract.supportedProtocolVersions,
+        checkChannel: @escaping @Sendable (FileHandle) -> RunnerChannelEnd? = { RunnerChannelEnd(taking: $0) }
     ) {
+        self.checkChannel = checkChannel
         connection = EngineConnectionToken(uid: clientUID)
         // The helper's supported list is frozen in the wire contract and is a
         // valid non-empty ascending set, so construction cannot fail.
@@ -67,7 +77,10 @@ public final class HelperRequestRouter: @unchecked Sendable {
     /// until its engine is registered, so it is either refused here or
     /// stopped below.
     public func connectionInvalidated() {
-        lock.withLock { invalidated = true }
+        lock.withLock {
+            invalidated = true
+            cancelOpenVPNStart(.internalFailure)
+        }
         engineSupervisor?.stopEngines(startedBy: connection)
         // After the flag: a request in progress held the router lock, so its
         // ownership is recorded by now and cleared here.
@@ -110,7 +123,7 @@ public final class HelperRequestRouter: @unchecked Sendable {
     }
 
     /// The correlation header of a request, whatever its decode outcome.
-    private struct FrameHeader {
+    struct FrameHeader: Sendable {
         let requestID: RequestID
         let protocolVersion: UInt16
         let operation: FrameOperation
@@ -259,7 +272,7 @@ public final class HelperRequestRouter: @unchecked Sendable {
 
     /// Negotiation, then the frame's version, then the operation's
     /// introducing version. Nil when the frame passes.
-    private func gate(_ frame: FrameHeader, operation: PrivilegedIPCOperation) -> Data? {
+    func gate(_ frame: FrameHeader, operation: PrivilegedIPCOperation) -> Data? {
         guard negotiatedVersion != PrivilegedIPCWireContract.negotiationProtocolVersion else {
             return failure(
                 frame,
@@ -344,6 +357,14 @@ public final class HelperRequestRouter: @unchecked Sendable {
             return failure(frame, operation: .engineStop, version: negotiatedVersion, code: .internalFailure)
         }
         let (profileID, leaseID, attemptID) = (request.profileID, request.leaseID, request.attemptID)
+        // An OpenVPN start whose descriptor is still being checked has no
+        // engine yet. With the right capability the stop ends it here.
+        if let pending = pendingOpenVPNStart, pending.leaseID == leaseID, pending.attemptID == attemptID,
+           request.withCapabilityBytes({ engineSupervisor.holdsLease(profileID: profileID, leaseID: leaseID, capability: $0) }),
+           let result = try? EngineStopResult(engineState: .exited) {
+            cancelOpenVPNStart(.conflict)
+            return success(frame, operation: .engineStop, version: negotiatedVersion, result: PayloadEncoders.engineStopResultPayload(result))
+        }
         let answer = request.withCapabilityBytes {
             engineSupervisor.stop(profileID: profileID, leaseID: leaseID, attemptID: attemptID, capability: $0)
         }
@@ -399,7 +420,7 @@ public final class HelperRequestRouter: @unchecked Sendable {
         return helperVersions.values.filter(clientSet.contains).max()
     }
 
-    private func success(
+    func success(
         _ frame: FrameHeader,
         operation: PrivilegedIPCOperation,
         version: UInt16,
@@ -413,7 +434,7 @@ public final class HelperRequestRouter: @unchecked Sendable {
         )
     }
 
-    private func failure(
+    func failure(
         _ frame: FrameHeader,
         operation: PrivilegedIPCOperation,
         version: UInt16,

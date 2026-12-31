@@ -64,6 +64,8 @@ actor OpenConnectSession: EngineSession {
         case .invalidPKCS12: invalidPKCS12Line
         case .clientIdentityNotAllowed: disallowedIdentityLine
         case .invalidExcludedRoutes: invalidExcludedRoutesLine
+        // Only an OpenVPN start is refused for it.
+        case .unsupportedGateway: nil
         }
     }
 

@@ -255,10 +255,10 @@ import VPNCore
         func received(endsAt last: Int) throws -> (OpenVPNChannelError?, looks: Int) {
             let pair = try Pair(), clock = Clock()
             pair.write(whole, to: pair.app)
-            do throws(OpenVPNChannelError) {
+            do {
                 _ = try OpenVPNChannel.receiveStart(from: pair.runner, within: clock.limit(endsAt: last))
                 return (nil, clock.count)
-            } catch { return (error, clock.count) }
+            } catch { return (error as? OpenVPNChannelError, clock.count) }
         }
         let inTime = try received(endsAt: .max)
         #expect(inTime.0 == nil)

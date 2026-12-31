@@ -17,6 +17,9 @@ final class EngineStartHandoff: @unchecked Sendable {
         self.request = .some(request)
     }
 
+    /// For an engine whose runner gets no secret from the helper.
+    init() { request = nil }
+
     /// Whether the request is still held. Exists for tests.
     var isHeld: Bool {
         lock.withLock {

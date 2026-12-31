@@ -110,6 +110,9 @@ secret_containers=(
     # PKCS#12) from the starting reply until client.p12 is written and
     # tunnelStart is sent, or teardown; stores only the request and a lock.
     ZeoVPNHelperCore:EngineStartHandoff
+    # PRD #125 M3: one start's lease capability, while a worker checks the
+    # descriptor that came with it.
+    ZeoVPNHelperCore:OpenVPNRequestHandoff
     # Marked: it stores SecretCell, not a root, so it is an owner by
     # definition. The root AttemptCredentials stores it (member `box`), so it
     # is listed to have its own fields checked instead of being trusted as an
@@ -182,7 +185,7 @@ permitted_types=(
     # its certificates.
     OpenVPNSettings OpenVPNRecord ImportedCertificate ImportedCertificateSummary
     # An OpenVPN start: udp or tcp, and a digest of which servers are accepted.
-    Transport OpenVPNTrustDigest
+    OpenVPN OpenVPN.Transport OpenVPNTrustDigest
     OpenConnectAuthGroup VPNUsername VPNEndpoint RunnerFilePath GatewayAuthForm GatewayAuthFieldName
     EngineDiagnosticLine AuthFailureCode PrivilegedIPCTransportErrorCode PrivilegedIPCErrorCode
     FrameOperation HelperFailure
