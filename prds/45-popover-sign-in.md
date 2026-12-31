@@ -91,6 +91,8 @@ Blocked by: M1 (shares `PromptSession` and the clearing triggers).
 
 ## State of the work and next step
 
+**Now (2026-12-31):** M1 is merged (#121): compiled, tested, used by the popover and the main window, and switched off in the popover. Still to do for M1: the check on a real screen, which must include Command-Tab and Mission Control. Everything below this paragraph is the history of the work up to the merge and is kept for its reasons; where it says that code is not compiled, is used by no view, or waits for the first probe, that was true at the time only.
+
 Remove this section before the PR is merged. Written on 2026-12-29.
 
 **Done on this branch, built and tested, used by no view yet**
