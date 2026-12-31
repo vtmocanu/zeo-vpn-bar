@@ -30,8 +30,14 @@ private func routedMetadata(includes: [String] = ["203.0.113.0/24", "198.51.100.
 }
 
 private func sliceStatus(_ fixture: EngineFixture, _ lease: CreatedLease, profile: ProfileID = profileA, attempt n: Int = 1) -> EngineStatusResult? {
+    sliceStatus(fixture.supervisor, lease, profile: profile, attempt: n)
+}
+
+/// For work that a fixture's own doubles keep: it may hold the supervisor only
+/// weakly, or neither would ever go.
+private func sliceStatus(_ supervisor: EngineSupervisor, _ lease: CreatedLease, profile: ProfileID = profileA, attempt n: Int = 1) -> EngineStatusResult? {
     let answer = lease.capabilityBytes.withUnsafeBytes {
-        fixture.supervisor.status(profileID: profile, leaseID: lease.leaseID, attemptID: attempt(n), capability: $0, routeSliceSession: true)
+        supervisor.status(profileID: profile, leaseID: lease.leaseID, attemptID: attempt(n), capability: $0, routeSliceSession: true)
     }
     guard case .success(let status) = answer else { return nil }
     return status
@@ -927,15 +933,19 @@ struct RouteSliceScopedDNSTests {
     func configured() async throws {
         let rig = try DNSFixture()
         try rig.activate()
-        // What the app would have been told at each write.
+        // What the app would have been told at each write; nil without a
+        // supervisor, which is a failure below.
         let fixture = rig.fixture, lease = try fixture.lease(profileA, 1)
         let guards = Locked<[EngineState?]>([]), resolvers = Locked<[EngineState?]>([])
+        let state: @Sendable () -> EngineState? = { [weak supervisor = fixture.supervisor] in
+            supervisor.flatMap { sliceStatus($0, lease)?.engineState }
+        }
         let chained = rig.table.onWrite
         rig.table.onWrite = {
             chained?()
-            guards.set(guards.value + [sliceStatus(fixture, lease)?.engineState])
+            guards.set(guards.value + [state()])
         }
-        rig.onSession = { $0.onAdd = { resolvers.set(resolvers.value + [sliceStatus(fixture, lease)?.engineState]) } }
+        rig.onSession = { $0.onAdd = { resolvers.set(resolvers.value + [state()]) } }
         guard case .success = fixture.supervisor.start(try startRequest(lease, profile: profileA, attempt: attempt(1)),
                                                        connection: fixture.connection, routeSlice: true) else { Issue.record("refused"); return }
         let runner = try #require(await fixture.launchedRunner())
@@ -943,8 +953,7 @@ struct RouteSliceScopedDNSTests {
         runner.push(.tlsConnected)
         runner.push(.up(pushed))
         #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
-        #expect(guards.value.count == 1 && resolvers.value.count == 1)
-        #expect(!(guards.value + resolvers.value).contains { $0 == nil || $0 == .up })
+        #expect(guards.value == [.starting] && resolvers.value == [.starting])
         // M3 D5: the status names the published plan.
         let plan = rig.status(lease)?.network?.dnsPlan
         #expect(plan?.servers.map(\.rawValue) == ["198.51.100.53"] && plan?.matchDomainCount == 1 && plan?.skippedServers == [])
@@ -2734,22 +2743,13 @@ struct RouteSliceNamesWhileConnectedTests {
         }
     }
 
-    /// For work that the rig's own doubles keep: it may hold the supervisor
-    /// only weakly, or neither would ever go.
-    private static func status(_ supervisor: EngineSupervisor, _ lease: CreatedLease) -> EngineStatusResult? {
-        let answer = lease.capabilityBytes.withUnsafeBytes {
-            supervisor.status(profileID: profileA, leaseID: lease.leaseID, attemptID: attempt(1), capability: $0, routeSliceSession: true)
-        }
-        return if case .success(let status) = answer { status } else { nil }
-    }
-
     /// The runner says that it reconnects; back when the engine knows.
     private func reconnecting(_ rig: DNSFixture, _ lease: CreatedLease, _ runner: FakeRunner) -> @Sendable () -> Void {
         return { [weak supervisor = rig.fixture.supervisor] in
             runner.push(.reconnecting)
             for _ in 0..<2_000 {
                 guard let supervisor else { return }
-                if Self.status(supervisor, lease)?.engineState == .reconnecting { return }
+                if sliceStatus(supervisor, lease)?.engineState == .reconnecting { return }
                 usleep(1_000)
             }
             Issue.record("the engine never saw the reconnect")
@@ -2914,7 +2914,7 @@ struct RouteSliceNamesWhileConnectedTests {
         let takeBack: @Sendable () -> Void = { [weak supervisor = rig.fixture.supervisor] in
             guard let supervisor else { return }
             _ = supervisor.withdrawDNS(profileID: profileA, connection: fixtureConnection)
-            seen.set(Self.status(supervisor, lease)?.network)
+            seen.set(sliceStatus(supervisor, lease)?.network)
         }
         if added { afterTheAdd(rig, takeBack) } else { beforeTheFirstWrite(rig, takeBack) }
         #expect(approve(rig, lease, digest) == .starting)
@@ -2941,7 +2941,7 @@ struct RouteSliceNamesWhileConnectedTests {
         let again: @Sendable () -> Void = { [weak supervisor = rig.fixture.supervisor] in
             guard let supervisor else { return }
             _ = supervisor.withdrawDNS(profileID: profileA, connection: fixtureConnection)
-            guard let next = Self.status(supervisor, lease)?.network?.dnsProposal else { return }
+            guard let next = sliceStatus(supervisor, lease)?.network?.dnsProposal else { return }
             second.set(next)
             let result = lease.capabilityBytes.withUnsafeBytes {
                 supervisor.approveDNS(profileID: profileA, leaseID: lease.leaseID, attemptID: attempt(1), digest: next, capability: $0, connection: fixtureConnection)
