@@ -92,6 +92,9 @@ private final class QuietMac: Sendable {
     func fixture() throws -> EngineFixture {
         let fixture = try EngineFixture(configure: { self.addDNS(to: &$0) })
         fixture.harness.presence.useDistinctIndices()
+        // As the kernel does: an interface that goes away takes its routes with it.
+        let routes = fixture.harness.routes
+        fixture.harness.interfaces.onClose = { if let index = FakeInterfacePresence.distinctIndex($0) { routes.purge(interfaceIndex: index) } }
         fixture.harness.routes.place(Self.defaultRoute)
         return fixture
     }

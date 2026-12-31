@@ -902,6 +902,9 @@ struct RouteSliceScopedDNSTests {
           arguments: [false, true])
     func endedInAReconnectWithAReason(stopFirst: Bool) async throws {
         let rig = try DNSFixture()
+        // As the kernel does: an interface that goes away takes its routes with it.
+        let routes = rig.fixture.harness.routes
+        rig.fixture.harness.interfaces.onClose = { _ in routes.purge(interfaceIndex: gatewayNet.interfaceIndex) }
         try rig.activate()
         let (lease, runner) = try await startSlice(rig.fixture, metadata: pushed)
         #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
