@@ -21,7 +21,7 @@ struct CleanupHold: Equatable, Sendable {
     static let rereads: [Duration] = [.seconds(1), .seconds(3), .seconds(10)]
 
     /// For the VPN whose own cleanup is open.
-    static let own = "A new connection works again once this cleanup is done. Wait a few seconds. If nothing changes, retry the cleanup."
+    static let own = "Zeo can try a new connection once this cleanup is done. Wait a few seconds. If nothing changes, retry the cleanup."
 
     /// For every other VPN and the Helper page.
     static func text(_ names: [String]) -> String {

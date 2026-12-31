@@ -38,7 +38,7 @@ struct CleanupHoldTests {
 
         let own = StatusCardDisplay(state: Self.owed(), control: h.model.connectControl(for: a))
         #expect(own.title == "Cleanup still owed")
-        #expect(own.body.last == "A new connection works again once this cleanup is done. Wait a few seconds. If nothing changes, retry the cleanup.")
+        #expect(own.body.last == "Zeo can try a new connection once this cleanup is done. Wait a few seconds. If nothing changes, retry the cleanup.")
         #expect(own.actions.isEmpty)
 
         let text = "The helper accepts no new connections now. The likely reason: the last connection of Work VPN is not cleaned up yet. "
@@ -96,6 +96,11 @@ struct CleanupHoldTests {
         let (h, _, _) = try await Self.rig(Self.owed())
         h.model.setHelperRemovalPhase(.removing)
         #expect(h.model.cleanupHold == nil)
+        // Read before the removal has paused the helper: that ends nothing.
+        h.status.set(FixedHelperStatusSource.ready)
+        await h.model.refreshHelperStatus()
+        #expect(h.model.helperStatus == .removing)
+        h.status.set(Self.paused)
         // The removal failed and left the helper paused.
         h.model.setHelperRemovalPhase(nil)
         await h.model.refreshHelperStatus()
@@ -150,12 +155,23 @@ struct CleanupHoldTests {
         await h.model.stop()
     }
 
-    @Test("quitting ends a waiting read")
+    @Test("quitting cancels a waiting read, waits for its end, and reads nothing more")
     func quitting() async throws {
-        let (h, _, _) = try await Self.rig(Self.owed())
-        #expect(h.model.helperCleanupCheck != nil)
-        await h.model.stop()
+        let (h, _, _) = try await Self.rig(.disconnected)
+        let (began, ended) = (Slept(), Slept())
+        h.model.helperSleep = {
+            began.add($0)
+            try? await Task.sleep(for: .seconds(3600))
+            // Slow to end: stop() must not return before this.
+            for _ in 0..<200 { await Task.yield() }
+            ended.add($0)
+        }
+        h.model.runtimeStates[h.model.profiles[0].id] = Self.owed()
+        await h.model.refreshHelperStatus()
+        #expect(await eventually { began.all.count == 1 })
         let reads = h.status.observeCount
+        await h.model.stop()
+        #expect(ended.all.count == 1)
         for _ in 0..<20 { await Task.yield() }
         #expect(h.status.observeCount == reads)
     }

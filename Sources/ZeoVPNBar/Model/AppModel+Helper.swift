@@ -73,10 +73,12 @@ extension AppModel {
            Self.endsManualRecovery(resolved, registration: observation.registration) {
             setHelperRemovalPhase(nil)
         }
-        switch resolved {
-        case .ready, .outdated, .notInstalled:
-            if helperRemovalUnresolved { helperRemovalUnresolved = false }
-        default: break
+        // Not during the removal: the helper still reads ready until it pauses.
+        if helperRemovalUnresolved, helperRemovalPhase == nil {
+            switch resolved {
+            case .ready, .outdated, .notInstalled: helperRemovalUnresolved = false
+            default: break
+            }
         }
         helperStatus = HelperStatus.overlay(status, phase: helperRemovalPhase)
         helperPublishedGeneration = generation
