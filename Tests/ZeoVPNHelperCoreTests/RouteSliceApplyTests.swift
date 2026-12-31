@@ -1045,8 +1045,14 @@ struct RouteSliceScopedDNSTests {
         runner.push(.reconnecting)
         runner.push(.metadata(try routedMetadata(dns: ["192.0.2.54"], split: ["corp.test"])))
         #expect(await eventually { rig.status(lease)?.metadata?.dnsServers == [address("192.0.2.54")] && rig.status(lease)?.engineState == .up })
-        rig.clockOffset.set(DNSDriver.revalidationInterval + .seconds(1))
-        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        // Only a configured entry is read again at its next check, so a second
+        // check shows that the first one found nothing wrong.
+        for check in 1...2 {
+            let before = rig.store.reads
+            rig.clockOffset.set((DNSDriver.revalidationInterval + .seconds(1)) * check)
+            #expect(await eventually { rig.store.reads > before }, "check \(check)")
+        }
+        #expect(rig.status(lease)?.network?.dns == .configured)
         #expect(rig.store.keys.count == 1)
     }
 
@@ -1891,6 +1897,32 @@ struct RouteSliceScopedDNSTests {
         #expect(DNSPilotProposal.parse(try Data(contentsOf: URL(fileURLWithPath: path))) == proposal)
     }
 
+    enum EarlierRequest: CaseIterable { case ownOfMoreNames, otherUser, unreadable, held }
+
+    @Test("a connection whose names are all approved removes the user's earlier request, and nothing else", arguments: EarlierRequest.allCases)
+    func coveredRequestIsRemoved(earlier: EarlierRequest) async throws {
+        let rig = try DNSFixture()
+        try rig.grant()
+        let folder = rig.fixture.sandbox.root + "/dns-pilot", path = folder + "/" + DNSPilotProposal.fileName(for: profileA.rawValue)
+        // Asked for while the profile still had one more name.
+        let subject = try #require(DNSPilotSubject(
+            profileID: profileA, endpoint: try VPNEndpoint(host: "vpn.example.com", port: 443),
+            serverPin: ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!,
+            servers: [address("198.51.100.53")], domains: [DNSDomain(rawValue: "corp.test")!], profileDomains: [DNSDomain(rawValue: "extra.test")!]))
+        let request = try #require(DNSPilotProposal(uid: earlier == .otherUser ? 502 : 501, proposedAt: DNSFixture.wall - 5, subject: subject))
+        let bytes = earlier == .unreadable ? Data("{".utf8) : try request.encoded()
+        #expect(FileManager.default.createFile(atPath: path, contents: bytes) && chmod(path, 0o600) == 0)
+        // The administrator's command may be reading it.
+        let fd = open(folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        defer { close(fd) }
+        if earlier == .held { #expect(flock(fd, LOCK_EX | LOCK_NB) == 0) }
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        #expect(flock(fd, LOCK_UN) == 0)
+        #expect((try? Data(contentsOf: URL(fileURLWithPath: path))) == (earlier == .ownOfMoreNames ? nil : bytes))
+        #expect(FileManager.default.fileExists(atPath: folder + "/grant.json"))
+    }
+
     @Test("a grant file that cannot be trusted is not answered with a proposal", arguments: [true, false])
     func refusedGrantNoProposal(wrongMode: Bool) async throws {
         let rig = try DNSFixture()
@@ -1992,11 +2024,10 @@ struct RouteSliceScopedDNSTests {
             #expect(await eventually { rig.status(a)?.engineState == .exited })
             #expect(rig.store.keys == [first])
         }
-        for key in rig.store.keys where key != first {
-            guard case .entry(let entry) = rig.store.value(key) else { Issue.record("no entry"); continue }
-            #expect(!entry.matchDomains.contains(DNSDomain(rawValue: "corp.test")!))
-        }
-        #expect(rig.store.keys.contains(first))
+        #expect(rig.store.keys.contains(first) && rig.store.keys.count == 2)
+        let second = try #require(rig.store.keys.first { $0 != first })
+        let rest = try ResolverEntry(servers: [address("203.0.113.153")], matchDomains: [DNSDomain(rawValue: "lab.test")!], interfaceName: nil)
+        #expect(rig.store.value(second) == .entry(rest))
         #expect(sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.engineState == .up)
     }
 
@@ -2018,7 +2049,24 @@ struct RouteSliceScopedDNSTests {
         }
     }
 
-    @Test("one name that waits is listed first, then those another VPN has, also when the list is longer than the wire allows")
+    @Test("a full list still names everything that this connection asked for; only names that the approval alone has are cut off")
+    func askedNamesAreListedFirst() throws {
+        func names(_ count: Int, _ label: String) -> [DNSDomain] { (0..<count).map { DNSDomain(rawValue: "\(label)\($0).test")! } }
+        let limit = EngineNetworkReport.maximumDNSDomains
+        let gateway = names(4, "g"), held = names(8, "h"), waiting = names(8, "w"), removed = names(limit, "r")
+        let metadata = try routedMetadata(split: gateway.map(\.rawValue))
+        let routes = RouteSlicePlan.Plan(outcome: .planned, tunnelRoutes: [], protections: [], reusedHostRoutes: [], skipped: [],
+                                         dnsServersNotApplied: 0, dnsDomainsNotApplied: 0)
+        let report = try #require(EngineSupervisor.networkReport(
+            RouteSliceApplier.Report(plan: routes, installed: [], foreignRoutes: []), failure: nil, metadata: metadata, retained: 0,
+            addedDomains: held + waiting, unapprovedDomains: waiting, heldDomains: removed + gateway + held))
+        let listed = report.dnsSkippedDomains.map(\.domain)
+        #expect(listed.count == limit && listed.first == waiting.first)
+        #expect(Set(gateway + held + waiting).isSubset(of: listed))
+        #expect(listed.last.map(removed.contains) == true)
+    }
+
+    @Test("one name that waits is listed first, then what the gateway sent, then what only the approval has, also when the list is longer than the wire allows")
     func heldNamesReported() throws {
         let metadata = try routedMetadata(split: ["corp.test", "printer.local"])
         func names(_ count: Int, _ label: String) -> [DNSDomain] { (0..<count).map { DNSDomain(rawValue: "\(label)\($0).test")! } }
@@ -2029,7 +2077,8 @@ struct RouteSliceScopedDNSTests {
             let report = try #require(EngineSupervisor.networkReport(applied, failure: nil, metadata: metadata, retained: 0,
                                                                      unapprovedDomains: names(waiting, "w"), heldDomains: names(held, "h")))
             #expect(report.dnsSkippedDomains.first?.reason == .notApproved)
-            #expect(report.dnsSkippedDomains.dropFirst().prefix(held).allSatisfy { $0.reason == .heldByOtherVPN })
+            #expect(report.dnsSkippedDomains.dropFirst().first?.domain.rawValue == "printer.local")
+            #expect(report.dnsSkippedDomains.dropFirst(2).prefix(held).allSatisfy { $0.reason == .heldByOtherVPN })
             #expect(report.dnsSkippedDomains.count == min(held + 1 + waiting, EngineNetworkReport.maximumDNSDomains))
         }
     }
@@ -2618,14 +2667,22 @@ struct RouteSliceNamesWhileConnectedTests {
         }
     }
 
+    /// For work that the rig's own doubles keep: it may hold the supervisor
+    /// only weakly, or neither would ever go.
+    private static func status(_ supervisor: EngineSupervisor, _ lease: CreatedLease) -> EngineStatusResult? {
+        let answer = lease.capabilityBytes.withUnsafeBytes {
+            supervisor.status(profileID: profileA, leaseID: lease.leaseID, attemptID: attempt(1), capability: $0, routeSliceSession: true)
+        }
+        return if case .success(let status) = answer { status } else { nil }
+    }
+
     /// The runner says that it reconnects; back when the engine knows.
     private func reconnecting(_ rig: DNSFixture, _ lease: CreatedLease, _ runner: FakeRunner) -> @Sendable () -> Void {
-        let fixture = rig.fixture
-        return { [weak fixture] in
+        return { [weak supervisor = rig.fixture.supervisor] in
             runner.push(.reconnecting)
             for _ in 0..<2_000 {
-                guard let fixture else { return }
-                if sliceStatus(fixture, lease)?.engineState == .reconnecting { return }
+                guard let supervisor else { return }
+                if Self.status(supervisor, lease)?.engineState == .reconnecting { return }
                 usleep(1_000)
             }
             Issue.record("the engine never saw the reconnect")
@@ -2683,8 +2740,12 @@ struct RouteSliceNamesWhileConnectedTests {
     func stopped(added: Bool, kind: Kind) async throws {
         let rig = try DNSFixture()
         let (lease, _) = try await start(rig, kind)
-        let digest = try waiting(rig, lease), fixture = rig.fixture
-        let stop: @Sendable () -> Void = { [weak fixture] in _ = fixture?.stop(lease, profileA, attempt(1)) }
+        let digest = try waiting(rig, lease)
+        let stop: @Sendable () -> Void = { [weak supervisor = rig.fixture.supervisor] in
+            _ = lease.capabilityBytes.withUnsafeBytes {
+                supervisor?.stop(profileID: profileA, leaseID: lease.leaseID, attemptID: attempt(1), capability: $0)
+            }
+        }
         if added { afterTheAdd(rig, stop) } else { beforeTheFirstWrite(rig, stop) }
         #expect(approve(rig, lease, digest) == .starting)
         #expect(await eventually { rig.status(lease)?.engineState == .exited })
@@ -2742,16 +2803,15 @@ struct RouteSliceNamesWhileConnectedTests {
     func takenBack(added: Bool, kind: Kind) async throws {
         let rig = try DNSFixture()
         let (lease, _) = try await start(rig, kind)
-        let digest = try waiting(rig, lease), supervisor = Locked<EngineSupervisor?>(rig.fixture.supervisor), seen = Locked<EngineNetworkReport?>(nil)
-        let fixture = rig.fixture
-        let takeBack: @Sendable () -> Void = { [weak fixture] in
-            _ = supervisor.value?.withdrawDNS(profileID: profileA, connection: fixtureConnection)
-            if let fixture { seen.set(sliceStatus(fixture, lease)?.network) }
+        let digest = try waiting(rig, lease), seen = Locked<EngineNetworkReport?>(nil)
+        let takeBack: @Sendable () -> Void = { [weak supervisor = rig.fixture.supervisor] in
+            guard let supervisor else { return }
+            _ = supervisor.withdrawDNS(profileID: profileA, connection: fixtureConnection)
+            seen.set(Self.status(supervisor, lease)?.network)
         }
         if added { afterTheAdd(rig, takeBack) } else { beforeTheFirstWrite(rig, takeBack) }
         #expect(approve(rig, lease, digest) == .starting)
         #expect(await eventually { seen.value != nil })
-        supervisor.set(nil)
         #expect(seen.value?.dnsStarting == nil && seen.value?.dnsLastStart == .init(digest: digest, end: .held(.notApproved)))
         #expect(seen.value?.dnsProposal != nil && seen.value?.dnsProposal != digest)
         // What it added may still be there, so nothing says that it is gone.
@@ -2770,14 +2830,14 @@ struct RouteSliceNamesWhileConnectedTests {
     func approvedAgain(added: Bool, kind: Kind) async throws {
         let rig = try DNSFixture()
         let (lease, _) = try await start(rig, kind)
-        let digest = try waiting(rig, lease), fixture = rig.fixture, second = Locked<DNSProposalDigest?>(nil), answer = Locked<DNSApproveResult?>(nil)
-        let again: @Sendable () -> Void = { [weak fixture] in
-            guard let fixture else { return }
-            _ = fixture.supervisor.withdrawDNS(profileID: profileA, connection: fixtureConnection)
-            guard let next = sliceStatus(fixture, lease)?.network?.dnsProposal else { return }
+        let digest = try waiting(rig, lease), second = Locked<DNSProposalDigest?>(nil), answer = Locked<DNSApproveResult?>(nil)
+        let again: @Sendable () -> Void = { [weak supervisor = rig.fixture.supervisor] in
+            guard let supervisor else { return }
+            _ = supervisor.withdrawDNS(profileID: profileA, connection: fixtureConnection)
+            guard let next = Self.status(supervisor, lease)?.network?.dnsProposal else { return }
             second.set(next)
             let result = lease.capabilityBytes.withUnsafeBytes {
-                fixture.supervisor.approveDNS(profileID: profileA, leaseID: lease.leaseID, attemptID: attempt(1), digest: next, capability: $0, connection: fixtureConnection)
+                supervisor.approveDNS(profileID: profileA, leaseID: lease.leaseID, attemptID: attempt(1), digest: next, capability: $0, connection: fixtureConnection)
             }
             if case .success(let value) = result { answer.set(value) }
         }

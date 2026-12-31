@@ -191,7 +191,9 @@ struct PopoverQuestionTests {
         defer { r.cleanUp() }
         let session = Self.session()
         try #require(r.h.model.openPopoverPrompt(r.id, in: session))
-        await (try #require(r.h.model.cancelTyped(from: try #require(session.key), in: session))).value
+        let key = try #require(session.key)
+        let cancelled = try #require(r.h.model.cancelTyped(from: key, in: session))
+        await cancelled.value
         #expect(await r.h.wait(r.id, for: .failed(.userCancelled)))
         #expect(r.engine.cancellations == [r.form.promptID] && r.engine.receipts.isEmpty)
         r.h.model.followPopoverPrompt(session)

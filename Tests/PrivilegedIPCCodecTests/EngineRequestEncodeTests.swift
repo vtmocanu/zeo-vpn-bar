@@ -480,7 +480,8 @@ struct EngineRequestEncodeTests {
         let names = (10..<42).map { "n\($0)\(String(repeating: "c", count: 60)).\(label).\(label).\(String(repeating: "e", count: 54)).test" }
         let endpoints = try (10..<26).map { try VPNEndpoint(host: "d\($0)\(String(repeating: "c", count: 60)).\(String(repeating: "e", count: 11)).test", port: 65_000) }
         let keys = try [pinString] + ["B", "C", "D"].map { "pin-sha256:" + String(repeating: $0, count: 42) + "A=" }
-        let gateways = try #require(ProfileGateways(endpoints: endpoints, keys: keys.map { try #require(ServerPin(rawValue: $0)) }))
+        let pins = try keys.map { try #require(ServerPin(rawValue: $0)) }
+        let gateways = try #require(ProfileGateways(endpoints: endpoints, keys: pins))
         #expect(endpoints.reduce(0) { $0 + $1.host.utf8.count } == ProfileGateways.maximumHostBytes)
         let start = "https://\(endpoints[0].host):65000/", url = start + String(repeating: "p", count: EngineConnectURL.maximumBytes - start.utf8.count)
         let servers = ["198.51.100.201", "198.51.100.202", "198.51.100.203"]

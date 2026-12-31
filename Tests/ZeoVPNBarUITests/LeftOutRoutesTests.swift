@@ -101,9 +101,12 @@ struct LeftOutRoutesTests {
             #expect(off.warnings == ["The DNS server 192.0.2.53 needs a route that is off. Names of this VPN may then not be found."])
             #expect(off.source.hasPrefix("Connect once") == (reported == nil))
         }
+        // Two halves together are only counted in builds with routes.
+        #if ZEOVPN_ROUTE_SLICE
         let halves = LeftOutRoutesDisplay(reported: nil, shown: [], leftOut: routes("198.51.100.0/25", "198.51.100.128/25"),
                                           added: routes("198.51.100.0/24"), usesGatewayRoutes: false, isAvailable: true)
         #expect(halves.warnings == [LeftOutRoutesDisplay.noRoute])
+        #endif
 
         let profile = try UIFixtures.profile(UIFixtures.nameA)
         let h = try await UIHarness.make(profiles: [profile])

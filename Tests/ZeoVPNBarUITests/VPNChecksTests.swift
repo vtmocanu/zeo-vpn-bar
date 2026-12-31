@@ -208,6 +208,41 @@ struct VPNChecksTests {
         #expect(rig.model.skip(of: check) == nil && rig.model.lastRuns[check.id]?.result.verdict == .pass)
     }
 
+    @Test("a local network left out of the VPN takes a pass and a failure away, and the check is skipped until it is gone")
+    func localNetwork() async throws {
+        let passing = try Self.check(1), failing = try Self.check(2), rig = await Rig([passing, failing])
+        rig.tunnel.answer(.refused, at: Self.host(2))
+        try await rig.connect()
+        for _ in 0..<2 { await rig.round() }
+        #expect(rig.model.lastRuns[passing.id]?.result.verdict == .pass && rig.model.failing.count == 1)
+        let tried = rig.tunnel.tried.count, before = rig.counted
+        var path = try #require(TunnelPath(interfaceName: "lo0"))
+        path.localNetworks = [try #require(IPPrefix(rawValue: "198.51.100.0/24"))]
+        rig.model.use(.usable(path), for: Self.profile)
+        #expect(await eventually { rig.counted == before + 2 })
+        for check in [passing, failing] {
+            #expect(rig.model.skip(of: check) == .localNetwork && rig.model.lastRuns[check.id] == nil)
+        }
+        #expect(rig.model.failing.isEmpty && rig.model.failedChecks.isEmpty && rig.tunnel.tried.count == tried)
+        try await rig.connect()
+        #expect(rig.model.skip(of: passing) == nil && rig.model.lastRuns[passing.id]?.result.verdict == .pass)
+    }
+
+    @Test("only a range that a local network has now is left out")
+    func localRanges() throws {
+        typealias Skipped = EngineNetworkReport.Skipped
+        var expected: Set<IPPrefix> = [], skipped: [Skipped] = []
+        for (index, reason) in EngineNetworkReport.SkipReason.allCases.enumerated() {
+            let prefix = try #require(IPPrefix(rawValue: "198.51.100.\(index)/32"))
+            skipped.append(reason == .ownedByOtherProfile ? .owned(prefix, by: Self.other) : Skipped(prefix: prefix, reason: reason))
+            if reason == .localNetwork || reason == .localNetworkUnreachable { expected.insert(prefix) }
+        }
+        let report = try EngineNetworkReport(
+            installedRouteCount: 1, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0, skipped: skipped,
+            skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: nil)
+        #expect(expected.count == 2 && AppModel.localNetworks(in: report) == expected && AppModel.localNetworks(in: nil).isEmpty)
+    }
+
     @Test("the checks of another VPN and of this Mac are not touched")
     func others() async throws {
         let own = try ChecksModelTests.check(1), first = try Self.check(1, every: nil), second = try Self.check(2, of: Self.other, every: nil)
@@ -529,6 +564,8 @@ struct VPNChecksTests {
         let check = try Self.check(1)
         let row = CheckRowDisplay(check, last: nil, isRunning: false, skip: .notConnected, now: .now)
         #expect(row.isSkipped && row.mark == nil && row.result == "Skipped: this VPN is not connected")
+        #expect(CheckRowDisplay(check, last: nil, isRunning: false, skip: .localNetwork, now: .now).result
+            == "Skipped: an address of this check is in a local network that this VPN leaves out, so other programs may not reach it through the VPN")
         #expect(!CheckRowDisplay(check, last: nil, isRunning: true, skip: .noRoute, now: .now).isSkipped)
         let address = try #require(IPAddressLiteral(rawValue: Self.host(1)))
         let result = CheckResultDisplay(check, observation: .connected(address), elapsed: .milliseconds(21))
@@ -632,12 +669,12 @@ struct VPNChecksTests {
         let model = h.model, attempt = AttemptID()
         func path() -> TunnelPath? { model.usableTunnels[profile.id]?.path }
         func show(_ failure: EngineNetworkReport.Failure? = nil, reported: Bool = true, reconnecting: Bool = false, of shown: AttemptID? = nil,
-                  interface: String) throws {
+                  skipped: [EngineNetworkReport.Skipped] = [], interface: String) throws {
             var details = RuntimeConnectionDetails(attemptID: shown ?? attempt)
             details.interfaceName = TunnelInterfaceName(rawValue: interface)
             details.isReconnecting = reconnecting
             details.network = !reported ? nil : try EngineNetworkReport(
-                installedRouteCount: 1, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0, skipped: [],
+                installedRouteCount: 1, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0, skipped: skipped,
                 skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: failure)
             model.connectionDetails[profile.id] = details
             model.readTunnels()
@@ -665,6 +702,16 @@ struct VPNChecksTests {
         #expect(third != second && checks.period(of: .profile(profile.id)) == third.period)
         model.readTunnels()
         #expect(path() == third)
+        // So does a local network that comes or goes, but not a second report of it.
+        let range = try #require(IPPrefix(rawValue: "198.51.100.0/24"))
+        try show(skipped: [.init(prefix: range, reason: .localNetworkUnreachable)], interface: name)
+        let local = try #require(path())
+        #expect(local.period != third.period && local.localNetworks == [range])
+        try show(skipped: [.init(prefix: range, reason: .localNetwork)], interface: name)
+        #expect(path() == local)
+        try show(skipped: [.init(prefix: range, reason: .localNetworkGone)], interface: name)
+        let after = try #require(path())
+        #expect(after.period != local.period && after.localNetworks.isEmpty)
         try show(interface: "utun302")
         #expect(path() == nil)
         try show(.routesLost, interface: name)

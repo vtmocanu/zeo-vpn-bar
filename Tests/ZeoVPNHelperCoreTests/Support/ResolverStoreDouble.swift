@@ -13,7 +13,10 @@ final class ResolverStoreDouble: @unchecked Sendable {
     /// updated it, so it outlives its creator.
     private var owners: [ResolverKey: ObjectIdentifier] = [:]
     private var generation = 0
+    private var readCount = 0
 
+    /// Reads of one key, over all sessions.
+    var reads: Int { lock.withLock { readCount } }
     var keys: Set<ResolverKey> { lock.withLock { Set(values.keys) } }
     func value(_ key: ResolverKey) -> ResolverStoreValue { lock.withLock { values[key] ?? .absent } }
 
@@ -82,6 +85,7 @@ final class ResolverStoreDouble: @unchecked Sendable {
 
         func read(_ key: ResolverKey) throws(ResolverStoreError) -> ResolverStoreValue {
             let result: Result<ResolverStoreValue, ResolverStoreError> = store.lock.withLock {
+                store.readCount += 1
                 if let refusal = refusal() { return .failure(refusal) }
                 return .success(store.values[key] ?? .absent)
             }

@@ -2,7 +2,7 @@
 
 - **Issue:** [#1](https://github.com/vtmocanu/zeo-vpn-bar/issues/1)
 - **Priority:** High
-- **Status:** In Progress (M1 through M3, M6 and M7 complete; M4, M5, M8 and M9 complete in their CI and documentation scope. 2026-10-07: the local live helper lane ran for the first time on an Apple Development signed build: registration, approval, launch, trusted app-helper round trip and one live tunnel passed; see "Live helper lane results". 2026-10-15: concurrent profiles from the signed app and sequential independent teardown passed; the later provisioned combined build has user-reported save/relaunch retrieval/Forget acceptance for one GlobalProtect login credential, not the full credential matrix (see the linked evidence below). 2026-11-20 and 2026-11-27: in an Apple Development signed route-slice build, the installed helper was killed with one IPv4 tunnel up, and its restart left no route, interface, runner or lease; see [the results](../docs/live-helper-verification.md#route-slice-live-result-2026-11-20). Still open before closing: the remaining live daemon cases (deny, replace and stale registration, unregister with leases), a dedicated test account, and macOS 15, the oldest supported version)
+- **Status:** In Progress (M1 through M3, M6 and M7 complete; M4, M5, M8 and M9 complete in their CI and documentation scope. 2026-10-07: the local live helper lane ran for the first time on an Apple Development signed build: registration, approval, launch, trusted app-helper round trip and one live tunnel passed; see "Live helper lane results". 2026-10-15: concurrent profiles from the signed app and sequential independent teardown passed; the later provisioned combined build has user-reported save/relaunch retrieval/Forget acceptance for one GlobalProtect login credential, not the full credential matrix (see the linked evidence below). 2026-11-20 and 2026-11-27: in an Apple Development signed route-slice build, the installed helper was killed with one IPv4 tunnel up, and its restart left no route, interface, runner or lease; see [the results](../docs/live-helper-verification.md#route-slice-live-result-2026-11-20). 2026-12-31: the matrix was compared with the recorded runs, see "Live daemon matrix". Still open before closing: its unticked lines, a dedicated test account, a notarized app, and macOS 15, the oldest supported version)
 - **Target:** Foundation release after 0.0.1
 
 ## Summary
@@ -508,15 +508,19 @@ including the passing source gate and frozen/installed checks, profile expiry
 and renewal requirement. This supersedes the earlier pending save/Forget claim
 only for that journey, not certificate-passphrase saving, locked access,
 replacement/update or failure/retry recovery. It does not close this PRD.
-PRD #4 root measurement remains pending; production DNS/routes are not implemented.
+At the time of that run, PRD #4's root measurement was pending and production DNS and routes were not implemented; for later root results see [the December runs](../docs/live-helper-verification.md#local-network-silent-gateway-left-out-route-and-bound-check-cases-2026-12-31).
 
-Remaining live daemon matrix:
+Live daemon matrix, compared with the recorded runs on 2026-12-31. A line is ticked only where a run is recorded; all of them used Apple Development signing, without notarization and without a dedicated test account:
 
-- Register, approve, deny, query, replace, and unregister the launch daemon
-- Verify both public requirement setters against the registered daemon
-- Inspect process arguments, environment, journal, and log output for sentinels
-- Move or replace the app and verify stale registration and version-skew recovery
-- Exercise unregister with no leases, active leases, stale leases, and cleanup failure
+- [x] Register, approve and query the launch daemon: `lh3`, 2026-10-07 (above).
+- [ ] Deny the approval.
+- [x] Replace the app and register its helper: `live-20261015-03`, 2026-10-15 (above), with the old helper removed first; and [2026-12-31](../docs/live-helper-verification.md#helper-removed-and-installed-again-2026-12-31), with the old helper still registered and then restarted.
+- [x] Unregister with no leases: the same two runs.
+- [ ] Unregister with active leases, with stale leases, and with a cleanup failure.
+- [x] Both public requirement setters accept the right peer: `lh3`, 2026-10-07 (above).
+- [ ] Both requirement setters refuse a wrong peer, against the registered daemon.
+- [ ] Inspect process arguments, environment, journal, and log output of the installed app and daemon for sentinels. Recorded so far: the automated tests of the auth and tunnel child processes ([sentinel channels](../docs/verification.md#sentinel-channels)), and the number of leases and engine records in the live journal.
+- [ ] Move the app; and replace it without restarting its helper, to verify stale registration and version-skew recovery. The state was seen and the app reports it since ([#29](https://github.com/vtmocanu/zeo-vpn-bar/issues/29)); no live check of that report is recorded.
 
 ### Manual UX
 
@@ -543,7 +547,7 @@ CI means the jobs in `.github/workflows/test.yml`, run locally on macOS 26 with 
 | App/helper skew | CI | Pass | Version skew through the real router. App move/replace and stale registration: live daemon lane, blocked. Incompatible-helper replacement: recorded limitation |
 | Crash recovery | CI, in process | Pass | Journal and manifest restart tests; the "helper restart" test swaps the router in process and is not a process crash. Live, 2026-11-20 and 2026-11-27: the installed helper was killed with one IPv4 tunnel up, in an Apple Development signed route-slice build, and its restart cleaned up ([results](../docs/live-helper-verification.md#route-slice-live-result-2026-11-20)). Not shown by those runs: that a crash leaves no secret in crash reports or other artifacts; still open |
 | Cleanup and gated unregister orchestration | CI | Pass | Removal actor, UI and runtime gate tests, end to end over the real client, router and coordinator; the must-not-compile check for forged unregister evidence |
-| Platform-side `requirePermission` inside the live unregister, and `SMAppService` unregister with no, active or stale leases | Live daemon | Blocked | CI compiles the live lane (`live-xpc-build`) but runs it nowhere |
+| Platform-side `requirePermission` inside the live unregister, and `SMAppService` unregister with no, active or stale leases | Live daemon | No leases: pass. Active or stale leases: open | CI compiles the live lane (`live-xpc-build`) but runs it nowhere. Removal with no leases is recorded for 2026-10-15 and 2026-12-31, see "Live daemon matrix" |
 | Signed build flags, requirement parser, bilateral XPC fixture, real Keychain, two fake lifecycles in a signed build | Apple Development | Blocked | Originally blocked with 0 valid signing identities; no non-daemon XPC fixture exists and a `#if DEBUG` fake cannot reach a signed build. 2026-10-07: signed build flags, the live bilateral XPC round trip and a real keychain read passed. 2026-10-15: the provisioned app at `7782a13` has user-reported save/relaunch retrieval/Forget acceptance for one GlobalProtect login credential; see [dated evidence and remaining gaps](../docs/live-helper-verification.md#provisioned-login-credential-lifecycle-2026-10-15). The remaining credential matrix and fake lifecycles stay open |
 
 Recorded residuals: a second app instance is not prevented. `HelperRemoval.live(client:)` over a caller-written transport, and an alias of `HelperRemoval`, are confined by source scans, not by the type system. Many suites keep a 5-second wall-clock wait that can flake under a process stall. No single test composes the app model, the runtime gate and the real helper stack; the two halves are each covered.
