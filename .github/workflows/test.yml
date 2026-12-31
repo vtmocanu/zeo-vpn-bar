@@ -200,10 +200,8 @@ jobs:
       - name: Build modules and tests with the live XPC lane compiled in
         run: task build:live-xpc
 
-  # Two halves on one Mac, because GitHub has few of them. Every step runs also
-  # after a failed one, so that a failure hides no other; the job still fails.
-  # Measured: the app half takes 9 minutes, building the tests 7, building the
-  # stack 7 when none is saved, and Thread Sanitizer's longer test run 7.
+  # Every step runs also after a failed one, so that a failure hides no other;
+  # the job still fails. Measured: 9 minutes.
   app:
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || !github.event.repository.private) && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.already-tested.result != 'success' || needs.already-tested.outputs.run == '') }}
     needs: already-tested

@@ -176,9 +176,7 @@ enum HelperStatus: Equatable, Sendable {
             return [.installHelper]
         case .approvalRequired:
             return [.openSystemSettings, .checkAgain]
-        case .incompatible:
-            return [.openSystemSettings]
-        case .unreachableOrUntrusted, .notResponding:
+        case .unreachableOrUntrusted, .notResponding, .incompatible:
             return [.openSystemSettings, .checkAgain]
         case .unavailable:
             return [.checkAgain]
@@ -223,7 +221,7 @@ enum HelperStatus: Equatable, Sendable {
         case .incompatible:
             return "The installed privileged helper is incompatible with this version of the app. "
                 + "It may be an earlier version that is still running: turn Zeo VPN Bar off and on in System Settings > "
-                + "General > Login Items & Extensions, or restart the Mac. Both can interrupt a VPN that is still connected."
+                + "General > Login Items & Extensions, or restart the Mac. Both can interrupt a VPN that is still connected. Then check again."
         case .unavailable:
             return "The privileged helper is unavailable."
         case .paused:

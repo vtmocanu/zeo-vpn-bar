@@ -45,7 +45,7 @@ struct HelperStatusTableAcceptanceTests {
             return [.resumeHelper, .checkAgain]
         case .notInstalled: return [.installHelper]
         case .approvalRequired: return [.openSystemSettings, .checkAgain]
-        case .incompatible: return [.openSystemSettings]
+        case .incompatible: return [.openSystemSettings, .checkAgain]
         case .unreachableOrUntrusted: return [.openSystemSettings, .checkAgain]
         // Issue #29: derived from unreachable reads over time, never by resolve.
         case .notResponding: return [.openSystemSettings, .checkAgain]
