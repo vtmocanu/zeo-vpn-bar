@@ -21,9 +21,9 @@ struct RuntimeTextCoverageTests {
         let errors: [RuntimeError] = [.backendNotInstalled(.openConnect), .backendNotInstalled(.openVPN),
             .profileNotFound, .profileDeletionInProgress, .attemptInProgress, .helperRemovalInProgress, .appQuitting,
             .startWithdrawn, .cleanupOwed,
-            .staleAttempt, .invalidPhase, .profileIncomplete, .stalePrompt, .promptBeingAnswered, .unexpectedSlot,
+            .staleAttempt, .invalidPhase, .profileIncomplete, .settingsChanged, .stalePrompt, .promptBeingAnswered, .unexpectedSlot,
             .persistenceForbidden, .cleanupUnavailable(.manifestRecovery), .cleanupUnavailable(.profileStoreUnavailable),
-            .profileStore(.profileNotFound), .credentialStore(status: -25_308)]
+            .profileStore(.profileNotFound), .profileStore(.profileChanged), .credentialStore(status: -25_308)]
         #expect(failures.allSatisfy { !RuntimeText.failure($0).isEmpty })
         #expect(errors.allSatisfy { !UIText.runtime($0).isEmpty })
         #expect(UIText.runtime(.profileIncomplete) == "The profile is missing settings required by its engine.")

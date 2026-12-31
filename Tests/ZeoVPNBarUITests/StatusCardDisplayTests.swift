@@ -178,6 +178,10 @@ struct StatusCardDisplayTests {
             "Verify the full public-key pin with your VPN administrator before changing it.",
         ])
         #expect(card.actions == [.tryAgain])
+        let offered = Card(state: .failed(.pinMismatch), control: .connect, offersKeyReview: true)
+        #expect(offered.actions == [.reviewServerKey, .tryAgain])
+        #expect(offered.body.last == "The server may have a new key. Review it before you connect again.")
+        #expect(Card(state: .failed(.gatewayUnreachable), control: .connect, offersKeyReview: true).actions == [.tryAgain])
     }
 
     // MARK: Selection

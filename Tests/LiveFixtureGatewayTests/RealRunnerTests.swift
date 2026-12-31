@@ -59,6 +59,7 @@ final class AuthRun: @unchecked Sendable {
             case .form: Issue.record("the fixture's login crossed the socket as a prompt"); return .failed(.unsupportedForm)
             case .succeeded(let success): return .cookie(success.withCookieBytes { Array($0) })
             case .failed(let code): return .failed(code)
+            case .serverKey: throw RunnerProtocolError.invalidBody
             }
         }
     }
@@ -78,6 +79,7 @@ final class AuthRun: @unchecked Sendable {
             case .form(let form): return .form(form)
             case .succeeded(let success): return .cookie(success.withCookieBytes { Array($0) })
             case .failed(let code): return .failed(code)
+            case .serverKey: throw RunnerProtocolError.invalidBody
             }
         }
     }

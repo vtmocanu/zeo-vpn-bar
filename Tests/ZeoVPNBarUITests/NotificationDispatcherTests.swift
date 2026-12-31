@@ -65,6 +65,26 @@ final class FakeDelivery: NotificationDelivery {
         if removesAtOnce { shown = [:] }
     }
     func present() async -> Set<UUID> { Set(shown.keys) }
+    var played: [VPNSound] = []
+    var canPlaySounds = true
+    /// The sounds the system was given, played or not.
+    var taken: [UUID] = []
+    /// Runs while the system "answers" about a sound or "takes" it.
+    var beforePlaying: (@MainActor () async -> Void)?
+    var whilePlaying: (@MainActor () async -> Void)?
+    func canPlay() async -> Bool {
+        await beforePlaying?()
+        return canPlaySounds
+    }
+    func play(_ id: UUID, _ sound: VPNSound) async -> Bool {
+        taken.append(id)
+        await whilePlaying?()
+        if asksWhileAdding, presentation?(id) == .nothing { return true }
+        played.append(sound)
+        return true
+    }
+    var soundOff = false
+    func isSoundOff() async -> Bool { soundOff }
 }
 
 /// PRD #49: the planner's decisions reach the system, also when it is slow.

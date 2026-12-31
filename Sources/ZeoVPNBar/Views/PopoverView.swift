@@ -187,8 +187,7 @@ struct PopoverContentView: View {
             if let hidden = display.hidden {
                 Divider()
                 Button { open(nil) } label: { Text(verbatim: hidden) }
-                    .buttonStyle(.link)
-                    .font(.caption)
+                    .buttonStyle(PopoverSmallButtonStyle())
                     .accessibilityHint("Opens the main window, which lists every VPN")
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
@@ -198,8 +197,7 @@ struct PopoverContentView: View {
                 Button { open(.checks) } label: {
                     Label { Text(verbatim: failed) } icon: { Image(systemName: "xmark.circle.fill").foregroundStyle(StatusColor.bad) }
                 }
-                .buttonStyle(.link)
-                .font(.caption)
+                .buttonStyle(PopoverSmallButtonStyle())
                 .accessibilityLabel(Text(verbatim: failed))
                 .accessibilityHint("Opens the Checks page")
                 .padding(.horizontal, 16)
@@ -245,10 +243,11 @@ struct PopoverContentView: View {
                     .accessibilityLabel("Details about the shared addresses")
                 if let pair = shared.pair {
                     Button("Don't show again") { hideSameAddresses(pair) }
+                        .buttonStyle(PopoverSmallButtonStyle(opensWindow: false))
                         .accessibilityHint("Comes back when the shared addresses change")
                 }
             }
-            .buttonStyle(.link)
+            .buttonStyle(PopoverSmallButtonStyle())
         }
         .font(.caption)
         .fixedSize(horizontal: false, vertical: true)
@@ -373,8 +372,7 @@ struct PopoverRowView: View {
                     text
                     if row.secondary == .details {
                         Button("Details") { run(.details) }
-                            .buttonStyle(.link)
-                            .font(.caption)
+                            .buttonStyle(PopoverSmallButtonStyle())
                             .accessibilityLabel(Text(verbatim: "Details for " + row.name))
                     }
                 }
@@ -394,7 +392,7 @@ struct PopoverRowView: View {
         .background(row.mark == .needsUser ? StatusColor.warning.opacity(0.1) : .clear)
     }
 
-    /// Details is a link under the text, not a control of its own.
+    /// Details is a small button under the text, not a control of its own.
     private var hasTwoControls: Bool { row.secondary != nil && row.secondary != .details }
 
     private var text: some View {

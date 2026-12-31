@@ -510,6 +510,7 @@ final class AppModel {
         case .ended(let id, let report):
             reconnect.attemptEnded(id, report)
             notifications.handle { $0.attemptEnded(id, report, visible: $1) }
+            notifications.sounds.handle { $0.attemptEnded(id, report) }
             return
         case .state(let id, let value):
             profileID = id

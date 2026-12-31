@@ -149,6 +149,7 @@ actor OpenConnectSession: EngineSession {
                     await runner.finish()
                     output.finish()
                     return
+                case .serverKey: throw RunnerProtocolError.invalidBody
                 case .succeeded(let result):
                     guard prompt == nil else { throw RunnerProtocolError.invalidBody }
                     guard profile.endpoints.contains(where: { $0.host == result.connectURL.host }),

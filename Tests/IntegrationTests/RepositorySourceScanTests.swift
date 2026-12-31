@@ -155,6 +155,7 @@ struct RepositorySourceScanTests {
                 "UNUserNotificationCenterDelegate",
                 "UNMutableNotificationContent",
                 "UNNotificationRequest",
+                "UNNotificationSound",
                 "UNNotification",
                 "UNNotificationResponse",
                 "UNNotificationPresentationOptions",

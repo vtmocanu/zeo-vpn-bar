@@ -20,6 +20,11 @@ public enum RunnerFrameCodec {
         switch request {
         case .authStart(let start):
             return try encodeAuthStart(start)
+        case .serverKeyLook(let endpoint):
+            return try frame("serverKeyLook", [
+                ("host", .json(.string(endpoint.host))),
+                ("port", .json(.number(String(endpoint.port)))),
+            ], stream: .appToAuth)
         case .formResponse(let response):
             return try encodeFormResponse(response)
         case .cancel:
@@ -28,10 +33,15 @@ public enum RunnerFrameCodec {
     }
 
     public static func decodeAuthRequest(_ frame: UnsafeRawBufferPointer) throws -> AuthRunnerRequest {
-        var decoded = try RunnerEnvelope.decode(frame, stream: .appToAuth, types: ["authStart", "formResponse", "cancel"])
+        var decoded = try RunnerEnvelope.decode(frame, stream: .appToAuth, types: ["authStart", "serverKeyLook", "formResponse", "cancel"])
         switch decoded.type {
         case "authStart":
             return .authStart(try decodeAuthStart(&decoded))
+        case "serverKeyLook":
+            try decoded.requireKeys(["host", "port"])
+            return .serverKeyLook(try decoded.body.value("host") { (host: JSONValue) in
+                endpoint(host: host, port: decoded.body.members["port"])
+            })
         case "formResponse":
             return .formResponse(try decodeFormResponse(&decoded))
         default:
@@ -58,13 +68,19 @@ public enum RunnerFrameCodec {
                 ], stream: .authToApp)
             }
             return try unwrap(body.take())
+        case .serverKey(let sighting):
+            return try frame("serverKey", [
+                ("certificates", .json(.array(sighting.certificates.map(certificateChunks)))),
+                ("chainOmitted", .json(.bool(sighting.chainOmitted))),
+                ("pin", .json(.string(sighting.pin.rawValue))),
+            ], stream: .authToApp)
         case .failed(let code):
             return try frame("failed", [("code", .json(.string(code.rawValue)))], stream: .authToApp)
         }
     }
 
     public static func decodeAuthEvent(_ frame: UnsafeRawBufferPointer) throws -> AuthRunnerEvent {
-        var decoded = try RunnerEnvelope.decode(frame, stream: .authToApp, types: ["form", "diagnostic", "succeeded", "failed"])
+        var decoded = try RunnerEnvelope.decode(frame, stream: .authToApp, types: ["form", "diagnostic", "succeeded", "serverKey", "failed"])
         switch decoded.type {
         case "form":
             guard decoded.nodeCount <= EngineRunnerProtocolContract.maximumFormFrameNodes else {
@@ -83,6 +99,16 @@ public enum RunnerFrameCodec {
                 throw RunnerProtocolError.invalidBody
             }
             return .succeeded(try AuthSuccess(connectURL: connectURL, gatewayAddress: gatewayAddress, matchedPin: matchedPin, cookie: cookie))
+        case "serverKey":
+            try decoded.requireKeys(["certificates", "chainOmitted", "pin"])
+            guard case .bool(let chainOmitted)? = decoded.body.members["chainOmitted"] else {
+                throw RunnerProtocolError.invalidBody
+            }
+            return .serverKey(try ServerKeySighting(
+                pin: decoded.body.value("pin", ServerPin.init(rawValue:)),
+                certificates: decoded.body.list("certificates", certificate(fromChunks:)),
+                chainOmitted: chainOmitted
+            ))
         default:
             try decoded.requireKeys(["code"])
             return .failed(try decoded.body.value("code", AuthFailureCode.init(rawValue:)))
@@ -164,6 +190,32 @@ public enum RunnerFrameCodec {
             try decoded.requireKeys(["code"])
             return .exited(try decoded.body.value("code", TunnelExitCode.init(rawValue:)))
         }
+    }
+
+    // MARK: Certificates
+
+    /// Base64url chunks, because no JSON string may be longer than one chunk.
+    private static func certificateChunks(_ der: [UInt8]) -> JSONValue {
+        let size = EngineRunnerProtocolContract.secretChunkBytes
+        return .array(stride(from: 0, to: der.count, by: size).map {
+            .string(Base64URLCodec.encode(Array(der[$0..<min($0 + size, der.count)])))
+        })
+    }
+
+    /// Canonical chunks only: every one but the last is full, none is empty.
+    private static func certificate(fromChunks value: JSONValue) -> [UInt8]? {
+        let full = EngineRunnerProtocolContract.secretChunkCharacters
+        guard case .array(let chunks) = value, !chunks.isEmpty else { return nil }
+        var der: [UInt8] = []
+        for (index, chunk) in chunks.enumerated() {
+            guard let text = CodecValue.string(chunk), !text.isEmpty,
+                  index == chunks.count - 1 ? text.utf8.count <= full : text.utf8.count == full,
+                  let bytes = try? Base64URLCodec.decode(text, expectedByteCount: text.utf8.count * 6 / 8),
+                  der.count + bytes.count <= ServerKeySighting.maximumCertificateBytes
+            else { return nil }
+            der += bytes
+        }
+        return der
     }
 
     // MARK: Encoders
@@ -312,6 +364,18 @@ public enum RunnerFrameCodec {
 
     // MARK: Decoders
 
+    /// Only the stored spelling of a host is accepted.
+    private static func endpoint(host: JSONValue, port: JSONValue?) -> VPNEndpoint? {
+        guard let host = CodecValue.string(host),
+              let port = RunnerBody.unsigned(port, maximum: UInt64(UInt16.max)),
+              let endpoint = try? VPNEndpoint(host: host, port: Int(port)),
+              endpoint.host == host
+        else {
+            return nil
+        }
+        return endpoint
+    }
+
     private static func decodeAuthStart(_ decoded: inout RunnerEnvelope) throws -> AuthStartRequest {
         try decoded.requireKeys([
             "authGroup", "certificatePassphrase", "clientCertificatePath", "endpoints", "gpEntry",
@@ -327,15 +391,8 @@ public enum RunnerFrameCodec {
         }
         let clientCertificatePath = try body.nullable("clientCertificatePath", RunnerFilePath.init(rawValue:))
         let endpoints = try body.list("endpoints") { element -> VPNEndpoint? in
-            guard element.objectKeys == ["host", "port"],
-                  case .string(let host)? = element.member("host"),
-                  let port = RunnerBody.unsigned(element.member("port"), maximum: UInt64(UInt16.max)),
-                  let endpoint = try? VPNEndpoint(host: host, port: Int(port)),
-                  endpoint.host == host
-            else {
-                return nil
-            }
-            return endpoint
+            guard element.objectKeys == ["host", "port"], let host = element.member("host") else { return nil }
+            return endpoint(host: host, port: element.member("port"))
         }
         let serverPins = try body.list("serverPins") { element in
             CodecValue.string(element).flatMap(ServerPin.init(rawValue:))
