@@ -17,7 +17,7 @@ struct NamesApprovalView: View {
             case .sending(let proposal):
                 question(proposal, note: nil)
                 progress("Saving the approval…")
-            case .approved(let proposal): Text(verbatim: NamesApprovalText.approved(proposal, work: review.namesWork))
+            case .approved(let proposal): Text(verbatim: NamesApprovalText.approved(proposal, work: review.namesWork, start: review.namesStart))
             case .nothingWaits: Text(verbatim: NamesApprovalText.nothingWaits)
             case .ended: Text(verbatim: NamesApprovalText.ended).foregroundStyle(StatusColor.warning)
             case .unavailable: Text(verbatim: NamesApprovalText.unavailable).foregroundStyle(StatusColor.bad)
@@ -186,7 +186,10 @@ struct NamesApprovalCard: View {
             if state.asksForNewConnection(model.namesNeedNewConnection(for: profile.id)) {
                 Text(verbatim: NamesApprovalText.needsNewConnection).foregroundStyle(StatusColor.warning)
             }
-            if state.saysReconnect { Text(verbatim: NamesApprovalText.reconnect).foregroundStyle(StatusColor.warning) }
+            // Not beside a question: its answer comes first.
+            if state.waiting == nil, let start = state.shownHint.flatMap({ model.namesStart($0, for: profile.id) }), let text = NamesApprovalText.start(start) {
+                Text(verbatim: text).foregroundStyle(start == .starting ? Color.primary : StatusColor.warning)
+            }
             if let problem = state.takeBackProblem {
                 if problem == .cleaningUp {
                     // Only looks: the user can have approved something new since.

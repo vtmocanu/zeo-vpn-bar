@@ -413,6 +413,19 @@ struct DNSDriverTests {
         #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
     }
 
+    @Test("a taking back ends the driver's names for good, although the same names are approved again before it looks")
+    func takenBackForGood() throws {
+        let entry = try #require(subject.pilotSubject)
+        let rig = try Rig(grant: try #require(DNSPilotGrant(id: UUID(), uid: 501, issuedAt: wallNow - 1, expiresAt: wallNow + 600, entries: [entry])))
+        rig.start()
+        #expect(rig.await { rig.driver.label == .dnsConfigured })
+        // What it can read never changes: the new yes was faster.
+        rig.driver.control.takeBack()
+        rig.driver.control.approvalChanged()
+        #expect(rig.await { rig.driver.label == .dnsFailed && rig.driver.lifecycle.state == .dnsFailed(.activationRevoked) })
+        #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
+    }
+
     @Test("a route loss seen while the network section is busy still withdraws, although the route came back")
     func routeLossIsLatched() throws {
         let rig = try pathRig()

@@ -65,7 +65,7 @@ The name must give an address. If you stopped the forwarder, `scutil --dns` must
 
 ## 3. Connect with Zeo and check
 
-Connect one VPN, then look at its page. The first time, choose Review… under "Names and DNS servers"; [Approve a VPN's names](approve-names.md) helps you decide. Zeo lists every DNS server and name of this VPN; choose Approve… if they are right, and confirm with Touch ID, your Mac password or another way macOS offers. Then reconnect the VPN once.
+Connect one VPN, then look at its page. The first time, choose Review… under "Names and DNS servers"; [Approve a VPN's names](approve-names.md) helps you decide. Zeo lists every DNS server and name of this VPN; choose Approve… if they are right, and confirm with Touch ID, your Mac password or another way macOS offers. The names start at once if the connection allows it. If the page says that they could not, reconnect the VPN once.
 
 The approval stays until the VPN asks for other names, servers or a different address or key. Zeo then asks again. Take Back… on the same page ends it: the names stop working, and the VPN stays connected.
 

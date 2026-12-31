@@ -16,7 +16,7 @@ struct NamesApprovalWindowTests {
         let reading: NamesApprovalReading
 
         func read(for profileID: ProfileID) async throws(NamesApprovalUnavailable) -> NamesApprovalReading { reading }
-        func approve(_ proposal: NamesProposal, for profileID: ProfileID, attempt: AttemptID?, through coordinator: RuntimeCoordinator) async -> NamesApprovalAnswer {
+        func approve(_ proposal: NamesProposal, for profileID: ProfileID, attempt: AttemptID?, answer: NamesAnswerID, through coordinator: RuntimeCoordinator) async -> NamesApprovalAnswer {
             .notCurrent
         }
         func takeBack(for profileID: ProfileID) async -> NamesTakeBackAnswer { .done }

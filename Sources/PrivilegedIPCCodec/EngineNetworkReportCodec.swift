@@ -17,7 +17,8 @@ public enum EngineNetworkReportCodec {
             "addedRoutes": .array(report.addedRoutes.map { .string($0.rawValue) }),
             "dns": report.dns.map {
                 dnsPayload($0, plan: report.dnsPlan, skippedDomains: report.dnsSkippedDomains, diagnosis: report.dnsDiagnosis,
-                           hold: report.dnsHold, proposal: report.dnsProposal, changed: report.dnsChangedSinceConnect)
+                           hold: report.dnsHold, proposal: report.dnsProposal, changed: report.dnsChangedSinceConnect,
+                           starting: report.dnsStarting, lastStart: report.dnsLastStart)
             } ?? .null,
             "dnsDomainsNotApplied": CodecScalars.numberToken(report.dnsDomainsNotApplied),
             "dnsServersNotApplied": CodecScalars.numberToken(report.dnsServersNotApplied),
@@ -53,7 +54,7 @@ public enum EngineNetworkReportCodec {
         let dns: EngineNetworkReport.DNSState?, dnsPlan: EngineNetworkReport.DNSPlan?
         var dnsSkippedDomains: [EngineNetworkReport.SkippedDNSDomain] = []
         var dnsDiagnosis: EngineNetworkReport.DNSDiagnosis?, dnsHold: EngineNetworkReport.DNSHold?, dnsProposal: DNSProposalDigest?
-        var dnsChanged = false
+        var dnsChanged = false, dnsStarting: DNSProposalDigest?, dnsLastStart: EngineNetworkReport.DNSLastStart?
         switch dnsValue {
         case .null: dns = nil; dnsPlan = nil
         default:
@@ -73,6 +74,20 @@ public enum EngineNetworkReportCodec {
             case let value?:
                 guard let digest = CodecScalars.string(from: value).flatMap(DNSProposalDigest.init(rawValue:)) else { return nil }
                 dnsProposal = digest
+            case nil: return nil
+            }
+            switch dnsValue.member("starting") {
+            case .null?: break
+            case let value?:
+                guard let digest = CodecScalars.string(from: value).flatMap(DNSProposalDigest.init(rawValue:)) else { return nil }
+                dnsStarting = digest
+            case nil: return nil
+            }
+            switch dnsValue.member("lastStart") {
+            case .null?: break
+            case let value?:
+                guard let last = decodeLastStart(value) else { return nil }
+                dnsLastStart = last
             case nil: return nil
             }
         }
@@ -98,6 +113,7 @@ public enum EngineNetworkReportCodec {
                                         retainedProtectionCount: retained, skipped: skipped, skippedOverflow: overflow,
                                         dnsServersNotApplied: servers, dnsDomainsNotApplied: domains, failure: failure, dns: dns,
                                         dnsPlan: dnsPlan, dnsSkippedDomains: dnsSkippedDomains, dnsDiagnosis: dnsDiagnosis, dnsHold: dnsHold, dnsProposal: dnsProposal, dnsChangedSinceConnect: dnsChanged,
+                                        dnsStarting: dnsStarting, dnsLastStart: dnsLastStart,
                                         leftOutRoutes: leftOut, addedRoutes: added, addedDomains: names, ownDNSServers: ownServers,
                                         usesGatewayNames: usesNames, usesGatewayRoutes: usesRoutes,
                                         requestedReconnects: reconnects)
@@ -123,8 +139,9 @@ public enum EngineNetworkReportCodec {
     }
 
     /// `dns` is `{state, plan, skippedDomains, diagnosis, hold, proposal,
-    /// changedSinceConnect}`;
-    /// `hold` is null or a reason; `proposal` is null or a digest; `plan` is null or
+    /// changedSinceConnect, starting, lastStart}`;
+    /// `hold` is null or a reason; `proposal` and `starting` are null or a digest; `lastStart` is null or
+    /// `{digest, hold, outcome}`, its `hold` null unless the outcome is `held`; `plan` is null or
     /// `{servers, matchDomainCount, firstMatchDomain, skippedServers}`, the
     /// first domain null when unknown; `diagnosis` is null or
     /// `{failure, added, gradedPolls, evidenceMisses, ungradedPolls,
@@ -133,12 +150,15 @@ public enum EngineNetworkReportCodec {
     /// canonical; the report's own checks then apply.
     private static func dnsPayload(_ state: EngineNetworkReport.DNSState, plan: EngineNetworkReport.DNSPlan?,
                                    skippedDomains: [EngineNetworkReport.SkippedDNSDomain],
-                                   diagnosis: EngineNetworkReport.DNSDiagnosis?, hold: EngineNetworkReport.DNSHold?, proposal: DNSProposalDigest?, changed: Bool) -> JSONValue {
+                                   diagnosis: EngineNetworkReport.DNSDiagnosis?, hold: EngineNetworkReport.DNSHold?, proposal: DNSProposalDigest?, changed: Bool,
+                                   starting: DNSProposalDigest?, lastStart: EngineNetworkReport.DNSLastStart?) -> JSONValue {
         .object([
             "changedSinceConnect": .bool(changed),
             "diagnosis": diagnosis.map(diagnosisPayload) ?? .null,
             "hold": hold.map { .string($0.rawValue) } ?? .null,
+            "lastStart": lastStart.map(lastStartPayload) ?? .null,
             "proposal": proposal.map { .string($0.rawValue) } ?? .null,
+            "starting": starting.map { .string($0.rawValue) } ?? .null,
             "state": .string(state.rawValue),
             "plan": plan.map { plan in
                 .object([
@@ -154,6 +174,39 @@ public enum EngineNetworkReportCodec {
                 .object(["domain": .string($0.domain.rawValue), "reason": .string($0.reason.rawValue)])
             }),
         ])
+    }
+
+    private static func lastStartPayload(_ last: EngineNetworkReport.DNSLastStart) -> JSONValue {
+        var hold = JSONValue.null
+        let outcome: String
+        switch last.end {
+        case .configured: outcome = "configured"
+        case .failed: outcome = "failed"
+        case .held(let reason):
+            outcome = "held"
+            if let reason { hold = .string(reason.rawValue) }
+        }
+        return .object(["digest": .string(last.digest.rawValue), "hold": hold, "outcome": .string(outcome)])
+    }
+
+    private static func decodeLastStart(_ value: JSONValue) -> EngineNetworkReport.DNSLastStart? {
+        guard value.objectKeys == ["digest", "hold", "outcome"],
+              let digest = value.member("digest").flatMap(CodecScalars.string(from:)).flatMap(DNSProposalDigest.init(rawValue:)),
+              let outcome = value.member("outcome").flatMap(CodecScalars.string(from:)), let holdValue = value.member("hold")
+        else { return nil }
+        let hold: EngineNetworkReport.DNSHold?
+        switch holdValue {
+        case .null: hold = nil
+        default:
+            guard let parsed = CodecScalars.string(from: holdValue).flatMap(EngineNetworkReport.DNSHold.init(rawValue:)) else { return nil }
+            hold = parsed
+        }
+        switch (outcome, hold) {
+        case ("configured", nil): return .init(digest: digest, end: .configured)
+        case ("failed", nil): return .init(digest: digest, end: .failed)
+        case ("held", _): return .init(digest: digest, end: .held(hold))
+        default: return nil
+        }
     }
 
     private static func diagnosisPayload(_ diagnosis: EngineNetworkReport.DNSDiagnosis) -> JSONValue {
@@ -208,7 +261,7 @@ public enum EngineNetworkReportCodec {
     private static func decodeDNS(_ value: JSONValue) -> (state: EngineNetworkReport.DNSState, plan: EngineNetworkReport.DNSPlan?,
                                                           skippedDomains: [EngineNetworkReport.SkippedDNSDomain],
                                                           diagnosis: EngineNetworkReport.DNSDiagnosis?)? {
-        guard value.objectKeys == ["changedSinceConnect", "diagnosis", "hold", "plan", "proposal", "skippedDomains", "state"],
+        guard value.objectKeys == ["changedSinceConnect", "diagnosis", "hold", "lastStart", "plan", "proposal", "skippedDomains", "starting", "state"],
               let state = value.member("state").flatMap(CodecScalars.string(from:)).flatMap(EngineNetworkReport.DNSState.init(rawValue:)),
               let planValue = value.member("plan"),
               case .array(let rawDomains)? = value.member("skippedDomains"), rawDomains.count <= EngineNetworkReport.maximumDNSDomains,

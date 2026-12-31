@@ -38,6 +38,9 @@ actor OpenConnectSession: EngineSession {
     #if ZEOVPN_ROUTE_SLICE
     private nonisolated let network = NetworkSnapshotBox()
     private var lastEmittedNetwork: EngineNetworkReport?
+    /// The latest answered yes, and the one that a report was last newer than.
+    private var namesAnswer: NamesAnswerID?
+    private var reportedNamesAnswer: NamesAnswerID?
     nonisolated var networkSnapshot: EngineNetworkSnapshot { network.snapshot }
     #endif
 
@@ -296,9 +299,14 @@ actor OpenConnectSession: EngineSession {
         return true
     }
 
-    func approveNames(_ digest: DNSProposalDigest) async -> EngineCallOutcome<DNSApproveResult> {
+    func approveNames(_ digest: DNSProposalDigest, answer: NamesAnswerID) async -> EngineCallOutcome<DNSApproveResult> {
         guard engineStarted, !stopping else { return .leaseReleased }
-        return await lease.approveNames(digest)
+        let outcome = await lease.approveNames(digest)
+        #if ZEOVPN_ROUTE_SLICE
+        // Also after a lost answer: the helper can have taken the yes.
+        namesAnswer = answer
+        #endif
+        return outcome
     }
 
     private func stopEngine() async {
@@ -340,6 +348,11 @@ actor OpenConnectSession: EngineSession {
         var wasUp = false
         defer { output.finish() }
         while !stopping {
+            #if ZEOVPN_ROUTE_SLICE
+            // Before the status is asked for: one already under way can be
+            // older than the answer.
+            let answered = namesAnswer
+            #endif
             switch await lease.status() {
             case .success(let status):
                 guard !stopping else { return }
@@ -354,6 +367,10 @@ actor OpenConnectSession: EngineSession {
                 if let report = status.network, report != lastEmittedNetwork {
                     lastEmittedNetwork = report
                     emit(.networkReported(report))
+                }
+                if let answered, answered != reportedNamesAnswer, status.network != nil {
+                    reportedNamesAnswer = answered
+                    emit(.namesAnswerReported(answered))
                 }
                 #endif
                 switch status.engineState {
