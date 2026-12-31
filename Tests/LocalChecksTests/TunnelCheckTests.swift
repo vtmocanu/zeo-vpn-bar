@@ -358,6 +358,14 @@ struct TunnelCheckTests {
     func routeAnswers() throws {
         typealias Header = RouteQuestion.Header
         let question = RouteQuestion.question(for: try address("192.0.2.1"), sequence: 7)
+        // It asks and changes nothing: RTM_GET for one address, and nothing else is set.
+        var header = [UInt8](repeating: 0, count: Header.size)
+        header[0] = 108
+        header[Header.version] = UInt8(RTM_VERSION)
+        header[Header.type] = UInt8(RTM_GET)
+        header[Header.addresses] = UInt8(RTA_DST)
+        header[Header.sequence] = 7
+        #expect(Array(question.prefix(Header.size)) == header)
         #expect(question.count == Header.size + 16 && question[0] == 108 && question.suffix(16) == [16, 2, 0, 0, 192, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0])
         func answer(_ change: (inout [UInt8]) -> Void = { _ in }) -> SystemRoute? {
             var message = question
