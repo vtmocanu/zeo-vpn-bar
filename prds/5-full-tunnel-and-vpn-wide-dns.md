@@ -3,7 +3,7 @@
 - **Issue:** [#5](https://github.com/vtmocanu/zeo-vpn-bar/issues/5)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** Medium
-- **Status:** Draft, changed on 2026-12-30: one choice for the whole app instead of a switch in each profile. The user's four decisions are recorded. Waits for PRD #4 and for the repository to be public.
+- **Status:** Draft, changed on 2026-12-30: one choice for the whole app instead of a switch in each profile. The user's four decisions are recorded. Waits for PRD #4.
 - **Depends on:** PRD #4 (policy, planner, network actor, applier, protection routes, journal v3, monitor) and its M1a measurement of the default-resolver mechanism. Do not start until PRD #4 is finished.
 - **Related:** PRD #53 (checks bound to a tunnel), PRD #47 (automatic reconnect), and the OpenVPN engine, whose servers often offer to carry all traffic.
 
@@ -24,8 +24,8 @@ Acceptance examples (documentation prefixes and `.test` domains):
 1. **Choosing.** A and B are connected, and only A's server offered all traffic. The choice shows "Normal connection" and "A". The user picks A and confirms a text that says what its operator can see. Zeo tests the internet through A first, then moves the traffic. The popover shows "Internet: through A". B's networks still go through B.
 2. **The test fails.** The internet does not answer through A. Nothing is moved, and Zeo says so. The user can move the traffic anyway.
 3. **An IPv4-only tunnel.** IPv6 connections to the internet fail at once instead of leaving beside the VPN. The local network, link-local and multicast keep working.
-4. **A drops, normal choice.** The traffic goes back to the normal connection, and a notification says so. When A is connected again, the traffic goes through A again.
-5. **A drops, "No internet until it is back".** New connections to the internet fail until A is back, the user picks something else, disconnects A, or quits Zeo. Zeo can still reach A's server.
+4. **A drops, normal choice.** The traffic goes back to the normal connection, and a notification says so. When A is connected again and the test passes or is turned off, the traffic goes through A again.
+5. **A drops, "No internet until it is back".** New connections to the internet fail until A is back and the test passes or is turned off, or until the user picks something else, disconnects A, or quits Zeo. Zeo can still reach A's server.
 6. **Switching from A to C** is one operation that nothing else interrupts. While it runs, some addresses still go through A and others already through C. If M1 confirms the block, none goes over the normal connection meanwhile when the block is chosen. A switch that fails leaves A in place, verified, or says that a clean-up is pending.
 7. **The end.** After "Normal connection", a disconnect, a quit, or a crash of the app or the helper followed by a new start, a verified clean-up shows that no route of this feature is left. A route that cannot be matched to its record stays and is reported as clean-up pending.
 8. **VPN-wide DNS (M4).** Names outside other VPNs' domains are answered by the chosen VPN's servers, and nothing is left after a disconnect.
@@ -50,10 +50,10 @@ Acceptance examples (documentation prefixes and `.test` domains):
 | One holder | The helper keeps one holder and switches under its network lock. There it checks again the holder, the offer, the attempt and the identity of the tunnel's interface before it changes a route. The same request twice changes nothing; one for an earlier attempt is refused. A second holder replaces the first, because the choice is one setting. Only leases of the calling connection can be named |
 | Routes | Four quarter routes (`0.0.0.0/2`, `64.0.0.0/2`, `128.0.0.0/2`, `192.0.0.0/2`, and the same for IPv6) on the holder's interface. The default route is never replaced or deleted. Quarters, so that a reject route can lie below them (see "When the VPN drops"). **A candidate until M1 has measured it** |
 | Missing family | Reject routes (`RTF_REJECT` to the loopback interface) for the halves of a family that the tunnel has no address for or for which the server did not offer all traffic; reject, not blackhole, so that clients fall back fast |
-| Excludes | They keep PRD #4's meaning: the destination goes where it would go without this VPN. If another VPN's route covers it, that route wins and no route is added. Only the rest gets an owned route on the physical path, with a next hop copied like PRD #4's protection routes. Checked again whenever another VPN connects or disconnects |
+| Excludes | They keep PRD #4's meaning: the destination goes where it would go without this VPN. The parts that another VPN's routes cover go through that VPN, and only the rest gets owned routes on the physical path, with a next hop copied like PRD #4's protection routes. Each of these routes must be more specific than a quarter route, so a wider exclude is split. If that does not fit within the limits, the switch is refused and nothing changes. Checked again whenever another VPN connects or disconnects |
 | Physical next hop | Read from the kernel for each destination before the quarter routes are set, and kept independent of them when the network changes |
 | Servers and system resolvers | PRD #4's protection routes for every live VPN server and every system resolver outside the local network, while a VPN carries the internet traffic |
-| VPN-wide DNS | Separate (M4). PRD #4 measured the candidate: an entry with an empty match domain. **Open:** the cases that measurement did not cover |
+| VPN-wide DNS | Separate (M4). PRD #4's measurement 8, Run A (2026-12-01, under "External facts" in [PRD #4](4-split-routing-and-scoped-dns.md)) supports a candidate: a resolver entry with an empty match domain beside the tunnel's own address. In that one run, on one macOS build with a fixture server, four lookup methods got their answer for an unrelated name from the fixture, and the default routes stayed as they were. **Open:** what that record lists as not covered, among it IPv6 servers, a server that does not answer, network changes and sleep |
 
 ### When the VPN drops
 
@@ -81,11 +81,11 @@ The app says this where the user picks "No internet until it is back", in short 
 
 ### The test before the traffic moves
 
-- **What is asked, and of whom.** One small web page that Apple provides for this question and that macOS itself asks when it joins a network: `http://captive.apple.com/hotspot-detect.html`. The answer is a fixed text. The request carries no identifier of the app, the user or the profile. Apple sees the internet address it comes from.
+- **What is asked, and of whom.** One small web page of Apple, chosen for this test: `http://captive.apple.com/hotspot-detect.html`. Zeo expects one fixed text as the answer (to be confirmed in M1). The request carries no identifier of the app, the user or the profile. Apple sees the internet address it comes from.
 - **The user knows.** The text that is confirmed before the first switch names the address. In the settings the user can enter another address or turn the test off.
 - **Two requests, one lookup.** One request before the traffic moves and one after. The page's name is looked up by the Mac's normal DNS, so that lookup can be seen on the normal network. The page comes without encryption: a network in between can read, block or imitate it. So the test finds a path that does not work; it does not prove that one is safe. The text says how often Zeo asks and whom.
-- **First test, then move.** The first request goes through the tunnel by a socket bound to its interface, as PRD #53's checks do, while all other traffic still uses the normal connection. Only after the right answer does the helper move the traffic. The second one is an ordinary request. The right page alone proves neither the way nor who answered, so Zeo also checks that the connection used the tunnel's own address and interface. If it did not, the helper takes its routes away again.
-- **When it fails:** "The internet does not answer through A. Your traffic stays on the normal connection." With "Use A anyway", because a VPN may block only this page.
+- **First test, then move.** The first request goes through the tunnel by a socket bound to its interface, as PRD #53's checks do, while all other traffic keeps the way it has: the normal connection, the VPN that carries it now in a switch from A to C, or the block after a drop. Only after the right answer does the helper move the traffic. The second one is an ordinary request. The right page alone proves neither the way nor who answered, so Zeo also checks that the connection used the tunnel's own address and interface. If it did not, the helper goes back to the state before the switch.
+- **When it fails:** "The internet does not answer through A. Your traffic stays on the normal connection." In a switch from A to C: "The test did not succeed through C. Your traffic still goes through A." After a drop with the block, it says that the internet stays blocked. With "Use A anyway", because a VPN may block only this page.
 - **When it runs:** when the user switches, and once when the VPN comes back after a drop. Not on a schedule; PRD #48's checks are there for that. If it fails after a drop, the traffic stays on the normal connection, or stays blocked, as the user chose.
 - **Needs a measurement (M1):** a bound socket needs a route on that interface. The candidate is a default route that only bound sockets use (`RTF_IFSCOPE`). The measurement needs both controls: the bound socket uses the tunnel, the same socket without the binding keeps its earlier way, and without the route everything is as before. If it does not work, the only test left is to move the traffic, test, and go back when it fails. Then Zeo asks before each such test, because it can interrupt the internet for some seconds.
 
@@ -101,7 +101,7 @@ All four on 2026-12-30, as recommended:
 
 1. **When the chosen VPN drops:** back to the normal connection, with a notification. "No internet until it is back" is the other choice, offered only if the measurement in M1 shows that it holds at the moment of the drop, and with its limits named.
 2. **The test:** Zeo asks Apple's page. The text before the first switch names the address; the user can enter another one or turn the test off.
-3. **When the VPN comes back:** the traffic goes through it again by itself, with a notification.
+3. **When the VPN comes back:** the traffic goes through it again by itself, with a notification, once the test has passed (if it is on).
 4. **Names:** they stay as they are at first, and the app says so. Sending them through the VPN as well (M4) is to follow soon after M2.
 
 ## Decision log
@@ -109,8 +109,8 @@ All four on 2026-12-30, as recommended:
 | Date | Decision | Rationale | Impact | Owner |
 |---|---|---|---|---|
 | 2026-10-07 | Optional and default off | Most profiles are split; full tunnel is a per-network requirement | No change for existing profiles | User |
-| 2026-10-07 | Separate PRD, blocked by #4 | Independently valuable; must not delay replacing the external DNS setup | — | User |
-| 2026-10-07 | Two independent switches | Some networks require all DNS but route only their subnets, and the reverse | Four combinations tested | Lead and buddy |
+| 2026-10-07 | Separate PRD, blocked by #4 | Independently valuable; must not delay replacing the external DNS setup | None | User |
+| 2026-10-07 | Two independent switches | Some networks require all DNS but route only their subnets, and the reverse | Test all four combinations | Lead and buddy |
 | 2026-10-07 | Half-default routes, never replace the default | Removing ours restores the previous state; no interaction with primary-service routing | Protection routes required | Lead |
 | 2026-10-07 | Reject routes for a missing family | Otherwise that family bypasses the tunnel; reject gives fast fallback | IPv6-only destinations fail while connected | Lead, architect review |
 | 2026-10-07 | Excludes as physical-path routes in full mode | Subtraction from `/1` exceeds the 512-route cap with realistic exclude lists | Re-pointed on roam like protection routes | Lead, architect review |
@@ -138,7 +138,7 @@ All four on 2026-12-30, as recommended:
 
 ## Testing decisions
 
-- Planner tables: one and two families, excludes, left-out routes, other VPNs beside the holder, a switch from A to C, each with and without the block.
+- Planner tables: one and two families, excludes (also one that another VPN covers in part, one wider than a quarter route, and one that does not fit within the limits), left-out routes, other VPNs beside the holder, a switch from A to C, each with and without the block.
 - App tests: only VPNs with an offer are listed; the choice survives a restart of the app; a repeated and a late request; an offer that is unclear or cut off; a deleted profile; an older helper; every result of the test, with a stand-in for the web page.
 - Root lane, to an endpoint of its own, never to the internet: `internet-through-one`, `internet-switch`, `internet-drop-normal`, `internet-drop-block`, `internet-helper-killed`. Each compares routes with the state before. In the block cases a new connection must fail within a second, and a capture on the physical interface must not show it.
 - Lane, live and manual results are recorded apart from the gate.
@@ -166,7 +166,7 @@ All four on 2026-12-30, as recommended:
 
 ## Where to pick up
 
-When PRD #4 is finished and the repository is public: M1.
+When PRD #4 is finished: M1.
 
 ## Open questions
 
