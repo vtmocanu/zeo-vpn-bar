@@ -269,7 +269,8 @@ extension ProfileStore {
 
     /// The profiles whose settings are left over: neither in the profile file
     /// nor in its backup, and with no clean-up open. Empty as long as one of
-    /// the files cannot be read, and when there is no profile file at all: it
+    /// the files cannot be read, when the profile file is not the one that was
+    /// loaded or saved last, and when there is none at all: the right one
     /// may come back, and the keys would be gone. Throws while the last write of
     /// the profile file is not confirmed, for the same reason.
     public func leftoverOpenVPNProfiles() throws -> [ProfileID] {
@@ -277,7 +278,7 @@ extension ProfileStore {
         try requireReady()
         try requireManifestReady()
         try syncProfiles()
-        guard try hasProfilesFile(), let backup = backupProfileIDs(), let names = try openVPNFileNames() else { return [] }
+        guard isProfilesFileCurrent(), let backup = backupProfileIDs(), let names = try openVPNFileNames() else { return [] }
         // Every write here is one step of this actor, so none is under way.
         for name in names where name.hasPrefix(".tmp.") {
             POSIXFile.remove(paths.openVPNDirectory.appendingPathComponent(name, isDirectory: false))
