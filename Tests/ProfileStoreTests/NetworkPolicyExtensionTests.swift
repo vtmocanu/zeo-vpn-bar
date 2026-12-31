@@ -15,11 +15,11 @@ private func bothJSON(_ exclude: String, _ include: String, schemaVersion: Strin
     "{\"payload\":{\"routes\":{\"exclude\":\(exclude),\"include\":\(include)}},\"schemaVersion\":\(schemaVersion)}"
 }
 
-private func namesJSON(_ names: String, exclude: String = "[]", include: String = "[]", version: Int = 3) -> String {
-    #"{"payload":{"dns":{"extraDomains":\#(names)},"routes":{"exclude":\#(exclude),"include":\#(include)}},"schemaVersion":\#(version)}"#
+private func namesJSON(_ names: String, servers: String = "[]", exclude: String = "[]", include: String = "[]", version: Int = 3) -> String {
+    #"{"payload":{"dns":{"extraDomains":\#(names),"servers":\#(servers)},"routes":{"exclude":\#(exclude),"include":\#(include)}},"schemaVersion":\#(version)}"#
 }
 
-private func profile(leavingOut routes: [String], adding added: [String] = [], names: [String] = []) throws -> VPNProfile {
+private func profile(leavingOut routes: [String], adding added: [String] = [], names: [String] = [], servers: [String] = []) throws -> VPNProfile {
     try VPNProfile(
         id: #require(ProfileID(rawValue: Fixtures.idA)),
         displayName: "Work VPN",
@@ -27,7 +27,8 @@ private func profile(leavingOut routes: [String], adding added: [String] = [], n
         endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443)],
         networkPolicyExtension: NetworkPolicy.leavingOut(routes.map { try #require(IPPrefix(rawValue: $0)) },
                                                     adding: added.map { try #require(IPPrefix(rawValue: $0)) },
-                                                    names: names.map { try #require(DNSDomain(rawValue: $0)) })
+                                                    names: names.map { try #require(DNSDomain(rawValue: $0)) },
+                                                    servers: servers.map { try #require(IPAddressLiteral(rawValue: $0)) })
     )
 }
 
@@ -130,13 +131,26 @@ struct NetworkPolicyExtensionTests {
         for unknown in [
             namesJSON(one, version: 1), namesJSON(one, version: 2), bothJSON("[]", #"["192.0.2.0/24"]"#, schemaVersion: "3"),
             #"{"payload":{"dns":{},"routes":{"exclude":[],"include":[]}},"schemaVersion":3}"#,
-            #"{"payload":{"dns":{"extraDomains":["corp.example"],"servers":[]},"routes":{"exclude":[],"include":[]}},"schemaVersion":3}"#,
-            #"{"payload":{"dns":{"extraDomains":["corp.example"]},"routes":{"exclude":[]}},"schemaVersion":3}"#,
+            #"{"payload":{"dns":{"extraDomains":["corp.example"],"search":[],"servers":[]},"routes":{"exclude":[],"include":[]}},"schemaVersion":3}"#,
+            #"{"payload":{"dns":{"extraDomains":["corp.example"]},"routes":{"exclude":[],"include":[]}},"schemaVersion":3}"#,
+            #"{"payload":{"dns":{"extraDomains":["corp.example"],"servers":[]},"routes":{"exclude":[]}},"schemaVersion":3}"#,
         ] {
             #expect(ProfilesCodec.decodeStrict(fileJSON(unknown)).failureReason == .unknownKeys, "\(unknown)")
         }
         #expect(ProfilesCodec.decodeStrict(fileJSON(#"{"payload":{"dns":[],"routes":{"exclude":[],"include":[]}},"schemaVersion":3}"#)).failureReason
             == .validationFailed(.invalidExtension))
+    }
+
+    @Test("own DNS servers are version 3 too, in the user's order; one no profile can use is refused")
+    func servers() throws {
+        let catalog = try Fixtures.catalog(profile(leavingOut: [], servers: ["198.51.100.54", "198.51.100.53"]))
+        let data = try ProfilesCodec.encode(catalog)
+        #expect(data == fileJSON(namesJSON("[]", servers: #"["198.51.100.54","198.51.100.53"]"#)))
+        #expect(try ProfilesCodec.decodeStrict(data).get() == catalog)
+        for bad in ["null", "[1]", #"["dns.example"]"#, #"["2001:db8::53"]"#, #"["0.0.0.0"]"#, #"["198.51.100.53","198.51.100.53"]"#,
+                    #"["198.51.100.1","198.51.100.2","198.51.100.3","198.51.100.4"]"#] {
+            #expect(ProfilesCodec.decodeStrict(fileJSON(namesJSON("[]", servers: bad))).failureReason == .validationFailed(.invalidExtension), "\(bad)")
+        }
     }
 
     @Test("a payload of another shape is refused", arguments: [

@@ -109,7 +109,8 @@ struct ProfileEditingTests {
     @Test("an ordinary edit keeps the user's routes and names")
     func editKeepsNetworkPolicy() async throws {
         let policy = try NetworkPolicy(excludedRoutes: [#require(IPPrefix(rawValue: "203.0.113.0/24"))],
-                                       includedRoutes: [#require(IPPrefix(rawValue: "198.51.100.0/24"))], extraDomains: [#require(DNSDomain(rawValue: "corp.example"))])
+                                       includedRoutes: [#require(IPPrefix(rawValue: "198.51.100.0/24"))], extraDomains: [#require(DNSDomain(rawValue: "corp.example"))],
+                                       dnsServers: [#require(IPAddressLiteral(rawValue: "198.51.100.53"))])
         let plain = try UIFixtures.profile(UIFixtures.nameA)
         let profile = try VPNProfile(id: plain.id, displayName: plain.displayName, backend: plain.backend, endpoints: plain.endpoints,
                                      networkPolicyExtension: policy)

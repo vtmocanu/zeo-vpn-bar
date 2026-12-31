@@ -17,10 +17,10 @@ struct NetworkPolicyTests {
     @Test("a policy that changes nothing does not exist")
     func empty() throws {
         #expect(throws: NetworkPolicy.ValidationError.nothingChanged) { try NetworkPolicy(excludedRoutes: []) }
-        #expect(try NetworkPolicy.leavingOut([], adding: [], names: []) == nil)
+        #expect(try NetworkPolicy.leavingOut([], adding: [], names: [], servers: []) == nil)
         #expect(try NetworkPolicy.validated([]) == [])
         let route = try prefixes(["192.0.2.0/24"])
-        #expect(try NetworkPolicy.leavingOut(route, adding: [], names: [])?.excludedRoutes == route)
+        #expect(try NetworkPolicy.leavingOut(route, adding: [], names: [], servers: [])?.excludedRoutes == route)
     }
 
     @Test("64 routes are the most, and none may repeat")
@@ -47,7 +47,7 @@ struct NetworkPolicyTests {
     @Test("added routes are kept in address order; a policy may hold only them")
     func added() throws {
         let routes = try prefixes(["198.51.100.0/24", "192.0.2.0/24", "2001:db8::/32"])
-        let policy = try #require(try NetworkPolicy.leavingOut([], adding: routes, names: []))
+        let policy = try #require(try NetworkPolicy.leavingOut([], adding: routes, names: [], servers: []))
         #expect(try policy.includedRoutes == prefixes(["192.0.2.0/24", "198.51.100.0/24", "2001:db8::/32"]))
         #expect(policy.excludedRoutes.isEmpty && policy.storedSchemaVersion == 2)
         // A smaller range may be left out of an added one, not the same one.
@@ -74,7 +74,7 @@ struct NetworkPolicyTests {
     @Test("added names: sorted, at most 32, none repeated, a single label or special; they alone make a policy")
     func addedNames() throws {
         func names(_ texts: [String]) throws -> [DNSDomain] { try texts.map { try #require(DNSDomain(rawValue: $0)) } }
-        let policy = try #require(try NetworkPolicy.leavingOut([], adding: [], names: names(["lab.example", "corp.example", "a.lab.example"])))
+        let policy = try #require(try NetworkPolicy.leavingOut([], adding: [], names: names(["lab.example", "corp.example", "a.lab.example"]), servers: []))
         #expect(policy.extraDomains.map(\.rawValue) == ["a.lab.example", "corp.example", "lab.example"])
         #expect(policy.storedSchemaVersion == 3 && policy.excludedRoutes.isEmpty && policy.includedRoutes.isEmpty)
         let most = try names((0..<32).map { "n\($0).example" })
@@ -84,6 +84,29 @@ struct NetworkPolicyTests {
         for name in ["example", "local", "office.local", "localhost", "home.arpa", "arpa", "in-addr.arpa", "2.0.192.in-addr.arpa", "ip6.arpa", "x.arpa"] {
             #expect(throws: NetworkPolicy.ValidationError.unsupportedExtraDomain, "\(name)") { try NetworkPolicy.validatedExtra(names([name])) }
         }
+    }
+
+    @Test("own DNS servers: up to 3 ordinary IPv4 addresses in the user's order; they take the gateway's place and nothing else")
+    func dnsServers() throws {
+        func servers(_ texts: [String]) throws -> [IPAddressLiteral] { try texts.map { try #require(IPAddressLiteral(rawValue: $0)) } }
+        let own = try servers(["198.51.100.54", "198.51.100.53"])
+        let policy = try #require(try NetworkPolicy.leavingOut([], adding: [], names: [], servers: own))
+        #expect(policy.dnsServers == own && policy.storedSchemaVersion == 3)
+        #expect(throws: NetworkPolicy.ValidationError.tooManyDNSServers) {
+            try NetworkPolicy.validatedServers(servers(["198.51.100.1", "198.51.100.2", "198.51.100.3", "198.51.100.4"]))
+        }
+        #expect(throws: NetworkPolicy.ValidationError.duplicateDNSServer) { try NetworkPolicy.validatedServers([own[0], own[0]]) }
+        for bad in ["0.0.0.0", "255.255.255.255", "224.0.0.251", "240.0.0.1", "2001:db8::53", "fe80::1", "::1"] {
+            #expect(throws: NetworkPolicy.ValidationError.unsupportedDNSServer, "\(bad)") { try NetworkPolicy.validatedServers(servers([bad])) }
+        }
+        let gateway = try EngineNetworkMetadata(
+            ipv4: IPv4Assignment(address: servers(["198.51.100.200"])[0], netmask: servers(["255.255.255.255"])[0]), ipv6: nil, mtu: 1_400,
+            dnsServers: servers(["192.0.2.53"]), defaultDomain: DNSDomain(rawValue: "corp.example"), splitDNSDomains: [], ipv4SplitInclude: [],
+            ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [], gatewayAddress: servers(["203.0.113.1"])[0],
+            overflow: [.dnsServers, .routePrefixes])
+        let used = try gateway.using(dnsServersOf: own)
+        #expect(used.dnsServers == own && used.overflow == .routePrefixes && used.defaultDomain == gateway.defaultDomain && used.ipv4 == gateway.ipv4)
+        #expect(try gateway.using(dnsServersOf: []) == gateway)
     }
 
     @Test("a typed range: an address alone, spaces, any IPv6 spelling; host bits name the range around them", arguments: [

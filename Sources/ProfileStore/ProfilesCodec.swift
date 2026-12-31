@@ -71,8 +71,8 @@ enum ProfilesCodec {
 
     /// The `{"payload": {"routes": {"exclude": […]}}, "schemaVersion": 1}`
     /// envelope of a network policy; one with added routes is version 2 and
-    /// has `include` beside `exclude`; one with added names is version 3 and
-    /// has `"dns": {"extraDomains": […]}` too.
+    /// has `include` beside `exclude`; one with a DNS setting is version 3
+    /// and has `"dns": {"extraDomains": […], "servers": […]}` too.
     private struct PersistedNetworkPolicy: Encodable {
         struct Payload: Encodable {
             struct Routes: Encodable {
@@ -80,7 +80,7 @@ enum ProfilesCodec {
                 /// Nil writes no member at all.
                 let include: [String]?
             }
-            struct DNS: Encodable { let extraDomains: [String] }
+            struct DNS: Encodable { let extraDomains: [String], servers: [String] }
             /// Nil writes no member at all.
             let dns: DNS?
             let routes: Routes
@@ -92,7 +92,8 @@ enum ProfilesCodec {
         init(_ policy: NetworkPolicy) {
             let version = policy.storedSchemaVersion
             payload = Payload(
-                dns: version == NetworkPolicy.schemaVersion ? .init(extraDomains: policy.extraDomains.map(\.rawValue)) : nil,
+                dns: version == NetworkPolicy.schemaVersion ? .init(extraDomains: policy.extraDomains.map(\.rawValue),
+                                                                          servers: policy.dnsServers.map(\.rawValue)) : nil,
                 routes: .init(exclude: policy.excludedRoutes.map(\.rawValue),
                               include: version == NetworkPolicy.leavingOutSchemaVersion ? nil : policy.includedRoutes.map(\.rawValue)))
             schemaVersion = version
@@ -305,15 +306,16 @@ enum ProfilesCodec {
                 return .failure(.validationFailed(.invalidExtension))
             }
             guard let keys = NetworkPolicy.routesKeys(schemaVersion: version), Set(routes.keys) == Set(keys) else { return .failure(.unknownKeys) }
-            var names: [DNSDomain]? = []
+            var names: [DNSDomain]? = [], servers: [IPAddressLiteral]? = []
             if let value = payload["dns"] {
                 guard case .object(let dns) = value else { return .failure(.validationFailed(.invalidExtension)) }
                 guard Set(dns.keys) == Set(NetworkPolicy.dnsKeys) else { return .failure(.unknownKeys) }
                 names = list(dns["extraDomains"], DNSDomain.init(rawValue:))
+                servers = list(dns["servers"], IPAddressLiteral.init(rawValue:))
             }
-            guard let excludes = list(routes["exclude"], IPPrefix.init(rawValue:)), let names,
+            guard let excludes = list(routes["exclude"], IPPrefix.init(rawValue:)), let names, let servers,
                   let includes = keys.contains("include") ? list(routes["include"], IPPrefix.init(rawValue:)) : [],
-                  let policy = try? NetworkPolicy(excludedRoutes: excludes, includedRoutes: includes, extraDomains: names),
+                  let policy = try? NetworkPolicy(excludedRoutes: excludes, includedRoutes: includes, extraDomains: names, dnsServers: servers),
                   policy.storedSchemaVersion == version
             else {
                 return .failure(.validationFailed(.invalidExtension))

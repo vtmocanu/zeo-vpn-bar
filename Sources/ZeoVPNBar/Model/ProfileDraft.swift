@@ -28,6 +28,8 @@ struct ProfileDraft: Equatable, Sendable {
     var addedNames: Set<DNSDomain> = []
     /// What is typed in the field for one more name, until it is added.
     var newName = ""
+    /// The DNS servers used in place of the gateway's, in the user's order.
+    var dnsServers: [IPAddressLiteral] = []
 
     init(displayName: String = "", backend: VPNBackend = .openConnect, endpoints: [Endpoint] = [Endpoint()]) {
         self.displayName = displayName
@@ -47,6 +49,7 @@ struct ProfileDraft: Equatable, Sendable {
         leftOutRoutes = Set(profile.networkPolicyExtension?.excludedRoutes ?? [])
         addedRoutes = Set(profile.networkPolicyExtension?.includedRoutes ?? [])
         addedNames = Set(profile.networkPolicyExtension?.extraDomains ?? [])
+        dnsServers = profile.networkPolicyExtension?.dnsServers ?? []
     }
 }
 

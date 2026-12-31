@@ -6,13 +6,15 @@ public struct NetworkPolicy: Equatable, Sendable {
     /// The stored version of a policy that only leaves routes out. It stays
     /// what it was, so an older app can still read such a profile.
     public static let leavingOutSchemaVersion: UInt16 = 1
-    /// The stored version of a policy with added routes and no added name.
+    /// The stored version of a policy with added routes and no DNS setting.
     public static let addingRoutesSchemaVersion: UInt16 = 2
-    /// The stored version of a policy with added names.
+    /// The stored version of a policy with added names or own DNS servers.
     public static let schemaVersion: UInt16 = 3
     public static let maximumExcludedRoutes = 64
     public static let maximumIncludedRoutes = 64
     public static let maximumExtraDomains = 32
+    /// As many as a gateway can send.
+    public static let maximumDNSServers = EngineNetworkMetadata.maximumDNSServers
 
     /// The members of the payload in a stored version.
     public static func payloadKeys(schemaVersion version: UInt16) -> [String] {
@@ -20,7 +22,7 @@ public struct NetworkPolicy: Equatable, Sendable {
     }
 
     /// The members of `dns`, where a stored version has it.
-    public static let dnsKeys = ["extraDomains"]
+    public static let dnsKeys = ["extraDomains", "servers"]
 
     /// The members of `routes` in a stored version, or nil for an unknown one.
     public static func routesKeys(schemaVersion version: UInt16) -> [String]? {
@@ -47,6 +49,10 @@ public struct NetworkPolicy: Equatable, Sendable {
         case duplicateExtraDomain
         /// See ``NetworkPolicy/canAnswer(_:)``.
         case unsupportedExtraDomain
+        case tooManyDNSServers
+        case duplicateDNSServer
+        /// See ``NetworkPolicy/canAsk(_:)``.
+        case unsupportedDNSServer
     }
 
     /// Ranges this profile must not carry, in address order. Leaving a range
@@ -61,24 +67,31 @@ public struct NetworkPolicy: Equatable, Sendable {
     /// reports, each with everything below it, in alphabetical order.
     public let extraDomains: [DNSDomain]
 
-    public init(excludedRoutes: [IPPrefix], includedRoutes: [IPPrefix] = [], extraDomains: [DNSDomain] = []) throws {
-        guard !excludedRoutes.isEmpty || !includedRoutes.isEmpty || !extraDomains.isEmpty else { throw ValidationError.nothingChanged }
+    /// The DNS servers this profile uses in place of the ones its gateway
+    /// sends, in the user's order. Empty: the gateway's.
+    public let dnsServers: [IPAddressLiteral]
+
+    public init(excludedRoutes: [IPPrefix], includedRoutes: [IPPrefix] = [], extraDomains: [DNSDomain] = [],
+                dnsServers: [IPAddressLiteral] = []) throws {
+        guard !excludedRoutes.isEmpty || !includedRoutes.isEmpty || !extraDomains.isEmpty || !dnsServers.isEmpty else { throw ValidationError.nothingChanged }
         self.excludedRoutes = try Self.validated(excludedRoutes)
         self.includedRoutes = try Self.validatedIncluded(includedRoutes)
         guard Set(excludedRoutes).isDisjoint(with: includedRoutes) else { throw ValidationError.contradictingRoute }
         self.extraDomains = try Self.validatedExtra(extraDomains)
+        self.dnsServers = try Self.validatedServers(dnsServers)
     }
 
     /// The version this policy is stored in: the oldest one that can hold it.
     public var storedSchemaVersion: UInt16 {
-        if !extraDomains.isEmpty { return Self.schemaVersion }
+        if !extraDomains.isEmpty || !dnsServers.isEmpty { return Self.schemaVersion }
         return includedRoutes.isEmpty ? Self.leavingOutSchemaVersion : Self.addingRoutesSchemaVersion
     }
 
-    /// The policy that leaves out `routes` and adds `added` and `names`, or
-    /// nil when it would change nothing.
-    public static func leavingOut(_ routes: [IPPrefix], adding added: [IPPrefix], names: [DNSDomain]) throws -> Self? {
-        routes.isEmpty && added.isEmpty && names.isEmpty ? nil : try Self(excludedRoutes: routes, includedRoutes: added, extraDomains: names)
+    /// The policy that leaves out `routes`, adds `added` and `names` and uses
+    /// `servers`, or nil when it would change nothing.
+    public static func leavingOut(_ routes: [IPPrefix], adding added: [IPPrefix], names: [DNSDomain], servers: [IPAddressLiteral]) throws -> Self? {
+        routes.isEmpty && added.isEmpty && names.isEmpty && servers.isEmpty ? nil
+            : try Self(excludedRoutes: routes, includedRoutes: added, extraDomains: names, dnsServers: servers)
     }
 
     /// Link-local, multicast and broadcast ranges. The system keeps routes to
@@ -136,5 +149,19 @@ public struct NetworkPolicy: Equatable, Sendable {
         guard Set(names).count == names.count else { throw ValidationError.duplicateExtraDomain }
         guard names.allSatisfy(canAnswer) else { throw ValidationError.unsupportedExtraDomain }
         return names.sorted { $0.rawValue < $1.rawValue }
+    }
+
+    /// Whether a profile may name `server` as its DNS server: an ordinary
+    /// IPv4 address. A VPN's DNS is published for IPv4 servers only.
+    public static func canAsk(_ server: IPAddressLiteral) -> Bool {
+        server.family == .ipv4 && AssignableAddress.isAssignable(server)
+    }
+
+    /// The same for a list of DNS servers; their order stays.
+    public static func validatedServers(_ servers: [IPAddressLiteral]) throws -> [IPAddressLiteral] {
+        guard servers.count <= maximumDNSServers else { throw ValidationError.tooManyDNSServers }
+        guard Set(servers).count == servers.count else { throw ValidationError.duplicateDNSServer }
+        guard servers.allSatisfy(canAsk) else { throw ValidationError.unsupportedDNSServer }
+        return servers
     }
 }
