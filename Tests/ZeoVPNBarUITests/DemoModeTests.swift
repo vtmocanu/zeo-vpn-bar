@@ -91,9 +91,7 @@ struct DemoModeTests {
         }
         #expect(rows.map(\.name).contains("Data Centre") && !rows.map(\.name).contains("Backup Site"))
         #expect(rows.first { $0.id == work }?.facts?.contains("utun256") == true)
-        #if ZEOVPN_ROUTE_SLICE
         #expect(await eventually { model.routeOverlaps.count == 1 })
-        #endif
         let checks = try #require(model.checks)
         #expect(checks.checks.count == 3 && checks.lastRuns.count == 2 && checks.failedChecks.count == 1)
         await demo.end()
@@ -344,7 +342,6 @@ struct DemoModeTests {
         await w.cleanUp()
     }
 
-    #if ZEOVPN_ROUTE_SLICE
     @Test("DNS: one example uses its own DNS server, the others do not, and without the route to it neither does that one")
     func exampleDNS() async throws {
         let w = try await World()
@@ -367,7 +364,6 @@ struct DemoModeTests {
         #expect(without.dnsState == nil && without.dnsNotApplied == "DNS not applied: 1 server, 1 domain")
         await w.cleanUp()
     }
-    #endif
 
     @Test("routes: an example offers only its own, a route that is off is left out, and the user's profiles keep theirs")
     func leftOutRoutes() async throws {
@@ -386,7 +382,6 @@ struct DemoModeTests {
         #expect(editor.routesDisplay.rows.map(\.id) == ["198.51.100.128/25"])
         editor.setCarried(false, try #require(IPPrefix(rawValue: "198.51.100.128/25")))
         #expect(await editor.save())
-        #if ZEOVPN_ROUTE_SLICE
         #expect(await eventually { model.routeOverlaps.count == 1 })
         await model.disconnect(lab)
         #expect(await eventually { model.runtimeStates[lab] == .disconnected })
@@ -395,7 +390,6 @@ struct DemoModeTests {
         let report = try #require(model.connectionDetails[lab]?.network)
         #expect(report.installedRouteCount == 0 && report.leftOutRoutes.map(\.rawValue) == ["198.51.100.128/25"])
         #expect(await eventually { model.routeOverlaps.isEmpty })
-        #endif
         #expect(own.profiles == before && own.reportedNetworks.isEmpty)
         await w.cleanUp()
     }

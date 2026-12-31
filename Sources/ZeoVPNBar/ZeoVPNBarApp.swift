@@ -1,8 +1,6 @@
 import AppControl
 import AppKit
-#if ZEOVPN_ROUTE_SLICE
 import PrivilegedIPC
-#endif
 import SwiftUI
 
 public struct ZeoVPNBarApplication: App {
@@ -10,9 +8,7 @@ public struct ZeoVPNBarApplication: App {
 
     /// Performs no I/O: the model loads its stores once the app has launched.
     public init() {
-        #if ZEOVPN_ROUTE_SLICE
         RouteSliceBuild.retain()
-        #endif
     }
 
     public var body: some Scene {

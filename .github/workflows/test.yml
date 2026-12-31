@@ -204,7 +204,7 @@ jobs:
   # after a failed one, so that a failure hides no other; the job still fails.
   # Measured: the app half takes 9 minutes, building the tests 7, building the
   # stack 7 when none is saved, and Thread Sanitizer's longer test run 7.
-  app-and-route-slice:
+  app:
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || !github.event.repository.private) && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.already-tested.result != 'success' || needs.already-tested.outputs.run == '') }}
     needs: already-tested
     runs-on: xcode-27
@@ -243,9 +243,6 @@ jobs:
       - name: Verify app bundle
         if: ${{ !cancelled() }}
         run: Scripts/run-checked-tests.py app:verify
-      - name: Run the route-slice suites with the opt-in slice compiled in
-        if: ${{ !cancelled() }}
-        run: Scripts/run-checked-tests.py test:route-slice
       - name: Show the free disk space
         if: ${{ !cancelled() }}
         run: df -h "$GITHUB_WORKSPACE"
@@ -295,7 +292,7 @@ jobs:
   # request openconnect-stack is.
   gate:
     if: always() && (github.event_name == 'workflow_dispatch' || !github.event.repository.private)
-    needs: [already-tested, openconnect-stack, openvpn-runner, unit-tests, thread-sanitizer, compile-checks, app-and-route-slice, scans]
+    needs: [already-tested, openconnect-stack, openvpn-runner, unit-tests, thread-sanitizer, compile-checks, app, scans]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -313,7 +310,7 @@ jobs:
             skipped='["openconnect-stack"]'
           elif [[ "$TESTED_RUN" =~ ^[1-9][0-9]*$ ]]; then
             echo "These files were tested by run $TESTED_RUN."
-            skipped='["app-and-route-slice", "compile-checks", "openvpn-runner", "thread-sanitizer", "unit-tests"]'
+            skipped='["app", "compile-checks", "openvpn-runner", "thread-sanitizer", "unit-tests"]'
           fi
           jq -e --argjson skipped "$skipped" 'del(.["already-tested"]) | length > 0
             and all(to_entries[]; .value.result == (if .key | IN($skipped[]) then "skipped" else "success" end))' <<<"$RESULTS" >/dev/null

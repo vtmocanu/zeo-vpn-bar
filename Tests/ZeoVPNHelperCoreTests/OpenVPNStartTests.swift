@@ -658,7 +658,6 @@ struct OpenVPNAttemptTests {
         #expect(fixture.status()?.cleanupComplete == (leftover == .nothing))
     }
 
-    #if ZEOVPN_ROUTE_SLICE
     @Test func dnsThatIsLeftIsNoProvenCleanup() async throws {
         let fixture = try StartFixture()
         let (_, _) = try await fixture.startedRunner(Ends())
@@ -756,7 +755,6 @@ struct OpenVPNAttemptTests {
         #expect(await eventually { fixture.status()?.engineState == .exited })
         #expect(fixture.status()?.exitReason == .networkApplyFailed && fixture.status()?.network?.failure == .routesLost)
     }
-    #endif
 }
 
 /// Serves each connection of an anonymous listener with the given router.

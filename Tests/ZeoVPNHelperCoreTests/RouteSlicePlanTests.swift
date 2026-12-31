@@ -249,7 +249,6 @@ struct RouteSlicePlanTests {
         _ = try RouteSlicePlan.make(input(m), operationLimit: 2 * firstCost)
     }
 
-    #if ZEOVPN_ROUTE_SLICE
     @Test("a valid plan can skip far more than 1,024 prefixes; the report carries the exact overflow, within the wire bound")
     func exactOverflow() throws {
         // 32 disjoint /48 includes, each excluding one /128: 80 fragments each.
@@ -263,5 +262,4 @@ struct RouteSlicePlanTests {
         // Every skipped prefix is charged to the preprocessing budget.
         #expect(RouteSlicePlan.preprocessingWorkLimit <= Int(EngineNetworkReport.maximumSkippedOverflow))
     }
-    #endif
 }

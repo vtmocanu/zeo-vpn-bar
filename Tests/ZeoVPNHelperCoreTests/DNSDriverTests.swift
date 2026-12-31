@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import Darwin
 import Foundation
 import PrivilegedIPC
@@ -996,4 +995,3 @@ struct DNSDriverTests {
         stop(rig)
     }
 }
-#endif

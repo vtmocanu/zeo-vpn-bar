@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import Foundation
 
 /// Frozen bytes identifying a route-slice executable (PRD #4 route-only
@@ -20,4 +19,3 @@ public enum RouteSliceBuild {
         storage.lock.withLock { storage.marker = marker }
     }
 }
-#endif

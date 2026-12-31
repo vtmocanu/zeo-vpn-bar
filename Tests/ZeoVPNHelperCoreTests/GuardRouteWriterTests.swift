@@ -51,7 +51,6 @@ struct GuardRouteMessageTests {
         #expect(try hex(#require(encode(guardSpec(), Int32(ZEOVPN_ROUTE_DELETE)))) == laneDelete)
     }
 
-    #if ZEOVPN_ROUTE_SLICE
     @Test("the table's own request is exactly that message")
     func tableSpec() throws {
         let prefix = try #require(IPPrefix(rawValue: "198.51.100.52/31"))
@@ -59,7 +58,6 @@ struct GuardRouteMessageTests {
         let spec = try #require(SystemResolverGuardTable.spec(route))
         #expect(try hex(#require(encode(spec, Int32(ZEOVPN_ROUTE_ADD)))) == laneAdd)
     }
-    #endif
 
     @Test("reject is refused for anything but an unscoped IPv4 /31 add or delete on its own link", arguments: [
         (guardSpec(prefix: 30), Int32(ZEOVPN_ROUTE_ADD)),
@@ -202,7 +200,6 @@ struct RouteSendProvenanceTests {
 
 @Suite("Route slice: system guard table")
 struct SystemResolverGuardTableTests {
-    #if ZEOVPN_ROUTE_SLICE
     private let route = GuardRoute(prefix: IPPrefix(rawValue: "198.51.100.52/31")!, loopbackIndex: 1)!
 
     private func table(code: Int32, provenance: Int32, loopback: Bool = true) -> (SystemResolverGuardTable, SentLog) {
@@ -257,7 +254,6 @@ struct SystemResolverGuardTableTests {
         #expect(log.types == [Int32(ZEOVPN_ROUTE_ADD), Int32(ZEOVPN_ROUTE_DELETE)])
         #expect(log.specs.allSatisfy { $0.reject == 1 && $0.scoped == 0 && $0.gateway_index == 1 && $0.interface_index == 1 })
     }
-    #endif
 }
 
 private final class SentLog: @unchecked Sendable {

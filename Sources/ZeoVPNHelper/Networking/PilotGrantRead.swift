@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import FixtureDNSRecord
 import Foundation
 
@@ -35,4 +34,3 @@ enum PilotGrantRead: Equatable, Sendable {
         }
     }
 }
-#endif

@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import Foundation
 import PrivilegedIPC
 import Testing
@@ -70,4 +69,3 @@ struct ConnectionHealthTests {
         #expect(StatusCardDisplay(state: .connected(AttemptID()), control: .disconnect).notices.isEmpty)
     }
 }
-#endif

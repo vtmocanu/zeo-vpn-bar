@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import Foundation
 import PrivilegedIPC
 import Testing
@@ -248,4 +247,3 @@ struct RouteReportDisplayTests {
         #expect(CleanupFailureCode(HelperFailure.protocolError(.routeSliceBusy)) == .conflict)
     }
 }
-#endif

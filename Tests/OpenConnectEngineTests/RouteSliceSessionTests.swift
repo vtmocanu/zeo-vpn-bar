@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import Foundation
 import PrivilegedIPC
 import Testing
@@ -207,4 +206,3 @@ struct RouteSliceSessionTests {
         try await world.close()
     }
 }
-#endif

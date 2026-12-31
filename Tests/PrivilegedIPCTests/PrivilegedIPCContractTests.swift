@@ -16,12 +16,10 @@ func wireContractFreezesEnvelopeAndLimits() {
     // One with OpenVPN too offers the flavour beside its base.
     #expect(PrivilegedIPCWireContract.routeSliceProtocolVersion == 0x7F0E)
     #expect(PrivilegedIPCWireContract.openVPNProtocolVersion == 0x7F8E)
-    #if ZEOVPN_ROUTE_SLICE && ZEOVPN_OPENVPN
+    #if ZEOVPN_OPENVPN
     #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2, 0x7F0E, 0x7F8E])
-    #elseif ZEOVPN_ROUTE_SLICE
-    #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2, 0x7F0E])
     #else
-    #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2])
+    #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2, 0x7F0E])
     #endif
     #expect(PrivilegedIPCWireContract.maximumFrameBytes == 65_536)
     #expect(PrivilegedIPCWireContract.maximumNestingDepth == 8)
@@ -118,11 +116,7 @@ func operationAndErrorAllowlistsAreExact() {
 }
 
 /// Codes a route-slice build adds after the frozen set.
-#if ZEOVPN_ROUTE_SLICE
 private let routeSliceOnlyErrorCodes = ["routeSliceBusy"]
-#else
-private let routeSliceOnlyErrorCodes: [String] = []
-#endif
 
 @Test
 func transportErrorsUseFixedDomainCodesAndEmptyMetadata() {

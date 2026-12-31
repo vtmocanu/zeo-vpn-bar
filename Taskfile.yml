@@ -91,7 +91,6 @@ tasks:
       - task: check:move-only-secrets
       - task: check:forged-removal
       - task: build:live-xpc
-      - task: test:route-slice
       - task: test:tsan
       - task: privileged:self-test:checks
       - task: app:build
@@ -179,12 +178,6 @@ tasks:
     cmds:
       - task: deps:openconnect
       - Scripts/native-swift/swift build --package-path Tests/OpenConnectEngineTests/Fixtures/Driver --scratch-path .build/engine-test-driver --product OpenConnectEngineTestDriver
-
-  test:route-slice:
-    desc: Build with the opt-in route slice compiled in and run its suites plus the journal and coordinator suites it changes
-    cmds:
-      - task: test:engine-driver
-      - SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-32}" Scripts/check-test-folders.py Scripts/native-swift/swift test --scratch-path .build/route-slice -Xswiftc -DZEOVPN_ROUTE_SLICE --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenConnectEngineTests|ZeoVPNBarUITests|AppControlTests|OpenConnectEndToEndTests|OpenConnectRunnerTests'
 
   test:openvpn:
     desc: Build with the OpenVPN switch and the route slice it needs, and run the suites that the switch changes

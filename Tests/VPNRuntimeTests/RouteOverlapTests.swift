@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import Foundation
 import PrivilegedIPC
 import Testing
@@ -317,4 +316,3 @@ struct RouteOverlapTests {
         #expect(range("2001:db8::/63").subtracting([range("2001:db8::/64")]) == [range("2001:db8:0:1::/64")])
     }
 }
-#endif

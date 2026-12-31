@@ -62,11 +62,7 @@ private final class BridgingTransport: PrivilegedIPCTransport, @unchecked Sendab
 
 /// The engine protocol version this build's client starts engines on: a
 /// route-slice build starts only on the route-slice version.
-#if ZEOVPN_ROUTE_SLICE
 private let engineVersion = PrivilegedIPCWireContract.routeSliceProtocolVersion
-#else
-private let engineVersion: UInt16 = 2
-#endif
 
 /// A codec-level helper that negotiates `selected` and answers the engine
 /// operations through the real request decode.

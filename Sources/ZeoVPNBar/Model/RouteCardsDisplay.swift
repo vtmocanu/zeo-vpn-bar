@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import PrivilegedIPC
 import VPNCore
 
@@ -103,4 +102,3 @@ struct RouteCardsDisplay: Equatable, Sendable {
         )
     }
 }
-#endif

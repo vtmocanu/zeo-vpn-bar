@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import Darwin
 import VPNCore
 import ZeoVPNHelperLaunch
@@ -67,4 +66,3 @@ struct SystemResolverGuardTable: ResolverGuardTable {
         return spec
     }
 }
-#endif

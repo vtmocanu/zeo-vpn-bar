@@ -233,11 +233,7 @@ func engineStateAndExitAllowlistsAreExact() {
 }
 
 /// Exit reasons a route-slice build adds after the frozen set.
-#if ZEOVPN_ROUTE_SLICE
 private let routeSliceOnlyExitReasons = ["networkApplyFailed"]
-#else
-private let routeSliceOnlyExitReasons: [String] = []
-#endif
 
 @Test
 func tunnelInterfaceNameGrammar() {

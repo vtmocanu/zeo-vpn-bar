@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import Foundation
 import PrivilegedIPC
 import Testing
@@ -167,4 +166,3 @@ struct RouteSliceDetailsTests {
         #expect(await h.coordinator.connectionDetails(profileID: profile.id).endedNetwork == nil)
     }
 }
-#endif

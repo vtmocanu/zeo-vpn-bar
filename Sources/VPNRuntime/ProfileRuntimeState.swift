@@ -66,11 +66,9 @@ public enum RuntimeFailureCause: Equatable, Sendable {
     case noCommonCipher
     case serverTooOld
     case serverCompression
-    #if ZEOVPN_ROUTE_SLICE
     case networkApplyFailed
     /// The helper refused the engine start: another routed engine is active.
     case routeSliceBusy
-    #endif
 
     /// The cause with the same name as an engine failure reason.
     public init(_ reason: EngineFailureReason) {
@@ -103,10 +101,8 @@ public enum RuntimeFailureCause: Equatable, Sendable {
         case .noCommonCipher: self = .noCommonCipher
         case .serverTooOld: self = .serverTooOld
         case .serverCompression: self = .serverCompression
-        #if ZEOVPN_ROUTE_SLICE
         case .networkApplyFailed: self = .networkApplyFailed
         case .routeSliceBusy: self = .routeSliceBusy
-        #endif
         }
     }
 }
@@ -161,11 +157,9 @@ public enum CleanupFailureCode: Int, CaseIterable, Sendable {
             case .protocolVersionMismatch: self = .protocolVersionMismatch
             case .noCommonProtocolVersion: self = .noCommonProtocolVersion
             case .unknownOperation: self = .unknownOperation
-            #if ZEOVPN_ROUTE_SLICE
             // The persisted code table has no slice code (a default build
             // must read every stored code); the UI names it from the failure.
             case .routeSliceBusy: self = .conflict
-            #endif
             }
         }
     }

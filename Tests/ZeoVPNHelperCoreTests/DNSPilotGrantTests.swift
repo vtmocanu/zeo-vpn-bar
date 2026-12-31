@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import FixtureDNSRecord
 import Foundation
 import Testing
@@ -273,4 +272,3 @@ private extension DNSAuthorization {
         current(DNSApprovals(grant: grant), now: now, at: instant) == self
     }
 }
-#endif

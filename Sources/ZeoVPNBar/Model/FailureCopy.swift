@@ -130,7 +130,6 @@ struct FailureCopy: Equatable, Sendable {
             self.init("The server is too old for a safe connection.", "Ask your VPN administrator to update the server.")
         case .serverCompression:
             self.init("The server demands compression that this profile does not allow.", "Ask your VPN administrator for a new file.")
-        #if ZEOVPN_ROUTE_SLICE
         case .networkApplyFailed:
             // Also when a route went missing or could not be checked later.
             self.init("The VPN stopped because its network setup failed, changed, or could no longer be verified.", Self.tryAgain)
@@ -139,7 +138,6 @@ struct FailureCopy: Equatable, Sendable {
                 "The helper refused the start while an incompatible connection or its own recovery was active.",
                 "Disconnect incompatible connections or let helper recovery finish, then try again."
             )
-        #endif
         }
     }
 

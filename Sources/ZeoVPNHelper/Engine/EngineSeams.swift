@@ -259,14 +259,12 @@ struct EngineEnvironment: Sendable {
     /// A test seam: runs in a start, between registering the engine and
     /// claiming its lease, with no lock held. Nil in production.
     var leaseClaimProbe: (@Sendable () -> Void)? = nil
-    #if ZEOVPN_ROUTE_SLICE
     /// M3 D2c-2: wall-clock seconds for fixture activation expiry, the
     /// activation owner's liveness probe, and one rendering reader per DNS
     /// driver.
     var wallSeconds: @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) }
     var fixtureOwnerProbe: any FixtureOwnerProbe = ProcessOwnerProbe.production
     var renderingReader: @Sendable () -> ResolverRenderingReader = { ResolverRenderingReader.production() }
-    #endif
 }
 
 /// The calls for a staged file whose kind is not recorded. A stager ignores a

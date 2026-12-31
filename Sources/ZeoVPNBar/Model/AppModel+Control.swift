@@ -205,14 +205,10 @@ extension AppModel {
     /// The details view's DNS lines plus the helper's own tokens. Nil without
     /// a reported state, and in builds that do not apply DNS.
     private static func controlDNS(_ details: RuntimeConnectionDetails) -> ControlDNS? {
-        #if ZEOVPN_ROUTE_SLICE
         guard let report = details.network, let state = report.dns else { return nil }
         let display = RouteReportDisplay(report, ended: false)
         guard let text = display.dnsState else { return nil }
         return ControlDNS(state: state.rawValue, hold: report.dnsHold?.rawValue, text: text, skipped: display.dnsSkipped)
-        #else
-        return nil
-        #endif
     }
 
     // MARK: Logs
@@ -351,10 +347,8 @@ extension AppModel {
         case .noCommonCipher: return "noCommonCipher"
         case .serverTooOld: return "serverTooOld"
         case .serverCompression: return "serverCompression"
-        #if ZEOVPN_ROUTE_SLICE
         case .networkApplyFailed: return "networkApplyFailed"
         case .routeSliceBusy: return "routeSliceBusy"
-        #endif
         }
     }
 }

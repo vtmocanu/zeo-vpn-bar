@@ -17,12 +17,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TASK = r"[a-z][a-z0-9:-]*"
-CHECKED = {"test", "test:route-slice", "test:tsan", "test:openvpn-runner"}
+CHECKED = {"test", "test:tsan", "test:openvpn-runner"}
 # Without a run that has tested the same files, the job gate wants success from
 # every job. With one, exactly these may be skipped, and must be.
-SKIPPED = ["app-and-route-slice", "compile-checks", "openvpn-runner", "thread-sanitizer", "unit-tests"]
+SKIPPED = ["app", "compile-checks", "openvpn-runner", "thread-sanitizer", "unit-tests"]
 EVEN_AFTER_A_FAILURE = "        if: ${{ !cancelled() }}\n"
-TWO_HALVES = "app-and-route-slice"
+TWO_HALVES = "app"
 DISK_SPACE = f"""      - name: Show the free disk space
 {EVEN_AFTER_A_FAILURE}        run: df -h "$GITHUB_WORKSPACE"
 """

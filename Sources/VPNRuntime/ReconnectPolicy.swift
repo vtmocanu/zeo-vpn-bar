@@ -71,12 +71,10 @@ public enum ReconnectPolicy {
              .importUnusable, .keychainLocked, .keyPassphrase, .helperTooOld, .serverCertificate, .clientCertificate, .noCommonCipher,
              .serverTooOld, .serverCompression:
             return false
-        #if ZEOVPN_ROUTE_SLICE
         // Lost or refused routes, or another connection in the way: trying
         // again by itself could repeat it or fight over the routes.
         case .networkApplyFailed, .routeSliceBusy:
             return false
-        #endif
         }
     }
 

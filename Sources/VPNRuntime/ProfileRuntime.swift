@@ -207,11 +207,9 @@ actor ProfileRuntime {
     private(set) var state: ProfileRuntimeState = .disconnected
     private var current: Attempt?
     private(set) var connectionDetails = RuntimeConnectionDetails.empty
-    #if ZEOVPN_ROUTE_SLICE
     /// The lease operation whose confirmed removal would confirm the ended
     /// summary's cleanup, with the attempt that summary belongs to.
     private var endedNetworkOperation: (attemptID: AttemptID, operationID: OperationID)?
-    #endif
     private var tearingDown = false
     /// The attempt the teardown in progress belongs to.
     private var tearingDownAttempt: AttemptID?
@@ -297,9 +295,7 @@ actor ProfileRuntime {
         // A new attempt replaces any ended summary, so a late cleanup
         // completion for the earlier attempt finds nothing to confirm.
         connectionDetails = RuntimeConnectionDetails(attemptID: attempt.id)
-        #if ZEOVPN_ROUTE_SLICE
         endedNetworkOperation = nil
-        #endif
         publishDetails()
         publish(.connecting(attempt.id))
         startConnectTimer(attempt)
@@ -725,7 +721,6 @@ actor ProfileRuntime {
             connectionDetails.diagnosticSources = diagnostics
             publishDetails()
 
-        #if ZEOVPN_ROUTE_SLICE
         case .networkReported(let report):
             connectionDetails.network = report
             publishDetails()
@@ -733,7 +728,6 @@ actor ProfileRuntime {
         case .namesAnswerReported(let answer):
             connectionDetails.namesAnswer = answer
             publishDetails()
-        #endif
 
         case .failed(let reason):
             await end(attempt, .failure(RuntimeFailureCause(reason)))
@@ -860,14 +854,11 @@ actor ProfileRuntime {
             attempt.secrets.wipe()
         }
 
-        #if ZEOVPN_ROUTE_SLICE
         let heldOperation: OperationID? = if case .held(let held) = attempt.lease { held.operationID } else { nil }
-        #endif
         var pending = await releaseLease(attempt, recoverInFlightCreate: cause == .timedOut(.connecting))
         if pending == nil, let owed = attempt.owedCleanup {
             pending = CleanupSummary(scope: .leaseRelease, retryable: owed.isRetryable, failures: [.helper(owed)])
         }
-        #if ZEOVPN_ROUTE_SLICE
         // Read without waiting: the stop above may have timed out.
         if let snapshot = attempt.session?.networkSnapshot, snapshot.engineStartSent {
             // A start needs a held lease, so no pending cleanup means its
@@ -877,7 +868,6 @@ actor ProfileRuntime {
             endedNetworkOperation = pending == nil ? nil : heldOperation.map { (attempt.id, $0) }
             publishDetails()
         }
-        #endif
 
         // Owed cleanup outranks the failure cause (PRD "cleanup pending").
         let final: ProfileRuntimeState
@@ -1155,9 +1145,7 @@ actor ProfileRuntime {
             case .removed, .alreadyAbsent:
                 releasedOperations.insert(operationID)
                 try? await profileStore.clearLeaseIntent(profileID: profileID, operation: intent.operation)
-                #if ZEOVPN_ROUTE_SLICE
                 confirmEndedNetworkCleanup(operationID)
-                #endif
             case .failed(let failure):
                 failed.append((operationID, CleanupFailureCode(failure)))
             }
@@ -1226,7 +1214,6 @@ actor ProfileRuntime {
 
     // MARK: Helpers
 
-    #if ZEOVPN_ROUTE_SLICE
     /// Confirms the ended summary's cleanup when this removal is its lease's,
     /// and the summary is still that attempt's (never a newer attempt's).
     private func confirmEndedNetworkCleanup(_ operationID: OperationID) {
@@ -1236,7 +1223,6 @@ actor ProfileRuntime {
         connectionDetails.endedNetwork?.cleanupConfirmed = true
         publishDetails()
     }
-    #endif
 
     private func publishDetails() {
         dependencies.detailsObserver?(profileID, connectionDetails)

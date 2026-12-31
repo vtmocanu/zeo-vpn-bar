@@ -231,13 +231,9 @@ struct EngineLaunchAndSweepEdgeTests {
         fixture.harness.processes.listingFailure = true
         _ = fixture.stop(lease, profileA, attempt(1))
         #expect(await eventually { fixture.state(lease, profileA, attempt(1)) == .exited })
-        #if ZEOVPN_ROUTE_SLICE
         // Route-slice builds keep the unproven engine record instead.
         #expect(try journalSnapshot(fixture.sandbox).leases.first?.engine?.engineUID == 34_000)
         #expect(fixture.coordinator.currentHealth().mode == .quiescing)
-        #else
-        #expect(try journalSnapshot(fixture.sandbox).quarantinedIdentities == [34_000])
-        #endif
     }
 
     /// A number whose process listing fails is never allocated.

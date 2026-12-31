@@ -11,14 +11,12 @@ import VPNCore
 extension PrivilegedHelperClient {
     public func startEngine(_ request: consuming EngineStartRequest) async throws -> EngineStartResult {
         try requireVersion(for: .engineStart)
-        #if ZEOVPN_ROUTE_SLICE
         // A route-slice app never falls back to an ordinary connection: an
         // older or unflagged helper negotiated below the slice version gets
         // no start, and so no credentials.
         guard PrivilegedIPCWireContract.isRouteSlice(selectedProtocolVersion) else {
             throw PrivilegedHelperClientError.protocolError(CodecErrorCatalog.payload(for: .noCommonProtocolVersion))
         }
-        #endif
         let requestID = RequestID()
         let frame = try Self.encoded {
             try WireEnvelopeCodec.encodeEngineStartRequest(

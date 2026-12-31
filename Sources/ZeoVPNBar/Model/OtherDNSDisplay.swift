@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import PrivilegedIPC
 import VPNCore
 import VPNRuntime
@@ -49,4 +48,3 @@ struct OtherDNSDisplay: Equatable, Sendable {
 
     private static func text(_ text: String) -> String { GatewayDisplayText(text, maximumCharacters: DNSDomain.maximumBytes).value }
 }
-#endif

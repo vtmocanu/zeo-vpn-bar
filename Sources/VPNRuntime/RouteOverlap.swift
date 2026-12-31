@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import CryptoKit
 import Foundation
 import PrivilegedIPC
@@ -244,4 +243,3 @@ public struct RouteOverlap: Equatable, Sendable {
         }
     }
 }
-#endif

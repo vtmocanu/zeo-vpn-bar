@@ -35,10 +35,8 @@ struct ConnectionDetailsDisplay: Equatable, Sendable {
     let diagnostics: [GatewayDisplayText]
     /// That the app does not watch this connection.
     let healthNote: String?
-    #if ZEOVPN_ROUTE_SLICE
     /// Set by the profile page. Nil until the helper has reported.
     var cards: RouteCardsDisplay?
-    #endif
 
     /// The received rows about the tunnel's addresses, not its routes or DNS.
     static let addressRows: Set<String> = ["ipv4-mask", "ipv6-prefix", "gateway"]

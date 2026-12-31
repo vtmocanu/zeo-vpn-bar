@@ -26,28 +26,19 @@ extension AppModel {
     }
 
     nonisolated static func requestedReconnects(_ details: RuntimeConnectionDetails) -> HealthMonitor.Requested? {
-        #if ZEOVPN_ROUTE_SLICE
         guard let attemptID = details.attemptID, let network = details.network else { return nil }
         return .init(attemptID: attemptID, count: network.requestedReconnects)
-        #else
-        return nil
-        #endif
     }
 
     /// Only DNS servers that the VPN's names really use are asked, about a
     /// name that the helper says goes to them. Without any, there is no check.
     nonisolated static func healthSubject(_ details: RuntimeConnectionDetails) -> HealthMonitor.Subject? {
-        #if ZEOVPN_ROUTE_SLICE
         guard let attemptID = details.attemptID, let interfaceName = details.interfaceName,
               let network = details.network, network.dns == .configured, let plan = network.dnsPlan,
               let domain = plan.firstMatchDomain
         else { return nil }
         let servers = plan.servers.filter { $0.family == .ipv4 }
         return servers.isEmpty ? nil : .init(attemptID: attemptID, interfaceName: interfaceName, servers: servers, domain: domain)
-        #else
-        // This build sends no traffic through a VPN.
-        return nil
-        #endif
     }
 
     nonisolated static let silentServers = "This VPN's DNS servers do not answer. Its names may not work."
@@ -64,12 +55,8 @@ extension AppModel {
     /// For the connection's details: that it is not watched. Nothing before
     /// the helper has said what became of the VPN's DNS.
     nonisolated static func healthNote(_ details: RuntimeConnectionDetails) -> String? {
-        #if ZEOVPN_ROUTE_SLICE
         guard details.interfaceName != nil, !details.isReconnecting, details.network != nil, healthSubject(details) == nil else { return nil }
         return cannotNoticeFreeze
-        #else
-        return nil
-        #endif
     }
 
     /// Asks through the tunnel's own interface.

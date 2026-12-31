@@ -41,12 +41,10 @@ public enum PrivilegedIPCWireContract {
     /// route-slice version. A flavour of the base number, so that a new base
     /// moves both.
     public static let openVPNProtocolVersion: UInt16 = routeSliceProtocolVersion + 0x80
-    #if ZEOVPN_ROUTE_SLICE && ZEOVPN_OPENVPN
+    #if ZEOVPN_OPENVPN
     public static let supportedProtocolVersions: [UInt16] = [1, 2, routeSliceProtocolVersion, openVPNProtocolVersion]
-    #elseif ZEOVPN_ROUTE_SLICE
-    public static let supportedProtocolVersions: [UInt16] = [1, 2, routeSliceProtocolVersion]
     #else
-    public static let supportedProtocolVersions: [UInt16] = [1, 2]
+    public static let supportedProtocolVersions: [UInt16] = [1, 2, routeSliceProtocolVersion]
     #endif
 
     /// The operation-protocol version whose operations a negotiated version
@@ -244,20 +242,14 @@ public enum PrivilegedIPCErrorCode: String, CaseIterable, Sendable {
     case notFound
     case quiescing
     case internalFailure
-    #if ZEOVPN_ROUTE_SLICE
     /// A route-slice start beside an engine of the other kind, one being
     /// recovered, or a journaled engine not admitted as a slice engine.
     /// Route-slice sessions only.
     case routeSliceBusy
-    #endif
 
     /// Values that exist only on route-slice sessions.
     public var isRouteSliceOnly: Bool {
-        #if ZEOVPN_ROUTE_SLICE
         self == .routeSliceBusy
-        #else
-        false
-        #endif
     }
 }
 

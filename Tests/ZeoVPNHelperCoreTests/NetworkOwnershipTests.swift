@@ -168,7 +168,6 @@ struct ProtectionCleanupSubsetTests {
     }
 }
 
-#if ZEOVPN_ROUTE_SLICE
 private let defaultRoute = RouteRequest(prefix: prefix("0.0.0.0/0"), gateway: .address(address("192.0.2.1")), interfaceIndex: 4, scoped: false)
 private let protection = RouteRequest(prefix: prefix("203.0.113.1/32"), gateway: .address(address("192.0.2.1")), interfaceIndex: 4, scoped: false)
 private let gatewayNet = RouteRequest(prefix: prefix("203.0.113.0/24"), gateway: .link(index: 9), interfaceIndex: 9, scoped: false)
@@ -1668,4 +1667,3 @@ struct ChangingRecoveryTests {
         #expect(coordinator.currentHealth().mode == .quiescing)
     }
 }
-#endif

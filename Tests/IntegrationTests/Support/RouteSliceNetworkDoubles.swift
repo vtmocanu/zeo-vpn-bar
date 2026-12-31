@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import Darwin
 import Foundation
 import VPNCore
@@ -113,4 +112,3 @@ struct IntegrationNetworkSnapshot: NetworkSnapshotReader {
     func attachedNetworks() -> [LocalNetwork]? { [] }
     func systemResolvers() -> [IPAddressLiteral]? { [] }
 }
-#endif

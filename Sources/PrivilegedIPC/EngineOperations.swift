@@ -43,19 +43,13 @@ public enum EngineExitReason: String, CaseIterable, Sendable {
     case engineCrashed
     case engineExited
     case helperStopped
-    #if ZEOVPN_ROUTE_SLICE
     /// The route plan was refused or applying it failed. Route-slice sessions
     /// only.
     case networkApplyFailed
-    #endif
 
     /// Values that exist only on route-slice sessions.
     public var isRouteSliceOnly: Bool {
-        #if ZEOVPN_ROUTE_SLICE
         self == .networkApplyFailed
-        #else
-        false
-        #endif
     }
 }
 

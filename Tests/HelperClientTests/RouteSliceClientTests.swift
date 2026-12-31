@@ -8,7 +8,6 @@ import VPNCore
 // Route slice S4a, client side: route-slice-only wire values are accepted
 // only on a session negotiated at the route-slice version.
 
-#if ZEOVPN_ROUTE_SLICE
 private final class AnsweringTransport: PrivilegedIPCTransport, @unchecked Sendable {
     let selected: UInt16
     private let lock = NSLock()
@@ -90,4 +89,3 @@ struct RouteSliceClientTests {
         #expect(transport.operations == [.negotiate])
     }
 }
-#endif

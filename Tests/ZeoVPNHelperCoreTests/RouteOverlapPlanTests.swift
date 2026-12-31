@@ -1,4 +1,3 @@
-#if ZEOVPN_ROUTE_SLICE
 import Darwin
 import PrivilegedIPC
 import Testing
@@ -176,4 +175,3 @@ struct RouteOverlapPlanTests {
         }
     }
 }
-#endif

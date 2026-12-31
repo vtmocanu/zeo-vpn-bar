@@ -69,7 +69,6 @@ private struct Rig {
 
 @Suite("Route slice: DNS records at helper start")
 struct RouteSliceDNSRecoveryTests {
-    #if ZEOVPN_ROUTE_SLICE
     @Test("an absent resolver key is pruned, the applied guard removed and verified, then protections and the engine clear")
     func everythingClears() throws {
         let rig = Rig()
@@ -147,7 +146,6 @@ struct RouteSliceDNSRecoveryTests {
         #expect(try journalSnapshot(sandbox).leases.first?.engine == nil)
         #expect(coordinator.currentHealth().mode == .active)
     }
-    #endif
 }
 
 @Suite("Resolver journal mapping")
@@ -199,7 +197,6 @@ struct ResolverJournalMappingTests {
     }
 }
 
-#if ZEOVPN_ROUTE_SLICE
 private let foreignKey = ResolverKey(token: String(repeating: "b2", count: 16))!
 
 /// M3 D2a: the one-time unrecorded helper-key report after startup recovery.
@@ -275,4 +272,3 @@ struct RouteSliceUnrecordedKeyTests {
         #expect(session is SystemResolverStoreSession)
     }
 }
-#endif

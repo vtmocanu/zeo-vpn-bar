@@ -288,11 +288,7 @@ struct EngineLeaseOwnershipTests {
         // Reached only by an engine nobody stopped: it would end with
         // `runnerUntrusted` instead.
         fixture.harness.staging.lock.withLock { fixture.harness.staging.failure = true }
-        #if ZEOVPN_ROUTE_SLICE
         let slice = true
-        #else
-        let slice = false
-        #endif
         #expect(failureCode(fixture.supervisor.start(
             try startRequest(lease, profile: profileA, attempt: attempt(1)), connection: second, routeSlice: slice
         )) == .quiescing)

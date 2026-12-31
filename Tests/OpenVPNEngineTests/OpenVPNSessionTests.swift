@@ -288,7 +288,6 @@ struct OpenVPNSessionTests {
         await world.finish()
     }
 
-    #if ZEOVPN_ROUTE_SLICE
     /// Held as the runtime holds it: a method that only looks like the
     /// protocol's would leave the yes to the default, which sends nothing.
     @Test func aYesReachesTheHelperAndOnlyALaterStatusCountsAsNewer() async throws {
@@ -334,7 +333,6 @@ struct OpenVPNSessionTests {
         #expect(world.heard.kinds.filter { $0 == .networkReported(report) }.count == 1)
         #expect(world.helper.approvals == [digest, digest])
     }
-    #endif
 
     private static let cookie = "CRV1:R,E:c3RhdGU=:dXNlci5h:Which colour?"
 
@@ -448,16 +446,11 @@ struct OpenVPNSessionTests {
         #expect(await eventually { world.helper.starts.count == 1 })
         _ = try OpenVPNChannel.receiveStart(from: world.greet(), until: .now + .seconds(20))
         #expect(await eventually { world.helper.starts.count == 2 })
-        #if ZEOVPN_ROUTE_SLICE
         #expect(world.helper.starts.prefix(2).allSatisfy { $0.policy == policy })
         // One yes to the names is for all servers of the profile, by its rules.
         let digest = try #require(world.helper.starts.first?.trust)
         let gateways = ProfileGateways(endpoints: world.profile.endpoints, checks: [.openVPNTrust(digest)])
         #expect(gateways != nil && world.helper.starts.prefix(2).allSatisfy { $0.gateways == gateways })
-        #else
-        // That helper applies no routes.
-        #expect(world.helper.starts.allSatisfy { $0.policy == nil && $0.gateways == nil })
-        #endif
         await world.finish()
         await started
     }

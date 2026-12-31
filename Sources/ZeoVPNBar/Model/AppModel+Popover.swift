@@ -72,11 +72,7 @@ extension AppModel {
     /// one keeps what it was connected with. Nil in a build that applies no routes
     /// or does not have the profile's engine.
     func noRouteWarning(for profile: VPNProfile) -> String? {
-        #if ZEOVPN_ROUTE_SLICE
         (profile.backend == .openConnect || importsOpenVPN) && RouteOverlap.leavesNoRoute(profile.networkPolicyExtension) ? noRoute : nil
-        #else
-        nil
-        #endif
     }
 
     /// The profiles the popup leaves out now: switched off there, and idle. A
