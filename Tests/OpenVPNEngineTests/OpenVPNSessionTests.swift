@@ -33,6 +33,8 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
     private var _approvals: [DNSProposalDigest] = []
     private var holdsNextStatus = false
     private var heldStatus: CheckedContinuation<Void, Never>?
+    private var holdsStop = false
+    private var heldStop: CheckedContinuation<Void, Never>?
 
     var starts: [Start] { lock.withLock { _starts } }
     var stops: Int { lock.withLock { _stops } }
@@ -50,6 +52,17 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
             holdsNextStatus = false
             defer { heldStatus = nil }
             return heldStatus
+        }
+        held?.resume()
+    }
+
+    /// The next stop gets its answer only when it is let go.
+    var isHoldingStop: Bool { lock.withLock { heldStop != nil } }
+    func holdNextStop() { lock.withLock { holdsStop = true } }
+    func releaseStop() {
+        let held = lock.withLock {
+            defer { heldStop = nil }
+            return heldStop
         }
         held?.resume()
     }
@@ -101,7 +114,12 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
     }
 
     func engineStop(_ request: consuming EngineStopRequest) async -> EngineCallOutcome<EngineStopResult> {
-        lock.withLock { _stops += 1 }
+        let isHeld = lock.withLock {
+            defer { holdsStop = false }
+            _stops += 1
+            return holdsStop
+        }
+        if isHeld { await withCheckedContinuation { held in lock.withLock { heldStop = held } } }
         return .success(try! EngineStopResult(engineState: .stopping))
     }
 
@@ -608,9 +626,14 @@ struct OpenVPNSessionTests {
         world.helper.say(TestHelper.status(.exited, reason: .engineExited, note: .endedByServer, cleanupComplete: true))
         world.helper.holdTheOneAfter()
         #expect(await eventually { world.helper.isHoldingStatus })
+        // The stop waits too, so the attempt can still say something.
+        world.helper.holdNextStop()
         async let stopped: Void = world.session.stop()
-        #expect(await eventually { world.helper.stops == 1 })
+        #expect(await eventually { world.helper.isHoldingStop })
         world.helper.releaseStatus()
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(world.heard.kinds.count == 3)
+        world.helper.releaseStop()
         await stopped
         await world.finish()
         #expect(world.heard.kinds.count == 3)
