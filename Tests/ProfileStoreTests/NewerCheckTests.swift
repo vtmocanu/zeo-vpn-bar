@@ -27,11 +27,11 @@ struct NewerCheckTests {
 
     private func holds(_ text: String) throws -> Bool { try Data(contentsOf: paths.checksFile).range(of: Data(text.utf8)) != nil }
 
-    /// The IDs in the file, in order. Without a newer check the file has spaces around its colons, so only the value is looked for.
+    /// The number at the end of each check's ID in the file, in order; -1 for any other ID.
     private func order() throws -> [Int] {
-        let text = String(decoding: try Data(contentsOf: paths.checksFile), as: UTF8.self)
-        return (0...9).compactMap { number in text.range(of: "\"\(Self.id(number))\"").map { (number, $0.lowerBound) } }
-            .sorted { $0.1 < $1.1 }.map(\.0)
+        let root = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: paths.checksFile)) as? [String: Any])
+        let checks = try #require(root["checks"] as? [[String: Any]])
+        return checks.map { check in (0...9).first { Self.id($0) == check["id"] as? String } ?? -1 }
     }
 
     private func loaded(_ store: CheckStore) async throws -> (checks: [CheckDefinition], newer: [NewerCheck]) {
