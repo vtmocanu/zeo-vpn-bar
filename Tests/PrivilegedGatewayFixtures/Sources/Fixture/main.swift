@@ -86,6 +86,10 @@ struct GatewaySetup: Decodable {
     /// Only beside `fixtureDNS`: take this many connections one after the
     /// other, each with its own sign-in, the next one when the lane says so.
     var connections: Int? = nil
+    /// Only `true`, only beside the include that routes its server: answer
+    /// `FixtureCheckQuestion` from inside the tunnel and nothing else. No DNS
+    /// is pushed.
+    var answersCheck: Bool? = nil
     /// The lane's word for the next connection, and how long it may take: it
     /// watches for up to two minutes what a connection leaves behind.
     static let nextConnection = "next-connection", untilNext = Duration.seconds(240)
@@ -96,7 +100,7 @@ struct GatewaySetup: Decodable {
     static func decode(_ body: Data) throws -> GatewaySetup {
         guard let fields = try JSONSerialization.jsonObject(with: body) as? [String: Any],
               Set(fields.keys).isSubset(of: ["directory", "clientCertificate", "certificateMode", "splitIncludes", "tunnelAddress",
-                                             "fixtureDNS", "answerDNS", "longHold", "freezes", "connections"])
+                                             "fixtureDNS", "answerDNS", "longHold", "freezes", "connections", "answersCheck"])
         else { throw FixtureFailure.configuration }
         let setup = try JSONDecoder().decode(Self.self, from: body)
         guard setup.directory.hasPrefix("/"), !setup.directory.contains("\0"),
@@ -107,6 +111,8 @@ struct GatewaySetup: Decodable {
               setup.freezes == nil || setup.freezes == true && setup.splitIncludes != nil && setup.fixtureDNS == nil
                 && setup.certificateMode == nil,
               setup.connections == nil || (2...4).contains(setup.connections ?? 0) && setup.fixtureDNS == true && setup.answerDNS == nil,
+              setup.answersCheck == nil || setup.answersCheck == true && setup.splitIncludes?.contains(.secondDocumentation) == true
+                && setup.fixtureDNS == nil && setup.freezes == nil,
               setup.answerDNS == nil || setup.answerDNS == true && setup.fixtureDNS == true else {
             throw FixtureFailure.configuration
         }
@@ -130,18 +136,18 @@ struct GatewayReady: Encodable {
     let identityFile: String?
 }
 
-/// Measurement 18: answers slot A's scoped DNS inside the tunnel until the
+/// Measurement 18 and PRD #53's root case: answers `dns` inside the tunnel until the
 /// lane's stop arrives on descriptor 3 (which also interrupts a partial
 /// frame), the client disconnects, or the connection ends. A receipt goes
 /// to the lane only after its whole reply frame was sent. Any failure ends
 /// the fixture with an error, so no evidence is silently lost.
-func answerTunnelDNS(_ gateway: OpaquePointer, address: String) throws {
-    guard fake_gateway_data_phase(gateway) == 0, let dns = LiveSlotConfiguration.pushedDNS["A"] else { throw FixtureFailure.gateway }
+func answerTunnelDNS(_ gateway: OpaquePointer, address: String, dns: LiveSlotDNS?, limits: FixtureTunnelDNS.Limits = .fixture) throws {
+    guard fake_gateway_data_phase(gateway) == 0, let dns else { throw FixtureFailure.gateway }
     let base = LiveSlotConfiguration.slotA
     let slot = LiveSlotConfiguration(name: base.name, port: base.port, username: base.username, password: base.password,
         address: address, netmask: base.netmask, splitInclude: base.splitInclude, serverKeyFile: base.serverKeyFile,
         caKeyFile: base.caKeyFile, dns: dns)
-    let end = FixtureTunnelDNS.run(slot: slot, limits: .fixture,
+    let end = FixtureTunnelDNS.run(slot: slot, limits: limits,
         now: { Int64(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000_000) },
         receive: { count, timeout in
             var buffer = [UInt8](repeating: 0, count: count)
@@ -342,7 +348,15 @@ func serve(_ setup: GatewaySetup) throws {
         try LaneMessage(kind: .progress, body: Data("tunnel-established".utf8)).write(to: 3)
     }
     if setup.answerDNS == true {
-        try answerTunnelDNS(gateway, address: setup.assignedAddress.rawValue)
+        try answerTunnelDNS(gateway, address: setup.assignedAddress.rawValue, dns: LiveSlotConfiguration.pushedDNS["A"])
+        try stop()
+        return
+    }
+    if setup.answersCheck == true {
+        // Other packets of the case are read too, up to the tunnel's MTU.
+        try answerTunnelDNS(gateway, address: setup.assignedAddress.rawValue,
+            dns: LiveSlotDNS(server: FixtureCheckQuestion.server, domain: FixtureCheckQuestion.domain, answer: FixtureCheckQuestion.answer),
+            limits: .init(idleMilliseconds: 180_000, frameMilliseconds: 2_000, maximumFrameBytes: 1_500))
         try stop()
         return
     }
@@ -427,6 +441,17 @@ func selfTest() async throws {
     for (extra, isValid) in [(["connections": 4], true), (["connections": 1], false), (["connections": 5], false),
                              (["connections": 2, "answerDNS": true], false)] as [([String: Any], Bool)] {
         guard ((try? GatewaySetup.decode(JSONSerialization.data(withJSONObject: pushed.merging(extra) { $1 }))) != nil) == isValid else {
+            throw FixtureFailure.protocolViolation
+        }
+    }
+    // A check's answer: only `true`, only beside its server's include, with no DNS pushed.
+    for (extra, isValid) in [(["answersCheck": true, "splitIncludes": ["198.51.100.0/24"]], true),
+                             (["answersCheck": false, "splitIncludes": ["198.51.100.0/24"]], false), (["answersCheck": true], false),
+                             (["answersCheck": true, "splitIncludes": ["203.0.113.0/24"]], false),
+                             (["answersCheck": true, "freezes": true, "splitIncludes": ["198.51.100.0/24"]], false),
+                             (["answersCheck": true, "fixtureDNS": true, "splitIncludes": ["192.0.2.0/24", "198.51.100.0/24"]], false)]
+        as [([String: Any], Bool)] {
+        guard ((try? GatewaySetup.decode(JSONSerialization.data(withJSONObject: base.merging(extra) { $1 }))) != nil) == isValid else {
             throw FixtureFailure.protocolViolation
         }
     }

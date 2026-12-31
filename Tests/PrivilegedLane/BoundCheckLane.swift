@@ -175,6 +175,18 @@ struct BoundCheckPlan {
         BoundCheckPacket.Kind.allCases.allSatisfy { $0 == .other || counts[$0] ?? 0 > 0 }
     }
 
+    /// How the answered check ends the step. `seen` is the capture's, already
+    /// judged for leaks: a question that is in A's tunnel was nowhere else.
+    enum Answering: Equatable { case passed, notProven, failed }
+
+    static func answering(_ ends: [String], isReceipted: Bool, seen: [BoundCheckSeen: Int], server: [UInt8], tunnel: Int) -> Answering {
+        // Without an answer that left the gateway, the product has nothing to read.
+        guard isReceipted, counts(seen, to: server, in: tunnel)[.query] ?? 0 > 0 else { return .notProven }
+        // macOS did not say the way, or said another one after the answer.
+        if ["skipped-route-unknown", "skipped-routed-elsewhere"].contains(ends.first) { return .notProven }
+        return ends == ["passed"] ? .passed : .failed
+    }
+
     static func selfTest() throws {
         func ip(_ transport: UInt8, _ destination: [UInt8], port: UInt16, _ body: [UInt8] = []) -> [UInt8] {
             var bytes = [UInt8](repeating: 0, count: 24)
@@ -234,6 +246,21 @@ struct BoundCheckPlan {
         guard isComplete(frames), !isComplete(frames, .tunnel(2)), !isComplete(frames, .elsewhere), !isComplete(frames, to: gone),
               frames.indices.allSatisfy({ left in !isComplete(frames.indices.filter { $0 != left }.map { frames[$0] }) }),
               counts(seen(frames + [frames[0]], .tunnel(1)), to: inside, in: 1)[.query] == 2 else { throw GuardFailure.executableUnsafe }
+        // The question that the gateway answers has the receipt before the known label.
+        let server: [UInt8] = [198, 51, 100, 20]
+        let asked = ip(17, server, port: 53, FixtureCheckQuestion.name.split(separator: ".").flatMap { label(String($0)) })
+        guard read(asked, .raw) == packet(.query, server, meantFor: server),
+              server.map(String.init).joined(separator: ".") == FixtureCheckQuestion.server,
+              BoundCheckNames.label(BoundCheckNames.query, FixtureCheckQuestion.server) + ".example.test" == FixtureCheckQuestion.domain,
+              FixtureDNSReceipt.isNonce(FixtureCheckQuestion.nonce) else { throw GuardFailure.executableUnsafe }
+        func answered(_ end: String, receipt: Bool = true, _ place: BoundCheckPlace = .tunnel(0)) -> Answering {
+            answering([end], isReceipted: receipt, seen: seen([asked], place), server: server, tunnel: 0)
+        }
+        guard answered("passed") == .passed, answered("passed", receipt: false) == .notProven, answered("passed", .tunnel(1)) == .notProven,
+              answered("passed", .elsewhere) == .notProven, answered("failed-answered") == .failed, answered("failed-timed-out") == .failed,
+              answered("skipped-route-unknown") == .notProven, answered("skipped-not-connected") == .failed,
+              answering([], isReceipted: true, seen: seen([asked], .tunnel(0)), server: server, tunnel: 0) == .failed
+        else { throw GuardFailure.executableUnsafe }
         let (away, unknown) = ("skipped-routed-elsewhere", "skipped-route-unknown")
         let all = [away, away, away]
         guard skipping(all, sent: [:], to: inside) == .skipped, skipping([away, unknown, away], sent: [:], to: inside) == .waySaidNothing,
@@ -442,7 +469,9 @@ final class BoundCheckLaneClient {
 /// case, and so does a check of the product that is not skipped when the system
 /// sends its address another way. A packet in the own tunnel, which has no route for it, is recorded
 /// and is no leak. An unbound control before and after proves the capture.
-/// Nothing answers in this case. What the system said to each call is
+/// Only one question of the product is answered: a name check through A, by A's
+/// stand-in gateway from inside the tunnel. It has to pass, with the question
+/// seen in A's tunnel and nowhere else. Nothing else gets an answer. What the system said to each call is
 /// recorded, and whether A came back under the same interface number.
 /// `difference` says how other programs' filters are not as they were, or nil.
 /// Asked when both tunnels are gone: this case's own would count as another VPN's.
@@ -545,6 +574,28 @@ func rootRouteSliceBoundCheck(
         let counts = countsByKind(step, seen, destination, in: tunnel)
         guard !isRouted || BoundCheckPlan.hasAll(counts) else { throw inconclusive(step + "-tunnel-capture-not-proven") }
     }
+    /// A name check through A that its gateway answers, with a destination of
+    /// its own. The answer is a name's address, not a website's.
+    func requireAnswered() throws {
+        let server = behindA(20)
+        plan.allow(server, only: 0)
+        guard text(server) == FixtureCheckQuestion.server, let gateway = lane.participants[0].gateway else { throw RouteSliceMultiFailure.setup }
+        let ends = try client.order(.ask(slot: a)).ends ?? []
+        report(name, "measured", "answered-product-" + ends.joined(separator: "-"))
+        // The question went out before the answer came, so it is there to read.
+        let seen = try capture.watch(.seconds(1))
+        try require("answered", seen)
+        _ = countsByKind("answered", seen, server, in: 0)
+        let receipt = try? LaneMessage.read(from: gateway.channel, deadline: .now.advanced(by: .seconds(1)))
+        let isReceipted = receipt.map { $0.kind == .progress && FixtureDNSReceipt.decode($0.body) == .answered(nonce: FixtureCheckQuestion.nonce) } ?? false
+        switch BoundCheckPlan.answering(ends, isReceipted: isReceipted, seen: seen, server: server, tunnel: 0) {
+        case .passed: report(name, "measured", "answered-check-passed-and-was-seen-only-in-its-own-tunnel")
+        case .notProven: throw inconclusive(isReceipted ? "answered-not-proven" : "answered-gateway-sent-no-answer")
+        case .failed:
+            report(name, "fail", "answered-product-did-not-pass")
+            throw RouteSliceMultiFailure.report
+        }
+    }
     /// Checks and plain sockets that wait for an answer, each seen on its way.
     func begin(_ step: String, _ destination: [UInt8]) throws {
         plan.allow(destination, only: 0)
@@ -581,6 +632,7 @@ func rootRouteSliceBoundCheck(
 
     try use("own-a", slot: a, tunnel: 0, behindA(11), isRouted: true)
     try use("own-b", slot: b, tunnel: 1, [203, 0, 113, 11], isRouted: true)
+    try requireAnswered()
     try use("other-vpn", slot: b, tunnel: 1, behindA(12), isRouted: false)
     try use("no-vpn", slot: a, tunnel: 0, BoundCheckPlan.outside, isRouted: false)
 

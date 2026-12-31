@@ -102,6 +102,22 @@ struct LiveDNSResponderTests {
         #expect(LiveDNSResponder.answer(query.packet(), client: [198, 51, 100, 10], dns: slotB.dns!) == .ignored(.name))
     }
 
+    @Test("a check's question with a known label behind the receipt is answered at its own server; without the receipt, or for another server, it is not")
+    func aCheckQuestionIsAnswered() {
+        let dns = LiveSlotDNS(server: "198.51.100.20", domain: "zeo-bound-check-query-198-51-100-20.example.test", answer: "192.0.2.65")
+        var query = Query()
+        query.destination = [198, 51, 100, 20]
+        query.name = "n0053005300530053." + dns.domain
+        guard case .answered(let reply, let nonce) = LiveDNSResponder.answer(query.packet(), client: clientA, dns: dns)
+        else { Issue.record("not answered"); return }
+        #expect(nonce == "n0053005300530053" && Array(reply.suffix(4)) == [192, 0, 2, 65])
+        query.name = dns.domain
+        #expect(LiveDNSResponder.answer(query.packet(), client: clientA, dns: dns) == .ignored(.name))
+        query.name = "zeo-bound-check-query-198-51-100-11.example.test"
+        query.destination = [198, 51, 100, 11]
+        #expect(LiveDNSResponder.answer(query.packet(), client: clientA, dns: dns) == .ignored(.destination))
+    }
+
     @Test func everyOtherPacketIsIgnoredWithItsReason() {
         let good = Query().packet()
         var cases: [(String, [UInt8], LiveDNSResponder.Ignored)] = []
