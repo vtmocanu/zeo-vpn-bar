@@ -2,6 +2,7 @@ import Darwin
 import EngineRunnerProtocol
 import Foundation
 import RunnerTrust
+import TestFolders
 import Testing
 @testable import ZeoVPNHelperCore
 
@@ -21,7 +22,7 @@ private final class SignedRunners: Sendable {
     let identity: RunnerCodeIdentity
 
     private init() throws {
-        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-generations-\(UUID().uuidString.lowercased())")
+        let temporary = TestFolders.run.appendingPathComponent("zeo-generations-\(UUID().uuidString.lowercased())")
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: false)
         guard let resolved = realpath(temporary.path, nil) else { throw LeaseFileSystemError(code: errno) }
         directory = String(cString: resolved)
@@ -54,6 +55,8 @@ private final class SignedRunners: Sendable {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: tool)
         task.arguments = arguments
+        // clang leaves an empty folder there for each build for two architectures.
+        task.environment = ProcessInfo.processInfo.environment.merging(["TMPDIR": TestFolders.run.path]) { $1 }
         let output = Pipe()
         task.standardOutput = output
         task.standardError = output
@@ -83,7 +86,7 @@ private final class GenerationSandbox: @unchecked Sendable {
 
     init() throws {
         runners = try SignedRunners.shared.get()
-        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-stage-\(UUID().uuidString.lowercased())")
+        let temporary = TestFolders.run.appendingPathComponent("zeo-stage-\(UUID().uuidString.lowercased())")
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: false)
         guard let resolved = realpath(temporary.path, nil) else { throw LeaseFileSystemError(code: errno) }
         base = String(cString: resolved)

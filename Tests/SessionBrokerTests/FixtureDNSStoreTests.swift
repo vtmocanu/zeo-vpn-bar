@@ -3,6 +3,7 @@ import Darwin
 import FixtureDNSRecord
 import FixtureRecordFileCases
 import Foundation
+import TestFolders
 import Testing
 @testable import SessionBrokerRuntime
 
@@ -17,7 +18,7 @@ private struct Root {
     let path: String
 
     init() throws {
-        var template = Array((NSTemporaryDirectory() + "fixture-store-XXXXXX").utf8CString)
+        var template = Array((TestFolders.run.path + "/fixture-store-XXXXXX").utf8CString)
         guard let made = mkdtemp(&template) else { throw RootFailure() }
         path = String(cString: made)
         #expect(chmod(path, 0o700) == 0)

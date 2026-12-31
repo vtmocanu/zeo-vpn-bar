@@ -7,7 +7,7 @@ struct FieldErrorText: View {
     var body: some View {
         if let error {
             Text(verbatim: error.text)
-                .foregroundStyle(.red)
+                .foregroundStyle(StatusColor.bad)
                 .font(.caption)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -44,7 +44,7 @@ struct EditorNote: View {
     var body: some View {
         Text(verbatim: text)
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(StatusColor.quiet)
             .fixedSize(horizontal: false, vertical: true)
     }
 }

@@ -19,6 +19,7 @@ struct GatewayChallengeView: View {
     @State private var selections: [GatewayAuthFieldName: UInt8] = [:]
     @State private var submitting = false
     @State private var message: String?
+    @FocusState private var focus: GatewayAuthFieldName?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -28,11 +29,11 @@ struct GatewayChallengeView: View {
                 .font(.headline)
             if let text = form.message { gatewayText(text) }
             if let text = form.banner { gatewayText(text) }
-            if let text = form.error { gatewayText(text).foregroundStyle(.red) }
+            if let text = form.error { gatewayText(text).foregroundStyle(StatusColor.bad) }
             ForEach(form.fields, id: \.name) { field in
                 fieldEntry(field)
             }
-            if let message { Text(verbatim: message).foregroundStyle(.red) }
+            if let message { Text(verbatim: message).foregroundStyle(StatusColor.bad) }
             HStack {
                 Button("Submit", action: submit)
                     .disabled(submitting)
@@ -46,6 +47,7 @@ struct GatewayChallengeView: View {
                 }
             }
         }
+        .onAppear { focus = Self.emptyField(of: form, entries: [:]) }
         .onDisappear { clearEntries() }
     }
 
@@ -59,9 +61,13 @@ struct GatewayChallengeView: View {
         switch field.kind {
         case .text:
             TextField(text: binding(for: field.name)) { gatewayText(field.displayLabel) }
+                .focused($focus, equals: field.name)
+                .onSubmit(returnPressed)
                 .accessibilityLabel(Text(verbatim: field.displayLabel.value))
         case .password:
             SecureField(text: binding(for: field.name)) { gatewayText(field.displayLabel) }
+                .focused($focus, equals: field.name)
+                .onSubmit(returnPressed)
                 .accessibilityLabel(Text(verbatim: field.displayLabel.value))
         case .select(let options):
             Picker(selection: Binding(
@@ -80,6 +86,20 @@ struct GatewayChallengeView: View {
 
     private func binding(for name: GatewayAuthFieldName) -> Binding<String> {
         Binding(get: { entries[name, default: ""] }, set: { entries[name] = $0 })
+    }
+
+    /// The first field to type in that is still empty.
+    static func emptyField(of form: GatewayChallengeDisplay, entries: [GatewayAuthFieldName: String]) -> GatewayAuthFieldName? {
+        form.fields.first { field in
+            if case .select = field.kind { return false }
+            return entries[field.name, default: ""].isEmpty
+        }?.name
+    }
+
+    /// Return goes to the next empty field. It never sends: the answers include
+    /// what is chosen in the lists, and typed ones survive a lock of the screen.
+    private func returnPressed() {
+        if let empty = Self.emptyField(of: form, entries: entries) { focus = empty }
     }
 
     private func submit() {

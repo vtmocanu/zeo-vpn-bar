@@ -32,7 +32,7 @@ struct LeftOutRoutesSection: View {
             FieldErrorText(error: editor.fieldErrors[.leftOutRoutes])
             ForEach(display.warnings, id: \.self) { warning in
                 Label { Text(verbatim: warning) } icon: { Image(systemName: "exclamationmark.triangle") }
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(StatusColor.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if editor.routesNeedNewConnection { EditorNote("Disconnect and connect again to apply changes.") }

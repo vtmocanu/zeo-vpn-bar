@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import SessionBrokerCore
 @testable import SessionBrokerRuntime
+import TestFolders
 import Testing
 import XPC
 
@@ -677,7 +678,7 @@ final class FakeQuiescenceSources: QuiescenceSources, @unchecked Sendable {
 
     @Test func extensionDiscoveryFailsClosedOnAnythingUnreadable() throws {
         let manager = FileManager.default
-        let root = manager.temporaryDirectory.path + "/zeo-appex-" + UUID().uuidString
+        let root = TestFolders.run.path + "/zeo-appex-" + UUID().uuidString
         defer { _ = chmod(root + "/B.app/Contents/PlugIns", 0o755); try? manager.removeItem(atPath: root) }
         func add(_ app: String, _ name: String, _ info: Data) throws -> String {
             let path = "\(root)/\(app).app/Contents/PlugIns/\(name).appex"
@@ -837,7 +838,7 @@ final class FakeQuiescenceSources: QuiescenceSources, @unchecked Sendable {
     }
 
     @Test func aProcessWhoseExecutableIsGoneIsStillIdentified() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("quiescence-\(UUID().uuidString)")
+        let directory = TestFolders.run.appendingPathComponent("quiescence-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
         let copy = directory.appendingPathComponent("example-agent")
@@ -850,7 +851,14 @@ final class FakeQuiescenceSources: QuiescenceSources, @unchecked Sendable {
         process.executableURL = copy
         process.arguments = ["60"]
         try process.run()
-        defer { process.terminate(); process.waitUntilExit() }
+        // Not `waitUntilExit`: this test goes on after a sleep, maybe on another
+        // thread than the one that launched the child, and that wait has no limit.
+        defer {
+            process.terminate()
+            let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+            while process.isRunning, ContinuousClock.now < deadline { usleep(10_000) }
+            #expect(!process.isRunning, "the child did not end")
+        }
         // Started for good (its image loaded) before the file goes.
         try await Task.sleep(for: .milliseconds(500))
         #expect(process.isRunning)
@@ -988,7 +996,7 @@ struct FilteredQuiescence: QuiescenceChecking {
     }
 
     @Test func refusesASymlinkOrAUserOwnedFile() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        let directory = TestFolders.run.appendingPathComponent(UUID().uuidString).path
         try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(atPath: directory) }
         let file = directory + "/store.plist"

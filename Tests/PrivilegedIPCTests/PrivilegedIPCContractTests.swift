@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import TestFolders
 import Testing
 import VPNCore
 @testable import PrivilegedIPC
@@ -368,7 +369,7 @@ func helperRequirementKeepsItsFixedIdentifier() {
 @Test
 func bundleRequirementLoaderUsesValidatedInfoValues() throws {
     let fixtureTeamID = "ABCDE12345"
-    let bundleURL = FileManager.default.temporaryDirectory
+    let bundleURL = TestFolders.run
         .appendingPathComponent(UUID().uuidString)
         .appendingPathExtension("bundle")
     let contentsURL = bundleURL.appendingPathComponent("Contents")

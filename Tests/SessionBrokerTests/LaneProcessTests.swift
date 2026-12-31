@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import SessionBrokerCore
 @testable import SessionBrokerRuntime
+import TestFolders
 import Testing
 
 /// Runs a blocking call on a dedicated thread, so no Swift concurrency pool
@@ -33,7 +34,7 @@ final class StubDirectory {
     let work: URL
 
     init() throws {
-        root = FileManager.default.temporaryDirectory.appendingPathComponent("broker-lane-\(UUID().uuidString)")
+        root = TestFolders.run.appendingPathComponent("broker-lane-\(UUID().uuidString)")
         work = root.appendingPathComponent("work")
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
     }

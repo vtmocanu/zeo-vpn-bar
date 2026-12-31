@@ -134,7 +134,7 @@ struct ProfileEditorView: View {
                     .font(.title2.bold())
                     .accessibilityAddTraits(.isHeader)
                 Text(verbatim: subtitle)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StatusColor.quiet)
             }
             HStack(spacing: 22) {
                 ForEach(editor.tabs, id: \.self) { item in tabButton(item) }
@@ -285,11 +285,11 @@ struct ProfileEditorView: View {
                 if let summary = editor.fieldErrorSummary {
                     Text(verbatim: summary)
                         .fontWeight(.medium)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(StatusColor.bad)
                 }
                 if let message = editor.formMessage {
                     Text(verbatim: message.text)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(StatusColor.bad)
                 }
                 if editor.isLookingAtServer {
                     HStack(spacing: 8) {
@@ -385,7 +385,7 @@ struct ServerListSection: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Image(systemName: "line.3.horizontal")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StatusColor.quiet)
                     .draggable(editor.endpointDragPayload(row: index))
                     .accessibilityHidden(true)
                 Text(verbatim: index == 0 ? "First" : "Backup")

@@ -14,7 +14,7 @@ struct LoginItemRow: View {
                 if let note = display.note {
                     Text(verbatim: note)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(StatusColor.quiet)
                 }
                 if let problem = display.problem {
                     Text(verbatim: problem)

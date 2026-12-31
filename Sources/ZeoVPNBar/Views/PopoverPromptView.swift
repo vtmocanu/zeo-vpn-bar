@@ -51,7 +51,7 @@ struct PopoverPromptView: View {
             VStack(alignment: .leading, spacing: 14) {
                 Label("Asked by Zeo VPN Bar on this Mac", systemImage: "lock")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StatusColor.quiet)
                 // Outside the part that scrolls: a long list of servers could
                 // move the same words above a field out of sight.
                 if serverChanged {
@@ -80,7 +80,7 @@ struct PopoverPromptView: View {
             Divider()
             Text("Closing the popover empties the fields. You can open the request again while the connection is waiting.")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(StatusColor.quiet)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
@@ -132,7 +132,7 @@ struct PopoverPromptView: View {
                     if let explanation = explanations[slot.id] {
                         Text(verbatim: explanation)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(StatusColor.quiet)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     SecureField(text: binding(for: slot.id), prompt: nil) {

@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import LiveFixtureGateway
 import OpenConnectRunnerTestSupport
+import TestFolders
 import Testing
 
 /// Real monotonic time plus an offset a test can move forward.
@@ -30,7 +31,7 @@ final class EventLog: @unchecked Sendable {
 final class TemporaryStateDirectory: @unchecked Sendable {
     let url: URL
     init() throws {
-        url = FileManager.default.temporaryDirectory.appendingPathComponent("live-fixture-\(UUID().uuidString)")
+        url = TestFolders.run.appendingPathComponent("live-fixture-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false,
             attributes: [.posixPermissions: NSNumber(value: 0o700)])
     }

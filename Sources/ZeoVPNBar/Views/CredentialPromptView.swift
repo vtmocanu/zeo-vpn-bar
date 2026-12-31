@@ -18,6 +18,10 @@ struct CredentialPromptView: View {
     let attemptID: AttemptID
     @State private var session: PromptSession
     @State private var window: PromptWindow
+    @FocusState private var focus: CredentialSlotID?
+    /// The field with the cursor; nil once the user has left it for something
+    /// else. A field that was sent and went away still counts.
+    @State private var typingIn: CredentialSlotID?
 
     init(model: AppModel, profileID: ProfileID, attemptID: AttemptID) {
         self.model = model
@@ -40,11 +44,12 @@ struct CredentialPromptView: View {
                     ForEach(slots, id: \.id.rawValue) { slot in
                         if let explanation = model.promptExplanation(profileID, of: attemptID, slot) {
                             Text(verbatim: explanation)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(StatusColor.quiet)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         SecretSlotEntryView(model: model, session: session, promptKey: key, slot: slot,
-                                            displayed: Set(slots.map(\.id)), remembers: model.remembersByDefault(attemptID, slot))
+                                            displayed: Set(slots.map(\.id)), remembers: model.remembersByDefault(attemptID, slot),
+                                            focus: $focus)
                     }
                 }
                 // Emptying makes new fields: nothing of the old ones is kept.
@@ -54,12 +59,22 @@ struct CredentialPromptView: View {
             }
         }
         .background(PromptWindowReader(window: window))
+        // Only here: fields that were emptied do not take the cursor again.
         .onAppear {
             session.show(.credentials(profileID, attemptID))
             model.watch(session)
+            focus = shownSlots.first
+        }
+        .onChange(of: focus) { _, now in
+            if now != nil || typingIn.map(shownSlots.contains) == true { typingIn = now }
+        }
+        .onChange(of: shownSlots) { _, left in
+            if let typingIn, !left.contains(typingIn) { focus = left.first }
         }
         .onDisappear { session.show(nil) }
     }
+
+    private var shownSlots: [CredentialSlotID] { model.promptedSlots(profileID, of: attemptID).map(\.id) }
 }
 
 private func refusalText(_ message: UIMessage) -> some View {
@@ -75,17 +90,19 @@ struct SecretSlotEntryView: View {
     let slot: CredentialSlotDescriptor
     /// Every slot the prompt shows together with this one.
     let displayed: Set<CredentialSlotID>
+    private let focus: FocusState<CredentialSlotID?>.Binding
     /// View-local; never stored in a model.
     @State private var entry = ""
     @State private var remember: Bool
 
     init(model: AppModel, session: PromptSession, promptKey: PromptSession.Key, slot: CredentialSlotDescriptor,
-         displayed: Set<CredentialSlotID>, remembers: Bool) {
+         displayed: Set<CredentialSlotID>, remembers: Bool, focus: FocusState<CredentialSlotID?>.Binding) {
         self.model = model
         self.session = session
         self.promptKey = promptKey
         self.slot = slot
         self.displayed = displayed
+        self.focus = focus
         _remember = State(initialValue: remembers)
     }
 
@@ -95,17 +112,25 @@ struct SecretSlotEntryView: View {
                 SecureField(text: $entry) {
                     Text(verbatim: DisplayText.sanitize(slot.label))
                 }
+                .focused(focus, equals: slot.id)
+                .onSubmit(submit)
                 if slot.persistencePolicy == .allowed {
                     Toggle("Remember", isOn: $remember)
                 }
-                Button("Submit") {
-                    model.submitTyped(&entry, for: slot, remember: remember, displayed: displayed, from: promptKey, in: session)
-                }
-                    .disabled(entry.isEmpty || session.isSubmitting)
+                Button("Submit", action: submit)
+                    .disabled(!canSubmit)
             }
             if let refusal = session.result.slots[slot.id] { refusalText(refusal) }
         }
         .onDisappear { SecretEntry.clear(&entry) }
+    }
+
+    private var canSubmit: Bool { !entry.isEmpty && !session.isSubmitting }
+
+    /// Return in an empty field does nothing, like the button.
+    private func submit() {
+        guard canSubmit else { return }
+        model.submitTyped(&entry, for: slot, remember: remember, displayed: displayed, from: promptKey, in: session)
     }
 }
 

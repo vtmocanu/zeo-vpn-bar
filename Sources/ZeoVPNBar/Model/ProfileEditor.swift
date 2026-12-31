@@ -47,6 +47,8 @@ struct OpenEditor {
 final class ProfileEditor {
     /// Becomes an edit once a new profile was saved while the editor stays open.
     private(set) var mode: ProfileEditorMode
+    /// The ID a new profile gets, the same for every try to save it.
+    private let newID = ProfileID()
     /// Names the profile as it was opened, ready to show.
     private(set) var title: String
     var draft: ProfileDraft
@@ -764,7 +766,7 @@ final class ProfileEditor {
         // The import may have changed the certificate, nothing else.
         var saved = approvedDraft ?? draft
         saved.openConnect?.clientIdentityID = draft.openConnect?.clientIdentityID
-        switch await model.save(saved, mode: mode, expecting: looks ? openedProfile : nil, onStored: { stored = $0 }) {
+        switch await model.save(saved, mode: mode, newID: newID, expecting: looks ? openedProfile : nil, onStored: { stored = $0 }) {
         case .saved:
             draft = saved
             if draft.backend == .openConnect { hasHadPins = true }

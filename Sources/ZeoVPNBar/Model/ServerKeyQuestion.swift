@@ -15,7 +15,9 @@ struct ServerKeyQuestion: Equatable, Identifiable, Sendable {
     let report: ServerKeyReport
     let purpose: Purpose
 
-    static let maximumNameCharacters = 200
+    /// Only for the layout: longer names would push the buttons off a small
+    /// screen. The pin below them is always whole.
+    static let maximumNameCharacters = 100
     static let title = "Trust this server?"
     static let comparedLabel = "I compared this pin with my IT team or another trusted source"
     static let sharedKeyNote = "Other servers and services that use the same key can also receive your sign-in, "
@@ -42,6 +44,8 @@ struct ServerKeyQuestion: Equatable, Identifiable, Sendable {
     var opinion: String {
         let host = DisplayText.sanitize(report.endpoint.host)
         return switch report.opinion {
+        case .trusted where report.needsAddedTrust:
+            "macOS trusts this certificate for \(host), but only because of an issuer or certificate that was added to this Mac."
         case .trusted: "macOS trusts this certificate for \(host)."
         case .notTrusted: "macOS does not trust this certificate for \(host)."
         case .notChecked: "macOS could not check this certificate for \(host)."

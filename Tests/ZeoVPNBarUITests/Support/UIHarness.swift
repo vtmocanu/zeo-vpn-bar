@@ -5,6 +5,7 @@ import Foundation
 import OpenConnectEngine
 import PrivilegedIPC
 import ProfileStore
+import TestFolders
 import Testing
 import VPNCore
 import VPNRuntime
@@ -38,7 +39,7 @@ enum UIFixtures {
     }
 
     static func makeBase() -> URL {
-        let base = FileManager.default.temporaryDirectory
+        let base = TestFolders.run
             .appendingPathComponent("zeovpnbar-ui-tests-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         return base

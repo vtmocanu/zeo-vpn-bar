@@ -2,6 +2,7 @@ import Darwin
 @testable import DNSPilotAdminCore
 import FixtureDNSRecord
 import Foundation
+import TestFolders
 import Testing
 import VPNCore
 
@@ -13,7 +14,7 @@ private let profileA = "6f9619ff-8b86-4011-b42d-00c04fc964ff", profileB = "6f961
 private let profileC = "6f9619ff-8b86-4011-b42d-00c04fc964fd"
 
 private final class Sandbox {
-    let root = NSTemporaryDirectory() + "zeo-pilot-\(UUID().uuidString)"
+    let root = TestFolders.run.path + "/zeo-pilot-\(UUID().uuidString)"
     var output: [String] = []
     var answers: [String?] = []
     var onAsk: (() -> Void)?

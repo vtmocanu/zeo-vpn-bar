@@ -2,6 +2,7 @@ import CredentialStore
 import CredentialStoreTestSupport
 import Foundation
 import ProfileStore
+import TestFolders
 import VPNCore
 import VPNRuntime
 
@@ -100,7 +101,7 @@ extension Acceptance {
             timeouts: RuntimeTimeouts = .default,
             beforeLoad: (URL) throws -> Void = { _ in }
         ) async throws -> World {
-            let base = FileManager.default.temporaryDirectory
+            let base = TestFolders.run
                 .appendingPathComponent("vpnruntime-acceptance-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
             let paths = ProfileStorePaths(baseDirectory: base)

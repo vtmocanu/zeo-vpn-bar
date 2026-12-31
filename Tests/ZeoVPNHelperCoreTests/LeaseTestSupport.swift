@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import PrivilegedIPC
 import PrivilegedIPCCodec
+import TestFolders
 import Testing
 import VPNCore
 @testable import ZeoVPNHelperCore
@@ -256,7 +257,7 @@ final class LeaseStoreSandbox {
 
     init(random: CapabilityRandomSource = SequenceRandomSource()) throws {
         self.random = random
-        let temporary = FileManager.default.temporaryDirectory
+        let temporary = TestFolders.run
             .appendingPathComponent("zeo-lease-\(UUID().uuidString.lowercased())")
         try FileManager.default.createDirectory(
             at: temporary,

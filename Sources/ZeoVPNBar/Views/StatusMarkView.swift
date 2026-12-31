@@ -3,14 +3,24 @@ import SwiftUI
 
 /// Colours that keep small text readable on light and dark backgrounds.
 enum StatusColor {
-    static let good = adaptive(light: 0x1A7F45, dark: 0x4CC47C)
+    static let good = adaptive(light: 0x166B3A, dark: 0x4CC47C)
     static let warning = adaptive(light: 0x8A4A00, dark: 0xF0AD4E)
     static let bad = adaptive(light: 0xB3261E, dark: 0xFF7B72)
     static let working = adaptive(light: 0x0B63CE, dark: 0x6CB2FF)
+    /// For notes and captions: the system's grey is too pale at their size.
+    static let quiet = adaptive(light: 0x636368, dark: 0xA9A9AE, highContrastLight: 0x3F3F44, highContrastDark: 0xD2D2D7)
 
-    private static func adaptive(light: Int, dark: Int) -> Color {
+    /// The other two are for "Increase contrast".
+    private static func adaptive(light: Int, dark: Int, highContrastLight: Int? = nil, highContrastDark: Int? = nil) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
-            let value = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            let value = switch appearance.bestMatch(from: [
+                .aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua,
+            ]) {
+            case .darkAqua: dark
+            case .accessibilityHighContrastAqua: highContrastLight ?? light
+            case .accessibilityHighContrastDarkAqua: highContrastDark ?? dark
+            default: light
+            }
             return NSColor(
                 srgbRed: CGFloat(value >> 16 & 0xFF) / 255,
                 green: CGFloat(value >> 8 & 0xFF) / 255,
@@ -24,7 +34,7 @@ enum StatusColor {
 extension ProfileStatusDisplay.Mark {
     var color: Color {
         switch self {
-        case .off: return .secondary
+        case .off: return StatusColor.quiet
         case .working: return StatusColor.working
         case .needsUser: return StatusColor.warning
         case .connected, .recovering: return StatusColor.good
