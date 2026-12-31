@@ -135,6 +135,8 @@ tasks:
         set -eu
         server="$(Packages/OpenVPNRunner/TestServer/build.sh)"
         ZEO_OPENVPN_TEST_SERVER="$server" swift test --package-path Packages/OpenVPNRunner
+      - swift build --package-path Packages/OpenVPNRunner --product OpenVPNRunner
+      - Scripts/check-openvpn-runner.sh Packages/OpenVPNRunner/.build/debug/OpenVPNRunner
 
   test:
     desc: Run the unit tests
