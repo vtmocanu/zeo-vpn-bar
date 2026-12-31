@@ -374,15 +374,20 @@ diff -r "$repository_root/ThirdParty/licenses" "$bundled_licenses/licenses" >/de
 # library or the OpenSSL that only its runner links. First, nothing the app is
 # built from may name them: the root package, the project and its settings.
 stack_names='\.deps/openvpn|zeo-vpn-bar/openvpn|OpenVPNRunner|COpenVPN|openvpn3client'
+openssl_names='lib(ssl|crypto)([.0-9]*)\.(a|dylib|tbd)|-l ?"?(ssl|crypto)([^a-z]|$)|linkedLibrary\("(ssl|crypto)"'
 grep -qE "$stack_names" "$repository_root/Packages/OpenVPNRunner/Package.swift" \
     || fail 'the search for the OpenVPN stack does not find it in its own package'
 status=0
-grep -nE "$stack_names" "$repository_root/Package.swift" "$repository_root/ZeoVPNBar.xcodeproj/project.pbxproj" \
+grep -nE "$stack_names|$openssl_names" "$repository_root/Package.swift" "$repository_root/ZeoVPNBar.xcodeproj/project.pbxproj" \
     "$repository_root"/Configurations/*.xcconfig >&2 || status=$?
 [[ "$status" -eq 1 ]] || fail 'the app is built with a part of the unfinished OpenVPN engine, or its settings cannot be read'
 for binary in "$app_executable" "$helper" "$runner" "$cli"; do
-    libraries="$(otool -L "$binary")" || fail "the libraries of $binary cannot be read"
-    ! grep -iE 'libssl|libcrypto|openvpn' <<<"$libraries" >&2 || fail "$binary loads a library of the OpenVPN engine"
+    for arch in arm64 x86_64; do
+        # Only the indented lines are libraries; the first line is the program's path.
+        libraries="$(otool -arch "$arch" -L "$binary" | sed -n 's/^[[:space:]]\{1,\}//p')" || fail "the libraries of $binary cannot be read"
+        grep -qF '/usr/lib/libSystem' <<<"$libraries" || fail "the $arch libraries of $binary cannot be read"
+        ! grep -iE 'libssl|libcrypto|openvpn' <<<"$libraries" >&2 || fail "$binary loads a library of the OpenVPN engine"
+    done
 done
 # Second, two texts that name the library and its OpenSSL. This finds a whole
 # copy, not every part of one: Scripts/build-openvpn.sh proves on every build of
