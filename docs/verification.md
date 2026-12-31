@@ -806,7 +806,7 @@ prompt and what is typed, and Return must send nothing. All need Accessibility, 
 bar icon, and use the exit statuses above. Neither touches the installed app, the
 Keychain, the helper or a network.
 
-`--examples-check [FOLDER]` needs a build with routes. It starts two stand-ins with the
+`--examples-check [FOLDER]` starts two stand-ins with the
 demo mode's invented VPNs and checks. In one without a VPN it opens a check form above
 the sheet with the checks, types a host, and presses ⌘Q: the question must appear once,
 in the form; Escape and Return must keep the form with its text and the cursor, a second

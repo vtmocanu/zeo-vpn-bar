@@ -2,7 +2,7 @@
 
 After you connect a VPN, Zeo can say "Names wait for your approval". This page explains the question and helps you answer it. You do not need to know anything about networks.
 
-Zeo asks only in a [build with routes](build-it-yourself.md#4-build). Other builds never use a VPN's names. This window has not been used with a real VPN yet.
+Until you approve them, Zeo does not use a VPN's names. This window has not been used with a real VPN yet.
 
 ## What Zeo asks
 

@@ -108,7 +108,7 @@ The status card on a failed profile's page gives the cause and a next step:
 - **Waiting for the Keychain.** Unlock this Mac and choose Try again. It does not mean that the saved credential is wrong.
 - **Can't connect yet**, or an engine that is not installed: the card gives the reason instead of a Connect button.
 
-In a build with routes, the VPN's page also says why a route or name is not in use:
+The VPN's page also says why a route or name is not in use:
 
 - **would capture the gateway, a resolver or this Mac's router.** Traffic to the VPN's own server, to a DNS server of this Mac or to its router would have gone into the VPN, and the helper found no route that keeps it outside. It left that range out; the other ranges work. See which route leads there now with `route -n get` and the address. The usual causes are another VPN or a script that added routes: disconnect or stop it, then connect again.
 - **the local networks, the routing table or the system resolvers could not be read**, or **the network changed** while the routes were set: no routes were applied. Connect again once the network is stable.
@@ -133,10 +133,9 @@ wrong password. Get a new certificate from its issuer and choose **Replace…**
 in the profile editor. "Details not available" on the certificate card means
 that the app does not know the date; choose **Show details** there.
 
-Connection details separate the applied host addresses/MTU from received
-routes, DNS and domains. **Received, not applied** does not establish that VPN
-destinations are routed or names resolve through the tunnel. Diagnostics are
-bounded to the current attempt and clear when it ends; they contain fixed
+Connection details show the applied host addresses and MTU apart from what the
+VPN server sent. The two cards on the VPN's page say how many routes and names
+are in use, and what was left out and why. Diagnostics are bounded to the current attempt and clear when it ends; they contain fixed
 engine messages, not gateway credentials or raw response bodies. The
 [verification guide](verification.md) records measured results and pending
 root, real-gateway and accessibility checks.
@@ -147,7 +146,7 @@ macOS asks before an app may contact devices on your local network. Without that
 
 ## A check of a VPN is skipped
 
-The row says why. "This VPN's tunnel is not ready" passes when the VPN has reconnected. "This version of the app sends no traffic through a VPN" stays: a normal build connects, but has no routes through the tunnel yet. "This VPN has no route to the address" means that the VPN's gateway did not send a route for it, that you switched the route off, or that another connected VPN holds it. "In a local network that this VPN leaves out" means that this Mac is in a network with the same addresses. The check runs again when the Mac has left that network.
+The row says why. "This VPN's tunnel is not ready" passes when the VPN has reconnected. "This VPN has no route to the address" means that the VPN's gateway did not send a route for it, that you switched the route off, or that another connected VPN holds it. "In a local network that this VPN leaves out" means that this Mac is in a network with the same addresses. The check runs again when the Mac has left that network.
 
 ## The checks file is damaged
 

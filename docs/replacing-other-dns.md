@@ -2,7 +2,7 @@
 
 Many people reach the names of a VPN with their own setup: a DNS forwarder on the Mac, files in `/etc/resolver`, or a script that rewrites the DNS settings after each connect. Zeo VPN Bar can take over that work for its own VPNs. This guide moves you from the one to the other, and back.
 
-**This needs a build with routes and names switched on.** Other builds only show what the VPN's gateway sent and apply none of it. The connection details then say "Received, not applied". Do not remove your own setup in that case.
+**This needs a build that includes the helper, and your approval of the VPN's names.** A build without the helper cannot connect. Do not remove your own setup before the names work through Zeo.
 
 The examples use `office.example` for a VPN's name, `192.0.2.53` for its DNS server and `203.0.113.0/24` for its range. Use your own values.
 
