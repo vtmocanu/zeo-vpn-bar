@@ -106,7 +106,8 @@ final class EngineSupervisor: @unchecked Sendable {
         }
         // Read before the handoff consumes the request.
         var dnsSubject: SupervisedEngine.DNSSubject?
-        if let endpoint = request.connectURL.endpoint, let gateways = request.gateways {
+        if let endpoint = request.connectURL.endpoint, let gateways = request.gateways,
+           let alone = ProfileGateways(endpoints: [endpoint], keys: [request.serverPin]) {
             #if ZEOVPN_ROUTE_SLICE
             let isNarrowed = !routeSlice || connection.uid.map { uid in
                 decisions.withLock { ledger.narrowDNSApproval(uid: uid, profileID: profileID, to: gateways) }
@@ -114,7 +115,9 @@ final class EngineSupervisor: @unchecked Sendable {
             #else
             let isNarrowed = true
             #endif
-            dnsSubject = .init(endpoint: endpoint, pin: request.serverPin, gateways: gateways, approvalsAreNarrowed: isNarrowed)
+            let isListed = gateways.covers(endpoint, request.serverPin)
+            dnsSubject = .init(endpoint: endpoint, pin: request.serverPin, gateways: isListed ? gateways : alone, isUnlisted: !isListed,
+                               approvalsAreNarrowed: isNarrowed)
         }
         let leftOutRoutes = request.excludedRoutes, addedRoutes = request.includedRoutes, addedDomains = request.extraDomains
         let ownDNSServers = request.dnsServers
@@ -1796,7 +1799,7 @@ final class EngineSupervisor: @unchecked Sendable {
             // app also asks while an administrator's grant still covers it.
             let isMissing = bound?.unapprovedDomains.isEmpty != true
             if bound == nil || bound?.isPilot == true {
-                engine.recordDNSProposal(WaitingDNSProposal(subject: wanted, gateways: subject.gateways, uid: uid, leaseID: leaseID, attemptID: attemptID,
+                engine.recordDNSProposal(WaitingDNSProposal(subject: wanted, gateways: subject.gateways, isUnlisted: subject.isUnlisted, uid: uid, leaseID: leaseID, attemptID: attemptID,
                                                             isAnswered: !isMissing && bound?.expiresAt == nil, at: environment.now()))
             }
             // For the administrator's command, where its folder exists.

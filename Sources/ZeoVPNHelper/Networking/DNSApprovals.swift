@@ -86,11 +86,11 @@ struct DNSApprovals: Equatable, Sendable {
     /// The user's record with a yes to `waiting`. Nil when it cannot be made;
     /// `isFull` when only the room is missing.
     func adding(_ waiting: WaitingDNSProposal, profileID: ProfileID, at time: Int64) -> (approval: DNSApproval?, isFull: Bool) {
-        guard user != .unreadable, let yes = DNSApproval.Yes(waiting.subject, gateways: waiting.gateways, approvedAt: time) else { return (nil, false) }
+        guard user != .unreadable, let yes = DNSApproval.Yes(waiting.subject, gateways: waiting.gateways, isUnlisted: waiting.isUnlisted, approvedAt: time) else { return (nil, false) }
         let earlier: DNSApproval? = if case .decided(let approval) = user { approval }
             else { DNSApproval(uid: waiting.uid, profileID: profileID, decidedAt: time, decision: .approved([])) }
         guard let earlier else { return (nil, false) }
-        let next = earlier.adding(yes, for: waiting.subject)
+        let next = earlier.adding(yes)
         return (next, next == nil)
     }
 
@@ -120,6 +120,8 @@ struct WaitingDNSProposal: Sendable {
     let subject: DNSPilotSubject
     /// The servers and keys that the yes will be for.
     let gateways: ProfileGateways
+    /// `gateways` is one port that the profile does not list.
+    let isUnlisted: Bool
     let uid: UInt32
     private let context: String
     private(set) var digest: DNSProposalDigest
@@ -127,12 +129,12 @@ struct WaitingDNSProposal: Sendable {
     var isAnswered: Bool
     private var lastRead: ContinuousClock.Instant
 
-    init?(subject: DNSPilotSubject, gateways: ProfileGateways, uid: UInt32, leaseID: LeaseID, attemptID: AttemptID, isAnswered: Bool, at now: ContinuousClock.Instant) {
+    init?(subject: DNSPilotSubject, gateways: ProfileGateways, isUnlisted: Bool, uid: UInt32, leaseID: LeaseID, attemptID: AttemptID, isAnswered: Bool, at now: ContinuousClock.Instant) {
         // Every part has a fixed alphabet without the separators.
         let context = "\(uid)|\(leaseID.rawValue)|\(attemptID.rawValue)|"
             + gateways.endpoints.map { "\($0.host) \($0.port)" }.joined(separator: ",") + "|" + gateways.keys.map(\.rawValue).joined(separator: ",") + "|"
         guard uid != 0, let digest = Self.makeDigest(context, subject) else { return nil }
-        self.subject = subject; self.gateways = gateways; self.uid = uid; self.context = context; self.digest = digest; self.isAnswered = isAnswered
+        self.subject = subject; self.gateways = gateways; self.isUnlisted = isUnlisted; self.uid = uid; self.context = context; self.digest = digest; self.isAnswered = isAnswered
         lastRead = now
     }
 

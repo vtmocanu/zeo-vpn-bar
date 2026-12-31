@@ -62,8 +62,10 @@ final class SupervisedEngine: @unchecked Sendable {
     struct DNSSubject: Equatable, Sendable {
         let endpoint: VPNEndpoint
         let pin: ServerPin
-        /// What an approval in the app is for: all that the profile lists.
+        /// What an approval in the app is for: all that the profile lists, or
+        /// this connection alone when it is on a port that is not listed.
         let gateways: ProfileGateways
+        let isUnlisted: Bool
         /// Kept approvals hold for no server or key that the profile no
         /// longer lists. Without that proof none counts.
         let approvalsAreNarrowed: Bool

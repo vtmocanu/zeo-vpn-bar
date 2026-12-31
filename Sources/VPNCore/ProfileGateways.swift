@@ -16,6 +16,12 @@ public struct ProfileGateways: Equatable, Sendable {
 
     public func covers(_ endpoint: VPNEndpoint, _ key: ServerPin) -> Bool { endpoints.contains(endpoint) && keys.contains(key) }
 
+    /// Whether a connection can be the profile's: a gateway can send a client
+    /// on to another port of a listed host, but never to another host or key.
+    public func admits(_ endpoint: VPNEndpoint, _ key: ServerPin) -> Bool {
+        keys.contains(key) && endpoints.contains { $0.host == endpoint.host }
+    }
+
     /// Only what `current` still has. Nil when no server or no key is left.
     public func narrowed(to current: ProfileGateways) -> ProfileGateways? {
         ProfileGateways(endpoints: endpoints.filter(current.endpoints.contains), keys: keys.filter(current.keys.contains))
