@@ -11,9 +11,11 @@
 # - main's newest commit is the merge of one pull request of the repository's
 #   owner, from a branch of this repository.
 # - That branch already contained main as it was before the merge, and the merge
-#   has the branch's tree. GitHub's record of main shows this merge, and that main
-#   was never rewritten or deleted. So every older main is part of the branch too,
-#   and GitHub's test merge had that same tree: the same files, workflow, scripts.
+#   has the branch's tree.
+# - The run is younger than the last change of the rules that forbid to rewrite
+#   and to delete main, and GitHub's record of main shows neither. So main has only
+#   grown since the run, the main it was tested with is part of the branch too, and
+#   GitHub's test merge had that same tree: the same files, workflow and scripts.
 # - The pull request pointed to main from its first day, and no other one ever
 #   came from that branch. So the run cannot have tested another merge.
 # - The owner started every attempt of the run, and in the last one every job of
@@ -47,6 +49,28 @@ for change in force_push branch_deletion; do
     jq -e '. == []' <<<"$record" >/dev/null || everything "main had a $change"
 done
 
+# A time with Z or an offset, in whole seconds.
+seconds='def seconds:
+    capture("^(?<time>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})([.][0-9]+)?(?<zone>Z|[+-][0-9]{2}:[0-9]{2})$")
+    | (.time + "Z" | fromdateiso8601)
+        - (if .zone == "Z" then 0
+            else (.zone[0:1] + "1" | ltrimstr("+") | tonumber) * ((.zone[1:3] | tonumber) * 3600 + (.zone[4:6] | tonumber) * 60)
+            end);'
+rules="$(ask 'rules/branches/main?per_page=100')" || everything 'GitHub did not list the rules of main'
+rulesets="$(jq -er '[.[] | select(.ruleset_source_type == "Repository" and (.type == "non_fast_forward" or .type == "deletion"))]
+    | if ([.[].type] | unique | length) == 2 then [.[].ruleset_id] | unique | .[] else empty end' <<<"$rules")" \
+    || everything 'main is not protected against rewriting and deletion'
+protected=0
+for ruleset in $rulesets; do
+    [[ "$ruleset" =~ ^[1-9][0-9]*$ ]] || everything 'the number of a ruleset cannot be read'
+    record="$(ask "rulesets/$ruleset")" || everything "GitHub did not show ruleset $ruleset"
+    since="$(jq -er --argjson ruleset "$ruleset" "$seconds"' select(.id == $ruleset and .enforcement == "active")
+        | [.created_at, .updated_at] | map(seconds) | max' <<<"$record")" && [[ "$since" =~ ^[1-9][0-9]*$ ]] \
+        || everything "the age of ruleset $ruleset cannot be read"
+    if ((since > protected)); then protected="$since"; fi
+done
+((protected > 0)) || everything 'the age of the protection cannot be read'
+
 path=.github/workflows/test.yml
 jobs="$(awk '/^[^ #]/ { on = ($0 == "jobs:") } on && /^  [a-z][a-z-]*:$/ { gsub(/[ :]/, ""); print }' "$path")"
 grep -qx gate <<<"$jobs" || everything 'the jobs of the workflow cannot be read'
@@ -75,7 +99,8 @@ fit='.status == "completed" and .conclusion == "success" and'
 ours='.event == "pull_request" and .head_sha == $head and .head_branch == $branch and .path == $path
     and .repository.id == $id and .head_repository.id == $id and .actor.login == $owner and .triggering_actor.login == $owner'
 facts=(--arg head "$head" --arg branch "$branch" --arg path "$path" --argjson id "$id" --arg owner "$owner")
-candidates="$(jq -er "${facts[@]}" ".workflow_runs[] | select($fit $ours) | select((.id | type) == \"number\"
+candidates="$(jq -er "${facts[@]}" --argjson protected "$protected" "$seconds .workflow_runs[] | select($fit $ours)
+    | select((.created_at | seconds) > \$protected + 60) | select((.id | type) == \"number\"
     and (.run_attempt | type) == \"number\" and .run_attempt >= 1 and .run_attempt <= 9) | \"\(.id) \(.run_attempt)\"" <<<"$runs")" \
     || everything "no complete run of our own tested $head"
 

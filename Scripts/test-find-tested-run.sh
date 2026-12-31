@@ -17,6 +17,9 @@ case "${2#repos/owner/project/}" in
     "activity?ref=refs/heads/main&per_page=100") name=activity ;;
     "activity?ref=refs/heads/main&activity_type=force_push&per_page=100") name=forced ;;
     "activity?ref=refs/heads/main&activity_type=branch_deletion&per_page=100") name=deleted ;;
+    "rules/branches/main?per_page=100") name=rules ;;
+    rulesets/21) name=ruleset ;;
+    rulesets/22) name=ruleset2 ;;
     "commits/$WANT_MERGE/pulls?per_page=100") name=pulls ;;
     "pulls?state=all&head=owner:fix/some-change&per_page=100") name=same ;;
     "issues/5/events?per_page=100") name=events ;;
@@ -48,12 +51,18 @@ export GITHUB_REPOSITORY=owner/project GITHUB_REPOSITORY_ID=11 GITHUB_REPOSITORY
 good() {
     jq -n --arg merge "$merge" --arg before "$before" '[{activity_type: "pr_merge", ref: "refs/heads/main",
         before: $before, after: $merge}]' >"$work/activity"
+    jq -n '[{type: "pull_request", ruleset_id: 20}, {type: "deletion", ruleset_id: 21}, {type: "non_fast_forward", ruleset_id: 21}]
+        | map(.ruleset_source_type = "Repository")' >"$work/rules"
+    jq -n '{id: 21, enforcement: "active", created_at: "2026-01-01T10:00:00.079Z", updated_at: "2026-01-01T12:14:01.107+02:00"}' \
+        >"$work/ruleset"
+    jq '.id = 22 | .updated_at = "2026-01-01T10:20:00Z"' "$work/ruleset" >"$work/ruleset2"
     echo '[]' | tee "$work/forced" >"$work/deleted"
     jq -n --arg head "$head" --arg merge "$merge" '[{number: 5, merged_at: "2026-01-01T00:00:00Z", merge_commit_sha: $merge,
         base: {ref: "main", repo: {id: 11}}, head: {ref: "fix/some-change", sha: $head, repo: {id: 11}}, user: {login: "owner"}}]' \
         | tee "$work/pulls" >"$work/same"
     jq -n '[{event: "head_ref_force_pushed"}, {event: "merged"}, {event: "closed"}]' >"$work/events"
     jq -n --arg head "$head" '{id: 7, run_attempt: 1, status: "completed", conclusion: "success", event: "pull_request",
+        created_at: "2026-01-01T10:30:00Z",
         head_sha: $head, head_branch: "fix/some-change", path: ".github/workflows/test.yml", repository: {id: 11},
         head_repository: {id: 11}, actor: {login: "owner"}, triggering_actor: {login: "owner"}}' >"$work/first"
     jq '{workflow_runs: [.]}' "$work/first" >"$work/runs"
@@ -98,6 +107,28 @@ unfit activity '.[0].ref = "refs/heads/other"'
 unfit forced '[{activity_type: "force_push"}]'
 unfit forced '{}'
 unfit deleted '[{activity_type: "branch_deletion"}]'
+good; edit ruleset '.updated_at = "2026-01-01T05:14:01-05:00"'; check 'protected before the run, in another zone' relies
+good; edit rules '.[2].ruleset_id = 22'; check 'two rulesets protect main' relies
+good; edit rules '.[2].ruleset_id = 22'; edit ruleset2 '.updated_at = "2026-01-01T10:31:00Z"'
+check 'the second ruleset is younger than the run' everything
+unfit ruleset '.updated_at = "2026-01-01T10:31:00Z"'
+unfit ruleset '.updated_at = "2026-01-01T12:31:00+02:00"'
+unfit ruleset '.updated_at = "2026-01-01T05:31:00-05:00"'
+unfit ruleset '.updated_at = "2026-01-01T10:29:30Z"'
+unfit ruleset '.created_at = "2026-01-01T10:31:00Z"'
+unfit ruleset '.updated_at = null'
+unfit ruleset '.updated_at = "yesterday"'
+unfit ruleset '.enforcement = "disabled"'
+unfit ruleset '.enforcement = "evaluate"'
+unfit ruleset '.id = 22'
+unfit rules 'map(select(.type != "deletion"))'
+unfit rules 'map(select(.type != "non_fast_forward"))'
+unfit rules '.[2].ruleset_source_type = "Other"'
+unfit rules '.[2].ruleset_id = "x"'
+unfit rules '[]'
+unfit rules '{}'
+unfit runs '.workflow_runs[0].created_at = "2026-01-01T09:00:00Z"'
+unfit runs '.workflow_runs[0].created_at = null'
 unfit pulls '.[0].user.login = "helper"'
 unfit pulls '.[0].head.repo.id = 12'
 unfit pulls '.[0].head.repo = null'
@@ -163,7 +194,7 @@ repeated; edit second '.triggering_actor.login = "helper"'; check 'someone else 
 repeated; edit second '.conclusion = "failure"'; check 'the repeat failed' everything
 repeated; edit jobs 'del(.jobs[0]) | .total_count -= 1'; check 'the repeat lists fewer jobs' everything
 
-for answer in activity forced deleted pulls same events runs first jobs; do
+for answer in activity forced deleted rules ruleset pulls same events runs first jobs; do
     good; : >"$work/$answer"; check "$answer: empty answer" everything
     good; echo 'not json' >"$work/$answer"; check "$answer: no JSON" everything
     good; rm "$work/$answer"; check "$answer: gh fails" everything
