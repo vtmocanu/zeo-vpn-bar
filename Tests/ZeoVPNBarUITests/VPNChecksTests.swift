@@ -767,6 +767,15 @@ struct VPNChecksTests {
         #expect(path() == nil)
         try show(of: AttemptID(), interface: name)
         #expect(path() == nil)
+        // Nor do checks go on for a profile that the app cannot read any more,
+        // also one that is only tried out: no check of this VPN is saved here.
+        try show(interface: name)
+        #expect(path() != nil && checks.period(of: .profile(profile.id)) != nil && checks.checks.isEmpty)
+        model.storeStatus = .unreadable(.unexpected)
+        await model.reloadLists()
+        #expect(path() == nil && checks.period(of: .profile(profile.id)) == nil)
+        #expect(await checks.tryOut(try Self.check(1, of: profile.id), trial: checks.newTrial()).skip == .notConnected)
+        model.profiles = [profile]
         model.runtimeStates[profile.id] = .disconnecting(attempt)
         try show(interface: name)
         #expect(path() == nil)

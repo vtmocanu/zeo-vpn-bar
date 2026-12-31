@@ -127,6 +127,7 @@ extension AppModel {
             profileReadiness = [:]
             openVPNStates = [:]
             connectionDetails = [:]
+            readTunnels()
             await reloadCertificateDetails()
             settleReadiness()
             return

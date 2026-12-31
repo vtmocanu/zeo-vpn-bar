@@ -47,7 +47,9 @@ cpe_vendor_product() {
         openconnect) printf 'infradead:openconnect' ;;
         openssl) printf 'openssl:openssl' ;;
         lz4) printf 'lz4_project:lz4' ;;
-        openvpn3) printf 'openvpn:openvpn_3' ;;
+        # The NVD says openvpn_3 for the one known CVE; grype's database files it
+        # under openvpn, with the versions from 3.0, and knows no openvpn_3.
+        openvpn3) printf 'openvpn:openvpn' ;;
         asio) ;;
         *) return 1 ;;
     esac
