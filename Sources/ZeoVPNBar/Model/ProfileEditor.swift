@@ -87,6 +87,7 @@ final class ProfileEditor {
     /// Off when the editor opened or last saved: these rows stay in the list
     /// when switched on, also when the VPN does not report them now.
     private var savedLeftOutRoutes: Set<IPPrefix> = []
+    private var savedAddedNames: Set<DNSDomain> = []
     private var savedAddedRoutes: Set<IPPrefix> = []
     @ObservationIgnored private var discarded = false
     /// Ends the store call that checks a certificate file, while one runs.
@@ -132,6 +133,7 @@ final class ProfileEditor {
         savedIdentity = draft.openConnect?.clientIdentityID
         savedLeftOutRoutes = draft.leftOutRoutes
         savedAddedRoutes = draft.addedRoutes
+        savedAddedNames = draft.addedNames
         baseline = Fields(draft: draft, reconnectAutomatically: reconnectAutomatically, menuBarLabel: menuBarLabelText)
         model.openEditors.removeAll { $0.editor == nil }
         model.openEditors.append(OpenEditor(editor: self))
@@ -279,6 +281,7 @@ final class ProfileEditor {
         guard case .edit = mode, draft.backend == .openConnect,
               LeftOutRoutesDisplay.isAvailable || !savedLeftOutRoutes.isEmpty || !draft.leftOutRoutes.isEmpty
               || !savedAddedRoutes.isEmpty || !draft.addedRoutes.isEmpty
+              || !savedAddedNames.isEmpty || !draft.addedNames.isEmpty
         else { return [.general, .signInAndTrust] }
         return [.general, .signInAndTrust, .routes]
     }
@@ -329,7 +332,43 @@ final class ProfileEditor {
         fieldErrors[.newRoute] = nil
     }
 
-    /// A running connection keeps the routes it started with.
+    // MARK: Names
+
+    /// In alphabetical order.
+    var addedNames: [DNSDomain] { draft.addedNames.sorted { $0.rawValue < $1.rawValue } }
+
+    /// As `typedRoute`, for one more name.
+    var typedName: String {
+        get { draft.newName }
+        set {
+            draft.newName = newValue
+            fieldErrors[.newName] = nil
+        }
+    }
+
+    /// Adds the typed name to the draft, or marks what is wrong with it.
+    func addTypedName() {
+        let typed = DNSDomain.typed(draft.newName)
+        let error: ProfileFieldError? = if let typed {
+            if !NetworkPolicy.canAnswer(typed) { .unsupportedName }
+            else if draft.addedNames.contains(typed) { .nameAlreadyAdded }
+            else if draft.addedNames.count >= NetworkPolicy.maximumExtraDomains { .tooManyAddedNames }
+            else { nil }
+        } else { .invalidName }
+        if error == nil, let typed {
+            draft.addedNames.insert(typed)
+            draft.newName = ""
+        }
+        fieldErrors[.newName] = error
+    }
+
+    func removeAddedName(_ name: DNSDomain) {
+        draft.addedNames.remove(name)
+        // The typed one may have been refused because of it.
+        fieldErrors[.newName] = nil
+    }
+
+    /// A running connection keeps the routes and names it started with.
     var routesNeedNewConnection: Bool { LeftOutRoutesDisplay.isAvailable && appliesOnNextConnect }
 
     // MARK: Client certificate
@@ -816,6 +855,7 @@ final class ProfileEditor {
             baseline?.draft = draft
             savedLeftOutRoutes = draft.leftOutRoutes
             savedAddedRoutes = draft.addedRoutes
+            savedAddedNames = draft.addedNames
             let unused = importedIdentities
             importedIdentities.removeAll()
             for identity in unused { await discardImport(identity) }

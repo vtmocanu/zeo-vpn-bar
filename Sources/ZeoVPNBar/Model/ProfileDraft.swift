@@ -24,6 +24,10 @@ struct ProfileDraft: Equatable, Sendable {
     var addedRoutes: Set<IPPrefix> = []
     /// What is typed in the field for one more route, until it is added.
     var newRoute = ""
+    /// The names added to what this profile's VPN reports.
+    var addedNames: Set<DNSDomain> = []
+    /// What is typed in the field for one more name, until it is added.
+    var newName = ""
 
     init(displayName: String = "", backend: VPNBackend = .openConnect, endpoints: [Endpoint] = [Endpoint()]) {
         self.displayName = displayName
@@ -42,6 +46,7 @@ struct ProfileDraft: Equatable, Sendable {
         }
         leftOutRoutes = Set(profile.networkPolicyExtension?.excludedRoutes ?? [])
         addedRoutes = Set(profile.networkPolicyExtension?.includedRoutes ?? [])
+        addedNames = Set(profile.networkPolicyExtension?.extraDomains ?? [])
     }
 }
 
@@ -63,6 +68,7 @@ enum ProfileField: Hashable, Sendable {
     case clientIdentity
     case leftOutRoutes
     case newRoute
+    case newName
 
     /// The server row this field belongs to, if any.
     var endpointRow: Int? {
@@ -121,6 +127,11 @@ enum ProfileFieldError: Equatable, Sendable {
     case routeIsOff
     /// Saving must not drop what is typed there in silence.
     case routeNotAdded
+    case tooManyAddedNames
+    case invalidName
+    case unsupportedName
+    case nameAlreadyAdded
+    case nameNotAdded
 
     var text: String {
         switch self {
@@ -157,6 +168,12 @@ enum ProfileFieldError: Equatable, Sendable {
         case .routeAlreadyAdded: return "This route is already added."
         case .routeIsOff: return "This route is switched off above. Switch it on instead."
         case .routeNotAdded: return "Press Add to add this route, or clear the field."
+        case .tooManyAddedNames: return "Add at most \(NetworkPolicy.maximumExtraDomains) names."
+        case .invalidName: return "Enter a name, such as corp.example.com, without a scheme, port, or path."
+        case .unsupportedName:
+            return "A VPN cannot answer this name. Enter one with a dot in it, and none that belongs to this Mac or the local network, such as printer.local."
+        case .nameAlreadyAdded: return "This name is already added."
+        case .nameNotAdded: return "Press Add to add this name, or clear the field."
         }
     }
 }
@@ -223,6 +240,7 @@ enum ProfileDraftValidator {
 
         if draft.leftOutRoutes.count > NetworkPolicy.maximumExcludedRoutes { errors[.leftOutRoutes] = .tooManyLeftOutRoutes }
         if !draft.newRoute.allSatisfy(\.isWhitespace) { errors[.newRoute] = .routeNotAdded }
+        if !draft.newName.allSatisfy(\.isWhitespace) { errors[.newName] = .nameNotAdded }
 
         var backendExtension: BackendExtension?
         if draft.backend == .openConnect, let settingsDraft = draft.openConnect {

@@ -50,7 +50,7 @@ struct RouteCardsDisplay: Equatable, Sendable {
             + routes.notes + ["The helper removes what it installed when the connection ends."]
         self.routes = routes
 
-        var names = Self.names(texts, title: "Names resolved by this VPN")
+        var names = Self.names(report, texts, title: "Names resolved by this VPN")
         names.summary = report.dns == .configured ? report.dnsPlan.map { RouteReportDisplay.plural($0.matchDomainCount, "name") } : nil
         if let metadata {
             let split = metadata.splitDNSDomains.map(\.rawValue)
@@ -68,7 +68,7 @@ struct RouteCardsDisplay: Equatable, Sendable {
     init(ended report: EngineNetworkReport, profileNames: [ProfileID: String]) {
         let texts = RouteReportDisplay(report, ended: true, profileNames: profileNames)
         routes = Self.routes(report, texts, title: "Routes of the last attempt", summary: "\(report.installedRouteCount) were applied")
-        names = Self.names(texts, title: "Names of the last attempt")
+        names = Self.names(report, texts, title: "Names of the last attempt")
     }
 
     private static func routes(_ report: EngineNetworkReport, _ texts: RouteReportDisplay, title: String, summary: String) -> Card {
@@ -88,10 +88,11 @@ struct RouteCardsDisplay: Equatable, Sendable {
         )
     }
 
-    private static func names(_ texts: RouteReportDisplay, title: String) -> Card {
-        Card(
+    private static func names(_ report: EngineNetworkReport, _ texts: RouteReportDisplay, title: String) -> Card {
+        let added = report.addedDomains.isEmpty ? [] : [Part(title: "Added by you", lines: report.addedDomains.map(\.rawValue))]
+        return Card(
             title: title, state: texts.dnsState ?? texts.dnsNotApplied ?? "No DNS state reported",
-            parts: texts.dnsSkipped.isEmpty ? [] : [Part(title: "Left out by the helper", lines: texts.dnsSkipped)]
+            parts: added + (texts.dnsSkipped.isEmpty ? [] : [Part(title: "Left out by the helper", lines: texts.dnsSkipped)])
         )
     }
 }
