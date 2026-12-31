@@ -28,7 +28,7 @@ Acceptance examples:
 
 1. A connected profile's page has a "Routes through this VPN" card with the number of applied routes, what the gateway asked for, what was left out with PRD #4's own reason, and the addresses it shares with another connected VPN. A "Names resolved by this VPN" card has the state of DNS, the resolvers in use, the names the gateway asked for, and what was left out. A build without the route flag shows the page as before.
 2. In the editor's Routes and DNS tab, the Routes group has "Include gateway-reported routes" (the policy's `routes.usePushed` true) and "Use listed routes only" (false). Listed includes and excludes apply in both. DNS has its own group with its own switch for gateway-reported domains. Changing the routes choice leaves excludes, extra domains and server override unchanged. The same for search domains is a criterion of [PRD #4's M4](4-split-routing-and-scoped-dns.md#milestones).
-3. A listed network inside the local network shows PRD #4's rule in words: the route is skipped so that the local route is kept. The text makes no claim that local devices are reachable.
+3. The tab says PRD #4's rule for local networks in words. A route that is the same as an attached private network of ordinary size, or lies inside it, is skipped at connect. It is taken out when such a network appears later, unless the VPN's DNS needs it then. Its traffic may then go outside the VPN. Zeo tries to put the route back when the network is gone. The text makes no claim that local devices are reachable.
 4. The tab states that edits apply the next time the profile connects.
 
 ## Out of scope
@@ -39,7 +39,7 @@ Acceptance examples:
   - Per-item "applied" marks. PRD #4 reports counts and up to 32 skipped items, so the cards show counts, what the gateway asked for, and the skipped list.
   - The resolver beside each name: the report has one list of resolvers for all names, so the card shows it once.
   - The mock's two labels "what the gateway reports" and "only what I list" covering routes and DNS together: the policy has separate switches, so the tab uses the labels in example 2.
-  - "May become unreachable" for a local-network overlap: PRD #4 skips such a route, so the text says that.
+  - "May become unreachable" for a local-network overlap: such a network can take a route from the VPN (example 3), so the tab says that, in one general sentence. A warning at the route itself is issue #141.
   - An error for a resolver outside the listed networks: PRD #4 adds a host route for a usable server, so no such error exists. Whatever PRD #4 reports for an unusable server is shown.
   - "Another profile claims this domain" before saving, unless PRD #4 exposes that conflict to the editor; otherwise it appears after connect as a skipped item.
   - An entry is typed into one field with Add below the list, and is not edited in its row: it is checked before it is in the list. To change one, remove it and add it again.
