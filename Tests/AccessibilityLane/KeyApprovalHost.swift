@@ -102,9 +102,24 @@ private struct KeyApprovalApp: App {
     }
 }
 
+/// Which pin a stored profile has.
+enum KeyApprovalPin: Int {
+    case noProfile, saved, shown, other
+
+    init(_ profile: VPNProfile?) {
+        guard let profile else { self = .noProfile; return }
+        switch keyApprovalPins(profile) {
+        case [KeyApprovalServer.savedPin]: self = .saved
+        case [KeyApprovalServer.shownPin]: self = .shown
+        default: self = .other
+        }
+    }
+}
+
 /// The production popover and window over one profile with the pin of an earlier
-/// key and a saved password. Standard input changes the server's certificate
-/// ("server 1") and asks what is stored ("stored").
+/// key and a saved password. Standard input opens the window ("window"),
+/// changes the server's certificate ("server 1") and asks what is stored
+/// ("stored").
 @MainActor
 func runKeyApprovalHost(_ folder: RehearsalFolder) throws {
     let gone = try endWithParent(owning: folder)
@@ -125,12 +140,14 @@ func runKeyApprovalHost(_ folder: RehearsalFolder) throws {
             if parts.count == 2, parts[0] == "server", let number = Int(parts[1]), let certificate = KeyApprovalServer.Certificate(rawValue: number) {
                 server.show(certificate)
                 signInEvent("server", number)
+            } else if parts == ["window"] {
+                Task { @MainActor in model.opensMainWindow = true }
             } else if parts == ["stored"] {
                 Task { @MainActor in
                     // Read from the store, not from the app's list of it.
                     guard let profiles = try? await model.profileStore.profiles() else { return }
-                    let hasShownPin = profiles.first { $0.id == changed }.map(keyApprovalPins) == [KeyApprovalServer.shownPin]
-                    signInEvent("changed-pin", hasShownPin ? 1 : 0)
+                    signInEvent("changed-pin", KeyApprovalPin(profiles.first { $0.id == changed }).rawValue)
+                    signInEvent("new-pin", KeyApprovalPin(profiles.first { $0.displayName == KeyApprovalServer.newName }).rawValue)
                     signInEvent("profiles", profiles.count)
                 }
             }

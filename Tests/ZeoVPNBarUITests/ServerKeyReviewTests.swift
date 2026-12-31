@@ -152,7 +152,7 @@ struct ServerKeyReviewTests {
             defer { try? FileManager.default.removeItem(at: h.base) }
             let review = try await Self.finishedLook(h, old)
             for appearance in [NSAppearance.Name.aqua, .darkAqua] {
-                try PopoverRenderTests.write(ServerKeyReviewView(review: review) {}, "server-key-review-\(name)", appearance)
+                try PopoverRenderTests.write(ServerKeyReviewView(review: review, onClose: {}, editProfile: {}), "server-key-review-\(name)", appearance)
             }
         }
     }

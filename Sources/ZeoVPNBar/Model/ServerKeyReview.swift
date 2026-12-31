@@ -19,10 +19,10 @@ final class ServerKeyReview: Identifiable {
         case refused(UIMessage)
     }
 
-    static let title = "Server key changed"
+    nonisolated static let title = "Server key changed"
     static let intent = "A trusted certificate does not prove that this change was intended. Ask your IT team if you did not expect it."
     static let approvalNote = "The saved password is asked again. VPN DNS may need your approval again."
-    static let notTrusted = "Zeo does not offer to trust a changed key that macOS does not trust. "
+    nonisolated static let notTrusted = "Zeo does not offer to trust a changed key that macOS does not trust. "
         + "Get the new pin from your VPN administrator and enter it in the profile."
     static let sameKey = "The key this server shows now is the saved one. Nothing was changed."
 

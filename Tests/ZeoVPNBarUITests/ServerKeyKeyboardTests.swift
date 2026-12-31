@@ -51,7 +51,7 @@ struct ServerKeyKeyboardTests {
         }
     }
 
-    @Test("Return keeps the saved pin of a changed key that could be approved")
+    @Test("Return cancels the review of a changed key that could be approved, and the saved pin stays")
     func review() async throws {
         let saved = try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "C", count: 42) + "A="))
         let profile = try VPNProfile(
@@ -63,11 +63,14 @@ struct ServerKeyKeyboardTests {
         let review = try #require(ServerKeyReview(model: h.model, profile: profile))
         review.start()
         try #require(await eventually { review.canApprove })
-        try await Self.inWindow(ServerKeyReviewView(review: review, editProfile: {})) { window in
+        final class Closed { var phases: [ServerKeyReview.Phase] = [] }
+        let closed = Closed()
+        let shown = review.phase
+        try await Self.inWindow(ServerKeyReviewView(review: review, onClose: { closed.phases.append(review.phase) }, editProfile: {})) { window in
             #expect(try Self.pressReturn(in: window))
-            // Long enough for a wrongly taken approval to save.
-            try await Task.sleep(for: .milliseconds(200))
-            #expect(review.canApprove, "phase: \(review.phase)")
+            #expect(await eventually { !closed.phases.isEmpty })
+            // An approval leaves this phase before it closes the window.
+            #expect(closed.phases == [shown] && review.phase == shown)
             #expect(try await h.model.profileStore.profile(id: profile.id) == profile)
         }
     }

@@ -5,6 +5,8 @@ import Foundation
 
 /// The two questions about a server's key where only a real screen shows it:
 /// as sheets, with the keys as the keyboard sends them. The server is invented.
+/// Nothing here moves or clicks the pointer: keys and presses go to the
+/// stand-in alone, so no other app can get them.
 final class KeyApprovalCheck {
     private static let returnKey: CGKeyCode = 36, escape: CGKeyCode = 53
     private static let sidebar: Set<String> = [kAXOutlineRole, kAXListRole]
@@ -15,17 +17,13 @@ final class KeyApprovalCheck {
 
     private let c: LiveContext
     private let host: SignInChild
-    private let popover: PopoverDriver
     private let editor: EditorChecks
 
     init(_ c: LiveContext, host: SignInChild) {
         self.c = c
         self.host = host
-        popover = PopoverDriver(c: c)
         editor = EditorChecks(c: c)
     }
-
-    func closePopover() throws { try popover.leaveClosed() }
 
     // MARK: The stand-in
 
@@ -35,21 +33,27 @@ final class KeyApprovalCheck {
         _ = try c.clock.wait(3, "stand-in-did-not-answer") { host.said("server") == [certificate.rawValue] ? true : nil }
     }
 
-    /// What is in the store now: how many profiles, and whether the first one
-    /// has the pin that the server shows.
-    private func stored() throws -> (profiles: Int, hasShownPin: Bool) {
+    private struct Stored: Equatable {
+        let profiles: Int
+        /// Of the profile that was there from the start, and of the new one.
+        let changed, new: KeyApprovalPin
+    }
+
+    /// What is in the store now.
+    private func stored() throws -> Stored {
         host.startLog()
         host.tell("stored")
         return try c.clock.wait(3, "stand-in-did-not-answer") {
-            guard let profiles = host.said("profiles").first, let pin = host.said("changed-pin").first else { return nil }
-            return (profiles, pin == 1)
+            guard let profiles = host.said("profiles").first, let changed = host.said("changed-pin").first.flatMap(KeyApprovalPin.init(rawValue:)),
+                  let new = host.said("new-pin").first.flatMap(KeyApprovalPin.init(rawValue:)) else { return nil }
+            return Stored(profiles: profiles, changed: changed, new: new)
         }
     }
 
     /// Long enough for a wrongly taken answer to reach the store.
-    private func requireStored(profiles: Int, hasShownPin: Bool, _ reason: StaticString) throws {
+    private func requireStored(_ expected: Stored, _ reason: StaticString) throws {
         Thread.sleep(forTimeInterval: 0.4)
-        guard try stored() == (profiles, hasShownPin) else { throw LiveStop.failed(reason) }
+        guard try stored() == expected else { throw LiveStop.failed(reason) }
     }
 
     // MARK: The sheets
@@ -105,7 +109,7 @@ final class KeyApprovalCheck {
     // MARK: A new profile
 
     private func draft() throws -> LiveEditor {
-        let draft = try editor.openDraft()
+        let draft = try editor.openDraft(usesPointer: false)
         try c.type(KeyApprovalServer.newName, into: editor.control("Name"), "name-not-focusable")
         try c.type(KeyApprovalServer.host, into: editor.control("Server 1 host"), "host-not-focusable")
         return draft
@@ -124,7 +128,7 @@ final class KeyApprovalCheck {
     /// The question went without an approval: nothing is stored, and the editor
     /// is still there with what was typed.
     private func requireKept() throws {
-        try requireStored(profiles: 1, hasShownPin: false, "stored-without-an-approval")
+        try requireStored(Stored(profiles: 1, changed: .saved, new: .noProfile), "stored-without-an-approval")
         guard c.string(try editor.control("Name"), kAXValueAttribute) == KeyApprovalServer.newName,
               c.string(try editor.control("Server 1 host"), kAXValueAttribute) == KeyApprovalServer.host else { throw LiveStop.failed("typed-text-lost") }
     }
@@ -169,7 +173,7 @@ final class KeyApprovalCheck {
         guard let approve = try approval("Trust and Save", in: question) else { throw LiveStop.failed("approval-missing") }
         try c.press(approve, "approval-not-pressable")
         _ = try c.clock.wait(5, "editor-stayed-open") { try c.editor() == nil ? true : nil }
-        try requireStored(profiles: 2, hasShownPin: false, "approved-profile-not-stored")
+        try requireStored(Stored(profiles: 2, changed: .saved, new: .shown), "shown-pin-not-stored")
         try draft.cancel.run()
     }
 
@@ -209,17 +213,19 @@ final class KeyApprovalCheck {
     }
 
     private func changedKeyNotTrusted() throws {
-        let before = try stored().profiles
+        let before = try stored()
+        guard before.changed == .saved else { throw LiveStop.failed("saved-pin-missing-at-the-start") }
         try show(.notTrusted)
         try selectProfile()
         let review = try openReview(ServerKeyReview.notTrusted)
         guard try approval("Trust and Connect", in: review) == nil else { throw LiveStop.failed("approval-for-a-key-that-is-not-trusted") }
         try close(ServerKeyReview.title, with: Self.returnKey, "return-did-not-close")
-        try requireStored(profiles: before, hasShownPin: false, "pin-replaced-without-an-approval")
+        try requireStored(before, "pin-replaced-without-an-approval")
     }
 
     private func changedKeyTrusted() throws {
-        let before = try stored().profiles
+        let before = try stored()
+        guard before.changed == .saved else { throw LiveStop.failed("saved-pin-missing-at-the-start") }
         try show(.trusted)
         try selectProfile()
         for key in [Self.returnKey, Self.escape] {
@@ -227,7 +233,7 @@ final class KeyApprovalCheck {
             guard let approve = try approval("Trust and Connect", in: review), c.isEnabled(approve) else { throw LiveStop.failed("approval-missing") }
             if key == Self.returnKey { try picture("key-changed") }
             try close(ServerKeyReview.title, with: key, "key-did-not-cancel")
-            try requireStored(profiles: before, hasShownPin: false, "pin-replaced-without-an-approval")
+            try requireStored(before, "pin-replaced-without-an-approval")
         }
         let review = try openReview(Self.trusted)
         guard let approve = try approval("Trust and Connect", in: review) else { throw LiveStop.failed("approval-missing") }
@@ -237,15 +243,22 @@ final class KeyApprovalCheck {
             try c.mainWindow().flatMap { try says("Enter credentials", in: $0, skipping: Self.sidebar) ? true : nil }
         }
         guard host.said("password-used").isEmpty else { throw LiveStop.failed("saved-password-used-for-the-new-key") }
-        try requireStored(profiles: before, hasShownPin: true, "pin-not-replaced")
+        try requireStored(Stored(profiles: before.profiles, changed: .shown, new: before.new), "pin-not-replaced")
     }
 
     var steps: [LiveStep] {
         [
             LiveStep(id: "key-window", seconds: 30, needed: true) { [self] in
-                do { _ = try c.clock.wait(15, "icon-not-visible") { try popover.iconIsVisible() ? true : nil } }
-                catch LiveStop.failed(let why) { throw LiveStop.blocked(why) }
-                try editor.window()
+                host.tell("window")
+                do {
+                    _ = try c.clock.wait(15, "window-not-in-front") { () -> Bool? in
+                        guard try c.mainWindow() != nil else { return nil }
+                        if c.isInFront { return true }
+                        // Names this app only. Right after its start it can take more than one.
+                        AXUIElementSetAttributeValue(c.app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+                        return nil
+                    }
+                } catch LiveStop.failed(let why) { throw LiveStop.blocked(why) }
             },
             LiveStep(id: "first-key-not-trusted", seconds: 35) { [self] in try firstKeyNotTrusted() },
             LiveStep(id: "first-key-trusted", seconds: 25) { [self] in try firstKeyTrusted() },
@@ -263,7 +276,6 @@ extension LiveCheck {
             guard let host = start(["--key-approval-host", folder.url.path]), areReady([host]) else { return .notReady }
             let cleanUp = LiveCleanUp()
             let check = KeyApprovalCheck(standIn(host, folder, clock, cleanUp, evidence: evidence), host: host)
-            cleanUp.add("popover-left-open") { try check.closePopover() }
             let report: LiveRunner.Report = { axReport("\($0)", $1, $2) }
             return finish(LiveRunner.run(check.steps, clock: clock, cleanUp: cleanUp, secondsEach: cleanUpSecondsEach, report: report),
                           clock, cleanUp, report)

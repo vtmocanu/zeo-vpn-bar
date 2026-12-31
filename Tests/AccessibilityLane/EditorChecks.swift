@@ -185,12 +185,15 @@ struct EditorChecks {
 
     // MARK: Parts
 
-    /// A new AnyConnect draft on the General tab.
-    func openDraft() throws -> LiveEditor {
+    /// A new AnyConnect draft on the General tab. Without `usesPointer` it is
+    /// blocked where only the popover, and so a real click, could open it.
+    func openDraft(usesPointer: Bool = true) throws -> LiveEditor {
         guard let window = try c.mainWindow() else { throw LiveStop.blocked("main-window-missing") }
         guard try c.editor() == nil else { throw LiveStop.blocked("an-editor-is-already-open") }
         // The toolbar button may be in the overflow menu; the popover has one too.
-        let draft = try openEditor(by: c.find(kAXButtonRole, "New Profile", in: window))
+        let button = try c.find(kAXButtonRole, "New Profile", in: window)
+        guard usesPointer || button != nil else { throw LiveStop.blocked("new-profile-button-not-in-the-window") }
+        let draft = try openEditor(by: button)
         // What follows needs the keyboard and the pointer.
         try PopoverDriver(c: c).waitClosed("popover-stayed-open-after-add")
         _ = try c.clock.wait(3, "editor-app-not-in-front") { c.isInFront ? true : nil }

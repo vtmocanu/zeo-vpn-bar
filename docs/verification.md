@@ -819,7 +819,8 @@ which must be private and need Screen Recording. It ends with the exit statuses 
 
 `--key-approval-check [FOLDER]` is for the two questions about a server's key (PRD #118).
 Its stand-in has one invented profile and an invented server, whose certificate the check
-changes while it runs; nothing opens a connection. For a new profile without a pin it
+changes while it runs; nothing opens a connection. It never uses the pointer: the stand-in
+opens its window itself, and keys and presses go to that program only. For a new profile without a pin it
 expects the warning about a certificate that macOS does not trust, and an approval that
 stays switched off until the box is ticked. Return and Escape must close the question and
 store nothing, also with the box ticked, and leave the editor with its text. An approval
