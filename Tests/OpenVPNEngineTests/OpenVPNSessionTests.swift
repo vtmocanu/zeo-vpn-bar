@@ -200,7 +200,7 @@ struct OpenVPNSessionTests {
         let world = try await World()
         world.helper.say(TestHelper.status(.exited, reason: .pinMismatch))
         async let started: Void = world.start()
-        #expect(await eventually { world.heard.kinds == [.failed(.pinMismatch)] })
+        #expect(await eventually { world.heard.kinds == [.failed(.serverCertificate)] })
         await world.finish()
         await started
     }
@@ -221,6 +221,20 @@ struct OpenVPNSessionTests {
         #expect(throws: OpenVPNChannelError.closed) { _ = try world.greet() }
         try OpenVPNChannel.waitForEnd(of: #require(world.helper.starts.first).channel)
         await world.finish()
+    }
+
+    @Test(arguments: [
+        (.gatewayUnreachable, .noAnswer, .serverNotAnswering), (.gatewayUnreachable, .unreachable, .gatewayUnreachable),
+        (.sessionRejected, .clientCertificate, .clientCertificate), (.engineExited, .noCommonCipher, .noCommonCipher),
+        (.engineExited, .serverTooOld, .serverTooOld), (.engineExited, .serverCompression, .serverCompression),
+        // A note never changes the helper's reason into another one.
+        (.helperStopped, .noCommonCipher, .helperStopped), (.engineCrashed, .noAnswer, .engineCrashed),
+    ] as [(EngineExitReason, OpenVPNNote, EngineFailureReason)])
+    func theNoteOnlySaysMoreAboutTheReason(exit: EngineExitReason, note: OpenVPNNote, expected: EngineFailureReason) throws {
+        let line = try #require(EngineDiagnosticLine(rawValue: note.rawValue))
+        let status = try EngineStatusResult(
+            engineState: .exited, interfaceName: nil, metadata: nil, exitReason: exit, diagnostics: [line])
+        #expect(OpenVPNSession.reason(status) == expected)
     }
 
     // MARK: Nothing is started

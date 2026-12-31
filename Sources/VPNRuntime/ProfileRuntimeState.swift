@@ -58,6 +58,12 @@ public enum RuntimeFailureCause: Equatable, Sendable {
     case importUnusable
     case keychainLocked
     case helperTooOld
+    case serverCertificate
+    case clientCertificate
+    case serverNotAnswering
+    case noCommonCipher
+    case serverTooOld
+    case serverCompression
     #if ZEOVPN_ROUTE_SLICE
     case networkApplyFailed
     /// The helper refused the engine start: another routed engine is active.
@@ -87,6 +93,12 @@ public enum RuntimeFailureCause: Equatable, Sendable {
         case .importUnusable: self = .importUnusable
         case .keychainLocked: self = .keychainLocked
         case .helperTooOld: self = .helperTooOld
+        case .serverCertificate: self = .serverCertificate
+        case .clientCertificate: self = .clientCertificate
+        case .serverNotAnswering: self = .serverNotAnswering
+        case .noCommonCipher: self = .noCommonCipher
+        case .serverTooOld: self = .serverTooOld
+        case .serverCompression: self = .serverCompression
         #if ZEOVPN_ROUTE_SLICE
         case .networkApplyFailed: self = .networkApplyFailed
         case .routeSliceBusy: self = .routeSliceBusy

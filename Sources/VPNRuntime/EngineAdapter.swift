@@ -30,6 +30,17 @@ public enum EngineFailureReason: String, CaseIterable, Sendable {
     case keychainLocked
     /// By the app only: the installed helper does not know this engine.
     case helperTooOld
+
+    // What an OpenVPN runner adds to the helper's reason.
+    /// The certificate or its name is not the one that the import asks for.
+    case serverCertificate
+    case clientCertificate
+    /// Nothing came back. A wrong TLS key looks the same.
+    case serverNotAnswering
+    case noCommonCipher
+    case serverTooOld
+    /// The server insists on a compression that is not allowed.
+    case serverCompression
     #if ZEOVPN_ROUTE_SLICE
     /// The helper could not apply or keep the route plan; the report's
     /// failure token says why.

@@ -40,6 +40,12 @@ enum LaneFailureCause {
         case .importUnusable: "importUnusable"
         case .keychainLocked: "keychainLocked"
         case .helperTooOld: "helperTooOld"
+        case .serverCertificate: "serverCertificate"
+        case .clientCertificate: "clientCertificate"
+        case .serverNotAnswering: "serverNotAnswering"
+        case .noCommonCipher: "noCommonCipher"
+        case .serverTooOld: "serverTooOld"
+        case .serverCompression: "serverCompression"
         #if ZEOVPN_ROUTE_SLICE
         case .networkApplyFailed: "networkApplyFailed"
         case .routeSliceBusy: "routeSliceBusy"
@@ -62,6 +68,7 @@ enum LaneFailureCause {
         "stoppedPassingData", "runnerUntrusted", "interfaceUnavailable", "identityUnavailable", "identityFileFailed", "launchFailed",
         "engineCrashed", "engineExited", "helperStopped", "invalidMetadata", "ipChangedOnReconnect",
         "sessionRejected", "invalidAuthResult", "importUnusable", "keychainLocked", "helperTooOld",
+        "serverCertificate", "clientCertificate", "serverNotAnswering", "noCommonCipher", "serverTooOld", "serverCompression",
     ]
 
     static func body(_ cause: RuntimeFailureCause) -> Data { Data((prefix + name(cause)).utf8) }

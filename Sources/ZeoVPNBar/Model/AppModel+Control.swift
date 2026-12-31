@@ -342,6 +342,12 @@ extension AppModel {
         case .importUnusable: return "importUnusable"
         case .keychainLocked: return "keychainLocked"
         case .helperTooOld: return "helperTooOld"
+        case .serverCertificate: return "serverCertificate"
+        case .clientCertificate: return "clientCertificate"
+        case .serverNotAnswering: return "serverNotAnswering"
+        case .noCommonCipher: return "noCommonCipher"
+        case .serverTooOld: return "serverTooOld"
+        case .serverCompression: return "serverCompression"
         #if ZEOVPN_ROUTE_SLICE
         case .networkApplyFailed: return "networkApplyFailed"
         case .routeSliceBusy: return "routeSliceBusy"

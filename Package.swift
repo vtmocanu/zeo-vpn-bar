@@ -222,7 +222,7 @@ let package = Package(
             name: "ZeoVPNBarUI",
             dependencies: [
                 "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "HelperClient", "VPNRuntime",
-                "OpenConnectEngine", "OpenVPNEngine", "AppControl", "LocalChecks", "OpenVPNImport",
+                "OpenConnectEngine", "OpenVPNEngine", "OpenVPNChannel", "AppControl", "LocalChecks", "OpenVPNImport",
             ],
             path: "Sources/ZeoVPNBar",
             // Read-only use: which DNS settings this Mac has (DNSInventory).
@@ -307,7 +307,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ZeoVPNBarUITests",
-            dependencies: ["ZeoVPNBarUI", "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "HelperClient", "VPNRuntime", "OpenConnectEngine", "AppControl", "LocalChecks", "OpenVPNImport"]
+            dependencies: ["OpenVPNChannel", "ZeoVPNBarUI", "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "HelperClient", "VPNRuntime", "OpenConnectEngine", "AppControl", "LocalChecks", "OpenVPNImport"]
         ),
         .testTarget(
             name: "SessionBrokerTests",

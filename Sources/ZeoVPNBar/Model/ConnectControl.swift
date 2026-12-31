@@ -229,6 +229,12 @@ enum RuntimeText {
         case .importUnusable: return "the imported settings or keys are missing or damaged"
         case .keychainLocked: return "the Keychain is locked"
         case .helperTooOld: return "the installed helper cannot run this kind of VPN; update it"
+        case .serverCertificate: return "the server's certificate was not accepted"
+        case .clientCertificate: return "the client certificate was not accepted"
+        case .serverNotAnswering: return "the server did not answer"
+        case .noCommonCipher: return "the server and this profile have no common encryption"
+        case .serverTooOld: return "the server is too old"
+        case .serverCompression: return "the server demands compression that this profile does not allow"
         #if ZEOVPN_ROUTE_SLICE
         case .networkApplyFailed: return "the route plan failed"
         case .routeSliceBusy: return "Disconnect incompatible connections or let helper recovery finish, then try again."

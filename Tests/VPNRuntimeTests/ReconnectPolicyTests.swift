@@ -2,7 +2,9 @@ import Testing
 import VPNCore
 import VPNRuntime
 
-private let eligible: [RuntimeFailureCause] = [.gatewayUnreachable, .gatewayRouteUnusable, .stoppedPassingData, .ipChangedOnReconnect]
+private let eligible: [RuntimeFailureCause] = [
+    .gatewayUnreachable, .serverNotAnswering, .gatewayRouteUnusable, .stoppedPassingData, .ipChangedOnReconnect,
+]
 
 private let ineligible: [RuntimeFailureCause] = [
     .authenticationRejected, .helperDenied(.leaseIntentNotRecorded), .helperDenied(.helper(.unavailable)),
@@ -10,7 +12,7 @@ private let ineligible: [RuntimeFailureCause] = [
     .cleanupFailed, .credentialStoreFailure(status: -1), .pinMismatch, .samlRequired, .unsupportedForm,
     .runnerUntrusted, .interfaceUnavailable, .identityUnavailable, .identityFileFailed, .launchFailed,
     .engineCrashed, .engineExited, .helperStopped, .invalidMetadata, .sessionRejected, .invalidAuthResult,
-    .importUnusable, .keychainLocked, .helperTooOld,
+    .importUnusable, .keychainLocked, .helperTooOld, .serverCertificate, .clientCertificate, .noCommonCipher, .serverTooOld, .serverCompression,
 ]
 
 private func report(

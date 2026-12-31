@@ -238,10 +238,25 @@ actor OpenVPNSession: EngineSession {
                 if last?.engineState != .reconnecting { emit(.reconnecting) }
             // The helper is ending it. Why, it says with "exited".
             case .stopping: break
-            case .exited: return fail(EngineFailureReason(status.exitReason))
+            case .exited: return fail(Self.reason(status))
             }
             last = status
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+        }
+    }
+
+    /// The helper's reason decides. The runner's last note only says more about
+    /// the same reason.
+    static func reason(_ status: EngineStatusResult) -> EngineFailureReason {
+        let note = status.diagnostics.last { OpenVPNNote(rawValue: $0.rawValue) != nil }.flatMap { OpenVPNNote(rawValue: $0.rawValue) }
+        return switch (status.exitReason, note) {
+        case (.pinMismatch, _): .serverCertificate
+        case (.gatewayUnreachable, .noAnswer?): .serverNotAnswering
+        case (.sessionRejected, .clientCertificate?): .clientCertificate
+        case (.engineExited, .noCommonCipher?): .noCommonCipher
+        case (.engineExited, .serverTooOld?): .serverTooOld
+        case (.engineExited, .serverCompression?): .serverCompression
+        default: EngineFailureReason(status.exitReason)
         }
     }
 

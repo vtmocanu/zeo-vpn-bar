@@ -63,7 +63,7 @@ struct PopoverRowDisplay: Equatable, Sendable, Identifiable {
     init(
         id: ProfileID, name: String, state: ProfileRuntimeState, details: RuntimeConnectionDetails?,
         control: ConnectControl, canRetryCleanup: Bool, warning: String? = nil,
-        reconnect: ReconnectStatus? = nil
+        reconnect: ReconnectStatus? = nil, connectionNotes: [String] = []
     ) {
         self.id = id
         self.name = DisplayText.sanitize(name)
@@ -96,7 +96,7 @@ struct PopoverRowDisplay: Equatable, Sendable, Identifiable {
             if let reason, reason != status.line, !notes.contains(reason) { notes.append(reason) }
         }
         if case .stopped(let stop)? = retry { notes.append(ReconnectText.note(stop)) }
-        self.notes = notes
+        self.notes = notes + connectionNotes
 
         facts = status.mark == .connected
             ? Self.facts(ProfileStatusDisplay.current(details, for: state))
