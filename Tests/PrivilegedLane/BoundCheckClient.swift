@@ -2,6 +2,7 @@
 import Darwin
 import Foundation
 @testable import LocalChecks
+import os
 import PrivilegedLaneProtocol
 import PrivilegedLaneSupport
 import VPNCore
@@ -186,20 +187,37 @@ private actor BoundCheckClient {
         }
     }
 
-    /// Whether the product's sockets sent something with the current path.
+    /// Whether the product's sockets sent something with the current path. One
+    /// that did not get as far as its bound socket within the second says so.
     private func useSockets(_ slot: Int, _ address: String) async throws -> [String] {
         let profile = try profile(slot)
         guard let path = paths[slot], states[profile] == .usable(path), let resolver = IPAddressLiteral(rawValue: address),
               let name = DNSDomain(rawValue: BoundCheckNames.label(BoundCheckNames.query, address) + ".example.test") else { throw LaneMessageError.malformedHeader }
-        let sockets = TunnelSockets(binding: TunnelBinding(path: path) { [states] in states.whileCurrent(path, of: profile, $0) })
-        let query = Task { await sockets.query(DNSQuestion(name: name, type: .a), resolver: resolver) }
-        let connection = Task { await sockets.connect(to: resolver, port: 443) }
+        // The binding is asked for the moment in which the socket is opened, bound and first used.
+        func sockets(_ reached: OSAllocatedUnfairLock<Bool>) -> TunnelSockets {
+            TunnelSockets(binding: TunnelBinding(path: path) { [states] use in
+                let isDone = states.whileCurrent(path, of: profile, use) && path.isPresent
+                if isDone { reached.withLock { $0 = true } }
+                return isDone
+            })
+        }
+        let (queryReached, connectionReached) = (OSAllocatedUnfairLock(initialState: false), OSAllocatedUnfairLock(initialState: false))
+        let (forQuery, forConnection) = (sockets(queryReached), sockets(connectionReached))
+        let query = Task { await forQuery.query(DNSQuestion(name: name, type: .a), resolver: resolver) }
+        let connection = Task { await forConnection.connect(to: resolver, port: 443) }
+        defer {
+            query.cancel()
+            connection.cancel()
+        }
         // Nothing answers in this case, so what was sent would wait for ever.
         try await Task.sleep(for: .seconds(1))
         query.cancel()
         connection.cancel()
-        return [await query.value == .notSent ? "query-not-sent" : "query-used",
-                await connection.value == .notSent ? "connection-not-sent" : "connection-used"]
+        let (queryEnd, connectionEnd) = (await query.value, await connection.value)
+        func end(_ name: String, _ reached: OSAllocatedUnfairLock<Bool>, isSent: Bool) -> String {
+            reached.withLock { $0 } ? name + (isSent ? "-used" : "-not-sent") : name + "-not-reached"
+        }
+        return [end("query", queryReached, isSent: queryEnd != .notSent), end("connection", connectionReached, isSent: connectionEnd != .notSent)]
     }
 
     /// The period of this path is over, whatever the number now belongs to.
