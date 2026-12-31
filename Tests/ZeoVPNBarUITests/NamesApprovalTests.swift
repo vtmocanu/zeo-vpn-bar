@@ -116,6 +116,21 @@ struct NamesApprovalTests {
         #expect(b.model.namesApprovals[b.profile.id]?.waiting == nil)
     }
 
+    @Test("names that only the earlier approval has are named before the yes")
+    func endingNames() async throws {
+        let b = try await Self.bench(try Self.proposal(added: [], inUse: true))
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        let earlier = KeptNamesApproval(names: try Self.proposal(added: ["dev.example.com"]).names, term: .until(Date(timeIntervalSince1970: 1_799_300_000)))
+        await b.helper.set { $0.record = earlier }
+        await b.review.start()
+        #expect(b.review.ending.map(\.rawValue) == ["dev.example.com"])
+        // Once the profile has them, nothing ends.
+        let whole = try Self.proposal("b", added: ["dev.example.com"], inUse: true)
+        await b.helper.set { $0.proposal = whole }
+        await b.review.approve()
+        #expect(b.review.phase == .asking(whole, .changed) && b.review.ending.isEmpty)
+    }
+
     @Test("without a confirmation nothing is sent, and the window asks again", arguments: [
         (OwnerConfirmationResult.cancelled, NamesApprovalReview.Note.cancelled), (.notConfirmed, .notConfirmed),
         (.noPassword, .noPassword), (.unavailable, .noDialog),

@@ -10,7 +10,11 @@ struct ApprovedNames: Equatable, Sendable {
     let gatewayNames: [DNSDomain]
     let addedNames: [DNSDomain]
 
-    var count: Int { gatewayNames.count + addedNames.count }
+    /// The names here that `other` does not have, in this order.
+    func missing(in other: ApprovedNames) -> [DNSDomain] {
+        let theirs = Set(other.gatewayNames + other.addedNames)
+        return (gatewayNames + addedNames).filter { !theirs.contains($0) }
+    }
 }
 
 /// What waits for the user's yes.

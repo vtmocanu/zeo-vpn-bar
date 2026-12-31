@@ -28,6 +28,8 @@ final class NamesApprovalReview: Identifiable {
     let profileID: ProfileID
     let vpnName: String
     private(set) var phase = Phase.reading
+    /// Names that are approved now and that a yes to the shown list ends.
+    private(set) var ending: [DNSDomain] = []
     @ObservationIgnored private let model: AppModel
     @ObservationIgnored private var isClosed = false
     /// The connection that the shown proposal belongs to.
@@ -103,6 +105,7 @@ final class NamesApprovalReview: Identifiable {
     }
 
     private func settle(_ proposal: NamesProposal?, note: Note?) {
+        ending = proposal.flatMap { shown in keptBefore?.names.missing(in: shown.names) } ?? []
         phase = proposal.map { .asking($0, note) } ?? .nothingWaits
     }
 
@@ -137,6 +140,8 @@ enum NamesApprovalText {
     static let approve = "Approve…"
     static let meaning = "While this VPN is connected, this Mac asks the DNS servers below about these names and everything below them. Other names are not affected."
     static let howToConfirm = "macOS then asks you to confirm: with Touch ID, your Mac password, or another way it offers, such as Apple Watch. The approval stays until the VPN asks for something else or you take it back."
+    static let ending = "These names are approved now, but are not in the list above. After you approve, they stop at the latest with the next connection. "
+        + "To keep them, cancel and add them first: choose Edit…, then Names under Routes and DNS, and reconnect this VPN."
     static let nextConnection = "Names that do not work yet start with the next connection. Reconnect this VPN after you approve; it may ask you to sign in again."
     static let waiting = "This VPN's names do not work until you approve them."
     static let waitingWithKept = "This VPN's names or DNS servers are not the ones you approved."

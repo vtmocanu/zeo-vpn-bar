@@ -24,9 +24,9 @@ struct HelperNamesApproval: NamesApprovalService {
         return switch await coordinator.approveNames(proposal.token, profileID: profileID, attemptID: attempt) {
         case .success(.nextConnection): .approved
         case .success(.changed), .success(.notWaiting), .leaseReleased: .notCurrent
+        // The answer was lost, or the helper cannot tell: the yes may count.
+        case .failed(.protocolError(.internalFailure)), .failed(.unavailable), .failed(.malformedResponse), .failed(.requestIDMismatch): .unknown
         case .success(.notSaved), .failed(.protocolError): .notSaved
-        // The answer was lost, so the yes may count.
-        case .failed(.unavailable), .failed(.malformedResponse), .failed(.requestIDMismatch): .unknown
         }
     }
 

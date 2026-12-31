@@ -76,6 +76,13 @@ struct NamesApprovalView: View {
         }
         .frame(maxHeight: 300)
         .editorCard()
+        if !review.ending.isEmpty {
+            Text(verbatim: NamesApprovalText.ending).foregroundStyle(StatusColor.warning)
+            // Names have no spaces, so a list in one text stays readable.
+            Text(verbatim: review.ending.map { DisplayText.sanitize($0.rawValue) }.joined(separator: ", "))
+                .font(.body.monospaced())
+                .textSelection(.enabled)
+        }
         if !proposal.isInUse { Text(verbatim: NamesApprovalText.nextConnection) }
         EditorNote(NamesApprovalText.howToConfirm)
     }
