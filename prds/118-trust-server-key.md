@@ -3,7 +3,7 @@
 - **Issue:** [#118](https://github.com/vtmocanu/zeo-vpn-bar/issues/118)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** High
-- **Status:** Not started
+- **Status:** Implemented; the check with a real gateway (#52) is still open
 - **Depends on:** PRD #3 (OpenConnect engine) and PRD #43 (profile editor). Both are on `main`.
 - **Design mock:** none for the new window; its content is specified below. The line in `prds/mockups/40-ux-redesign/editor-signin.html` that Zeo never adds a pin by itself still holds: nothing is added without the user's approval.
 

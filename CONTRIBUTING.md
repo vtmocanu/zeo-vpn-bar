@@ -36,7 +36,7 @@ Prefer small changes with clear ownership boundaries. VPN engines, privileged op
 
 ## Quality gate
 
-Every CI job triggers on push to `main`, on any pull request, and on a manual `workflow_dispatch` run. The push and pull-request runs are skipped while this repository is private, since private-repository Actions minutes are billed, and will run automatically once it is public; a manual `workflow_dispatch` run always runs the jobs, private or not. Run the same checks locally with `task gate`.
+The workflow `test` runs on a push to `main`, when a pull request is opened, reopened or gets new commits, and on a manual `workflow_dispatch`. GitHub starts no run for a pull request with a merge conflict, or when the newest commit message asks to skip CI. Every run for an outside contributor's pull request waits for the maintainer's approval. Run the same checks locally with `task gate`.
 
 The hosted jobs run on GitHub's `xcode-27` image with the Xcode version that `DEVELOPER_DIR` in the workflow names. The job `gate` passes only when every other job of `test.yml` passed. Two checks keep hosted and local runs equal: `check:ci-covers-gate` fails when a step of `task gate` runs in no job, and `Scripts/run-checked-tests.py` fails a test job when a test is skipped that [Tests/allowed-skips.txt](Tests/allowed-skips.txt) does not list, or when a run has no tests.
 
