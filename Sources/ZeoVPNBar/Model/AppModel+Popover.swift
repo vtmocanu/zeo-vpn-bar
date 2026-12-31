@@ -60,9 +60,10 @@ extension AppModel {
         return warnings.isEmpty ? nil : warnings.joined(separator: "\n")
     }
 
-    nonisolated static let noRoute = "This VPN has no route: nothing goes through it. Add one under Routes and DNS in its settings."
+    nonisolated static let noRoute = "With its present settings this VPN gets no route at its next connection, so nothing would go through it. Add one under Routes and DNS in its settings."
 
-    /// Said before it connects too. Nil in a build that applies no routes.
+    /// From the saved profile, so it speaks of the next connection: a running
+    /// one keeps what it was connected with. Nil in a build that applies no routes.
     nonisolated static func noRouteWarning(for profile: VPNProfile) -> String? {
         #if ZEOVPN_ROUTE_SLICE
         profile.backend == .openConnect && RouteOverlap.leavesNoRoute(profile.networkPolicyExtension) ? noRoute : nil

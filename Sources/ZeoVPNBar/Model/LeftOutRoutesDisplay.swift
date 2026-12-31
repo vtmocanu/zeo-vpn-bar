@@ -68,7 +68,7 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
     static let useGatewayRoutes = "Use the routes this VPN reports"
     static let gatewayRoutesOff = "Off: this VPN carries only the routes you add below. All other addresses that it reports no longer go through it. "
         + "They may then use another VPN, or your normal network outside any VPN, or have no route at all. What the VPN excludes stays excluded."
-    static let noRoute = "This VPN has no route, so nothing goes through it and its names do not work. Add a route, or use the ones it reports."
+    static let noRoute = "As set here, this VPN gets no route at its next connection, so nothing would go through it and its names would not work. Add a route, or use the ones it reports."
 
     static let everything = "Everything through this VPN"
     static let everythingPlanned = "Planned, not available yet."
@@ -129,7 +129,8 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
             if !known.isEmpty, added.isEmpty, known.allSatisfy({ route in leftOut.contains { $0.contains(route) } }) {
                 warnings.append("All routes shown here are excluded.")
             }
-            for server in reported.dnsServers where leftOut.contains(where: { Self.isNeeded($0, by: server) }) {
+            // Without any name to publish, no DNS server is asked.
+            for server in reported.dnsServers where usesDNS && leftOut.contains(where: { Self.isNeeded($0, by: server) }) {
                 warnings.append("The DNS server \(server.rawValue) needs a route that is off. Names of this VPN may then not be found.")
             }
         }

@@ -80,6 +80,11 @@ struct LeftOutRoutesTests {
         let server = "No route you added leads to the DNS server 198.51.100.65 and the address beside it. Names of this VPN may then not be found."
         #expect(display(routes("203.0.113.0/24")).warnings == [server] && display(routes("198.51.100.65/32")).warnings == [server])
         #expect(display(routes("203.0.113.0/24"), usesDNS: false).warnings.isEmpty)
+        // The same where the VPN's routes are used and the server's own is off.
+        for usesDNS in [true, false] {
+            let off = LeftOutRoutesDisplay(reported: reported, shown: [], leftOut: routes("198.51.100.64/32"), usesDNS: usesDNS, isAvailable: true)
+            #expect(off.warnings.contains { $0.hasPrefix("The DNS server 198.51.100.65 needs a route") } == usesDNS)
+        }
         let reaches = display(routes("198.51.100.64/26"))
         #expect(reaches.warnings.isEmpty && reaches.added.map(\.note) == [nil])
     }
@@ -97,7 +102,8 @@ struct LeftOutRoutesTests {
         #expect(await editor.save())
         let saved = try #require(h.model.profiles.first)
         #expect(saved.networkPolicyExtension?.usesGatewayRoutes == false && saved.networkPolicyExtension?.usesGatewayNames == false)
-        // Said on the page and in the popover before it connects.
+        // Said on the page and in the popover, and only of the next connection.
+        #expect(AppModel.noRoute.contains("at its next connection") && LeftOutRoutesDisplay.noRoute.contains("at its next connection"))
         #expect((AppModel.noRouteWarning(for: saved) == AppModel.noRoute) == LeftOutRoutesDisplay.isAvailable)
         #expect((h.model.rowWarning(for: saved)?.contains(AppModel.noRoute) == true) == LeftOutRoutesDisplay.isAvailable)
 
