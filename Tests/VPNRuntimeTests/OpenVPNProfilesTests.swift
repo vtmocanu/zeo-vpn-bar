@@ -531,6 +531,27 @@ import VPNCore
         guard case .complete = try await openVPN.status(of: id) else { Issue.record("not complete"); return }
     }
 
+    /// The file on the disk counts, not the list that was loaded earlier.
+    @Test(arguments: [false, true])
+    func nothingIsRemovedWhenAnotherProfileFileIsThere(isDamaged: Bool) async throws {
+        let rig = try Rig()
+        let (_, first) = try await rig.start()
+        _ = try await first.add(imported("b.example.com"), name: "Other VPN")
+        let (_, running) = try await rig.start()
+        let old = try Data(contentsOf: rig.paths.profilesBackupFile)
+        // Another program puts back a file with one more profile.
+        let id = try await first.add(imported("a.example.com"), name: "Work VPN").id
+        try old.write(to: rig.paths.profilesBackupFile)
+        let whole = try Data(contentsOf: rig.paths.profilesFile)
+        if isDamaged { try Data("damaged".utf8).write(to: rig.paths.profilesFile) }
+
+        try await running.removeLeftovers()
+        #expect(rig.keychain.itemCount == 4)
+        #expect(rig.settingsFiles.count == 2)
+        try whole.write(to: rig.paths.profilesFile)
+        guard case .complete = try await rig.start().openVPN.status(of: id) else { Issue.record("not complete"); return }
+    }
+
     @Test func oneImportIsSavedAtATime() async throws {
         let rig = try Rig()
         let (store, openVPN) = try await rig.start()

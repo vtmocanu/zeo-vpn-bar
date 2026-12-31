@@ -396,7 +396,12 @@ public actor ProfileStore {
         try persistProfiles(next)
     }
 
-    func hasProfilesFile() throws -> Bool { try primaryBytes() != nil }
+    /// Whether the profile file is there, can be read and holds exactly the
+    /// profiles in memory. Another program can have replaced it since.
+    func isProfilesFileCurrent() -> Bool {
+        guard let data = try? primaryBytes(), case .success(let stored) = ProfilesCodec.decodeStrict(data) else { return false }
+        return stored.profiles == catalog.profiles
+    }
 
     /// The backup's profiles, or nil when it cannot be read. Without a backup
     /// there are none.
