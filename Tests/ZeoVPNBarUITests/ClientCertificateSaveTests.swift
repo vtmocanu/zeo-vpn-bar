@@ -235,7 +235,7 @@ struct ClientCertificateSaveTests {
     enum Interruption: CaseIterable, Sendable { case dismissal, engineChange }
 
     @Test("a dismissal or an engine change during the import a save started saves nothing and leaves no copy",
-          arguments: Interruption.allCases)
+          .offCooperativePool, arguments: Interruption.allCases)
     func interruptedSave(interruption: Interruption) async throws {
         let base = UIFixtures.makeBase()
         defer { try? FileManager.default.removeItem(at: base) }

@@ -209,7 +209,7 @@ struct OpenConnectEditorTests {
         #expect(harness.model.profileReadiness[profile.id] == .ready)
     }
 
-    @Test("an older readiness query cannot publish into a newer query's checking state")
+    @Test("an older readiness query cannot publish into a newer query's checking state", .offCooperativePool)
     func readinessQueryOrdering() async throws {
         let profile = try UIFixtures.profile("Profile A")
         let harness = try await UIHarness.make(profiles: [profile])
@@ -225,20 +225,20 @@ struct OpenConnectEditorTests {
         await model.start()
         adapter.arm()
         defer { adapter.releaseAll() }
-        let old = Task { await model.reloadReadiness() }
+        async let old: Void = model.reloadReadiness()
         #expect(await eventually { adapter.waiting >= 1 })
         let generation = model.readinessGeneration
-        let newer = Task { await model.reloadReadiness() }
+        async let newer: Void = model.reloadReadiness()
         #expect(await eventually { model.readinessGeneration > generation })
         adapter.release(1)
-        await old.value
+        await old
         #expect(await eventually { adapter.waiting >= 2 })
         #expect(model.profileReadiness[profile.id] == nil)
         #expect(model.connectControl(for: profile) == .unavailable(.checkingSettings))
         await model.connect(profile.id)
         #expect(model.profileMessages[profile.id] == .connectUnavailable(.checkingSettings))
         adapter.release(2)
-        await newer.value
+        await newer
         #expect(model.profileReadiness[profile.id] == .ready)
         #expect(model.profileMessages[profile.id] == nil)
         #expect(await model.coordinator.state(of: profile.id).attemptID == nil)
@@ -248,7 +248,7 @@ struct OpenConnectEditorTests {
         #expect(model.profileMessages[profile.id] == .runtime(.stalePrompt))
     }
 
-    @Test("Save and connect never connects a version that another save wrote before its own finished")
+    @Test("Save and connect never connects a version that another save wrote before its own finished", .offCooperativePool)
     func saveAndConnectReplacedMeanwhile() async throws {
         let profile = try UIFixtures.profile("Profile A")
         let harness = try await UIHarness.make(profiles: [profile])
@@ -259,19 +259,21 @@ struct OpenConnectEditorTests {
         let editor = ProfileEditor(model: model, mode: .edit(profile.id))
         editor.typedName = "Profile B"
         adapter.arm()
+        async let saving = editor.saveAndConnect()
+        // After the child task, so that a test that throws lets it go first.
         defer { adapter.releaseAll() }
-        let saving = Task { await editor.saveAndConnect() }
         #expect(await eventually { adapter.waiting >= 1 })
         // Another server: a new name alone would not stop it.
         let replacement = try VPNProfile(id: profile.id, displayName: "Profile C", backend: profile.backend,
                                          endpoints: [VPNEndpoint(host: "other.example.com", port: 443)])
         try await model.profileStore.upsert(replacement)
-        let reload = Task { await model.reloadLists() }
+        async let reload: Void = model.reloadLists()
         #expect(await eventually { model.profiles == [replacement] })
         adapter.releaseAll()
-        let saved = try #require(await saving.value)
+        let connection = await saving
+        let saved = try #require(connection)
         #expect(await saved.start.value == nil)
-        await reload.value
+        await reload
         #expect(model.connectControl(for: replacement) == .connect)
         #expect(await model.coordinator.state(of: profile.id).attemptID == nil)
     }
@@ -286,7 +288,7 @@ struct OpenConnectEditorTests {
         )).ignoringUnresponsiveHelper()
     }
 
-    @Test("Save and connect waits for the newer settings check when its own was superseded, then connects once")
+    @Test("Save and connect waits for the newer settings check when its own was superseded, then connects once", .offCooperativePool)
     func saveAndConnectSupersededCheck() async throws {
         let profile = try UIFixtures.profile("Profile A")
         let harness = try await UIHarness.make(profiles: [profile])
@@ -297,20 +299,22 @@ struct OpenConnectEditorTests {
         let editor = ProfileEditor(model: model, mode: .edit(profile.id))
         editor.typedName = "Profile B"
         adapter.arm()
-        defer { adapter.releaseAll() }
-        let saving = Task { await editor.saveAndConnect() }
+        async let saving = editor.saveAndConnect()
         #expect(await eventually { adapter.waiting >= 1 })
         let generation = model.readinessGeneration
-        let newer = Task { await model.reloadReadiness() }
+        async let newer: Void = model.reloadReadiness()
+        // After the child task, so that a test that throws lets it go first.
+        defer { adapter.releaseAll() }
         #expect(await eventually { model.readinessGeneration > generation })
         adapter.release(1)
-        let saved = try #require(await saving.value)
+        let connection = await saving
+        let saved = try #require(connection)
         #expect(saved.profileID == profile.id)
         #expect(await eventually { !model.readinessWaiters.isEmpty })
         #expect(model.profileReadiness[profile.id] == nil)
         #expect(model.runtimeStates[profile.id]?.attemptID == nil)
         adapter.releaseAll()
-        await newer.value
+        await newer
         guard case .started(let attempt)? = await saved.start.value else {
             Issue.record("no attempt was started")
             return
@@ -356,7 +360,14 @@ private final class ReadinessProbeAdapter: EngineAdapter, @unchecked Sendable {
         guard armed else { return .ready }
         arrived += 1
         let ticket = arrived
-        while released < ticket { condition.wait() }
+        // A test's time limit cannot end a blocked thread, so this ends itself.
+        let limit = Date(timeIntervalSinceNow: 30)
+        while released < ticket {
+            guard condition.wait(until: limit) else {
+                Issue.record("the settings check was never released")
+                break
+            }
+        }
         return ticket == 1 ? .incomplete : .ready
     }
 

@@ -1,0 +1,28 @@
+name: Idea or change
+description: Something Zeo should do, or a change that you want to make
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Please leave out real server names, addresses and company names.
+
+        Do you want to change the privileged helper or the code around it? Then please wait for an answer here before you write code. [CONTRIBUTING](https://github.com/vtmocanu/zeo-vpn-bar/blob/main/CONTRIBUTING.md) says which paths this means.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you want to do that Zeo does not do today?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: How could it work?
+    validations:
+      required: false
+  - type: checkboxes
+    id: self
+    attributes:
+      label: Your part
+      options:
+        - label: I would like to make this change myself.

@@ -53,16 +53,37 @@ enum RouteSliceQuiescence {
     }
 
     /// Runs the broker's check now; nil when anything blocks.
-    static func check(_ policy: Policy) -> Result? {
+    static func check(_ policy: Policy) -> Result? { look(policy).result }
+
+    /// One look: the result, or why there is none.
+    private static func look(_ policy: Policy) -> (result: Result?, reasons: [String]) {
         switch SystemQuiescence(policy: QuiescencePolicy(policy.value)).check(.root) {
-        case .quiet: return Result(filters: [])
+        case .quiet: return (Result(filters: []), [])
         case .filtered(let filters):
-            return Result(filters: filters.map { filter in
+            return (Result(filters: filters.map { filter in
                 filter.configuration + "|" + filter.providers.map { $0.bundle + "/" + $0.team }.sorted().joined(separator: ",")
                     + "|" + filter.fingerprint
-            }.sorted())
-        case .blocked: return nil
+            }.sorted()), [])
+        case .blocked(let reasons): return (nil, reasons)
         }
+    }
+
+    /// How `check` differs now from the look before; nil when it does not.
+    /// Fixed words only: a reason itself can name another program.
+    static func difference(before: Result?, policy: Policy) -> String? {
+        let after = look(policy)
+        return difference(before: before, after: after.result, reasons: after.reasons)
+    }
+
+    static func difference(before: Result?, after: Result?, reasons: [String]) -> String? {
+        guard after != nil else { return "blocked-by-" + kinds(reasons) }
+        return held(before: before, after: after) ? nil : "other-filters"
+    }
+
+    static func kinds(_ reasons: [String]) -> String {
+        let known = [("tunnel interface", "tunnel-interface"), ("agent process", "agent-process"), ("port 53", "port-53"), ("content filter", "content-filter"),
+                     ("network system extension", "system-extension"), ("enabled ", "enabled-tunnel")]
+        return Set(reasons.map { reason in known.first { reason.hasPrefix($0.0) }?.1 ?? "other" }).sorted().joined(separator: "-and-")
     }
 
     /// What would block now, as far as the desktop user can read it.
@@ -84,6 +105,11 @@ enum RouteSliceQuiescence {
         let quiet = Result(filters: []), filtered = Result(filters: ["a|b/T|f"]), changed = Result(filters: ["a|b/T|g"])
         guard held(before: quiet, after: quiet), held(before: filtered, after: filtered), !held(before: filtered, after: changed),
               !held(before: quiet, after: filtered), !held(before: nil, after: quiet), !held(before: quiet, after: nil) else { throw Failed() }
+        guard kinds(["port 53 socket held by 1 /x", "tunnel interface utun9 holds an address", "tunnel interface utun8 holds an address"])
+                == "port-53-and-tunnel-interface", kinds(["process list unreadable"]) == "other",
+              difference(before: quiet, after: quiet, reasons: []) == nil, difference(before: quiet, after: filtered, reasons: []) == "other-filters",
+              difference(before: nil, after: quiet, reasons: []) == "other-filters",
+              difference(before: quiet, after: nil, reasons: ["agent process 1"]) == "blocked-by-agent-process" else { throw Failed() }
         // The policy reader: a whole valid file, then refusals.
         // The writer runs on its own thread: an input larger than the pipe
         // buffer would otherwise block before the reader starts.

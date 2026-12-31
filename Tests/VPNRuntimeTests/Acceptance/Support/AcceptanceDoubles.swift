@@ -53,7 +53,7 @@ extension Acceptance {
         let deadline = clock.now.advanced(by: bound)
         while clock.now < deadline {
             if await condition() { return true }
-            try? await Task.sleep(for: .milliseconds(2))
+            await pauseOffPool(milliseconds: 2)
         }
         return await condition()
     }
@@ -68,7 +68,7 @@ extension Acceptance {
         let deadline = clock.now.advanced(by: window)
         while clock.now < deadline {
             if !(await condition()) { return false }
-            try? await Task.sleep(for: .milliseconds(5))
+            await pauseOffPool(milliseconds: 5)
         }
         return await condition()
     }

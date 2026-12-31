@@ -1,0 +1,70 @@
+name: Something does not work
+description: A problem with building or using Zeo
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Please leave out server names, addresses, user names, passwords, certificates and your company's name. Write `vpn.example.com` instead.
+
+        A vulnerability does not belong here: see [how to report one privately](https://github.com/vtmocanu/zeo-vpn-bar/security/policy).
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we see it too?
+      description: The steps, from the start.
+      placeholder: |
+        1. Open the menu
+        2. Choose Connect
+        3. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: build
+    attributes:
+      label: Which build do you use?
+      description: The unsigned Development build cannot connect to a VPN. That is expected.
+      options:
+        - Signed with my own Apple account
+        - Unsigned Development build
+        - I could not build it
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Commit you built, macOS version, and Apple Silicon or Intel
+      placeholder: 1a2b3c4, macOS 27.2, Apple Silicon
+    validations:
+      required: true
+  - type: dropdown
+    id: vpn
+    attributes:
+      label: Kind of VPN
+      options:
+        - AnyConnect-compatible
+        - GlobalProtect
+        - Not about a connection
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Error text or pictures
+      description: Only the few lines that matter, please, not a whole log or a diagnostic file. Read them again before you send them. They must not show a real server, address or name.
+    validations:
+      required: false
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Before you send
+      options:
+        - label: I removed server names, addresses, user names, secrets and company names.
+          required: true
