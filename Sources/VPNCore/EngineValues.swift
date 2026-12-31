@@ -67,6 +67,28 @@ public struct IPPrefix: RawRepresentable, Hashable, Sendable {
         self.length = UInt8(length)
     }
 
+    /// The range someone means by `text`: an address alone is its own range,
+    /// an IPv6 address may be in any spelling, and spaces around it do not
+    /// count. With host bits set, `isExact` is false and the range is the one
+    /// around the address. Nil when it is no address or range.
+    public static func typed(_ text: String) -> (prefix: IPPrefix, isExact: Bool)? {
+        let parts = text.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard let first = parts.first, parts.count <= 2 else { return nil }
+        let typed = first.drop { $0 == " " }
+        let family = typed.contains(":") ? AF_INET6 : AF_INET
+        let host = parts.count == 1 ? typed.trimmingSuffix(" ") : String(typed)
+        guard !host.contains("%"), var bytes = AddressText.parse(host, family: family),
+              // Leading zeros in IPv4 mean octal to some programs.
+              family == AF_INET6 || AddressText.format(bytes, family: family) == host else { return nil }
+        let width = bytes.count * 8
+        guard let length = parts.count == 1 ? width : decimalWithoutLeadingZeros(Substring(Substring(parts[1]).trimmingSuffix(" "))),
+              length <= width else { return nil }
+        let given = bytes
+        for bit in length..<width { bytes[bit / 8] &= ~(0x80 >> UInt8(bit % 8)) }
+        guard let address = AddressText.format(bytes, family: family), let prefix = IPPrefix(rawValue: "\(address)/\(length)") else { return nil }
+        return (prefix, bytes == given)
+    }
+
     /// Different address families never contain or overlap each other.
     public func contains(_ other: IPPrefix) -> Bool { length <= other.length && contains(other.address) }
 
@@ -238,5 +260,13 @@ enum AddressText {
         }
         guard formatted != nil else { return nil }
         return String(decoding: output.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }
+}
+
+private extension Substring {
+    func trimmingSuffix(_ character: Character) -> String {
+        var rest = self
+        while rest.last == character { rest.removeLast() }
+        return String(rest)
     }
 }

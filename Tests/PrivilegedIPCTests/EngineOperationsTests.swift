@@ -17,7 +17,8 @@ private func startRequest(
     engineProtocol: OpenConnectProtocol = .anyConnect,
     cookie: [UInt8] = Array("sentinel-cookie".utf8),
     identity: consuming EngineClientIdentity? = nil,
-    excludedRoutes: [IPPrefix] = []
+    excludedRoutes: [IPPrefix] = [],
+    includedRoutes: [IPPrefix] = []
 ) throws -> EngineStartRequest {
     try EngineStartRequest(
         profileID: ProfileID(),
@@ -30,7 +31,8 @@ private func startRequest(
         serverPin: pin,
         cookie: SecretBytes(copying: cookie),
         clientIdentity: identity,
-        excludedRoutes: excludedRoutes
+        excludedRoutes: excludedRoutes,
+        includedRoutes: includedRoutes
     )
 }
 
@@ -61,13 +63,13 @@ func reconnectIsForRouteSliceSessions() {
     }
 }
 
-@Test("only engine.start on a route-slice session has excludedRoutes")
+@Test("only engine.start on a route-slice session has excludedRoutes and includedRoutes")
 func routeSliceRequestKeys() {
     let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion
     for operation in PrivilegedIPCOperation.allCases {
         #expect(operation.requestPayloadKeys(protocolVersion: 2) == operation.requestPayloadKeys)
         let added = Set(operation.requestPayloadKeys(protocolVersion: slice) ?? []).subtracting(operation.requestPayloadKeys ?? [])
-        #expect(added == (operation == .engineStart ? ["excludedRoutes"] : []))
+        #expect(added == (operation == .engineStart ? ["excludedRoutes", "includedRoutes"] : []))
     }
 }
 
@@ -78,6 +80,11 @@ func excludedRoutes() throws {
     #expect(try request.excludedRoutes == routes(["192.0.2.0/24", "198.51.100.0/24"]))
     for bad in [["192.0.2.0/24", "192.0.2.0/24"], (0..<65).map { "198.51.100.\($0)/32" }, ["0.0.0.0/0"]] {
         #expect(throws: EngineRequestError.invalidExcludedRoutes) { _ = try startRequest(excludedRoutes: routes(bad)) }
+        #expect(throws: EngineRequestError.invalidIncludedRoutes) { _ = try startRequest(includedRoutes: routes(bad)) }
+    }
+    #expect(try startRequest(includedRoutes: routes(["198.51.100.0/24", "192.0.2.0/24"])).includedRoutes == routes(["192.0.2.0/24", "198.51.100.0/24"]))
+    #expect(throws: EngineRequestError.invalidIncludedRoutes) {
+        _ = try startRequest(excludedRoutes: routes(["192.0.2.0/24"]), includedRoutes: routes(["192.0.2.0/24"]))
     }
 }
 

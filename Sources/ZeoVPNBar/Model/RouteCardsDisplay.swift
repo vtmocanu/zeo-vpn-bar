@@ -78,11 +78,12 @@ struct RouteCardsDisplay: Equatable, Sendable {
         let byUser = report.leftOutRoutes.isEmpty ? [] : [
             Part(title: report.failure == nil ? "Left out by you" : "You asked to leave out", lines: report.leftOutRoutes.map(\.rawValue)),
         ]
+        let added = report.addedRoutes.isEmpty ? [] : [Part(title: "Added by you", lines: report.addedRoutes.map(\.rawValue))]
         // Its lines also name routes skipped for the user's ranges, so not "by the helper" then.
         let skippedTitle = byUser.isEmpty ? "Left out by the helper" : "Skipped routes"
         return Card(
             title: title, summary: summary, problem: texts.failure,
-            parts: byUser + (texts.skipped.isEmpty ? [] : [Part(title: skippedTitle, lines: texts.skipped)]),
+            parts: added + byUser + (texts.skipped.isEmpty ? [] : [Part(title: skippedTitle, lines: texts.skipped)]),
             notes: others.isEmpty ? [] : ["Beside them: " + others.joined(separator: ", ") + "."]
         )
     }

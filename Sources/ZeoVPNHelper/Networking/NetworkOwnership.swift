@@ -27,6 +27,8 @@ final class NetworkOwnership: @unchecked Sendable {
         let metadata: EngineNetworkMetadata
         /// The ranges its user leaves out: a takeover keeps to them too.
         let leftOutRoutes: [IPPrefix]
+        /// The ranges its user adds, kept the same way.
+        let addedRoutes: [IPPrefix]
         /// Connection order, assigned at commit; earlier leases rank first.
         let order: UInt64
         /// Routes left out of this attempt, at its connect or later, because
@@ -101,12 +103,13 @@ final class NetworkOwnership: @unchecked Sendable {
         /// tunnel routes, and the protections its plan installed or shared.
         /// Protections it already holds (its admission's) are kept.
         mutating func commitConnect(leaseID: LeaseID, attemptID: AttemptID, tunnelIndex: UInt32, metadata: EngineNetworkMetadata,
-                                    leftOutRoutes: [IPPrefix], report: RouteSliceApplier.Report) {
+                                    leftOutRoutes: [IPPrefix], addedRoutes: [IPPrefix], report: RouteSliceApplier.Report) {
             leases.removeAll { $0.leaseID == leaseID }
             connecting.removeAll { $0.leaseID == leaseID }
             view.tunnelRoutes.removeAll { $0.owner == leaseID }
             leases.append(.init(leaseID: leaseID, attemptID: attemptID, tunnelIndex: tunnelIndex, metadata: metadata,
-                                leftOutRoutes: leftOutRoutes, order: nextOrder, withheld: report.plan.localRanges))
+                                leftOutRoutes: leftOutRoutes, addedRoutes: addedRoutes, order: nextOrder,
+                                withheld: report.plan.localRanges))
             nextOrder += 1
             view.tunnelRoutes += report.installed.map { .init(owner: leaseID, route: $0) }
             view.tunnelRoutes += report.dnsServerRoutes.map { .init(owner: leaseID, route: $0, dnsServer: true) }
@@ -218,10 +221,10 @@ final class NetworkOwnership: @unchecked Sendable {
 
         /// Test seam: a connected lease with nothing installed yet.
         mutating func register(leaseID: LeaseID, attemptID: AttemptID, tunnelIndex: UInt32, metadata: EngineNetworkMetadata,
-                               leftOutRoutes: [IPPrefix] = []) {
+                               leftOutRoutes: [IPPrefix] = [], addedRoutes: [IPPrefix] = []) {
             drop(leaseID)
             leases.append(.init(leaseID: leaseID, attemptID: attemptID, tunnelIndex: tunnelIndex, metadata: metadata,
-                                leftOutRoutes: leftOutRoutes, order: nextOrder))
+                                leftOutRoutes: leftOutRoutes, addedRoutes: addedRoutes, order: nextOrder))
             nextOrder += 1
         }
     }
@@ -674,7 +677,8 @@ extension NetworkOwnership.Table {
         let input = RouteReleasePlan.Input(
             releasing: leaseID, releasedTunnelIndex: connected?.tunnelIndex ?? admitted?.tunnelIndex ?? 0, leases: live, ownership: before,
             remaining: others.map {
-                .init(leaseID: $0.leaseID, metadata: $0.metadata, leftOutRoutes: $0.leftOutRoutes, withheld: $0.withheld, tunnelIndex: $0.tunnelIndex)
+                .init(leaseID: $0.leaseID, metadata: $0.metadata, leftOutRoutes: $0.leftOutRoutes, addedRoutes: $0.addedRoutes,
+                      withheld: $0.withheld, tunnelIndex: $0.tunnelIndex)
             },
             helperTunnelInterfaces: otherTunnels, helperTunnelHosts: others.flatMap(\.hosts),
             localNetworks: facts.snapshot.localNetworks(), systemResolvers: facts.snapshot.systemResolvers(),
@@ -833,7 +837,8 @@ extension NetworkOwnership.Table {
     private func replan(_ lease: NetworkOwnership.Lease, facts: NetworkOwnership.ReleaseFacts) -> RouteSlicePlan.Plan? {
         guard let v4 = try? facts.routes.routes(of: .ipv4), let v6 = try? facts.routes.routes(of: .ipv6) else { return nil }
         let input = RouteSlicePlan.Input(
-            leaseID: lease.leaseID, metadata: lease.metadata, leftOutRoutes: lease.leftOutRoutes, withheld: lease.withheld, tunnelIndex: lease.tunnelIndex,
+            leaseID: lease.leaseID, metadata: lease.metadata, leftOutRoutes: lease.leftOutRoutes, addedRoutes: lease.addedRoutes,
+            withheld: lease.withheld, tunnelIndex: lease.tunnelIndex,
             helperTunnelInterfaces: tunnelIndices, helperTunnelHosts: leases.flatMap(\.hosts),
             localNetworks: facts.snapshot.localNetworks(), systemResolvers: facts.snapshot.systemResolvers(),
             kernelRoutes: v4 + v6, journaledProtections: facts.ledger.allProtectionRoutes(),

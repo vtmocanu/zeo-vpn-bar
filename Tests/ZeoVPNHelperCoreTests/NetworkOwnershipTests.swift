@@ -263,7 +263,7 @@ struct NetworkSectionSingleLeaseTests {
         let routes = fixture.harness.routes
         // The plan without any cross-lease context, from the same facts.
         let legacy = try RouteSlicePlan.make(.init(
-            leaseID: lease.leaseID, metadata: try routedMetadata(), leftOutRoutes: [], tunnelIndex: 9, helperTunnelInterfaces: [9],
+            leaseID: lease.leaseID, metadata: try routedMetadata(), leftOutRoutes: [], addedRoutes: [], tunnelIndex: 9, helperTunnelInterfaces: [9],
             helperTunnelHosts: [address("198.51.100.200")], localNetworks: [], systemResolvers: [],
             kernelRoutes: [RouteTableDouble.row(for: defaultRoute)], journaledProtections: []))
         #expect(adds(routes) == [defaultRoute] + legacy.protections.compactMap(\.request) + legacy.tunnelRoutes)
@@ -701,7 +701,7 @@ private final class ReleaseRig {
                 inputs: {
                     let v4 = try? routes.routes(of: .ipv4), v6 = try? routes.routes(of: .ipv6)
                     return RouteSlicePlan.Input(
-                        leaseID: lease.id, metadata: metadata, leftOutRoutes: push.leftOut.map(F.prefix), tunnelIndex: lease.tunnel,
+                        leaseID: lease.id, metadata: metadata, leftOutRoutes: push.leftOut.map(F.prefix), addedRoutes: push.added.map(F.prefix), tunnelIndex: lease.tunnel,
                         helperTunnelInterfaces: Set(all.map(\.tunnel)),
                         helperTunnelHosts: all.flatMap { [$0.hostV4, $0.hostV6] }, localNetworks: snapshot.localNetworks(),
                         systemResolvers: snapshot.systemResolvers(), kernelRoutes: v4.flatMap { a in v6.map { a + $0 } },
@@ -717,7 +717,7 @@ private final class ReleaseRig {
             do throws(RouteSliceApplier.Failure) {
                 let report = try applier.apply(repointed: &repointed, protected: &protected)
                 table.commitConnect(leaseID: lease.id, attemptID: attemptID, tunnelIndex: lease.tunnel, metadata: metadata,
-                                    leftOutRoutes: push.leftOut.map(F.prefix), report: report)
+                                    leftOutRoutes: push.leftOut.map(F.prefix), addedRoutes: push.added.map(F.prefix), report: report)
                 return .success(report)
             } catch {
                 table.adopt(repointed: repointed, planned: false)

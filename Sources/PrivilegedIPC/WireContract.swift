@@ -15,8 +15,9 @@ public enum PrivilegedIPCWireContract {
     /// gained the `routesLost` and `routesUnverified` failures, and from
     /// 0x7F07 when `engine.start` gained `excludedRoutes` and the report
     /// `leftOutRoutes` (M4), and from 0x7F08 when it gained the skips of a
-    /// local network that came later (M5) and `engine.reconnect` came (M6;
-    /// 0x7F09 was M5 alone and is in no installed build), so mismatched slice builds refuse at
+    /// local network that came later (M5), `engine.reconnect` (M6) and the
+    /// routes the user adds (`includedRoutes`, `addedRoutes`; M4) came
+    /// (0x7F09 was M5 alone and is in no installed build), so mismatched slice builds refuse at
     /// negotiation instead of at a status decode. Only the current value is
     /// offered, so an app and helper from different slice builds negotiate
     /// v2. The helper then serves an ordinary v2 session (no `network`, a
@@ -133,10 +134,11 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
     }
 
     /// The payload keys on a session negotiated at `protocolVersion`: a
-    /// route-slice session's `engine.start` adds `excludedRoutes`.
+    /// route-slice session's `engine.start` adds `excludedRoutes` and
+    /// `includedRoutes`.
     public func requestPayloadKeys(protocolVersion: UInt16) -> [String]? {
         guard self == .engineStart, PrivilegedIPCWireContract.isRouteSlice(protocolVersion) else { return requestPayloadKeys }
-        return requestPayloadKeys.map { ($0 + ["excludedRoutes"]).sorted() }
+        return requestPayloadKeys.map { ($0 + ["excludedRoutes", "includedRoutes"]).sorted() }
     }
 
     /// The success keys on a session negotiated at `protocolVersion`: a

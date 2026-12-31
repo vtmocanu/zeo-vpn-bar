@@ -3,10 +3,23 @@
 /// It only ever holds a change: a profile without one has no policy at all,
 /// and its stored form is the one of a profile that never had any.
 public struct NetworkPolicy: Equatable, Sendable {
-    public static let schemaVersion: UInt16 = 1
+    /// The stored version of a policy that only leaves routes out. It stays
+    /// what it was, so an older app can still read such a profile.
+    public static let leavingOutSchemaVersion: UInt16 = 1
+    /// The stored version of a policy with added routes.
+    public static let schemaVersion: UInt16 = 2
     public static let maximumExcludedRoutes = 64
+    public static let maximumIncludedRoutes = 64
     public static let payloadKeys = ["routes"]
-    public static let routesKeys = ["exclude"]
+
+    /// The members of `routes` in a stored version, or nil for an unknown one.
+    public static func routesKeys(schemaVersion version: UInt16) -> [String]? {
+        switch version {
+        case leavingOutSchemaVersion: ["exclude"]
+        case schemaVersion: ["exclude", "include"]
+        default: nil
+        }
+    }
 
     public enum ValidationError: Error, Equatable, Sendable {
         case nothingChanged
@@ -14,20 +27,36 @@ public struct NetworkPolicy: Equatable, Sendable {
         case duplicateExcludedRoute
         /// See ``NetworkPolicy/canLeaveOut(_:)``.
         case unsupportedExcludedRoute
+        case tooManyIncludedRoutes
+        case duplicateIncludedRoute
+        /// See ``NetworkPolicy/canAdd(_:)``.
+        case unsupportedIncludedRoute
+        /// The same range is both added and left out.
+        case contradictingRoute
     }
 
     /// Ranges this profile must not carry, in address order. Leaving a range
     /// out takes it from every route of the profile, wider ones included.
     public let excludedRoutes: [IPPrefix]
 
-    public init(excludedRoutes: [IPPrefix]) throws {
-        guard !excludedRoutes.isEmpty else { throw ValidationError.nothingChanged }
+    /// Ranges this profile asks for beside the ones its gateway reports, in
+    /// address order. What the gateway or the user leaves out still wins.
+    public let includedRoutes: [IPPrefix]
+
+    public init(excludedRoutes: [IPPrefix], includedRoutes: [IPPrefix] = []) throws {
+        guard !excludedRoutes.isEmpty || !includedRoutes.isEmpty else { throw ValidationError.nothingChanged }
         self.excludedRoutes = try Self.validated(excludedRoutes)
+        self.includedRoutes = try Self.validatedIncluded(includedRoutes)
+        guard Set(excludedRoutes).isDisjoint(with: includedRoutes) else { throw ValidationError.contradictingRoute }
     }
 
-    /// The policy that leaves out `routes`, or nil when there are none.
-    public static func leavingOut(_ routes: [IPPrefix]) throws -> Self? {
-        routes.isEmpty ? nil : try Self(excludedRoutes: routes)
+    /// The version this policy is stored in: the oldest one that can hold it.
+    public var storedSchemaVersion: UInt16 { includedRoutes.isEmpty ? Self.leavingOutSchemaVersion : Self.schemaVersion }
+
+    /// The policy that leaves out `routes` and adds `added`, or nil when it
+    /// would change nothing.
+    public static func leavingOut(_ routes: [IPPrefix], adding added: [IPPrefix] = []) throws -> Self? {
+        routes.isEmpty && added.isEmpty ? nil : try Self(excludedRoutes: routes, includedRoutes: added)
     }
 
     /// Link-local, multicast and broadcast ranges. The system keeps routes to
@@ -39,6 +68,13 @@ public struct NetworkPolicy: Equatable, Sendable {
     /// Whether a profile may leave `route` out. A default route may not: it
     /// touches the system's ranges.
     public static func canLeaveOut(_ route: IPPrefix) -> Bool { !systemRanges.contains { $0.overlaps(route) } }
+
+    /// Whether a route is narrow enough for split routing: anything wider is
+    /// a default route, or nearly one.
+    public static func isSplitRoute(_ route: IPPrefix) -> Bool { route.length >= (route.address.family == .ipv4 ? 8 : 16) }
+
+    /// Whether a profile may ask for `route` itself.
+    public static func canAdd(_ route: IPPrefix) -> Bool { isSplitRoute(route) && canLeaveOut(route) }
 
     /// IPv4 first, then by address, then the wider range first.
     public static func inAddressOrder(_ routes: [IPPrefix]) -> [IPPrefix] {
@@ -54,6 +90,14 @@ public struct NetworkPolicy: Equatable, Sendable {
         guard routes.count <= maximumExcludedRoutes else { throw ValidationError.tooManyExcludedRoutes }
         guard Set(routes).count == routes.count else { throw ValidationError.duplicateExcludedRoute }
         guard routes.allSatisfy(canLeaveOut) else { throw ValidationError.unsupportedExcludedRoute }
+        return inAddressOrder(routes)
+    }
+
+    /// The same for a list of added routes.
+    public static func validatedIncluded(_ routes: [IPPrefix]) throws -> [IPPrefix] {
+        guard routes.count <= maximumIncludedRoutes else { throw ValidationError.tooManyIncludedRoutes }
+        guard Set(routes).count == routes.count else { throw ValidationError.duplicateIncludedRoute }
+        guard routes.allSatisfy(canAdd) else { throw ValidationError.unsupportedIncludedRoute }
         return inAddressOrder(routes)
     }
 }

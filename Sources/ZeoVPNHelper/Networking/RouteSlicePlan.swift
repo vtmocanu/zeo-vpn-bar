@@ -52,6 +52,15 @@ enum RouteSlicePlan {
         /// Kept apart from the gateway's own facts in `metadata`, and without
         /// a default: no plan may forget them.
         let leftOutRoutes: [IPPrefix]
+        /// The ranges the user adds, by the same rules.
+        let addedRoutes: [IPPrefix]
+
+        /// What to route: what the gateway reported, then what the user adds
+        /// to it. A range in both counts once.
+        var includes: [IPPrefix] {
+            let reported = metadata.ipv4SplitInclude + metadata.ipv6SplitInclude
+            return reported + addedRoutes.filter { !reported.contains($0) }
+        }
         /// Routes a local network took out of the attempt: never planned again.
         var withheld: Set<IPPrefix> = []
         let tunnelIndex: UInt32
@@ -75,7 +84,7 @@ enum RouteSlicePlan {
 
     struct Plan: Equatable, Sendable {
         enum Outcome: Equatable, Sendable {
-            /// The metadata carried no split includes.
+            /// The gateway reported no split includes and the user adds none.
             case noSplitRoutes
             /// Includes were received; `tunnelRoutes` may still be empty when
             /// every prefix was skipped.
@@ -109,7 +118,7 @@ enum RouteSlicePlan {
         let metadata = input.metadata
         guard !metadata.overflow.contains(.routePrefixes) else { throw .metadataOverflow }
         let (dnsServers, dnsDomains) = dnsNotApplied(metadata)
-        let includes = metadata.ipv4SplitInclude + metadata.ipv6SplitInclude
+        let includes = input.includes
         guard !includes.isEmpty else {
             return Plan(outcome: .noSplitRoutes, tunnelRoutes: [], protections: [], reusedHostRoutes: [], skipped: [],
                         dnsServersNotApplied: dnsServers, dnsDomainsNotApplied: dnsDomains)
@@ -147,9 +156,10 @@ enum RouteSlicePlan {
         /// Cutting a range out of a wide route makes several, which can push
         /// routes the user kept over the cap. Dropping those would send their
         /// addresses outside the VPN, so a plan with user ranges is refused
-        /// when anything is over the cap.
+        /// when anything is over the cap. The same goes for added routes,
+        /// which could themselves be the ones dropped.
         func checked(_ plan: Plan) throws(Refusal) -> Plan {
-            guard input.leftOutRoutes.isEmpty || !plan.skipped.contains(where: { $0.reason == .overCap }) else { throw .limitExceeded }
+            guard input.leftOutRoutes.isEmpty && input.addedRoutes.isEmpty || !plan.skipped.contains(where: { $0.reason == .overCap }) else { throw .limitExceeded }
             return plan
         }
 

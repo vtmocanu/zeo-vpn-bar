@@ -316,7 +316,7 @@ extension AppModel {
                     backend: existing.backend,
                     endpoints: endpoints,
                     backendExtension: validation.backendExtension,
-                    networkPolicyExtension: NetworkPolicy.leavingOut(Array(draft.leftOutRoutes))
+                    networkPolicyExtension: NetworkPolicy.leavingOut(Array(draft.leftOutRoutes), adding: Array(draft.addedRoutes))
                 )
             }
             readinessGeneration &+= 1

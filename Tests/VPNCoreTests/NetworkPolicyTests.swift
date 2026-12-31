@@ -44,6 +44,48 @@ struct NetworkPolicyTests {
         #expect(throws: NetworkPolicy.ValidationError.unsupportedExcludedRoute) { try NetworkPolicy(excludedRoutes: route) }
     }
 
+    @Test("added routes are kept in address order; a policy may hold only them")
+    func added() throws {
+        let routes = try prefixes(["198.51.100.0/24", "192.0.2.0/24", "2001:db8::/32"])
+        let policy = try #require(try NetworkPolicy.leavingOut([], adding: routes))
+        #expect(try policy.includedRoutes == prefixes(["192.0.2.0/24", "198.51.100.0/24", "2001:db8::/32"]))
+        #expect(policy.excludedRoutes.isEmpty && policy.storedSchemaVersion == 2)
+        // A smaller range may be left out of an added one, not the same one.
+        let smaller = try NetworkPolicy(excludedRoutes: prefixes(["192.0.2.0/25"]), includedRoutes: routes)
+        #expect(smaller.storedSchemaVersion == 2)
+        #expect(throws: NetworkPolicy.ValidationError.contradictingRoute) {
+            try NetworkPolicy(excludedRoutes: prefixes(["192.0.2.0/24"]), includedRoutes: routes)
+        }
+        #expect(try NetworkPolicy(excludedRoutes: routes).storedSchemaVersion == 1)
+    }
+
+    @Test("64 added routes are the most, none may repeat, be nearly a default route or touch the system's ranges")
+    func addedBounds() throws {
+        let most = try prefixes((0..<64).map { "198.51.100.\($0)/32" })
+        #expect(try NetworkPolicy.validatedIncluded(most).count == 64)
+        #expect(throws: NetworkPolicy.ValidationError.tooManyIncludedRoutes) { try NetworkPolicy.validatedIncluded(most + prefixes(["192.0.2.0/24"])) }
+        #expect(throws: NetworkPolicy.ValidationError.duplicateIncludedRoute) { try NetworkPolicy.validatedIncluded([most[0], most[0]]) }
+        for wide in ["0.0.0.0/0", "198.0.0.0/7", "::/0", "2000::/15", "224.0.0.0/8", "fe80::/64", "169.254.7.0/24"] {
+            #expect(throws: NetworkPolicy.ValidationError.unsupportedIncludedRoute, "\(wide)") { try NetworkPolicy.validatedIncluded(prefixes([wide])) }
+        }
+        #expect(try prefixes(["198.0.0.0/8", "2001::/16"]).allSatisfy(NetworkPolicy.canAdd))
+    }
+
+    @Test("a typed range: an address alone, spaces, any IPv6 spelling; host bits name the range around them", arguments: [
+        ("198.51.100.0/24", "198.51.100.0/24", true), (" 198.51.100.7 ", "198.51.100.7/32", true), ("2001:DB8:0::/48 ", "2001:db8::/48", true),
+        ("2001:db8::7", "2001:db8::7/128", true), ("198.51.100.7/24", "198.51.100.0/24", false), ("2001:db8::7/64", "2001:db8::/64", false),
+    ])
+    func typed(text: String, range: String, isExact: Bool) throws {
+        let typed = try #require(IPPrefix.typed(text))
+        #expect(typed.prefix.rawValue == range && typed.isExact == isExact)
+    }
+
+    @Test("no range", arguments: [
+        "", " ", "/24", "198.51.100.0/", "198.51.100.0/33", "198.51.100.0/024", "198.51.100", "198.51.100.010", "198.51.100.0/24/1", "vpn.example.com",
+        "2001:db8::/129", "2001:db8::1%en0", "198.51.100.0 /24", "198.51.100.0/-1",
+    ])
+    func notTyped(text: String) { #expect(IPPrefix.typed(text) == nil) }
+
     @Test("prefixes contain and overlap only within one family, down to the last bit")
     func arithmetic() throws {
         let p = try prefixes(["192.0.2.0/25", "192.0.2.0/24", "192.0.2.128/25", "0.0.0.0/0", "::/0", "2001:db8::/33", "2001:db8:8000::/33"])

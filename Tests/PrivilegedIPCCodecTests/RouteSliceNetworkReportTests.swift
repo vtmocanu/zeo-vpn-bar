@@ -112,7 +112,7 @@ struct RouteSliceNetworkReportTests {
                       .init(prefix: prefix("198.51.100.128/25"), reason: .takeoverFailed)],
             skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: .takeoverFailed, requestedReconnects: 2)
         let bytes = String(decoding: CanonicalJSONWriter.data(from: EngineNetworkReportCodec.payload(network)), as: UTF8.self)
-        #expect(bytes == #"{"dns":null,"dnsDomainsNotApplied":0,"dnsServersNotApplied":0,"failure":"takeoverFailed","installedRouteCount":1,"leftOutRoutes":[],"#
+        #expect(bytes == #"{"addedRoutes":[],"dns":null,"dnsDomainsNotApplied":0,"dnsServersNotApplied":0,"failure":"takeoverFailed","installedRouteCount":1,"leftOutRoutes":[],"#
             + #""protectionRouteCount":0,"requestedReconnects":2,"retainedProtectionCount":0,"reusedHostRouteCount":0,"#
             + #""skipped":[{"owner":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","prefix":"198.51.100.0/24","reason":"ownedByOtherProfile"},"#
             + #"{"prefix":"203.0.113.0/24","reason":"foreignRoute"},{"prefix":"198.51.100.128/25","reason":"takeoverFailed"}],"#
@@ -153,7 +153,7 @@ struct RouteSliceNetworkReportTests {
                 let payload = EngineNetworkReportCodec.payload(network)
                 #expect(EngineNetworkReportCodec.decode(payload) == network)
                 let bytes = String(decoding: CanonicalJSONWriter.data(from: payload), as: UTF8.self)
-                #expect(bytes.hasPrefix(state.map { _ in #"{"dns":{"diagnosis":null,"hold":null,"plan":"# } ?? #"{"dns":null,"#))
+                #expect(bytes.hasPrefix(state.map { _ in #"{"addedRoutes":[],"dns":{"diagnosis":null,"hold":null,"plan":"# } ?? #"{"addedRoutes":[],"dns":null,"#))
             }
         }
         #expect(base.dns == nil && base.dnsPlan == nil && base.dnsSkippedDomains.isEmpty)
@@ -202,7 +202,7 @@ struct RouteSliceNetworkReportTests {
         let network = try dnsReport(.configured, plan: plan, skippedDomains: [skippedDomain("home.arpa", .specialPurpose),
                                                                                skippedDomain("corp", .requiresVPNWideDNS)])
         let bytes = String(decoding: CanonicalJSONWriter.data(from: EngineNetworkReportCodec.payload(network)), as: UTF8.self)
-        #expect(bytes.hasPrefix(#"{"dns":{"diagnosis":null,"hold":null,"plan":{"firstMatchDomain":"corp.example","matchDomainCount":2,"servers":["198.51.100.53"],"#
+        #expect(bytes.hasPrefix(#"{"addedRoutes":[],"dns":{"diagnosis":null,"hold":null,"plan":{"firstMatchDomain":"corp.example","matchDomainCount":2,"servers":["198.51.100.53"],"#
             + #""skippedServers":[{"reason":"noUsableRoute","server":"192.0.2.1"}]},"#
             + #""skippedDomains":[{"domain":"home.arpa","reason":"specialPurpose"},{"domain":"corp","reason":"requiresVPNWideDNS"}],"#
             + #""state":"configured"},"#))
@@ -410,6 +410,26 @@ struct RouteSliceNetworkReportTests {
         #expect(EngineNetworkReportCodec.decode(.object(members)) == nil)
     }
 
+    @Test("addedRoutes round-trips; an unordered or missing list, or a range that is left out too, is refused")
+    func addedRoutes() throws {
+        func with(_ added: [IPPrefix], leftOut: [IPPrefix] = []) throws -> EngineNetworkReport {
+            try EngineNetworkReport(installedRouteCount: 0, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0,
+                                    skipped: [], skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: nil,
+                                    leftOutRoutes: leftOut, addedRoutes: added)
+        }
+        let routes = [prefix("192.0.2.0/24"), prefix("198.51.100.0/24")]
+        let network = try with(routes, leftOut: [prefix("203.0.113.0/24")])
+        #expect(EngineNetworkReportCodec.decode(EngineNetworkReportCodec.payload(network)) == network)
+        #expect(throws: (any Error).self) { try with(routes.reversed()) }
+        #expect(throws: (any Error).self) { try with(routes, leftOut: [routes[0]]) }
+        #expect(throws: (any Error).self) { try with([prefix("0.0.0.0/0")]) }
+        guard case .object(var members) = EngineNetworkReportCodec.payload(network) else { Issue.record("not an object"); return }
+        members["addedRoutes"] = .array([.string("203.0.113.0/24")])
+        #expect(EngineNetworkReportCodec.decode(.object(members)) == nil)
+        members.removeValue(forKey: "addedRoutes")
+        #expect(EngineNetworkReportCodec.decode(.object(members)) == nil)
+    }
+
     @Test("a maximal status (metadata, diagnostics and network) encodes and decodes within the unchanged frame limits")
     func maximalFrame() throws {
         let v4 = (0..<EngineNetworkMetadata.maximumPrefixesPerList).map { prefix("198.51.\($0).0/24") }
@@ -448,6 +468,9 @@ struct RouteSliceNetworkReportTests {
             // M4: as many ranges left out as a profile holds, at their longest.
             leftOutRoutes: (0..<NetworkPolicy.maximumExcludedRoutes).map {
                 prefix("2001:db8:ffff:ffff:ffff:ffff:ffff:\(String(0xff00 + $0, radix: 16))/128")
+            },
+            addedRoutes: (0..<NetworkPolicy.maximumIncludedRoutes).map {
+                prefix("2001:db8:ffff:ffff:ffff:ffff:fffe:\(String(0xff00 + $0, radix: 16))/128")
             })
         let result = try EngineStatusResult(engineState: .exited, interfaceName: TunnelInterfaceName(rawValue: "utun1023"), metadata: metadata,
                                             exitReason: .engineExited, diagnostics: diagnostics, network: network)
