@@ -198,7 +198,7 @@ struct DNSPilotGrantTests {
         let added = try #require(base.adding([domain("extra.example")]))
         let extended = try self.replacement(id: grantID, entries: [added])
         let wider = try #require(DNSAuthorization.bind(.active(extended), uid: 501, subject: wanted, now: now, at: instant))
-        #expect(bound.publishedDomains == base.domains && wider.publishedDomains == base.domains + [domain("extra.example")])
+        #expect(bound.approvedDomains == base.domains && wider.approvedDomains == base.domains + [domain("extra.example")])
         #expect(wider.holds(.active(extended), now: now, at: instant) && !wider.holds(.active(grant), now: now, at: instant))
         #expect(!bound.holds(.active(extended), now: now, at: instant))
         let replacement = try self.replacement()

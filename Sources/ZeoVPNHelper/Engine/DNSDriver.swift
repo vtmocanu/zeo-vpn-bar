@@ -38,8 +38,9 @@ struct DNSAuthorization: Equatable, Sendable {
     /// pilot grant adds itself. A fixture adds none.
     var extraDomains: [DNSDomain] = []
 
-    /// Every name this publication answers for.
-    var publishedDomains: [DNSDomain] { subject.domains + extraDomains }
+    /// Every name this authorization allows. What is published can be less:
+    /// see `DNSDriver.publishedDomains`.
+    var approvedDomains: [DNSDomain] { subject.domains + extraDomains }
 
     /// The profile's names that wait for an approval.
     var unapprovedDomains: [DNSDomain] { subject.profileDomains.filter { !extraDomains.contains($0) } }
@@ -306,6 +307,11 @@ final class DNSDriver: @unchecked Sendable {
     let requiredPaths: RequiredPaths
     /// The plan this driver publishes, as the status reports it (M3 D5).
     let reportedPlan: EngineNetworkReport.DNSPlan?
+    /// The names of the entry, which other VPNs may not publish until it is
+    /// proven gone. Never the approved ones that `heldDomains` lists.
+    let publishedDomains: [DNSDomain]
+    /// Approved names left out because another VPN had them at the start.
+    let heldDomains: [DNSDomain]
     /// Owned by the driver's thread while it runs, then by the claimant.
     let lifecycle: ResolverLifecycle
     let reader: ResolverRenderingReader
@@ -339,9 +345,11 @@ final class DNSDriver: @unchecked Sendable {
     var onEvidence: (@Sendable () -> Void)?
 
     init(lifecycle: ResolverLifecycle, authorization: DNSAuthorization, tunnelIndex: UInt32, plannedGuards: [GuardRoute],
-         requiredPaths: RequiredPaths = .init(), reportedPlan: EngineNetworkReport.DNSPlan? = nil, reader: ResolverRenderingReader, dependencies: Dependencies) {
+         requiredPaths: RequiredPaths = .init(), reportedPlan: EngineNetworkReport.DNSPlan? = nil,
+         publishedDomains: [DNSDomain]? = nil, heldDomains: [DNSDomain] = [], reader: ResolverRenderingReader, dependencies: Dependencies) {
         self.lifecycle = lifecycle; self.authorization = authorization; self.tunnelIndex = tunnelIndex
         self.plannedGuards = plannedGuards; self.requiredPaths = requiredPaths; self.reportedPlan = reportedPlan
+        self.publishedDomains = publishedDomains ?? authorization.approvedDomains; self.heldDomains = heldDomains
         self.reader = reader; self.dependencies = dependencies
         labelValue = lifecycle.label
         let start = dependencies.now()

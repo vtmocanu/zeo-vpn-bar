@@ -117,8 +117,10 @@ public struct EngineNetworkReport: Equatable, Sendable {
     /// `serversUnreachable` keeps the mapping total; the status's skips come
     /// from the names alone, which never give it. `notApproved`: a name of the
     /// profile that the approval in use does not have; the others are in use.
+    /// `heldByOtherVPN`: another VPN had it when this one connected; the
+    /// others are in use.
     public enum DNSDomainSkipReason: String, CaseIterable, Sendable {
-        case specialPurpose, requiresVPNWideDNS, tooMany, serversUnreachable, notApproved
+        case specialPurpose, requiresVPNWideDNS, tooMany, serversUnreachable, notApproved, heldByOtherVPN
     }
 
     public struct SkippedDNSServer: Equatable, Sendable {

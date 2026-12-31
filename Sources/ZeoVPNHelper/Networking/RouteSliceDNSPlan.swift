@@ -107,6 +107,12 @@ enum RouteSliceDNSPlan {
             Plan(servers: servers, serverRoutes: serverRoutes, pinnedRoutes: pinnedRoutes, matchDomains: matchDomains + extra,
                  skippedServers: skippedServers, skippedDomains: skippedDomains)
         }
+
+        /// This plan without `held`: names that another VPN has.
+        func without(_ held: [DNSDomain]) -> Plan {
+            Plan(servers: servers, serverRoutes: serverRoutes, pinnedRoutes: pinnedRoutes, matchDomains: matchDomains.filter { !held.contains($0) },
+                 profileDomains: profileDomains, skippedServers: skippedServers, skippedDomains: skippedDomains)
+        }
     }
 
     enum Refusal: Error, Equatable, Sendable {
