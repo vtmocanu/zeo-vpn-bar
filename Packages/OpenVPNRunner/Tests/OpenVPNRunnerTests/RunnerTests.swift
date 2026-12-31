@@ -88,6 +88,12 @@ private final class Program: @unchecked Sendable {
         try #require(fcntl(runnerEnd, F_SETFL, flags) == 0)
     }
 
+    /// The runner's greeting is there, so it waits for the app's start now.
+    var hasGreeted: Bool {
+        var entry = pollfd(fd: app, events: Int16(POLLIN), revents: 0)
+        return poll(&entry, 1, 20_000) == 1 && entry.revents & Int16(POLLIN) != 0
+    }
+
     /// The app sees the end of the channel.
     var appSeesTheEnd: Bool {
         // The start has made this end one that does not wait.
@@ -195,9 +201,7 @@ struct RunnerStartTests {
         defer { program.finish() }
         try program.tell(.openVPNStart(attempt.start()))
         #expect(write(program.app, [0, 0, 0, 1], 4) == 4)
-        // The runner has greeted, so it waits for the rest of the start now.
-        var entry = pollfd(fd: program.app, events: Int16(POLLIN), revents: 0)
-        try #require(poll(&entry, 1, 20_000) == 1)
+        try #require(program.hasGreeted)
         try program.tell(.stop)
         #expect(try program.event() == .exited(.engineExited))
         #expect(program.exitCode() == 0)
@@ -215,6 +219,7 @@ struct RunnerStartTests {
         let program = try Program(patience: .seconds(120)), attempt = try attempt()
         defer { program.finish() }
         try program.tell(.openVPNStart(attempt.start()))
+        try #require(program.hasGreeted)
         shutdown(program.helper, SHUT_RDWR)
         #expect(program.exitCode() == OpenVPNRunnerMain.fault)
     }

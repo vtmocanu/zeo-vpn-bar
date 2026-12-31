@@ -469,11 +469,17 @@ struct OpenVPNSessionTests {
 
         await world.session.cancelChallenge(promptID: try #require(ChallengePromptID(rawValue: 3)))
         // The attempt is over, and says nothing more.
-        await world.listener.value
+        let isOver = OSAllocatedUnfairLock(initialState: false)
+        let watch = Task { [listener = world.listener] in
+            await listener.value
+            isOver.withLock { $0 = true }
+        }
+        #expect(await eventually { isOver.withLock { $0 } })
         let late = try await world.session.submitChallengeResponse(answer("blue", 3))
         #expect(late == .stalePrompt && world.helper.starts.count == 3)
         #expect(!world.heard.kinds.contains { if case .failed = $0 { true } else { false } })
         await world.finish()
+        await watch.value
     }
 
     @Test func theNinthQuestionOfOneAttemptEndsIt() async throws {

@@ -201,6 +201,8 @@ import VPNCore
         }
         try await Task.sleep(until: begin + .milliseconds(2_500))
         pair.write([0, 0, 0, 2], to: pair.runner)
+        // On a Mac that is too busy for this, the test would show nothing.
+        try #require(ContinuousClock.now - begin < .seconds(4), "the part of the greeting came too late")
         #expect(await silent == .timedOut)
         let took = ContinuousClock.now - begin
         #expect(took >= .seconds(4) && took < .seconds(6))
