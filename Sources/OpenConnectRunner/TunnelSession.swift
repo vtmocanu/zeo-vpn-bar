@@ -25,7 +25,11 @@ enum TunnelSession {
     ) throws -> TunnelExitCode {
         let control = try AuthControl(descriptor: descriptor, trace: trace)
         let context = try TunnelLibraryContext(start, control: control, tunnelDescriptor: tunnelDescriptor)
-        let watchdog = StallWatchdog(limit: stallLimit, rescue: { control.pause(if: $0) }, interrupt: { control.interrupt() }, abandon: { _exit(70) })
+        let watchdog = StallWatchdog(limit: stallLimit, rescue: { control.pause(if: $0) }, interrupt: { control.interrupt() },
+                                     report: { [ending = context.ending] in
+            // No look at the route here, as in a normal end: it could block.
+            control.sendLast { control.hasViolation ? nil : ending.claimReason() }
+        }, abandon: { _exit(70) })
         let tlsOnly = start.engineProtocol == .globalProtect && globalProtectTLSOnly
         // Not for GlobalProtect with ESP: its periodic HIP check opens HTTPS
         // sessions that no confirmed reconnect follows.
@@ -92,14 +96,14 @@ enum TunnelSession {
         // to TCP; the library then invokes setupTunnel with its final MTU.
         _ = openconnect_setup_dtls(vpn, 10)
         trace("tunnel.mainloop.enter")
-        var result = openconnect_mainloop(vpn, reconnectTimeout, reconnectInterval)
+        var result = context.ending.loop { openconnect_mainloop(vpn, reconnectTimeout, reconnectInterval) }
         trace("tunnel.mainloop.return=\(result)")
         // The loop returns zero after a pause, with its connections closed,
         // and then starts with a reconnect. Each pause that the watchdog wrote
         // or the helper asked for allows that once.
         while result == 0, context.failure == nil, !watchdog.expired, let pause = control.takePause() {
             context.resume(after: pause)
-            result = openconnect_mainloop(vpn, reconnectTimeout, reconnectInterval)
+            result = context.ending.loop { openconnect_mainloop(vpn, reconnectTimeout, reconnectInterval) }
             trace("tunnel.mainloop.return=\(result)")
         }
         if control.protocolViolated { throw RunnerProtocolError.invalidBody }
@@ -195,7 +199,11 @@ final class TunnelLibraryContext {
     let engineProtocol: OpenConnectProtocol
     let tunnelDescriptor: Int32
     var vpn: OpaquePointer?
-    var failure: TunnelExitCode?
+    let ending = TunnelEnding()
+    var failure: TunnelExitCode? {
+        get { ending.failure }
+        set { ending.failure = newValue }
+    }
     var transportFailure = false
     var applied: EngineNetworkMetadata?
     var reconnecting = false
