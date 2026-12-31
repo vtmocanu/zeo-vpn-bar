@@ -1,4 +1,5 @@
 import CredentialStore
+import PrivilegedIPC
 import ProfileStore
 import VPNCore
 

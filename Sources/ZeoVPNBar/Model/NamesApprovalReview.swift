@@ -32,6 +32,7 @@ final class NamesApprovalReview: Identifiable {
     @ObservationIgnored private var isClosed = false
     /// The connection that the shown proposal belongs to.
     @ObservationIgnored private var attempt: AttemptID?
+    @ObservationIgnored private var keptBefore: KeptNamesApproval?
     @ObservationIgnored private var hasStarted = false
 
     init(model: AppModel, profile: VPNProfile) {
@@ -66,15 +67,23 @@ final class NamesApprovalReview: Identifiable {
         }
         phase = .sending(proposal)
         switch await service.approve(proposal, for: profileID, attempt: attempt, through: model.coordinator) {
-        case .approved:
-            phase = .approved(proposal)
-            model.namesApprovals[profileID, default: NamesApprovalState()].takeBackProblem = nil
-            if !proposal.isInUse { model.namesApprovals[profileID]?.reconnectFor = attempt }
+        case .approved: recordApproval(of: proposal)
         case .notCurrent: await show(note: .changed)
         case .notSaved: phase = .asking(proposal, .notSaved)
-        case .unknown: phase = .unknown
+        case .unknown:
+            phase = .unknown
+            // The yes counted if the helper now keeps something new, given in
+            // the app, for these names. Otherwise it stays unknown.
+            if let reading = try? await service.read(for: profileID), let kept = reading.kept, kept != keptBefore, kept.names == proposal.names,
+               case .since = kept.term { recordApproval(of: proposal) }
         }
         await model.reloadNamesApproval(profileID)
+    }
+
+    private func recordApproval(of proposal: NamesProposal) {
+        phase = .approved(proposal)
+        model.namesApprovals[profileID, default: NamesApprovalState()].takeBackProblem = nil
+        if !proposal.isInUse { model.namesApprovals[profileID]?.reconnectFor = attempt }
     }
 
     /// The window closes. A confirmation after this sends nothing; a yes that
@@ -90,15 +99,24 @@ final class NamesApprovalReview: Identifiable {
     }
 
     private func settle(_ proposal: NamesProposal?, note: Note?) {
-        attempt = model.runtimeStates[profileID]?.attemptID
         phase = proposal.map { .asking($0, note) } ?? .nothingWaits
     }
 
     /// Nil when the phase already says why there is nothing to go on with.
     private func read() async -> NamesProposal?? {
         do {
-            let proposal = try await service.read(for: profileID).waiting
-            return isClosed ? nil : .some(proposal)
+            // What was read counts only for a connection that was there before
+            // and after it.
+            for _ in 0..<3 {
+                let before = model.runtimeStates[profileID]?.attemptID
+                let reading = try await service.read(for: profileID)
+                if isClosed { return nil }
+                guard model.runtimeStates[profileID]?.attemptID == before else { continue }
+                (attempt, keptBefore) = (before, reading.kept)
+                return .some(reading.waiting)
+            }
+            phase = .unavailable
+            return nil
         } catch {
             phase = .unavailable
             return nil

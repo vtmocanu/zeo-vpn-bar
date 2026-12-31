@@ -18,7 +18,12 @@ struct NamesApprovalTests {
         var takeBackAnswer = NamesTakeBackAnswer.done
         var isSilent = false
         var isSupported = true
+        /// It keeps the yes although its answer is lost.
+        var savesSilently = false
+        /// Runs inside each read.
+        var whileReading: (@Sendable () async -> Void)?
         private(set) var approvals: [NamesProposal] = []
+        private(set) var attempts: [AttemptID?] = []
         private(set) var takenBack: [ProfileID] = []
 
         init(_ proposal: NamesProposal?) { self.proposal = proposal }
@@ -27,12 +32,15 @@ struct NamesApprovalTests {
 
         func read(for profileID: ProfileID) async throws(NamesApprovalUnavailable) -> NamesApprovalReading {
             if isSilent { throw NamesApprovalUnavailable() }
-            return NamesApprovalReading(waiting: proposal, kept: record, isSupported: isSupported)
+            let reading = NamesApprovalReading(waiting: proposal, kept: record, isSupported: isSupported)
+            await whileReading?()
+            return reading
         }
 
         func approve(_ proposal: NamesProposal, for profileID: ProfileID, attempt: AttemptID?, through coordinator: RuntimeCoordinator) async -> NamesApprovalAnswer {
             approvals.append(proposal)
-            if answer == .approved {
+            attempts.append(attempt)
+            if answer == .approved || savesSilently {
                 record = KeptNamesApproval(names: proposal.names, term: .since(Date(timeIntervalSince1970: 1_798_700_000)))
                 self.proposal = nil
             }
@@ -188,6 +196,32 @@ struct NamesApprovalTests {
         #expect(second.phase == .unavailable)
         await b.model.reloadNamesApproval(b.profile.id)
         #expect(b.model.namesApprovals[b.profile.id] == NamesApprovalState(isUnreadable: true))
+    }
+
+    @Test("a yes whose answer was lost counts once the helper shows it, with the next step", arguments: [true, false])
+    func lostAnswer(isSaved: Bool) async throws {
+        let shown = try Self.proposal()
+        let b = try await Self.bench(shown)
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        let attempt = AttemptID()
+        b.model.runtimeStates[b.profile.id] = .connected(attempt)
+        await b.review.start()
+        await b.helper.set { $0.answer = .unknown; $0.savesSilently = isSaved }
+        await b.review.approve()
+        #expect(b.review.phase == (isSaved ? .approved(shown) : .unknown))
+        #expect(b.model.namesApprovals[b.profile.id]?.reconnectFor == (isSaved ? attempt : nil))
+    }
+
+    @Test("a connection that changes during the reading is read again, and the yes goes to the new one")
+    func attemptChanges() async throws {
+        let b = try await Self.bench(try Self.proposal())
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        let first = AttemptID(), second = AttemptID(), model = b.model, id = b.profile.id
+        model.runtimeStates[id] = .connected(first)
+        await b.helper.set { $0.whileReading = { await MainActor.run { model.runtimeStates[id] = .connected(second) } } }
+        await b.review.start()
+        await b.review.approve()
+        #expect(await b.helper.attempts == [second])
     }
 
     @Test("taking back asks for no confirmation, and says when it is not done", arguments: [

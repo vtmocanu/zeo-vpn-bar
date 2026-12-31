@@ -129,6 +129,7 @@ extension AppModel {
     /// Needs no Touch ID: it only takes something away.
     func takeBackNamesApproval(_ profileID: ProfileID) async {
         let answer = await dependencies.namesApproval.takeBack(for: profileID)
+        namesReportAtTakeBack[profileID] = answer == .cleaningUp ? connectionDetails[profileID] : nil
         namesApprovals[profileID, default: NamesApprovalState()].takeBackProblem = switch answer {
         case .done: nil
         case .cleaningUp: .cleaningUp
@@ -142,7 +143,7 @@ extension AppModel {
     /// use. It is always the current connection's, or that of the last one.
     private func namesAreGone(_ profileID: ProfileID) -> Bool {
         #if ZEOVPN_ROUTE_SLICE
-        guard let details = connectionDetails[profileID] else { return false }
+        guard let details = connectionDetails[profileID], details != namesReportAtTakeBack[profileID] else { return false }
         if details.attemptID == nil { return details.endedNetwork?.cleanupConfirmed == true }
         return details.network.map(Self.provesNamesGone) ?? false
         #else
@@ -164,6 +165,7 @@ extension AppModel {
     func forgetNamesApproval(_ profileID: ProfileID) {
         namesApprovalReads[profileID, default: 0] &+= 1
         namesApprovals[profileID] = nil
+        namesReportAtTakeBack[profileID] = nil
     }
 }
 
