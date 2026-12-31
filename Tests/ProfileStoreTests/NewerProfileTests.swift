@@ -134,6 +134,74 @@ struct NewerProfileCleanupTests {
     }
 }
 
+@Suite("ProfileStore: nothing is saved that could not be read again", .timeLimit(.minutes(2)))
+struct ProfilesFileSizeTests {
+    private static let limit = ProfileStoreLimits.maximumProfilesFileBytes
+
+    /// Profile A, and a newer one that takes up `filler` bytes more.
+    private static func json(name: String, filler: Int) -> String {
+        rootJSON(profiles: [
+            profileObjectJSON(id: Fixtures.idA, displayName: name),
+            newerJSON(policy: #"{"payload":{"later":""# + String(repeating: "x", count: filler) + #""},"schemaVersion":99}"#),
+        ])
+    }
+
+    private static func contents(of files: StoreFiles) throws -> [String: Data] {
+        let folder = files.paths.storeDirectory
+        return try Dictionary(uniqueKeysWithValues: FileManager.default.contentsOfDirectory(atPath: folder.path).map {
+            ($0, try Data(contentsOf: folder.appendingPathComponent($0)))
+        })
+    }
+
+    @Test("a save that fills the file to its limit can be read again; one byte more is refused before anything is written")
+    func atTheLimitAndOneByteAbove() async throws {
+        let files = StoreFiles(base: Fixtures.makeBase()), id = try #require(ProfileID(rawValue: Fixtures.idA))
+        let filler = Self.limit - Self.json(name: "Full", filler: 0).utf8.count
+        try files.writeProfiles(Self.json(name: "F", filler: filler))
+        let store = ProfileStore(paths: files.paths)
+        try await store.load()
+
+        try await store.upsert(Fixtures.profile(name: "Full"))
+        #expect(try files.readProfiles().count == Self.limit)
+        #expect(try files.readBackup() == files.readProfiles())
+
+        let before = try Self.contents(of: files)
+        let full = try Fixtures.profile(name: "Full")
+        await #expect(throws: ProfileStoreError.profilesTooLarge) { try await store.upsert(Fixtures.profile(name: "Full1")) }
+        await #expect(throws: ProfileStoreError.profilesTooLarge) { try await store.update(full) { try $0.renamed(to: "Full1") } }
+        await #expect(throws: ProfileStoreError.profilesTooLarge) { try await store.rename(id, to: "Full1") { _ in true } }
+        await #expect(throws: ProfileStoreError.profilesTooLarge) { try await store.upsert(Fixtures.profile(id: Fixtures.idC, name: "C")) }
+        #expect(try Self.contents(of: files) == before)
+        #expect(try await store.profiles() == [full])
+
+        // The next start reads it, and the way out works.
+        let next = ProfileStore(paths: files.paths)
+        try await next.load()
+        #expect(await next.state == .ready)
+        #expect(try await next.profiles() == [full])
+        try await next.deleteProfile(id: id, cleanupSteps: [])
+        #expect(try await next.profiles().isEmpty)
+        #expect(try files.readProfiles().count < Self.limit)
+    }
+
+    @Test("the writer refuses more bytes than the file's reader takes, and leaves the file and its backup", arguments: [false, true])
+    func writer(preservesExisting: Bool) throws {
+        let files = StoreFiles(base: Fixtures.makeBase())
+        try files.writeProfiles(Data("primary".utf8))
+        try files.writeBackup(Data("backup".utf8))
+        func write(_ count: Int) throws {
+            try AtomicFileWriter().writeAtomically(
+                Data(repeating: 0x78, count: count), to: files.paths.profilesFile, backup: files.paths.profilesBackupFile,
+                directory: files.paths.storeDirectory, preserveExistingPrimaryAsBackup: preservesExisting, readCap: 8, verify: { _ in })
+        }
+        let before = try Self.contents(of: files)
+        #expect(throws: ProfileStoreError.writeVerificationFailed) { try write(9) }
+        #expect(try Self.contents(of: files) == before)
+        try write(8)
+        #expect(try files.readProfiles().count == 8)
+    }
+}
+
 @Suite("ProfileStore: a profile of a newer version is kept as it is")
 struct NewerProfileTests {
     @Test("the others are listed, and the newer one apart from them")

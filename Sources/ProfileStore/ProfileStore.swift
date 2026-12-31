@@ -538,14 +538,15 @@ public actor ProfileStore {
         // Before the record: once that exists, the sign-in and the approval go,
         // also when the profile itself could then not be removed.
         try requireSameNewerProfiles()
+        var nextCatalog = catalog
+        nextCatalog.remove(id)
+        _ = try Self.encoded(nextCatalog)
 
         let before = manifest
         var nextManifest = manifest
         nextManifest.record(profileID: id, steps: cleanupSteps)
         try persistManifest(nextManifest)
 
-        var nextCatalog = catalog
-        nextCatalog.remove(id)
         do { try persistProfiles(nextCatalog) } catch {
             // Written by another copy since the look above: the record goes
             // again, or its steps would remove what that profile still needs.
@@ -921,13 +922,21 @@ public actor ProfileStore {
         return try ProfilesCodec.decodeStrict(data).get() == catalog
     }
 
+    /// The bytes of a profiles file. Throws `profilesTooLarge` for more than
+    /// can be read again.
+    private static func encoded(_ catalog: ProfileCatalog) throws -> Data {
+        let data = try ProfilesCodec.encode(catalog)
+        guard data.count <= ProfileStoreLimits.maximumProfilesFileBytes else { throw ProfileStoreError.profilesTooLarge }
+        return data
+    }
+
     /// Writes the catalog; afterwards the one in memory is the one in the file,
     /// or the write stays open in ``profilesWrite``. `before` is what the file
     /// holds now.
     private func installProfiles(_ next: ProfileCatalog, over before: Data?) throws -> Result<Void, WriteFailure> {
         unconfirmedUpdate = nil
         try requireSameNewerProfiles(in: before)
-        let attempt = WriteTracker.Attempt(before: before, after: try ProfilesCodec.encode(next), value: next)
+        let attempt = WriteTracker.Attempt(before: before, after: try Self.encoded(next), value: next)
         do {
             try writeProfiles(next, checksNewerProfiles: true)
             catalog = next
@@ -968,7 +977,7 @@ public actor ProfileStore {
     private func writeProfiles(
         _ catalog: ProfileCatalog, over damaged: POSIXFile.ReadOutcome? = nil, checksNewerProfiles: Bool = false
     ) throws {
-        let data = try ProfilesCodec.encode(catalog)
+        let data = try Self.encoded(catalog)
         try writer.writeAtomically(
             data,
             to: paths.profilesFile,

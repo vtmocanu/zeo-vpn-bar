@@ -284,6 +284,9 @@ enum UIText {
         case .backupUnavailable: return "No valid backup is available."
         case .corruptOriginalUnretainable: return "The damaged file cannot be kept safely, so it was not replaced."
         case .profileLimitExceeded: return "The maximum number of profiles is reached."
+        case .profilesTooLarge:
+            return "Nothing was saved, because the file with your VPNs would become too large for Zeo to open again. "
+                + "Remove routes, names or servers from a VPN, or delete a VPN you no longer need, then try again."
         case .duplicateProfileID: return "A profile with this identity already exists."
         case .profileNotFound: return "The profile no longer exists."
         case .madeWithNewerVersion: return "This VPN was made with a newer version of Zeo. This version cannot use it, and keeps it as it is."
