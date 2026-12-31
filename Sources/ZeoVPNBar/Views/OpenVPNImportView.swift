@@ -223,19 +223,18 @@ struct OpenVPNProfileSection: View {
     let importAgain: () -> Void
 
     var body: some View {
-        if let status = model.openVPNStates[profileID] {
-            let display = OpenVPNProfileDisplay(status, now: model.certificateNow, calendar: model.certificateCalendar())
+        if let display = model.openVPNDisplay(profileID) {
             VStack(alignment: .leading, spacing: 10) {
                 if let problem = display.problem { CertificateWarningView(warning: problem) }
                 if !display.servers.isEmpty { OpenVPNList(title: "Imported servers", lines: display.servers) }
-                if model.asksForOpenVPNUsername(profileID) {
-                    let username = model.openVPNUsername(profileID)
-                    OpenVPNUsernameField(model: model, profileID: profileID, saved: username ?? "")
-                        .id([profileID.rawValue.uuidString, username ?? ""])
+                if display.asksForUsername {
+                    OpenVPNUsernameField(model: model, profileID: profileID, saved: display.username ?? "")
+                        .id([profileID.rawValue.uuidString, display.username ?? ""])
                 }
-                if let certificate = display.certificate {
-                    Text(verbatim: certificate)
-                        .foregroundStyle(display.certificateWarns ? AnyShapeStyle(StatusColor.warning) : AnyShapeStyle(.secondary))
+                // Once it is time to warn, the page's own warning says it.
+                if let certificate = display.certificate, !certificate.warns, let expiry = certificate.expiry {
+                    Text(verbatim: "Client certificate: " + expiry)
+                        .foregroundStyle(StatusColor.quiet)
                 }
                 if let old = display.oldSettings { CertificateWarningView(warning: old) }
                 HStack {

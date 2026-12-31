@@ -165,6 +165,8 @@ final class AppModel {
 
     /// What is known about the imports of the listed OpenVPN profiles.
     var openVPNStates: [ProfileID: OpenVPNProfiles.Status] = [:]
+    /// Until its new import was read, no notice is due for the old one.
+    @ObservationIgnored var importReplacements: Set<ProfileID> = []
 
     // MARK: Client certificates
 

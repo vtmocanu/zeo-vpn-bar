@@ -48,7 +48,7 @@ struct ProfileDetailView: View {
             if let warning = model.certificateWarning(for: profile) {
                 CertificateWarningView(warning: warning)
                     .background(CertificateWarningProbe(model: model, content: .init(
-                        profileID: profile.id, certificate: AppModel.clientIdentity(profile.backendExtension), warning: warning
+                        profileID: profile.id, certificate: model.clientCertificate(of: profile), warning: warning
                     )))
             }
             if profile.backend == .openVPN {
