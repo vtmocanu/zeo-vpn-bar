@@ -56,9 +56,13 @@ struct RecoveryBlock: Equatable, Sendable {
         } else {
             next = "No valid backup is available to restore. Export a diagnostic to get help."
         }
-        return Self(title: "The profile list is damaged", body: [reason + " It has not been changed.", next],
+        return Self(title: "The profile list is damaged", body: [reason + " It has not been changed.", next] + (canRestore ? [restoreRemoves] : []),
                     actions: canRestore ? [.restoreProfiles, .exportDiagnostic] : [.exportDiagnostic])
     }
+
+    /// Shown above the button, which asks nothing more.
+    static let restoreRemoves = "The restore first removes the checks of every VPN, also of a VPN that needs a newer version of Zeo, "
+        + "and turns off automatic reconnect for all of them. Both stay that way also if the restore then fails. The checks of this Mac stay."
 
     static let cleanupRecords = Self(
         title: "Cleanup records are damaged",

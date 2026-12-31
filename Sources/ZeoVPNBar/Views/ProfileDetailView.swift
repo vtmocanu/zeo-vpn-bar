@@ -87,6 +87,15 @@ struct ProfileDetailView: View {
                 EndedRouteView(ended: EndedRouteDisplay(ended, profileNames: profileNames))
             }
             #endif
+            if let checks = model.checks, checks.profiles.contains(profile.id) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Checks")
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                    CheckListView(model: checks, scope: .profile(profile.id))
+                    CheckNote("To add or change checks, edit this VPN and open Checks.")
+                }
+            }
             CredentialsSection(model: model, profileID: profile.id)
             Button("Delete…", role: .destructive) { confirmingDelete = true }
                 .disabled(model.profileEditingBlock != nil)
@@ -113,7 +122,7 @@ struct ProfileDetailView: View {
             Button("Delete Profile", role: .destructive) { Task { await model.deleteProfile(profile.id) } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Any connection is stopped, then its saved credentials, client certificate copy and helper lease are cleaned up. If a cleanup step fails, the profile stays under Pending deletion until it finishes. This cannot be undone.")
+            Text("Any connection is stopped, then its saved credentials, client certificate copy and helper lease are cleaned up. If a cleanup step fails, the profile stays under Pending deletion until it finishes. The profile's checks are deleted too. This cannot be undone.")
         }
     }
 

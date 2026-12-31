@@ -208,12 +208,13 @@ extension ProfileStore {
         localPreferencesFile = .tree(tree)
     }
 
-    /// Without entries of unknown profiles. While the profile file is in
+    /// Without entries of unknown profiles. One that only a newer version can
+    /// use is not unknown: that version needs them again. While the profile file is in
     /// recovery the catalog is empty, so nothing is dropped then.
     private func pruned(_ tree: LocalPreferencesTree) -> LocalPreferencesTree {
         guard state == .ready else { return tree }
         var tree = tree
-        tree.removeProfiles(except: Set(catalog.profiles.map(\.id.rawValue)))
+        tree.removeProfiles(except: Set(catalog.ids.map(\.rawValue)))
         return tree
     }
 }

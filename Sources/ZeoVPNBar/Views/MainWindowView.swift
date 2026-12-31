@@ -78,7 +78,7 @@ struct ProfilesView: View {
         // Here and not on the page, so that an open form outlives the page.
         .sheet(item: $checkForm) { request in
             if let checks = model.checks {
-                CheckFormView(model: checks, check: request.check)
+                CheckFormView(model: checks, request: request)
                     .modifier(QuitQuestionSheet(model: model))
             }
         }
@@ -100,12 +100,21 @@ struct ProfilesView: View {
         NavigationSplitView {
             List(selection: Binding(
                 get: { selection },
-                set: { selection = SidebarItem.chosen($0, over: selection, profiles: model.profiles.map(\.id)) }
+                set: { selection = SidebarItem.chosen($0, over: selection, profiles: model.listedIDs) }
             )) {
                 Section("Profiles") {
                     ForEach(model.profiles) { profile in
                         sidebarRow(profile)
                             .tag(SidebarItem.profile(profile.id))
+                    }
+                }
+                if !model.newerProfiles.isEmpty {
+                    Section("Needs a newer version") {
+                        ForEach(model.newerProfiles) { profile in
+                            Text(verbatim: DisplayText.sanitize(profile.displayName))
+                                .foregroundStyle(.secondary)
+                                .tag(SidebarItem.newerProfile(profile.id))
+                        }
                     }
                 }
                 if !model.pendingDeletions.isEmpty {
@@ -171,6 +180,14 @@ struct ProfilesView: View {
             } else {
                 Text("Select a profile.")
             }
+        case .newerProfile(let id):
+            if let profile = model.newerProfiles.first(where: { $0.id == id }) {
+                NewerProfileView(name: DisplayText.sanitize(profile.displayName), message: model.profileMessages[id]?.text,
+                                 canDelete: model.profileEditingBlock == nil) { Task { await model.deleteProfile(id) } }
+                    .id(id)
+            } else {
+                Text("Select a profile.")
+            }
         case .pendingDeletion(let id):
             if let row = model.pendingDeletions.first(where: { $0.id == id }) {
                 PendingDeletionView(model: model, row: row)
@@ -182,7 +199,9 @@ struct ProfilesView: View {
             HelperPageView(model: model)
         case .checks:
             if let checks = model.checks {
-                ChecksPageView(model: checks) { checkForm = CheckFormRequest(check: $0) }
+                ChecksPageView(model: checks, vpns: model.profiles.map { .init(id: $0.id, name: DisplayText.sanitize($0.displayName)) }) {
+                    checkForm = $0
+                }
             }
         case .settings:
             SettingsPageView(model: model)

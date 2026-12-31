@@ -3,7 +3,7 @@
 - **Issue:** [#53](https://github.com/vtmocanu/zeo-vpn-bar/issues/53)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Medium
-- **Status:** In progress. Reviewed on 2026-12-30 against what #4 merged: its routes exist only in builds made for tests, so in a normal build every profile check is skipped with that reason. First the engine, which nothing in the app can start, then a root test that proves the binding, then the interface.
+- **Status:** In progress. Reviewed on 2026-12-30 against what #4 merged: its routes exist only in builds made for tests, so in a normal build every profile check is skipped with that reason. The engine is merged. The interface (M1 and M2) is built and merges only after the root test that proves the binding has passed; that test and the live checks on #52 have not run yet.
 - **Depends on:** PRD #4 (routes, switched off in normal builds), PRD #48 and PRD #43 (both merged).
 - **Design mock:** `prds/mockups/40-ux-redesign/editor-checks.html`, and the profile groups of `window-health.html` (static HTML; open in a browser, or start at `index.html`).
 
@@ -81,3 +81,4 @@ Blocked by: M1.
 - **The run after connecting shows its result, but does not count towards the two failed runs of a notification.** Names and routes can need a moment. A check that runs only when asked does not run after connecting.
 - **IPv4 only for now.** That a bound IPv6 socket stays in the tunnel is not measured, so an IPv6 address in a profile check is skipped.
 - **Results say "reachable through" the profile.** Other programs can use another VPN's narrower route for the same address.
+- **Open: a local network left out of a connected VPN (PRD #4).** A check bound to the tunnel can still pass for an address there if the VPN also has a wider route, while the Mac's other programs reach the local network. Decide then whether such a check is skipped. The root case brings back the same VPN after its tunnel is gone, not another VPN that gets its interface number; the end of the period, not the number, refuses the old one.

@@ -9,6 +9,8 @@ import VPNCore
 
 /// Refuses the connections it is told to, and holds them all when asked.
 private final class SwitchedTransport: CheckTransport, @unchecked Sendable {
+    func ask(for site: WebsiteAddress, at address: IPAddressLiteral) async -> AttemptOutcome { .failed }
+
     let held = HeldDelays()
     private let lock = NSLock()
     private var refused: Set<String> = []
@@ -44,6 +46,10 @@ struct CheckFailuresTests {
         let runner: CheckRunner
         let model: ChecksModel
         let time = Timeline()
+        var isOnline = true
+        var networkLosses: UInt64 = 0
+        /// The Mac slept since the model last asked.
+        var slept = false
         private(set) var counted = 0
 
         init(_ checks: [CheckDefinition]) async {
@@ -55,6 +61,21 @@ struct CheckFailuresTests {
             await model.start()
             for check in checks { #expect(await model.save(check) == nil) }
             model.failuresWereCounted = { [weak self] in self?.counted += 1 }
+            model.networkPeriod = { [weak self] in
+                guard let self else { return 0 }
+                return isOnline ? networkLosses : nil
+            }
+            model.didSleep = { [weak self] in
+                defer { self?.slept = false }
+                return self?.slept ?? false
+            }
+        }
+
+        /// The Mac wakes when a run is due. Returns when the run waits.
+        func wake(afterMinutes minutes: Int) async {
+            slept = true
+            time.advance(minutes: minutes)
+            #expect(await eventually { self.time.next == self.time.now.advanced(by: HealthMonitor.quietAfterWake) })
         }
 
         /// One scheduled run of every check. These hosts refuse.
@@ -103,6 +124,103 @@ struct CheckFailuresTests {
         for hosts in [[], [], hosts, hosts] { await rig.round(refusing: hosts) }
         let second = try #require(rig.model.failing[check.id])
         #expect(second != first && second.check == check.id)
+    }
+
+    @Test("after a sleep, what is due waits for the network to come back, and then counts")
+    func afterSleep() async throws {
+        let check = try Self.check(1), rig = await Rig([check]), hosts: Set = [Self.host(1)]
+        rig.transport.refuse(hosts)
+        // Two short wakes: nothing runs in either of them.
+        await rig.wake(afterMinutes: 5)
+        await rig.wake(afterMinutes: 1)
+        #expect(rig.transport.tried == 0 && rig.model.lastRuns.isEmpty && rig.model.failing.isEmpty)
+        // A long one: once, although it was missed more often.
+        await rig.round(refusing: hosts)
+        #expect(rig.transport.tried == 1 && rig.model.failing.isEmpty)
+        await rig.round(refusing: hosts)
+        #expect(rig.model.failing.count == 1)
+    }
+
+    @Test("a run during which the Mac slept shows its result and does not count")
+    func sleepDuringRun() async throws {
+        let check = try Self.check(1), rig = await Rig([check]), hosts: Set = [Self.host(1)]
+        await rig.round(refusing: hosts)
+        rig.transport.hold(true)
+        let before = rig.counted
+        rig.time.advance(minutes: 5)
+        #expect(await eventually { rig.transport.tried == 2 && !rig.transport.held.requested.isEmpty })
+        rig.slept = true
+        rig.transport.hold(false)
+        rig.transport.held.release()
+        #expect(await eventually { rig.counted == before + 1 })
+        #expect(rig.model.lastRuns[check.id]?.result.verdict == .failed && rig.model.failing.isEmpty)
+        await rig.round(refusing: hosts)
+        #expect(rig.model.failing.count == 1)
+    }
+
+    @Test("a scheduled run that joins one from before a sleep does not count")
+    func joinedAcrossSleep() async throws {
+        let check = try Self.check(1), rig = await Rig([check]), hosts: Set = [Self.host(1)]
+        await rig.round(refusing: hosts)
+        rig.transport.hold(true)
+        let run = Task { await rig.model.run(check) }
+        #expect(await eventually { !rig.transport.held.requested.isEmpty })
+        await rig.wake(afterMinutes: 5)
+        let before = rig.counted
+        rig.time.advance(minutes: 1)
+        await rig.waiting(2, for: check)
+        rig.transport.hold(false)
+        rig.transport.held.release()
+        await run.value
+        #expect(await eventually { rig.counted == before + 1 })
+        #expect(rig.transport.tried == 2 && rig.model.failing.isEmpty)
+        await rig.round(refusing: hosts)
+        #expect(rig.transport.tried == 3 && rig.model.failing.count == 1)
+    }
+
+    @Test("a network that went and came back during a run: the result does not count")
+    func shortLoss() async throws {
+        let check = try Self.check(1), rig = await Rig([check]), hosts: Set = [Self.host(1)]
+        await rig.round(refusing: hosts)
+        rig.transport.hold(true)
+        let before = rig.counted
+        rig.time.advance(minutes: 5)
+        #expect(await eventually { !rig.transport.held.requested.isEmpty })
+        rig.networkLosses += 1
+        rig.transport.hold(false)
+        rig.transport.held.release()
+        #expect(await eventually { rig.counted == before + 1 })
+        #expect(rig.model.lastRuns[check.id]?.result.verdict == .failed && rig.model.failing.isEmpty)
+        await rig.round(refusing: hosts)
+        #expect(rig.model.failing.count == 1)
+    }
+
+    @Test("without a network a run shows its result and does not count, also when the network goes or comes during it")
+    func offline() async throws {
+        let check = try Self.check(1), rig = await Rig([check]), hosts: Set = [Self.host(1)]
+        rig.isOnline = false
+        for _ in 0..<3 { await rig.round(refusing: hosts) }
+        #expect(rig.model.lastRuns[check.id]?.result.verdict == .failed && rig.model.failing.isEmpty)
+        for isOnlineBefore in [true, false] {
+            rig.isOnline = isOnlineBefore
+            rig.transport.hold(true)
+            let before = rig.counted, tried = rig.transport.tried, held = rig.transport.held.requested.count
+            rig.time.advance(minutes: 5)
+            #expect(await eventually { rig.transport.tried == tried + 1 && rig.transport.held.requested.count == held + 1 })
+            rig.isOnline.toggle()
+            rig.transport.hold(false)
+            rig.transport.held.release()
+            #expect(await eventually { rig.counted == before + 1 })
+        }
+        #expect(rig.isOnline && rig.model.failing.isEmpty)
+        await rig.round(refusing: hosts)
+        #expect(rig.model.failing.isEmpty)
+        await rig.round(refusing: hosts)
+        #expect(rig.model.failing.count == 1)
+        // A pass without a network does not end it either.
+        rig.isOnline = false
+        for _ in 0..<2 { await rig.round() }
+        #expect(rig.model.failing.count == 1)
     }
 
     @Test("a run the user asks for changes the row and nothing else")

@@ -261,6 +261,14 @@ struct PopoverContentView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
             }
+            if let newer = display.newerProfiles {
+                Divider()
+                Button { open(nil) } label: { Text(verbatim: newer) }
+                    .buttonStyle(PopoverSmallButtonStyle())
+                    .accessibilityHint("Opens the main window, which lists them")
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+            }
             if let pending = display.pendingDeletions {
                 Divider()
                 Text(verbatim: pending)
