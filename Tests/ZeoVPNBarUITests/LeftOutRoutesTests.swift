@@ -117,6 +117,78 @@ struct LeftOutRoutesTests {
         host.layoutSubtreeIfNeeded()
     }
 
+    @Test("the tab always says when a change counts, except where routes have no effect")
+    func applies() {
+        let idle = LeftOutRoutesDisplay.applies(whileConnected: false, isAvailable: true)
+        let connected = LeftOutRoutesDisplay.applies(whileConnected: true, isAvailable: true)
+        #expect(idle == "Changes apply the next time this VPN connects.")
+        #expect(connected == "Changes apply the next time this VPN connects. To apply them now, save, then disconnect and connect again.")
+        #expect(LeftOutRoutesDisplay.applies(whileConnected: true, isAvailable: false) == nil)
+    }
+
+    @Test("a typed route is added, saved and removed again; the profile is then exactly as it was")
+    func adding() async throws {
+        let profile = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        editor.typedRoute = " 198.51.100.7 "
+        // Saving would lose it, so it is refused first.
+        #expect(editor.hasUnsavedChanges)
+        #expect(await editor.save() == false)
+        #expect(editor.fieldErrors == [.newRoute: .routeNotAdded])
+        editor.addTypedRoute()
+        #expect(editor.typedRoute.isEmpty && editor.fieldErrors.isEmpty && editor.draft.addedRoutes == routes("198.51.100.7/32"))
+        #expect(await editor.save())
+        #expect(h.model.profiles.first?.networkPolicyExtension?.includedRoutes == [prefix("198.51.100.7/32")])
+
+        let again = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        #expect(again.tabs.contains(.routes) && again.routesDisplay.added.map(\.id) == ["198.51.100.7/32"] && again.routesDisplay.rows.isEmpty)
+        let host = NSHostingView(rootView: ProfileEditorView(editor: again, tab: .routes))
+        host.frame = NSRect(x: 0, y: 0, width: 720, height: 680)
+        host.layoutSubtreeIfNeeded()
+        again.removeAddedRoute(prefix("198.51.100.7/32"))
+        #expect(await again.save())
+        #expect(h.model.profiles == [profile])
+    }
+
+    @Test("a route that cannot be added says why and stays in the field")
+    func notAdded() async throws {
+        let profile = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        editor.draft.addedRoutes = routes("192.0.2.0/24")
+        editor.setCarried(false, prefix("203.0.113.0/24"))
+        for (text, error) in [
+            ("vpn.example.com", ProfileFieldError.invalidRoute), ("", .invalidRoute), ("0.0.0.0/0", .unsupportedRoute), ("fe80::/64", .unsupportedRoute),
+            ("198.51.100.7/24", .routeHasHostBits(prefix("198.51.100.0/24"))), ("192.0.2.0/24", .routeAlreadyAdded), ("203.0.113.0/24", .routeIsOff),
+        ] {
+            editor.typedRoute = text
+            #expect(editor.fieldErrors.isEmpty)
+            editor.addTypedRoute()
+            #expect(editor.fieldErrors == [.newRoute: error] && editor.typedRoute == text)
+        }
+        editor.draft.addedRoutes = Set((0..<64).map { prefix("198.51.100.\($0)/32") })
+        editor.typedRoute = "192.0.2.0/24"
+        editor.addTypedRoute()
+        #expect(editor.fieldErrors == [.newRoute: .tooManyAddedRoutes] && editor.draft.addedRoutes.count == 64)
+        // Switching the same route off takes the added one away.
+        editor.setCarried(false, prefix("198.51.100.0/32"))
+        #expect(editor.draft.addedRoutes.count == 63)
+    }
+
+    @Test("an added route names what is off around it or inside it, and one the VPN reports too")
+    func addedNotes() {
+        let display = LeftOutRoutesDisplay(
+            reported: reported, shown: [], leftOut: routes("192.0.2.0/24", "198.51.100.64/26"),
+            added: routes("192.0.2.0/25", "198.51.100.0/24", "203.0.113.0/24", "2001:db8:5::/48"), isAvailable: true)
+        #expect(display.added.map(\.note) == [
+            "Left out: it lies inside 192.0.2.0/24, which is off", "Asked for without the smaller routes inside it that are off",
+            "The VPN reports this route too", nil,
+        ])
+    }
+
     @Test("what a VPN reported is kept after it disconnects, and replaced by the next report")
     func lastReport() async throws {
         let profile = try UIFixtures.profile(UIFixtures.nameA)

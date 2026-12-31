@@ -37,9 +37,10 @@ private func sliceStatus(_ fixture: EngineFixture, _ lease: CreatedLease, profil
 }
 
 /// Starts a route-slice engine and brings its runner up with `metadata`.
-private func startSlice(_ fixture: EngineFixture, metadata: EngineNetworkMetadata, leftOut: [String] = []) async throws -> (CreatedLease, FakeRunner) {
+private func startSlice(_ fixture: EngineFixture, metadata: EngineNetworkMetadata, leftOut: [String] = [],
+                        added: [String] = []) async throws -> (CreatedLease, FakeRunner) {
     let lease = try fixture.lease(profileA, 1)
-    guard case .success = fixture.supervisor.start(try startRequest(lease, profile: profileA, attempt: attempt(1), leftOut: leftOut),
+    guard case .success = fixture.supervisor.start(try startRequest(lease, profile: profileA, attempt: attempt(1), leftOut: leftOut, added: added),
                                                    connection: fixture.connection, routeSlice: true) else {
         throw LeaseTestError.unexpectedBody
     }
@@ -55,6 +56,129 @@ private func routedFixture() throws -> EngineFixture {
     let fixture = try EngineFixture()
     try fixture.harness.routes.add(defaultRoute)
     return fixture
+}
+
+private func reconnect(_ fixture: EngineFixture, _ lease: CreatedLease, attempt n: Int = 1,
+                       capability: [UInt8]? = nil) -> EngineServiceAnswer<EngineReconnectResult> {
+    (capability ?? lease.capabilityBytes).withUnsafeBytes {
+        fixture.supervisor.reconnect(profileID: profileA, leaseID: lease.leaseID, attemptID: attempt(n), capability: $0)
+    }
+}
+
+private func outcome(_ answer: EngineServiceAnswer<EngineReconnectResult>) -> EngineReconnectResult? {
+    if case .success(let result) = answer { result } else { nil }
+}
+
+@Suite("Route slice: a new connection for a frozen tunnel")
+struct RouteSliceReconnectRequestTests {
+    @Test("an engine that is up is told once; again only after a while, and only with its own attempt and capability")
+    func toldOnce() async throws {
+        let fixture = try routedFixture()
+        let (lease, runner) = try await startSlice(fixture, metadata: try routedMetadata())
+        #expect(outcome(reconnect(fixture, lease, attempt: 2)) == nil)
+        #expect(outcome(reconnect(fixture, lease, capability: [UInt8](repeating: 0xEE, count: 32))) == nil)
+        #expect(outcome(reconnect(fixture, lease)) == .requested)
+        #expect(await eventually { runner.sentCommands == ["tunnelStart", "reconnect"] })
+        #expect(outcome(reconnect(fixture, lease)) == .notNow)
+        #expect(runner.sentCommands == ["tunnelStart", "reconnect"])
+        #expect(sliceStatus(fixture, lease)?.engineState == .up)
+    }
+
+    @Test("an engine that reconnects, or has ended, is not told")
+    func notWhileReconnecting() async throws {
+        let fixture = try routedFixture()
+        let (lease, runner) = try await startSlice(fixture, metadata: try routedMetadata())
+        runner.push(.reconnecting)
+        #expect(await eventually { sliceStatus(fixture, lease)?.engineState == .reconnecting })
+        #expect(outcome(reconnect(fixture, lease)) == .notNow)
+        _ = fixture.stop(lease, profileA, attempt(1))
+        #expect(await eventually { sliceStatus(fixture, lease)?.engineState == .exited })
+        #expect(outcome(reconnect(fixture, lease)) == .notNow)
+        #expect(!runner.sentCommands.contains("reconnect"))
+    }
+
+    @Test("only the runner's word counts a rescue: not the request, and not a repair by the engine")
+    func counted() async throws {
+        let fixture = try routedFixture()
+        let metadata = try routedMetadata()
+        let (lease, runner) = try await startSlice(fixture, metadata: metadata)
+        func count() -> UInt16? { sliceStatus(fixture, lease)?.network?.requestedReconnects }
+        #expect(outcome(reconnect(fixture, lease)) == .requested)
+        #expect(await eventually { runner.sentCommands.contains("reconnect") })
+        runner.push(.reconnecting)
+        #expect(await eventually { sliceStatus(fixture, lease)?.engineState == .reconnecting })
+        #expect(count() == 0)
+        runner.push(.metadata(metadata))
+        #expect(await eventually { sliceStatus(fixture, lease)?.engineState == .up })
+        #expect(count() == 0)
+        let command = try #require(runner.sentReconnects.first)
+        runner.push(.requestedReconnect(deadline: command))
+        #expect(await eventually { count() == 1 })
+        // One command, one rescue: a second one is a runner that is not trusted.
+        runner.push(.requestedReconnect(deadline: command))
+        #expect(await eventually { sliceStatus(fixture, lease)?.engineState == .exited })
+        #expect(sliceStatus(fixture, lease)?.exitReason == .engineCrashed)
+    }
+
+    @Test("a command that was dropped leaves nothing that a later word could use", arguments: [true, false])
+    func dropped(repeats: Bool) async throws {
+        let clock = TestClock()
+        let fixture = try EngineFixture(configure: { $0.now = { clock.now } })
+        try fixture.harness.routes.add(defaultRoute)
+        let (lease, runner) = try await startSlice(fixture, metadata: try routedMetadata())
+        func count() -> UInt16? { sliceStatus(fixture, lease)?.network?.requestedReconnects }
+        #expect(outcome(reconnect(fixture, lease)) == .requested)
+        #expect(await eventually { runner.sentReconnects.count == 1 })
+        clock.advance(by: SupervisedEngine.reconnectSpacing)
+        #expect(outcome(reconnect(fixture, lease)) == .requested)
+        #expect(await eventually { runner.sentReconnects.count == 2 })
+        let commands = runner.sentReconnects
+        #expect(commands[0] < commands[1])
+        // The first one was dropped; the second one is carried out.
+        runner.push(.requestedReconnect(deadline: commands[1]))
+        #expect(await eventually { count() == 1 })
+        #expect(sliceStatus(fixture, lease)?.engineState == .up)
+        runner.push(.requestedReconnect(deadline: commands[repeats ? 1 : 0]))
+        #expect(await eventually { sliceStatus(fixture, lease)?.engineState == .exited })
+        #expect(sliceStatus(fixture, lease)?.exitReason == .engineCrashed && count() == 1)
+    }
+
+    enum Meanwhile: CaseIterable { case nothing, repairing, repaired, stopping }
+
+    @Test("a request that waited is sent only while the same connection still stands", arguments: Meanwhile.allCases)
+    func waited(meanwhile: Meanwhile) async throws {
+        let scheduler = HoldingScheduler()
+        let fixture = try EngineFixture(configure: { $0.scheduler = scheduler })
+        try fixture.harness.routes.add(defaultRoute)
+        let metadata = try routedMetadata()
+        let (lease, runner) = try await startSlice(fixture, metadata: metadata)
+        #expect(sliceStatus(fixture, lease)?.engineState == .up)
+        scheduler.hold()
+        #expect(outcome(reconnect(fixture, lease)) == .requested)
+        #expect(scheduler.heldCount == 1)
+        switch meanwhile {
+        case .nothing: break
+        case .repairing, .repaired:
+            runner.push(.reconnecting)
+            #expect(await eventually { sliceStatus(fixture, lease)?.engineState == .reconnecting })
+            if meanwhile == .repaired {
+                runner.push(.metadata(metadata))
+                #expect(await eventually { sliceStatus(fixture, lease)?.engineState == .up })
+            }
+        case .stopping: _ = fixture.stop(lease, profileA, attempt(1))
+        }
+        scheduler.release()
+        #expect(runner.sentCommands.contains("reconnect") == (meanwhile == .nothing))
+    }
+
+    @Test("an engine of the other kind is refused")
+    func ordinaryEngine() async throws {
+        let fixture = try EngineFixture()
+        let lease = try fixture.lease(profileA, 1)
+        let runner = try await fixture.startUp(lease, profileA, attempt(1))
+        #expect(failureCode(reconnect(fixture, lease)) == .conflict)
+        #expect(!runner.sentCommands.contains("reconnect"))
+    }
 }
 
 @Suite("Route slice: applying the plan")
@@ -400,7 +524,7 @@ struct RouteSliceApplyTests {
             skippedServers: [.init(server: IPAddressLiteral(rawValue: "192.0.2.1")!, reason: .routedElsewhere)], skippedDomains: [])
         let shown = try #require(EngineSupervisor.reportedPlan(dnsPlan))
         #expect(shown.servers.map(\.rawValue) == ["198.51.100.53"] && shown.matchDomainCount == 1
-            && shown.skippedServers == [.init(server: IPAddressLiteral(rawValue: "192.0.2.1")!, reason: .routedElsewhere)])
+            && shown.firstMatchDomain?.rawValue == "corp.test" && shown.skippedServers == [.init(server: IPAddressLiteral(rawValue: "192.0.2.1")!, reason: .routedElsewhere)])
         for (label, state) in [(ResolverLifecycle.Label.dnsConfigured, EngineNetworkReport.DNSState.configured), (.dnsFailed, .failed),
                                (.dnsFailedCleanupPending, .failedCleanupPending), (.cleanupPending, .cleanupPending)] {
             let wire = try #require(EngineSupervisor.networkReport(report, failure: nil, metadata: metadata, retained: 0,
@@ -842,6 +966,21 @@ struct RouteSliceScopedDNSTests {
         #expect(rig.store.keys.isEmpty && rig.table.installs == 0 && rig.serverHostAdds == 0)
     }
 
+    @Test("a gateway that reports no route: an added one leads to its DNS server, and only an approval publishes it", arguments: [false, true])
+    func addedRouteToServer(approved: Bool) async throws {
+        let rig = try DNSFixture()
+        // A grant for another server stands for "not approved".
+        try rig.grant(servers: approved ? ["198.51.100.53"] : ["198.51.100.61"])
+        let bare = try routedMetadata(includes: [], split: ["corp.test"])
+        let (lease, _) = try await startSlice(rig.fixture, metadata: bare, added: ["198.51.100.0/24"])
+        #expect(rig.status(lease)?.engineState == .up)
+        if approved {
+            #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        } else {
+            #expect(rig.status(lease)?.network?.dnsHold == .approvalChanged && rig.store.keys.isEmpty)
+        }
+    }
+
     @Test("a neighbour declared unused, in a range the user leaves out: no guard and no DNS")
     func leftOutUnusedNeighbour() async throws {
         let rig = try DNSFixture()
@@ -951,6 +1090,61 @@ struct RouteSliceScopedDNSTests {
             return (try? removeOutcome(body)) == .removed
         })
         #expect(rig.table.rows.isEmpty && rig.outsideWrites.value == 0)
+    }
+
+    @Test("a new local network holds the DNS server's range: the VPN keeps the route and its DNS, and says so")
+    func localNetworkHoldsServer() async throws {
+        let rig = try DNSFixture(routeCheckInterval: .milliseconds(100))
+        try rig.activate()
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        let routes = rig.fixture.harness.routes, snapshot = rig.fixture.harness.snapshot
+        let before = routes.rows, keys = rig.store.keys, guards = rig.table.rows, deleted = Locked(0)
+        routes.onDelete = { _ in deleted.set(deleted.value + 1) }
+        snapshot.lock.withLock { snapshot.lans = [prefix("198.51.100.0/24")] }
+        #expect(await eventually {
+            rig.status(lease)?.network?.skipped.contains(.init(prefix: prefix("198.51.100.0/25"), reason: .localNetworkKept)) == true
+        })
+        let dumps = routes.operations.filter { $0 == .routes }.count
+        #expect(await eventually { routes.operations.filter { $0 == .routes }.count >= dumps + 6 })
+        #expect(deleted.value == 0 && routes.rows == before && rig.store.keys == keys && rig.table.rows == guards)
+        #expect(rig.status(lease)?.engineState == .up && rig.status(lease)?.network?.dns == .configured)
+        _ = rig.fixture.stop(lease, profileA, attempt(1))
+        #expect(await eventually { (try? rig.fixture.journalEngine(lease)) == .some(nil) })
+    }
+
+    @Test("connected inside a local network of another kind: the VPN has its route, and its DNS server is used")
+    func otherLocalNetworkAtConnect() async throws {
+        let rig = try DNSFixture(routeCheckInterval: .milliseconds(100))
+        // An approved VPN proves its server's neighbour in its own tunnel; a declared one is held in any local network.
+        try rig.grant()
+        let routes = rig.fixture.harness.routes, snapshot = rig.fixture.harness.snapshot, wide = prefix("198.0.0.0/8")
+        routes.place(KernelRoute(prefix: wide, gateway: .link(index: 5), interfaceIndex: 5, flags: UInt32(RTF_UP)))
+        snapshot.lock.withLock { snapshot.lans = [wide] }
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        #expect(rig.status(lease)?.engineState == .up && !rig.store.keys.isEmpty)
+        #expect(routes.rows.contains { $0.prefix == prefix("198.51.100.0/25") && $0.interfaceIndex != 5 })
+        _ = rig.fixture.stop(lease, profileA, attempt(1))
+        #expect(await eventually { (try? rig.fixture.journalEngine(lease)) == .some(nil) })
+    }
+
+    @Test("the system itself replaced the route the DNS server needs: that is a loss, so the VPN ends and takes its DNS with it")
+    func systemReplacedServerRoute() async throws {
+        let rig = try DNSFixture(routeCheckInterval: .milliseconds(100))
+        try rig.activate()
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        let routes = rig.fixture.harness.routes, snapshot = rig.fixture.harness.snapshot, range = prefix("198.51.100.0/25")
+        let own = try #require(routes.rows.first { $0.prefix == range })
+        let system = KernelRoute(prefix: range, gateway: .link(index: 5), interfaceIndex: 5, flags: UInt32(RTF_UP))
+        // Both in one step: no check may see the one without the other.
+        _ = rig.fixture.supervisor.network.withSection { _ in
+            routes.replace(own, with: system)
+            snapshot.lock.withLock { snapshot.lans = [range] }
+        }
+        #expect(await eventually { rig.status(lease)?.engineState == .exited && rig.store.keys.isEmpty && rig.table.rows.isEmpty })
+        #expect(rig.status(lease)?.network?.failure == .routesLost && routes.rows.contains(system))
     }
 
     @Test("configd restarts while configured: the attempt stays up, DNS failed, nothing re-added; teardown still clears")

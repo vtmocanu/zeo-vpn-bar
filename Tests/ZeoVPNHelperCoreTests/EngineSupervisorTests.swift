@@ -483,6 +483,8 @@ struct EngineStartHandoffTests {
             #expect(gateway == fixtureGateway)
         case .some(.stop):
             Issue.record("expected tunnelStart")
+        case .some(.reconnect):
+            Issue.record("expected tunnelStart")
         case .none:
             Issue.record("expected tunnelStart")
         }

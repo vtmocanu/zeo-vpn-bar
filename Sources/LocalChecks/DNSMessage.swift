@@ -15,13 +15,15 @@ struct DNSQuestion: Equatable, Sendable {
     var labels: [[UInt8]] { name.rawValue.split(separator: ".").map { Array($0.utf8) } }
 
     /// A standard query that asks the resolver to recurse.
-    func encoded(id: UInt16) -> [UInt8] {
+    func encoded(id: UInt16) -> [UInt8] { Self.encoded(labels, type: type.rawValue, id: id) }
+
+    static func encoded(_ labels: [[UInt8]], type: UInt16, id: UInt16) -> [UInt8] {
         var bytes: [UInt8] = [UInt8(id >> 8), UInt8(id & 0xFF), 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0]
         for label in labels {
             bytes.append(UInt8(label.count))
             bytes += label
         }
-        return bytes + [0, UInt8(type.rawValue >> 8), UInt8(type.rawValue & 0xFF), 0, 1]
+        return bytes + [0, UInt8(type >> 8), UInt8(type & 0xFF), 0, 1]
     }
 }
 

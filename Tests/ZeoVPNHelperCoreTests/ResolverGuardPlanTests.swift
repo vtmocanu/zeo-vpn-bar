@@ -14,13 +14,13 @@ private func row(_ prefix: String, via hop: String? = nil, interface: UInt32 = 4
                 interfaceIndex: interface, flags: UInt32(RTF_UP | (hop == nil ? 0 : RTF_GATEWAY)))
 }
 
-private func facts(declared: [String] = ["192.0.2.52"], localNetworks: [String] = ["198.51.100.0/24"],
+private func facts(declared: [String] = ["192.0.2.52"], localNetworks: [String] = ["198.51.100.0/24"], otherNetworks: [String] = [],
                    localAddresses: [String] = ["198.51.100.10"], gateway: String? = "198.51.100.1",
                    systemResolvers: [String] = ["198.51.100.1"], protected: [String] = ["203.0.113.9"],
                    tunnelHosts: [String] = ["203.0.113.77"], otherServers: [String] = [], otherGuards: [String] = [],
                    routes: [KernelRoute]? = [row("0.0.0.0/0", via: "198.51.100.1"), row("192.0.2.53/32", interface: 300)])
     -> ResolverGuardPlan.Facts {
-    .init(declaredUnused: Set(declared.map(ip)), localNetworks: localNetworks.map(net), localAddresses: localAddresses.map(ip),
+    .init(declaredUnused: Set(declared.map(ip)), localNetworks: localNetworks.map(net), attachedSubnets: (localNetworks + otherNetworks).map(net), localAddresses: localAddresses.map(ip),
           gateway: gateway.map(ip), systemResolvers: systemResolvers.map(ip), protectedAddresses: protected.map(ip),
           helperTunnelHosts: tunnelHosts.map(ip), otherLeaseServers: otherServers.map(ip), otherLeaseGuards: otherGuards.map(net),
           kernelRoutes: routes)
@@ -56,6 +56,7 @@ struct ResolverGuardPlanTests {
     @Test("any fact showing the partner in use holds publication even when it is declared unused", arguments: [
         facts(localAddresses: ["192.0.2.52"]),
         facts(localNetworks: ["192.0.2.48/29"]),
+        facts(otherNetworks: ["192.0.0.0/8"]),
         facts(gateway: "192.0.2.52"),
         facts(systemResolvers: ["192.0.2.52"]),
         facts(protected: ["192.0.2.52"]),

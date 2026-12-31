@@ -69,11 +69,16 @@ enum ProfilesCodec {
         }
     }
 
-    /// The `{"payload": {"routes": {"exclude": […]}}, "schemaVersion": …}`
-    /// envelope of a network policy.
+    /// The `{"payload": {"routes": {"exclude": […]}}, "schemaVersion": 1}`
+    /// envelope of a network policy; one with added routes is version 2 and
+    /// has `include` beside `exclude`.
     private struct PersistedNetworkPolicy: Encodable {
         struct Payload: Encodable {
-            struct Routes: Encodable { let exclude: [String] }
+            struct Routes: Encodable {
+                let exclude: [String]
+                /// Nil writes no member at all.
+                let include: [String]?
+            }
             let routes: Routes
         }
 
@@ -81,8 +86,10 @@ enum ProfilesCodec {
         let schemaVersion: UInt16
 
         init(_ policy: NetworkPolicy) {
-            payload = Payload(routes: .init(exclude: policy.excludedRoutes.map(\.rawValue)))
-            schemaVersion = NetworkPolicy.schemaVersion
+            payload = Payload(routes: .init(
+                exclude: policy.excludedRoutes.map(\.rawValue),
+                include: policy.includedRoutes.isEmpty ? nil : policy.includedRoutes.map(\.rawValue)))
+            schemaVersion = policy.storedSchemaVersion
         }
     }
 
@@ -271,8 +278,8 @@ enum ProfilesCodec {
     ///   object, and any payload value VPNCore rejects are `invalidExtension`.
     /// Whether the backend may carry the extension is VPNProfile's rule.
     private static func mapBackendExtension(_ value: JSONValue?) -> Result<BackendExtension?, RecoveryReport.Reason> {
-        mapEnvelope(value, version: OpenConnectSettings.schemaVersion, keys: OpenConnectSettings.payloadKeys).flatMap { payload in
-            guard let payload else { return .success(nil) }
+        mapEnvelope(value, versions: [OpenConnectSettings.schemaVersion], keys: OpenConnectSettings.payloadKeys).flatMap { envelope in
+            guard let payload = envelope?.payload else { return .success(nil) }
             guard let settings = mapOpenConnectSettings(payload) else {
                 return .failure(.validationFailed(.invalidExtension))
             }
@@ -281,43 +288,50 @@ enum ProfilesCodec {
     }
 
     /// Maps the `networkPolicyExtension` value by the same rules. A policy
-    /// that changes nothing is written as `null`, so an empty list is
-    /// `invalidExtension` like any other list VPNCore rejects.
+    /// that changes nothing is written as `null`, and one without added routes
+    /// as version 1, so an empty list there is `invalidExtension` like any
+    /// other list VPNCore rejects.
     private static func mapNetworkPolicy(_ value: JSONValue?) -> Result<NetworkPolicy?, RecoveryReport.Reason> {
-        mapEnvelope(value, version: NetworkPolicy.schemaVersion, keys: NetworkPolicy.payloadKeys).flatMap { payload in
-            guard let payload else { return .success(nil) }
+        mapEnvelope(value, versions: [NetworkPolicy.leavingOutSchemaVersion, NetworkPolicy.schemaVersion],
+                    keys: NetworkPolicy.payloadKeys).flatMap { envelope in
+            guard let (version, payload) = envelope else { return .success(nil) }
             guard case .object(let routes)? = payload["routes"] else {
                 return .failure(.validationFailed(.invalidExtension))
             }
-            guard Set(routes.keys) == Set(NetworkPolicy.routesKeys) else { return .failure(.unknownKeys) }
-            guard case .array(let rawExcludes)? = routes["exclude"] else {
-                return .failure(.validationFailed(.invalidExtension))
-            }
-            var excludes: [IPPrefix] = []
-            for rawExclude in rawExcludes {
-                guard case .string(let text) = rawExclude, let prefix = IPPrefix(rawValue: text) else {
-                    return .failure(.validationFailed(.invalidExtension))
-                }
-                excludes.append(prefix)
-            }
-            guard let policy = try? NetworkPolicy(excludedRoutes: excludes) else {
+            guard let keys = NetworkPolicy.routesKeys(schemaVersion: version), Set(routes.keys) == Set(keys) else { return .failure(.unknownKeys) }
+            guard let excludes = prefixes(routes["exclude"]),
+                  let includes = keys.contains("include") ? prefixes(routes["include"]) : [],
+                  let policy = try? NetworkPolicy(excludedRoutes: excludes, includedRoutes: includes),
+                  policy.storedSchemaVersion == version
+            else {
                 return .failure(.validationFailed(.invalidExtension))
             }
             return .success(policy)
         }
     }
 
-    /// The payload of an extension envelope, or nil for `null`.
+    /// Nil unless the value is an array of canonical prefixes.
+    private static func prefixes(_ value: JSONValue?) -> [IPPrefix]? {
+        guard case .array(let elements)? = value else { return nil }
+        var prefixes: [IPPrefix] = []
+        for element in elements {
+            guard case .string(let text) = element, let prefix = IPPrefix(rawValue: text) else { return nil }
+            prefixes.append(prefix)
+        }
+        return prefixes
+    }
+
+    /// The version and payload of an extension envelope, or nil for `null`.
     private static func mapEnvelope(
-        _ value: JSONValue?, version: UInt16, keys: [String]
-    ) -> Result<[String: JSONValue]?, RecoveryReport.Reason> {
+        _ value: JSONValue?, versions: [UInt16], keys: [String]
+    ) -> Result<(version: UInt16, payload: [String: JSONValue])?, RecoveryReport.Reason> {
         switch value {
         case .null?:
             return .success(nil)
         case .object(let envelope)?:
             guard Set(envelope.keys) == Set(VPNProfileContract.extensionKeys) else { return .failure(.unknownKeys) }
             guard case .number(let versionToken)? = envelope["schemaVersion"],
-                  integerValue(from: versionToken) == Int(version)
+                  let version = versions.first(where: { integerValue(from: versionToken) == Int($0) })
             else {
                 return .failure(.validationFailed(.unsupportedExtension))
             }
@@ -325,7 +339,7 @@ enum ProfilesCodec {
                 return .failure(.validationFailed(.invalidExtension))
             }
             guard Set(payload.keys) == Set(keys) else { return .failure(.unknownKeys) }
-            return .success(payload)
+            return .success((version, payload))
         default:
             return .failure(.validationFailed(.invalidExtension))
         }

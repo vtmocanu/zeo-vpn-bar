@@ -25,7 +25,7 @@ enum ProfileEditorTab: CaseIterable, Hashable {
         switch field {
         case .displayName, .menuBarLabel, .endpointCount, .host, .port, .duplicate, .username, .gpEntry: self = .general
         case .authGroup, .serverPinCount, .serverPin, .clientIdentity: self = .signInAndTrust
-        case .leftOutRoutes: self = .routes
+        case .leftOutRoutes, .newRoute: self = .routes
         }
     }
 }

@@ -87,6 +87,7 @@ final class ProfileEditor {
     /// Off when the editor opened or last saved: these rows stay in the list
     /// when switched on, also when the VPN does not report them now.
     private var savedLeftOutRoutes: Set<IPPrefix> = []
+    private var savedAddedRoutes: Set<IPPrefix> = []
     @ObservationIgnored private var discarded = false
     /// Ends the store call that checks a certificate file, while one runs.
     @ObservationIgnored private var cancelCertificateCheck: (() -> Void)?
@@ -130,6 +131,7 @@ final class ProfileEditor {
         }
         savedIdentity = draft.openConnect?.clientIdentityID
         savedLeftOutRoutes = draft.leftOutRoutes
+        savedAddedRoutes = draft.addedRoutes
         baseline = Fields(draft: draft, reconnectAutomatically: reconnectAutomatically, menuBarLabel: menuBarLabelText)
         model.openEditors.removeAll { $0.editor == nil }
         model.openEditors.append(OpenEditor(editor: self))
@@ -272,10 +274,11 @@ final class ProfileEditor {
     // MARK: Routes
 
     /// A new profile has reported nothing yet. A build that cannot leave
-    /// routes out shows the tab only for a profile that has some off.
+    /// routes out shows the tab only for a profile that has changed some.
     var tabs: [ProfileEditorTab] {
         guard case .edit = mode, draft.backend == .openConnect,
               LeftOutRoutesDisplay.isAvailable || !savedLeftOutRoutes.isEmpty || !draft.leftOutRoutes.isEmpty
+              || !savedAddedRoutes.isEmpty || !draft.addedRoutes.isEmpty
         else { return [.general, .signInAndTrust] }
         return [.general, .signInAndTrust, .routes]
     }
@@ -283,13 +286,47 @@ final class ProfileEditor {
     var routesDisplay: LeftOutRoutesDisplay {
         var reported: ReportedNetwork?
         if case .edit(let id) = mode { reported = model.reportedNetworks[id] }
-        return .init(reported: reported, shown: savedLeftOutRoutes, leftOut: draft.leftOutRoutes)
+        return .init(reported: reported, shown: savedLeftOutRoutes, leftOut: draft.leftOutRoutes, added: draft.addedRoutes)
     }
 
     func setCarried(_ carried: Bool, _ route: IPPrefix) {
         edit(.leftOutRoutes) {
             if carried { $0.leftOutRoutes.remove(route) } else { $0.leftOutRoutes.insert(route) }
+            // Off means off: the same route is not asked for as well.
+            if !carried { $0.addedRoutes.remove(route) }
         }
+    }
+
+    /// Typing takes the mark away; Add and Save judge what is there.
+    var typedRoute: String {
+        get { draft.newRoute }
+        set {
+            draft.newRoute = newValue
+            fieldErrors[.newRoute] = nil
+        }
+    }
+
+    /// Adds the typed route to the draft, or marks what is wrong with it.
+    func addTypedRoute() {
+        let error: ProfileFieldError? = if let typed = IPPrefix.typed(draft.newRoute) {
+            if !typed.isExact { .routeHasHostBits(typed.prefix) }
+            else if !NetworkPolicy.canAdd(typed.prefix) { .unsupportedRoute }
+            else if draft.addedRoutes.contains(typed.prefix) { .routeAlreadyAdded }
+            else if draft.leftOutRoutes.contains(typed.prefix) { .routeIsOff }
+            else if draft.addedRoutes.count >= NetworkPolicy.maximumIncludedRoutes { .tooManyAddedRoutes }
+            else { nil }
+        } else { .invalidRoute }
+        if error == nil, let typed = IPPrefix.typed(draft.newRoute) {
+            draft.addedRoutes.insert(typed.prefix)
+            draft.newRoute = ""
+        }
+        fieldErrors[.newRoute] = error
+    }
+
+    func removeAddedRoute(_ route: IPPrefix) {
+        draft.addedRoutes.remove(route)
+        // The typed one may have been refused because of it.
+        fieldErrors[.newRoute] = nil
     }
 
     /// A running connection keeps the routes it started with.
@@ -778,6 +815,7 @@ final class ProfileEditor {
             savedIdentity = draft.backend == .openConnect ? draft.openConnect?.clientIdentityID : nil
             baseline?.draft = draft
             savedLeftOutRoutes = draft.leftOutRoutes
+            savedAddedRoutes = draft.addedRoutes
             let unused = importedIdentities
             importedIdentities.removeAll()
             for identity in unused { await discardImport(identity) }

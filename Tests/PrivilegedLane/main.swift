@@ -499,6 +499,8 @@ do {
         else if CommandLine.arguments[2] == "network-bound-check" { selection = .boundCheck }
         // It sends nothing, so it takes no quiescence policy.
         else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "network-leave-out" { selection = .leaveOut }
+        else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "network-local-range" { selection = .localRange }
+        else if CommandLine.arguments.count == 3, CommandLine.arguments[2] == "network-silent-vpn" { selection = .silentVPN }
         else { report("entry", "fail", "invalid-arguments"); exit(64) }
         if CommandLine.arguments.count == 4 {
             switch CommandLine.arguments[3] {

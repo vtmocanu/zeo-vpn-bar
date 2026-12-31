@@ -19,7 +19,9 @@ import VPNCore
 // | auth to app    | serverKey                | certificates, chainOmitted, pin                                                                             |                                                    |
 // | helper to tun. | tunnelStart              | certificatePassphrase?, connectURL, cookie, gatewayAddress, protocol, serverPin                             | cookie (4,096), certificatePassphrase (1,024)      |
 // | helper to tun. | stop                     | (none)                                                                                                      |                                                    |
+// | helper to tun. | reconnect                | deadline                                                                                                    |                                                    |
 // | tun. to helper | tlsConnected, reconnecting | (none)                                                                                                    |                                                    |
+// | tun. to helper | requestedReconnect       | deadline                                                                                                    |                                                    |
 // | tun. to helper | up, metadata             | metadata (EngineNetworkMetadata wire keys)                                                                  |                                                    |
 // | tun. to helper | diagnostic               | line                                                                                                        |                                                    |
 // | tun. to helper | exited                   | code                                                                                                        |                                                    |
@@ -40,9 +42,10 @@ import VPNCore
 // instead of `authStart`; the runner answers with one `serverKey` or `failed`,
 // and exits. Tunnel: the helper sends
 // `tunnelStart` once, first; the runner sends `tlsConnected` once, `up` once,
-// then zero or more `reconnecting` + `metadata` cycles; `diagnostic` may come at
+// then zero or more `reconnecting` + `metadata` cycles; `requestedReconnect` may
+// come after `up`, at most once for each `reconnect`, whose deadline it repeats; `diagnostic` may come at
 // any time and one terminal `exited` ends the stream; the helper may send `stop`
-// at any time. Any violation takes the crash path (`engineCrashed`).
+// at any time and `reconnect` after `up`. Any violation takes the crash path (`engineCrashed`).
 
 /// Why an auth runner attempt failed.
 public enum AuthFailureCode: String, CaseIterable, Sendable {
@@ -305,10 +308,19 @@ public struct TunnelStartCommand: ~Copyable, Sendable {
     }
 }
 
+/// A clock that all processes share and that goes on while the Mac sleeps.
+public enum RunnerClock {
+    public static var nanoseconds: UInt64 { clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) }
+}
+
 /// A frame the helper sends to the tunnel runner.
 public enum TunnelRunnerCommand: ~Copyable, Sendable {
     case tunnelStart(TunnelStartCommand)
     case stop
+    /// Close the connection and make a new one with the same sign-in. The
+    /// runner drops it after `deadline` on ``RunnerClock``, however long the
+    /// frame was on its way, and while it repairs the connection already.
+    case reconnect(deadline: UInt64)
 }
 
 /// A frame the tunnel runner sends to the helper.
@@ -317,6 +329,10 @@ public enum TunnelRunnerEvent: Equatable, Sendable {
     case up(EngineNetworkMetadata)
     case metadata(EngineNetworkMetadata)
     case reconnecting
+    /// A `reconnect` command is being carried out: its pause ended the loop,
+    /// and a new one starts. The deadline tells which command. Nothing is said
+    /// about one that was dropped.
+    case requestedReconnect(deadline: UInt64)
     case diagnostic(EngineDiagnosticLine)
     case exited(TunnelExitCode)
 }

@@ -437,7 +437,7 @@ struct PopoverRowView: View {
                     .font(.caption.monospaced())
                     .foregroundStyle(StatusColor.quiet)
             }
-            if let warning = row.warning {
+            ForEach(row.warnings, id: \.self) { warning in
                 Text(verbatim: warning)
                     .font(.caption)
                     .foregroundStyle(StatusColor.warning)

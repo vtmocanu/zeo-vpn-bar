@@ -65,6 +65,7 @@ final class SupervisedEngine: @unchecked Sendable {
     /// The ranges the start request leaves out, for the attempt's whole life:
     /// an edit of the profile takes effect at the next connect.
     let leftOutRoutes: [IPPrefix]
+    let addedRoutes: [IPPrefix]
     private var networkReportValue: RouteSliceApplier.Report?
     /// What the route plan installed in this attempt, refreshed by every
     /// takeover. Kept once applying succeeded, even if publication or a
@@ -82,6 +83,28 @@ final class SupervisedEngine: @unchecked Sendable {
     /// released, whose takeover failed or did not run: reported as
     /// `takeoverFailed`, never as still used by that profile.
     private var takeoverFailedPrefixesValue: Set<IPPrefix> = []
+
+    /// The ranges a local network concerns (`LocalNetworkSettlement.ranges`).
+    private var localRangesValue: [IPPrefix: LocalRange] = [:]
+    var localRanges: [IPPrefix: LocalRange] { lock.withLock { localRangesValue } }
+
+    /// Ranges whose routes came back: nothing to say about them any more.
+    func recordRestored(_ prefixes: Set<IPPrefix>) {
+        lock.withLock { for prefix in prefixes { localRangesValue[prefix] = nil } }
+    }
+
+    /// One look at the local networks: routes it took out are no longer
+    /// installed. Inside the network section, as every takeover's refresh.
+    func recordLocalNetworks(_ settlement: LocalNetworkSettlement) {
+        lock.withLock {
+            guard stage != .exited else { return }
+            localRangesValue = settlement.ranges
+            guard !settlement.withdrawn.isEmpty, let current = networkReportValue else { return }
+            networkReportValue = .init(plan: current.plan, installed: current.installed.filter { !settlement.withdrawn.contains($0) },
+                                       foreignRoutes: current.foreignRoutes, installedProtectionCount: current.installedProtectionCount)
+            networkReportValue?.dnsServerRoutes = current.dnsServerRoutes.filter { !settlement.withdrawn.contains($0) }
+        }
+    }
 
     /// The report facts, read together: the current report, the first
     /// network failure, the latest metadata pushed to the plan, the owners'
@@ -184,11 +207,13 @@ final class SupervisedEngine: @unchecked Sendable {
         handoff: EngineStartHandoff,
         routeSlice: Bool = false,
         dnsSubject: DNSSubject? = nil,
-        leftOutRoutes: [IPPrefix] = []
+        leftOutRoutes: [IPPrefix] = [],
+        addedRoutes: [IPPrefix] = []
     ) {
         self.routeSlice = routeSlice
         self.dnsSubject = dnsSubject
         self.leftOutRoutes = leftOutRoutes
+        self.addedRoutes = addedRoutes
         self.leaseID = leaseID
         self.profileID = profileID
         self.attemptID = attemptID
@@ -257,6 +282,64 @@ final class SupervisedEngine: @unchecked Sendable {
             guard !stopRequested else { return nil }
             stopRequested = true
             return (reaped ? nil : processID, channel, startSent)
+        }
+    }
+
+    /// The shortest time between two reconnects that the app asks for. The
+    /// app waits for three minutes of silence; this holds for any caller.
+    static let reconnectSpacing = Duration.seconds(150)
+    /// After this time the runner drops the command, wherever it waited.
+    static let reconnectDelivery = UInt64(5_000_000_000)
+    private var lastReconnectRequest: ContinuousClock.Instant?
+    /// How many reconnects of any kind the runner has reported.
+    private var reconnectsSeen: UInt64 = 0
+    /// The commands that the runner may still say it carried out, oldest
+    /// first, by their deadlines. One that was dropped stays until a later one
+    /// is carried out: at most one in each `reconnectSpacing`.
+    private var reconnectsOutstanding: [UInt64] = []
+    /// How many of the commands sent the runner has carried out.
+    private var reconnectsRun = 0
+
+    var requestedReconnects: Int { lock.withLock { reconnectsRun } }
+
+    /// False when the runner names a command that it did not get, or one that
+    /// it has named before. It carries them out in order, so none before this
+    /// one can follow.
+    func requestedReconnectRan(deadline: UInt64) -> Bool {
+        lock.withLock {
+            guard let place = reconnectsOutstanding.firstIndex(of: deadline) else { return false }
+            reconnectsOutstanding.removeSubrange(...place)
+            reconnectsRun += 1
+            return true
+        }
+    }
+
+    /// Allows one reconnect command for the connection that stood when it was
+    /// made, and for no later one.
+    struct ReconnectClaim: Sendable {
+        fileprivate let connection: UInt64
+        let deadline: UInt64
+    }
+
+    /// Nil when the engine is not up, is about to end, or was asked a short
+    /// time ago.
+    func claimReconnect(at now: ContinuousClock.Instant) -> ReconnectClaim? {
+        lock.withLock {
+            guard stage == .up, !stopRequested, decided == nil, channel != nil else { return nil }
+            if let last = lastReconnectRequest, last.duration(to: now) < Self.reconnectSpacing { return nil }
+            lastReconnectRequest = now
+            return ReconnectClaim(connection: reconnectsSeen, deadline: RunnerClock.nanoseconds + Self.reconnectDelivery)
+        }
+    }
+
+    /// The channel right before the send; nil when the claimed connection no
+    /// longer stands undisturbed. The runner checks once more, because its
+    /// own repair can begin before this helper hears of it.
+    func channel(for claim: ReconnectClaim) -> (any TunnelChannel)? {
+        lock.withLock {
+            guard stage == .up, !stopRequested, decided == nil, claim.connection == reconnectsSeen, let channel else { return nil }
+            reconnectsOutstanding.append(claim.deadline)
+            return channel
         }
     }
 
@@ -331,6 +414,7 @@ final class SupervisedEngine: @unchecked Sendable {
     func markReconnecting() {
         lock.withLock {
             if stage != .exited { stage = .reconnecting }
+            reconnectsSeen += 1
             unreadableRouteChecks = 0
         }
     }

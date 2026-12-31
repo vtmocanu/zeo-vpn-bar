@@ -84,6 +84,7 @@ public enum EngineRequestError: Error, Equatable, Sendable {
     case invalidPKCS12
     case clientIdentityNotAllowed
     case invalidExcludedRoutes
+    case invalidIncludedRoutes
 }
 
 /// Why an engine result value was refused.
@@ -135,6 +136,9 @@ public struct EngineStartRequest: ~Copyable, Sendable {
     /// The ranges the user leaves out of this VPN, in address order. They
     /// hold for the whole attempt. Only a route-slice session carries them.
     public let excludedRoutes: [IPPrefix]
+    /// The ranges the user adds to this VPN, by the same rules. The helper
+    /// keeps them apart from what the gateway reports.
+    public let includedRoutes: [IPPrefix]
     private let capability: LeaseCapability
     private let cookie: SecretBytes
     private let clientIdentity: EngineClientIdentity?
@@ -150,10 +154,12 @@ public struct EngineStartRequest: ~Copyable, Sendable {
         serverPin: ServerPin,
         cookie: consuming SecretBytes,
         clientIdentity: consuming EngineClientIdentity?,
-        excludedRoutes: [IPPrefix] = []
+        excludedRoutes: [IPPrefix] = [],
+        includedRoutes: [IPPrefix] = []
     ) throws {
         try Self.validateCookie(cookie)
         let excludedRoutes = try Self.validateExcludedRoutes(excludedRoutes)
+        let includedRoutes = try Self.validateIncludedRoutes(includedRoutes, excludedRoutes: excludedRoutes)
         if clientIdentity != nil, engineProtocol != .anyConnect {
             throw EngineRequestError.clientIdentityNotAllowed
         }
@@ -166,6 +172,7 @@ public struct EngineStartRequest: ~Copyable, Sendable {
         self.gatewayAddress = gatewayAddress
         self.serverPin = serverPin
         self.excludedRoutes = excludedRoutes
+        self.includedRoutes = includedRoutes
         self.cookie = cookie
         self.clientIdentity = clientIdentity
     }
@@ -188,6 +195,14 @@ public struct EngineStartRequest: ~Copyable, Sendable {
     /// the wire. Throws ``EngineRequestError/invalidExcludedRoutes``.
     package static func validateExcludedRoutes(_ routes: [IPPrefix]) throws -> [IPPrefix] {
         do { return try NetworkPolicy.validated(routes) } catch { throw EngineRequestError.invalidExcludedRoutes }
+    }
+
+    /// The same for the added routes, none of which may be left out too.
+    /// Throws ``EngineRequestError/invalidIncludedRoutes``.
+    package static func validateIncludedRoutes(_ routes: [IPPrefix], excludedRoutes: [IPPrefix]) throws -> [IPPrefix] {
+        guard let routes = try? NetworkPolicy.validatedIncluded(routes), Set(routes).isDisjoint(with: excludedRoutes)
+        else { throw EngineRequestError.invalidIncludedRoutes }
+        return routes
     }
 
     public borrowing func withCookieBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
@@ -244,6 +259,36 @@ public struct EngineStopRequest: ~Copyable, Sendable {
     public borrowing func withCapabilityBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
         try capability.withUnsafeBytes(body)
     }
+}
+
+/// Asks one engine for a new connection with the sign-in it has, because its
+/// tunnel receives nothing any more (PRD #4, M6). Route-slice sessions only.
+public struct EngineReconnectRequest: ~Copyable, Sendable {
+    public static let operation = PrivilegedIPCOperation.engineReconnect
+
+    public let profileID: ProfileID
+    public let leaseID: LeaseID
+    public let attemptID: AttemptID
+    private let capability: LeaseCapability
+
+    public init(profileID: ProfileID, leaseID: LeaseID, capability: consuming LeaseCapability, attemptID: AttemptID) {
+        self.profileID = profileID
+        self.leaseID = leaseID
+        self.capability = capability
+        self.attemptID = attemptID
+    }
+
+    public borrowing func withCapabilityBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
+        try capability.withUnsafeBytes(body)
+    }
+}
+
+/// What became of the request, not of the reconnect: that shows in the status.
+public enum EngineReconnectResult: String, CaseIterable, Sendable {
+    /// The engine was told.
+    case requested
+    /// It is not up, or was told only a short time ago.
+    case notNow
 }
 
 public struct EngineStartResult: Equatable, Sendable {

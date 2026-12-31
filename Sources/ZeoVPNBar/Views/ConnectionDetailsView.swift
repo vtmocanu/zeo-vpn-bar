@@ -32,6 +32,7 @@ struct ConnectionDetailsView: View {
             if !details.hostRows.isEmpty {
                 note(details.hostsApplied ? "Host address and MTU applied" : "Host settings received")
             }
+            if let healthNote = details.healthNote { note(healthNote) }
             grid {
                 if let interface = details.interface {
                     VStack(alignment: .leading, spacing: 2) {

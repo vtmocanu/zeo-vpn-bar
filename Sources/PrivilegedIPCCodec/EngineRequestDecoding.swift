@@ -232,14 +232,16 @@ extension WireEnvelopeCodec {
         let urlText = try text("connectURL")
         let gatewayText = try text("gatewayAddress")
         let pinText = try text("serverPin")
-        var excludedTexts: [String] = []
-        if let value = members["excludedRoutes"] {
+        /// Empty when the session has no such member.
+        func texts(_ key: String) throws -> [String] {
+            guard let value = members[key] else { return [] }
             guard case .array(let elements) = value else { throw CodecSemanticError(.invalidRequest) }
-            for element in elements {
+            return try elements.map { element in
                 guard let text = CodecScalars.string(from: element) else { throw CodecSemanticError(.invalidRequest) }
-                excludedTexts.append(text)
+                return text
             }
         }
+        let excludedTexts = try texts("excludedRoutes"), includedTexts = try texts("includedRoutes")
         guard secrets.cookiePresence == .string,
               secrets.passphrasePresence == .string || secrets.passphrasePresence == .null,
               secrets.pkcs12Presence == .array || secrets.pkcs12Presence == .null,
@@ -260,7 +262,8 @@ extension WireEnvelopeCodec {
             throw CodecSemanticError(.invalidArgument)
         }
         let excludedRoutes = excludedTexts.compactMap(IPPrefix.init(rawValue:))
-        guard excludedRoutes.count == excludedTexts.count else { throw CodecSemanticError(.invalidArgument) }
+        let includedRoutes = includedTexts.compactMap(IPPrefix.init(rawValue:))
+        guard excludedRoutes.count == excludedTexts.count, includedRoutes.count == includedTexts.count else { throw CodecSemanticError(.invalidArgument) }
         let capability: LeaseCapability
         do {
             capability = try LeaseCapability(
@@ -299,7 +302,8 @@ extension WireEnvelopeCodec {
                 serverPin: serverPin,
                 cookie: cookie,
                 clientIdentity: identity.take(),
-                excludedRoutes: excludedRoutes
+                excludedRoutes: excludedRoutes,
+                includedRoutes: includedRoutes
             )
         } catch {
             throw CodecSemanticError(.invalidArgument)

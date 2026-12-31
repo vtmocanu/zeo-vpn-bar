@@ -29,8 +29,9 @@ private func metadata(v4: [String] = [], v4Exclude: [String] = [], v6: [String] 
 private func input(_ metadata: EngineNetworkMetadata, routes: [KernelRoute]? = [defaultV4, defaultV6], lans: [IPPrefix]? = [],
                    resolvers: [IPAddressLiteral]? = [], journaled: [LeaseJournalSnapshot.ProtectionRoute] = [],
                    hosts: [IPAddressLiteral] = [address("198.51.100.200"), address("2001:db8:9::2")],
-                   tunnel: UInt32 = 9, helperTunnels: Set<UInt32> = [9], leftOut: [String] = []) -> RouteSlicePlan.Input {
-    .init(leaseID: syntheticLeaseID(1), metadata: metadata, leftOutRoutes: leftOut.map(prefix), tunnelIndex: tunnel, helperTunnelInterfaces: helperTunnels, helperTunnelHosts: hosts,
+                   tunnel: UInt32 = 9, helperTunnels: Set<UInt32> = [9], leftOut: [String] = [],
+                   added: [String] = []) -> RouteSlicePlan.Input {
+    .init(leaseID: syntheticLeaseID(1), metadata: metadata, leftOutRoutes: leftOut.map(prefix), addedRoutes: added.map(prefix), tunnelIndex: tunnel, helperTunnelInterfaces: helperTunnels, helperTunnelHosts: hosts,
           localNetworks: lans, systemResolvers: resolvers, kernelRoutes: routes, journaledProtections: journaled)
 }
 
@@ -169,6 +170,32 @@ struct RouteSlicePlanTests {
         let plan = try RouteSlicePlan.make(input(try metadata(v4: ["203.0.113.0/24"]), routes: [defaultV4, onLink]))
         #expect(plan.protections == [.init(destination: "203.0.113.50/32", gatewayKind: .link, gateway: nil, gatewayIndex: 4,
                                            gatewayScope: 0, interfaceIndex: 4, scoped: false, phase: .intent)])
+    }
+
+    @Test("a route that covers the Mac's router needs a more specific on-link route to it on the same interface; else it is left out")
+    func router() throws {
+        func row(_ text: String, interface: UInt32 = 4, flags: Int32 = 0) -> KernelRoute {
+            KernelRoute(prefix: prefix(text), gateway: .link(index: interface), interfaceIndex: interface, flags: UInt32(RTF_UP | flags))
+        }
+        let m = try metadata(v4: ["192.0.0.0/16", "198.51.100.0/24"]), wide = row("192.0.0.0/8")
+        let kept = [prefix("192.0.0.0/16"), prefix("198.51.100.0/24")], left = [prefix("198.51.100.0/24")]
+        let cases: [(name: String, rows: [KernelRoute], routes: [IPPrefix])] = [
+            ("host route", [wide, row("192.0.2.1/32")], kept),
+            ("smaller local network", [row("192.0.2.0/24")], kept),
+            ("host route beside a learned neighbour", [wide, row("192.0.2.1/32"), row("192.0.2.1/32", flags: RTF_LLINFO)], kept),
+            ("only the wider network", [wide], left),
+            ("nothing but the default route", [], left),
+            ("only a learned neighbour", [wide, row("192.0.2.1/32", flags: RTF_LLINFO)], left),
+            ("host route for one interface only", [wide, row("192.0.2.1/32", flags: RTF_IFSCOPE)], left),
+            ("host route on another interface", [wide, row("192.0.2.1/32", interface: 5)], left),
+            ("host route in the helper's own tunnel", [wide, row("192.0.2.1/32", interface: 9)], left),
+            ("host route that refuses", [wide, row("192.0.2.1/32", flags: RTF_REJECT)], left),
+        ]
+        for one in cases {
+            let plan = try RouteSlicePlan.make(input(m, routes: [defaultV4, defaultV6] + one.rows))
+            #expect(plan.tunnelRoutes.map(\.prefix) == one.routes, "\(one.name)")
+            #expect(plan.skipped == (one.routes == kept ? [] : [.init(prefix: prefix("192.0.0.0/16"), reason: .unprotectable)]), "\(one.name)")
+        }
     }
 
     @Test("context bounds, cap range, interface indices and invalid journal records are refused before any scan")

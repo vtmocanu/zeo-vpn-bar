@@ -144,6 +144,17 @@ struct PopoverRenderTests {
             text: "\(name) and Lab both have routes for some of the same addresses. Of your VPNs, \(name) is used for them.",
             details: ProfileID(), pair: .init(first: ProfileID(), second: ProfileID(), digest: "")
         )
+        #if ZEOVPN_ROUTE_SLICE
+        let all = [RouteReportDisplay.partlyLocal, AppModel.silentServers, try #require(warning)].joined(separator: "\n")
+        let warned: [PopoverRowDisplay] = [
+            T.row(.connected(T.attempt), .disconnect, details: address, name: "Work VPN", warning: all),
+            T.row(.connected(T.attempt), .disconnect, details: address, name: name, warning: all),
+            T.row(.disconnected, .connect, name: "Lab"),
+        ]
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            try Self.write(Self.popover(.rows(warned), rows: warned), "all-warnings", appearance)
+        }
+        #endif
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             try Self.write(Self.popover(.rows(connected), rows: connected, question: question), "width-connected", appearance)
             try Self.write(Self.popover(.rows(waiting), rows: waiting, question: question + unsaved, keepsEditing: true), "width-waiting", appearance)

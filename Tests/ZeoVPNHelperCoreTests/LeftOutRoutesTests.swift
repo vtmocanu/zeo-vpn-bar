@@ -17,6 +17,58 @@ private func row(_ text: String, index: UInt32 = 9) -> KernelRoute {
 
 @Suite("Routes the user leaves out")
 struct LeftOutRoutesTests {
+    @Test("an added route goes into the tunnel beside the reported ones; the gateway's exclude and the user's still win")
+    func added() throws {
+        var net = F.Network()
+        let plan = try net.connect(a, Push(v4: ["203.0.113.0/24"], v4Exclude: ["198.51.100.128/25", "192.0.2.0/24"], leftOut: ["198.51.100.0/26"],
+                                           added: ["192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24"]))
+        #expect(plan.outcome == .planned)
+        #expect(Set(plan.tunnelRoutes.map(\.prefix.rawValue)) == ["203.0.113.0/24", "198.51.100.64/26"])
+        #expect(plan.skipped.contains { $0.prefix == F.prefix("192.0.2.0/24") && $0.reason == .excluded })
+    }
+
+    @Test("a gateway that reports no route: only the added ones are planned, and none without them")
+    func onlyAdded() throws {
+        var net = F.Network()
+        #expect(try net.connect(a, Push(added: ["203.0.113.0/24"])).tunnelRoutes.map(\.prefix) == [F.prefix("203.0.113.0/24")])
+        #expect(try net.connect(b, Push()).outcome == .noSplitRoutes)
+    }
+
+    @Test("an added route another VPN holds comes when that VPN ends")
+    func addedTakeover() throws {
+        var net = F.Network()
+        try net.connect(a, Push(v4: ["203.0.113.0/24"]))
+        try net.connect(b, Push(added: ["203.0.113.0/24"]))
+        #expect(net.installed(b).isEmpty)
+        try net.release(a)
+        #expect(net.installed(b) == [F.prefix("203.0.113.0/24")])
+    }
+
+    @Test("with an added route a plan over the cap is refused, never cut")
+    func addedCap() throws {
+        var net = F.Network()
+        #expect(throws: RouteSlicePlan.Refusal.limitExceeded) {
+            try net.connect(a, Push(v4: ["198.51.100.0/24", "203.0.113.0/24"], added: ["198.51.100.0/25"]), cap: 2)
+        }
+        // Also when the gateway reports the added range itself: the user asked for it, so it is never dropped in silence.
+        #expect(throws: RouteSlicePlan.Refusal.limitExceeded) {
+            try net.connect(a, Push(v4: ["198.51.100.0/24", "203.0.113.0/24"], added: ["203.0.113.0/24"]), cap: 1)
+        }
+        #expect(net.view.tunnelRoutes.isEmpty)
+    }
+
+    @Test("a takeover that would pass the cap is refused: the VPN keeps its routes, and the other one's release completes")
+    func addedTakeoverOverCap() throws {
+        var net = F.Network()
+        try net.connect(a, Push(v4: ["203.0.113.0/24"]))
+        try net.connect(b, Push(v4: ["198.51.100.0/25", "198.51.100.128/25"], added: ["203.0.113.0/24"]))
+        let before = Set(net.installed(b))
+        let release = try RouteReleasePlan.make(net.releaseInput(a), maximumTunnelRoutes: 2)
+        #expect(release.takeovers.map(\.outcome) == [.refused(.plan(.limitExceeded))])
+        #expect(before.count == 2 && Set(release.ownership.tunnelRoutes.map(\.route.prefix)) == before)
+        #expect(release.ownership.tunnelRoutes.allSatisfy { $0.owner == b.id })
+    }
+
     @Test("a left-out range is cut from the pushed route, beside the gateway's own excludes and in both families")
     func cut() throws {
         var net = F.Network()

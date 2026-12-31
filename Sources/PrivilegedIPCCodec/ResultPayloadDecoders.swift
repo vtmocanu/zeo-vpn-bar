@@ -182,6 +182,13 @@ public enum ResultPayloadDecoders {
         }
     }
 
+    public static func decodeEngineReconnect(_ value: JSONValue) throws -> EngineReconnectResult {
+        try requireExactKeys(value, .engineReconnect)
+        guard let token = value.member("outcome").flatMap(CodecScalars.string(from:)),
+              let result = EngineReconnectResult(rawValue: token) else { throw ResponseDecodeError.malformed }
+        return result
+    }
+
     // MARK: Helpers
 
     private static func engineState(_ value: JSONValue) throws -> EngineState {

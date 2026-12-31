@@ -109,6 +109,17 @@ public enum RequestPayloadDecoders {
         return EngineStopRequest(profileID: profileID, leaseID: leaseID, capability: capability, attemptID: attemptID)
     }
 
+    /// Decodes the lease tuple and attempt of an `engine.reconnect`, with the
+    /// same field rules as the lease operations.
+    public static func decodeEngineReconnect(_ payload: JSONValue) throws -> EngineReconnectRequest {
+        try requireExactKeys(payload, .engineReconnect)
+        let profileID = try requireProfileID(payload)
+        let leaseID = try requireLeaseID(payload)
+        let attemptID = try requireAttemptID(payload)
+        let capability = try requireCapability(payload)
+        return EngineReconnectRequest(profileID: profileID, leaseID: leaseID, capability: capability, attemptID: attemptID)
+    }
+
     // MARK: Field helpers
 
     private static func requireProfileID(_ payload: JSONValue) throws -> ProfileID {

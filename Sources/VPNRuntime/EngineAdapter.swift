@@ -151,10 +151,19 @@ public protocol EngineSession: AnyObject, Sendable {
     /// Stops the engine. The runtime bounds the wait with the disconnect timeout.
     func stop() async
 
+    /// Asks a connected engine for a new connection with the sign-in it has.
+    /// Whether it was told; what follows comes as events.
+    func reconnect() async -> Bool
+
     #if ZEOVPN_ROUTE_SLICE
     /// The latest route facts, without waiting.
     var networkSnapshot: EngineNetworkSnapshot { get }
     #endif
+}
+
+extension EngineSession {
+    /// Sessions without an engine that can do it.
+    public func reconnect() async -> Bool { false }
 }
 
 #if ZEOVPN_ROUTE_SLICE

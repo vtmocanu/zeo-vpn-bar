@@ -5,6 +5,8 @@ import VPNCore
 /// The helper's side of the tunnel stream's state machine (frozen in the
 /// runner protocol): `tlsConnected` once, then `up` once, then any number of
 /// `reconnecting` + `metadata` cycles, at most 16 within any ten minutes;
+/// `requestedReconnect` at any time after `up` (the engine compares it with
+/// what was asked for);
 /// `diagnostic` at any time, dropped above the diagnostic rate; `exited`
 /// ends the stream. Anything else is a violation.
 struct TunnelStreamState {
@@ -12,6 +14,7 @@ struct TunnelStreamState {
         case tlsConnected
         case up(EngineNetworkMetadata)
         case reconnecting
+        case requestedReconnect(deadline: UInt64)
         /// The record after a reconnect, to compare with the applied one.
         case reconnected(EngineNetworkMetadata)
         case diagnostic(EngineDiagnosticLine)
@@ -69,6 +72,8 @@ struct TunnelStreamState {
             }
             phase = .awaitingMetadata
             return .reconnecting
+        case (.requestedReconnect(let deadline), .up), (.requestedReconnect(let deadline), .awaitingMetadata):
+            return .requestedReconnect(deadline: deadline)
         case (.metadata(let metadata), .awaitingMetadata):
             phase = .up
             return .reconnected(metadata)

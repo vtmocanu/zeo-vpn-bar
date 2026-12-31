@@ -121,14 +121,30 @@ public enum RunnerFrameCodec {
             return try encodeTunnelStart(start)
         case .stop:
             return try frame("stop", [], stream: .helperToTunnel)
+        case .reconnect(let deadline):
+            return try frame("reconnect", [deadlineField(deadline)], stream: .helperToTunnel)
         }
     }
 
+    /// As text: a JSON number does not hold every 64-bit value.
+    private static func deadlineField(_ deadline: UInt64) -> (key: String, value: SecretJSON.Value) {
+        ("deadline", .json(.string(String(deadline))))
+    }
+
+    /// Only the one way to write it that the encoder uses.
+    private static func deadline(from text: String) -> UInt64? {
+        UInt64(text).flatMap { String($0) == text ? $0 : nil }
+    }
+
     public static func decodeTunnelCommand(_ frame: UnsafeRawBufferPointer) throws -> TunnelRunnerCommand {
-        var decoded = try RunnerEnvelope.decode(frame, stream: .helperToTunnel, types: ["tunnelStart", "stop"])
-        guard decoded.type == "tunnelStart" else {
+        var decoded = try RunnerEnvelope.decode(frame, stream: .helperToTunnel, types: ["tunnelStart", "stop", "reconnect"])
+        if decoded.type == "stop" {
             try decoded.requireKeys([])
             return .stop
+        }
+        if decoded.type == "reconnect" {
+            try decoded.requireKeys(["deadline"])
+            return .reconnect(deadline: try decoded.body.value("deadline", deadline(from:)))
         }
         try decoded.requireKeys(["certificatePassphrase", "connectURL", "cookie", "gatewayAddress", "protocol", "serverPin"])
         let engineProtocol = try decoded.body.value("protocol", OpenConnectProtocol.init(rawValue:))
@@ -155,6 +171,8 @@ public enum RunnerFrameCodec {
             try frame("tlsConnected", [], stream: .tunnelToHelper)
         case .reconnecting:
             try frame("reconnecting", [], stream: .tunnelToHelper)
+        case .requestedReconnect(let deadline):
+            try frame("requestedReconnect", [deadlineField(deadline)], stream: .tunnelToHelper)
         case .up(let metadata):
             try frame("up", [("metadata", .json(EngineMetadataCodec.payload(metadata, overflow: .kinds)))], stream: .tunnelToHelper)
         case .metadata(let metadata):
@@ -170,7 +188,7 @@ public enum RunnerFrameCodec {
         var decoded = try RunnerEnvelope.decode(
             frame,
             stream: .tunnelToHelper,
-            types: ["tlsConnected", "up", "metadata", "reconnecting", "diagnostic", "exited"]
+            types: ["tlsConnected", "up", "metadata", "reconnecting", "requestedReconnect", "diagnostic", "exited"]
         )
         switch decoded.type {
         case "tlsConnected":
@@ -179,6 +197,9 @@ public enum RunnerFrameCodec {
         case "reconnecting":
             try decoded.requireKeys([])
             return .reconnecting
+        case "requestedReconnect":
+            try decoded.requireKeys(["deadline"])
+            return .requestedReconnect(deadline: try decoded.body.value("deadline", deadline(from:)))
         case "up", "metadata":
             try decoded.requireKeys(["metadata"])
             let metadata = try decoded.body.value("metadata") { EngineMetadataCodec.decode($0, overflow: .kinds) }

@@ -6,6 +6,10 @@
 /* Initializes the libraries once, including libxml2 before concurrent auth. */
 int copenconnect_initialize(void);
 int copenconnect_cancel(int command_pipe);
+/* Breaks a blocked read of the running loop, which then closes its
+ * connections and returns 0; run again, it reconnects with the same cookie.
+ * 0 only when the command was written: a full pipe is -EAGAIN. */
+int copenconnect_pause(int command_pipe);
 
 enum copenconnect_message_class {
     COPENCONNECT_UNCLASSIFIED = 0,

@@ -11,13 +11,18 @@ private func fileJSON(_ networkPolicyExtension: String) -> Data {
     Data(rootJSON(profiles: [profileObjectJSON(id: Fixtures.idA, networkPolicyExtension: networkPolicyExtension)]).utf8)
 }
 
-private func profile(leavingOut routes: [String]) throws -> VPNProfile {
+private func bothJSON(_ exclude: String, _ include: String, schemaVersion: String = "2") -> String {
+    "{\"payload\":{\"routes\":{\"exclude\":\(exclude),\"include\":\(include)}},\"schemaVersion\":\(schemaVersion)}"
+}
+
+private func profile(leavingOut routes: [String], adding added: [String] = []) throws -> VPNProfile {
     try VPNProfile(
         id: #require(ProfileID(rawValue: Fixtures.idA)),
         displayName: "Work VPN",
         backend: .openConnect,
         endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443)],
-        networkPolicyExtension: NetworkPolicy.leavingOut(routes.map { try #require(IPPrefix(rawValue: $0)) })
+        networkPolicyExtension: NetworkPolicy.leavingOut(routes.map { try #require(IPPrefix(rawValue: $0)) },
+                                                    adding: added.map { try #require(IPPrefix(rawValue: $0)) })
     )
 }
 
@@ -36,7 +41,7 @@ struct NetworkPolicyExtensionTests {
         #expect(try ProfilesCodec.encode(Fixtures.catalog(profile(leavingOut: []))) == fileJSON("null"))
     }
 
-    @Test("an unknown version is refused, whatever the payload", arguments: ["0", "2", "1.0", "\"1\"", "null"])
+    @Test("an unknown version is refused, whatever the payload", arguments: ["0", "3", "1.0", "\"1\"", "null"])
     func unknownVersion(version: String) {
         #expect(ProfilesCodec.decodeStrict(fileJSON(policyJSON(#"["192.0.2.0/24"]"#, schemaVersion: version))).failureReason
             == .validationFailed(.unsupportedExtension))
@@ -67,6 +72,31 @@ struct NetworkPolicyExtensionTests {
     ])
     func unknownKeys(policy: String) {
         #expect(ProfilesCodec.decodeStrict(fileJSON(policy)).failureReason == .unknownKeys)
+    }
+
+    @Test("added routes are version 2 with both lists; without them the bytes are version 1 again")
+    func addedRoutes() throws {
+        for (off, added, json) in [
+            (["203.0.113.0/24"], ["198.51.100.0/24", "192.0.2.0/24"], bothJSON(#"["203.0.113.0/24"]"#, #"["192.0.2.0/24","198.51.100.0/24"]"#)),
+            ([], ["192.0.2.0/24"], bothJSON("[]", #"["192.0.2.0/24"]"#)),
+            (["203.0.113.0/24"], [], policyJSON(#"["203.0.113.0/24"]"#)),
+        ] {
+            let catalog = try Fixtures.catalog(profile(leavingOut: off, adding: added))
+            let data = try ProfilesCodec.encode(catalog)
+            #expect(data == fileJSON(json))
+            #expect(try ProfilesCodec.decodeStrict(data).get() == catalog)
+        }
+    }
+
+    @Test("version 2 without an added route, with a list no profile can hold, or without a member is refused")
+    func invalidAdded() {
+        let one = #"["192.0.2.0/24"]"#
+        for bad in [bothJSON(one, "[]"), bothJSON("[]", "[]"), bothJSON(one, one), bothJSON("[]", #"["0.0.0.0/0"]"#), bothJSON("[]", "null"),
+                    bothJSON("null", one), bothJSON("[]", #"["192.0.2.1/24"]"#), bothJSON("[]", #"["192.0.2.0/24","192.0.2.0/24"]"#)] {
+            #expect(ProfilesCodec.decodeStrict(fileJSON(bad)).failureReason == .validationFailed(.invalidExtension), "\(bad)")
+        }
+        #expect(ProfilesCodec.decodeStrict(fileJSON(policyJSON(one, schemaVersion: "2"))).failureReason == .unknownKeys)
+        #expect(ProfilesCodec.decodeStrict(fileJSON(bothJSON("[]", one, schemaVersion: "1"))).failureReason == .unknownKeys)
     }
 
     @Test("a payload of another shape is refused", arguments: [

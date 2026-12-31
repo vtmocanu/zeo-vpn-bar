@@ -66,6 +66,7 @@ struct EngineOperationRoutingTests {
             ("engine.start", "{}"),
             ("engine.status", statusPayload),
             ("engine.stop", statusPayload),
+            ("engine.reconnect", statusPayload),
         ] {
             let reply = try responseData(router.handle(raw(operation, payload, version: 1)))
             expect(try WireEnvelopeCodec.decodeResponseFrame(reply), operation: .error, version: 1, code: .unknownOperation)
@@ -81,6 +82,8 @@ struct EngineOperationRoutingTests {
         expect(try decode(router.handle(raw("engine.status", statusPayload, version: 2))), operation: .engineStatus, version: 2, code: .internalFailure)
         expect(try decode(router.handle(raw("engine.stop", statusPayload, version: 2))), operation: .engineStop, version: 2, code: .internalFailure)
         expect(try decode(router.handle(raw("engine.start", startPayload, version: 2))), operation: .engineStart, version: 2, code: .internalFailure)
+        // engine.reconnect came with the route slice: v2 does not have it.
+        expect(try decode(router.handle(raw("engine.reconnect", statusPayload, version: 2))), operation: .error, version: 2, code: .unknownOperation)
         // The frame version is checked before the operation's version gate.
         expect(try decode(router.handle(raw("engine.status", statusPayload, version: 1))), operation: .engineStatus, version: 2, code: .protocolVersionMismatch)
     }

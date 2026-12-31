@@ -25,7 +25,12 @@ enum ResolverGuardPlan {
     struct Facts: Sendable {
         /// Partners the fixture activation declares unassigned.
         let declaredUnused: Set<IPAddressLiteral>
+        /// The local networks that may take a range from a VPN.
         let localNetworks: [IPPrefix]
+        /// Every attached network. A declaration alone does not show who
+        /// carries the partner, so there any of them counts as use. A pinned
+        /// partner is proven in this attempt's tunnel (`carries`) instead.
+        let attachedSubnets: [IPPrefix]
         let localAddresses: [IPAddressLiteral]
         let gateway: IPAddressLiteral?
         let systemResolvers: [IPAddressLiteral]
@@ -159,6 +164,7 @@ enum ResolverGuardPlan {
     /// at the partner is.
     private static func inUse(_ partner: IPAddressLiteral, prefix: IPPrefix, facts: Facts, rows: [KernelRoute]) -> Bool {
         if named(partner, facts: facts) { return true }
+        if facts.attachedSubnets.contains(where: { RoutePrefixArithmetic.contains($0, address: partner) }) { return true }
         return rows.contains { row in
             if case .address(let hop, _) = row.gateway, hop == partner { return true }
             return row.prefix == prefix || (row.prefix.length == 32 && row.prefix.address == partner)
