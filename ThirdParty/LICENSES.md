@@ -2,6 +2,8 @@
 
 The embedded runner (`Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner`) links against the components below as static libraries. `Scripts/build-openconnect.sh` builds them from the sources pinned in [openconnect-stack.pins](openconnect-stack.pins), for `arm64` and `x86_64`, and checks each archive's SHA-256 before use. Anyone can rebuild the stack and the runner from this repository, including against a modified copy of any LGPL component; that is the intended route for the LGPL relinking terms, and it needs a legal review before any release.
 
+The OpenVPN runner, which only some test builds have, has a list of its own: [openvpn/LICENSES.md](openvpn/LICENSES.md).
+
 The licence texts are in [licenses/](licenses), one directory per archive, each file at its path inside the archive. The build compares every text with the file in the pinned archive and fails on a difference. The app bundle carries this file and the texts in `Contents/Resources/ThirdPartyLicenses/`.
 
 | Component | Version | Source | SHA-256 | Licence | Texts |

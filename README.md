@@ -1,6 +1,6 @@
 # Zeo VPN Bar
 
-A native macOS menu bar app for managing multiple concurrent VPN connections. OpenConnect works today; OpenVPN is planned. Zeo needs macOS 15 Sequoia or newer.
+A native macOS menu bar app for managing multiple concurrent VPN connections. OpenConnect works today. OpenVPN is in special test builds only; see [OpenVPN](docs/openvpn.md). Zeo needs macOS 15 Sequoia or newer.
 
 [![test](https://github.com/vtmocanu/zeo-vpn-bar/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/vtmocanu/zeo-vpn-bar/actions/workflows/test.yml)
 [![release](https://img.shields.io/github/v/release/vtmocanu/zeo-vpn-bar)](https://github.com/vtmocanu/zeo-vpn-bar/releases)
@@ -27,7 +27,7 @@ There is no ready download yet. You can build Zeo on your own Mac and sign it wi
 
 ## Quick Start
 
-The app includes an OpenConnect adapter for AnyConnect-compatible and GlobalProtect gateway or portal profiles, profile editing, client-certificate import and Keychain-backed credentials. Default builds omit the live helper. The explicit [signed local lane](docs/live-helper-verification.md) enables it. Measured there: two OpenConnect tunnels up at the same time and torn down one after the other. In a separate build the user reported that one GlobalProtect login was saved, used again after a restart of the app, and forgotten. Builds do not apply a VPN's routes or DNS unless a separate route build is made, and DNS there also needs an administrator's approval. OpenVPN has no engine yet, and there is no packaged release. The separate [verification lane](docs/verification.md) exercises the engine independently.
+The app includes an OpenConnect adapter for AnyConnect-compatible and GlobalProtect gateway or portal profiles, profile editing, client-certificate import and Keychain-backed credentials. Default builds omit the live helper. The explicit [signed local lane](docs/live-helper-verification.md) enables it. Measured there: two OpenConnect tunnels up at the same time and torn down one after the other. In a separate build the user reported that one GlobalProtect login was saved, used again after a restart of the app, and forgotten. Builds do not apply a VPN's routes or DNS unless a separate route build is made, and DNS there also needs an administrator's approval. The OpenVPN engine is only in a signed test build that you make with `ZEOVPN_ROUTE_SLICE=1 ZEOVPN_OPENVPN=1 task app:build-live`, and it has not been tried with a real VPN server; see [OpenVPN](docs/openvpn.md). There is no packaged release. The separate [verification lane](docs/verification.md) exercises the engine independently.
 
 ```bash
 git clone https://github.com/vtmocanu/zeo-vpn-bar.git
@@ -81,6 +81,7 @@ The Apple Development fixture and live daemon lanes have separate acceptance con
 - [Architecture](docs/architecture.md)
 - [Credential storage](docs/credentials.md)
 - [Usage](docs/usage.md)
+- [OpenVPN: import a file and connect](docs/openvpn.md)
 - [Troubleshooting](docs/troubleshooting.md)
 - [Replacing your own DNS setup](docs/replacing-other-dns.md)
 - [Signed verification](docs/signed-verification.md)
@@ -93,3 +94,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 ## License
 
 Zeo VPN Bar is available under the [MIT License](LICENSE).
+
+The app also contains code by others, under their own licenses: the libraries of the [OpenConnect engine](ThirdParty/LICENSES.md) and, in a build that has it, of the [OpenVPN engine](ThirdParty/openvpn/LICENSES.md). Both lists say where the source code is. The app has the same lists and texts in `Contents/Resources/ThirdPartyLicenses`.
+
+"OpenVPN" is a trademark of OpenVPN Inc. Zeo is not affiliated with OpenVPN Inc.

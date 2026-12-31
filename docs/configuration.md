@@ -48,7 +48,8 @@ They appear under **Received, not applied** in connection details; this
 milestone does not install those routes or change DNS. The helper applies
 only host addresses (/32 IPv4 and /128 IPv6) and MTU. SAML/browser login,
 HIP/CSD, other OpenConnect protocols and arbitrary engine directives are
-unsupported. OpenVPN has no adapter yet.
+unsupported. Only a test build with the OpenVPN engine has an adapter for
+OpenVPN; its profiles come from a file. See [OpenVPN](openvpn.md).
 
 Credentials are not profile fields. The OpenConnect adapter declares login-password and, for a certificate profile, certificate-passphrase slots. The Connect prompt offers opt-in remembering in macOS Keychain. See [Credential Storage](credentials.md).
 

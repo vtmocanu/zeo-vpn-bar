@@ -6,6 +6,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Added
 
+- In signed test builds made with `ZEOVPN_ROUTE_SLICE=1 ZEOVPN_OPENVPN=1 task app:build-live`: OpenVPN. Zeo imports an `.ovpn` file, says what it does not use, and connects with a certificate, a password or a code. Only the VPN's own networks go through it. Tried with test servers only, never with a real VPN server. See [OpenVPN](docs/openvpn.md).
 - In builds with routes: names and DNS servers of your own for an OpenConnect profile, in the Routes and DNS tab of the editor. They need the approval of the VPN's DNS. See [Usage](docs/usage.md).
 - The sign-in questions in the main window take the keyboard. On a very busy Mac, a VPN server's own question can still appear without the cursor; click its first field then. Return submits a password or passphrase; in a VPN server's own question it goes to the next empty field, and Submit sends the answers.
 - In builds with routes: up to 64 routes of your own for an OpenConnect profile, below the switches of the Routes and DNS tab. If any profile has one, a version of the app that cannot read added routes can read none of your profiles, so remove all added routes before you go back to such a version. See [Usage](docs/usage.md).
@@ -85,7 +86,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Known limitations
 
-- OpenVPN profiles cannot connect: only the OpenConnect engine exists.
+- OpenVPN profiles connect only in a test build with the OpenVPN engine. All other builds have only the OpenConnect engine.
 - Default builds omit the live privileged helper, so no profile can connect in them. The explicit signed local build enables it; see [local verification](docs/live-helper-verification.md).
 - A VPN's routes and DNS are reported but not applied, except in a separate route build, where DNS also needs an administrator's approval.
 - Distribution signing and notarization are not done, and some acceptance checks of the live helper are still open; see [local verification](docs/live-helper-verification.md) and the PRD's ["M8 lane ledger"](prds/1-secure-application-foundation.md#m8-lane-ledger-2026-09-24).
