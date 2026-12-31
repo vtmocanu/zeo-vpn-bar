@@ -63,7 +63,8 @@ struct PopoverQuestionView: View {
                 .padding(.vertical, 10)
         }
         .onAppear {
-            focus = empty
+            // One turn later, as in the main window's prompt.
+            Task { @MainActor in if focus == nil { focus = empty } }
             shown(send)
         }
         // The window can be shown again with the same view.

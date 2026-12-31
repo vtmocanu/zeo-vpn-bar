@@ -46,7 +46,8 @@ struct GatewayChallengeView: View {
         .onAppear {
             session.show(identity)
             model.watch(session)
-            focus = Self.emptyField(of: form, entries: [:])
+            // One turn later, as in the prompt for passwords.
+            Task { @MainActor in if focus == nil { focus = Self.emptyField(of: form, entries: [:]) } }
         }
         .onDisappear { session.show(nil) }
     }
