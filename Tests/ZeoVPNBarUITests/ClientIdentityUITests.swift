@@ -3,6 +3,7 @@ import CredentialStoreTestSupport
 import Foundation
 import OpenConnectEngine
 @testable import ProfileStore
+import os
 import Testing
 import VPNCore
 import VPNRuntime
@@ -487,8 +488,10 @@ struct ClientIdentityUITests {
         try await AccFixtures.seed(paths, profiles: [profile])
         let gate = M8IdentityGate()
         defer { gate.open() }
+        // The app's start confirms the file as well; only the save is held here.
+        let isSaving = OSAllocatedUnfairLock(initialState: false)
         let store = ProfileStore(paths: paths, migrators: [], writer: AtomicFileWriter(failureHook: { phase in
-            if phase == .directorySync { gate.wait(); throw ProfileStoreError.ioFailure(code: 5) }
+            if phase == .directorySync, isSaving.withLock({ $0 }) { gate.wait(); throw ProfileStoreError.ioFailure(code: 5) }
         }))
         let (_, model) = Self.observedModel(paths: paths, store: store)
         await model.start()
@@ -500,6 +503,7 @@ struct ClientIdentityUITests {
         try M8IdentityFixture.data.write(to: paths.identityFile(old))
         let editor = ProfileEditor(model: model, mode: .edit(profile.id))
         let new = try await Self.importFixture(editor, base: paths.baseDirectory)
+        isSaving.withLock { $0 = true }
         let saving = Task { await editor.save() }
         #expect(await eventually { gate.arrived })
         await editor.discard()
@@ -614,9 +618,13 @@ final class M8IdentityGate: @unchecked Sendable {
     }
     func wait() {
         condition.lock()
+        defer { condition.unlock() }
         reached = true
-        while !released { condition.wait() }
-        condition.unlock()
+        // A test's time limit cannot end a blocked thread, so this ends itself.
+        let limit = Date(timeIntervalSinceNow: 30)
+        while !released {
+            guard condition.wait(until: limit) else { Issue.record("the gate was never opened"); return }
+        }
     }
     func open() {
         condition.lock()
