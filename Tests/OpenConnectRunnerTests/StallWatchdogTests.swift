@@ -1,3 +1,5 @@
+import Darwin
+import EngineRunnerProtocol
 import Foundation
 @testable import OpenConnectRunnerCore
 import Testing
@@ -163,4 +165,113 @@ private final class HeldTimers: @unchecked Sendable {
     renewed.arm(); renewed.disarm(); renewed.arm()
     #expect(second.interrupted.wait(timeout: .now() + 10) == .success)
     #expect(renewed.expired)
+}
+
+// MARK: The reason of a session that did not end by itself
+
+/// The app tries again after `gatewayUnreachable` only, so a refusal that the
+/// session has noted must never turn into it.
+@Test func aNotedReasonComesBeforeAnUnreachableGateway() {
+    let ending = TunnelEnding()
+    #expect(ending.abandonedReason == nil)
+    #expect(ending.loop { ending.abandonedReason == .gatewayUnreachable ? 1 : 0 } == 1)
+    // The library returned, and only the clean-up hangs.
+    #expect(ending.abandonedReason == nil)
+    for reason in TunnelExitCode.allCases {
+        ending.failure = reason
+        #expect(ending.abandonedReason == reason)
+        #expect(ending.loop { ending.abandonedReason == reason ? 1 : 0 } == 1)
+    }
+}
+
+@Test func theReasonIsReportedBeforeTheEnd() {
+    let steps = DispatchSemaphore(value: 0), reported = DispatchSemaphore(value: 0), early = DispatchSemaphore(value: 0)
+    let watchdog = StallWatchdog(limit: .milliseconds(50), grace: .milliseconds(50), interrupt: {},
+                                 report: { reported.signal() },
+                                 abandon: { if reported.wait(timeout: .now()) == .success { reported.signal() } else { early.signal() }; steps.signal() })
+    watchdog.arm()
+    #expect(steps.wait(timeout: .now() + 10) == .success)
+    #expect(early.wait(timeout: .now()) == .timedOut)
+}
+
+/// The end needs neither the report nor the lock that is held during it.
+@Test func aReportThatBlocksDoesNotHoldUpTheEnd() {
+    let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0), abandoned = DispatchSemaphore(value: 0)
+    let watchdog = StallWatchdog(limit: .milliseconds(50), grace: .milliseconds(50), interrupt: {},
+                                 report: { entered.signal(); release.wait() }, reportLimit: .milliseconds(200),
+                                 abandon: { abandoned.signal() })
+    defer { release.signal() }
+    watchdog.arm()
+    #expect(entered.wait(timeout: .now() + 10) == .success)
+    #expect(abandoned.wait(timeout: .now() + 10) == .success)
+}
+
+/// A session that ended writes its own last frame: no report, and no timer
+/// that could cut that frame off.
+@Test func aSessionThatEndedIsNeitherReportedNorEnded() {
+    let interrupted = DispatchSemaphore(value: 0), reported = DispatchSemaphore(value: 0), abandoned = DispatchSemaphore(value: 0)
+    let watchdog = StallWatchdog(limit: .milliseconds(50), grace: .seconds(1), interrupt: { interrupted.signal() },
+                                 report: { reported.signal() }, reportLimit: .milliseconds(50), abandon: { abandoned.signal() })
+    watchdog.arm()
+    #expect(interrupted.wait(timeout: .now() + 10) == .success)
+    watchdog.finish()
+    #expect(reported.wait(timeout: .now() + 2) == .timedOut)
+    #expect(abandoned.wait(timeout: .now()) == .timedOut)
+}
+
+/// While the end runs, a session that returns after all waits in `finish`.
+@Test func aSessionThatReturnsDuringTheEndWaits() {
+    let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0), finished = DispatchSemaphore(value: 0)
+    let watchdog = StallWatchdog(limit: .milliseconds(50), grace: .milliseconds(50), interrupt: {},
+                                 report: { entered.signal(); release.wait() }, abandon: {})
+    watchdog.arm()
+    #expect(entered.wait(timeout: .now() + 10) == .success)
+    Thread { watchdog.finish(); finished.signal() }.start()
+    #expect(finished.wait(timeout: .now() + 0.5) == .timedOut)
+    release.signal()
+    #expect(finished.wait(timeout: .now() + 10) == .success)
+}
+
+private func runnerSockets() throws -> (runner: Int32, helper: Int32) {
+    var pair: [Int32] = [-1, -1]
+    try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+    return (pair[0], pair[1])
+}
+
+private func bytesWaiting(_ descriptor: Int32) -> Int32 {
+    var count: Int32 = 0
+    return ioctl(descriptor, FIONREAD, &count) == 0 ? count : -1
+}
+
+@Test func theLastFrameGoesOutWholeOrNotAtAll() throws {
+    let sockets = try runnerSockets()
+    defer { close(sockets.runner); close(sockets.helper) }
+    let control = try AuthControl(descriptor: sockets.runner)
+    // Another frame is being written: nothing may come between its two parts.
+    control.tunnelFrames.withLock { control.sendLast(.gatewayUnreachable) }
+    #expect(bytesWaiting(sockets.helper) == 0)
+    control.sendLast(.sessionRejected)
+    var budget = RunnerStreamBudget()
+    let frame = try RunnerFrameIO.readFrame(from: sockets.helper, stream: .tunnelToHelper, budget: &budget)
+    #expect(try frame.withUnsafeBytes { try RunnerFrameCodec.decodeTunnelEvent($0) } == .exited(.sessionRejected))
+    #expect(bytesWaiting(sockets.helper) == 0)
+}
+
+@Test func aHelperThatDoesNotReadDoesNotHoldUpTheLastFrame() throws {
+    let sockets = try runnerSockets()
+    defer { close(sockets.runner); close(sockets.helper) }
+    let control = try AuthControl(descriptor: sockets.runner)
+    let flags = fcntl(sockets.runner, F_GETFL)
+    try #require(fcntl(sockets.runner, F_SETFL, flags | O_NONBLOCK) == 0)
+    let filler = [UInt8](repeating: 0, count: 1_024)
+    while write(sockets.runner, filler, filler.count) > 0 {}
+    var one: UInt8 = 0
+    while write(sockets.runner, &one, 1) > 0 {}
+    try #require(errno == EAGAIN && fcntl(sockets.runner, F_SETFL, flags) == 0)
+    let waiting = bytesWaiting(sockets.helper)
+    let started = ContinuousClock.now
+    control.sendLast(.gatewayUnreachable)
+    // A write that waits would take its limit of 5 seconds.
+    #expect(started.duration(to: .now) < .seconds(4))
+    #expect(bytesWaiting(sockets.helper) == waiting)
 }

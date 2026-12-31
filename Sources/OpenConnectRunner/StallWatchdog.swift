@@ -1,4 +1,5 @@
 import Dispatch
+import EngineRunnerProtocol
 import Foundation
 
 /// Bounds one whole reconnect the library makes inside its running loop.
@@ -12,8 +13,8 @@ import Foundation
 /// the sign-in it has, and the limit starts a second and last time. After
 /// that, or without a rescue, it expires: it interrupts the library, and if
 /// the session still has not ended after the grace it ends the process, so
-/// the helper always sees the runner go. Only a confirmed reconnect gives the
-/// next one its own rescue.
+/// the helper always sees the runner go. Right before, `report` may say why.
+/// Only a confirmed reconnect gives the next one its own rescue.
 ///
 /// Dispatch uptime does not advance during system sleep, so a sleep in the
 /// middle of a reconnect does not use up the limit.
@@ -24,6 +25,8 @@ final class StallWatchdog: @unchecked Sendable {
     private let escalation = DispatchQueue(label: "io.github.vtmocanu.zeo-vpn-bar.stall-escalation")
     /// Its own queue, too: a rescue that blocks must not hold up the limit.
     private let rescuer = DispatchQueue(label: "io.github.vtmocanu.zeo-vpn-bar.stall-rescue")
+    /// Its own queue: the process must end also when the report blocks.
+    private let lastResort = DispatchQueue(label: "io.github.vtmocanu.zeo-vpn-bar.stall-last-resort")
     private let limit: DispatchTimeInterval
     private let grace: DispatchTimeInterval
     /// Gets a question to ask right before it acts: whether the reconnect it
@@ -34,6 +37,8 @@ final class StallWatchdog: @unchecked Sendable {
     typealias Timer = @Sendable (_ limit: DispatchTimeInterval, _ work: @escaping @Sendable () -> Void) -> Void
     private let timer: Timer?
     private let interrupt: @Sendable () -> Void
+    private let report: (@Sendable () -> Void)?
+    private let reportLimit: DispatchTimeInterval
     private let abandon: @Sendable () -> Void
     /// Bumped at each arm, disarm and finish: an older timer then does nothing.
     private var generation: UInt64 = 0
@@ -43,12 +48,15 @@ final class StallWatchdog: @unchecked Sendable {
     private var finished = false
 
     init(limit: DispatchTimeInterval, grace: DispatchTimeInterval = .seconds(5), rescue: Rescue? = nil, timer: Timer? = nil,
-         interrupt: @escaping @Sendable () -> Void, abandon: @escaping @Sendable () -> Void) {
+         interrupt: @escaping @Sendable () -> Void, report: (@Sendable () -> Void)? = nil,
+         reportLimit: DispatchTimeInterval = .seconds(1), abandon: @escaping @Sendable () -> Void) {
         self.limit = limit
         self.grace = grace
         self.rescue = rescue
         self.timer = timer
         self.interrupt = interrupt
+        self.report = report
+        self.reportLimit = reportLimit
         self.abandon = abandon
     }
 
@@ -85,7 +93,8 @@ final class StallWatchdog: @unchecked Sendable {
         lock.withLock { armed = false; generation += 1 }
     }
 
-    /// The session returned: nothing fires afterwards.
+    /// The session returned: nothing fires afterwards. Once the end has begun,
+    /// this waits for it, so the session cannot write a last frame as well.
     func finish() {
         lock.withLock { finished = true; generation += 1 }
     }
@@ -117,9 +126,45 @@ final class StallWatchdog: @unchecked Sendable {
     private func expire() {
         // Held strongly: the process must still end if the session does not.
         escalation.asyncAfter(deadline: .now() + grace) {
-            guard !self.lock.withLock({ self.finished }) else { return }
-            self.abandon()
+            // Under the lock to the end, see `finish`. So neither `report` nor
+            // `abandon` may call this watchdog.
+            self.lock.withLock {
+                guard !self.finished else { return }
+                if let report = self.report {
+                    self.lastResort.asyncAfter(deadline: .now() + self.reportLimit) { self.abandon() }
+                    report()
+                }
+                self.abandon()
+            }
         }
         interrupt()
     }
+}
+
+/// Why a tunnel session ends, for the session itself and for the watchdog,
+/// which reads it from another thread. Calls nothing while it holds its lock.
+final class TunnelEnding: @unchecked Sendable {
+    private let lock = NSLock()
+    private var noted: TunnelExitCode?
+    private var isInLoop = false
+
+    /// The reason that the session found, for example a refused cookie.
+    var failure: TunnelExitCode? {
+        get { lock.withLock { noted } }
+        set { lock.withLock { noted = newValue } }
+    }
+
+    /// Runs the library's loop. Only a reconnect inside it can stand for a
+    /// gateway that does not answer.
+    func loop(_ body: () -> Int32) -> Int32 {
+        lock.withLock { isInLoop = true }
+        defer { lock.withLock { isInLoop = false } }
+        return body()
+    }
+
+    /// What to say for a session that did not end by itself. A noted reason
+    /// always comes first: the app tries again after `gatewayUnreachable`, and
+    /// it must not do so after a refusal. Nil when the library has returned
+    /// and only the clean-up hangs: then nothing is known.
+    var abandonedReason: TunnelExitCode? { lock.withLock { noted ?? (isInLoop ? .gatewayUnreachable : nil) } }
 }

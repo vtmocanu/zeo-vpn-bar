@@ -895,6 +895,30 @@ struct RouteSliceScopedDNSTests {
         #expect(try rig.fixture.journalEngine(lease) == nil)
     }
 
+    @Test("a runner that ends itself in a reconnect and says why: the reason stays unless a stop came first, and nothing of the VPN is left",
+          arguments: [false, true])
+    func endedInAReconnectWithAReason(stopFirst: Bool) async throws {
+        let rig = try DNSFixture()
+        try rig.activate()
+        let (lease, runner) = try await startSlice(rig.fixture, metadata: pushed)
+        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        runner.push(.reconnecting)
+        #expect(await eventually { rig.status(lease)?.engineState == .reconnecting })
+        if stopFirst {
+            runner.obeysStop = false
+            _ = rig.fixture.stop(lease, profileA, attempt(1))
+        }
+        // The stall watchdog's last frame, then its exit status.
+        runner.push(.exited(.gatewayUnreachable))
+        runner.end(.exited(70))
+        #expect(await eventually { rig.status(lease)?.engineState == .exited })
+        #expect(rig.status(lease)?.exitReason == (stopFirst ? nil : .gatewayUnreachable))
+        #expect(await eventually { (try? rig.fixture.journalEngine(lease)) == nil })
+        #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
+        let rows = rig.fixture.harness.routes.rows
+        for route in [protection, gatewayNet, otherNet, serverHost] { #expect(!rows.contains(RouteTableDouble.row(for: route))) }
+    }
+
     @Test("no activation, one that does not match, or a server no tunnel route covers: publication held, nothing written",
           arguments: [0, 1, 2, 3])
     func held(variant: Int) async throws {
