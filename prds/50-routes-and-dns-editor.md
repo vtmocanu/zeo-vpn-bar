@@ -88,7 +88,7 @@ Blocked by: none. PRD #4's report is on `main`.
 
 ### M2: The Routes and DNS tab
 
-Blocked by: the DNS settings and the switches for what the gateway reports, both in PRD #4's M4. Not blocked, and so built first: the switches for single reported routes (on `main`), the user's own routes, and the notes about when a change counts, local networks and full tunnel.
+Blocked by, all in PRD #4's M4: the user's own DNS servers, the search domains, and the switches for what the gateway reports. Not blocked, and so built first: the switches for single reported routes (on `main`), the user's own routes, the user's own names, and the notes about when a change counts, local networks and full tunnel.
 
 - The tab with the two-mode control, the advanced group, and the apply-on-next-connect note.
 - `docs/configuration.md` updated.

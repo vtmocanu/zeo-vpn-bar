@@ -5,8 +5,8 @@ import VPNCore
 struct AddedNamesSection: View {
     static let meaning = "Names this VPN's DNS servers answer, beside the ones the VPN reports. "
         + "A name covers everything below it, so enter the narrowest name that works. This needs a VPN that sends DNS servers."
-    static let approval = "A new name needs a new approval of this VPN's DNS. "
-        + "Until then only the new name waits, and the VPN's other names keep working. Removing a name needs no approval."
+    static let approval = "A name that this VPN's DNS approval does not have yet waits for a new approval. "
+        + "Names already approved can still work. Removing a name needs no approval."
     static let unavailable = "This version of the app cannot add names. What is set here is kept, and has no effect."
 
     let editor: ProfileEditor
