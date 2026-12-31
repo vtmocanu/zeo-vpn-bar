@@ -90,7 +90,7 @@ struct NamesApprovalView: View {
         }
         .editorCard()
         if !review.ending.isEmpty { Text(verbatim: NamesApprovalText.ending).foregroundStyle(StatusColor.warning) }
-        if !proposal.isInUse { Text(verbatim: NamesApprovalText.nextConnection) }
+        if !proposal.isInUse { Text(verbatim: NamesApprovalText.whenTheyStart(changed: review.policyChanged)) }
         EditorNote(NamesApprovalText.howToConfirm)
     }
 

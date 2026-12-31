@@ -234,7 +234,11 @@ enum NamesApprovalText {
     static let howToConfirm = "macOS then asks you to confirm: with Touch ID, your Mac password, or another way it offers, such as Apple Watch. The approval stays until you take it back. If the VPN asks for something else, Zeo asks you again."
     static let ending = "Some names that are approved now are missing from what this VPN asks for; they are last in the list. After you approve, they can stop working, at the latest with the next connection. "
         + "To keep them, cancel and add them first: choose Edit…, then Names under Routes and DNS, and reconnect this VPN."
-    static let nextConnection = "Names that do not work yet start right after you approve, if this connection allows it. If not, they start with the next connection, which may ask you to sign in again."
+    /// Before the yes. `changed` as for ``start(_:changed:)``.
+    static func whenTheyStart(changed: Bool) -> String {
+        "Names that do not work yet start right after you approve, if this connection allows it. "
+            + (changed ? settingsChanged : "If not, they start with the next connection, which may ask you to sign in again.")
+    }
     static let waiting = "This VPN has names that do not work until you approve them."
     static let waitingWithKept = "This VPN's names or DNS servers are not the ones you approved."
     static let takenBack = "You took back the approval of this VPN, so its names do not work until you approve them again."

@@ -770,6 +770,12 @@ struct NamesApprovalTests {
         #expect(RouteOverlap.leavesNoRoute(b.model.profiles.first?.networkPolicyExtension))
         #expect(texts() == changed, "no route")
 
+        // The window before the yes, by the same rule.
+        #expect(b.review.policyChanged)
+        #expect(NamesApprovalText.whenTheyStart(changed: true).hasSuffix(". " + NamesApprovalText.settingsChanged))
+        #expect(!NamesApprovalText.whenTheyStart(changed: true).contains("next connection"))
+        #expect(NamesApprovalText.whenTheyStart(changed: false).contains("If not, they start with the next connection"))
+
         // The end of a start stays told; only the next connection is not.
         let yes = try #require(b.model.namesApprovals[b.profile.id]?.reconnect?.answer)
         for end in [EngineNetworkReport.DNSLastStart.End.failed, .held(nil), .held(.namesHeld), .held(.ownServerUnusable)] {
