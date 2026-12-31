@@ -82,6 +82,14 @@ final class ChecksModel {
     @ObservationIgnored var sleep: @Sendable (ContinuousClock.Instant) async throws -> Void = {
         try await Task.sleep(until: $0, clock: .continuous)
     }
+    /// Without a network a failed check says nothing about what it checks.
+    @ObservationIgnored var isOnline: @MainActor () -> Bool = { true }
+    /// Whether the Mac slept since the last call; tests replace it.
+    @ObservationIgnored var didSleep: @MainActor () -> Bool
+    /// How often a sleep was noticed.
+    @ObservationIgnored private var sleeps = 0
+    /// Scheduled runs wait until then after a sleep.
+    @ObservationIgnored private var quietUntil: ContinuousClock.Instant?
 
     private struct Skip {
         let reason: CheckSkip
@@ -92,6 +100,8 @@ final class ChecksModel {
         self.store = store
         self.runner = runner
         noteTunnel = { [runner] in $1 ? runner.endPeriod(of: $0) : runner.breaks(of: $0) }
+        let watch = SleepWatch()
+        didSleep = { watch.didSleep() }
     }
 
     /// The checks of this Mac and of every VPN.
@@ -392,6 +402,18 @@ final class ChecksModel {
 
     // MARK: Schedule
 
+    /// Notices a sleep. The value stays the same while nothing disturbs the
+    /// runs; nil shortly after a sleep and without a network. A result counts
+    /// only when the value is the same before and after its run.
+    private func undisturbed() -> Int? {
+        if didSleep() {
+            sleeps += 1
+            quietUntil = now().advanced(by: HealthMonitor.quietAfterWake)
+        }
+        if let until = quietUntil, now() >= until { quietUntil = nil }
+        return quietUntil == nil && isOnline() ? sleeps : nil
+    }
+
     /// Waits for the check that is due next. After the Mac slept, a check that
     /// missed several times runs once.
     private func setTimer() {
@@ -406,6 +428,13 @@ final class ChecksModel {
     private func runDue() {
         guard !isStopped else { return }
         let now = now()
+        _ = undisturbed()
+        if let quietUntil {
+            // The network comes back a moment after the Mac. What is due waits,
+            // and does not run at all in a wake that is shorter than that.
+            for (check, time) in due where time < quietUntil { due[check] = quietUntil }
+            return setTimer()
+        }
         var round: [CheckDefinition] = []
         for check in checks {
             guard let time = due[check], time <= now else { continue }
@@ -430,14 +459,16 @@ final class ChecksModel {
             return await runner.runAll(checks)
         }
         lastRequest = request
+        let before = undisturbed()
         lastRound = Task {
             var results: [(check: CheckDefinition, result: CheckResult)] = []
             for await (check, outcome) in await request.value {
                 ended(check, outcome)
                 if case .finished(let result) = outcome { results.append((check, result)) }
             }
+            let isUndisturbed = before != nil && undisturbed() == before
             await earlierRound?.value
-            count(results)
+            count(isUndisturbed ? results : [])
         }
     }
 
@@ -496,11 +527,13 @@ final class ChecksModel {
         }
         let periods = Dictionary(uniqueKeysWithValues: Set(checks.compactMap(\.scope.profile)).map { ($0, round.path.period) })
         var results: [(check: CheckDefinition, result: CheckResult)] = []
+        let before = undisturbed()
         for await (check, outcome) in await runner.runAll(checks, in: periods) {
             ended(check, outcome, askedIn: round.path.period)
             if case .finished(let result) = outcome { results.append((check, result)) }
         }
-        count(results.filter { round.counted.contains($0.check) })
+        let isUndisturbed = before != nil && undisturbed() == before
+        count(isUndisturbed ? results.filter { round.counted.contains($0.check) } : [])
     }
 
     // MARK: Notifications
@@ -518,6 +551,18 @@ final class ChecksModel {
     func failure(drawnAs run: LastRun) -> CheckFailure? {
         guard run.result.verdict == .failed, lastRuns[run.check.id] == run else { return nil }
         return failing[run.check.id]
+    }
+}
+
+/// Compares both clocks with those of the last call.
+@MainActor
+private final class SleepWatch {
+    private var last = ReconnectClockReading.current()
+
+    func didSleep() -> Bool {
+        let now = ReconnectClockReading.current()
+        defer { last = now }
+        return last.slept(until: now)
     }
 }
 

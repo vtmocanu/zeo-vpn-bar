@@ -55,6 +55,8 @@ struct CheckForm: Equatable, Sendable {
         }
     }
 
+    static let websiteBelongsToThisMac = "This check belongs to this Mac, not to a VPN. For a page that only a VPN reaches, it fails while that VPN is off. The network you are on is then asked for the name."
+
     static func title(_ expect: CheckDefinition.WebsiteExpectation?) -> String {
         switch expect {
         case .successOrRedirect?: return "Success or redirect"

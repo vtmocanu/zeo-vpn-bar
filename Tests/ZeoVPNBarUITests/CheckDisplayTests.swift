@@ -58,10 +58,11 @@ struct CheckDisplayTests {
         }
         let name = try display("example.org/status", .successOrRedirect)
         #expect(name.title == "Ask for https://example.org/status" && name.expectation == "Expect success or a redirect within 3 s")
-        #expect(name.egress.hasPrefix("The name is looked up") && name.egress.contains("directly.") && name.egress.contains("may contact a proxy") && !name.egress.contains("not encrypted"))
+        #expect(name.egress.hasPrefix("The name is looked up") && name.egress.contains("the way this Mac uses at that moment, without a proxy.") && name.egress.contains("may contact a proxy") && !name.egress.contains("not encrypted"))
         let plain = try display("http://192.0.2.7", .success)
         #expect(plain.expectation == "Expect success within 3 s" && plain.egress.hasPrefix("The page is asked for") && plain.egress.contains("not encrypted"))
         #expect(try display("example.org", nil).expectation == "No expectation, shows the result")
+        #expect(CheckForm.websiteBelongsToThisMac.hasPrefix("This check belongs to this Mac, not to a VPN."))
     }
 
     @Test("a website's answer in words", arguments: [

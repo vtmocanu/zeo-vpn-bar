@@ -363,6 +363,7 @@ final class AppModel {
         self.dependencies = dependencies
         terminateApp = dependencies.terminate
         checks = dependencies.checks?()
+        checks?.isOnline = dependencies.isOnline
         let (events, continuation) = AsyncStream.makeStream(of: RuntimeEvent.self, bufferingPolicy: .unbounded)
         // Said here and not when the event is received: a check must not use a
         // tunnel that broke while an earlier event is still worked on.

@@ -114,9 +114,9 @@ The attempt waits while you use another app, and the window keeps a half-typed a
 
 The expected result is optional. Without one, the check shows what it saw, without pass or fail. The form says where the check sends traffic, and **Try It Now** runs what you typed without saving it.
 
-A new check runs every minute while the app is open, also when this Mac is on another network, unless you choose something else in its form: every 5, 15 or 60 minutes, or "Only when I ask". "Schedule for new checks" in [Settings](#settings-and-notifications) changes what the form starts with. For a check with a schedule, the first run comes after one interval, and after sleep a check that missed several times runs once. At most four checks run at a time, the others wait for their turn, and a check never runs twice at once. While a check runs every minute, a version of the app from before that schedule runs no checks, and leaves the file alone.
+A new check runs every minute while the app is open, also when this Mac is on another network, unless you choose something else in its form: every 5, 15 or 60 minutes, or "Only when I ask". "Schedule for new checks" in [Settings](#settings-and-notifications) changes what the form starts with. For a check with a schedule, the first run comes after one interval, and after sleep a check that missed several times runs once, about 30 seconds after the Mac woke. At most four checks run at a time, the others wait for their turn, and a check never runs twice at once. While a check runs every minute, a version of the app from before that schedule runs no checks, and leaves the file alone.
 
-A check with a schedule and an expected result can have "Notify me when this starts failing". You get a notification when two scheduled runs in a row failed. The check counts as failing until two scheduled runs in a row passed, and only then can it notify again; runs you start yourself do not count. While a check has this option, a version of the app from before the option runs no checks: it says that they were saved by a newer version, and leaves the file alone.
+A check with a schedule and an expected result can have "Notify me when this starts failing". You get a notification when two scheduled runs in a row failed. The check counts as failing until two scheduled runs in a row passed, and only then can it notify again; runs you start yourself do not count. A run also does not count while this Mac has no network, or when it slept during the run. While a check has this option, a version of the app from before the option runs no checks: it says that they were saved by a newer version, and leaves the file alone.
 
 What a result does not say:
 
@@ -130,7 +130,9 @@ A check only reads. It never connects or disconnects a VPN, and never changes DN
 
 ### Website answers
 
-This check is for this Mac only, not for a VPN. Type the address of a page, such as `https://example.org/status`. Without `https://` or `http://` it is `https`. An `http` address is asked for without encryption, and the form says so.
+This check belongs to this Mac, not to a VPN. It runs whether or not a VPN is connected, and uses the way that this Mac uses at that moment. So for a page that only a VPN reaches, the check fails while that VPN is off, and can notify you. A name in the address is then looked up on the network you are on, which can see it.
+
+Type the address of a page, such as `https://example.org/status`. Without `https://` or `http://` it is `https`. An `http` address is asked for without encryption, and the form says so.
 
 An address with a user name, a password, a `?` or a `#` is refused, because those parts can hold a secret and checks are saved as plain text. The path is saved and shown as you typed it, so leave out a path that is itself a secret.
 
@@ -139,7 +141,7 @@ It passes with:
 - **Success or redirect:** a status from 200 to 399. This is what a new check starts with.
 - **Success:** a status from 200 to 299.
 
-The check sends one request, directly and never through a proxy. It sends no cookies, no sign-in and no client certificate, follows no redirect, and reads only the header of the answer. For a redirect it shows the host that the answer names.
+The check sends one request, never through a proxy. It sends no cookies, no sign-in and no client certificate, follows no redirect, and reads only the header of the answer. For a redirect it shows the host that the answer names.
 
 What a result does not say:
 
@@ -169,7 +171,8 @@ What a result does not say:
 
 - A pass means that the host was reached through this VPN. Another program can use another way to the same address, for example a second VPN with a more exact route.
 - A network filter of another program can take over a connection before the way is chosen.
-- After sleep, or when this Mac loses its network, a VPN can look connected for a while although nothing gets through. Its checks can then fail instead of being skipped, and two scheduled failures in a row can notify you if the check has that option.
+- Another program can also reach the address on your local network instead, if you left that network out of the VPN.
+- After sleep, or when this Mac loses its network, a VPN can look connected for a while although nothing gets through. Its checks can then fail instead of being skipped. If that lasts after the Mac has its network again, two scheduled failures in a row can notify you if the check has that option.
 
 Deleting a VPN deletes its checks. Restoring the profiles from a backup removes the checks of every VPN and keeps those of this Mac. While a VPN has a check, a version of the app from before these checks runs no checks at all, and leaves the file alone.
 

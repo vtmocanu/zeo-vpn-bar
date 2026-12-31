@@ -107,6 +107,28 @@ struct VPNChecksTests {
         #expect(rig.model.lastRuns[manual.id]?.result.verdict == .pass)
     }
 
+    @Test("a VPN's checks do not count without a network, and wait after a sleep")
+    func disturbed() async throws {
+        let check = try Self.check(1), rig = await Rig([check])
+        rig.tunnel.answer(.refused, at: Self.host(1))
+        try await rig.connect()
+        rig.model.isOnline = { false }
+        for _ in 0..<2 { await rig.round() }
+        #expect(rig.model.lastRuns[check.id]?.result.verdict == .failed && rig.model.failing.isEmpty)
+        rig.model.isOnline = { true }
+        var slept = true
+        rig.model.didSleep = {
+            defer { slept = false }
+            return slept
+        }
+        let tried = rig.tunnel.tried.count
+        rig.time.advance(minutes: 5)
+        #expect(await eventually { rig.time.next == rig.time.now.advanced(by: HealthMonitor.quietAfterWake) })
+        #expect(rig.tunnel.tried.count == tried)
+        for _ in 0..<2 { await rig.round() }
+        #expect(rig.model.failing.count == 1)
+    }
+
     @Test("the run after connecting shows its failure, but two scheduled ones are needed to notify")
     func firstRun() async throws {
         let check = try Self.check(1), rig = await Rig([check])

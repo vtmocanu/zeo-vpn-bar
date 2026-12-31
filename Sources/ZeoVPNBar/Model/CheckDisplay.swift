@@ -49,7 +49,7 @@ struct CheckDisplay: Equatable, Sendable {
             }
             let isName = IPAddressLiteral(rawValue: site.endpoint.host) == nil
             thisMacEgress = (isName ? "The name is looked up with this Mac's normal resolver, then the page" : "The page")
-                + " is asked for from this Mac's current network, directly."
+                + " is asked for the way this Mac uses at that moment, without a proxy."
                 + (site.isEncrypted ? "" : " The request is not encrypted.")
                 + " If that fails, macOS may contact a proxy that is set on this Mac, which then learns the server but not the page."
         }
