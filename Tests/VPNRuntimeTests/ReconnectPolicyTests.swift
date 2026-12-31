@@ -13,6 +13,7 @@ private let ineligible: [RuntimeFailureCause] = [
     .runnerUntrusted, .interfaceUnavailable, .identityUnavailable, .identityFileFailed, .launchFailed,
     .engineCrashed, .engineExited, .helperStopped, .invalidMetadata, .sessionRejected, .invalidAuthResult,
     .importUnusable, .keychainLocked, .keyPassphrase, .helperTooOld, .serverCertificate, .clientCertificate, .noCommonCipher, .serverTooOld, .serverCompression,
+    .exclusionUnreadable(range: "a.example.com"),
 ]
 
 private func report(

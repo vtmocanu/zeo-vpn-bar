@@ -110,6 +110,30 @@ struct DNSApprovalCodecTests {
         #expect(throws: EngineResultError.self) { try DNSApprovalResult.Approval(names: names(), gateways: gateways(), isCurrent: false, approvedAt: nil, expiresAt: nil) }
     }
 
+    @Test("a client without OpenVPN gets only what names keys: anything else would make the whole answer unreadable there")
+    func pinsOnly() throws {
+        let rules = try ServerCheck.openVPNTrust(#require(OpenVPNTrustDigest(rawValue: OpenVPNTrustDigest.prefix + String(repeating: "0a", count: 32))))
+        let byKey = try gateways(), byRules = try #require(ProfileGateways(endpoints: byKey.endpoints, checks: [rules]))
+        func given(_ gateways: ProfileGateways) throws -> DNSApprovalResult.Approval {
+            try .init(names: names(), gateways: gateways, isCurrent: false, approvedAt: 1_800_000_000, expiresAt: nil)
+        }
+        func waiting(_ gateways: ProfileGateways) throws -> DNSApprovalResult.Proposal {
+            .init(digest: digest, names: try names(), gateways: gateways, reason: .first, inUse: false)
+        }
+        let kept = try DNSApprovalResult(approvals: [given(byKey)], proposal: waiting(byKey))
+        #expect(kept.pinsOnly == kept)
+        #expect(try DNSApprovalResult(approvals: [given(byRules), given(byKey)], proposal: waiting(byRules)).pinsOnly
+            == DNSApprovalResult(approvals: [given(byKey)], proposal: nil))
+        // The reader of a client that knows no other kind of key.
+        guard case .object(let sent) = try PayloadEncoders.dnsApprovalResultPayload(DNSApprovalResult(approvals: [given(byRules), given(byKey)], proposal: waiting(byRules)).pinsOnly),
+              case .array(let approvals)? = sent["approvals"] else { Issue.record("no answer"); return }
+        for approval in approvals {
+            guard case .array(let keys)? = approval.member("gateways")?.member("keys") else { Issue.record("no keys"); return }
+            #expect(keys.allSatisfy { CodecScalars.string(from: $0).flatMap(ServerPin.init(rawValue:)) != nil })
+        }
+        #expect(approvals.count == 1 && sent["proposal"] == .null)
+    }
+
     @Test("an answer with anything unknown, missing or not canonical is malformed")
     func approvalStrictness() throws {
         let result = DNSApprovalResult(approvals: [try .init(names: names(), gateways: gateways(), isCurrent: true, approvedAt: 1, expiresAt: nil)],

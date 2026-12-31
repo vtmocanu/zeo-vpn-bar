@@ -130,6 +130,15 @@ struct FailureCopy: Equatable, Sendable {
             self.init("The server is too old for a safe connection.", "Ask your VPN administrator to update the server.")
         case .serverCompression:
             self.init("The server demands compression that this profile does not allow.", "Ask your VPN administrator for a new file.")
+        case .exclusionUnreadable(let range):
+            let name = GatewayDisplayText(range ?? "", maximumCharacters: 96).value
+            // Nothing but signs that cannot be shown is no name either.
+            self.init(
+                (name.allSatisfy { $0 == "\u{FFFD}" } ? "The server wants a range outside the VPN, but the app cannot read it."
+                    : "The server wants “\(name)” outside the VPN, but the app cannot read this range.")
+                    + " The connection was ended, because this traffic could have gone into the VPN.",
+                "Ask your VPN administrator to give this range as an address, not as a name."
+            )
         #if ZEOVPN_ROUTE_SLICE
         case .networkApplyFailed:
             // Also when a route went missing or could not be checked later.

@@ -145,6 +145,7 @@ actor ProfileRuntime {
         /// The servers of the attempt and how they are recognised: saved
         /// credentials are read and saved for these only.
         let binding: CredentialBinding
+        let importID: OpenVPNImportID?
         let adapter: any EngineAdapter
         let descriptors: [CredentialSlotDescriptor]
         let secrets = AttemptSecrets()
@@ -193,6 +194,7 @@ actor ProfileRuntime {
             self.id = id
             self.profile = profile
             binding = signIn.binding
+            importID = signIn.importID
             self.adapter = adapter
             descriptors = signIn.slots
             unresolved = descriptors.map(\.id).filter { !prompting.contains($0) }
@@ -627,7 +629,7 @@ actor ProfileRuntime {
             }
             await self?.streamEnded(sessionAttempt: attemptID)
         }
-        let credentials = AttemptCredentials(box: attempt.secrets, binding: attempt.binding)
+        let credentials = AttemptCredentials(box: attempt.secrets, binding: attempt.binding, importID: attempt.importID)
         attempt.starting = true
         await session.start(credentials: credentials)
         attempt.starting = false
@@ -734,6 +736,9 @@ actor ProfileRuntime {
             connectionDetails.namesAnswer = answer
             publishDetails()
         #endif
+
+        case .exclusionUnreadable(let range):
+            await end(attempt, .failure(.exclusionUnreadable(range: range)))
 
         case .failed(let reason):
             await end(attempt, .failure(RuntimeFailureCause(reason)))

@@ -288,7 +288,7 @@ struct VoiceTests {
             try #require(taken)
         }
         collector.defaultRoute()
-        collector.omittedRoute()
+        collector.unreadRoute("a.example.com", mask: "", isIPv6: false, isExcluded: true)
         let report = try collector.report()
         let old = OpenVPNProtection(cipher: .aes256CBC, digest: .sha256, unpacksCompression: true)
         let new = OpenVPNProtection(cipher: .aes256GCM, digest: nil, unpacksCompression: false)
@@ -418,7 +418,47 @@ final class RunnerConnectionTests {
         defer { program.finish() }
         try program.fillTheHelper()
         try connect(program, attempt(server))
+        // The server has sent its settings, so the runner has something to say.
+        let deadline = ContinuousClock.now + .seconds(20)
+        while !server.logText.contains("PUSH_REPLY"), ContinuousClock.now < deadline { usleep(20_000) }
+        try #require(server.logText.contains("PUSH_REPLY"))
+        let clock = ContinuousClock.now
         #expect(program.exitCode() == OpenVPNRunnerMain.fault)
+        // It waited in the write for its 5 seconds. A fault would end it at once.
+        #expect(ContinuousClock.now - clock > .seconds(4))
+    }
+
+    /// The range goes to the app alone: the helper hears a fixed line.
+    @Test func anExclusionThatCannotBeReadIsNamedToTheApp() throws {
+        let server = try TestServer(keys, options: [
+            "push \"route 203.0.113.0 255.255.255.0\"", "push \"route a.invalid 255.255.255.255 net_gateway\"",
+        ])
+        defer { server.stop() }
+        let program = try Program()
+        defer { program.finish() }
+        try connect(program, attempt(server))
+        #expect(try program.event() == note(.unreadableExclusion))
+        #expect(try program.event() == .exited(.invalidMetadata))
+        #expect(program.exitCode() == 0)
+        #expect(try OpenVPNChannel.receiveRange(from: program.app, until: .now + .seconds(20)) == "a.invalid")
+    }
+
+    /// The server itself, by its name in the settings or by its address with a
+    /// number that is not valid. And a range with no applied route around it.
+    @Test(arguments: [
+        ("vpn.example.com 255.255.255.255 net_gateway", true), ("\(TestServer.address) 255.255.255.255 net_gateway bad", true),
+        ("a.invalid 255.255.255.255 net_gateway", false),
+    ])
+    func anExclusionWithoutEffectIsAWarning(route: String, hasOtherRoute: Bool) throws {
+        let server = try TestServer(
+            keys, options: ["push \"route \(route)\""] + (hasOtherRoute ? ["push \"route 203.0.113.0 255.255.255.0\""] : []))
+        defer { server.stop() }
+        let program = try Program()
+        defer { program.finish() }
+        try connect(program, attempt(server))
+        #expect(try program.event() == note(.unreadableRoute))
+        #expect(try program.event() == .tlsConnected)
+        guard case .up = try program.event() else { Issue.record("not up"); return }
     }
 
     @Test func aServerThatStartsOverIsOneRepair() throws {

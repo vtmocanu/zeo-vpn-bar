@@ -13,7 +13,8 @@ extern "C" {
  *
  * The library's log lines and event texts never cross this interface: they can
  * hold server text, addresses and account names. Only the fixed codes below, the
- * network settings and the question of a server do. Every callback runs on the thread that called
+ * network settings, a route that could not be read and the question of a server
+ * do. Every callback runs on the thread that called copenvpn_prepare or
  * copenvpn_run, and every pointer is valid only during its call. */
 
 /* Why a run ended. */
@@ -41,7 +42,9 @@ enum copenvpn_end {
     COPENVPN_END_SETTINGS_CHANGED = 15,
     /* The server wants a password or a code that may not be sent again. */
     COPENVPN_END_SIGN_IN_AGAIN = 16,
-    COPENVPN_END_KEY_PASSPHRASE = 17
+    COPENVPN_END_KEY_PASSPHRASE = 17,
+    /* The server keeps a range out of the VPN that could not be read. */
+    COPENVPN_END_UNREAD_EXCLUSION = 18
 };
 
 enum copenvpn_state {
@@ -53,16 +56,31 @@ enum copenvpn_state {
 
 /* The settings differ from those that the tunnel was made with. */
 #define COPENVPN_CHANGED (-2)
+/* Without an exclusion that could not be read, traffic would go the wrong way. */
+#define COPENVPN_UNREAD_EXCLUSION (-3)
 
 /* What the server sent and the library or this interface left out. */
 enum copenvpn_omission {
-    COPENVPN_OMITTED_ROUTE = 0,
     COPENVPN_OMITTED_DNS = 1,
     COPENVPN_OMITTED_PROXY = 2,
     COPENVPN_OMITTED_WINS = 3,
     COPENVPN_OMITTED_DOMAIN = 4,
     /* The wish to block IPv4, IPv6 or DNS outside the VPN. */
     COPENVPN_OMITTED_BLOCK = 5
+};
+
+/* A route that the library could not read. The texts are the server's, cut and
+ * without characters that cannot be printed. */
+struct copenvpn_unread_route {
+    bool is_ipv6;
+    /* The server wants this range outside the VPN. */
+    bool excluded;
+    /* An IPv4 exclusion with exactly this address and mask, at most with a
+     * metric behind it. False when a word could be missing or hold more. */
+    bool plain;
+    char address[280];
+    /* Of an IPv4 route. */
+    char mask[280];
 };
 
 /* A callback that returns bool ends the attempt with
@@ -81,13 +99,15 @@ struct copenvpn_callbacks {
     bool (*dns_domain)(void *context, const char *domain);
     bool (*mtu)(void *context, int mtu);
     void (*omitted)(void *context, enum copenvpn_omission what);
+    void (*unread_route)(void *context, const struct copenvpn_unread_route *route);
     /* The cipher, digest and compression in use, as the library names them. An
      * empty digest means that the cipher needs none, and an empty compression
      * that there is no compression frame. */
     bool (*protection)(void *context, const char *cipher, const char *digest, const char *compression);
     /* Returns a descriptor that the library then owns and closes, -1 for
-     * settings that cannot be used, or COPENVPN_CHANGED. Each packet on the
-     * descriptor has the four-byte header of a macOS utun. */
+     * settings that cannot be used, COPENVPN_CHANGED or
+     * COPENVPN_UNREAD_EXCLUSION. Each packet on the descriptor has the
+     * four-byte header of a macOS utun. */
     int (*establish)(void *context);
     /* Before the run ends with COPENVPN_END_CHALLENGE: what the server asks,
      * `CRV1:` and what follows. It stands for the password, so it is a secret. */
@@ -133,10 +153,16 @@ typedef struct copenvpn_session copenvpn_session;
 /* NULL when memory or the library's setup fails. */
 copenvpn_session *copenvpn_create(const struct copenvpn_callbacks *callbacks);
 
-/* Blocks until the connection ended. Works once for each session: a second
- * call, also from another thread, changes nothing and returns
- * COPENVPN_END_OTHER. After an earlier copenvpn_stop it opens no connection. */
-enum copenvpn_end copenvpn_run(copenvpn_session *session, const struct copenvpn_options *options);
+/* Gives the library everything that it needs, and opens no connection. Nothing
+ * that the options point to is used after the return, so the caller can wipe it
+ * before the run. Works once for each session: a second call changes nothing and
+ * returns false. Options that cannot be used are told by copenvpn_run. */
+bool copenvpn_prepare(copenvpn_session *session, const struct copenvpn_options *options);
+
+/* Blocks until the connection ended. Works once, after copenvpn_prepare has
+ * returned true: any other call changes nothing and returns COPENVPN_END_OTHER. After an earlier
+ * copenvpn_stop it opens no connection. */
+enum copenvpn_end copenvpn_run(copenvpn_session *session);
 
 /* From any thread, before or during the run, any number of times. */
 void copenvpn_stop(copenvpn_session *session);
@@ -209,6 +235,10 @@ bool copenvpn_record_read(struct copenvpn_record *record, const char *line);
 bool copenvpn_record_begin(const struct copenvpn_record *record);
 /* False when there is no complete record. */
 bool copenvpn_record_take(struct copenvpn_record *record, struct copenvpn_record *taken);
+
+/* True when the line of the library's log is about a route that it could not
+ * read. It repeats the server's line there, each word in brackets. */
+bool copenvpn_unread_route_read(struct copenvpn_unread_route *route, const char *line);
 
 #ifdef __cplusplus
 }

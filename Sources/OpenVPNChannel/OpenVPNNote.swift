@@ -35,6 +35,8 @@ public enum OpenVPNNote: String, CaseIterable, Sendable {
     case serverCompression = "openvpn: ended, the server demands compression"
     case serverTooOld = "openvpn: ended, the server is too old"
     case invalidNetworkSettings = "openvpn: ended, the network settings are not valid"
+    /// The range is left in the private channel: it is text of the server.
+    case unreadableExclusion = "openvpn: ended, an excluded range could not be read"
     case settingsChanged = "openvpn: ended, the network settings changed"
     case endedByServer = "openvpn: ended by the server"
     case handshake = "openvpn: ended, the handshake failed"

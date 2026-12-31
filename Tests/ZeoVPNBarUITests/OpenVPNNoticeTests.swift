@@ -12,6 +12,17 @@ import VPNCore
 struct OpenVPNNoticeTests {
     private let attempt = AttemptID()
 
+    /// The server's words are shown as text, cleaned and cut.
+    @Test func anExclusionThatCannotBeReadIsNamed() {
+        let copy = FailureCopy(.exclusionUnreadable(range: "a.example.com\u{202E}\n255.255.255.0"))
+        #expect(copy.explanation.contains("a.example.com") && copy.explanation.contains("outside the VPN"))
+        #expect(!copy.explanation.contains("\u{202E}") && !copy.explanation.contains("\n"))
+        #expect(copy.nextStep?.contains("address") == true)
+        #expect(FailureCopy(.exclusionUnreadable(range: String(repeating: "a", count: 600))).explanation.count < 300)
+        for range in [nil, "", "\u{202E}"] { #expect(!FailureCopy(.exclusionUnreadable(range: range)).explanation.contains("“")) }
+        #expect(!RuntimeText.failure(.exclusionUnreadable(range: "a.example.com")).contains("a.example.com"))
+    }
+
     private func details(_ notes: [OpenVPNNote], attempt: AttemptID? = nil) throws -> RuntimeConnectionDetails {
         var value = RuntimeConnectionDetails(attemptID: attempt ?? self.attempt)
         value.diagnostics = try notes.map { try #require(EngineDiagnosticLine(rawValue: $0.rawValue)) }

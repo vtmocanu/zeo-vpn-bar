@@ -15,7 +15,7 @@ final class Client: @unchecked Sendable {
     private var events: [OpenVPNConnectionEvent] = []
     private var end: OpenVPNConnectionEnd?
 
-    init(_ keys: TestKeys, _ server: TestServer, tcp: Bool = false, stopFirst: Bool = false,
+    init(_ keys: TestKeys, _ server: TestServer, tcp: Bool = false, host: String? = nil, stopFirst: Bool = false,
          change: (inout OpenVPNStart) throws -> Void = { _ in },
          during: @escaping @Sendable (OpenVPNConnectionEvent) -> Void = { _ in }) throws {
         var ends: [Int32] = [-1, -1]
@@ -27,7 +27,7 @@ final class Client: @unchecked Sendable {
         try change(&start)
         let box = Box()
         connection = try #require(OpenVPNConnection(
-            gateway: gateway, allowsCBC: start.allowsCBC, allowsCompression: start.compression?.needsConsent == true, tunnel: otherEnd,
+            gateway: gateway, host: host, allowsCBC: start.allowsCBC, allowsCompression: start.compression?.needsConsent == true, tunnel: otherEnd,
             onEvent: { event in
                 box.client?.add(event)
                 during(event)
@@ -266,11 +266,40 @@ final class ConnectionTests {
     @Test func theOldServerIsRefusedWithoutTheUsersYes() throws {
         let server = try TestServer(keys, options: Self.oldServer)
         defer { server.stop() }
+        // With the yes the same server carries packets.
+        func withTheYes(_ start: inout OpenVPNStart) {
+            start.cipher = .aes128CBC
+            start.allowsCBC = true
+            start.compression = .lzo
+        }
+        let old = try Client(keys, server, change: withTheYes)
+        defer { old.finish() }
+        let other = try Client(keys, server, change: withTheYes)
+        defer { other.finish() }
+        try exchange(old, other)
+
         let client = try Client(keys, server)
         defer { client.finish() }
+        guard let (report, protection) = client.waitForConnection() else {
+            let end = client.waitForEnd()
+            #expect(end == .noCommonCipher || end == .compression)
+            return
+        }
         // Nothing tells this client the server's cipher, so it may believe that
-        // it is connected. It must not carry a packet, and never with AES-CBC.
-        if let (_, protection) = client.waitForConnection() { #expect(!protection.cipher.isCBC) }
+        // it is connected. No packet gets through to it or from it.
+        #expect(!protection.cipher.isCBC)
+        let its = try #require(report.metadata.ipv4?.address.rawValue)
+        let olds = try #require(old.waitForConnection()?.0.metadata.ipv4?.address.rawValue)
+        let payload = [UInt8](repeating: 0x3C, count: 600)
+        let toIt = packet(from: olds, to: its, payload: payload), fromIt = packet(from: its, to: olds, payload: payload)
+        for _ in 0..<5 {
+            old.send(toIt)
+            #expect(client.receive() != toIt)
+            client.send(fromIt)
+            #expect(old.receive() != fromIt)
+        }
+        // The old connection still works, so the server was there all the time.
+        try exchange(old, other)
     }
 
     @Test(arguments: [
@@ -429,15 +458,29 @@ final class ConnectionTests {
     @Test func aSilentServerEndsTheRunLongBeforeTheTimeLimit() throws {
         let server = try TestServer(keys)
         server.stop()
+        // The port stays open and says nothing. A closed one would refuse at
+        // once, and no time limit would be needed.
+        let silent = socket(AF_INET, SOCK_DGRAM, 0)
+        defer { close(silent) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = INADDR_LOOPBACK.bigEndian
+        address.sin_port = server.port.bigEndian
+        let isBound = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(silent, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 }
+        }
+        try #require(isBound)
         let clock = ContinuousClock.now
         let client = try Client(keys, server) {
             $0.connectTimeoutSeconds = 60
             $0.answerTimeoutSeconds = 1
         }
         defer { client.finish() }
-        let end = client.waitForEnd()
-        #expect(end == .noAnswer || end == .unreachable)
+        #expect(client.waitForEnd() == .noAnswer)
         #expect(ContinuousClock.now - clock < .seconds(20))
+        // The client did ask.
+        var buffer = [UInt8](repeating: 0, count: 2_048)
+        #expect(recv(silent, &buffer, buffer.count, MSG_DONTWAIT) > 0)
     }
 
     @Test(arguments: [false, true])
@@ -447,7 +490,36 @@ final class ConnectionTests {
         defer { copenvpn_free(session) }
         if stops { copenvpn_stop(session) }
         var options = copenvpn_options()
-        #expect(copenvpn_run(session, &options) == (stops ? COPENVPN_END_STOPPED : COPENVPN_END_INVALID_CONFIGURATION))
+        #expect(copenvpn_prepare(session, &options) && !copenvpn_prepare(session, &options))
+        #expect(copenvpn_run(session) == (stops ? COPENVPN_END_STOPPED : COPENVPN_END_INVALID_CONFIGURATION))
+    }
+
+    @Test func aRunNeedsWhatItIsPreparedWith() throws {
+        var callbacks = copenvpn_callbacks()
+        let session = try #require(copenvpn_create(&callbacks))
+        defer { copenvpn_free(session) }
+        #expect(copenvpn_run(session) == COPENVPN_END_OTHER)
+    }
+
+    /// With the server's own log line for each: the library repeats the words
+    /// that the server sent.
+    @Test(arguments: [
+        ("a.invalid 255.255.255.255 vpn_gateway", true, nil), ("a.invalid 255.255.255.255 net_gateway", true, "a.invalid"),
+        ("a.invalid 255.255.255.255 net_gateway", false, nil), ("VPN.example.com 255.255.255.255 net_gateway", true, nil),
+    ] as [(String, Bool, String?)])
+    func aRouteWithANameIsLeftOutOrEndsTheConnection(route: String, hasOtherRoute: Bool, range: String?) throws {
+        let server = try TestServer(keys, options: ["push \"route \(route)\""] + (hasOtherRoute ? ["push \"route 203.0.113.0 255.255.255.0\""] : []))
+        defer { server.stop() }
+        let client = try Client(keys, server, host: "vpn.example.com")
+        defer { client.finish() }
+        if let range {
+            #expect(client.waitForEnd() == .unreadableExclusion)
+            #expect(client.connection.unreadableExclusion == range && client.networkReports == 0)
+        } else {
+            let report = try #require(client.waitForConnection()?.0)
+            #expect(report.unreadableRoutes == 1)
+            #expect(report.metadata.ipv4SplitInclude.count == (hasOtherRoute ? 2 : 1))
+        }
     }
 
     @Test func aSecondRunDoesNothing() throws {
@@ -641,18 +713,34 @@ final class ConnectionTests {
         #expect(report.metadata.overflow == .splitDNSDomains)
     }
 
-    @Test func noDescriptorIsLeftOpen() throws {
-        let server = try TestServer(keys)
-        defer { server.stop() }
-        func openDescriptors() -> Int { (0..<Int32(1_024)).count { fcntl($0, F_GETFD) != -1 } }
-        func once() throws {
-            let client = try Client(keys, server)
-            #expect(client.waitForConnection() != nil)
-            client.finish()
+    /// In a process of its own: other suites open descriptors meanwhile.
+    @Test func noDescriptorIsLeftOpen() async {
+        await #expect(processExitsWith: .success) {
+            let keys = try TestKeys()
+            defer { keys.remove() }
+            let server = try TestServer(keys)
+            defer { server.stop() }
+            // The lowest count of half a second: a connection's thread gives up
+            // the last ones a moment after its end.
+            func openDescriptors() -> Int {
+                (0..<25).map { _ in
+                    usleep(20_000)
+                    return (0..<Int32(1_024)).count { fcntl($0, F_GETFD) != -1 }
+                }.min() ?? 0
+            }
+            func once() throws {
+                let client = try Client(keys, server)
+                defer { client.finish() }
+                try #require(client.waitForConnection() != nil)
+            }
+            try once()
+            let before = openDescriptors()
+            for _ in 0..<3 { try once() }
+            // The count sees one that is left open.
+            let one = open("/dev/null", O_RDONLY | O_CLOEXEC)
+            try #require(one >= 0 && openDescriptors() > before)
+            close(one)
+            try #require(openDescriptors() <= before)
         }
-        try once()
-        let before = openDescriptors()
-        for _ in 0..<3 { try once() }
-        #expect(openDescriptors() <= before)
     }
 }

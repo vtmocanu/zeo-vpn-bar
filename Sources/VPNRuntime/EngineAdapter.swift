@@ -123,6 +123,9 @@ public enum EngineEventKind: Equatable, Sendable {
     /// to this yes of the user.
     case namesAnswerReported(NamesAnswerID)
     #endif
+    /// The server wants a range outside the VPN that could not be read. In its
+    /// own words, untrusted, or nil when they are not known.
+    case exclusionUnreadable(range: String?)
     case failed(EngineFailureReason)
 }
 
@@ -160,10 +163,14 @@ public enum EngineProfileReadiness: Equatable, Sendable {
 public struct EngineSignIn: Equatable, Sendable {
     public let slots: [CredentialSlotDescriptor]
     public let binding: CredentialBinding
+    /// The OpenVPN import that the questions are from. A saved value can stay
+    /// good for the next import; what is entered for this one cannot.
+    public let importID: OpenVPNImportID?
 
-    public init(slots: [CredentialSlotDescriptor], binding: CredentialBinding) {
+    public init(slots: [CredentialSlotDescriptor], binding: CredentialBinding, importID: OpenVPNImportID? = nil) {
         self.slots = slots
         self.binding = binding
+        self.importID = importID
     }
 }
 

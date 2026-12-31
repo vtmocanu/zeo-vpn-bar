@@ -285,6 +285,16 @@ struct RunnerStagingTests {
         }
     }
 
+    /// In a build without OpenVPN, too: the recovery at the start still ends
+    /// what a build that had it left. Nothing is staged or removed here.
+    @Test(arguments: RunnerKind.allCases)
+    func everyBuildRecognisesTheStagedRunnersOfBothKinds(kind: RunnerKind) throws {
+        let environment = EngineEnvironment.production()
+        let path = RunnerStager.productionDirectory(for: kind) + "/" + kind.identifier + ".00000000000000a1"
+        #expect(environment.isStagedRunnerPath(path))
+        #expect(!environment.isStagedRunnerPath(path + "/other") && !environment.isStagedRunnerPath("/tmp/" + kind.identifier + ".00000000000000a1"))
+    }
+
     /// Each stager names, recognizes and removes only the files of its own
     /// kind, even in one folder.
     @Test

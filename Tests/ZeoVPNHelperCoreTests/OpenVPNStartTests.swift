@@ -137,9 +137,9 @@ private struct StartFixture {
     var gateway = fixtureGateway
     var harness: EngineHarness { engines.harness }
 
-    /// `check` runs before the real check of a descriptor.
+    /// `check` runs before the real check of a descriptor, `checked` after it.
     init(
-        before check: @escaping @Sendable () -> Void = {}, onNow: (@Sendable () -> Void)? = nil,
+        before check: @escaping @Sendable () -> Void = {}, after checked: @escaping @Sendable () -> Void = {}, onNow: (@Sendable () -> Void)? = nil,
         configure: ((inout EngineEnvironment, TestClock) -> Void)? = nil
     ) throws {
         let scheduler = scheduler, clock = clock
@@ -152,17 +152,20 @@ private struct StartFixture {
                 return clock.now
             }
         })
-        router = try Self.connection(engines, before: check)
+        router = try Self.connection(engines, before: check, after: checked)
         lease = try engines.lease(profileA, 1)
     }
 
     /// One more connection to the same helper.
-    static func connection(_ engines: EngineFixture, before check: @escaping @Sendable () -> Void = {}) throws -> HelperRequestRouter {
+    static func connection(
+        _ engines: EngineFixture, before check: @escaping @Sendable () -> Void = {}, after checked: @escaping @Sendable () -> Void = {}
+    ) throws -> HelperRequestRouter {
         let router = HelperRequestRouter(
             healthProvider: FoundationHealthProvider(), coordinator: engines.coordinator, engineSupervisor: engines.supervisor,
             protocolVersions: [1, 2, version],
             checkChannel: { handle in
                 check()
+                defer { checked() }
                 return RunnerChannelEnd(taking: handle)
             })
         try negotiate(router)
@@ -284,7 +287,13 @@ struct OpenVPNStartTests {
     @Test
     func anAppThatIsGoneStartsNothing() async throws {
         let fixture = try StartFixture()
-        let answers = try fixture.start(Ends())
+        var ends: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
+        let runner = FileHandle(fileDescriptor: ends[1], closeOnDealloc: true)
+        // Before the start, whose check runs on a thread of its own.
+        close(ends[0])
+        let answers = Answers()
+        fixture.router.handle(try startFrame(fixture.lease, attempt(1), gateway: fixture.gateway), channel: runner) { answers.add($0, $1) }
         #expect(await eventually { answers.count == 1 })
         #expect(answers.code == .invalidArgument)
     }
@@ -415,19 +424,27 @@ struct OpenVPNStartTests {
     /// Between the end of a check and the answer to its start.
     @Test
     func thePlaceIsTakenUntilTheStartIsDecided() async throws {
-        let gate = Gate()
-        let fixture = try StartFixture(before: { gate.wait() })
+        let gate = Gate(), isChecked = DispatchSemaphore(value: 0)
+        let fixture = try StartFixture(before: { gate.wait() }, after: { isChecked.signal() })
         let ends = try Ends(), good = try Ends()
         let answers = try fixture.start(ends)
         #expect(await eventually { gate.hasWaiter })
         let other = try StartFixture.connection(fixture.engines)
-        let early = Answers()
-        try fixture.router.lock.withLock {
-            gate.release()
-            // The worker comes back from the check and waits for this lock.
-            Thread.sleep(forTimeInterval: 0.2)
-            other.handle(try startFrame(fixture.lease, attempt(2)), channel: good.runner) { early.add($0, $1) }
+        let early = Answers(), router = fixture.router, frame = try startFrame(fixture.lease, attempt(2))
+        // On a thread of its own, because it waits.
+        let wasChecked = await withCheckedContinuation { continuation in
+            Thread.detachNewThread {
+                continuation.resume(returning: router.lock.withLock {
+                    gate.release()
+                    // The check is over, and its start can only be decided
+                    // under this lock.
+                    let wasChecked = isChecked.wait(timeout: .now() + 20) == .success
+                    other.handle(frame, channel: good.runner) { early.add($0, $1) }
+                    return wasChecked
+                })
+            }
         }
+        #expect(wasChecked)
         #expect(early.count == 1 && early.code == .conflict)
         #expect(await eventually { answers.count == 1 })
         #expect(answers.number != nil)
@@ -797,7 +814,8 @@ struct OpenVPNStartConnectionTests {
         proxy.perform(try startFrame(fixture.lease, attempt(1)), channel: ends.runner) { started.add($0, $1) }
         #expect(await eventually(timeout: .seconds(50)) { started.count == 1 && health.count == 1 })
         #expect(started.number?.count == 32)
-        #expect(health.code == nil)
+        guard case .success(let value) = try health.body() else { Issue.record("no health"); return }
+        _ = try ResultPayloadDecoders.decodeHealth(value)
         #expect(await eventually(timeout: .seconds(50)) { fixture.harness.processes.launches.count == 1 })
         // The app closes its own copy after the answer; the helper has none.
         try ends.runner.close()

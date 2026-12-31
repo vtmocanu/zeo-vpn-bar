@@ -47,6 +47,9 @@ extension EngineEnvironment {
             channels: SocketTunnelChannels(),
             scheduler: ThreadEngineScheduler()
         )
+        // In every build, also one without OpenVPN: after a way back from a
+        // build that has it, the recovery at the start ends a left-over runner
+        // of that build and empties its folder.
         environment.openVPNStaging = stager(.openVPN)
         environment.interfacePresence = POSIXInterfacePresenceObserver()
         environment.networkServices = SystemNetworkServiceReader()

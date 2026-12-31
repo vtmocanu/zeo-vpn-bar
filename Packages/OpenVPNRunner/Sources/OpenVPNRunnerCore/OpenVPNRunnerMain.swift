@@ -74,7 +74,7 @@ public enum OpenVPNRunnerMain {
         let request = try OpenVPNStart(message, address: start.gatewayAddress)
         let voice = Voice(socket: socket, brake: brake)
         guard let connection = OpenVPNConnection(
-            gateway: start.gatewayAddress, allowsCBC: request.allowsCBC, allowsCompression: request.compression?.needsConsent == true,
+            gateway: start.gatewayAddress, host: start.server.host, allowsCBC: request.allowsCBC, allowsCompression: request.compression?.needsConsent == true,
             tunnel: tunnel, onEvent: voice.say) else { return .other }
         brake.attach(connection)
         defer { brake.detach() }
@@ -83,6 +83,10 @@ public enum OpenVPNRunnerMain {
         // fails, the app says that it cannot show the question.
         if end == .challenge, let question = connection.takeQuestion() {
             try? OpenVPNChannel.leave(question: question, on: channel, until: .now + .seconds(5))
+        }
+        // Too, and the app then says it without the server's words.
+        if end == .unreadableExclusion, let range = connection.unreadableExclusion {
+            try? OpenVPNChannel.leave(range: range, on: channel, until: .now + .seconds(5))
         }
         return end
     }
@@ -277,7 +281,7 @@ extension OpenVPNConnectionEnd {
         case .serverCertificate: .pinMismatch
         case .unreachable, .noAnswer, .serverLost: .gatewayUnreachable
         case .clientCertificate, .signInRejected, .signInNeeded, .challenge: .sessionRejected
-        case .invalidNetworkSettings: .invalidMetadata
+        case .invalidNetworkSettings, .unreadableExclusion: .invalidMetadata
         case .settingsChanged: .ipChangedOnReconnect
         case .stopped, .invalidConfiguration, .keyPassphrase, .noCommonCipher, .compression, .serverTooOld, .endedByServer, .handshake, .other: .engineExited
         }
@@ -300,6 +304,7 @@ extension OpenVPNConnectionEnd {
         case .compression: .serverCompression
         case .serverTooOld: .serverTooOld
         case .invalidNetworkSettings: .invalidNetworkSettings
+        case .unreadableExclusion: .unreadableExclusion
         case .settingsChanged: .settingsChanged
         case .endedByServer: .endedByServer
         case .handshake: .handshake
@@ -310,7 +315,8 @@ extension OpenVPNConnectionEnd {
 
 extension OpenVPNStart {
     /// `address` is the helper's, never the app's. The message has one server.
-    init(_ message: borrowing OpenVPNStartMessage, address: IPAddressLiteral) throws {
+    /// The message's own copies of the secrets are gone when it returns.
+    init(_ message: consuming OpenVPNStartMessage, address: IPAddressLiteral) throws {
         let settings = message.record.settings, server = settings.servers[0]
         self.init(address: address, port: server.endpoint.port, transport: server.transport, trust: settings.trust)
         clientCertificate = settings.clientCertificate

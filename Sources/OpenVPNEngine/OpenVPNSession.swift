@@ -29,6 +29,7 @@ actor OpenVPNSession: EngineSession {
         let address: IPAddressLiteral
         let trust: OpenVPNTrustDigest
         let binding: CredentialBinding
+        let importID: OpenVPNImportID
         /// A question can only follow a password.
         let hasPassword: Bool
     }
@@ -125,7 +126,7 @@ actor OpenVPNSession: EngineSession {
 
     /// Returns early, without an error, when the attempt is being stopped.
     private func connect(_ credentials: borrowing AttemptCredentials) async throws {
-        let record = try await usableRecord(credentials.binding)
+        let record = try await usableRecord(credentials.binding, credentials.importID)
         guard let trust = OpenVPNTrustDigest(record.settings.trust) else { throw Failure(reason: .importUnusable) }
         let servers = record.settings.servers
         turns = ServerTurns(record.settings.shufflesServers ? shuffle(servers) : servers)
@@ -133,7 +134,7 @@ actor OpenVPNSession: EngineSession {
             guard !isStopping else { return }
             throw Failure(reason: .gatewayUnreachable)
         }
-        let target = Target(server: server, address: address, trust: trust, binding: credentials.binding,
+        let target = Target(server: server, address: address, trust: trust, binding: credentials.binding, importID: record.importID,
             hasPassword: record.settings.asksForPassword)
         self.target = target
         signIn.password = try Self.entry(OpenVPNAdapter.password, record.settings.asksForPassword, credentials)
@@ -177,8 +178,9 @@ actor OpenVPNSession: EngineSession {
         guard let (server, address) = await nextServer() else { return fail(reason) }
         startEnded = false
         do {
-            let record = try await usableRecord(target.binding)
-            let next = Target(server: server, address: address, trust: target.trust, binding: target.binding, hasPassword: target.hasPassword)
+            let record = try await usableRecord(target.binding, target.importID)
+            let next = Target(server: server, address: address, trust: target.trust, binding: target.binding, importID: target.importID,
+                hasPassword: target.hasPassword)
             self.target = next
             prepareNextStart()
             try await launch(record, next)
@@ -255,11 +257,13 @@ actor OpenVPNSession: EngineSession {
         }
     }
 
-    /// The settings of the import, if the profile still has its servers and
-    /// they are the settings that the attempt began with. A new import can come
-    /// while the user is asked, and its server must not get the answer.
-    private func usableRecord(_ binding: CredentialBinding) async throws -> OpenVPNRecord {
-        guard case .ready(let record)? = try? await profiles.openVPNRecord(for: profile.id),
+    /// The settings of the import, if it is the one that the attempt began with
+    /// and the profile still has its servers. A new import can come while the
+    /// user is asked. It can ask something else and have another key, also for
+    /// the same server, so it gets no answer. The binding sees another user
+    /// name in the same import.
+    private func usableRecord(_ binding: CredentialBinding, _ importID: OpenVPNImportID?) async throws -> OpenVPNRecord {
+        guard case .ready(let record)? = try? await profiles.openVPNRecord(for: profile.id), record.importID == importID,
               record.settings.endpoints == profile.endpoints, CredentialBinding(openVPNSignIn: record.settings) == binding else { throw Failure(reason: .importUnusable) }
         return record
     }
@@ -400,7 +404,7 @@ actor OpenVPNSession: EngineSession {
     /// The same server, address and settings, and no password.
     private func connectWithTheAnswer() async throws {
         guard !isStopping, let target else { return }
-        let record = try await usableRecord(target.binding)
+        let record = try await usableRecord(target.binding, target.importID)
         guard !isStopping else { return }
         prepareNextStart()
         try await launch(record, target)
@@ -507,6 +511,8 @@ actor OpenVPNSession: EngineSession {
             case .exited where !wasUp && Self.isQuestion(status):
                 // Nobody is asked while something of the runner may be left.
                 return status.cleanupComplete ? await ask() : fail(.engineExited)
+            case .exited where Self.hasUnreadableExclusion(status):
+                return fail(.exclusionUnreadable(range: await channel?.unreadableRange(within: .seconds(5))))
             // It asked before, so it has got the sign-in.
             case .exited where !wasUp && questions > 0 && Self.hadNoAnswer(status): return fail(.serverLost)
             case .exited where !wasUp && status.cleanupComplete && Self.hadNoAnswer(status):
@@ -531,6 +537,10 @@ actor OpenVPNSession: EngineSession {
 
     private static func isQuestion(_ status: EngineStatusResult) -> Bool {
         status.exitReason == .sessionRejected && note(status) == .challenge
+    }
+
+    private static func hasUnreadableExclusion(_ status: EngineStatusResult) -> Bool {
+        status.exitReason == .invalidMetadata && note(status) == .unreadableExclusion
     }
 
     /// The runner says so only when nothing at all came back.

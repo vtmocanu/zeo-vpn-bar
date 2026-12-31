@@ -89,6 +89,13 @@ public struct DNSApprovalResult: Equatable, Sendable {
         }
     }
 
+    /// For a client without OpenVPN, which can read only pins and would
+    /// refuse the whole answer. It has no use for the rest.
+    public var pinsOnly: DNSApprovalResult {
+        func isRead(_ gateways: ProfileGateways) -> Bool { gateways.keys.allSatisfy(\.isPin) }
+        return DNSApprovalResult(approvals: approvals.filter { isRead($0.gateways) }, proposal: proposal.flatMap { isRead($0.gateways) ? $0 : nil })
+    }
+
     /// One for each set of names and DNS servers.
     public static let maximumApprovals = 8
 

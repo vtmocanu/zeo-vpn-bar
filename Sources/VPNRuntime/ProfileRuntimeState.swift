@@ -66,6 +66,8 @@ public enum RuntimeFailureCause: Equatable, Sendable {
     case noCommonCipher
     case serverTooOld
     case serverCompression
+    /// The range in the server's own words, which are untrusted text.
+    case exclusionUnreadable(range: String?)
     #if ZEOVPN_ROUTE_SLICE
     case networkApplyFailed
     /// The helper refused the engine start: another routed engine is active.

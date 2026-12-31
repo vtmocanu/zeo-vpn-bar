@@ -20,8 +20,8 @@ final class SignInTests {
         username: "user.a",
         password: "SCRV1:" + Data("first password".utf8).base64EncodedString() + ":" + Data("123456".utf8).base64EncodedString())
 
-    private func client(_ server: TestServer, code: String? = nil, _ change: (inout OpenVPNStart) throws -> Void = { _ in }) throws -> Client {
-        try Client(keys, server) { start in
+    private func client(_ server: TestServer, code: String? = nil, tcp: Bool = false, _ change: (inout OpenVPNStart) throws -> Void = { _ in }) throws -> Client {
+        try Client(keys, server, tcp: tcp) { start in
             start.username = "user.a"
             start.password = SecretBytes(copying: Array("first password".utf8))
             if let code { start.code = SecretBytes(copying: Array(code.utf8)) }
@@ -197,16 +197,19 @@ final class SignInTests {
     /// The server never answers the first sign-in, and the connection starts
     /// over before there was a tunnel.
     @Test func aRetryBeforeTheFirstConnectionDoesNotSendTheCodeAgain() throws {
-        let server = try TestServer(keys, options: ["explicit-exit-notify 1"], signIn: { _ in .wait })
+        // Over TCP the client sees the restart at the closed connection. Over
+        // UDP it does not at this stage, and its time would end first.
+        let server = try TestServer(keys, tcp: true, signIn: { _ in .wait })
         defer { server.stop() }
-        let client = try client(server, code: "123456")
+        let client = try client(server, code: "123456", tcp: true) { $0.connectTimeoutSeconds = 30 }
         defer { client.finish() }
         let deadline = ContinuousClock.now + .seconds(20)
         while server.desk?.requests.isEmpty == true, ContinuousClock.now < deadline { usleep(20_000) }
         server.restart()
-        // Whether the library notices the restart or its own time ends.
-        let end = client.waitForEnd()
-        #expect(end == .signInNeeded || end == .handshake)
+        // The library says so only in a second negotiation, when it would have
+        // to send the sign-in. The server's log has both.
+        #expect(client.waitForEnd() == .signInNeeded)
+        #expect(server.logText.components(separatedBy: "TLS: Initial packet from").count - 1 == 2)
         #expect(server.desk?.requests == [Self.withCode])
     }
 

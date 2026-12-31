@@ -62,10 +62,29 @@ public enum OpenVPNChannel {
         from descriptor: Int32, until deadline: ContinuousClock.Instant
     ) throws(OpenVPNChannelError) -> SecretBytes {
         let limit = Limit(deadline: deadline)
-        let count = try receive(4, from: descriptor, within: limit).reduce(0) { $0 << 8 | Int($1) }
+        let count = try receiveCount(from: descriptor, within: limit)
         guard count <= OpenVPNQuestion.maximumBytes else { throw .tooLarge }
         guard let cookie = try receiveSecret(count, from: descriptor, within: limit) else { throw .malformed }
         return cookie
+    }
+
+    /// Of a range that a server wants outside the VPN.
+    public static let maximumRangeBytes = 600
+
+    /// The range that a runner could not read, in the server's words. To be
+    /// cleaned before it is shown. Throws `closed` when there is none.
+    public static func receiveRange(
+        from descriptor: Int32, until deadline: ContinuousClock.Instant
+    ) throws(OpenVPNChannelError) -> String {
+        let limit = Limit(deadline: deadline)
+        let count = try receiveCount(from: descriptor, within: limit)
+        guard count <= maximumRangeBytes else { throw .tooLarge }
+        guard count > 0 else { throw .malformed }
+        return String(decoding: try receive(count, from: descriptor, within: limit), as: UTF8.self)
+    }
+
+    private static func receiveCount(from descriptor: Int32, within limit: Limit) throws(OpenVPNChannelError) -> Int {
+        try receive(4, from: descriptor, within: limit).reduce(0) { $0 << 8 | Int($1) }
     }
 
     // MARK: The runner's half
@@ -94,6 +113,16 @@ public enum OpenVPNChannel {
             do throws(OpenVPNChannelError) { try send(bytes, to: descriptor, within: limit) } catch { failure = error }
         }
         if let failure { throw failure }
+    }
+
+    /// As the question: the app reads it when this runner has ended.
+    public static func leave(
+        range: String, on descriptor: Int32, until deadline: ContinuousClock.Instant
+    ) throws(OpenVPNChannelError) {
+        let bytes = Array(range.utf8)
+        guard (1...maximumRangeBytes).contains(bytes.count) else { throw .notSendable }
+        let limit = Limit(deadline: deadline)
+        try send(UInt32(bytes.count).bytes + bytes, to: descriptor, within: limit)
     }
 
     /// Reads exactly the announced bytes and checks all of them. It does not

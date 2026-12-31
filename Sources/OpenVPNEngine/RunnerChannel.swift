@@ -71,6 +71,15 @@ extension RunnerChannel {
         }
     }
 
+    /// The range that a runner has named before it ended. Nil when there is none.
+    func unreadableRange(within limit: Duration) async -> String? {
+        await withCheckedContinuation { continuation in
+            Thread.detachNewThread { [self] in
+                continuation.resume(returning: try? OpenVPNChannel.receiveRange(from: descriptor, until: .now + limit))
+            }
+        }
+    }
+
     private func readQuestion(until deadline: ContinuousClock.Instant) -> QuestionHolder? {
         guard let cookie = try? OpenVPNChannel.receiveQuestion(from: descriptor, until: deadline) else { return nil }
         guard let question = OpenVPNQuestion(cookie) else { return nil }
