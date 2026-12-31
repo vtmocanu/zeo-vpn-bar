@@ -166,6 +166,11 @@ struct TunnelCheckTests {
         #expect(await runner.run(named).skip == .localNetwork)
         #expect(await runner.run(refused).skip == .localNetwork)
         #expect(tunnel.questions.count == 2 && tunnel.connection.attemptCount == 0)
+        // A check that only asks connects to nothing, so an answer from there is a result.
+        let asking = try Self.query()
+        await runner.use([inside, outside, resolver, named, refused, asking])
+        #expect(try CheckRunnerTests.finished(await runner.run(asking)).observation == found)
+        #expect(tunnel.connection.attemptCount == 0)
         // The first address behind the range is not in it.
         #expect(try CheckRunnerTests.finished(await runner.run(outside)).observation == .connected(address("198.51.100.16")))
         // Without the network the same check runs.

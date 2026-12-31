@@ -189,7 +189,7 @@ A check with a schedule runs once after the VPN connects, and then on its schedu
 - the VPN is not connected, or its tunnel is not ready, for example while it reconnects;
 - this version of the app sends no traffic through a VPN. That is so in every normal build today;
 - the VPN has no route to the address;
-- the address, the resolver's address or one of the addresses found for the name is in a local network that Zeo left out of the VPN. Other programs may reach the local network there and not the VPN, so neither a pass nor a failure would be true for them;
+- the address, the resolver's address or, when the check connects to a name, one of the addresses found for it is in a local network that Zeo left out of the VPN. Other programs may reach the local network there and not the VPN, so neither a pass nor a failure would be true for them;
 - the address is an IPv6 address.
 
 What a result does not say:

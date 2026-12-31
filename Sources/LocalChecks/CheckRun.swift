@@ -133,6 +133,8 @@ enum CheckRun {
         }
     }
 
+    /// Only the resolver's address counts here: what it answers is true whatever
+    /// way leads to the addresses in the answer. ``connect`` looks at those.
     private static func ask(
         _ resolver: IPAddressLiteral, for name: DNSDomain, _ check: CheckDefinition, _ sockets: any CheckSockets,
         _ isLeftOut: @Sendable (IPAddressLiteral) -> Bool
