@@ -24,8 +24,8 @@ public actor OpenVPNProfiles {
     }
 
     public enum Failure: Error, Equatable, Sendable {
-        /// Another import is being saved, or another copy of Zeo removes
-        /// leftovers.
+        /// Another import is being saved, here or by another copy of Zeo, or
+        /// that copy removes leftovers.
         case busy
         /// Nothing was saved.
         case notSaved
@@ -52,7 +52,8 @@ public actor OpenVPNProfiles {
     /// Saves an import as a new profile. The profile comes last, so that it is
     /// never there without its settings and keys.
     public func add(_ imported: consuming ImportedOpenVPN, name: String) async throws -> VPNProfile {
-        guard !isSaving, presence.announceForImport() else { throw Failure.busy }
+        guard !isSaving, presence.beginImport() else { throw Failure.busy }
+        defer { presence.endImport() }
         guard Self.hasItsKeys(imported) else { throw Failure.notSaved }
         isSaving = true
         defer { isSaving = false }
@@ -77,11 +78,12 @@ public actor OpenVPNProfiles {
 
     /// Replaces the import of a stored profile. Until the settings file is
     /// replaced the old one is in use, afterwards the new one. An error other
-    /// than ``Failure/unknown`` means that the old one stays in use, that another
-    /// copy of Zeo saved a later one, or that the profile was deleted meanwhile. A key is
-    /// removed only when it is certain which import the file names from now on.
+    /// than ``Failure/unknown`` means that the old one stays in use, or that
+    /// the profile was deleted meanwhile. A key is removed only when it is
+    /// certain which import the file names from now on.
     public func replace(_ id: ProfileID, with imported: consuming ImportedOpenVPN) async throws {
-        guard !isSaving, presence.announceForImport() else { throw Failure.busy }
+        guard !isSaving, presence.beginImport() else { throw Failure.busy }
+        defer { presence.endImport() }
         guard Self.hasItsKeys(imported) else { throw Failure.notSaved }
         isSaving = true
         defer { isSaving = false }
@@ -104,31 +106,15 @@ public actor OpenVPNProfiles {
             case .unreadable?, .newerVersion?, nil: throw Failure.unknown
             }
         }
-        // Another copy may be replacing the same import, with keys that are not
-        // in use yet; then the old ones go at a later start. One that has ended
-        // since may have done so: what the file names now decides.
-        if presence.beginAlone() {
-            if case .ready(let found)? = try? await profiles.durableOpenVPNRecord(for: id), found.importID == record.importID {
-                await removeOtherKeys(than: record.importID, for: id)
-            }
-            presence.endAlone()
-        }
-        if await laterImport(than: record.importID, for: id) != nil {
-            throw await removeKeys(of: record.importID, for: id) ? Failure.notSaved : .leftBehind
-        }
+        await removeOtherKeys(than: record.importID, for: id)
         do {
             try await profiles.publishOpenVPNProfile(id, newName: nil, endpoints: record.settings.endpoints)
-            // Replaced in the moment before: the servers follow the import in use.
-            if let later = await laterImport(than: record.importID, for: id) {
-                _ = try? await profiles.publishOpenVPNProfile(id, newName: nil, endpoints: later.settings.endpoints)
-                throw await removeKeys(of: record.importID, for: id) ? Failure.notSaved : .leftBehind
-            }
-        } catch let failure as Failure {
-            throw failure
         } catch ProfileStoreError.profileNotFound, ProfileStoreError.profileDeletionPending {
             // Deleted meanwhile. The new settings and keys go only once it is
             // certain that the profile stays deleted. Until then they are the
             // import in use, and the next start finds out.
+            guard presence.beginAlone() else { throw Failure.unknown }
+            defer { presence.endAlone() }
             guard (try? await profiles.leftoverOpenVPNProfiles())?.contains(id) == true else { throw Failure.unknown }
             throw await remove(id) ? Failure.notSaved : .leftBehind
         } catch {
@@ -136,15 +122,10 @@ public actor OpenVPNProfiles {
         }
     }
 
-    /// The import that another copy of Zeo saved over this one, if any.
-    private func laterImport(than importID: OpenVPNImportID, for id: ProfileID) async -> OpenVPNRecord? {
-        guard case .ready(let found)? = try? await profiles.durableOpenVPNRecord(for: id), found.importID != importID else { return nil }
-        return found
-    }
-
     /// Gives the profile the servers of its import again.
     public func useImportedServers(_ id: ProfileID) async throws {
-        guard !isSaving, presence.announceForImport() else { throw Failure.busy }
+        guard !isSaving, presence.beginImport() else { throw Failure.busy }
+        defer { presence.endImport() }
         // A new import in between would get the servers of the old one.
         isSaving = true
         defer { isSaving = false }

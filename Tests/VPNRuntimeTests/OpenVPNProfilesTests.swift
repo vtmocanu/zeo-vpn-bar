@@ -541,7 +541,7 @@ import VPNCore
         try await store.removeCleanupEntry(profileID: id)
         let keys = rig.keychain.itemCount
         var other: OpenVPNPresence? = OpenVPNPresence(paths: rig.paths)
-        #expect(other?.announceForImport() == true)
+        #expect(other?.announceForChange() == true)
         try await openVPN.removeLeftovers()
         #expect(rig.settingsFiles == [id.rawValue])
         #expect(keys > 0 && rig.keychain.itemCount == keys)
@@ -570,24 +570,6 @@ import VPNCore
         try await openVPN.replace(id, with: imported("b.example.com", key: "second"))
     }
 
-    /// Another copy replaces the same import: its keys are stored, its settings
-    /// not yet.
-    @Test func aSecondImportKeepsTheKeysOfTheOneInAnotherCopy() async throws {
-        let rig = try Rig()
-        let (_, openVPN) = try await rig.start()
-        let id = try await openVPN.add(imported("a.example.com"), name: "Work VPN").id
-        let keys = rig.keychain.itemCount
-        var other: OpenVPNPresence? = OpenVPNPresence(paths: rig.paths)
-        #expect(other?.announceForImport() == true)
-        try await openVPN.replace(id, with: imported("b.example.com", key: "second"))
-        // Neither the old keys nor another copy's are taken away now.
-        #expect(rig.keychain.itemCount == keys * 2)
-        other = nil
-        try await openVPN.removeLeftovers()
-        #expect(rig.keychain.itemCount == keys)
-        guard case .complete = try await openVPN.status(of: id) else { Issue.record("not complete"); return }
-    }
-
     /// The first look at the lock file fails, and another copy changes the
     /// profiles meanwhile: the VPNs stay usable, but the old list is not written.
     @Test func aListReadWithoutTheLockIsNotWrittenOverANewerOne() async throws {
@@ -614,26 +596,30 @@ import VPNCore
         try await late.deleteProfile(id: id, cleanupSteps: [])
     }
 
-    /// Another copy replaces the import and ends, after this one's settings were
-    /// written and before it removes the old keys.
-    @Test func aLaterImportStaysWhole() async throws {
+    /// Only one copy at a time imports, so keys, settings and servers of two
+    /// imports never mix. The one refused has changed nothing.
+    @Test func noImportStartsWhileAnotherCopyImports() async throws {
         let rig = try Rig()
         let (_, openVPN) = try await rig.start()
         let id = try await openVPN.add(imported("a.example.com"), name: "Work VPN").id
-        let settings = rig.paths.openVPNFile(id)
-        try await openVPN.replace(id, with: imported("c.example.com", key: "third"))
-        let later = try Data(contentsOf: settings), kept = rig.keychain.storedAccounts
-        let writer = AtomicFileWriter { phase in
-            // The other copy's settings come right after the ones written here.
-            if phase == .directorySync, FileManager.default.contents(atPath: settings.path) != later { try later.write(to: settings) }
-        }
-        let first = ProfileStore(paths: rig.paths, migrators: [], writer: writer, presence: rig.presence)
-        try await first.load()
-        let mine = OpenVPNProfiles(profiles: first, credentials: CredentialStore(backend: rig.keychain), presence: rig.presence)
-        await #expect(throws: OpenVPNProfiles.Failure.notSaved) { try await mine.replace(id, with: imported("b.example.com", key: "second")) }
-        #expect(Set(rig.keychain.storedAccounts) == Set(kept))
-        guard case .complete(let record) = try await rig.start().openVPN.status(of: id) else { Issue.record("not complete"); return }
-        #expect(record.settings.endpoints.map(\.host) == ["c.example.com"])
+        let accounts = rig.keychain.storedAccounts, settings = try Data(contentsOf: rig.paths.openVPNFile(id))
+        let file = try Data(contentsOf: rig.paths.profilesFile)
+        let other = OpenVPNPresence(paths: rig.paths)
+        try #require(other.beginImport())
+        await #expect(throws: OpenVPNProfiles.Failure.busy) { try await openVPN.replace(id, with: imported("b.example.com", key: "second")) }
+        await #expect(throws: OpenVPNProfiles.Failure.busy) { try await openVPN.add(imported("b.example.com"), name: "Other VPN") }
+        await #expect(throws: OpenVPNProfiles.Failure.busy) { try await openVPN.useImportedServers(id) }
+        #expect(rig.keychain.storedAccounts == accounts)
+        #expect(try Data(contentsOf: rig.paths.openVPNFile(id)) == settings)
+        #expect(try Data(contentsOf: rig.paths.profilesFile) == file)
+        other.endImport()
+        // The other copy still runs, and the old keys go at once all the same.
+        try await openVPN.replace(id, with: imported("b.example.com", key: "second"))
+        #expect(rig.keychain.itemCount == accounts.count)
+        guard case .complete = try await openVPN.status(of: id) else { Issue.record("not complete"); return }
+        // An import that fails lets go as well.
+        await #expect(throws: (any Error).self) { try await openVPN.replace(ProfileID(), with: imported("b.example.com")) }
+        #expect(other.beginImport())
     }
 
     /// A crash left the record of a deletion. A copy that read the profiles
@@ -664,7 +650,7 @@ import VPNCore
     @Test func aRefusedCleanUpKeepsTheLock() throws {
         let rig = try Rig()
         let second = OpenVPNPresence(paths: rig.paths)
-        #expect(rig.presence.announceForImport() && second.announceForImport())
+        #expect(rig.presence.announceForChange() && second.announceForChange())
         #expect(!rig.presence.beginAlone())
         #expect(!second.beginAlone())
     }

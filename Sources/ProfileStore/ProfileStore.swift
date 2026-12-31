@@ -1019,7 +1019,7 @@ public actor ProfileStore {
     func requireWritable() throws {
         guard let presence, !isReadUnderLock || presence.isLost else { return }
         guard !presence.isLost else { throw ProfileStoreError.profilesFileChanged }
-        guard presence.announceForImport() else { throw ProfileStoreError.ioFailure(code: EWOULDBLOCK) }
+        guard presence.announceForChange() else { throw ProfileStoreError.ioFailure(code: EWOULDBLOCK) }
         let isFirst = try catalog == ProfileCatalog() && readProfilesFile() == .missing
         guard isFirst || isProfilesFileCurrent() else { throw ProfileStoreError.profilesFileChanged }
         isReadUnderLock = true

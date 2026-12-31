@@ -10,6 +10,9 @@ import Foundation
 /// that it read earlier. The system lets go of a lock when its program ends,
 /// however it ends. A version of Zeo without this lock, or a person who replaces
 /// a file, is not seen.
+///
+/// A second file lets only one copy at a time save an import, from its keys to
+/// the servers in the profile, so two imports never mix.
 public final class OpenVPNPresence: @unchecked Sendable {
     enum Answer: Equatable {
         case announced
@@ -25,10 +28,14 @@ public final class OpenVPNPresence: @unchecked Sendable {
     private var file: Int32 = -1
     private var isHeld = false
     private var wasLost = false
+    private var importFile: Int32 = -1
 
     public init(paths: ProfileStorePaths) { self.paths = paths }
 
-    deinit { if file >= 0 { close(file) } }
+    deinit {
+        if file >= 0 { close(file) }
+        if importFile >= 0 { close(importFile) }
+    }
 
     /// The lock was held and is gone, so what was read may be out of date.
     var isLost: Bool { lock.withLock { wasLost } }
@@ -38,9 +45,34 @@ public final class OpenVPNPresence: @unchecked Sendable {
     }
 
     /// Before a change, which needs the folder anyway.
-    public func announceForImport() -> Bool {
+    func announceForChange() -> Bool {
         guard (try? POSIXFile.ensureDirectory(paths.storeDirectory)) != nil else { return false }
         return announce() == .announced
+    }
+
+    /// False while another copy imports or removes keys. After true, call
+    /// ``endImport()``.
+    public func beginImport() -> Bool {
+        guard announceForChange() else { return false }
+        return lock.withLock {
+            guard importFile < 0 else { return false }
+            let found = Self.openLock(paths.openVPNImportLockFile)
+            guard found >= 0 else { return false }
+            guard flock(found, LOCK_EX | LOCK_NB) == 0 else {
+                close(found)
+                return false
+            }
+            importFile = found
+            return true
+        }
+    }
+
+    public func endImport() {
+        lock.withLock {
+            guard importFile >= 0 else { return }
+            close(importFile)
+            importFile = -1
+        }
     }
 
     /// True when no other copy runs. None can announce itself then until
@@ -62,16 +94,18 @@ public final class OpenVPNPresence: @unchecked Sendable {
     }
 
     private func hold(_ kind: Int32) -> Answer {
-        if file < 0 {
-            file = paths.openVPNLockFile.withUnsafeFileSystemRepresentation { path in
-                guard let path else { return -1 }
-                return open(path, O_CREAT | O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
-            }
-        }
+        if file < 0 { file = Self.openLock(paths.openVPNLockFile) }
         guard file >= 0 else { return .unavailable }
         guard flock(file, kind | LOCK_NB) == 0 else { return errno == EWOULDBLOCK ? .busy : .unavailable }
         isHeld = true
         return .announced
+    }
+
+    private static func openLock(_ url: URL) -> Int32 {
+        url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return -1 }
+            return open(path, O_CREAT | O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
+        }
     }
 }
 

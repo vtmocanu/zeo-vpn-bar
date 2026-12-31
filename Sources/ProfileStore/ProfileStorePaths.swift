@@ -77,6 +77,10 @@ public struct ProfileStorePaths: Sendable {
         storeDirectory.appendingPathComponent("openvpn.lock", isDirectory: false)
     }
 
+    var openVPNImportLockFile: URL {
+        storeDirectory.appendingPathComponent("openvpn-import.lock", isDirectory: false)
+    }
+
     func openVPNFile(_ profile: ProfileID) -> URL {
         openVPNDirectory.appendingPathComponent(profile.rawValue, isDirectory: false)
     }
