@@ -881,7 +881,7 @@ extension NetworkOwnership.Table {
             let exposed = LocalNetworkCollision.exposed(withheld: lease.withheld, inside: Set(additions.map(\.prefix)),
                                                         localNetworks: networks, table: facts.routes)
             let blocked = additions.filter { route in
-                networks.contains { $0.prefix.contains(route.prefix) } || exposed.contains(where: route.prefix.contains)
+                networks.contains { facts.snapshot.yields($0.prefix) && $0.prefix.contains(route.prefix) } || exposed.contains(where: route.prefix.contains)
             }
             // Planned again without them, once: a protection that only they
             // need must not be written either.

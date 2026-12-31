@@ -710,7 +710,6 @@ private final class DNSFixture: @unchecked Sendable {
         let offset = clockOffset, onNow = self.onNow, wallOffset = self.wallOffset
         fixture = try EngineFixture(configure: { environment in
             if let routeCheckInterval { environment.routeCheckInterval = routeCheckInterval }
-            environment.localNetworkYields = { $0.length >= 16 }
             environment.now = {
                 onNow.value?()
                 return ContinuousClock.now + offset.value
@@ -1093,6 +1092,21 @@ struct RouteSliceScopedDNSTests {
         #expect(await eventually { routes.operations.filter { $0 == .routes }.count >= dumps + 6 })
         #expect(deleted.value == 0 && routes.rows == before && rig.store.keys == keys && rig.table.rows == guards)
         #expect(rig.status(lease)?.engineState == .up && rig.status(lease)?.network?.dns == .configured)
+        _ = rig.fixture.stop(lease, profileA, attempt(1))
+        #expect(await eventually { (try? rig.fixture.journalEngine(lease)) == .some(nil) })
+    }
+
+    @Test("connected inside a local network of another kind: the VPN has its route, and its DNS server is used")
+    func otherLocalNetworkAtConnect() async throws {
+        let rig = try DNSFixture(routeCheckInterval: .milliseconds(100))
+        try rig.activate()
+        let routes = rig.fixture.harness.routes, snapshot = rig.fixture.harness.snapshot, wide = prefix("198.0.0.0/8")
+        routes.place(KernelRoute(prefix: wide, gateway: .link(index: 5), interfaceIndex: 5, flags: UInt32(RTF_UP)))
+        snapshot.lock.withLock { snapshot.lans = [wide] }
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        #expect(rig.status(lease)?.engineState == .up && !rig.store.keys.isEmpty)
+        #expect(routes.rows.contains { $0.prefix == prefix("198.51.100.0/25") && $0.interfaceIndex != 5 })
         _ = rig.fixture.stop(lease, profileA, attempt(1))
         #expect(await eventually { (try? rig.fixture.journalEngine(lease)) == .some(nil) })
     }

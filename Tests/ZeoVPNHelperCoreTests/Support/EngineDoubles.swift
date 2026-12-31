@@ -760,7 +760,10 @@ final class FakeNetworkSnapshot: NetworkSnapshotReader, @unchecked Sendable {
     var resolvers: [IPAddressLiteral]? = []
     var onRead: (@Sendable (Int) -> Void)?
     private(set) var reads = 0
-    func localNetworks() -> [IPPrefix]? {
+    /// Documentation ranges stand for private ones.
+    var yielding: @Sendable (IPPrefix) -> Bool = { $0.length >= 16 }
+    func yields(_ network: IPPrefix) -> Bool { lock.withLock { yielding }(network) }
+    func attachedSubnets() -> [IPPrefix]? {
         let (count, hook, value) = lock.withLock { reads += 1; return (reads, onRead, lans) }
         hook?(count)
         return value

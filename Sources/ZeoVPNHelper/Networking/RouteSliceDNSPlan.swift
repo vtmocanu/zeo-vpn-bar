@@ -28,7 +28,8 @@ enum RouteSliceDNSPlan {
         /// The plan keeps this address on the physical path.
         case protected
         /// A foreign route more specific than a default route, or a foreign
-        /// route at the key the tunnel route would need, covers it.
+        /// route at the key the tunnel route would need, covers it, or it is
+        /// this Mac's router.
         case routedElsewhere
         /// No tunnel route covers it and the best foreign route is not one
         /// usable default (none, down, reject, ambiguous or unusable hop).
@@ -165,6 +166,8 @@ enum RouteSliceDNSPlan {
         var capacity = input.remainingRouteCapacity
         for server in local.candidates {
             if server == metadata.gatewayAddress { skipped.append(.init(server: server, reason: .gateway)); continue }
+            // This Mac's router: no host route may take it into the tunnel.
+            if foreign.contains(where: { $0.prefix.length == 0 && $0.nextHop == .address(server) }) { skipped.append(.init(server: server, reason: .routedElsewhere)); continue }
             if hosts.contains(server) { skipped.append(.init(server: server, reason: .helperHost)); continue }
             if protected.contains(server) { skipped.append(.init(server: server, reason: .protected)); continue }
             let selected: ProtectedRouteModel.Route?

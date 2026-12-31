@@ -126,7 +126,7 @@ struct RouteReportDisplay: Equatable, Sendable {
         case .excluded: "excluded by the gateway"
         case .localNetwork: "overlaps a local network"
         case .familyUnavailable: "no tunnel address of this family"
-        case .unprotectable: "would capture the gateway or a resolver"
+        case .unprotectable: "would capture the gateway, a resolver or this Mac's router"
         case .overCap: "over the route limit"
         case .foreignRoute: "another route already holds it"
         case .ownedByOtherProfile: "used by another profile"

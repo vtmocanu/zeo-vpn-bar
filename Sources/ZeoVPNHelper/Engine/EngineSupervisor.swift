@@ -1054,13 +1054,13 @@ final class EngineSupervisor: @unchecked Sendable {
             func look(_ localNetworks: [LocalNetwork]?, deletes: Bool = true) -> RouteStanding? {
                 let settlement = table.settleLocalNetworks(
                     leaseID: engine.leaseID, attemptID: engine.attemptID,
-                    localNetworks: localNetworks, yields: environment.localNetworkYields, deletes: deletes, table: routes)
+                    localNetworks: localNetworks, yields: snapshot.yields, deletes: deletes, table: routes)
                 if let settlement { engine.recordLocalNetworks(settlement) }
                 restorable = settlement?.restorable ?? []
                 guard let owned = table.splitRoutes(leaseID: engine.leaseID, attemptID: engine.attemptID),
                       let lease = table.lease(engine.leaseID) else { return nil }
                 let leftOut = LeftOutRoutes(ranges: lease.leftOutRoutes, tunnelIndex: lease.tunnelIndex, hosts: lease.hosts)
-                return (settlement ?? .init()).standing(owned, leftOut: leftOut, table: routes)
+                return (settlement ?? .init()).standing(owned, leftOut: leftOut, tunnels: table.tunnelIndices, table: routes)
             }
             let localNetworks = snapshot.attachedNetworks()
             guard var standing = look(localNetworks) else { return }
@@ -1583,10 +1583,11 @@ final class EngineSupervisor: @unchecked Sendable {
         guard Self.mayAuthorize(ledger.fixtureActivation(now: wall(), probe: probe), pilotAtStart)
         else { return .skipped(pilotAtStart == .notArmed ? nil : .approvalUnreadable) }
         guard let v4 = try? environment.routes.routes(of: .ipv4), let v6 = try? environment.routes.routes(of: .ipv6),
-              let lans = environment.networkSnapshot.localNetworks(), let resolvers = environment.networkSnapshot.systemResolvers(),
+              let subnets = environment.networkSnapshot.attachedSubnets(), let resolvers = environment.networkSnapshot.systemResolvers(),
               let localAddresses = environment.addresses.assignedAddresses(excluding: nil),
               let loopback = environment.interfacePresence.index(of: "lo0")
         else { return .skipped(nil) }
+        let yields = environment.networkSnapshot.yields, lans = subnets.filter(yields)
         let ownProtected = report.plan.protections.compactMap { IPAddressLiteral(rawValue: $0.destination) } + report.plan.reusedHostRoutes
         guard let pushedPlan = try? RouteSliceDNSPlan.make(.init(
                   metadata: metadata, leftOutRoutes: engine.leftOutRoutes, tunnelIndex: tunnelIndex, tunnelRoutes: report.installed, protectedAddresses: ownProtected,
@@ -1630,16 +1631,16 @@ final class EngineSupervisor: @unchecked Sendable {
             mayPin ? .init(tunnelIndex: tunnelIndex, tunnelRoutes: report.installed, installedPins: installedPins,
                                           remainingCapacity: Self.dnsRouteCapacity(report) - plan.pinnedRoutes.count) : nil
         }
-        func facts(lans: [IPPrefix], addresses: [IPAddressLiteral], resolvers: [IPAddressLiteral], rows: [KernelRoute],
+        func facts(subnets: [IPPrefix], addresses: [IPAddressLiteral], resolvers: [IPAddressLiteral], rows: [KernelRoute],
                    pins: [RouteRequest] = []) -> ResolverGuardPlan.Facts { .init(
-            declaredUnused: bound?.unusedPartners ?? [], localNetworks: lans, localAddresses: addresses,
+            declaredUnused: bound?.unusedPartners ?? [], localNetworks: subnets.filter(yields), attachedSubnets: subnets, localAddresses: addresses,
             gateway: metadata.gatewayAddress, systemResolvers: resolvers,
             protectedAddresses: ledger.allProtectionRoutes().compactMap { IPAddressLiteral(rawValue: $0.destination) },
             helperTunnelHosts: helperHosts, otherLeaseServers: others.flatMap(\.authorization.subject.servers),
             otherLeaseGuards: others.flatMap { $0.plannedGuards.map(\.prefix) } + ledger.dnsGuardPrefixes(excludingLease: leaseID),
             kernelRoutes: rows, carrier: carrier(installed: pins)) }
         let planned = ResolverGuardPlan.make(servers: plan.servers, loopbackIndex: loopback,
-                                             facts: facts(lans: lans, addresses: Array(localAddresses), resolvers: resolvers, rows: v4))
+                                             facts: facts(subnets: subnets, addresses: Array(localAddresses), resolvers: resolvers, rows: v4))
         guard case .ready(let guards, let partnerPins) = planned else {
             guard mayPin, case .held(.skipped(let skips)) = planned,
                   skips.contains(where: { [.partnerRoutedElsewhere, .partnerInUse].contains($0.reason) }) else { return .skipped(nil) }
@@ -1704,10 +1705,10 @@ final class EngineSupervisor: @unchecked Sendable {
         }
         // The host may have changed since the plan: the guards must still be
         // the ones a fresh read allows.
-        guard let lansNow = environment.networkSnapshot.localNetworks(), let resolversNow = environment.networkSnapshot.systemResolvers(),
+        guard let subnetsNow = environment.networkSnapshot.attachedSubnets(), let resolversNow = environment.networkSnapshot.systemResolvers(),
               let addressesNow = environment.addresses.assignedAddresses(excluding: nil), let rowsNow = try? table.routes(of: .ipv4),
               ResolverGuardPlan.make(servers: plan.servers, loopbackIndex: loopback,
-                                     facts: facts(lans: lansNow, addresses: Array(addressesNow), resolvers: resolversNow, rows: rowsNow,
+                                     facts: facts(subnets: subnetsNow, addresses: Array(addressesNow), resolvers: resolversNow, rows: rowsNow,
                                                    pins: partnerPins)) == planned
         else { return end(.failed) }
         var hostRoutesLost = false

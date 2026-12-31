@@ -59,6 +59,8 @@ struct RouteOverlapPlanTests {
     func planned(_ item: RouteOverlapPlanCase) throws {
         var network = F.Network()
         network.lans = item.lans.map(F.prefix)
+        // An attached network has its own route, also the router's way.
+        if !item.lans.isEmpty { network.baseRows.append(F.lanV4) }
         let plan = try network.connect(a, item.push, cap: item.cap)
         let metadata = try F.metadata(a, item.push)
         let report = try wire(metadata, plan, leftOut: item.push.leftOut)

@@ -14,7 +14,7 @@ enum LocalNetworkCollision {
         routes.filter { owned in localNetworks.contains { $0.contains(owned.route.prefix) } }
     }
 
-    /// Which local networks may take a range from a connected VPN: private
+    /// Which local networks may take a range from a VPN: private
     /// ones of an ordinary size. A network chooses its own addresses, so a
     /// hostile one could otherwise claim any range of the VPN, or all of
     /// them at once. The IPv4 limit still holds the usual home and office
@@ -179,10 +179,10 @@ extension NetworkOwnership.Table {
             for prefix in withheld { settlement.ranges[prefix] = .unreachable }
             return settlement
         }
-        // A range no local network holds goes back at the second such look,
+        // A range no ordinary local network holds goes back at the second such look,
         // but not a wider one around a local network without its own route.
         var vacated: Set<IPPrefix> = []
-        let held = withheld.filter { prefix in localNetworks.contains { $0.prefix.contains(prefix) } }
+        let held = withheld.filter { prefix in ordinary.contains { $0.prefix.contains(prefix) } }
         let exposed = LocalNetworkCollision.exposed(withheld: held, inside: withheld, localNetworks: localNetworks, table: table)
         for prefix in withheld {
             if held.contains(prefix) {
@@ -257,8 +257,8 @@ struct LocalNetworkSettlement: Equatable, Sendable {
     /// The attempt's other routes are judged as always, so a proven loss
     /// stays one. An open delete may be the helper's own doing: it makes the
     /// check unreadable at most, and a second one in a row ends the attempt.
-    func standing(_ owned: [RouteRequest], leftOut: LeftOutRoutes, table: any RouteTable) -> RouteStanding {
-        let standing = RouteStanding.check(owned.filter { !open.contains($0) }, leftOut: leftOut, table: table)
+    func standing(_ owned: [RouteRequest], leftOut: LeftOutRoutes, tunnels: Set<UInt32>, table: any RouteTable) -> RouteStanding {
+        let standing = RouteStanding.check(owned.filter { !open.contains($0) }, leftOut: leftOut, tunnels: tunnels, table: table)
         return standing == .standing && !open.isEmpty ? .unreadable : standing
     }
 }

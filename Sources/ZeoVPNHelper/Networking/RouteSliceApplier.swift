@@ -6,20 +6,32 @@ import VPNCore
 /// System facts the route plan needs besides the routing table. Nil is an
 /// unknown read, distinct from a known empty one.
 protocol NetworkSnapshotReader: Sendable {
-    func localNetworks() -> [IPPrefix]?
+    /// Every attached network. Plans ask `localNetworks` instead.
+    func attachedSubnets() -> [IPPrefix]?
+    /// Whether a local network may take a range from a VPN, at the connect
+    /// and while connected.
+    func yields(_ network: IPPrefix) -> Bool
     /// The same networks, each with the interface that has the address.
     func attachedNetworks() -> [LocalNetwork]?
     func systemResolvers() -> [IPAddressLiteral]?
 }
 
+extension NetworkSnapshotReader {
+    func yields(_ network: IPPrefix) -> Bool { LocalNetworkCollision.isOrdinary(network) }
+
+    /// The attached networks that may take a range. The others are left out
+    /// here, so no plan and no DNS check can give way to them.
+    func localNetworks() -> [IPPrefix]? { attachedSubnets()?.filter(yields) }
+}
+
 struct SystemNetworkSnapshotReader: NetworkSnapshotReader {
-    func localNetworks() -> [IPPrefix]? { try? LocalNetworks.subnets(LocalNetworks.readRecords()) }
+    func attachedSubnets() -> [IPPrefix]? { try? LocalNetworks.subnets(LocalNetworks.readRecords()) }
     func attachedNetworks() -> [LocalNetwork]? { try? LocalNetworks.attached(LocalNetworks.readRecords()) { if_nametoindex($0) } }
     func systemResolvers() -> [IPAddressLiteral]? { try? SystemResolvers.read() }
 }
 
 struct UnknownNetworkSnapshotReader: NetworkSnapshotReader {
-    func localNetworks() -> [IPPrefix]? { nil }
+    func attachedSubnets() -> [IPPrefix]? { nil }
     func attachedNetworks() -> [LocalNetwork]? { nil }
     func systemResolvers() -> [IPAddressLiteral]? { nil }
 }

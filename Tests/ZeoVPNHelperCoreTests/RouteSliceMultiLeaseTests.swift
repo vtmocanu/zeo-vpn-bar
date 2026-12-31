@@ -77,8 +77,6 @@ private final class MultiLeaseRig {
         fixture = try EngineFixture(repointsEnabled: repointsEnabled, publicationProbe: { probe.run() },
                                     configure: {
                                         if let routeCheckInterval { $0.routeCheckInterval = routeCheckInterval }
-                                        // Documentation ranges stand for private ones.
-                                        $0.localNetworkYields = { $0.length >= 16 }
                                     })
         fixture.harness.snapshot.resolvers = resolvers.map(address)
         try fixture.harness.routes.add(defaultRoute)
@@ -966,6 +964,49 @@ struct LocalNetworkArrivalTests {
         #expect(await eventually { reasons(rig, a).isEmpty })
     }
 
+    @Test("the same at the connect: the VPN gets its route inside a local network of another kind, and the collision is reported")
+    func notOrdinaryAtConnect() async throws {
+        let rig = try rig(), a = try rig.member(1, profileA)
+        rig.routes.place(connected("198.0.0.0/8"))
+        set(rig, lans: ["198.0.0.0/8"])
+        try await rig.connect(a, v4: [lan, "203.0.113.128/25"])
+        #expect(rig.status(a)?.engineState == .up && rig.status(a)?.network?.installedRouteCount == 2)
+        #expect(rig.routes.rows.contains(RouteTableDouble.row(for: try rig.link(lan, a))))
+        #expect(await eventually { reasons(rig, a) == [lan: .localNetworkKept] })
+        #expect(await checks(rig))
+        #expect(rig.deletes.isEmpty && rig.status(a)?.engineState == .up)
+    }
+
+    @Test("a local network of another kind with exactly the VPN's range keeps it: the system has one route for it, and the report says so")
+    func notOrdinarySameRange() async throws {
+        let rig = try rig(), a = try rig.member(1, profileA)
+        rig.fixture.harness.snapshot.lock.withLock { rig.fixture.harness.snapshot.yielding = { _ in false } }
+        let theirs = connected(lan)
+        rig.routes.place(theirs)
+        set(rig, lans: [lan])
+        try await rig.connect(a, v4: [lan, "203.0.113.128/25"])
+        #expect(await checks(rig))
+        #expect(rig.status(a)?.engineState == .up && rig.status(a)?.network?.installedRouteCount == 1)
+        #expect(reasons(rig, a) == [lan: .foreignRoute])
+        #expect(rig.routes.rows.contains(theirs) && rig.deletes.isEmpty)
+    }
+
+    @Test("a range left to an ordinary local network goes back to the VPN when only a local network of another kind holds it")
+    func ordinaryReplacedByAnother() async throws {
+        let rig = try rig(), a = try rig.member(1, profileA)
+        rig.routes.place(connected(lan))
+        set(rig, lans: [lan])
+        try await rig.connect(a, v4: ["198.51.100.0/25", "203.0.113.128/25"])
+        #expect(await eventually { reasons(rig, a) == ["198.51.100.0/25": .localNetwork] })
+        rig.routes.drop(connected(lan))
+        rig.routes.place(connected("198.0.0.0/8"))
+        set(rig, lans: ["198.0.0.0/8"])
+        #expect(await eventually { rig.status(a)?.network?.installedRouteCount == 2 })
+        #expect(await eventually { reasons(rig, a) == ["198.51.100.0/25": .localNetworkKept] })
+        #expect(rig.routes.rows.contains(RouteTableDouble.row(for: try rig.link("198.51.100.0/25", a))))
+        #expect(rig.status(a)?.engineState == .up && rig.deletes.isEmpty)
+    }
+
     @Test("only private networks of an ordinary size may take a range")
     func ordinary() throws {
         // From bytes: private addresses are not written into the repository.
@@ -980,6 +1021,17 @@ struct LocalNetworkArrivalTests {
                                 ([100, 64], 16), ([0xfd, 1], 48), ([0x20, 1], 64)] as [([UInt8], Int)] {
             #expect(try !judge(bytes, length), "\(bytes)/\(length)")
         }
+        // The system's reader has the same rule for plans, checks and DNS.
+        let ordinary = try RoutePrefixArithmetic.prefix(bytes: [10, 1, 2, 0], length: 24, family: .ipv4)
+        let wide = try RoutePrefixArithmetic.prefix(bytes: [10, 0, 0, 0], length: 8, family: .ipv4)
+        let reader = SystemNetworkSnapshotReader()
+        #expect(reader.yields(ordinary) && !reader.yields(wide) && !reader.yields(prefix(lan)))
+        let snapshot = FakeNetworkSnapshot()
+        snapshot.yielding = reader.yields
+        snapshot.lans = [wide, ordinary, prefix(lan)]
+        #expect(snapshot.localNetworks() == [ordinary] && snapshot.attachedSubnets()?.count == 3)
+        snapshot.lans = nil
+        #expect(snapshot.localNetworks() == nil)
     }
 
     @Test("a wider route of the same VPN stays its own, and a takeover beside a route taken out still works")
@@ -1257,6 +1309,27 @@ struct RouteStandingTests {
         rig.routes.failures[.routes] = .timedOut
         #expect(await eventually { rig.status(a)?.exitReason == .networkApplyFailed })
         #expect(rig.status(a)?.network?.failure == .routesUnverified)
+    }
+
+    @Test("the Mac's router loses its own route after the connect: only the VPN whose route covers it ends")
+    func routerCaptured() async throws {
+        func row(_ text: String) -> KernelRoute {
+            KernelRoute(prefix: prefix(text), gateway: .link(index: 4), interfaceIndex: 4, flags: UInt32(RTF_UP))
+        }
+        let rig = try MultiLeaseRig(routeCheckInterval: interval), host = row("192.0.2.1/32")
+        rig.routes.place(row("192.0.0.0/8"))
+        rig.routes.place(host)
+        let a = try rig.member(1, profileA), b = try rig.member(2, profileB)
+        try await rig.connect(a, v4: ["192.0.0.0/16", "203.0.113.128/25"])
+        try await rig.connect(b, v4: ["198.51.100.0/25"])
+        #expect(rig.status(a)?.network?.installedRouteCount == 2 && rig.status(b)?.engineState == .up)
+        let dumps = rig.routes.operations.filter { $0 == .routes }.count
+        #expect(await eventually { rig.routes.operations.filter { $0 == .routes }.count >= dumps + 12 })
+        #expect(rig.status(a)?.engineState == .up, "the host route proves the way")
+        rig.routes.drop(host)
+        #expect(await eventually { rig.status(a)?.exitReason == .networkApplyFailed })
+        #expect(rig.status(a)?.network?.failure == .routesUnverified && rig.status(b)?.engineState == .up)
+        #expect(await eventually { !rig.routes.rows.contains { $0.prefix == prefix("192.0.0.0/16") } })
     }
 
     @Test("counting: a loss at once, unreadable twice in a row, and a readable check or a reconnect starts over")
