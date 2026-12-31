@@ -938,6 +938,26 @@ struct RouteSliceScopedDNSTests {
         #expect(rig.store.keys.isEmpty && rig.table.installs == 0)
     }
 
+    @Test("one of two own DNS servers loses its route while connected: the whole entry goes, the VPN stays up", arguments: ["198.51.100.53", "198.51.100.61"])
+    func ownServerLost(lost: String) async throws {
+        let rig = try DNSFixture(), both = ["198.51.100.53", "198.51.100.61"]
+        // What macOS lists has both servers too.
+        let dump = rig.directory.appendingPathComponent("dump"), one = "nameserver[0] : 198.51.100.53\n"
+        let text = try String(contentsOf: dump, encoding: .utf8)
+        #expect(text.contains(one))
+        try text.replacingOccurrences(of: one, with: one + "  nameserver[1] : 198.51.100.61\n").write(to: dump, atomically: false, encoding: .utf8)
+        try rig.grant(servers: both)
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed, servers: both)
+        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        let entry = try ResolverEntry(servers: both.map(address), matchDomains: [DNSDomain(rawValue: "corp.test")!], interfaceName: nil)
+        #expect(try rig.store.value(#require(rig.store.keys.first)) == .entry(entry))
+        try rig.fixture.harness.routes.delete(.init(prefix: prefix(lost + "/32"), gateway: .link(index: 9), interfaceIndex: 9, scoped: false))
+        rig.clockOffset.set(DNSDriver.revalidationInterval + .seconds(1))
+        #expect(await eventually { rig.status(lease)?.network?.dns == .failed })
+        #expect(rig.status(lease)?.network?.dnsDiagnosis?.failure == .routeLost)
+        #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty && rig.status(lease)?.engineState == .up)
+    }
+
     @Test("an added name macOS does not list for the approved servers: never configured, everything withdrawn")
     func pilotAddedNameNotRendered() async throws {
         let rig = try DNSFixture()

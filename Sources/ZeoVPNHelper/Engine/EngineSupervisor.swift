@@ -1607,9 +1607,8 @@ final class EngineSupervisor: @unchecked Sendable {
                   remainingRouteCapacity: Self.dnsRouteCapacity(report)))
         else { return .skipped(nil) }
         // The approval names the servers in use, so a list of the user's is
-        // used whole or not at all: no part of it passes for the whole. (Without
-        // a usable name the plan holds no server, whatever the servers are.)
-        guard engine.ownDNSServers.isEmpty || pushedPlan.matchDomains.isEmpty && pushedPlan.profileDomains.isEmpty
+        // used whole or not at all: no part of it passes for the whole.
+        guard engine.ownDNSServers.isEmpty
                 || Set(pushedPlan.servers) == Set(engine.ownDNSServers) && pushedPlan.serverRoutes.isEmpty
         else { return .skipped(.ownServerUnusable) }
         // Only servers this attempt's routes already carry: a host route over
