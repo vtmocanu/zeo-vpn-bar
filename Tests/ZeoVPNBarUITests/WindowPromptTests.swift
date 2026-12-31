@@ -192,6 +192,58 @@ struct WindowPromptTests {
         #expect(await h.awaitState(a.id) { $0.promptedSlots == Array(FakeEngineAdapter.allSlots.dropFirst()) })
     }
 
+    private enum Cursor: CaseIterable { case inTheSentField, inAnotherField, outside }
+
+    @Test("the cursor starts in the first field and moves on only when its own field was sent", arguments: Cursor.allCases)
+    private func cursor(_ cursor: Cursor) async throws {
+        let a = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [a])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        await h.model.connect(a.id)
+        #expect(await h.awaitState(a.id) { $0.promptedSlots == FakeEngineAdapter.allSlots })
+        let hosting = NSHostingView(rootView: ProfileDetailView(model: h.model, profile: a) {})
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled],
+                              backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        defer { window.close() }
+        func fields() -> [NSSecureTextField] {
+            hosting.layoutSubtreeIfNeeded()
+            return CredentialEntryIdentityTests.secureFields(hosting)
+        }
+        func fieldWithCursor() -> Int? {
+            fields().firstIndex { field in field.currentEditor().map { $0 === window.firstResponder } == true }
+        }
+        let count = FakeEngineAdapter.allSlots.count
+        // With two, staying in a field and moving on would look the same.
+        try #require(count >= 3)
+        #expect(await eventually { fields().count == count && fieldWithCursor() == 0 })
+
+        let last = try #require(fields().last)
+        switch cursor {
+        case .inTheSentField: break
+        case .inAnotherField: #expect(window.makeFirstResponder(last))
+        case .outside: #expect(window.makeFirstResponder(nil))
+        }
+        // The view has to notice the move before the field goes.
+        try await Task.sleep(for: .milliseconds(300))
+        let session = try #require(h.model.promptSessions.compactMap(\.session).first)
+        let displayed = h.model.promptedSlots(a.id)
+        var entry = UIFixtures.loginSentinel
+        await h.model.submitTyped(&entry, for: displayed[0], remember: false, displayed: Set(displayed.map(\.id)),
+                                  from: try #require(session.key), in: session)?.value
+        #expect(await eventually { fields().count == count - 1 })
+        let expected: Int? = switch cursor {
+        case .inTheSentField: 0
+        case .inAnotherField: count - 2
+        case .outside: nil
+        }
+        #expect(await eventually { fieldWithCursor() == expected })
+        // Long enough for a wrong move to show.
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(fieldWithCursor() == expected)
+    }
+
     @Test("a server's question starts in its first empty field, never in a list to choose from")
     func serverQuestion() throws {
         let choice = try #require(GatewayAuthFieldName(rawValue: "choice")), code = try #require(GatewayAuthFieldName(rawValue: "code"))
