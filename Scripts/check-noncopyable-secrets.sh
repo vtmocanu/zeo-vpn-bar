@@ -228,6 +228,7 @@ production_modules=(
     HelperClient
     OpenConnectEngine
     OpenConnectRunnerCore
+    OpenVPNChannel
     OpenVPNImport
     PrivilegedIPC
     PrivilegedIPCCodec

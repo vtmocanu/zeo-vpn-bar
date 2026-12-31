@@ -1,0 +1,88 @@
+import Foundation
+import OpenVPNRecordCoding
+import VPNCore
+
+/// What the app sends to a runner that has greeted it, once: the settings of
+/// one import and its keys. The address, port and transport are not in it. The
+/// runner has them from the helper, and uses no others.
+///
+/// Version 1 has no sign-in. A profile that needs a password, a code or a
+/// passphrase gets no message; those parts come with a new version.
+public struct OpenVPNStartMessage: ~Copyable, Sendable {
+    /// Both keys together, as at the import.
+    static let maximumKeyBytes = 32 * 1_024
+    static let maximumBytes = OpenVPNRecordCoding.maximumBytes + maximumKeyBytes
+
+    /// With exactly one server, the one that this start uses.
+    public let record: OpenVPNRecord
+    public let clientKey: SecretBytes?
+    public let controlKey: SecretBytes?
+
+    /// `server` is the one whose address the helper got. Throws `notSendable`
+    /// when the parts do not belong together, or need a sign-in.
+    public init(
+        _ record: OpenVPNRecord, server: OpenVPNSettings.Server, clientKey: consuming SecretBytes?, controlKey: consuming SecretBytes?
+    ) throws(OpenVPNChannelError) {
+        guard record.settings.servers.contains(server) else { throw .notSendable }
+        var settings = record.settings
+        settings.servers = [server]
+        try self.init(
+            OpenVPNRecord(importID: record.importID, settings: settings, clientKeyNeedsPassphrase: record.clientKeyNeedsPassphrase),
+            clientKey: clientKey, controlKey: controlKey)
+    }
+
+    init(
+        _ record: OpenVPNRecord, clientKey: consuming SecretBytes?, controlKey: consuming SecretBytes?
+    ) throws(OpenVPNChannelError) {
+        let settings = record.settings
+        let sizes = (clientKey.byteCount, controlKey.byteCount)
+        guard settings.servers.count == 1, !record.clientKeyNeedsPassphrase, !settings.asksForPassword, settings.challenge == nil,
+              (settings.clientCertificate != nil) == (sizes.0 > 0), (settings.controlKeyKind != nil) == (sizes.1 > 0),
+              sizes.0 + sizes.1 <= Self.maximumKeyBytes
+        else { throw .notSendable }
+        self.record = record
+        self.clientKey = clientKey
+        self.controlKey = controlKey
+    }
+}
+
+/// The lengths of the parts, which follow in this order.
+struct OpenVPNStartHeader: Equatable {
+    static let byteCount = 16
+
+    let record: Int
+    let clientKey: Int
+    let controlKey: Int
+
+    init(record: Int, clientKey: Int, controlKey: Int) {
+        (self.record, self.clientKey, self.controlKey) = (record, clientKey, controlKey)
+    }
+
+    /// Checks every length and their sum before anything is reserved for them.
+    init(_ bytes: [UInt8]) throws(OpenVPNChannelError) {
+        guard bytes.count == Self.byteCount else { throw .malformed }
+        let words = stride(from: 0, to: Self.byteCount, by: 4).map { start in
+            bytes[start..<start + 4].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+        }
+        guard words[0] == OpenVPNChannel.version else { throw .otherVersion }
+        self.init(record: Int(words[1]), clientKey: Int(words[2]), controlKey: Int(words[3]))
+        guard (1...OpenVPNRecordCoding.maximumBytes).contains(record), clientKey <= OpenVPNStartMessage.maximumKeyBytes,
+              controlKey <= OpenVPNStartMessage.maximumKeyBytes - clientKey else { throw .tooLarge }
+    }
+
+    var bytes: [UInt8] {
+        OpenVPNChannel.version.bytes + [record, clientKey, controlKey].flatMap { UInt32($0).bytes }
+    }
+}
+
+extension Optional where Wrapped == SecretBytes {
+    /// 0 without a secret.
+    var byteCount: Int {
+        borrowing get {
+            switch self {
+            case .none: 0
+            case .some(let secret): secret.count
+            }
+        }
+    }
+}

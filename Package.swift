@@ -16,6 +16,7 @@ let package = Package(
         .library(name: "OpenConnectRunnerCore", targets: ["OpenConnectRunnerCore"]),
         .library(name: "ProfileStore", targets: ["ProfileStore"]),
         .library(name: "OpenVPNImport", targets: ["OpenVPNImport"]),
+        .library(name: "OpenVPNChannel", targets: ["OpenVPNChannel"]),
         .library(name: "CredentialStore", targets: ["CredentialStore"]),
         .library(name: "HelperClient", targets: ["HelperClient"]),
         .library(name: "ZeoVPNHelperCore", targets: ["ZeoVPNHelperCore"]),
@@ -92,6 +93,13 @@ let package = Package(
         // Reads an OpenVPN file into typed settings (PRD #125). It opens no
         // path. Nothing in the app uses it while the engine is switched off.
         .target(name: "OpenVPNImport", dependencies: ["VPNCore"]),
+        // The stored form of an import's settings, for the profile store and
+        // for the channel below.
+        .target(name: "OpenVPNRecordCoding", dependencies: ["VPNCore", "StrictJSON"]),
+        // What the app and the OpenVPN runner say to each other directly, past
+        // the helper: a greeting and one start with the keys.
+        .target(name: "OpenVPNChannel", dependencies: ["VPNCore", "PrivilegedIPC", "OpenVPNRecordCoding"]),
+        .testTarget(name: "OpenVPNChannelTests", dependencies: ["OpenVPNChannel", "OpenVPNRecordCoding", "PrivilegedIPC", "VPNCore"]),
         // The fixture DNS activation record (PRD #4 M3): pure decoding, shared
         // by the helper that reads it and the session broker that writes it.
         .target(name: "FixtureDNSRecord", dependencies: ["VPNCore", "StrictJSON"]),
@@ -163,7 +171,7 @@ let package = Package(
         ),
         .target(
             name: "ProfileStore",
-            dependencies: ["VPNCore", "StrictJSON"]
+            dependencies: ["VPNCore", "StrictJSON", "OpenVPNRecordCoding"]
         ),
         .target(
             name: "CredentialStore",

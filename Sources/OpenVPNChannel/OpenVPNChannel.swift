@@ -1,0 +1,204 @@
+import Darwin
+import Foundation
+import OpenVPNRecordCoding
+import VPNCore
+
+public enum OpenVPNChannelError: Error, Equatable, Sendable {
+    /// The other side is gone, or the message ended too early.
+    case closed
+    case timedOut
+    /// Not the greeting of the runner that the helper started.
+    case wrongGreeting
+    /// The attempt ended while the app waited for the greeting.
+    case notCurrent
+    case notSendable
+    case otherVersion, tooLarge, malformed
+    case ioFailure(errno: Int32)
+}
+
+/// The two halves of the private channel. Everything that is wrong ends it: no
+/// message is sent twice, and none is skipped.
+///
+/// All calls block their thread until they are done or `deadline` has passed.
+/// The descriptor stays the caller's, who closes it after any error.
+public enum OpenVPNChannel {
+    /// Of the greeting and of the start.
+    static let version: UInt32 = 1
+
+    // MARK: The app's half
+
+    /// Waits for the runner's greeting and then sends the start. Nothing is
+    /// sent before the greeting has matched and `isCurrent` has agreed.
+    public static func start(
+        _ message: borrowing OpenVPNStartMessage, on descriptor: Int32, expecting greeting: OpenVPNGreeting,
+        until deadline: ContinuousClock.Instant, isCurrent: () -> Bool
+    ) throws(OpenVPNChannelError) {
+        guard let record = try? OpenVPNRecordCoding.encode(message.record), record.count <= OpenVPNRecordCoding.maximumBytes,
+              OpenVPNRecordCoding.decode(record) == .ready(message.record) else { throw .notSendable }
+        let received = try receive(OpenVPNGreeting.byteCount, from: descriptor, until: deadline)
+        guard greeting.matches(received) else { throw .wrongGreeting }
+        guard isCurrent() else { throw .notCurrent }
+
+        let header = OpenVPNStartHeader(
+            record: record.count, clientKey: message.clientKey.byteCount, controlKey: message.controlKey.byteCount)
+        try send(header.bytes, to: descriptor, until: deadline)
+        try send(Array(record), to: descriptor, until: deadline)
+        try send(message.clientKey, to: descriptor, until: deadline)
+        try send(message.controlKey, to: descriptor, until: deadline)
+    }
+
+    // MARK: The runner's half
+
+    public static func greet(
+        _ greeting: OpenVPNGreeting, on descriptor: Int32, until deadline: ContinuousClock.Instant
+    ) throws(OpenVPNChannelError) {
+        var failure: OpenVPNChannelError?
+        greeting.write { bytes in
+            do throws(OpenVPNChannelError) { try send(bytes, to: descriptor, until: deadline) } catch { failure = error }
+        }
+        if let failure { throw failure }
+    }
+
+    /// Reads exactly the announced bytes and checks all of them. It does not
+    /// wait for the end of the channel, which stays open as long as the app
+    /// wants the connection.
+    public static func receiveStart(
+        from descriptor: Int32, until deadline: ContinuousClock.Instant
+    ) throws(OpenVPNChannelError) -> OpenVPNStartMessage {
+        let header = try OpenVPNStartHeader(receive(OpenVPNStartHeader.byteCount, from: descriptor, until: deadline))
+        let data = Data(try receive(header.record, from: descriptor, until: deadline))
+        guard case .ready(let record) = OpenVPNRecordCoding.decode(data) else { throw .malformed }
+        let clientKey = try receiveSecret(header.clientKey, from: descriptor, until: deadline)
+        let controlKey = try receiveSecret(header.controlKey, from: descriptor, until: deadline)
+        do {
+            return try OpenVPNStartMessage(record, clientKey: clientKey, controlKey: controlKey)
+        } catch { throw .malformed }
+    }
+
+    /// Returns when the app is gone or wants the connection to stop. The app
+    /// never says anything after the start, so a byte is a fault: `malformed`.
+    public static func waitForEnd(of descriptor: Int32) throws(OpenVPNChannelError) {
+        var byte: UInt8 = 0
+        let count = try withUnsafeMutableBytes(of: &byte) { buffer throws(OpenVPNChannelError) in
+            try receiveSome(into: buffer, from: descriptor, until: nil)
+        }
+        guard count == 0 else { throw .malformed }
+    }
+
+    // MARK: Bytes
+
+    private static func receive(
+        _ count: Int, from descriptor: Int32, until deadline: ContinuousClock.Instant
+    ) throws(OpenVPNChannelError) -> [UInt8] {
+        var bytes = [UInt8](repeating: 0, count: count)
+        try bytes.withUnsafeMutableBytes { buffer throws(OpenVPNChannelError) in
+            try fill(buffer, from: descriptor, until: deadline)
+        }
+        return bytes
+    }
+
+    /// Nil for no bytes. They go only through one small buffer, which is wiped.
+    private static func receiveSecret(
+        _ count: Int, from descriptor: Int32, until deadline: ContinuousClock.Instant
+    ) throws(OpenVPNChannelError) -> SecretBytes? {
+        guard count > 0 else { return nil }
+        guard var secret = try? SecretBytesBuilder(capacity: count) else { throw .tooLarge }
+        let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: min(count, 4_096), alignment: 1)
+        defer {
+            _ = memset_s(buffer.baseAddress, buffer.count, 0, buffer.count)
+            buffer.deallocate()
+        }
+        while secret.count < count {
+            let part = UnsafeMutableRawBufferPointer(rebasing: buffer.prefix(count - secret.count))
+            try fill(part, from: descriptor, until: deadline)
+            do { try secret.append(contentsOf: UnsafeRawBufferPointer(part)) } catch { throw .tooLarge }
+        }
+        return secret.finish()
+    }
+
+    private static func fill(
+        _ buffer: UnsafeMutableRawBufferPointer, from descriptor: Int32, until deadline: ContinuousClock.Instant
+    ) throws(OpenVPNChannelError) {
+        var done = 0
+        while done < buffer.count {
+            let count = try receiveSome(
+                into: UnsafeMutableRawBufferPointer(rebasing: buffer[done...]), from: descriptor, until: deadline)
+            guard count > 0 else { throw .closed }
+            done += count
+        }
+    }
+
+    /// 0 at the end of the channel.
+    private static func receiveSome(
+        into buffer: UnsafeMutableRawBufferPointer, from descriptor: Int32, until deadline: ContinuousClock.Instant?
+    ) throws(OpenVPNChannelError) -> Int {
+        while true {
+            try wait(for: POLLIN, on: descriptor, until: deadline)
+            let count = recv(descriptor, buffer.baseAddress, buffer.count, MSG_DONTWAIT)
+            if count >= 0 { return count }
+            let error = errno
+            if error == EINTR || error == EAGAIN { continue }
+            throw error == ECONNRESET ? .closed : .ioFailure(errno: error)
+        }
+    }
+
+    private static func send(
+        _ secret: borrowing SecretBytes?, to descriptor: Int32, until deadline: ContinuousClock.Instant
+    ) throws(OpenVPNChannelError) {
+        var failure: OpenVPNChannelError?
+        switch secret {
+        case .none: return
+        case .some(let secret):
+            secret.withUnsafeBytes { bytes in
+                do throws(OpenVPNChannelError) { try send(bytes, to: descriptor, until: deadline) } catch { failure = error }
+            }
+        }
+        if let failure { throw failure }
+    }
+
+    private static func send(
+        _ bytes: [UInt8], to descriptor: Int32, until deadline: ContinuousClock.Instant
+    ) throws(OpenVPNChannelError) {
+        try bytes.withUnsafeBytes { buffer throws(OpenVPNChannelError) in try send(buffer, to: descriptor, until: deadline) }
+    }
+
+    private static func send(
+        _ bytes: UnsafeRawBufferPointer, to descriptor: Int32, until deadline: ContinuousClock.Instant
+    ) throws(OpenVPNChannelError) {
+        var done = 0
+        while done < bytes.count {
+            try wait(for: POLLOUT, on: descriptor, until: deadline)
+            let rest = UnsafeRawBufferPointer(rebasing: bytes[done...])
+            // Without the flag, a runner that has gone would end the app.
+            let count = Darwin.send(descriptor, rest.baseAddress, rest.count, MSG_DONTWAIT | MSG_NOSIGNAL)
+            if count >= 0 {
+                done += count
+                continue
+            }
+            let error = errno
+            if error == EINTR || error == EAGAIN || error == ENOBUFS { continue }
+            throw error == EPIPE || error == ECONNRESET ? .closed : .ioFailure(errno: error)
+        }
+    }
+
+    private static func wait(
+        for event: Int32, on descriptor: Int32, until deadline: ContinuousClock.Instant?
+    ) throws(OpenVPNChannelError) {
+        while true {
+            var limit: Int32 = -1
+            if let deadline {
+                let left = deadline - .now
+                guard left > .zero else { throw .timedOut }
+                let (seconds, rest) = left.components
+                limit = Int32(clamping: min(seconds, 3_600) * 1_000 + rest / 1_000_000_000_000_000 + 1)
+            }
+            var entry = pollfd(fd: descriptor, events: Int16(event), revents: 0)
+            let count = poll(&entry, 1, limit)
+            if count > 0 {
+                guard entry.revents & Int16(POLLNVAL) == 0 else { throw .ioFailure(errno: EBADF) }
+                return
+            }
+            guard count == 0 || errno == EINTR else { throw .ioFailure(errno: errno) }
+        }
+    }
+}
