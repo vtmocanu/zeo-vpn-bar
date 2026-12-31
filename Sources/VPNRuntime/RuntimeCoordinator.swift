@@ -413,6 +413,11 @@ public actor RuntimeCoordinator {
                 if let identity { steps.append(.removeClientIdentity(identity: identity, status: .pending)) }
                 try await profileStore.deleteProfile(id: id, cleanupSteps: steps)
                 entry = try await cleanupEntry(for: id)
+            } catch ProfileStoreError.profilesFileChanged {
+                // The profile stays in the file, so nothing of it may go now,
+                // even if a record could not be taken back.
+                await runtime.abandonDeletion()
+                throw RuntimeError.profileStore(.profilesFileChanged)
             } catch {
                 // The manifest is written before the catalog, so a later failure
                 // may still have recorded the entry: proceed from it if present.

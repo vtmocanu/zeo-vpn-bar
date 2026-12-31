@@ -19,20 +19,25 @@ struct NewerProfileDeletionTests {
         Data(#"{"profiles":[\#(profiles.joined(separator: ","))],"schemaVersion":1}"#.utf8)
     }
 
-    @Test("a file that another copy writes during the deletion stays, with the sign-in and the approval")
-    func writtenDuringTheDeletion() async throws {
+    @Test("a file that another copy writes during the deletion stays, with the sign-in and the approval", arguments: [false, true])
+    func writtenDuringTheDeletion(recordStays: Bool) async throws {
         let paths = ProfileStorePaths(baseDirectory: RuntimeFixtures.makeBase())
         let directory = paths.profilesFile.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let a = Self.json(RuntimeFixtures.idA, name: RuntimeFixtures.nameA, identity: ClientIdentityID())
         try Self.root([a]).write(to: paths.profilesFile)
         let theirs = Self.root([a.replacingOccurrences(of: ":99}", with: ":100}")])
-        // The first write is the cleanup record, the second the profiles.
+        // The first write is the cleanup record, the second the profiles, the
+        // third takes the record back.
         let file = paths.profilesFile
         let writes = OSAllocatedUnfairLock(initialState: 0)
         let writer = AtomicFileWriter { phase in
-            guard phase == .afterTempWrite, writes.withLock({ $0 += 1; return $0 }) == 2 else { return }
-            try theirs.write(to: file)
+            guard phase == .afterTempWrite else { return }
+            switch writes.withLock({ $0 += 1; return $0 }) {
+            case 2: try theirs.write(to: file)
+            case 3 where recordStays: throw ProfileStoreError.ioFailure(code: EIO)
+            default: break
+            }
         }
         let backend = InMemoryCredentialBackend()
         let credentials = CredentialStore(backend: backend)
@@ -55,11 +60,11 @@ struct NewerProfileDeletionTests {
         #expect(try Data(contentsOf: file) == theirs)
         #expect(backend.storedAccounts.count == 1)
         #expect(takenBack.withLock { $0 } == 0)
-        // Nor at the next start.
+        // The next start knows of no deletion, or finishes the one that was asked for.
         let next = ProfileStore(paths: paths)
         try await next.load()
-        #expect(try await next.cleanupEntries().isEmpty)
-        #expect(await next.listing().newer.count == 1)
+        #expect(try await next.cleanupEntries().count == (recordStays ? 1 : 0))
+        #expect(await next.listing().newer.count == (recordStays ? 0 : 1))
     }
 
     @Test("one of two goes with its sign-in and approval; the other keeps its record, sign-in, approval and certificate")

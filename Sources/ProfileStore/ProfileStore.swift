@@ -472,8 +472,10 @@ public actor ProfileStore {
         do { try persistProfiles(nextCatalog) } catch {
             // Written by another copy since the look above: the record goes
             // again, or its steps would remove what that profile still needs.
+            // If it cannot go, the next start finishes this deletion, as after
+            // a crash; the caller must not run its steps now.
             do { try requireSameNewerProfiles() } catch ProfileStoreError.profilesFileChanged {
-                try persistManifest(before)
+                try? persistManifest(before)
                 throw ProfileStoreError.profilesFileChanged
             }
             throw error
