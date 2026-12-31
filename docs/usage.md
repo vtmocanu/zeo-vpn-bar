@@ -74,7 +74,7 @@ what the helper left out and why, and the addresses that another connected VPN
 has routes for too. A range that a local network uses too can be left out of the
 VPN; the card then says so, and traffic to it may go outside the VPN although
 the VPN shows as connected. Which local networks can take a range is explained
-under [Settings](#settings), at the notifications. **Names resolved by this VPN** has the state of DNS, the
+under [Settings and notifications](#settings-and-notifications). **Names resolved by this VPN** has the state of DNS, the
 names the gateway asked for and what was left out. The helper reports how many
 routes and names are in use, not which ones, so the lists say what was asked for.
 Until it has reported, the page says that it waits for the report. After the
