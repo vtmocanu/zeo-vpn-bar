@@ -68,6 +68,8 @@ final class FakeStaging: RunnerStaging, @unchecked Sendable {
     // `lock.withLock`.
     private var holders = 0
     private var pruneCount = 0
+    /// Runs inside each release and each prune, outside `lock`.
+    let onRelease = Locked<(@Sendable () -> Void)?>(nil)
     /// The one generation this double hands out.
     let stagedRunnerLocation = fakeStagedRunner
 
@@ -85,6 +87,7 @@ final class FakeStaging: RunnerStaging, @unchecked Sendable {
 
     func releaseStagedRunner(at path: String) {
         guard path == stagedRunnerLocation else { return }
+        onRelease.value?()
         lock.withLock { holders -= 1 }
     }
 
@@ -93,6 +96,7 @@ final class FakeStaging: RunnerStaging, @unchecked Sendable {
     }
 
     func removeUnreferencedGenerations() {
+        onRelease.value?()
         lock.withLock { pruneCount += 1 }
     }
 

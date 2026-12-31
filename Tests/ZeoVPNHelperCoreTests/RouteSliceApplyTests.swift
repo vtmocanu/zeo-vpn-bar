@@ -1022,6 +1022,8 @@ struct RouteSliceScopedDNSTests {
         #expect(await eventually(timeout: .seconds(20)) { rig.store.keys.isEmpty && rig.table.rows.isEmpty })
         try await Task.sleep(for: .milliseconds(1_500))
         #expect(try rig.fixture.journalEngine(lease) != nil)
+        // The driver is still there, so the helper must not end.
+        #expect(!rig.fixture.supervisor.isIdle)
         let first = send(rig.fixture.coordinator, .leaseRemove, removePayload(profileA, lease.leaseID, lease.capabilityBytes))
         #expect(errorCode(first) == .internalFailure)
         try await Task.sleep(for: .milliseconds(1_500))
@@ -1030,6 +1032,7 @@ struct RouteSliceScopedDNSTests {
         #expect(kill(try #require(pid_t(text)), SIGKILL) == 0)
         _ = send(rig.fixture.coordinator, .leaseRemove, removePayload(profileA, lease.leaseID, lease.capabilityBytes))
         #expect(await eventually { (try? rig.fixture.journalEngine(lease)) == .some(nil) })
+        #expect(await eventually { rig.fixture.supervisor.isIdle })
     }
 
     @Test("a stop seen before the first guard write: nothing is written, the attempt ends cleanly")
@@ -1530,6 +1533,10 @@ struct RouteSliceScopedDNSTests {
         try await Task.sleep(for: .milliseconds(200))
         #expect(rig.store.keys.count == 1 && rig.table.rows.count == 1 && staging.heldGenerations == 1)
         #expect(try rig.fixture.journalEngine(lease)?.network?.resolvers?.count == 1)
+        let supervisor = rig.fixture.supervisor, idleDuringRelease = Locked<[Bool]>([])
+        #expect(!supervisor.isIdle)
+        // Asked from inside the release, which also shows that no lock is held.
+        staging.onRelease.set { idleDuringRelease.update { $0.append(supervisor.isIdle) } }
         let text = try String(contentsOfFile: pidPath, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         let pid = try #require(pid_t(text))
         #expect(kill(pid, SIGKILL) == 0)
@@ -1537,8 +1544,10 @@ struct RouteSliceScopedDNSTests {
         #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
         // The staged runner is released once, by whichever path cleared the record.
         #expect(await eventually { staging.heldGenerations == 0 })
+        #expect(await eventually { supervisor.isIdle })
         try await Task.sleep(for: .milliseconds(200))
         #expect(staging.heldGenerations == 0)
+        #expect(idleDuringRelease.value == [false])
     }
 }
 #endif

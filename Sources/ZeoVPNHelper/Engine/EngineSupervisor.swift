@@ -43,6 +43,8 @@ final class EngineSupervisor: @unchecked Sendable {
     /// Leases whose journaled engine from before this helper started is
     /// not cleared yet. Unheld generations are removed once it is empty.
     private var previousHelperEngines: Set<LeaseID> = []
+    /// Releases of staged generations under way, no longer in the two above.
+    private var releasingGenerations = 0
     #if ZEOVPN_ROUTE_SLICE
     private var unrecordedReport: UnrecordedResolverReport?
     /// M3 D2c-2: each attempt's DNS driver, from DNS start until its
@@ -329,8 +331,10 @@ final class EngineSupervisor: @unchecked Sendable {
         let (parked, previousCleared) = lock.withLock {
             let parked = parkedGenerations.removeValue(forKey: leaseID)
             let removed = previousHelperEngines.remove(leaseID) != nil
+            releasingGenerations += 1
             return (parked, removed && previousHelperEngines.isEmpty)
         }
+        defer { lock.withLock { releasingGenerations -= 1 } }
         if let parked { environment.staging.releaseStagedRunner(at: parked) }
         if previousCleared { environment.staging.removeUnreferencedGenerations() }
     }
@@ -451,7 +455,7 @@ final class EngineSupervisor: @unchecked Sendable {
     var isIdle: Bool {
         lock.withLock {
             guard recovering.isEmpty, engines.values.allSatisfy(\.isExited), routeSliceEngines.isEmpty,
-                  previousHelperEngines.isEmpty, parkedGenerations.isEmpty else { return false }
+                  previousHelperEngines.isEmpty, parkedGenerations.isEmpty, releasingGenerations == 0 else { return false }
             #if ZEOVPN_ROUTE_SLICE
             return dnsDrivers.isEmpty
             #else
@@ -1800,9 +1804,12 @@ final class EngineSupervisor: @unchecked Sendable {
               ledger.clearEngine(leaseID: leaseID, attemptID: attemptID, quarantining: swept ? nil : reservation.uid)
         else { return }
         releaseRouteSliceEngine(leaseID: leaseID, attemptID: attemptID)
-        if let parked = lock.withLock({ parkedGenerations.removeValue(forKey: leaseID) }) {
-            environment.staging.releaseStagedRunner(at: parked)
+        let parked = lock.withLock {
+            releasingGenerations += 1
+            return parkedGenerations.removeValue(forKey: leaseID)
         }
+        defer { lock.withLock { releasingGenerations -= 1 } }
+        if let parked { environment.staging.releaseStagedRunner(at: parked) }
     }
     #endif
 
