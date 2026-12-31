@@ -28,8 +28,7 @@ enum RouteSliceReadinessEntry {
     }
 
     static func selfTest() throws {
-        guard enabled,
-              parse("production-readiness:getaddrinfo") == Selection(kind: .readiness, methods: [.getaddrinfo]),
+        guard parse("production-readiness:getaddrinfo") == Selection(kind: .readiness, methods: [.getaddrinfo]),
               parse("production-readiness:multiResolver,dscacheutil") == Selection(kind: .readiness, methods: [.multiResolver, .dscacheutil]),
               parse("invalidation-drift:dscacheutil,getaddrinfo") == Selection(kind: .drift, methods: [.dscacheutil, .getaddrinfo]),
               parse("production-readiness:") == nil, parse("production-readiness:getaddrinfo,") == nil,

@@ -259,8 +259,10 @@ private final class RunnerSockets: Sendable {
 }
 
 private func bytesWaiting(_ descriptor: Int32) -> Int32 {
+    // FIONREAD, a macro that Swift does not import: _IOR('f', 127, int).
+    let bytesToRead: UInt = 0x4004_667F
     var count: Int32 = 0
-    return ioctl(descriptor, FIONREAD, &count) == 0 ? count : -1
+    return ioctl(descriptor, bytesToRead, &count) == 0 ? count : -1
 }
 
 @Test func theLastFrameNeitherMixesWithAnotherOneNorWaitsForIt() throws {
