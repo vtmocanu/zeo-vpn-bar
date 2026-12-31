@@ -124,6 +124,15 @@ struct NamesApprovalTests {
         await b.helper.set { $0.record = earlier }
         await b.review.start()
         #expect(b.review.ending.map(\.rawValue) == ["dev.example.com"])
+        // The approval in place changes while the window is open.
+        let wider = KeptNamesApproval(names: try Self.proposal(added: ["dev.example.com", "lab.example.com"]).names, term: earlier.term)
+        await b.helper.set { $0.record = wider }
+        await b.review.approve()
+        #expect(b.review.ending.map(\.rawValue) == ["dev.example.com", "lab.example.com"])
+        #expect(b.owner.reasons.isEmpty)
+        // A name above it still covers it.
+        #expect(wider.names.missing(in: try Self.proposal(added: ["example.com"]).names).isEmpty)
+        #expect(try Self.proposal(added: ["notexample.com"]).names.missing(in: try Self.proposal(added: ["example.com"]).names).count == 1)
         // Once the profile has them, nothing ends.
         let whole = try Self.proposal("b", added: ["dev.example.com"], inUse: true)
         await b.helper.set { $0.proposal = whole }
@@ -190,7 +199,46 @@ struct NamesApprovalTests {
         await b.review.start()
         await b.helper.set { $0.proposal = nil }
         await b.review.approve()
-        #expect(b.review.phase == .nothingWaits && b.owner.reasons.isEmpty)
+        #expect(b.review.phase == .ended && b.owner.reasons.isEmpty)
+        let next = NamesApprovalReview(model: b.model, profile: b.profile)
+        await next.start()
+        #expect(next.phase == .nothingWaits)
+    }
+
+    @Test("a VPN that drops during the dialog says that nothing was approved")
+    func endedDuring() async throws {
+        let b = try await Self.bench(try Self.proposal())
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        await b.review.start()
+        b.owner.whileOpen = { await b.helper.set { $0.proposal = nil; $0.answer = .notCurrent } }
+        await b.review.approve()
+        #expect(b.review.phase == .ended)
+    }
+
+    @Test("a renewed request for the same list goes on for the same connection only", arguments: [true, false])
+    func renewed(isSameConnection: Bool) async throws {
+        let b = try await Self.bench(try Self.proposal("a"))
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        b.model.runtimeStates[b.profile.id] = .connected(AttemptID())
+        await b.review.start()
+        let fresh = try Self.proposal("b")
+        await b.helper.set { $0.proposal = fresh }
+        if !isSameConnection { b.model.runtimeStates[b.profile.id] = .connected(AttemptID()) }
+        await b.review.approve()
+        #expect(b.review.phase == (isSameConnection ? .approved(fresh) : .asking(fresh, .renewed)))
+        #expect(await b.helper.approvals == (isSameConnection ? [fresh] : []))
+        #expect(b.owner.reasons.count == (isSameConnection ? 1 : 0))
+    }
+
+    @Test("a request that is renewed during the dialog is asked again, and says that the list is the same")
+    func renewedDuring() async throws {
+        let b = try await Self.bench(try Self.proposal("a"))
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        await b.review.start()
+        let fresh = try Self.proposal("b")
+        b.owner.whileOpen = { await b.helper.set { $0.proposal = fresh; $0.answer = .notCurrent } }
+        await b.review.approve()
+        #expect(b.review.phase == .asking(fresh, .renewed))
     }
 
     @Test("a helper that does not answer or cannot save never looks like an approval")
@@ -387,6 +435,27 @@ struct NamesApprovalTests {
         await helper.set { $0.takeBackAnswer = .failed }
         let status = FixedHelperStatusSource(HelperObservation(registration: registration, probe: nil))
         #expect(await NamesApprovalCleanup.isGone(ProfileID(), approvals: helper, status: status) == ends)
+    }
+
+    @Test("a page warns about an unreadable approval only where a helper may run", arguments: [
+        (HelperRegistrationObservation?.none, false), (.notRegistered, false), (.notFound, false), (.requiresApproval, false),
+        (.enabled, true), (.unknown, true),
+    ])
+    func warning(registration: HelperRegistrationObservation?, warns: Bool) async throws {
+        let b = try await Self.bench(nil)
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        let old = b.model.dependencies
+        await b.helper.set { $0.isSilent = true; $0.takeBackAnswer = .failed }
+        let model = AppModel(dependencies: AppDependencies(
+            profileStore: old.profileStore, credentialStore: old.credentialStore, helperLeaseService: old.helperLeaseService,
+            helperStatusSource: FixedHelperStatusSource(HelperObservation(registration: registration, probe: nil)),
+            adapters: old.adapters, clock: old.clock, timeouts: old.timeouts, namesApproval: b.helper
+        ))
+        await model.reloadNamesApproval(b.profile.id)
+        #expect(model.namesApprovals[b.profile.id]?.isEmpty == !warns)
+        // It is no proof that an approval is gone.
+        await model.takeBackNamesApproval(b.profile.id)
+        #expect(model.namesApprovals[b.profile.id]?.takeBackProblem == .failed)
     }
 
     @Test("the page tells an earlier approval, a change and a first question apart")

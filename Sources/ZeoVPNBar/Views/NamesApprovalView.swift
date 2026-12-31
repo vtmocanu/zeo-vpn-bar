@@ -19,6 +19,7 @@ struct NamesApprovalView: View {
                 progress("Saving the approval…")
             case .approved(let proposal): Text(verbatim: NamesApprovalText.approved(proposal))
             case .nothingWaits: Text(verbatim: NamesApprovalText.nothingWaits)
+            case .ended: Text(verbatim: NamesApprovalText.ended).foregroundStyle(StatusColor.warning)
             case .unavailable: Text(verbatim: NamesApprovalText.unavailable).foregroundStyle(StatusColor.bad)
             case .unknown: Text(verbatim: NamesApprovalText.unknown).foregroundStyle(StatusColor.warning)
             }
@@ -46,7 +47,7 @@ struct NamesApprovalView: View {
     private var offersCancel: Bool {
         switch review.phase {
         case .reading, .asking, .confirming, .sending: true
-        case .approved, .nothingWaits, .unavailable, .unknown: false
+        case .approved, .nothingWaits, .ended, .unavailable, .unknown: false
         }
     }
 
@@ -71,32 +72,30 @@ struct NamesApprovalView: View {
         Text(verbatim: NamesApprovalText.meaning)
         // A long list scrolls, so that the buttons stay on a small screen.
         ViewThatFits(in: .vertical) {
-            ApprovedNamesList(names: proposal.names)
-            ScrollView { ApprovedNamesList(names: proposal.names) }
+            lists(proposal)
+            ScrollView { lists(proposal) }
         }
         .frame(maxHeight: 300)
         .editorCard()
-        if !review.ending.isEmpty {
-            Text(verbatim: NamesApprovalText.ending).foregroundStyle(StatusColor.warning)
-            // Names have no spaces, so a list in one text stays readable.
-            Text(verbatim: review.ending.map { DisplayText.sanitize($0.rawValue) }.joined(separator: ", "))
-                .font(.body.monospaced())
-                .textSelection(.enabled)
-        }
+        if !review.ending.isEmpty { Text(verbatim: NamesApprovalText.ending).foregroundStyle(StatusColor.warning) }
         if !proposal.isInUse { Text(verbatim: NamesApprovalText.nextConnection) }
         EditorNote(NamesApprovalText.howToConfirm)
     }
+
+    private func lists(_ proposal: NamesProposal) -> some View { ApprovedNamesList(names: proposal.names, ending: review.ending) }
 }
 
 /// Every server and name, each in full.
 struct ApprovedNamesList: View {
     let names: ApprovedNames
+    var ending: [DNSDomain] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             part("DNS servers", names.servers.map(\.rawValue))
             part("Names the VPN asks for", names.gatewayNames.map(\.rawValue))
             part("Names you added", names.addedNames.map(\.rawValue))
+            part("Approved now, but not in this list", ending.map(\.rawValue))
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)

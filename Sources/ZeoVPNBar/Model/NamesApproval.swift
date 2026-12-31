@@ -10,10 +10,13 @@ struct ApprovedNames: Equatable, Sendable {
     let gatewayNames: [DNSDomain]
     let addedNames: [DNSDomain]
 
-    /// The names here that `other` does not have, in this order.
+    /// The names here that work under none of `other`'s, in this order. A
+    /// name also covers everything below it.
     func missing(in other: ApprovedNames) -> [DNSDomain] {
-        let theirs = Set(other.gatewayNames + other.addedNames)
-        return (gatewayNames + addedNames).filter { !theirs.contains($0) }
+        let theirs = (other.gatewayNames + other.addedNames).map(\.rawValue)
+        return (gatewayNames + addedNames).filter { name in
+            !theirs.contains { name.rawValue == $0 || name.rawValue.hasSuffix("." + $0) }
+        }
     }
 }
 
@@ -126,7 +129,10 @@ extension AppModel {
             (state.waiting, state.kept) = (reading.waiting, reading.kept)
             isSupported = reading.isSupported
         } catch {
-            state = NamesApprovalState(isUnreadable: true)
+            // Without a helper that may run there is nothing to say here; the
+            // app asks for the helper elsewhere. It proves nothing either.
+            let hasHelper = ![nil, .notRegistered, .notFound, .requiresApproval].contains(await dependencies.helperStatusSource.observe().registration)
+            (state.isUnreadable, isSupported) = (hasHelper, false)
         }
         guard namesApprovalReads[profileID] == read, !Task.isCancelled else { return }
         let last = namesApprovals[profileID]

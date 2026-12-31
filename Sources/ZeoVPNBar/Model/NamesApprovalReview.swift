@@ -15,6 +15,8 @@ final class NamesApprovalReview: Identifiable {
         case sending(NamesProposal)
         case approved(NamesProposal)
         case nothingWaits
+        /// The same, found after the user chose to approve.
+        case ended
         case unavailable
         /// The yes was sent and the helper's answer did not arrive.
         case unknown
@@ -22,7 +24,7 @@ final class NamesApprovalReview: Identifiable {
 
     /// Why the same window asks again. Nothing was approved in any of them.
     enum Note: Equatable, CaseIterable {
-        case changed, cancelled, notConfirmed, noPassword, noDialog, notSaved
+        case changed, renewed, cancelled, notConfirmed, noPassword, noDialog, notSaved
     }
 
     let profileID: ProfileID
@@ -53,11 +55,17 @@ final class NamesApprovalReview: Identifiable {
 
     /// Asks macOS to confirm, then sends the yes for the shown proposal.
     func approve() async {
-        guard case .asking(let proposal, _) = phase, !isClosed else { return }
-        phase = .confirming(proposal)
-        // No dialog for something that is already out of date.
+        guard case .asking(let shown, _) = phase, !isClosed else { return }
+        phase = .confirming(shown)
+        // No dialog for something that is already out of date. The helper
+        // renews a request that nobody read for a while: the same list for the
+        // same connection is still what the user said yes to.
+        let shownAttempt = attempt
         guard let current = await read() else { return }
-        guard current == proposal else { return settle(current, note: .changed) }
+        guard let proposal = current, attempt == shownAttempt, proposal.isInUse == shown.isInUse, isShown(proposal, instead: shown) else {
+            return settle(current, insteadOf: shown)
+        }
+        phase = .confirming(proposal)
         let result = await model.dependencies.ownerConfirmation.confirm(reason: NamesApprovalText.reason(vpnName))
         guard !isClosed else { return }
         switch result {
@@ -73,7 +81,8 @@ final class NamesApprovalReview: Identifiable {
             phase = .approved(proposal)
             model.namesApprovals[profileID, default: NamesApprovalState()].takeBackProblem = nil
             sayReconnect(for: proposal)
-        case .notCurrent: await show(note: .changed)
+        case .notCurrent:
+            if let current = await read() { settle(current, insteadOf: proposal) }
         case .notSaved: phase = .asking(proposal, .notSaved)
         case .unknown:
             phase = .unknown
@@ -104,8 +113,21 @@ final class NamesApprovalReview: Identifiable {
         settle(current, note: note)
     }
 
+    private func names(endedBy proposal: NamesProposal) -> [DNSDomain] { keptBefore?.names.missing(in: proposal.names) ?? [] }
+
+    /// Whether the window looks the same with it.
+    private func isShown(_ proposal: NamesProposal, instead shown: NamesProposal) -> Bool {
+        proposal.names == shown.names && names(endedBy: proposal) == ending
+    }
+
+    /// Asks again after a yes that did not count.
+    private func settle(_ proposal: NamesProposal?, insteadOf shown: NamesProposal) {
+        guard let proposal else { return phase = .ended }
+        settle(proposal, note: isShown(proposal, instead: shown) ? .renewed : .changed)
+    }
+
     private func settle(_ proposal: NamesProposal?, note: Note?) {
-        ending = proposal.flatMap { shown in keptBefore?.names.missing(in: shown.names) } ?? []
+        ending = proposal.map(names(endedBy:)) ?? []
         phase = proposal.map { .asking($0, note) } ?? .nothingWaits
     }
 
@@ -140,7 +162,7 @@ enum NamesApprovalText {
     static let approve = "Approve…"
     static let meaning = "While this VPN is connected, this Mac asks the DNS servers below about these names and everything below them. Other names are not affected."
     static let howToConfirm = "macOS then asks you to confirm: with Touch ID, your Mac password, or another way it offers, such as Apple Watch. The approval stays until the VPN asks for something else or you take it back."
-    static let ending = "These names are approved now, but are not in the list above. After you approve, they stop at the latest with the next connection. "
+    static let ending = "Some names that are approved now are missing from what this VPN asks for; they are last in the list. After you approve, they stop at the latest with the next connection. "
         + "To keep them, cancel and add them first: choose Edit…, then Names under Routes and DNS, and reconnect this VPN."
     static let nextConnection = "Names that do not work yet start with the next connection. Reconnect this VPN after you approve; it may ask you to sign in again."
     static let waiting = "This VPN's names do not work until you approve them."
@@ -152,6 +174,7 @@ enum NamesApprovalText {
     static let takeBackFailed = "The helper did not confirm that the approval is gone."
     static let takeBackMeaning = "This VPN's names stop working, also while it is connected. The VPN itself stays connected. To use the names again, reconnect this VPN and approve them again."
     static let nothingWaits = "This VPN does not ask for an approval now. Connect it, or close this window if its names already work."
+    static let ended = "Nothing was approved, because this VPN does not ask for it any more. If it was disconnected, connect it and choose Review… again."
     static let unavailable = "The helper did not answer, so nothing was approved. Try again."
     static let unknown = "The helper did not answer, so it is not known whether the approval counts. This VPN's page shows it once the helper answers."
 
@@ -166,7 +189,8 @@ enum NamesApprovalText {
 
     static func note(_ note: NamesApprovalReview.Note) -> String {
         switch note {
-        case .changed: "The VPN asks for something else now, so nothing was approved. This is the new list."
+        case .changed: "The names or DNS servers are different now, so nothing was approved. This is the new list."
+        case .renewed: "The VPN asked again in the meantime, so nothing was approved. The list is the same: approve it once more."
         case .cancelled: "Not confirmed, so nothing was approved."
         case .notConfirmed: "macOS could not confirm that it is you, so nothing was approved."
         case .noPassword: "Your Mac account has no password, so macOS cannot confirm that it is you. Set one in System Settings, then try again."
