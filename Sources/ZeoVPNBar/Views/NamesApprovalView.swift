@@ -82,7 +82,7 @@ struct NamesApprovalView: View {
             Text(verbatim: line).foregroundStyle(review.new.isEmpty ? Color.primary : StatusColor.warning)
         }
         // A long list scrolls, so that the buttons stay on a small screen.
-        CappedHeight(maximum: 300) {
+        CappedHeight(maximum: 220) {
             ViewThatFits(in: .vertical) {
                 lists(proposal)
                 ScrollView { lists(proposal) }

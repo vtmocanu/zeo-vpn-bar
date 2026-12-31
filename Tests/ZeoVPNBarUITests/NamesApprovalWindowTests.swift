@@ -83,6 +83,11 @@ struct NamesApprovalWindowTests {
         defer { window.close() }
         host.layoutSubtreeIfNeeded()
         let list = try #require(Self.scrollView(in: host)), content = try #require(list.documentView)
+        // SwiftUI fills the list and its accessibility tree some turns later.
+        #expect(await eventually {
+            host.layoutSubtreeIfNeeded()
+            return content.frame.height > list.contentSize.height && Self.buttons(in: host).count >= 2
+        })
         let listFrame = window.convertToScreen(list.convert(list.bounds, to: nil))
         for atEnd in [false, true] {
             if atEnd {
@@ -115,8 +120,12 @@ struct NamesApprovalWindowTests {
             guard count > 2 else { #expect(scroll == nil); continue }
             let list = try #require(scroll)
             let content = try #require(list.documentView)
-            #expect(content.frame.height > list.contentSize.height + 200, "\(count) names")
-            #expect(list.frame.height > 250 && list.frame.height <= 300, "\(count) names")
+            // SwiftUI fills the list some turns later.
+            #expect(await eventually {
+                host.layoutSubtreeIfNeeded()
+                return content.frame.height > list.contentSize.height + 200
+            }, "\(count) names")
+            #expect(list.frame.height > 180 && list.frame.height <= 220, "\(count) names")
         }
         let short = try #require(heights[2]), long = try #require(heights[60])
         #expect(short < long && heights[64] == long && long <= 800, "\(heights)")
