@@ -2435,6 +2435,27 @@ struct RouteSliceDNSApprovalTests {
         if !added { #expect(rig.sessions.value.allSatisfy { $0.adds == 0 }) }
     }
 
+    @Test("taking back after the approval was read and before the question exists: it waits afterwards, with the reason")
+    func takenBackBeforeQuestion() async throws {
+        let rig = try DNSFixture()
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        #expect(approve(rig, lease, try #require(rig.status(lease)?.network?.dnsProposal)) == .starting)
+        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        // The neighbour's way is looked up between the two.
+        let neighbour = try #require(IPAddressLiteral(rawValue: "198.51.100.52"))
+        let answer = Locked<DNSWithdrawResult?>(nil)
+        rig.fixture.harness.routes.onGet = { [weak rig] asked in
+            guard asked.address == neighbour, answer.value == nil, let rig, sliceStatus(rig.fixture, lease, attempt: 2) != nil,
+                  case .success(let result) = rig.fixture.supervisor.withdrawDNS(profileID: profileA, connection: fixtureConnection) else { return }
+            answer.set(result)
+        }
+        try await connectAgain(rig, lease, attempt: 2, launch: 1)
+        rig.fixture.harness.routes.onGet = nil
+        let network = sliceStatus(rig.fixture, lease, attempt: 2)?.network
+        #expect(answer.value == .withdrawn && network?.dnsHold == .notApproved && network?.dnsProposal != nil)
+        #expect(await eventually { rig.store.keys.isEmpty && rig.table.rows.isEmpty })
+    }
+
     @Test("a yes that was under way when the user took back does not count; the new question does")
     func takenBackDuringQuestion() async throws {
         let rig = try DNSFixture()

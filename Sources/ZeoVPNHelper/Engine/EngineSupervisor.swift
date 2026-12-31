@@ -2056,6 +2056,16 @@ final class EngineSupervisor: @unchecked Sendable {
             let instant = now()
             return instant < deadline && !standing.hasEnded(at: instant)
         }
+        /// Why the start did not go on. An approval that was taken back after
+        /// it was read here can have come before the proposal was there to
+        /// reopen: then it waits for the user now, with the reason.
+        func interrupted() -> DNSStart {
+            guard authorization.isPilot, stands() else { return .skipped(nil) }
+            let fresh = readApprovals()
+            guard DNSAuthorization.bind(fresh, uid: uid, subject: authorizationSubject, now: wall(), at: now()) == nil else { return .skipped(nil) }
+            if start == nil { engine.reopenDNSProposal() }
+            return .skipped(fresh.hold(wanted: authorizationSubject.pilotSubject, uid: uid))
+        }
         // Each guard would also take its server's healthy path from the pushed
         // route, so the servers' own host routes, and those of partners only
         // this tunnel carries, come first.
@@ -2065,7 +2075,7 @@ final class EngineSupervisor: @unchecked Sendable {
         switch DNSServerRoutes.install(pinned, servers: carried, tunnelIndex: tunnelIndex,
                                        heldKeys: Set(owned.tunnelRoutes.map(\.route.prefix) + journaled), table: table, proceed: proceed) {
         case .ready: break
-        case .interrupted: lifecycle.closeSession(); return .skipped(nil)
+        case .interrupted: lifecycle.closeSession(); return interrupted()
         case .failed: lifecycle.closeSession(); return .failed
         case .unresolved(let left): lifecycle.closeSession(); return .hardFailure(left)
         }
@@ -2099,7 +2109,7 @@ final class EngineSupervisor: @unchecked Sendable {
         case .dnsFailed(.interrupted) where lifecycle.record == nil && hostRoutesLost:
             return end(.failed)
         case .dnsFailed(.interrupted) where lifecycle.record == nil:
-            return end(.skipped(nil))
+            return end(interrupted())
         case .dnsFailed where lifecycle.record == nil:
             return end(.hardFailure([]))
         default:
