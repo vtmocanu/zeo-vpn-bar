@@ -47,7 +47,9 @@ bool copenvpn_unread_route_read(copenvpn_unread_route *route, const char *line) 
     if (!is_ipv4 || text.compare(end, 3, "] [") != 0) return true;
     copy_argument(text, end + 3, route->mask);
     // The library does not mark a bracket that is part of a word, so only the
-    // whole form counts here, without any bracket inside.
+    // whole form counts here, without any bracket inside. One word written as
+    // "name] [mask" still looks like two. Only the server can send that, and it
+    // could leave the exclusion out just as well.
     const std::string words = std::string("[route] [") + route->address + "] [" + route->mask + "] [net_gateway]";
     const auto start = text.find("[route]");
     if (start != 30 || text.compare(start, words.size(), words) != 0) return true;

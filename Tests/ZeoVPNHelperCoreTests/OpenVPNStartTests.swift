@@ -27,6 +27,12 @@ private final class Answers: @unchecked Sendable {
         return frame.body
     }
 
+    /// The one that the answer names.
+    var operation: PrivilegedIPCOperation? {
+        guard let data = lock.withLock({ given.first?.0 }) else { return nil }
+        return try? WireEnvelopeCodec.decodeResponseFrame(data).operation
+    }
+
     var code: PrivilegedIPCErrorCode? {
         guard case .failure(let error)? = try? body() else { return nil }
         return error.code
@@ -813,6 +819,7 @@ struct OpenVPNStartConnectionTests {
         #expect(await eventually(timeout: .seconds(50)) { started.count == 1 && health.count == 1 })
         #expect(started.number?.count == 32)
         guard case .success(let value) = try health.body() else { Issue.record("no health"); return }
+        #expect(health.operation == .health)
         _ = try ResultPayloadDecoders.decodeHealth(value)
         #expect(await eventually(timeout: .seconds(50)) { fixture.harness.processes.launches.count == 1 })
         // The app closes its own copy after the answer; the helper has none.
