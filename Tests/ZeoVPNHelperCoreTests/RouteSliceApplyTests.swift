@@ -2647,10 +2647,50 @@ struct RouteSliceNamesWhileConnectedTests {
         #expect(approve(rig, lease, digest) == .starting)
         #expect(await eventually { adds(rig) == 1 && rig.status(lease)?.engineState == .reconnecting })
         try await Task.sleep(for: .milliseconds(300))
-        #expect(rig.status(lease)?.network?.dnsStarting == digest && rig.status(lease)?.network?.dnsLastStart == nil)
+        let proving = try #require(rig.status(lease)?.network)
+        #expect(proving.dnsStarting == digest && proving.dnsLastStart == nil)
+        #expect(proving.dns == .publicationHeld && proving.dnsHold == nil && proving.dnsPlan == nil)
         runner.push(.metadata(pushed))
         #expect(await eventually { rig.status(lease)?.network?.dnsLastStart == .init(digest: digest, end: .configured) })
         #expect(adds(rig) == 1)
+    }
+
+    @Test("names withdrawn before they were configured: the start has failed, and they are being cleaned up until proven gone")
+    func withdrawnWhileProving() async throws {
+        let rig = try DNSFixture()
+        let (lease, runner) = try await startSlice(rig.fixture, metadata: pushed)
+        let digest = try waiting(rig, lease)
+        // During a reconnect the driver reads the approval, not the entry.
+        afterTheAdd(rig, reconnecting(rig, lease, runner))
+        #expect(approve(rig, lease, digest) == .starting)
+        // The host routes are told once the driver has the names.
+        #expect(await eventually { rig.status(lease)?.network?.installedRouteCount == 4 && rig.status(lease)?.engineState == .reconnecting })
+        // Another writer's entry at the key is never deleted, so the clean-up cannot end at once.
+        let key = try #require(rig.store.keys.first)
+        rig.store.foreignUpdate(key, to: .entry(try ResolverEntry(servers: [address("198.51.100.54")], matchDomains: [DNSDomain(rawValue: "corp.test")!], interfaceName: nil)))
+        let record = rig.fixture.sandbox.root + "/dns-approvals/" + DNSApproval.fileName(uid: 501, profileID: profileA)
+        try Data("{".utf8).write(to: URL(fileURLWithPath: record))
+        #expect(await eventually { rig.status(lease)?.network?.dnsLastStart == .init(digest: digest, end: .failed) })
+        let going = try #require(rig.status(lease)?.network)
+        #expect(going.dnsStarting == nil && [.cleanupPending, .failedCleanupPending].contains(going.dns))
+        #expect(await eventually(timeout: .seconds(30)) { rig.status(lease)?.network?.dns == .failedCleanupPending })
+        #expect(rig.store.keys == [key] && rig.status(lease)?.network?.dnsLastStart?.end == .failed)
+    }
+
+    @Test("a driver without a label: a start shows as starting while it proves readiness, and as clean-up once it is over or withdrawn")
+    func unlabelledDriver() {
+        func shown(_ phase: DNSDriver.Phase, isStarting: Bool, hasEnded: Bool) -> ResolverLifecycle.Label? {
+            EngineSupervisor.shownLabel(.none, phase: phase, isStarting: isStarting, hasEnded: hasEnded)
+        }
+        #expect(shown(.proving, isStarting: true, hasEnded: false) == nil)
+        #expect(shown(.proving, isStarting: false, hasEnded: true) == .cleanupPending)
+        for isStarting in [false, true] { #expect(shown(.withdrawing, isStarting: isStarting, hasEnded: !isStarting) == .cleanupPending) }
+        let nothing = ResolverLifecycle.Label.none
+        for phase in [DNSDriver.Phase.proving, .withdrawing] { #expect(shown(phase, isStarting: false, hasEnded: false) == nothing) }
+        #expect(shown(.other, isStarting: false, hasEnded: true) == nothing)
+        for phase in [DNSDriver.Phase.proving, .withdrawing, .other] {
+            #expect(EngineSupervisor.shownLabel(.dnsConfigured, phase: phase, isStarting: true, hasEnded: false) == .dnsConfigured)
+        }
     }
 
     @Test("other DNS after the reconnect ends the start, once, and nothing is put in place", arguments: [false, true])
