@@ -565,9 +565,10 @@ final class SignInCheck {
     private func pressCommandTab() throws {
         try c.clock.check()
         guard CommandTabKeys.areUp else { throw LiveStop.blocked("keys-already-held") }
-        defer { c.clock.sentInput() }
-        try CommandTabKeys.shared.press()
+        let pressed = Result { try CommandTabKeys.shared.press() }
+        // Now, not after the wait below: input by somebody else then must count.
         c.clock.sentInput()
+        try pressed.get()
         try seen("keys-still-held") { CommandTabKeys.areUp }
     }
 
