@@ -18,7 +18,9 @@ private func startRequest(
     cookie: [UInt8] = Array("sentinel-cookie".utf8),
     identity: consuming EngineClientIdentity? = nil,
     excludedRoutes: [IPPrefix] = [],
-    includedRoutes: [IPPrefix] = []
+    includedRoutes: [IPPrefix] = [],
+    extraDomains: [DNSDomain] = [],
+    dnsServers: [IPAddressLiteral] = []
 ) throws -> EngineStartRequest {
     try EngineStartRequest(
         profileID: ProfileID(),
@@ -32,7 +34,9 @@ private func startRequest(
         cookie: SecretBytes(copying: cookie),
         clientIdentity: identity,
         excludedRoutes: excludedRoutes,
-        includedRoutes: includedRoutes
+        includedRoutes: includedRoutes,
+        extraDomains: extraDomains,
+        dnsServers: dnsServers
     )
 }
 
@@ -63,13 +67,13 @@ func reconnectIsForRouteSliceSessions() {
     }
 }
 
-@Test("only engine.start on a route-slice session has excludedRoutes and includedRoutes")
+@Test("only engine.start on a route-slice session has the user's routes, names and DNS servers")
 func routeSliceRequestKeys() {
     let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion
     for operation in PrivilegedIPCOperation.allCases {
         #expect(operation.requestPayloadKeys(protocolVersion: 2) == operation.requestPayloadKeys)
         let added = Set(operation.requestPayloadKeys(protocolVersion: slice) ?? []).subtracting(operation.requestPayloadKeys ?? [])
-        #expect(added == (operation == .engineStart ? ["excludedRoutes", "includedRoutes"] : []))
+        #expect(added == (operation == .engineStart ? ["dnsServers", "excludedRoutes", "extraDomains", "includedRoutes"] : []))
     }
 }
 
@@ -85,6 +89,20 @@ func excludedRoutes() throws {
     #expect(try startRequest(includedRoutes: routes(["198.51.100.0/24", "192.0.2.0/24"])).includedRoutes == routes(["192.0.2.0/24", "198.51.100.0/24"]))
     #expect(throws: EngineRequestError.invalidIncludedRoutes) {
         _ = try startRequest(excludedRoutes: routes(["192.0.2.0/24"]), includedRoutes: routes(["192.0.2.0/24"]))
+    }
+}
+
+@Test("a start request orders the added names, keeps the order of the DNS servers, and refuses a list no profile can hold")
+func extraDomains() throws {
+    func names(_ texts: [String]) throws -> [DNSDomain] { try texts.map { try #require(DNSDomain(rawValue: $0)) } }
+    #expect(try startRequest(extraDomains: names(["b.example", "a.example"])).extraDomains == names(["a.example", "b.example"]))
+    for bad in [["a.example", "a.example"], ["corp"], ["printer.local"], (0...NetworkPolicy.maximumExtraDomains).map { "d\($0).example" }] {
+        #expect(throws: EngineRequestError.invalidExtraDomains) { _ = try startRequest(extraDomains: names(bad)) }
+    }
+    func servers(_ texts: [String]) throws -> [IPAddressLiteral] { try texts.map { try #require(IPAddressLiteral(rawValue: $0)) } }
+    #expect(try startRequest(dnsServers: servers(["198.51.100.54", "198.51.100.53"])).dnsServers == servers(["198.51.100.54", "198.51.100.53"]))
+    for bad in [["2001:db8::53"], ["198.51.100.53", "198.51.100.53"], (1...4).map { "198.51.100.\($0)" }] {
+        #expect(throws: EngineRequestError.invalidDNSServers) { _ = try startRequest(dnsServers: servers(bad)) }
     }
 }
 

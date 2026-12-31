@@ -124,7 +124,7 @@ public struct EngineNetworkMetadata: Equatable, Sendable {
     /// 576...9,000, and at least 1,280 when an IPv6 address is assigned.
     public let mtu: UInt16
     /// At most 3; never unspecified, multicast or the limited broadcast.
-    public let dnsServers: [IPAddressLiteral]
+    public private(set) var dnsServers: [IPAddressLiteral]
     public let defaultDomain: DNSDomain?
     /// At most 32.
     public let splitDNSDomains: [DNSDomain]
@@ -136,7 +136,7 @@ public struct EngineNetworkMetadata: Equatable, Sendable {
     public let gatewayAddress: IPAddressLiteral
     /// What the engine dropped because the gateway pushed more entries than
     /// these bounds; empty when nothing was dropped.
-    public let overflow: EngineNetworkOverflow
+    public private(set) var overflow: EngineNetworkOverflow
 
     public init(
         ipv4: IPv4Assignment?,
@@ -190,6 +190,16 @@ public struct EngineNetworkMetadata: Equatable, Sendable {
         self.ipv6SplitExclude = ipv6SplitExclude
         self.gatewayAddress = gatewayAddress
         self.overflow = overflow
+    }
+
+    /// The same settings with the DNS servers of the profile's policy in place
+    /// of the gateway's; without any, exactly these.
+    public func using(dnsServersOf policy: [IPAddressLiteral]) throws -> Self {
+        guard !policy.isEmpty else { return self }
+        var used = self
+        used.dnsServers = try NetworkPolicy.validatedServers(policy)
+        used.overflow.remove(.dnsServers)
+        return used
     }
 
     private static func isUsableDNSServer(_ address: IPAddressLiteral) -> Bool {

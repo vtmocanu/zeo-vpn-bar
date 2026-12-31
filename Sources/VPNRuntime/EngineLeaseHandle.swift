@@ -53,6 +53,8 @@ public struct EngineStartParameters: ~Copyable, Sendable {
     private let serverPin: ServerPin
     private let excludedRoutes: [IPPrefix]
     private let includedRoutes: [IPPrefix]
+    private let extraDomains: [DNSDomain]
+    private let dnsServers: [IPAddressLiteral]
     private let cookie: SecretBytes
     private let clientIdentity: EngineClientIdentity?
 
@@ -65,11 +67,15 @@ public struct EngineStartParameters: ~Copyable, Sendable {
         cookie: consuming SecretBytes,
         clientIdentity: consuming EngineClientIdentity?,
         excludedRoutes: [IPPrefix] = [],
-        includedRoutes: [IPPrefix] = []
+        includedRoutes: [IPPrefix] = [],
+        extraDomains: [DNSDomain] = [],
+        dnsServers: [IPAddressLiteral] = []
     ) throws {
         try EngineStartRequest.validateCookie(cookie)
         let excludedRoutes = try EngineStartRequest.validateExcludedRoutes(excludedRoutes)
         let includedRoutes = try EngineStartRequest.validateIncludedRoutes(includedRoutes, excludedRoutes: excludedRoutes)
+        let extraDomains = try EngineStartRequest.validateExtraDomains(extraDomains)
+        let dnsServers = try EngineStartRequest.validateDNSServers(dnsServers)
         if clientIdentity != nil, engineProtocol != .anyConnect {
             throw EngineRequestError.clientIdentityNotAllowed
         }
@@ -79,6 +85,8 @@ public struct EngineStartParameters: ~Copyable, Sendable {
         self.serverPin = serverPin
         self.excludedRoutes = excludedRoutes
         self.includedRoutes = includedRoutes
+        self.extraDomains = extraDomains
+        self.dnsServers = dnsServers
         self.cookie = cookie
         self.clientIdentity = clientIdentity
     }
@@ -98,6 +106,8 @@ public struct EngineStartParameters: ~Copyable, Sendable {
         let serverPin = self.serverPin
         let excludedRoutes = self.excludedRoutes
         let includedRoutes = self.includedRoutes
+        let extraDomains = self.extraDomains
+        let dnsServers = self.dnsServers
         let cookie = self.cookie
         let clientIdentity = self.clientIdentity
         return try EngineStartRequest(
@@ -112,7 +122,9 @@ public struct EngineStartParameters: ~Copyable, Sendable {
             cookie: cookie,
             clientIdentity: clientIdentity,
             excludedRoutes: excludedRoutes,
-            includedRoutes: includedRoutes
+            includedRoutes: includedRoutes,
+            extraDomains: extraDomains,
+            dnsServers: dnsServers
         )
     }
 }

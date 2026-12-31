@@ -37,12 +37,13 @@ private final class Sandbox {
         }).run(arguments)
     }
 
-    func propose(_ profile: String = profileA, uid: UInt32 = 501, domains: [String] = ["corp.example"], servers: [String] = ["198.51.100.53"],
-                 mode: mode_t = 0o600) throws {
+    func propose(_ profile: String = profileA, uid: UInt32 = 501, domains: [String] = ["corp.example"], own: [String] = [],
+                 servers: [String] = ["198.51.100.53"], mode: mode_t = 0o600) throws {
         let subject = try #require(DNSPilotSubject(
             profileID: ProfileID(rawValue: profile)!, endpoint: try VPNEndpoint(host: "vpn.example.com", port: 443),
             serverPin: ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!,
-            servers: servers.map { IPAddressLiteral(rawValue: $0)! }, domains: domains.map { DNSDomain(rawValue: $0)! }))
+            servers: servers.map { IPAddressLiteral(rawValue: $0)! }, domains: domains.map { DNSDomain(rawValue: $0)! },
+            profileDomains: own.map { DNSDomain(rawValue: $0)! }))
         let path = pilot + "/" + DNSPilotProposal.fileName(for: profile)
         try? FileManager.default.removeItem(atPath: path)
         let bytes = try #require(DNSPilotProposal(uid: uid, proposedAt: now, subject: subject)).encoded()
@@ -265,6 +266,28 @@ struct PilotCommandTests {
         #expect(box.run("approve", "--only", profileB, "--beside", profileA, "--also", "more.example") == 0)
         let both = try #require(box.grant)
         #expect(both.entries.contains(first.entries[0]) && both.entries.first { $0.profileID.rawValue == profileB }?.extraDomains.map(\.rawValue) == ["more.example"])
+    }
+
+    @Test("names entered in the profile: shown apart, approved as such, reused by renew also when fewer are asked for, never for a new one")
+    func profileNames() throws {
+        let box = try Sandbox()
+        try box.propose(own: ["one.example", "two.example"])
+        box.answers = ["yes"]
+        #expect(box.run("approve", "--days", "7", "--only", profileA, "--also", "one.example") == 0)
+        #expect(box.output.contains("    names    corp.example"))
+        #expect(box.output.contains("    yours    one.example, two.example   (entered in the profile)") && box.output.contains("    added    one.example"))
+        let entry = try #require(box.grant?.entries.first)
+        #expect(entry.profileDomains.map(\.rawValue) == ["one.example", "two.example"] && entry.extraDomains.map(\.rawValue) == ["one.example"])
+        // Asked for by the connection: fewer names than approved, then a new one.
+        try box.propose(own: ["two.example"])
+        #expect(box.run("renew", profileA) == 0 && box.grant?.entries.first == entry)
+        try box.propose(own: ["two.example", "new.example"])
+        #expect(box.run("renew", profileA) == 1 && box.grant?.entries.first == entry)
+        // They compete with another VPN's names like any other.
+        box.answers = ["yes"]
+        unlink(box.pilot + "/" + DNSPilotProposal.fileName(for: profileA))
+        try box.propose(profileB, domains: ["lab.example"], own: ["a.two.example"])
+        #expect(box.run("approve", "--only", profileB, "--beside", profileA) == 1 && box.answers.count == 1)
     }
 
     /// Both profiles approved by typing yes, one beside the other, at `now`.

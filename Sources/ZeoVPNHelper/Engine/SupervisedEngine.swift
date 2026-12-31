@@ -66,6 +66,14 @@ final class SupervisedEngine: @unchecked Sendable {
     /// an edit of the profile takes effect at the next connect.
     let leftOutRoutes: [IPPrefix]
     let addedRoutes: [IPPrefix]
+    /// The names it adds, by the same rule.
+    let addedDomains: [DNSDomain]
+    /// The DNS servers it sets in place of the gateway's, by the same rule.
+    let ownDNSServers: [IPAddressLiteral]
+    /// What the gateway sent, of the same moment as `metadata`: the status
+    /// shows this, everything else uses the other. They differ only when
+    /// `ownDNSServers` took the place of the gateway's.
+    private var sentMetadata: EngineNetworkMetadata?
     private var networkReportValue: RouteSliceApplier.Report?
     /// What the route plan installed in this attempt, refreshed by every
     /// takeover. Kept once applying succeeded, even if publication or a
@@ -208,12 +216,16 @@ final class SupervisedEngine: @unchecked Sendable {
         routeSlice: Bool = false,
         dnsSubject: DNSSubject? = nil,
         leftOutRoutes: [IPPrefix] = [],
-        addedRoutes: [IPPrefix] = []
+        addedRoutes: [IPPrefix] = [],
+        addedDomains: [DNSDomain] = [],
+        ownDNSServers: [IPAddressLiteral] = []
     ) {
         self.routeSlice = routeSlice
         self.dnsSubject = dnsSubject
         self.leftOutRoutes = leftOutRoutes
         self.addedRoutes = addedRoutes
+        self.addedDomains = addedDomains
+        self.ownDNSServers = ownDNSServers
         self.leaseID = leaseID
         self.profileID = profileID
         self.attemptID = attemptID
@@ -238,6 +250,12 @@ final class SupervisedEngine: @unchecked Sendable {
 
     var currentMetadata: EngineNetworkMetadata? { lock.withLock { metadata } }
 
+    /// The settings this attempt uses, from what the gateway sent. Never the
+    /// gateway's DNS servers when the user set others: nil then ends it.
+    func used(_ sent: EngineNetworkMetadata) -> EngineNetworkMetadata? {
+        try? sent.using(dnsServersOf: ownDNSServers)
+    }
+
     /// The wire status. Never waits.
     func status() -> EngineStatusResult? {
         lock.withLock {
@@ -253,7 +271,7 @@ final class SupervisedEngine: @unchecked Sendable {
             return try? EngineStatusResult(
                 engineState: state,
                 interfaceName: interface?.name,
-                metadata: state == .starting ? nil : metadata,
+                metadata: state == .starting ? nil : sentMetadata,
                 exitReason: reason,
                 diagnostics: diagnostics
             )
@@ -384,9 +402,11 @@ final class SupervisedEngine: @unchecked Sendable {
         }
     }
 
-    func markUp(metadata: EngineNetworkMetadata) {
+    /// `sent` is what the gateway sent, when `metadata` is not exactly that.
+    func markUp(metadata: EngineNetworkMetadata, sent: EngineNetworkMetadata? = nil) {
         lock.withLock {
             self.metadata = metadata
+            sentMetadata = sent ?? metadata
             applied = (metadata.ipv4?.address, metadata.ipv6?.address)
             if stage != .exited { stage = .up }
         }
@@ -397,13 +417,14 @@ final class SupervisedEngine: @unchecked Sendable {
     /// requested, an outcome decided, or `deadline` (when given) passed. A
     /// nil report (a reconnect) keeps the current one, which a takeover may
     /// have refreshed: it is never written back from an older read.
-    func markRoutedUp(metadata: EngineNetworkMetadata, report: RouteSliceApplier.Report?,
+    func markRoutedUp(metadata: EngineNetworkMetadata, sent: EngineNetworkMetadata? = nil, report: RouteSliceApplier.Report?,
                       deadline: ContinuousClock.Instant? = nil, now: () -> ContinuousClock.Instant = { ContinuousClock.now }) -> Bool {
         lock.withLock {
             guard !stopRequested, decided == nil, stage != .exited else { return false }
             guard report != nil || networkReportValue != nil else { return false }
             if let deadline, now() >= deadline { return false }
             self.metadata = metadata
+            sentMetadata = sent ?? metadata
             applied = (metadata.ipv4?.address, metadata.ipv6?.address)
             if let report { networkReportValue = report }
             stage = .up

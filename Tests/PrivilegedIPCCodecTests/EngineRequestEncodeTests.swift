@@ -26,7 +26,9 @@ private func startRequest(
     cookie: String = "sentinel-cookie-7f3a",
     identity: (passphrase: [UInt8], pkcs12: [UInt8])? = nil,
     excludedRoutes: [String] = [],
-    includedRoutes: [String] = []
+    includedRoutes: [String] = [],
+    extraDomains: [String] = [],
+    dnsServers: [String] = []
 ) throws -> EngineStartRequest {
     let clientIdentity: EngineClientIdentity? = try identity.map {
         try EngineClientIdentity(passphrase: SecretBytes(copying: $0.passphrase), pkcs12: SecretBytes(copying: $0.pkcs12))
@@ -43,7 +45,9 @@ private func startRequest(
         cookie: SecretBytes(copying: Array(cookie.utf8)),
         clientIdentity: clientIdentity,
         excludedRoutes: excludedRoutes.map { try #require(IPPrefix(rawValue: $0)) },
-        includedRoutes: includedRoutes.map { try #require(IPPrefix(rawValue: $0)) }
+        includedRoutes: includedRoutes.map { try #require(IPPrefix(rawValue: $0)) },
+        extraDomains: extraDomains.map { try #require(DNSDomain(rawValue: $0)) },
+        dnsServers: dnsServers.map { try #require(IPAddressLiteral(rawValue: $0)) }
     )
 }
 
@@ -200,23 +204,26 @@ struct EngineRequestEncodeTests {
 
     private static let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion
 
-    private func sliceFrame(_ routes: [String], added: [String] = [], identity: ([UInt8], [UInt8])? = nil, cookie: String = "sentinel-cookie-7f3a") throws -> String {
+    private func sliceFrame(_ routes: [String], added: [String] = [], names: [String] = [], servers: [String] = [], identity: ([UInt8], [UInt8])? = nil,
+                            cookie: String = "sentinel-cookie-7f3a") throws -> String {
         text(try WireEnvelopeCodec.encodeEngineStartRequest(
             requestID: requestID(), protocolVersion: Self.slice,
-            request: startRequest(cookie: cookie, identity: identity, excludedRoutes: routes, includedRoutes: added)))
+            request: startRequest(cookie: cookie, identity: identity, excludedRoutes: routes, includedRoutes: added, extraDomains: names,
+                                  dnsServers: servers)))
     }
 
     /// The ranges the helper reads from a frame, or the code it refuses with.
     private func decoded(_ frame: String) -> Result<[String], CodecSemanticError> { decodedStart(frame).map(\.off) }
 
-    private struct Ranges: Equatable { var off: [String] = [], added: [String] = [] }
+    private struct Ranges: Equatable { var off: [String] = [], added: [String] = [], names: [String] = [], servers: [String] = [] }
 
     private func decodedStart(_ frame: String) -> Result<Ranges, CodecSemanticError> {
         let result = WireEnvelopeCodec.decodeRequest(Data(frame.utf8))
         switch consume result {
         case .engineStart(let start):
             let request = start.takeRequest()
-            return .success(Ranges(off: request.excludedRoutes.map(\.rawValue), added: request.includedRoutes.map(\.rawValue)))
+            return .success(Ranges(off: request.excludedRoutes.map(\.rawValue), added: request.includedRoutes.map(\.rawValue),
+                                   names: request.extraDomains.map(\.rawValue), servers: request.dnsServers.map(\.rawValue)))
         case .refused(let refused): return .failure(CodecSemanticError(refused.code))
         default:
             Issue.record("expected engine.start or a refusal")
@@ -229,7 +236,7 @@ struct EngineRequestEncodeTests {
         for (routes, list) in [([], ""), (["198.51.100.0/24", "192.0.2.0/24"], #""192.0.2.0/24","198.51.100.0/24""#)] {
             let frame = try sliceFrame(routes)
             #expect(frame == """
-            {"operation":"engine.start","payload":{"attemptID":"\(attemptString)","capability":"\(capabilityText)","certificatePassphrase":null,"connectURL":"https://vpn.example.com/gateway","cookie":"sentinel-cookie-7f3a","excludedRoutes":[\(list)],"gatewayAddress":"203.0.113.1","includedRoutes":[],"leaseID":"\(leaseString)","pkcs12Chunks":null,"profileID":"\(profileString)","protocol":"globalProtect","serverPin":"\(pinString)"},"protocolVersion":\(Self.slice),"requestID":"\(requestIDString)","wireEnvelopeVersion":1}
+            {"operation":"engine.start","payload":{"attemptID":"\(attemptString)","capability":"\(capabilityText)","certificatePassphrase":null,"connectURL":"https://vpn.example.com/gateway","cookie":"sentinel-cookie-7f3a","dnsServers":[],"excludedRoutes":[\(list)],"extraDomains":[],"gatewayAddress":"203.0.113.1","includedRoutes":[],"leaseID":"\(leaseString)","pkcs12Chunks":null,"profileID":"\(profileString)","protocol":"globalProtect","serverPin":"\(pinString)"},"protocolVersion":\(Self.slice),"requestID":"\(requestIDString)","wireEnvelopeVersion":1}
             """)
             #expect(decoded(frame) == .success(routes.sorted()))
         }
@@ -276,14 +283,46 @@ struct EngineRequestEncodeTests {
         }
     }
 
-    @Test("64 of the longest ranges beside maximal secrets fit the frame, and come back whole")
+    @Test("added names travel in alphabetical order, are checked again, and need a route-slice session too")
+    func extraDomains() throws {
+        let frame = try sliceFrame([], names: ["b.example", "a.example"]), list = #""extraDomains":["a.example","b.example"]"#
+        #expect(frame.contains(list) && decodedStart(frame) == .success(Ranges(names: ["a.example", "b.example"])))
+        for (bad, code) in [("null", PrivilegedIPCErrorCode.invalidRequest), ("[1]", .invalidRequest), (#"["A.example"]"#, .invalidArgument),
+                            (#"["corp"]"#, .invalidArgument), (#"["printer.local"]"#, .invalidArgument), (#"["a.example","a.example"]"#, .invalidArgument)] {
+            #expect(decodedStart(frame.replacingOccurrences(of: list, with: "\"extraDomains\":\(bad)")) == .failure(CodecSemanticError(code)), "\(bad)")
+        }
+        #expect(decodedStart(frame.replacingOccurrences(of: list + ",", with: "")) == .failure(CodecSemanticError(.invalidRequest)))
+        #expect(throws: CodecSemanticError(.invalidArgument)) {
+            _ = try WireEnvelopeCodec.encodeEngineStartRequest(
+                requestID: requestID(), protocolVersion: 2, request: startRequest(extraDomains: ["a.example"]))
+        }
+    }
+
+    @Test("own DNS servers travel in the user's order, are checked again, and need a route-slice session too")
+    func dnsServers() throws {
+        let frame = try sliceFrame([], servers: ["198.51.100.54", "198.51.100.53"]), list = #""dnsServers":["198.51.100.54","198.51.100.53"]"#
+        #expect(frame.contains(list) && decodedStart(frame) == .success(Ranges(servers: ["198.51.100.54", "198.51.100.53"])))
+        for (bad, code) in [("null", PrivilegedIPCErrorCode.invalidRequest), ("[1]", .invalidRequest), (#"["dns.example"]"#, .invalidArgument),
+                            (#"["2001:db8::53"]"#, .invalidArgument), (#"["198.51.100.53","198.51.100.53"]"#, .invalidArgument)] {
+            #expect(decodedStart(frame.replacingOccurrences(of: list, with: "\"dnsServers\":\(bad)")) == .failure(CodecSemanticError(code)), "\(bad)")
+        }
+        #expect(decodedStart(frame.replacingOccurrences(of: list + ",", with: "")) == .failure(CodecSemanticError(.invalidRequest)))
+        #expect(throws: CodecSemanticError(.invalidArgument)) {
+            _ = try WireEnvelopeCodec.encodeEngineStartRequest(
+                requestID: requestID(), protocolVersion: 2, request: startRequest(dnsServers: ["198.51.100.53"]))
+        }
+    }
+
+    @Test("64 of the longest ranges and 32 of the longest names beside maximal secrets fit the frame, and come back whole")
     func aMaximalRouteSliceStartFits() throws {
         let routes = (0..<64).map { "2001:db8:ffff:ffff:ffff:ffff:ffff:\(String(0xff00 + $0, radix: 16))/128" }
         let added = (0..<64).map { "2001:db8:ffff:ffff:ffff:ffff:fffe:\(String(0xff00 + $0, radix: 16))/128" }
-        let frame = try sliceFrame(routes, added: added, identity: ([UInt8](repeating: 0x5A, count: 1_024), [UInt8](repeating: 0xA5, count: 30_720)),
+        let label = String(repeating: "a", count: 63)
+        let names = (10..<42).map { "n\($0)\(String(repeating: "c", count: 60)).\(label).\(label).\(String(repeating: "e", count: 54)).test" }
+        let frame = try sliceFrame(routes, added: added, names: names, identity: ([UInt8](repeating: 0x5A, count: 1_024), [UInt8](repeating: 0xA5, count: 30_720)),
                                    cookie: String(repeating: "c", count: 4_096))
-        #expect(frame.utf8.count < 58_000)
-        #expect(decodedStart(frame) == .success(Ranges(off: routes, added: added)))
+        #expect(frame.utf8.count <= PrivilegedIPCWireContract.maximumFrameBytes)
+        #expect(decodedStart(frame) == .success(Ranges(off: routes, added: added, names: names)))
     }
 
     /// The plain-writer path carries the same bytes whatever the secrets are,

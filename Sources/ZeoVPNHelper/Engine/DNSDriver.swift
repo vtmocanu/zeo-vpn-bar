@@ -17,7 +17,9 @@ struct DNSAuthorization: Equatable, Sendable {
         let endpoint: VPNEndpoint
         let pin: ServerPin
         let servers: [IPAddressLiteral]
+        /// The gateway's names, and apart from them the ones the profile adds.
         let domains: [DNSDomain]
+        var profileDomains: [DNSDomain] = []
     }
 
     /// What the authorization came from. The two never stand in for each other.
@@ -32,11 +34,15 @@ struct DNSAuthorization: Equatable, Sendable {
     let subject: Subject
     /// `expiresAt` on the monotonic clock, as of binding.
     let expiryInstant: ContinuousClock.Instant
-    /// Names the pilot grant adds to the subject's own; a fixture adds none.
+    /// The names beside the gateway's: the profile's, and those that the
+    /// pilot grant adds itself. A fixture adds none.
     var extraDomains: [DNSDomain] = []
 
     /// Every name this publication answers for.
     var publishedDomains: [DNSDomain] { subject.domains + extraDomains }
+
+    /// The profile's names that wait for an approval.
+    var unapprovedDomains: [DNSDomain] { subject.profileDomains.filter { !extraDomains.contains($0) } }
 
     /// The partners the source declares unused; a pilot grant declares none.
     var unusedPartners: Set<IPAddressLiteral> {
@@ -45,8 +51,10 @@ struct DNSAuthorization: Equatable, Sendable {
 
     var isPilot: Bool { if case .pilot = source { true } else { false } }
 
+    /// An activation has one list, which cannot tell a profile's name from the
+    /// gateway's. So it never binds an attempt whose profile adds names.
     static func bind(_ read: FixtureActivationRead, subject: Subject, now: Int64, at instant: ContinuousClock.Instant) -> DNSAuthorization? {
-        guard case .active(let activation) = read,
+        guard subject.profileDomains.isEmpty, case .active(let activation) = read,
               let entry = activation.authorizing(profileID: subject.profileID, endpoint: subject.endpoint, matchedPin: subject.pin,
                                                  servers: subject.servers, domains: subject.domains, now: now)
         else { return nil }
@@ -92,7 +100,7 @@ struct DNSAuthorization: Equatable, Sendable {
 extension DNSAuthorization.Subject {
     /// Nil when it is outside what a pilot grant can name.
     var pilotSubject: DNSPilotSubject? {
-        DNSPilotSubject(profileID: profileID, endpoint: endpoint, serverPin: pin, servers: servers, domains: domains)
+        DNSPilotSubject(profileID: profileID, endpoint: endpoint, serverPin: pin, servers: servers, domains: domains, profileDomains: profileDomains)
     }
 }
 
