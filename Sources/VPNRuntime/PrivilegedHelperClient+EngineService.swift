@@ -1,3 +1,4 @@
+import Foundation
 import HelperClient
 import PrivilegedIPC
 
@@ -6,6 +7,13 @@ import PrivilegedIPC
 extension PrivilegedHelperClient: HelperEngineService {
     public func engineStart(_ request: consuming EngineStartRequest) async -> EngineCallOutcome<EngineStartResult> {
         do { return .success(try await startEngine(request)) }
+        catch { return .failed(Self.engineFailure(error)) }
+    }
+
+    public func engineStartOpenVPN(
+        _ request: consuming EngineStartOpenVPNRequest, channel: FileHandle
+    ) async -> EngineCallOutcome<EngineStartOpenVPNResult> {
+        do { return .success(try await startOpenVPNEngine(request, channel: channel)) }
         catch { return .failed(Self.engineFailure(error)) }
     }
 

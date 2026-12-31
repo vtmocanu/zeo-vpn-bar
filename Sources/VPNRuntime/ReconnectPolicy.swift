@@ -67,7 +67,8 @@ public enum ReconnectPolicy {
         case .userCancelled, .authenticationRejected, .helperDenied, .timedOut, .processExited, .cleanupFailed,
              .credentialStoreFailure, .pinMismatch, .samlRequired, .unsupportedForm, .runnerUntrusted,
              .interfaceUnavailable, .identityUnavailable, .identityFileFailed, .launchFailed, .engineCrashed,
-             .engineExited, .helperStopped, .invalidMetadata, .sessionRejected, .invalidAuthResult:
+             .engineExited, .helperStopped, .invalidMetadata, .sessionRejected, .invalidAuthResult,
+             .importUnusable, .keychainLocked, .helperTooOld:
             return false
         #if ZEOVPN_ROUTE_SLICE
         // Lost or refused routes, or another connection in the way: trying

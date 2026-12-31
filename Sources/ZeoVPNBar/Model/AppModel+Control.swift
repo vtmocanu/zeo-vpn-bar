@@ -339,6 +339,9 @@ extension AppModel {
         case .ipChangedOnReconnect: return "ipChangedOnReconnect"
         case .sessionRejected: return "sessionRejected"
         case .invalidAuthResult: return "invalidAuthResult"
+        case .importUnusable: return "importUnusable"
+        case .keychainLocked: return "keychainLocked"
+        case .helperTooOld: return "helperTooOld"
         #if ZEOVPN_ROUTE_SLICE
         case .networkApplyFailed: return "networkApplyFailed"
         case .routeSliceBusy: return "routeSliceBusy"

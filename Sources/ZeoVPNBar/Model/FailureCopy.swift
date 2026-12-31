@@ -93,6 +93,12 @@ struct FailureCopy: Equatable, Sendable {
             self.init("The gateway rejected the VPN session.", "Try again to start a new sign-in.")
         case .invalidAuthResult:
             self.init("The result of the sign-in could not be used.", Self.tryAgain)
+        case .importUnusable:
+            self.init("The imported settings or keys of this profile are missing or damaged.", "Import the file again.")
+        case .keychainLocked:
+            self.init("A key of this profile could not be read, because the Keychain is locked.", "Unlock this Mac, then try again.")
+        case .helperTooOld:
+            self.init("The installed helper cannot run this kind of VPN.", "Update the helper, then try again.")
         #if ZEOVPN_ROUTE_SLICE
         case .networkApplyFailed:
             // Also when a route went missing or could not be checked later.

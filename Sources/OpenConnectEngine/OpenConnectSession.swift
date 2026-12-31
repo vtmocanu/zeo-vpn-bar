@@ -377,38 +377,10 @@ actor OpenConnectSession: EngineSession {
     }
 
     static func helperFailure(_ failure: HelperFailure, starting: Bool) -> EngineFailureReason {
-        switch failure {
-        case .unavailable: .helperStopped
-        case .malformedResponse, .requestIDMismatch: .engineCrashed
-        #if ZEOVPN_ROUTE_SLICE
-        case .protocolError(.routeSliceBusy) where starting: .routeSliceBusy
-        #endif
-        case .protocolError: starting ? .launchFailed : .helperStopped
-        }
+        EngineFailureReason(failure, starting: starting)
     }
 
-    static func tunnelFailure(_ reason: EngineExitReason?) -> EngineFailureReason {
-        switch reason {
-        case .none: .engineExited
-        case .runnerUntrusted: .runnerUntrusted
-        case .interfaceUnavailable: .interfaceUnavailable
-        case .identityUnavailable: .identityUnavailable
-        case .identityFileFailed: .identityFileFailed
-        case .launchFailed: .launchFailed
-        case .pinMismatch: .pinMismatch
-        case .gatewayUnreachable: .gatewayUnreachable
-        case .gatewayRouteUnusable: .gatewayRouteUnusable
-        case .sessionRejected: .sessionRejected
-        case .invalidMetadata: .invalidMetadata
-        case .ipChangedOnReconnect: .ipChangedOnReconnect
-        case .engineCrashed: .engineCrashed
-        case .engineExited: .engineExited
-        case .helperStopped: .helperStopped
-        #if ZEOVPN_ROUTE_SLICE
-        case .networkApplyFailed: .networkApplyFailed
-        #endif
-        }
-    }
+    static func tunnelFailure(_ reason: EngineExitReason?) -> EngineFailureReason { EngineFailureReason(reason) }
 
     static func authFailure(_ code: AuthFailureCode, cancellationRequested: Bool = false) -> EngineEventKind? {
         switch code {
@@ -423,22 +395,3 @@ actor OpenConnectSession: EngineSession {
         }
     }
 }
-
-#if ZEOVPN_ROUTE_SLICE
-/// The session's route facts, readable without the actor.
-final class NetworkSnapshotBox: Sendable {
-    private let lock = NSLock()
-    nonisolated(unsafe) private var value = EngineNetworkSnapshot()
-
-    var snapshot: EngineNetworkSnapshot { lock.withLock { value } }
-
-    func markStartSent() { lock.withLock { value.engineStartSent = true } }
-
-    /// Keeps the latest observed report; a status without one (applying not
-    /// finished) never erases it.
-    func record(_ report: EngineNetworkReport?) {
-        guard let report else { return }
-        lock.withLock { value.report = report }
-    }
-}
-#endif

@@ -10,6 +10,7 @@ private let ineligible: [RuntimeFailureCause] = [
     .cleanupFailed, .credentialStoreFailure(status: -1), .pinMismatch, .samlRequired, .unsupportedForm,
     .runnerUntrusted, .interfaceUnavailable, .identityUnavailable, .identityFileFailed, .launchFailed,
     .engineCrashed, .engineExited, .helperStopped, .invalidMetadata, .sessionRejected, .invalidAuthResult,
+    .importUnusable, .keychainLocked, .helperTooOld,
 ]
 
 private func report(
