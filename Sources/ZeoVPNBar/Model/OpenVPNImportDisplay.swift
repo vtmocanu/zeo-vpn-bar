@@ -60,6 +60,8 @@ struct OpenVPNImportDisplay: Equatable, Sendable {
             case .notNeeded(let option): notNeeded.append(option)
             case .notApplied("redirect-gateway"), .notApplied("route"):
                 notApplied.append("All traffic through the VPN. Zeo sends only the VPN's own networks through it.")
+            case .notApplied("net_gateway"):
+                notApplied.append("A very large network that should stay outside the VPN. Zeo sends only the VPN's own networks through it.")
             case .notApplied(let option): notApplied.append(option)
             case .unknownLeftOut(let line): notApplied.append("Line \(line): an optional setting that Zeo does not know")
             case .passwordFileIgnored: notApplied.append("The username and password in the file. Zeo asks for them.")

@@ -2,6 +2,15 @@ import Darwin
 import Foundation
 import VPNCore
 
+/// Reads the files of an OpenVPN import.
+public enum OpenVPNFileReader {
+    /// Reads a file that the user chose for an import, by the rules of
+    /// ``ClientIdentityFileReader``.
+    public static func read(at url: URL, maximumBytes: Int) throws -> SecretBytes {
+        try ClientIdentityFileReader.read(at: url, cap: maximumBytes)
+    }
+}
+
 /// Reads a client identity file (an encrypted PKCS#12 copy) into move-only
 /// storage, for import and for the connect-time read.
 ///
@@ -11,14 +20,6 @@ import VPNCore
 /// past the cap is read before the file is refused. The bytes go straight into
 /// a fixed-capacity ``SecretBytesBuilder`` through one chunk buffer that is
 /// wiped before it is freed; no `Data` or array holds them.
-public enum OpenVPNFileReader {
-    /// Reads a file that the user chose for an import, by the rules of
-    /// ``ClientIdentityFileReader``.
-    public static func read(at url: URL, maximumBytes: Int) throws -> SecretBytes {
-        try ClientIdentityFileReader.read(at: url, cap: maximumBytes)
-    }
-}
-
 enum ClientIdentityFileReader {
     private static let chunkBytes = 4_096
 

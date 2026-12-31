@@ -531,6 +531,25 @@ import VPNCore
         guard case .complete = try await openVPN.status(of: id) else { Issue.record("not complete"); return }
     }
 
+    @Test func aProfileDeletedDuringANewImportLeavesNothing() async throws {
+        let rig = try Rig()
+        let (store, openVPN) = try await rig.start()
+        let id = try await openVPN.add(imported("a.example.com"), name: "Work VPN").id
+        let gate = Gate()
+        gate.arm()
+        rig.keychain.setBeforeNextAdd { try? gate.pass() }
+        let replacement = Task { try await openVPN.replace(id, with: imported("b.example.com", key: "second")) }
+        while !gate.isWaiting { try await Task.sleep(for: .milliseconds(5)) }
+        // Complete, with its clean-up, before the new settings are written.
+        try await store.deleteProfile(id: id, cleanupSteps: [])
+        #expect(await CredentialStore(backend: rig.keychain).purge(profileID: id) == .removed)
+        try await store.removeCleanupEntry(profileID: id)
+        gate.open()
+        await #expect(throws: OpenVPNProfiles.Failure.notSaved) { try await replacement.value }
+        #expect(rig.keychain.itemCount == 0)
+        #expect(rig.settingsFiles.isEmpty)
+    }
+
     /// The file on the disk counts, not the list that was loaded earlier.
     @Test(arguments: [false, true])
     func nothingIsRemovedWhenAnotherProfileFileIsThere(isDamaged: Bool) async throws {

@@ -104,7 +104,9 @@ import VPNCore
 
     @Test(arguments: [
         ([], .aes256GCM, .never), (["cipher AES-128-GCM"], .aes128GCM, .never), (["cipher aes-256-cbc"], .aes256CBC, .required),
-        (["cipher AES-256-CBC", "data-ciphers AES-128-GCM:AES-256-CBC"], .aes128GCM, .never),
+        (["cipher AES-256-CBC", "data-ciphers AES-128-GCM:AES-256-CBC"], .aes256CBC, .fallback),
+        (["cipher AES-256-CBC", "ncp-ciphers AES-256-GCM"], .aes256CBC, .fallback),
+        (["cipher AES-256-GCM", "data-ciphers AES-128-GCM"], .aes128GCM, .never),
         (["data-ciphers AES-256-GCM", "data-ciphers-fallback AES-256-CBC"], .aes256CBC, .fallback),
         (["data-ciphers AES-256-CBC"], .aes256CBC, .required), (["data-ciphers BF-CBC:AES-256-GCM"], .aes256GCM, .never),
     ] as [([String], OpenVPN.Cipher, OpenVPNSettings.CBCUse)])
@@ -181,6 +183,13 @@ import VPNCore
         #expect(found.excludedRoutes.map(\.rawValue) == ["203.0.113.0/24"])
         #expect(found.dnsServers.map(\.rawValue) == ["192.0.2.53"])
         #expect(found.dnsDomains.map(\.rawValue) == ["example.com"])
+    }
+
+    @Test func aWideExceptionHasANoteOfItsOwn() throws {
+        let found = try settings(file("route 0.0.0.0 128.0.0.0 net_gateway"))
+        #expect(found.excludedRoutes.isEmpty)
+        #expect(found.notes.contains(.notApplied("net_gateway")) && !found.notes.contains(.notApplied("route")))
+        #expect(reasons(try file("route 0.0.0.0 0.0.0.0 198.51.100.1")) == [.unsupportedValue])
     }
 
     @Test(arguments: ["redirect-gateway def1", "route 0.0.0.0 0.0.0.0", "route 0.0.0.0 128.0.0.0", "route-ipv6 ::/0", "block-outside-dns"])

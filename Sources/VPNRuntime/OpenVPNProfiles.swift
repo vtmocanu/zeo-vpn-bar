@@ -74,7 +74,8 @@ public actor OpenVPNProfiles {
 
     /// Replaces the import of a stored profile. Until the settings file is
     /// replaced the old one is in use, afterwards the new one. An error other
-    /// than ``Failure/unknown`` means that the old one stays in use. A key is
+    /// than ``Failure/unknown`` means that the old one stays in use, or that
+    /// the profile was deleted meanwhile. A key is
     /// removed only when it is certain which import the file names from now on.
     public func replace(_ id: ProfileID, with imported: consuming ImportedOpenVPN) async throws {
         guard !isSaving else { throw Failure.busy }
@@ -101,8 +102,14 @@ public actor OpenVPNProfiles {
             }
         }
         await removeOtherKeys(than: record.importID, for: id)
-        // When this fails, the status says that the servers differ.
-        _ = try? await profiles.publishOpenVPNProfile(id, newName: nil, endpoints: record.settings.endpoints)
+        do {
+            try await profiles.publishOpenVPNProfile(id, newName: nil, endpoints: record.settings.endpoints)
+        } catch ProfileStoreError.profileNotFound, ProfileStoreError.profileDeletionPending {
+            // Deleted meanwhile, so the new settings and keys belong to nothing.
+            throw await remove(id) ? Failure.notSaved : .leftBehind
+        } catch {
+            // The new import is in use. The status says that the servers differ.
+        }
     }
 
     /// Gives the profile the servers of its import again.

@@ -2,8 +2,10 @@ import Foundation
 import StrictJSON
 import VPNCore
 
-/// The file form of an ``OpenVPNRecord``. Everything read from it goes through
-/// the checks of its type again, because another program can change the file.
+/// The file form of an ``OpenVPNRecord``. What is read from it goes through the
+/// checks of its type again, because another program can change the file. Not
+/// checked here: the times, how wide a route is, the number of authorities, and
+/// control characters in the question. Whoever uses those checks them.
 enum OpenVPNRecordFile {
     static let version = 1
     /// The certificates are at most 32 KiB; everything else is small.
