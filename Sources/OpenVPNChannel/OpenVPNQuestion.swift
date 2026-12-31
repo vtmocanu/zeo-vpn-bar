@@ -1,4 +1,3 @@
-import Foundation
 import VPNCore
 
 /// What a server asks after it has seen the password:
@@ -19,10 +18,24 @@ public struct OpenVPNQuestion: ~Copyable, Sendable {
         self.cookie = cookie
     }
 
+    public consuming func takeCookie() -> SecretBytes { cookie }
+
+    /// Looked at in place: a decoded copy would be out of our hands.
+    private static func isBase64(_ bytes: Slice<UnsafeRawBufferPointer>) -> Bool {
+        let padding = bytes.reversed().prefix { $0 == UInt8(ascii: "=") }.count
+        return bytes.count % 4 == 0 && padding <= 2 && bytes.dropLast(padding).allSatisfy { byte in
+            switch byte {
+            case UInt8(ascii: "A")...UInt8(ascii: "Z"), UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "0")...UInt8(ascii: "9"),
+                 UInt8(ascii: "+"), UInt8(ascii: "/"): true
+            default: false
+            }
+        }
+    }
+
     private static func read(_ bytes: UnsafeRawBufferPointer) -> (String, Bool)? {
         let parts = bytes.split(separator: UInt8(ascii: ":"), maxSplits: 4, omittingEmptySubsequences: false)
         guard bytes.count <= maximumBytes, parts.count == 5, parts[0].elementsEqual("CRV1".utf8), !parts[2].isEmpty,
-              Data(base64Encoded: Data(parts[3])) != nil else { return nil }
+              isBase64(parts[3]) else { return nil }
         let flags = parts[1].split(separator: UInt8(ascii: ","))
         guard flags.contains(where: { $0.elementsEqual("R".utf8) }) else { return nil }
         return (String(decoding: parts[4], as: UTF8.self), flags.contains { $0.elementsEqual("E".utf8) })

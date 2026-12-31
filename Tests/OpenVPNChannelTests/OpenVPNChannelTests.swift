@@ -294,9 +294,9 @@ import VPNCore
             return "\(question.showsAnswer) \(question.text)"
         }
         #expect(read("CRV1:R,E:s:dXNlci5h:Code: now?") == "true Code: now?")
-        #expect(read("CRV1:R:s:dXNlci5h:") == "false ")
+        #expect(read("CRV1:R:s:dXNlci5h:") == "false " && read("CRV1:R:s:dXNlcg==:Code") == "false Code")
         for text in ["", "CRV1", "CRV1:R:s:dXNlci5h", "CRV2:R:s:dXNlci5h:Code", "CRV1:E:s:dXNlci5h:Code", "CRV1:R::dXNlci5h:Code",
-                     "CRV1:R:s:?:Code", "CRV1:R:s::" + String(repeating: "x", count: OpenVPNQuestion.maximumBytes)] {
+                     "CRV1:R:s:?:Code", "CRV1:R:s:abc:Code", "CRV1:R:s:a===:Code", "CRV1:R:s:=abc:Code", "CRV1:R:s::" + String(repeating: "x", count: OpenVPNQuestion.maximumBytes)] {
             #expect(read(text) == nil)
         }
     }

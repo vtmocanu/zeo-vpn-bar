@@ -102,11 +102,16 @@ private struct Attempt {
     let record: OpenVPNRecord
     var server: OpenVPNSettings.Server { record.settings.servers[0] }
 
-    init(authority: String, certificate: String?, port: Int) throws {
+    /// With one, the profile asks for a sign-in.
+    private let password: String?
+
+    init(authority: String, certificate: String?, port: Int, password: String? = nil) throws {
+        self.password = password
         let endpoint = try VPNEndpoint(host: "vpn.example.com", port: port)
         var settings = OpenVPNSettings(
             servers: [.init(endpoint: endpoint, transport: .udp)], trust: .authority(authority, mark: .extendedKeyUsage, name: nil))
         settings.clientCertificate = certificate
+        if password != nil { (settings.asksForPassword, settings.username) = (true, VPNUsername(rawValue: "user.a")) }
         record = OpenVPNRecord(importID: OpenVPNImportID(), settings: settings, clientKeyNeedsPassphrase: false)
     }
 
@@ -120,7 +125,8 @@ private struct Attempt {
 
     /// The app's part.
     func send(to program: Program, key: [UInt8]?) throws {
-        let message = try OpenVPNStartMessage(record, server: server, clientKey: key.map { SecretBytes(copying: $0) }, controlKey: nil)
+        let message = try OpenVPNStartMessage(record, server: server, clientKey: key.map { SecretBytes(copying: $0) }, controlKey: nil,
+            password: password.map { SecretBytes(copying: Array($0.utf8)) })
         try OpenVPNChannel.start(
             message, on: program.app, expecting: #require(OpenVPNGreeting(lease: lease, attempt: id, number: number)),
             until: .now + .seconds(20), isCurrent: { true })
@@ -305,8 +311,43 @@ final class RunnerConnectionTests {
 
     init() throws { keys = try Self.sharedKeys.get() }
 
-    private func attempt(_ server: TestServer) throws -> Attempt {
-        try Attempt(authority: keys.text("ca.crt"), certificate: keys.text("client.crt"), port: Int(server.port))
+    private func attempt(_ server: TestServer, password: String? = nil) throws -> Attempt {
+        try Attempt(authority: keys.text("ca.crt"), certificate: keys.text("client.crt"), port: Int(server.port), password: password)
+    }
+
+    /// At the start the question goes to the app. When the keys are renewed it
+    /// does not, whether or not the app has seen that there was a connection.
+    @Test(arguments: [false, true])
+    func onlyAQuestionAtTheStartIsLeftForTheApp(isLater: Bool) throws {
+        let question = "CRV1:R:c3RhdGU=:dXNlci5h:Code"
+        let count = Count()
+        let server = try TestServer(keys, options: isLater ? ["reneg-sec 5"] : [], signIn: { _ in
+            isLater && count.next() == 1 ? .accept : .ask(question)
+        })
+        defer { server.stop() }
+        let program = try Program()
+        defer { program.finish() }
+        try connect(program, attempt(server, password: "first password"))
+        if isLater {
+            #expect(try program.event() == .tlsConnected)
+            guard case .up = try program.event() else { Issue.record("not up"); return }
+        }
+        #expect(try program.event() == note(isLater ? .signInNeeded : .challenge))
+        #expect(try program.event() == .exited(.sessionRejected))
+        #expect(program.exitCode() == 0)
+        // The test's program shares the channel's other end, so it stays open.
+        var asked = ""
+        do throws(OpenVPNChannelError) {
+            let cookie = try OpenVPNChannel.receiveQuestion(from: program.app, until: .now + .seconds(2))
+            asked = cookie.withUnsafeBytes { String(decoding: $0, as: UTF8.self) }
+        } catch { #expect(isLater && error == .timedOut) }
+        #expect(asked == (isLater ? "" : question))
+    }
+
+    private final class Count: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        func next() -> Int { lock.withLock { count += 1; return count } }
     }
 
     private func connect(_ program: Program, _ attempt: Attempt) throws {

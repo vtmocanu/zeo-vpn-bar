@@ -59,8 +59,12 @@ actor OpenVPNSession: EngineSession {
     /// however long the helper takes to answer.
     private var unsent: StartHolder?
     private var target: Target?
-    /// The runner that brought it has ended. Nothing runs while it is open.
-    private var question: (id: ChallengePromptID, holder: QuestionHolder)?
+    /// For the next start message, which takes it when it is written.
+    private var signIn: SignIn?
+    /// The open question and what goes back with the answer. The runner that
+    /// brought it has ended, and nothing runs while it is open.
+    private var prompt: ChallengePromptID?
+    private var cookie: SecretBytes?
     private var questions: UInt32 = 0
     /// For the start that follows an answer. Gone once the connection is up.
     private var keyPassphrase: SecretHolder?
@@ -133,13 +137,14 @@ actor OpenVPNSession: EngineSession {
         }
         // The helper can take long to answer, and a stop drops only what is here.
         credentials.release()
-        try await launch(record, target, signIn)
+        self.signIn = consume signIn
+        try await launch(record, target)
     }
 
-    /// Has the helper start a runner and gives it the settings and the sign-in.
-    private func launch(_ record: OpenVPNRecord, _ target: Target, _ signIn: consuming SignIn) async throws {
+    /// Has the helper start a runner and gives it the settings and `signIn`.
+    private func launch(_ record: OpenVPNRecord, _ target: Target) async throws {
         let (server, address, trust) = (target.server, target.address, target.trust)
-        unsent = try await startHolder(record, server, signIn)
+        unsent = try await startHolder(record, server)
         guard !isStopping else { return unsent = nil }
         guard let (channel, runnerEnd) = RunnerChannel.pair() else { throw Failure(reason: .launchFailed) }
         self.channel = channel
@@ -197,13 +202,13 @@ actor OpenVPNSession: EngineSession {
         return record
     }
 
-    private func startHolder(
-        _ record: OpenVPNRecord, _ server: OpenVPNSettings.Server, _ signIn: consuming SignIn
-    ) async throws -> StartHolder {
+    private func startHolder(_ record: OpenVPNRecord, _ server: OpenVPNSettings.Server) async throws -> StartHolder {
         let clientKey = try await key(.client, of: record)
         // Said to nobody: a stopped attempt has no failure.
         guard !isStopping else { throw Failure(reason: .helperStopped) }
         let controlKey = try await key(.control, of: record)
+        // Gone when a stop came in between.
+        guard let signIn = self.signIn.take() else { throw Failure(reason: .helperStopped) }
         do {
             return StartHolder(try OpenVPNStartMessage(
                 record, server: server, clientKey: clientKey, controlKey: controlKey,
@@ -256,14 +261,19 @@ actor OpenVPNSession: EngineSession {
     /// has nothing left of that runner, and nobody asks about it any more: the
     /// next one can have the same lease and attempt.
     private func ask() async {
-        guard let channel, target?.hasPassword == true, questions < Self.maximumQuestions, let holder = await channel.question(within: .seconds(5)),
-              let id = ChallengePromptID(rawValue: questions + 1), let form = try? Self.form(holder.question, id: id)
+        guard let channel, target?.hasPassword == true, questions < Self.maximumQuestions,
+              let id = ChallengePromptID(rawValue: questions + 1), let question = await channel.question(within: .seconds(5))?.take(),
+              let form = try? Self.form(question, id: id)
         else { return fail(.unsupportedForm) }
+        // The start that sent the password returns only now. An answer before
+        // that would let it end the next start's turn.
+        if !startEnded { await withCheckedContinuation { startWaiters.append($0) } }
         guard !isStopping else { return }
         channel.hangUp()
         self.channel = nil
         questions += 1
-        question = (id, holder)
+        prompt = id
+        cookie = question.takeCookie()
         emit(.authenticationChallenge(form))
     }
 
@@ -282,12 +292,14 @@ actor OpenVPNSession: EngineSession {
 
     /// An answer is good for one start, whatever becomes of it.
     func submitChallengeResponse(_ response: consuming ChallengeResponse) async -> ChallengeDelivery {
-        guard !isStopping, let open = question, open.id == response.promptID else { return .stalePrompt }
-        guard let answer = Self.answer(in: response) else { return .stalePrompt }
-        question = nil
+        guard !isStopping, prompt == response.promptID, let answer = Self.answer(in: response) else { return .stalePrompt }
+        prompt = nil
+        var next = SignIn()
+        next.question = cookie.take()
+        next.code = consume answer
+        signIn = consume next
         startEnded = false
-        let given = SecretHolder(answer)
-        Task { await self.start(answering: open.holder, with: given) }
+        Task { await self.startWithTheAnswer() }
         return .accepted
     }
 
@@ -298,27 +310,24 @@ actor OpenVPNSession: EngineSession {
         return builder.finish()
     }
 
-    private func start(answering question: QuestionHolder, with answer: SecretHolder) async {
-        do { try await connect(answering: question, with: answer) } catch let failure as Failure { fail(failure.reason) } catch {
+    private func startWithTheAnswer() async {
+        do { try await connectWithTheAnswer() } catch let failure as Failure { fail(failure.reason) } catch {
             fail(.engineCrashed)
         }
         endStart()
     }
 
     /// The same server, address and settings, and no password.
-    private func connect(answering question: QuestionHolder, with answer: SecretHolder) async throws {
+    private func connectWithTheAnswer() async throws {
         guard !isStopping, let target else { return }
         let record = try await usableRecord(target.binding)
         guard !isStopping else { return }
-        var signIn = SignIn()
-        signIn.question = try Self.copy(of: question.question.cookie)
-        signIn.code = try Self.copy(of: answer.secret)
-        if let keyPassphrase { signIn.keyPassphrase = try Self.copy(of: keyPassphrase.secret) }
-        try await launch(record, target, signIn)
+        if let keyPassphrase { signIn?.keyPassphrase = try Self.copy(of: keyPassphrase.secret) }
+        try await launch(record, target)
     }
 
     func cancelChallenge(promptID: ChallengePromptID) async {
-        guard question?.id == promptID else { return }
+        guard prompt == promptID else { return }
         await stop()
     }
 
@@ -338,7 +347,9 @@ actor OpenVPNSession: EngineSession {
 
     private func dropSecrets() {
         unsent = nil
-        question = nil
+        signIn = nil
+        prompt = nil
+        cookie = nil
         keyPassphrase = nil
     }
 

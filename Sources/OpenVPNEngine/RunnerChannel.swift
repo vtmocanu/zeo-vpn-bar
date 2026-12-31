@@ -24,6 +24,15 @@ final class RunnerChannel: @unchecked Sendable {
             for end in ends { close(end) }
             return nil
         }
+        // Room for a question of the server, so that a runner can leave it and
+        // end though nobody reads yet.
+        var room = Int32(4 * OpenVPNQuestion.maximumBytes)
+        guard ends.allSatisfy({ end in
+            [SO_SNDBUF, SO_RCVBUF].allSatisfy { setsockopt(end, SOL_SOCKET, $0, &room, socklen_t(MemoryLayout<Int32>.size)) == 0 }
+        }) else {
+            for end in ends { close(end) }
+            return nil
+        }
         return (RunnerChannel(ends[0]), FileHandle(fileDescriptor: ends[1], closeOnDealloc: true))
     }
 
@@ -69,11 +78,19 @@ extension RunnerChannel {
     }
 }
 
-/// Keeps a server's question while the user is asked.
-final class QuestionHolder: Sendable {
-    let question: OpenVPNQuestion
+/// Carries a server's question out of the thread that reads it.
+final class QuestionHolder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var question: OpenVPNQuestion?
 
-    init(_ question: consuming OpenVPNQuestion) { self.question = question }
+    init(_ question: consuming OpenVPNQuestion) { self.question = consume question }
+
+    /// Once.
+    func take() -> OpenVPNQuestion? {
+        lock.lock()
+        defer { lock.unlock() }
+        return question.take()
+    }
 }
 
 /// Keeps one secret between two starts of an attempt.

@@ -79,6 +79,9 @@ public enum OpenVPNRunnerMain {
         brake.attach(connection)
         defer { brake.detach() }
         let end = connection.run(request)
+        // Later than at the start of a connection it is a new sign-in, and the
+        // app may not have seen that there was a connection.
+        if end == .challenge, voice.wasUp { return .signInNeeded }
         // Before the helper hears of the end: the app reads it then. When this
         // fails, the app says that it cannot show the question.
         if end == .challenge, let question = connection.takeQuestion() {
@@ -194,6 +197,8 @@ final class Voice {
     private var phase = Phase.comingUp
     private var metadata: EngineNetworkMetadata?
     private var noted: Set<OpenVPNNote> = []
+
+    var wasUp: Bool { phase != .comingUp }
 
     init(socket: Int32, brake: Brake) {
         self.socket = socket
