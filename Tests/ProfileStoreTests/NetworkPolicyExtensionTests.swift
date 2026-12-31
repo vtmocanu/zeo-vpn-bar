@@ -15,14 +15,19 @@ private func bothJSON(_ exclude: String, _ include: String, schemaVersion: Strin
     "{\"payload\":{\"routes\":{\"exclude\":\(exclude),\"include\":\(include)}},\"schemaVersion\":\(schemaVersion)}"
 }
 
-private func profile(leavingOut routes: [String], adding added: [String] = []) throws -> VPNProfile {
+private func namesJSON(_ names: String, exclude: String = "[]", include: String = "[]", version: Int = 3) -> String {
+    #"{"payload":{"dns":{"extraDomains":\#(names)},"routes":{"exclude":\#(exclude),"include":\#(include)}},"schemaVersion":\#(version)}"#
+}
+
+private func profile(leavingOut routes: [String], adding added: [String] = [], names: [String] = []) throws -> VPNProfile {
     try VPNProfile(
         id: #require(ProfileID(rawValue: Fixtures.idA)),
         displayName: "Work VPN",
         backend: .openConnect,
         endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443)],
         networkPolicyExtension: NetworkPolicy.leavingOut(routes.map { try #require(IPPrefix(rawValue: $0)) },
-                                                    adding: added.map { try #require(IPPrefix(rawValue: $0)) })
+                                                    adding: added.map { try #require(IPPrefix(rawValue: $0)) },
+                                                    names: names.map { try #require(DNSDomain(rawValue: $0)) })
     )
 }
 
@@ -41,7 +46,7 @@ struct NetworkPolicyExtensionTests {
         #expect(try ProfilesCodec.encode(Fixtures.catalog(profile(leavingOut: []))) == fileJSON("null"))
     }
 
-    @Test("an unknown version is refused, whatever the payload", arguments: ["0", "3", "1.0", "\"1\"", "null"])
+    @Test("an unknown version is refused, whatever the payload", arguments: ["0", "4", "1.0", "\"1\"", "null"])
     func unknownVersion(version: String) {
         #expect(ProfilesCodec.decodeStrict(fileJSON(policyJSON(#"["192.0.2.0/24"]"#, schemaVersion: version))).failureReason
             == .validationFailed(.unsupportedExtension))
@@ -97,6 +102,41 @@ struct NetworkPolicyExtensionTests {
         }
         #expect(ProfilesCodec.decodeStrict(fileJSON(policyJSON(one, schemaVersion: "2"))).failureReason == .unknownKeys)
         #expect(ProfilesCodec.decodeStrict(fileJSON(bothJSON("[]", one, schemaVersion: "1"))).failureReason == .unknownKeys)
+    }
+
+    @Test("added names are version 3 with every list; without them the bytes are those of the older version again")
+    func addedNames() throws {
+        for (off, added, names, json) in [
+            ([], [], ["lab.example", "corp.example"], namesJSON(#"["corp.example","lab.example"]"#)),
+            (["203.0.113.0/24"], ["192.0.2.0/24"], ["corp.example"],
+             namesJSON(#"["corp.example"]"#, exclude: #"["203.0.113.0/24"]"#, include: #"["192.0.2.0/24"]"#)),
+            (["203.0.113.0/24"], [], ["corp.example"], namesJSON(#"["corp.example"]"#, exclude: #"["203.0.113.0/24"]"#)),
+            ([], ["192.0.2.0/24"], [], bothJSON("[]", #"["192.0.2.0/24"]"#)),
+        ] {
+            let catalog = try Fixtures.catalog(profile(leavingOut: off, adding: added, names: names))
+            let data = try ProfilesCodec.encode(catalog)
+            #expect(data == fileJSON(json))
+            #expect(try ProfilesCodec.decodeStrict(data).get() == catalog)
+        }
+    }
+
+    @Test("version 3 without a name, with a name no profile can add, or without a member is refused")
+    func invalidNames() {
+        for bad in ["[]", "null", #""corp.example""#, "[1]", #"["corp"]"#, #"["Corp.example"]"#, #"["corp.example."]"#, #"["office.local"]"#,
+                    #"["2.0.192.in-addr.arpa"]"#, #"["corp.example","corp.example"]"#] {
+            #expect(ProfilesCodec.decodeStrict(fileJSON(namesJSON(bad))).failureReason == .validationFailed(.invalidExtension), "\(bad)")
+        }
+        let one = #"["corp.example"]"#
+        for unknown in [
+            namesJSON(one, version: 1), namesJSON(one, version: 2), bothJSON("[]", #"["192.0.2.0/24"]"#, schemaVersion: "3"),
+            #"{"payload":{"dns":{},"routes":{"exclude":[],"include":[]}},"schemaVersion":3}"#,
+            #"{"payload":{"dns":{"extraDomains":["corp.example"],"servers":[]},"routes":{"exclude":[],"include":[]}},"schemaVersion":3}"#,
+            #"{"payload":{"dns":{"extraDomains":["corp.example"]},"routes":{"exclude":[]}},"schemaVersion":3}"#,
+        ] {
+            #expect(ProfilesCodec.decodeStrict(fileJSON(unknown)).failureReason == .unknownKeys, "\(unknown)")
+        }
+        #expect(ProfilesCodec.decodeStrict(fileJSON(#"{"payload":{"dns":[],"routes":{"exclude":[],"include":[]}},"schemaVersion":3}"#)).failureReason
+            == .validationFailed(.invalidExtension))
     }
 
     @Test("a payload of another shape is refused", arguments: [

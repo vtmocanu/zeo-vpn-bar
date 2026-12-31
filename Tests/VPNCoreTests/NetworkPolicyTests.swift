@@ -71,6 +71,21 @@ struct NetworkPolicyTests {
         #expect(try prefixes(["198.0.0.0/8", "2001::/16"]).allSatisfy(NetworkPolicy.canAdd))
     }
 
+    @Test("added names: sorted, at most 32, none repeated, a single label or special; they alone make a policy")
+    func addedNames() throws {
+        func names(_ texts: [String]) throws -> [DNSDomain] { try texts.map { try #require(DNSDomain(rawValue: $0)) } }
+        let policy = try #require(try NetworkPolicy.leavingOut([], names: names(["lab.example", "corp.example", "a.corp.example"])))
+        #expect(policy.extraDomains.map(\.rawValue) == ["a.corp.example", "corp.example", "lab.example"])
+        #expect(policy.storedSchemaVersion == 3 && policy.excludedRoutes.isEmpty && policy.includedRoutes.isEmpty)
+        let most = try names((0..<32).map { "n\($0).example" })
+        #expect(try NetworkPolicy.validatedExtra(most).count == 32)
+        #expect(throws: NetworkPolicy.ValidationError.tooManyExtraDomains) { try NetworkPolicy.validatedExtra(most + names(["lab.example"])) }
+        #expect(throws: NetworkPolicy.ValidationError.duplicateExtraDomain) { try NetworkPolicy.validatedExtra([most[0], most[0]]) }
+        for name in ["example", "local", "office.local", "localhost", "home.arpa", "arpa", "in-addr.arpa", "2.0.192.in-addr.arpa", "ip6.arpa", "x.arpa"] {
+            #expect(throws: NetworkPolicy.ValidationError.unsupportedExtraDomain, "\(name)") { try NetworkPolicy.validatedExtra(names([name])) }
+        }
+    }
+
     @Test("a typed range: an address alone, spaces, any IPv6 spelling; host bits name the range around them", arguments: [
         ("198.51.100.0/24", "198.51.100.0/24", true), (" 198.51.100.7 ", "198.51.100.7/32", true), ("2001:DB8:0::/48 ", "2001:db8::/48", true),
         ("2001:db8::7", "2001:db8::7/128", true), ("198.51.100.7/24", "198.51.100.0/24", false), ("2001:db8::7/64", "2001:db8::/64", false),
