@@ -90,3 +90,21 @@ struct RecoveryDisplayTests {
         #expect(h.model.profiles.map(\.displayName) == ["Work VPN"])
     }
 }
+
+@Suite("A restore that failed after the VPNs' checks were removed")
+struct RestoreAfterClearingTextTests {
+    @Test(arguments: [
+        UIMessage.localPreferences(.newerVersion), .localPreferences(.tooLarge), .checksNotCleared(.notConfirmed),
+        .profileStore(.writeOutcomeUnknown), .unexpected,
+    ])
+    func saysWhatChanged(_ reason: UIMessage) {
+        let text = UIMessage.checksWereCleared(reason).text
+        #expect(!text.contains("Nothing was changed") && !text.contains("could not be changed"))
+        #expect(text.hasSuffix(" The checks of your VPNs were removed and do not come back."))
+    }
+
+    @Test func anUnconfirmedClearingLeavesItOpen() {
+        #expect(UIMessage.checksNotCleared(.notConfirmed).text
+            == "The profiles were not restored, because Zeo could not confirm that the checks of your VPNs were removed. Restore again.")
+    }
+}

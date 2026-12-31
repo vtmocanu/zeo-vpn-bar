@@ -62,7 +62,7 @@ enum UIMessage: Equatable, Sendable {
         case .localPreferences(let error): return UIText.localPreferences(error)
         case .checksNotCleared(let error): return UIText.checksNotCleared(error)
         case .checksWereCleared(let reason):
-            return reason.text + " The checks of your VPNs were removed before that and do not come back."
+            return UIText.restoreFailure(reason) + " The checks of your VPNs were removed and do not come back."
         case .reconnectOptionNotSaved(let reason):
             return "The profile was saved, but the automatic reconnect option was not. " + reason.text
         case .reconnectOptionUnconfirmed(let reason):
@@ -173,8 +173,21 @@ enum UIText {
         case .unreadable: return refused + "cannot be read. Choose Start Over on the Checks page, then restore again."
         case .blocked: return refused + "cannot be opened. Make sure that the checks file is a normal file this app may read, then restore again."
         case .newerVersion: return refused + "were written by a newer version of the app. Restore with that version."
-        case .notConfirmed: return refused + "could not be changed. Restore again."
+        case .notConfirmed:
+            return "The profiles were not restored, because Zeo could not confirm that the checks of your VPNs were removed. Restore again."
         case .alreadyRestoring: return "The profiles are being restored already."
+        }
+    }
+
+    /// Why a restore failed after it had removed the VPNs' checks: the usual
+    /// text of a settings file error says that nothing was changed.
+    static func restoreFailure(_ reason: UIMessage) -> String {
+        let refused = "The profiles were not restored, because "
+        switch reason {
+        case .localPreferences(.newerVersion):
+            return refused + "a newer version of Zeo VPN Bar wrote this Mac's settings file. Update the app and restore again."
+        case .localPreferences(.tooLarge): return refused + "this Mac's settings file would become too large."
+        default: return reason.text
         }
     }
 
