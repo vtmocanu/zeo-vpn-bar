@@ -24,21 +24,24 @@ public struct DNSPilotSubject: Equatable, Sendable {
     /// approval lets it, but publishes none that is no longer asked for.
     public let profileDomains: [DNSDomain]
     /// Names the user added to an approval, answered by the same servers
-    /// whether the profile asks for them or not.
+    /// whether the profile asks for them or not, so one can be in both lists.
     /// Never part of what a connection asks for, so a proposal has none.
     public let extraDomains: [DNSDomain]
 
-    public var allDomains: [DNSDomain] { domains + profileDomains + extraDomains }
+    /// Every name once.
+    public var allDomains: [DNSDomain] { domains + profileDomains + extraDomains.filter { !profileDomains.contains($0) } }
 
     /// Nil outside the bounds, for a repeated or IPv6 server, a domain that
-    /// is repeated in one list or between them, no domain at all, or a name
-    /// of the user's that no profile may ask for.
+    /// is repeated in one list or is both the gateway's and the user's, no
+    /// domain that a connection asks for, or a name of the user's that no
+    /// profile may ask for.
     public init?(profileID: ProfileID, endpoint: VPNEndpoint, serverPin: ServerPin, servers: [IPAddressLiteral], domains: [DNSDomain],
                  profileDomains: [DNSDomain] = [], extraDomains: [DNSDomain] = []) {
-        let all = domains + profileDomains + extraDomains
+        let asked = domains + profileDomains
         guard (1...Self.maximumServers).contains(servers.count), Set(servers).count == servers.count,
               servers.allSatisfy({ $0.family == .ipv4 }),
-              !domains.isEmpty || !profileDomains.isEmpty || !extraDomains.isEmpty, all.count <= Self.maximumDomains, Set(all).count == all.count,
+              !asked.isEmpty, Set(asked).count == asked.count, Set(domains + extraDomains).count == domains.count + extraDomains.count,
+              Set(asked + extraDomains).count <= Self.maximumDomains,
               (profileDomains + extraDomains).allSatisfy(NetworkPolicy.canAnswer)
         else { return nil }
         self.profileID = profileID; self.endpoint = endpoint; self.serverPin = serverPin
@@ -46,11 +49,10 @@ public struct DNSPilotSubject: Equatable, Sendable {
         self.profileDomains = profileDomains; self.extraDomains = extraDomains
     }
 
-    /// The same request with these added names in place of any it has. One
-    /// that the profile asks for too is then the approval's own.
+    /// The same request with these added names in place of any it has.
     public func adding(_ extra: [DNSDomain]) -> DNSPilotSubject? {
         DNSPilotSubject(profileID: profileID, endpoint: endpoint, serverPin: serverPin, servers: servers, domains: domains,
-                        profileDomains: profileDomains.filter { !extra.contains($0) }, extraDomains: extra)
+                        profileDomains: profileDomains, extraDomains: extra)
     }
 
     /// Whether this approves what `other`'s connection asks for. Servers and

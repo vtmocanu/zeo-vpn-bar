@@ -82,11 +82,11 @@ connection ended, the cards show what the helper last reported about it.
 
 **Other DNS settings on this Mac** appears below them only when there is
 something to say: another DNS setting lists one of the names this VPN's
-gateway sent, or a name below it; macOS lists a DNS server with a loopback
+gateway sent or its profile adds, or a name below it; macOS lists a DNS server with a loopback
 address, which is usually a forwarder on this Mac and fine if you still need
 it; or not all settings could be read. The app reads them when you open the
 page or the VPN's names change. It cannot tell which entry macOS uses, and it changes none of
-them. Names that you added yourself can be missing from this comparison. To
+them. Names that were added only to the approval can be missing from this comparison. To
 move from your own setup to Zeo, see
 [Replacing your own DNS setup](replacing-other-dns.md).
 

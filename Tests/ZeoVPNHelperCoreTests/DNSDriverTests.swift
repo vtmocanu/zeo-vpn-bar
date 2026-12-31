@@ -44,6 +44,13 @@ struct DNSAuthorizationTests {
         #expect(DNSAuthorization.bind(activationRead(domains: ["b.test"]), subject: subject, now: wallNow, at: base) == nil)
         let bound = try #require(DNSAuthorization.bind(activationRead(), subject: subject, now: wallNow, at: base))
         #expect(bound.expiresAt == wallNow + 600 && bound.subject.servers.count == 2 && bound.unusedPartners.count == 2 && !bound.isPilot)
+        // A fixture has one list, so it cannot say whose name one is: the same names with one from the profile never bind.
+        for (domains, own) in [([], ["a.test"]), (["a.test"], ["b.test"])] {
+            var mixed = DNSAuthorization.Subject(profileID: subject.profileID, endpoint: subject.endpoint, pin: subject.pin, servers: subject.servers,
+                                                 domains: domains.map { DNSDomain(rawValue: $0)! })
+            mixed.profileDomains = own.map { DNSDomain(rawValue: $0)! }
+            #expect(DNSAuthorization.bind(activationRead(domains: domains + own), subject: mixed, now: wallNow, at: base) == nil)
+        }
     }
 
     @Test("holds only for the same owner, run, expiry and entry, before the initial expiry")

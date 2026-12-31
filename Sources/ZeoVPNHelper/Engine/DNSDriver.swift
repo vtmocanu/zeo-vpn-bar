@@ -48,13 +48,15 @@ struct DNSAuthorization: Equatable, Sendable {
 
     var isPilot: Bool { if case .pilot = source { true } else { false } }
 
+    /// An activation has one list, which cannot tell a profile's name from the
+    /// gateway's. So it never binds an attempt whose profile adds names.
     static func bind(_ read: FixtureActivationRead, subject: Subject, now: Int64, at instant: ContinuousClock.Instant) -> DNSAuthorization? {
-        guard case .active(let activation) = read,
+        guard subject.profileDomains.isEmpty, case .active(let activation) = read,
               let entry = activation.authorizing(profileID: subject.profileID, endpoint: subject.endpoint, matchedPin: subject.pin,
-                                                 servers: subject.servers, domains: subject.domains + subject.profileDomains, now: now)
+                                                 servers: subject.servers, domains: subject.domains, now: now)
         else { return nil }
         return DNSAuthorization(source: .fixture(owner: activation.owner, entry: entry), expiresAt: activation.expiresAt, subject: subject,
-                                expiryInstant: instant.advanced(by: .seconds(max(activation.expiresAt - now, 0))), extraDomains: subject.profileDomains)
+                                expiryInstant: instant.advanced(by: .seconds(max(activation.expiresAt - now, 0))))
     }
 
     /// `uid` is the connecting client's, as the kernel reported it; nil never binds.
@@ -70,7 +72,7 @@ struct DNSAuthorization: Equatable, Sendable {
         guard case .fixture(let owner, let entry) = source, instant < expiryInstant, now < expiresAt,
               case .active(let activation) = read, activation.owner == owner, activation.expiresAt == expiresAt else { return false }
         return activation.authorizing(profileID: subject.profileID, endpoint: subject.endpoint, matchedPin: subject.pin,
-                                      servers: subject.servers, domains: subject.domains + subject.profileDomains, now: now) == entry
+                                      servers: subject.servers, domains: subject.domains, now: now) == entry
     }
 
     func holds(_ read: PilotGrantRead, now: Int64, at instant: ContinuousClock.Instant) -> Bool {

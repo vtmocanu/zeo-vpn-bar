@@ -77,7 +77,7 @@ public struct NetworkPolicy: Equatable, Sendable {
 
     /// The policy that leaves out `routes` and adds `added` and `names`, or
     /// nil when it would change nothing.
-    public static func leavingOut(_ routes: [IPPrefix], adding added: [IPPrefix] = [], names: [DNSDomain] = []) throws -> Self? {
+    public static func leavingOut(_ routes: [IPPrefix], adding added: [IPPrefix], names: [DNSDomain]) throws -> Self? {
         routes.isEmpty && added.isEmpty && names.isEmpty ? nil : try Self(excludedRoutes: routes, includedRoutes: added, extraDomains: names)
     }
 
