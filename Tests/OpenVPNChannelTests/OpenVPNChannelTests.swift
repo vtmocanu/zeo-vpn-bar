@@ -93,6 +93,23 @@ import VPNCore
         #expect(await end == nil)
     }
 
+    /// Two servers with the same authority: a start for the one is no start for
+    /// the other, and neither is one with another check of the server.
+    @Test func aStartIsForItsServerAndItsTrustOnly() throws {
+        let record = try record()
+        let first = record.settings.servers[0].endpoint, second = record.settings.servers[1].endpoint
+        let digest = try #require(OpenVPNTrustDigest(record.settings.trust))
+        let otherTrust = try #require(OpenVPNTrustDigest(.fingerprints([Array(repeating: "0A", count: 32).joined(separator: ":")], mark: nil)))
+        let otherPort = try VPNEndpoint(host: second.host, port: 1_195)
+        let message = try message(record)
+        let right = message.isFor(second, transport: .udp, trustDigest: digest)
+        let wrong = [
+            message.isFor(first, transport: .udp, trustDigest: digest), message.isFor(otherPort, transport: .udp, trustDigest: digest),
+            message.isFor(second, transport: .tcp, trustDigest: digest), message.isFor(second, transport: .udp, trustDigest: otherTrust),
+        ]
+        #expect(right && !wrong.contains(true))
+    }
+
     /// Larger than the socket's own buffer, so both sides have to take turns.
     @Test func theLargestStartFitsAndOneByteMoreDoesNot() async throws {
         let pair = try Pair()

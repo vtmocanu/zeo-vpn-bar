@@ -226,6 +226,9 @@ struct EngineEnvironment: Sendable {
     /// How long a stop waits for the runner before SIGKILL, below the app's
     /// 15-second disconnect timeout.
     var stopTimeout: Duration = .seconds(5)
+    /// How long an OpenVPN attempt may take from its registration until it is
+    /// up. Nobody is asked anything in this time.
+    var openVPNStartLimit: Duration = .seconds(60)
     /// How long the helper waits for a sweeper or a killed child.
     var reapTimeout: Duration = .seconds(5)
     var now: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }

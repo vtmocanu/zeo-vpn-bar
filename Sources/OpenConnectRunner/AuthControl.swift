@@ -126,7 +126,7 @@ final class AuthControl: @unchecked Sendable {
                         guard let command = decoded.take() else { throw RunnerProtocolError.invalidBody }
                         switch consume command {
                         case .stop: self.endInput(protocolViolation: false)
-                        case .tunnelStart: self.endInput(protocolViolation: true)
+                        case .tunnelStart, .openVPNStart: self.endInput(protocolViolation: true)
                         case .reconnect(let deadline):
                             self.pauseStanding(until: deadline)
                             continue

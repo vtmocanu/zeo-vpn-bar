@@ -84,27 +84,26 @@ private func negotiate(_ router: HelperRequestRouter, _ version: UInt16 = versio
     }
 }
 
-/// Keeps back the time limit of a check until the test lets it pass, so that a
-/// busy Mac does not end a start. Everything else runs as usual.
+/// Keeps back the two time limits of a start until the test lets them pass, so
+/// that a busy Mac does not end a start. Everything else runs as usual.
 private final class LimitScheduler: EngineScheduler, @unchecked Sendable {
     private let lock = NSLock()
-    private var limits: [@Sendable () -> Void] = []
+    private var limits: [Duration: [@Sendable () -> Void]] = [:]
 
-    func passLimits() {
-        let due = lock.withLock {
-            defer { limits = [] }
-            return limits
-        }
-        for limit in due { limit() }
+    func passLimits(_ limit: Duration = PendingOpenVPNStart.limit) {
+        let due = lock.withLock { limits.removeValue(forKey: limit) ?? [] }
+        for work in due { work() }
     }
 
     func run(_ work: @escaping @Sendable () -> Void) { TestScheduler().run(work) }
 
     func run(after delay: Duration, _ work: @escaping @Sendable () -> Void) {
-        guard delay == PendingOpenVPNStart.limit else { return TestScheduler().run(after: delay, work) }
-        lock.withLock { limits.append(work) }
+        guard [PendingOpenVPNStart.limit, startLimit].contains(delay) else { return TestScheduler().run(after: delay, work) }
+        lock.withLock { limits[delay, default: []].append(work) }
     }
 }
+
+private let startLimit = Duration.seconds(60)
 
 private struct StartFixture {
     /// Stands still unless a test moves it.
@@ -116,10 +115,14 @@ private struct StartFixture {
     var harness: EngineHarness { engines.harness }
 
     /// `check` runs before the real check of a descriptor.
-    init(before check: @escaping @Sendable () -> Void = {}, onNow: (@Sendable () -> Void)? = nil) throws {
+    init(
+        before check: @escaping @Sendable () -> Void = {}, onNow: (@Sendable () -> Void)? = nil,
+        configure: ((inout EngineEnvironment, TestClock) -> Void)? = nil
+    ) throws {
         let scheduler = scheduler, clock = clock
         engines = try EngineFixture(clock: clock, configure: { environment in
             environment.scheduler = scheduler
+            configure?(&environment, clock)
             guard let onNow else { return }
             environment.now = {
                 defer { onNow() }
@@ -479,6 +482,124 @@ struct OpenVPNStartTests {
             channel: try Ends().runner) { answers.add($0, $1) }
         #expect(answers.code == .unknownOperation)
     }
+}
+
+extension StartFixture {
+    /// The runner of a start that was taken, once it has its start.
+    func startedRunner(_ ends: Ends) async throws -> (FakeRunner, Answers) {
+        let answers = try start(ends)
+        let runner = try #require(await engines.launchedRunner())
+        #expect(await eventually { answers.count == 1 && runner.receivedOpenVPNStart != nil })
+        withExtendedLifetime(ends) {}
+        return (runner, answers)
+    }
+}
+
+@Suite("Helper: an OpenVPN attempt from its start to its end")
+struct OpenVPNAttemptTests {
+    @Test
+    func theRunnerGetsTheServerAndTheNumberThatTheAppGot() async throws {
+        let fixture = try StartFixture()
+        let (runner, answers) = try await fixture.startedRunner(Ends())
+        let start = try #require(runner.receivedOpenVPNStart)
+        #expect(start.number == answers.number)
+        #expect(try start.server == VPNEndpoint(host: "vpn.example.com", port: 1_194) && start.transport == .udp)
+        #expect(start.gatewayAddress == fixtureGateway && start.leaseID == fixture.lease.leaseID && start.attemptID == attempt(1))
+        #expect(start.trustDigest.rawValue.hasSuffix(String(repeating: "0a", count: 32)))
+        #expect(runner.sentCommands == ["openVPNStart"] && runner.receivedCookie == nil)
+    }
+
+    @Test("an attempt that comes up before its limit stays, one that comes up at the limit ends", arguments: [59_999, 60_000])
+    func theLimit(milliseconds: Int) async throws {
+        let fixture = try StartFixture()
+        let ends = try Ends()
+        let (runner, _) = try await fixture.startedRunner(ends)
+        runner.push(.tlsConnected)
+        fixture.clock.advance(by: .milliseconds(milliseconds))
+        runner.push(.up(try metadata()))
+        if milliseconds < 60_000 {
+            #expect(await eventually { fixture.status()?.engineState == .up })
+            // Up, it has no limit any more.
+            fixture.clock.advance(by: .seconds(60))
+            fixture.scheduler.passLimits(startLimit)
+            #expect(fixture.status()?.engineState == .up)
+            #expect(!runner.sentCommands.contains("stop"))
+        } else {
+            #expect(await eventually { fixture.status()?.engineState == .exited })
+            #expect(fixture.status()?.exitReason == .gatewayUnreachable)
+            #expect(runner.sentCommands == ["openVPNStart", "stop"])
+        }
+    }
+
+    /// The runner says nothing and does not obey.
+    @Test
+    func aSilentRunnerIsKilledAfterTheLimit() async throws {
+        let fixture = try StartFixture()
+        let (runner, _) = try await fixture.startedRunner(Ends())
+        runner.obeysStop = false
+        fixture.clock.advance(by: startLimit)
+        fixture.scheduler.passLimits(startLimit)
+        #expect([.stopping, .exited].contains(fixture.status()?.engineState))
+        // A late "up" does not bring it back.
+        runner.push(.tlsConnected)
+        runner.push(.up(try metadata()))
+        #expect(await eventually { fixture.status()?.engineState == .exited })
+        #expect(fixture.status()?.exitReason == .gatewayUnreachable)
+        #expect(runner.exit == .signaled(SIGKILL))
+    }
+
+    @Test
+    func nothingIsLaunchedAfterTheLimit() async throws {
+        // The time goes by between the registration and the launch.
+        let fixture = try StartFixture(configure: { environment, clock in
+            environment.leaseClaimProbe = { clock.advance(by: startLimit) }
+        })
+        let ends = try Ends()
+        let answers = try fixture.start(ends)
+        #expect(await eventually { ends.isOver && fixture.status()?.engineState == .exited })
+        #expect(answers.number != nil)
+        #expect(fixture.status()?.exitReason == .gatewayUnreachable)
+        #expect(fixture.harness.processes.launches.isEmpty)
+    }
+
+    @Test
+    func itIsNotAskedToReconnectAndMayNotSayThatItWas() async throws {
+        let fixture = try StartFixture()
+        let (runner, _) = try await fixture.startedRunner(Ends())
+        runner.push(.tlsConnected)
+        runner.push(.up(try metadata()))
+        #expect(await eventually { fixture.status()?.engineState == .up })
+        let answer = fixture.lease.capabilityBytes.withUnsafeBytes {
+            fixture.engines.supervisor.reconnect(
+                profileID: profileA, leaseID: fixture.lease.leaseID, attemptID: attempt(1), capability: $0)
+        }
+        guard case .success(.notNow) = answer else { Issue.record("not refused"); return }
+        #expect(runner.sentReconnects.isEmpty)
+        runner.push(.requestedReconnect(deadline: 1))
+        #expect(await eventually { fixture.status()?.engineState == .exited })
+        #expect(fixture.status()?.exitReason == .engineCrashed)
+    }
+
+    #if ZEOVPN_ROUTE_SLICE
+    @Test("an attempt whose interface is gone or another one ends, also without a route of its own", arguments: [false, true])
+    func theInterface(isReplaced: Bool) async throws {
+        let fixture = try StartFixture(configure: { environment, _ in environment.routeCheckInterval = .milliseconds(50) })
+        let (runner, _) = try await fixture.startedRunner(Ends())
+        runner.push(.tlsConnected)
+        runner.push(.up(try metadata()))
+        #expect(await eventually { fixture.status()?.engineState == .up })
+        let name = try #require(fixture.status()?.interfaceName).rawValue
+        let presence = fixture.harness.presence
+        if isReplaced {
+            presence.useDistinctIndices()
+        } else {
+            presence.answer { _ in .absent }
+            presence.unreadableIndex([name])
+        }
+        #expect(await eventually { fixture.status()?.engineState == .exited })
+        #expect(fixture.status()?.exitReason == .networkApplyFailed && fixture.status()?.network?.failure == .routesLost)
+    }
+    #endif
 }
 
 /// Serves each connection of an anonymous listener with the given router.

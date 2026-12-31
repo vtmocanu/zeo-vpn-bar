@@ -1,4 +1,5 @@
 import Foundation
+import PrivilegedIPC
 import PrivilegedIPCCodec
 import VPNCore
 
@@ -119,6 +120,17 @@ public enum RunnerFrameCodec {
         switch command {
         case .tunnelStart(let start):
             return try encodeTunnelStart(start)
+        case .openVPNStart(let start):
+            return try frame("openVPNStart", [
+                ("attemptID", .json(.string(start.attemptID.rawValue))),
+                ("gatewayAddress", .json(.string(start.gatewayAddress.rawValue))),
+                ("host", .json(.string(start.server.host))),
+                ("leaseID", .json(.string(start.leaseID.rawValue))),
+                ("number", .json(.string(Base64URLCodec.encode(start.number)))),
+                ("port", .json(.number(String(start.server.port)))),
+                ("transport", .json(.string(start.transport.rawValue))),
+                ("trustDigest", .json(.string(start.trustDigest.rawValue))),
+            ], stream: .helperToTunnel)
         case .stop:
             return try frame("stop", [], stream: .helperToTunnel)
         case .reconnect(let deadline):
@@ -137,7 +149,7 @@ public enum RunnerFrameCodec {
     }
 
     public static func decodeTunnelCommand(_ frame: UnsafeRawBufferPointer) throws -> TunnelRunnerCommand {
-        var decoded = try RunnerEnvelope.decode(frame, stream: .helperToTunnel, types: ["tunnelStart", "stop", "reconnect"])
+        var decoded = try RunnerEnvelope.decode(frame, stream: .helperToTunnel, types: ["tunnelStart", "openVPNStart", "stop", "reconnect"])
         if decoded.type == "stop" {
             try decoded.requireKeys([])
             return .stop
@@ -145,6 +157,21 @@ public enum RunnerFrameCodec {
         if decoded.type == "reconnect" {
             try decoded.requireKeys(["deadline"])
             return .reconnect(deadline: try decoded.body.value("deadline", deadline(from:)))
+        }
+        if decoded.type == "openVPNStart" {
+            try decoded.requireKeys(["attemptID", "gatewayAddress", "host", "leaseID", "number", "port", "transport", "trustDigest"])
+            let body = decoded.body
+            return .openVPNStart(try OpenVPNStartCommand(
+                server: body.value("host") { (host: JSONValue) in endpoint(host: host, port: body.members["port"]) },
+                transport: body.value("transport", OpenVPN.Transport.init(rawValue:)),
+                gatewayAddress: body.value("gatewayAddress", IPAddressLiteral.init(rawValue:)),
+                leaseID: body.value("leaseID", LeaseID.init(rawValue:)),
+                attemptID: body.value("attemptID", AttemptID.init(rawValue:)),
+                number: body.value("number") { (text: String) in
+                    try? Base64URLCodec.decode(text, expectedByteCount: EngineWireLimits.openVPNNumberBytes)
+                },
+                trustDigest: body.value("trustDigest", OpenVPNTrustDigest.init(rawValue:))
+            ))
         }
         try decoded.requireKeys(["certificatePassphrase", "connectURL", "cookie", "gatewayAddress", "protocol", "serverPin"])
         let engineProtocol = try decoded.body.value("protocol", OpenConnectProtocol.init(rawValue:))

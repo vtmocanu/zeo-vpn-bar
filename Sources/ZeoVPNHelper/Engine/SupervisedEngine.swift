@@ -35,6 +35,8 @@ final class SupervisedEngine: @unchecked Sendable {
         let trustDigest: OpenVPNTrustDigest
         /// The app was told the same number.
         let number: [UInt8]
+        /// The attempt is up before this or it ends.
+        let deadline: ContinuousClock.Instant
         /// The engine's own, closed after the launch or when there is none.
         let channel: RunnerChannelEnd
     }
@@ -275,6 +277,27 @@ final class SupervisedEngine: @unchecked Sendable {
             stopRequested = true
             return (reaped ? nil : processID, channel, startSent)
         }
+    }
+
+    /// As ``requestStop(_:)`` for an OpenVPN attempt whose time to come up is
+    /// over. Nil when it is up, has time left, or ends already. In the same
+    /// locked step as an "up", so a late one never revives the attempt.
+    func requestStopAfterStartLimit(
+        now: ContinuousClock.Instant
+    ) -> (processID: Int32?, channel: (any TunnelChannel)?, startSent: Bool)? {
+        lock.withLock {
+            guard let openVPN, now >= openVPN.deadline, stage == .preparing || stage == .launched, !stopRequested, decided == nil else {
+                return nil
+            }
+            decided = .some(.gatewayUnreachable)
+            stopRequested = true
+            return (reaped ? nil : processID, channel, startSent)
+        }
+    }
+
+    /// Whether the time limit of the start still counts.
+    var isComingUp: Bool {
+        lock.withLock { openVPN != nil && !stopRequested && decided == nil && (stage == .preparing || stage == .launched) }
     }
 
     /// The shortest time between two reconnects that the app asks for. The

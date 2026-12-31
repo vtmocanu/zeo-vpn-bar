@@ -148,11 +148,28 @@ final class EngineSupervisor: @unchecked Sendable {
             routeSlice: true,
             leftOutRoutes: request.excludedRoutes,
             openVPN: .init(
-                server: request.server, transport: request.transport, trustDigest: request.trustDigest, number: number, channel: channel)
+                server: request.server, transport: request.transport, trustDigest: request.trustDigest, number: number,
+                deadline: environment.now().advanced(by: environment.openVPNStartLimit), channel: channel)
         )
         if let refusal = admit(engine, ledger: ledger, before: deadline) { return .failure(refusal) }
+        watchStartLimit(of: engine, after: environment.openVPNStartLimit)
         guard let result = try? EngineStartOpenVPNResult(engineState: .starting, number: number) else { return .failure(.internalFailure) }
         return .success(result)
+    }
+
+    /// Ends the attempt when it is not up in time. A timer can run early or,
+    /// after a sleep, late: the clock decides, here and at each step.
+    private func watchStartLimit(of engine: SupervisedEngine, after delay: Duration) {
+        environment.scheduler.run(after: delay) { [weak self, weak engine] in
+            guard let self, let engine, let openVPN = engine.openVPN else { return }
+            endAfterStartLimit(engine)
+            guard engine.isComingUp else { return }
+            watchStartLimit(of: engine, after: max(environment.now().duration(to: openVPN.deadline), .milliseconds(100)))
+        }
+    }
+
+    private func endAfterStartLimit(_ engine: SupervisedEngine) {
+        carryOut(engine.requestStopAfterStartLimit(now: environment.now()), for: engine)
     }
 
     private static func refusal(of check: EngineLeaseCheck) -> PrivilegedIPCErrorCode? {
@@ -542,7 +559,13 @@ final class EngineSupervisor: @unchecked Sendable {
     }
 
     private func requestStop(_ engine: SupervisedEngine, reason: EngineExitReason?) {
-        guard let pending = engine.requestStop(reason) else { return }
+        carryOut(engine.requestStop(reason), for: engine)
+    }
+
+    private func carryOut(
+        _ stop: (processID: Int32?, channel: (any TunnelChannel)?, startSent: Bool)?, for engine: SupervisedEngine
+    ) {
+        guard let pending = stop else { return }
         guard pending.processID != nil else {
             // Not launched yet: the pipeline abandons the start at its next
             // check and launches nothing.
@@ -684,6 +707,8 @@ final class EngineSupervisor: @unchecked Sendable {
         }
         #endif
 
+        endAfterStartLimit(engine)
+        guard !engine.shouldAbandon else { return false }
         let processID: Int32
         do {
             var launch = TunnelLaunch(
@@ -726,6 +751,7 @@ final class EngineSupervisor: @unchecked Sendable {
             return true
         }
 
+        endAfterStartLimit(engine)
         // Stopped after the launch and before the start: the runner never
         // receives the cookie or passphrase. A stop arriving after this
         // check is answered by markStartSent below, after the start.
@@ -735,7 +761,11 @@ final class EngineSupervisor: @unchecked Sendable {
             return true
         }
         do {
-            if let command = try engine.handoff.makeTunnelStart() {
+            if let openVPN = engine.openVPN {
+                try channel.send(.openVPNStart(OpenVPNStartCommand(
+                    server: openVPN.server, transport: openVPN.transport, gatewayAddress: engine.gatewayAddress, leaseID: engine.leaseID,
+                    attemptID: engine.attemptID, number: openVPN.number, trustDigest: openVPN.trustDigest)))
+            } else if let command = try engine.handoff.makeTunnelStart() {
                 try channel.send(command)
             }
         } catch {
@@ -873,6 +903,11 @@ final class EngineSupervisor: @unchecked Sendable {
             case .tlsConnected:
                 _ = ledger.removeEngineIdentityFile(leaseID: engine.leaseID)
             case .up(let metadata):
+                if engine.kind == .openVPN {
+                    endAfterStartLimit(engine)
+                    // Too late: the runner has its stop and ends.
+                    guard !engine.shouldAbandon else { continue }
+                }
                 guard metadata.gatewayAddress == engine.gatewayAddress else {
                     violation(engine)
                     return
@@ -904,7 +939,8 @@ final class EngineSupervisor: @unchecked Sendable {
                 #if ZEOVPN_ROUTE_SLICE
                 if engine.routeSlice {
                     engine.recordNetworkMetadata(metadata)
-                    let deadline = environment.now().advanced(by: environment.networkApplyTimeout)
+                    var deadline = environment.now().advanced(by: environment.networkApplyTimeout)
+                    if let openVPN = engine.openVPN { deadline = min(deadline, openVPN.deadline) }
                     // Up (published inside the section) or failed with the
                     // failure recorded; a failure ends the attempt through teardown.
                     guard applyRoutes(engine, metadata: metadata, interface: interface, deadline: deadline, ledger: ledger) else {
@@ -1129,16 +1165,34 @@ final class EngineSupervisor: @unchecked Sendable {
     }
 
     private func checkRoutes(of engine: SupervisedEngine) {
-        let routes = environment.routes, processes = environment.processes
+        let routes = environment.routes, processes = environment.processes, presence = environment.interfacePresence
         _ = network.withSection { table in
             // Asked again: the wait for the section can be long.
             guard engine.routeCheck == .due,
                   let owned = table.splitRoutes(leaseID: engine.leaseID, attemptID: engine.attemptID),
                   let lease = table.lease(engine.leaseID) else { return }
             let leftOut = LeftOutRoutes(ranges: lease.leftOutRoutes, tunnelIndex: lease.tunnelIndex, hosts: lease.hosts)
-            guard engine.claimEnd(after: RouteStanding.check(owned, leftOut: leftOut, table: routes)) else { return }
+            var standing = RouteStanding.check(owned, leftOut: leftOut, table: routes)
+            // An OpenVPN server can push no route at all, and then nothing else
+            // shows that the tunnel is gone.
+            if engine.kind == .openVPN, standing == .standing || standing == .unreadable {
+                switch Self.interfaceStanding(engine.interfaceName, index: lease.tunnelIndex, presence: presence) {
+                case .standing: break
+                case let other: standing = other
+                }
+            }
+            guard engine.claimEnd(after: standing) else { return }
             engine.killChild(processes)
         }
+    }
+
+    /// Lost once the name is free or names another interface.
+    private static func interfaceStanding(
+        _ name: TunnelInterfaceName?, index: UInt32, presence: any InterfacePresenceObserver
+    ) -> RouteStanding {
+        guard let name else { return .lost }
+        if let current = presence.index(of: name.rawValue) { return current == index ? .standing : .lost }
+        return presence.observe(name.rawValue) == .absent ? .lost : .unreadable
     }
 
     /// Admission of a route-slice engine, in one network-section

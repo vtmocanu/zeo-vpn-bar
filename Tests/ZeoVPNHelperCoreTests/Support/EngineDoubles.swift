@@ -263,6 +263,7 @@ final class FakeRunner: TunnelChannel, @unchecked Sendable {
     private var exitValue: ChildExit?
     private var sent: [String] = []
     private var reconnects: [UInt64] = []
+    private var openVPNStartValue: OpenVPNStartCommand?
     private var cookieValue: [UInt8]?
     private var passphraseValue: [UInt8]?
     private var obeysStopValue = true
@@ -324,6 +325,12 @@ final class FakeRunner: TunnelChannel, @unchecked Sendable {
         return reconnects
     }
 
+    var receivedOpenVPNStart: OpenVPNStartCommand? {
+        condition.lock()
+        defer { condition.unlock() }
+        return openVPNStartValue
+    }
+
     var receivedCookie: [UInt8]? {
         condition.lock()
         defer { condition.unlock() }
@@ -351,6 +358,11 @@ final class FakeRunner: TunnelChannel, @unchecked Sendable {
             sent.append("tunnelStart")
             cookieValue = cookie
             passphraseValue = passphrase
+            condition.unlock()
+        case .openVPNStart(let start):
+            condition.lock()
+            sent.append("openVPNStart")
+            openVPNStartValue = start
             condition.unlock()
         case .reconnect(let deadline):
             condition.lock()

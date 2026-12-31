@@ -32,6 +32,14 @@ public struct OpenVPNStartMessage: ~Copyable, Sendable {
             clientKey: clientKey, controlKey: controlKey)
     }
 
+    /// Whether these are the settings that the helper started this runner for:
+    /// the one server and which servers are accepted. The DNS that the user
+    /// approves is bound to both, so the runner refuses any other settings.
+    public borrowing func isFor(_ server: VPNEndpoint, transport: OpenVPN.Transport, trustDigest: OpenVPNTrustDigest) -> Bool {
+        record.settings.servers == [.init(endpoint: server, transport: transport)]
+            && OpenVPNTrustDigest(record.settings.trust) == trustDigest
+    }
+
     init(
         _ record: OpenVPNRecord, clientKey: consuming SecretBytes?, controlKey: consuming SecretBytes?
     ) throws(OpenVPNChannelError) {
