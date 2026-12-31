@@ -63,12 +63,12 @@ private final class Ends: @unchecked Sendable {
 
 private func startFrame(
     _ lease: CreatedLease, _ attemptID: AttemptID, capability: [UInt8]? = nil, version: UInt16 = version,
-    added: [IPPrefix] = []
+    added: [IPPrefix] = [], gateway: IPAddressLiteral = fixtureGateway
 ) throws -> Data {
     let request = try EngineStartOpenVPNRequest(
         profileID: profileA, leaseID: lease.leaseID, capability: LeaseCapability(copying: capability ?? lease.capabilityBytes),
         attemptID: attemptID, server: VPNEndpoint(host: "vpn.example.com", port: 1_194), transport: .udp,
-        gatewayAddress: fixtureGateway,
+        gatewayAddress: gateway,
         trustDigest: #require(OpenVPNTrustDigest(rawValue: OpenVPNTrustDigest.prefix + String(repeating: "0a", count: 32))),
         excludedRoutes: [], includedRoutes: added)
     return try WireEnvelopeCodec.encodeEngineStartOpenVPNRequest(requestID: requestID, protocolVersion: version, request: request)
@@ -134,6 +134,7 @@ private struct StartFixture {
     let lease: CreatedLease
     /// Routes that the user adds to the profile.
     var added: [IPPrefix] = []
+    var gateway = fixtureGateway
     var harness: EngineHarness { engines.harness }
 
     /// `check` runs before the real check of a descriptor.
@@ -170,7 +171,7 @@ private struct StartFixture {
 
     func start(_ ends: Ends, _ attemptID: AttemptID = attempt(1), capability: [UInt8]? = nil) throws -> Answers {
         let answers = Answers()
-        router.handle(try startFrame(lease, attemptID, capability: capability, added: added), channel: ends.runner) { answers.add($0, $1) }
+        router.handle(try startFrame(lease, attemptID, capability: capability, added: added, gateway: gateway), channel: ends.runner) { answers.add($0, $1) }
         return answers
     }
 
@@ -714,6 +715,27 @@ struct OpenVPNAttemptTests {
         #expect(await eventually { fixture.status()?.engineState == .up })
         let report = try #require(fixture.status()?.network)
         #expect(report.addedRoutes == fixture.added && report.installedRouteCount == 1 && report.failure == nil)
+    }
+
+    /// The system has its own route to it, and no VPN route may cover it.
+    @Test func aServerOnThisMacNeedsNoRouteOfTheHelper() async throws {
+        let thisMac = try #require(IPAddressLiteral(rawValue: [127, 0, 0, 1].map(String.init).joined(separator: ".")))
+        let its = try #require(IPPrefix(rawValue: thisMac.rawValue + "/32"))
+        var fixture = try StartFixture()
+        fixture.gateway = thisMac
+        fixture.added = [try #require(IPPrefix(rawValue: "198.51.100.0/24"))]
+        let routes = fixture.harness.routes
+        routes.place(KernelRoute(
+            prefix: its, gateway: .address(thisMac, scope: 0), interfaceIndex: 1, flags: UInt32(RTF_UP | RTF_HOST)))
+        let (runner, _) = try await fixture.startedRunner(Ends())
+        runner.push(.tlsConnected)
+        runner.push(.up(try metadata(gateway: thisMac)))
+        #expect(await eventually { fixture.status()?.engineState == .up })
+        let report = try #require(fixture.status()?.network)
+        #expect(report.installedRouteCount == 1 && report.protectionRouteCount == 0 && report.failure == nil)
+        _ = try fixture.stop()
+        #expect(await eventually { fixture.status()?.cleanupComplete == true })
+        #expect(routes.rows.map(\.prefix).contains(its))
     }
 
     @Test("an attempt whose interface is gone or another one ends, also without a route of its own", arguments: [false, true])
