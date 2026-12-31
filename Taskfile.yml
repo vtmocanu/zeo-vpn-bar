@@ -33,6 +33,9 @@
 #   .build/route-slice and .build/tsan. SwiftPM recompiles everything when the
 #   flags of a scratch path change, so variants that share one path make each
 #   gate rebuild what the last one had built.
+# - Swift is called as Scripts/native-swift/swift, by path. It picks the build
+#   system that works with every supported Xcode, so nothing has to be put on
+#   PATH for it. Scripts do the same.
 # - output: prefixed streams each target's output as it runs, labelled by
 #   target.
 # - task exits 201 when a target fails, not with the command's own status;
@@ -99,7 +102,7 @@ tasks:
     desc: Build the Swift package modules
     cmds:
       - task: deps:openconnect
-      - swift build
+      - Scripts/native-swift/swift build
 
   toolchain:version:
     desc: Print the Swift and Xcode versions in use (CI records them in every macOS job)
@@ -111,7 +114,7 @@ tasks:
     desc: Build the Swift package modules in the release configuration, then check they carry no ad hoc verifier
     cmds:
       - task: deps:openconnect
-      - swift build -c release
+      - Scripts/native-swift/swift build -c release
       - Scripts/verify-app-bundle.sh --release-package .build
 
   test:openconnect-build-lock:
@@ -136,14 +139,14 @@ tasks:
       - |
         set -eu
         server="$(Packages/OpenVPNRunner/TestServer/build.sh)"
-        ZEO_OPENVPN_TEST_SERVER="$server" swift test --package-path Packages/OpenVPNRunner
+        ZEO_OPENVPN_TEST_SERVER="$server" Scripts/native-swift/swift test --package-path Packages/OpenVPNRunner
 
   test:
     desc: Run the unit tests
     cmds:
       - python3 -B Scripts/test-check-test-folders.py
       - task: test:engine-driver
-      - Scripts/check-test-folders.py swift test
+      - Scripts/check-test-folders.py Scripts/native-swift/swift test
       - task: test:live-session-runner
 
   test:tsan:
@@ -157,26 +160,26 @@ tasks:
     # run. A toolchain without this setting ignores it.
     cmds:
       - task: test:engine-driver
-      - Scripts/check-test-folders.py swift test --scratch-path .build/tsan --sanitize=thread --no-parallel --filter {{.TSAN_FORK_SELECTOR | shellQuote}}
-      - SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8 Scripts/check-test-folders.py swift test --scratch-path .build/tsan --skip-build --sanitize=thread --skip {{.TSAN_FORK_SELECTOR | shellQuote}}
+      - Scripts/check-test-folders.py Scripts/native-swift/swift test --scratch-path .build/tsan --sanitize=thread --no-parallel --filter {{.TSAN_FORK_SELECTOR | shellQuote}}
+      - SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8 Scripts/check-test-folders.py Scripts/native-swift/swift test --scratch-path .build/tsan --skip-build --sanitize=thread --skip {{.TSAN_FORK_SELECTOR | shellQuote}}
 
   test:engine-driver:
     desc: Build the unprivileged auth runner fixture for tests
     cmds:
       - task: deps:openconnect
-      - swift build --package-path Tests/OpenConnectEngineTests/Fixtures/Driver --scratch-path .build/engine-test-driver --product OpenConnectEngineTestDriver
+      - Scripts/native-swift/swift build --package-path Tests/OpenConnectEngineTests/Fixtures/Driver --scratch-path .build/engine-test-driver --product OpenConnectEngineTestDriver
 
   test:route-slice:
     desc: Build with the opt-in route slice compiled in and run its suites plus the journal and coordinator suites it changes
     cmds:
       - task: test:engine-driver
-      - Scripts/check-test-folders.py swift test --scratch-path .build/route-slice -Xswiftc -DZEOVPN_ROUTE_SLICE --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenConnectEngineTests|ZeoVPNBarUITests|AppControlTests|OpenConnectEndToEndTests|OpenConnectRunnerTests'
+      - Scripts/check-test-folders.py Scripts/native-swift/swift test --scratch-path .build/route-slice -Xswiftc -DZEOVPN_ROUTE_SLICE --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenConnectEngineTests|ZeoVPNBarUITests|AppControlTests|OpenConnectEndToEndTests|OpenConnectRunnerTests'
 
   build:live-xpc:
     desc: Build modules and tests with the live XPC lane compiled in, in the scratch path check:forged-removal uses
     cmds:
       - task: deps:openconnect
-      - swift build --build-tests --scratch-path .build/live-xpc -Xswiftc -DZEOVPN_LIVE_XPC
+      - Scripts/native-swift/swift build --build-tests --scratch-path .build/live-xpc -Xswiftc -DZEOVPN_LIVE_XPC
 
   check:move-only-secrets:
     desc: Prove the move-only secret wrappers stay unprintable and single-use
@@ -353,7 +356,7 @@ tasks:
     cmds:
       - task: privileged:network-spike:route-controls
       - task: deps:openconnect
-      - Scripts/check-test-folders.py swift test --filter NetworkSpike
+      - Scripts/check-test-folders.py Scripts/native-swift/swift test --filter NetworkSpike
 
   privileged:network-spike:route-controls:
     desc: Check native route echo delivery and ACK guards as desktop user without route mutations
