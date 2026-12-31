@@ -358,11 +358,11 @@ final class EngineSupervisor: @unchecked Sendable {
             engine.reopenDNSProposal()
             let control = dnsDriver(leaseID: engine.leaseID, attemptID: engine.attemptID)?.control
             switch taken {
-            case .takenBack: control?.takeBack()
+            case .takenBack, .uncertain: control?.takeBack()
             case .absent, .notSaved: control?.approvalChanged()
             }
         }
-        guard taken != .notSaved else { return .success(.notSaved) }
+        guard taken != .notSaved, taken != .uncertain else { return .success(.notSaved) }
         // Asked after the decision is on disk. A connect that read the old
         // one had written its record before that read, so it is seen here,
         // and its driver reads the decision before its first poll.

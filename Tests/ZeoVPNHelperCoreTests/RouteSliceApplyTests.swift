@@ -2619,6 +2619,20 @@ struct RouteSliceNamesWhileConnectedTests {
         #expect(adds(rig) == 1 && rig.status(lease)?.engineState == .up)
     }
 
+    @Test("a taking back that may not last is said to be not saved, and still ends the names, also when they are approved again at once")
+    func uncertainTakingBack() async throws {
+        let rig = try DNSFixture()
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        #expect(approve(rig, lease, try waiting(rig, lease)) == .starting)
+        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        // The file is written and in place; only the folder's own flush fails.
+        rig.fixture.sandbox.fileSystem.inject(.synchronize, skip: 1)
+        #expect(withdraw(rig) == .notSaved)
+        #expect(approve(rig, lease, try waiting(rig, lease)) == .nextConnection)
+        #expect(await eventually { rig.status(lease)?.network?.dns == .failed && rig.store.keys.isEmpty && rig.table.rows.isEmpty })
+        #expect(rig.status(lease)?.engineState == .up && adds(rig) == 1)
+    }
+
     @Test("a start that stays inside past the teardown's limit keeps the clean-up pending, also for a retry; the retry after it cleans up")
     func startOutlastsTeardown() async throws {
         let rig = try DNSFixture(reapTimeout: .milliseconds(300), networkApplyTimeout: .seconds(1))
