@@ -518,6 +518,17 @@ public actor ProfileStore {
     /// fsynced) before the profile is removed from the catalog, so a crash
     /// between the two leaves the profile present-but-hidden and resumable.
     public func deleteProfile(id: ProfileID, cleanupSteps: [CleanupStep]) throws {
+        try whileNoOtherCopyImports(id) { try deleteNow(id: id, cleanupSteps: cleanupSteps) }
+    }
+
+    /// Refuses with `EWOULDBLOCK` while another copy imports, if this is an
+    /// OpenVPN profile.
+    private func whileNoOtherCopyImports(_ id: ProfileID, _ body: () throws -> Void) throws {
+        guard let presence, catalog.profiles.contains(where: { $0.id == id && $0.backend == .openVPN }) else { return try body() }
+        guard try presence.whileNoOtherCopyImports(body) != nil else { throw ProfileStoreError.ioFailure(code: EWOULDBLOCK) }
+    }
+
+    private func deleteNow(id: ProfileID, cleanupSteps: [CleanupStep]) throws {
         try requireLoaded()
         try requireReady()
         try requireManifestReady()
@@ -569,6 +580,10 @@ public actor ProfileStore {
     /// is persisted BEFORE the tombstone is cleared, so a crash can never
     /// resurrect a deleted profile.
     public func removeCleanupEntry(profileID: ProfileID) throws {
+        try whileNoOtherCopyImports(profileID) { try removeEntryNow(profileID: profileID) }
+    }
+
+    private func removeEntryNow(profileID: ProfileID) throws {
         try requireLoaded()
         try requireManifestReady()
         try confirmLastWrite()

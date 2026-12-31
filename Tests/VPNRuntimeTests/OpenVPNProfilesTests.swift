@@ -622,6 +622,34 @@ import VPNCore
         #expect(other.beginImport())
     }
 
+    /// A deletion waits for an import in another copy, which would write the
+    /// profile back. An import that begins after it is refused.
+    @Test(.offCooperativePool) func aDeletionDoesNotFallIntoAnotherCopysImport() async throws {
+        let rig = try Rig()
+        let id = try await rig.start().openVPN.add(imported("a.example.com"), name: "Work VPN").id
+        let gate = Gate()
+        let store = ProfileStore(paths: rig.paths, migrators: [], writer: AtomicFileWriter { phase in
+            if phase == .afterRename { try gate.pass() }
+        }, presence: rig.presence)
+        try await store.load()
+        let openVPN = OpenVPNProfiles(profiles: store, credentials: CredentialStore(backend: rig.keychain), presence: rig.presence)
+        let other = ProfileStore(paths: rig.paths, presence: OpenVPNPresence(paths: rig.paths))
+        try await other.load()
+        gate.arm()
+        // The new settings are written, the servers not yet.
+        async let replaced: Void = openVPN.replace(id, with: imported("b.example.com", key: "second"))
+        while !gate.isWaiting { try await Task.sleep(for: .milliseconds(5)) }
+        await #expect(throws: ProfileStoreError.ioFailure(code: EWOULDBLOCK)) { try await other.deleteProfile(id: id, cleanupSteps: []) }
+        gate.open()
+        try await replaced
+        guard case .complete = try await openVPN.status(of: id) else { Issue.record("not complete"); return }
+        try await other.load()
+        try await other.deleteProfile(id: id, cleanupSteps: [])
+        let file = try Data(contentsOf: rig.paths.profilesFile)
+        await #expect(throws: (any Error).self) { try await openVPN.replace(id, with: imported("c.example.com", key: "third")) }
+        #expect(try Data(contentsOf: rig.paths.profilesFile) == file)
+    }
+
     /// A crash left the record of a deletion. A copy that read the profiles
     /// without the lock does not finish it over a newer list, and says so before
     /// any credential goes.

@@ -75,6 +75,16 @@ public final class OpenVPNPresence: @unchecked Sendable {
         }
     }
 
+    /// Runs `body`, which takes an OpenVPN profile away, while no other copy
+    /// imports: that one would write the profile back, without its keys. This
+    /// copy's own import notices a deletion by itself. Nil when it did not run.
+    func whileNoOtherCopyImports<Value>(_ body: () throws -> Value) rethrows -> Value? {
+        if lock.withLock({ importFile >= 0 }) { return try body() }
+        guard beginImport() else { return nil }
+        defer { endImport() }
+        return try body()
+    }
+
     /// True when no other copy runs. None can announce itself then until
     /// ``endAlone()``.
     public func beginAlone() -> Bool {
