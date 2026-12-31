@@ -1,6 +1,6 @@
 # OpenVPN: import a file and connect
 
-**No build that you can download or make with the normal steps has this yet.** The import and the connection are in a signed test build made with `ZEOVPN_ROUTE_SLICE=1 ZEOVPN_OPENVPN=1 task app:build-live`; [Signing configurations](../Configurations/README.md) describes it. Texts and lists can still change. No part of it has been tried with a real VPN server. See [What is not proven](#what-is-not-proven).
+**No build that you can download or make with the normal steps has this yet.** The import and the connection are only in a signed test build: [Build Zeo with your own Apple account](build-it-yourself.md), with `ZEOVPN_ROUTE_SLICE=1 ZEOVPN_OPENVPN=1` added to its build command. [Signing configurations](../Configurations/README.md) describes such a build. Texts and lists can still change. No part of it has been tried with a real VPN server. See [What is not proven](#what-is-not-proven).
 
 You need the `.ovpn` file from your VPN administrator, sometimes with a few more files beside it, and your username if the VPN has one.
 
