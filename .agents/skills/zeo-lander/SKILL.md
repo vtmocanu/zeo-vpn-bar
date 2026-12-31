@@ -43,7 +43,7 @@ Once, on the final head of a change with code. Each request is one comment on th
 | Bot | When | Comment | Its answer |
 |---|---|---|---|
 | CodeRabbit | every change with code | `@coderabbitai review` | a review by `coderabbitai[bot]`, comments on lines, one summary comment; about 3 minutes |
-| Greptile | also, if the helper, IPC, routes, DNS, an engine or secrets change | `@greptileai review` | the check runs `Greptile Review` and `Greptile Security`, one comment by `greptile-apps[bot]`; about 3 minutes |
+| Greptile | also, if the helper, IPC, routes, DNS, an engine or secrets change | `@greptileai review` | the check run `Greptile Review`, one comment by `greptile-apps[bot]`; about 3 minutes |
 
 Neither starts by itself: `.coderabbit.yaml` and `greptile.json` switch that off. Each Greptile review uses one of a limited number of free credits. The maintainer agreed in advance to one for each change of the kinds in the table; for any other change, or a second one, ask first. When Greptile says that the free credits are used up, stop asking it and tell the maintainer. Never turn on paid use. Qodo (`/agentic_review`) did not answer here; leave it out.
 
@@ -66,5 +66,5 @@ Neither starts by itself: `.coderabbit.yaml` and `greptile.json` switch that off
 ## What the bots want (read on 2026-12-31; check again before you rely on it)
 
 - CodeRabbit is free for public repositories. Under 10 stars every review must be asked for by hand. CodeRabbit's app asks for write access to code, pull requests, issues, checks and workflows, and its privacy policy says that open-source code is used to train its systems. Settings: `.coderabbit.yaml`.
-- Greptile reviews public repositories in its open-source plan with a limited number of free credits. `greptile.json` keeps it from starting by itself.
+- Greptile reviews public repositories in its open-source plan with a limited number of free credits. `greptile.json` keeps the review from starting by itself. Its separate Security Review does not follow that file: it started on every new pull request and cost 3 credits each time. The maintainer switched it off on purpose, in Greptile's own settings; do not switch it on, and do not ask for one. If a check named `Greptile Security` appears on a new pull request, tell the maintainer.
 - Qodo's open-source plan names 200 stars, on the repository or on another public one of the same organization. Its page does not say what holds for a personal account.
