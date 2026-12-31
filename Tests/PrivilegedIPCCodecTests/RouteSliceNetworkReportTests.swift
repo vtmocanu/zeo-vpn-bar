@@ -310,12 +310,12 @@ struct RouteSliceNetworkReportTests {
             planWith("servers", .array([])), planWith("servers", .array((1...4).map { .string("198.51.100.\($0)") })),
             planWith("skippedServers", .array([server("192.0.2.1", "unknown")])),
             planWith("skippedServers", .array([.object(["server": .string("192.0.2.1"), "reason": .string("gateway"), "extra": .null])])),
-            planWith("matchDomainCount", .number("0")), planWith("matchDomainCount", .number("34")), planWith("matchDomainCount", .string("1")),
+            planWith("matchDomainCount", .number("0")), planWith("matchDomainCount", .number("65")), planWith("matchDomainCount", .string("1")),
             planWith("extra", .null), planWith("skippedServers", nil),
             planWith("firstMatchDomain", nil), planWith("firstMatchDomain", .string("CORP")), planWith("firstMatchDomain", .number("1")),
             dnsWith("skippedDomains", .array([domain("corp", "unknown")])), dnsWith("skippedDomains", .array([domain("CORP", "specialPurpose")])),
             dnsWith("skippedDomains", .array([domain("corp.", "specialPurpose")])),
-            dnsWith("skippedDomains", .array((0..<34).map { domain("d\($0).home.arpa", "specialPurpose") })),
+            dnsWith("skippedDomains", .array((0...EngineNetworkReport.maximumDNSDomains).map { domain("d\($0).home.arpa", "specialPurpose") })),
             dnsWith("plan", .null), // configured without a plan
         ]
         for value in refused {
