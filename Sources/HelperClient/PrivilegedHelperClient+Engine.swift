@@ -76,6 +76,33 @@ extension PrivilegedHelperClient {
         return try Self.engineResult(body, ResultPayloadDecoders.decodeEngineReconnect)
     }
 
+    // MARK: Approving a VPN's names. Only a route-slice session has these.
+
+    public func approveDNS(_ request: consuming DNSApproveRequest) async throws -> DNSApproveResult {
+        try requireVersion(for: .dnsApprove)
+        let requestID = RequestID()
+        let frame = try Self.encoded {
+            try WireEnvelopeCodec.encodeDNSApproveRequest(
+                requestID: requestID, protocolVersion: selectedProtocolVersion, request: request
+            )
+        }
+        _ = consume request
+        let body = try await sendSecretFrame(frame, requestID: requestID, operation: .dnsApprove)
+        return try Self.engineResult(body, ResultPayloadDecoders.decodeDNSApprove)
+    }
+
+    public func dnsApproval(_ request: DNSApprovalRequest) async throws -> DNSApprovalResult {
+        try requireVersion(for: .dnsApproval)
+        let body = try await perform(operation: .dnsApproval, payload: PayloadEncoders.dnsApprovalRequestPayload(request))
+        return try Self.engineResult(body, ResultPayloadDecoders.decodeDNSApproval)
+    }
+
+    public func withdrawDNS(_ request: DNSWithdrawRequest) async throws -> DNSWithdrawResult {
+        try requireVersion(for: .dnsWithdraw)
+        let body = try await perform(operation: .dnsWithdraw, payload: PayloadEncoders.dnsWithdrawRequestPayload(request))
+        return try Self.engineResult(body, ResultPayloadDecoders.decodeDNSWithdraw)
+    }
+
     // MARK: Helpers
 
     private func requireVersion(for operation: PrivilegedIPCOperation) throws {

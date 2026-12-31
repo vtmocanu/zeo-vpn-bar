@@ -180,20 +180,22 @@ struct RouteSliceNetworkReportTests {
                 let payload = EngineNetworkReportCodec.payload(network)
                 #expect(EngineNetworkReportCodec.decode(payload) == network)
                 let bytes = String(decoding: CanonicalJSONWriter.data(from: payload), as: UTF8.self)
-                #expect(bytes.hasPrefix(state.map { _ in #"{"addedDomains":[],"addedRoutes":[],"dns":{"diagnosis":null,"hold":null,"plan":"# } ?? #"{"addedDomains":[],"addedRoutes":[],"dns":null,"#))
+                #expect(bytes.hasPrefix(state.map { _ in #"{"addedDomains":[],"addedRoutes":[],"dns":{"changedSinceConnect":false,"diagnosis":null,"hold":null,"plan":"# } ?? #"{"addedDomains":[],"addedRoutes":[],"dns":null,"#))
             }
         }
         #expect(base.dns == nil && base.dnsPlan == nil && base.dnsSkippedDomains.isEmpty)
         guard case .object(var members) = EngineNetworkReportCodec.payload(base) else { Issue.record("not an object"); return }
         let held: [String: JSONValue] = ["state": .string("publicationHeld"), "plan": .null, "skippedDomains": .array([]),
-                                         "diagnosis": .null, "hold": .null]
+                                         "diagnosis": .null, "hold": .null, "proposal": .null, "changedSinceConnect": .bool(false)]
         func with(_ key: String, _ value: JSONValue?) -> JSONValue { var copy = held; copy[key] = value; return .object(copy) }
         let refused: [JSONValue?] = [
             with("state", .string("dnsProtected")), with("state", .string("newLookupsProtected")), with("state", .null),
             with("extra", .null), with("plan", nil), with("skippedDomains", nil), with("skippedDomains", .null),
             with("hold", nil), // the 0x7F05 shape
+            with("proposal", nil), // the 0x7F0B shape
+            with("proposal", .string("other")), with("proposal", .string(String(repeating: "A", count: 64))),
             with("hold", .string("other")), with("hold", .bool(true)),
-            with("diagnosis", nil),
+            with("diagnosis", nil), with("changedSinceConnect", nil), with("changedSinceConnect", .null),
             .object(["state": .string("publicationHeld")]), // the 0x7F03 shape
             .object([:]), .string("publicationHeld"), .array([]),
             nil, // the 0x7F02 key set: no dns member at all
@@ -204,6 +206,35 @@ struct RouteSliceNetworkReportTests {
         }
         members["dns"] = .object(held)
         #expect(EngineNetworkReportCodec.decode(.object(members))?.dns == .publicationHeld)
+    }
+
+    @Test("DNS settings changed at a reconnect are said with a DNS state only, and never beside a question")
+    func changedSinceConnect() throws {
+        let digest = try #require(DNSProposalDigest(rawValue: String(repeating: "0f", count: 32)))
+        func make(_ state: EngineNetworkReport.DNSState?, _ proposal: DNSProposalDigest? = nil) throws -> EngineNetworkReport {
+            try EngineNetworkReport(installedRouteCount: 0, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0,
+                                    skipped: [], skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: nil, dns: state,
+                                    dnsProposal: proposal, dnsChangedSinceConnect: true)
+        }
+        let report = try make(.failed)
+        #expect(EngineNetworkReportCodec.decode(EngineNetworkReportCodec.payload(report)) == report && report.dnsChangedSinceConnect)
+        #expect(throws: EngineResultError.self) { try make(nil) }
+        #expect(throws: EngineResultError.self) { try make(.failed, digest) }
+    }
+
+    @Test("a waiting proposal round-trips with every DNS state, and is refused without one")
+    func proposal() throws {
+        let digest = try #require(DNSProposalDigest(rawValue: String(repeating: "0f", count: 32)))
+        func make(_ state: EngineNetworkReport.DNSState?) throws -> EngineNetworkReport {
+            try EngineNetworkReport(installedRouteCount: 0, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0,
+                                    skipped: [], skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: nil, dns: state,
+                                    dnsPlan: state == .configured ? dnsPlan() : nil, dnsProposal: digest)
+        }
+        for state in EngineNetworkReport.DNSState.allCases {
+            let report = try make(state)
+            #expect(EngineNetworkReportCodec.decode(EngineNetworkReportCodec.payload(report)) == report && report.dnsProposal == digest)
+        }
+        #expect(throws: EngineResultError.self) { try make(nil) }
     }
 
     @Test("every hold reason round-trips with publication held, and is refused with any other state")
@@ -229,8 +260,8 @@ struct RouteSliceNetworkReportTests {
         let network = try dnsReport(.configured, plan: plan, skippedDomains: [skippedDomain("home.arpa", .specialPurpose),
                                                                                skippedDomain("corp", .requiresVPNWideDNS)])
         let bytes = String(decoding: CanonicalJSONWriter.data(from: EngineNetworkReportCodec.payload(network)), as: UTF8.self)
-        #expect(bytes.hasPrefix(#"{"addedDomains":[],"addedRoutes":[],"dns":{"diagnosis":null,"hold":null,"plan":{"firstMatchDomain":"corp.example","matchDomainCount":2,"servers":["198.51.100.53"],"#
-            + #""skippedServers":[{"reason":"noUsableRoute","server":"192.0.2.1"}]},"#
+        #expect(bytes.hasPrefix(#"{"addedDomains":[],"addedRoutes":[],"dns":{"changedSinceConnect":false,"diagnosis":null,"hold":null,"plan":{"firstMatchDomain":"corp.example","matchDomainCount":2,"servers":["198.51.100.53"],"#
+            + #""skippedServers":[{"reason":"noUsableRoute","server":"192.0.2.1"}]},"proposal":null,"#
             + #""skippedDomains":[{"domain":"home.arpa","reason":"specialPurpose"},{"domain":"corp","reason":"requiresVPNWideDNS"}],"#
             + #""state":"configured"},"#))
     }
@@ -535,6 +566,7 @@ struct RouteSliceNetworkReportTests {
             // M3 D3c: the longest diagnosis, every reason and count at its bound.
             dnsDiagnosis: try diagnosis(.activationRevoked, graded: 1_024, misses: 1_024, ungraded: 1_024,
                                         lastPoll: .failed(EngineNetworkReport.DNSDiagnosis.ReadinessReason.allCases)),
+            dnsProposal: DNSProposalDigest(rawValue: String(repeating: "f", count: 64)),
             // M4: as many ranges left out as a profile holds, at their longest.
             leftOutRoutes: (0..<NetworkPolicy.maximumExcludedRoutes).map {
                 prefix("2001:db8:ffff:ffff:ffff:ffff:ffff:\(String(0xff00 + $0, radix: 16))/128")

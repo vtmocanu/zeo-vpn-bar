@@ -12,6 +12,13 @@ import FixtureDNSRecord
 enum EngineServiceAnswer<Value: Sendable>: Sendable {
     case success(Value)
     case failure(PrivilegedIPCErrorCode)
+
+    func map<Other: Sendable>(_ transform: (Value) -> Other) -> EngineServiceAnswer<Other> {
+        switch self {
+        case .success(let value): .success(transform(value))
+        case .failure(let code): .failure(code)
+        }
+    }
 }
 
 /// Supervises every engine the helper runs.
@@ -26,6 +33,10 @@ enum EngineServiceAnswer<Value: Sendable>: Sendable {
 /// before either lock and never while holding one.
 final class EngineSupervisor: @unchecked Sendable {
     private let lock = NSLock()
+    #if ZEOVPN_ROUTE_SLICE
+    /// Held through a whole decision of the user about names.
+    private let decisions = NSLock()
+    #endif
     private var engines: [LeaseID: SupervisedEngine] = [:]
     /// Journaled engines being torn down without an in-memory record.
     private var recovering: Set<LeaseID> = []
@@ -94,8 +105,20 @@ final class EngineSupervisor: @unchecked Sendable {
             break
         }
         // Read before the handoff consumes the request.
-        let dnsSubject = (try? VPNEndpoint(host: request.connectURL.host, port: Int(request.connectURL.port)))
-            .map { SupervisedEngine.DNSSubject(endpoint: $0, pin: request.serverPin) }
+        var dnsSubject: SupervisedEngine.DNSSubject?
+        if let endpoint = request.connectURL.endpoint, let gateways = request.gateways,
+           let alone = ProfileGateways(endpoints: [endpoint], keys: [request.serverPin]) {
+            #if ZEOVPN_ROUTE_SLICE
+            let isNarrowed = !routeSlice || connection.uid.map { uid in
+                decisions.withLock { ledger.narrowDNSApproval(uid: uid, profileID: profileID, to: gateways) }
+            } ?? true
+            #else
+            let isNarrowed = true
+            #endif
+            let isListed = gateways.covers(endpoint, request.serverPin)
+            dnsSubject = .init(endpoint: endpoint, pin: request.serverPin, gateways: isListed ? gateways : alone, isUnlisted: !isListed,
+                               approvalsAreNarrowed: isNarrowed)
+        }
         let leftOutRoutes = request.excludedRoutes, addedRoutes = request.includedRoutes, addedDomains = request.extraDomains
         let ownDNSServers = request.dnsServers
         let engine = SupervisedEngine(
@@ -186,7 +209,8 @@ final class EngineSupervisor: @unchecked Sendable {
                                                       takeoverFailedPrefixes: facts.takeoverFailedPrefixes,
                                                       dnsLabel: snapshot?.label ?? (engine.dnsFailedAtStart ? .dnsFailed : nil),
                                                       dnsPlan: driver?.reportedPlan, dnsDiagnosis: snapshot?.diagnosis,
-                                                      dnsHold: engine.dnsHold, leftOutRoutes: engine.leftOutRoutes,
+                                                      dnsHold: engine.dnsHold, dnsProposal: engine.dnsProposal?.digest, dnsChangedSinceConnect: engine.dnsChangedSinceConnect,
+                                                      leftOutRoutes: engine.leftOutRoutes,
                                                       addedRoutes: engine.addedRoutes, addedDomains: engine.addedDomains,
                                                       unapprovedDomains: driver?.authorization.unapprovedDomains ?? [], heldDomains: driver?.heldDomains ?? [],
                                                       publishedDomains: driver?.publishedDomains ?? [], ownDNSServers: engine.ownDNSServers,
@@ -245,6 +269,81 @@ final class EngineSupervisor: @unchecked Sendable {
             return .success(.requested)
         }
     }
+
+    #if ZEOVPN_ROUTE_SLICE
+    // MARK: The user's approval of names
+    //
+    // One decision at a time (`decisions`, taken before every other lock and
+    // never inside one), so a yes and a taking back never overlap.
+
+    /// Keeps the yes to exactly the proposal that `digest` names, for the
+    /// user of `connection`. Nothing is published here: a name that is not in
+    /// place comes with the next connection.
+    func approveDNS(profileID: ProfileID, leaseID: LeaseID, attemptID: AttemptID, digest: DNSProposalDigest,
+                    capability: UnsafeRawBufferPointer, connection: EngineConnectionToken) -> EngineServiceAnswer<DNSApproveResult> {
+        decisions.lock()
+        defer { decisions.unlock() }
+        switch lookUp(profileID: profileID, leaseID: leaseID, attemptID: attemptID, capability: capability) {
+        case .failure(let code):
+            return .failure(code)
+        case .success(let engine):
+            // The very connection that started it, and its user.
+            guard let uid = connection.uid, engine.connection == connection else { return .failure(.notFound) }
+            guard let ledger else { return .failure(.internalFailure) }
+            guard let waiting = engine.dnsProposal else { return .success(.notWaiting) }
+            guard waiting.digest == digest, waiting.uid == uid, waiting.counts(at: environment.now()) else { return .success(.changed) }
+            // Saved outside the engine's lock: it writes to the disk. A stop or
+            // a reconnect meanwhile changes nothing: the yes is to exactly the
+            // servers and names the user saw, for a later connection.
+            let next = ledger.dnsApprovals(uid: uid, profileID: profileID, now: environment.wallSeconds())
+                .adding(waiting, profileID: profileID, at: environment.wallSeconds())
+            guard let approval = next.approval else { return .success(next.isFull ? .full : .notSaved) }
+            let written = ledger.saveDNSApproval(approval)
+            if written == .unchanged { return .success(.notSaved) }
+            // What is in place passes to this approval now, not at the next check.
+            dnsDriver(leaseID: leaseID, attemptID: attemptID)?.control.approvalChanged()
+            // It counts, but may not last: the app must not say either.
+            guard written == .saved else { return .failure(.internalFailure) }
+            engine.answerDNSProposal(digest)
+            return .success(.nextConnection)
+        }
+    }
+
+    /// What is approved for the connection's user, and what waits.
+    func dnsApproval(profileID: ProfileID, connection: EngineConnectionToken) -> EngineServiceAnswer<DNSApprovalResult> {
+        guard let uid = connection.uid, let ledger else { return .failure(.internalFailure) }
+        let approvals = ledger.dnsApprovals(uid: uid, profileID: profileID, now: environment.wallSeconds())
+        guard approvals.user != .unreadable else { return .failure(.internalFailure) }
+        let engine = lock.withLock { engines.values.first { $0.profileID == profileID && $0.connection == connection && !$0.isExited } }
+        let proposal = engine?.readDNSProposal(at: environment.now()).flatMap { waiting in
+            waiting.subject.wireNames.map {
+                DNSApprovalResult.Proposal(digest: waiting.digest, names: $0, gateways: waiting.gateways, reason: approvals.reason(for: waiting.subject), inUse: approvals.grantCovers(waiting.subject, uid: uid))
+            }
+        }
+        return .success(DNSApprovalResult(approvals: approvals.shown(profileID: profileID, uid: uid, wanted: engine?.wantedDNS), proposal: proposal))
+    }
+
+    /// Takes back what the connection's user approved for the profile. Needs
+    /// no lease, and can be asked again: the answer is `cleaningUp` until its
+    /// names are proven gone.
+    func withdrawDNS(profileID: ProfileID, connection: EngineConnectionToken) -> EngineServiceAnswer<DNSWithdrawResult> {
+        decisions.lock()
+        defer { decisions.unlock() }
+        guard let uid = connection.uid, let ledger else { return .failure(.internalFailure) }
+        let taken = ledger.takeBackDNSApproval(uid: uid, profileID: profileID, now: environment.wallSeconds())
+        // Also when it is not certain to last: it may count now.
+        for engine in lock.withLock({ engines.values.filter { $0.profileID == profileID && $0.connection.uid == uid } }) {
+            engine.reopenDNSProposal()
+            dnsDriver(leaseID: engine.leaseID, attemptID: engine.attemptID)?.control.approvalChanged()
+        }
+        guard taken != .notSaved else { return .success(.notSaved) }
+        // Asked after the decision is on disk. A connect that read the old
+        // one had written its record before that read, so it is seen here,
+        // and its driver reads the decision before its first poll.
+        if ledger.hasDNSResolver(profileID: profileID) { return .success(.cleaningUp) }
+        return .success(taken == .absent ? .absent : .withdrawn)
+    }
+    #endif
 
     /// The lease tuple first, then (lease, attempt): another lease's attempt
     /// ID answers exactly like an unknown one.
@@ -873,11 +972,11 @@ final class EngineSupervisor: @unchecked Sendable {
                     // Up again inside the section, keeping the current report:
                     // serialized with every takeover's refresh, never writing
                     // an older report back over one.
-                    let deadline = environment.now().advanced(by: environment.networkApplyTimeout)
+                    let deadline = environment.now().advanced(by: environment.networkApplyTimeout), dnsChanged = !Self.sameDNSPolicy(previous, metadata)
                     // First, no range the user leaves out may be on the tunnel.
                     let up: Result<Bool, RouteSliceApplier.Failure>? = network.withSection(until: deadline, now: environment.now) { _ in
                         if let failure = leftOutFailure(engine, metadata: metadata) { return .failure(failure) }
-                        return .success(engine.markRoutedUp(metadata: metadata, sent: sent, report: nil))
+                        return .success(engine.markRoutedUp(metadata: metadata, sent: sent, report: nil, dnsChanged: dnsChanged))
                     }
                     switch up {
                     case .success(true)?: break
@@ -893,7 +992,7 @@ final class EngineSupervisor: @unchecked Sendable {
                     }
                     // The DNS the attempt was authorized for must still be what the gateway pushed.
                     dnsDriver(leaseID: engine.leaseID, attemptID: engine.attemptID)?.control
-                        .reconnected(dnsChanged: !Self.sameDNSPolicy(previous, metadata))
+                        .reconnected(dnsChanged: dnsChanged)
                     continue
                 }
                 #endif
@@ -1186,7 +1285,7 @@ final class EngineSupervisor: @unchecked Sendable {
                               takeoverFailed: Bool = false, takeoverFailedPrefixes: Set<IPPrefix> = [],
                               dnsLabel: ResolverLifecycle.Label? = nil, dnsPlan: EngineNetworkReport.DNSPlan? = nil,
                               dnsDiagnosis: EngineNetworkReport.DNSDiagnosis? = nil,
-                              dnsHold: EngineNetworkReport.DNSHold? = nil, leftOutRoutes: [IPPrefix] = [],
+                              dnsHold: EngineNetworkReport.DNSHold? = nil, dnsProposal: DNSProposalDigest? = nil, dnsChangedSinceConnect: Bool = false, leftOutRoutes: [IPPrefix] = [],
                               addedRoutes: [IPPrefix] = [], addedDomains: [DNSDomain] = [],
                               unapprovedDomains: [DNSDomain] = [], heldDomains: [DNSDomain] = [], publishedDomains: [DNSDomain] = [],
                               ownDNSServers: [IPAddressLiteral] = [], localRanges: [IPPrefix: LocalRange] = [:],
@@ -1248,7 +1347,11 @@ final class EngineSupervisor: @unchecked Sendable {
         leftNames += skippedDomains.map { .init(domain: $0.domain, reason: wireDomainReason($0.reason)) }
         leftNames += unapprovedDomains.map { .init(domain: $0, reason: .notApproved) }
         var listed = Set(publishedDomains)
-        leftNames = Array(leftNames.filter { listed.insert($0.domain).inserted }.prefix(EngineNetworkReport.maximumDNSDomains))
+        leftNames.removeAll { !listed.insert($0.domain).inserted }
+        // One that waits for the user comes first, before the held ones: the
+        // app asks while it sees one, so a full list must not hide them all.
+        if let waiting = leftNames.firstIndex(where: { $0.reason == .notApproved }) { leftNames.insert(leftNames.remove(at: waiting), at: 0) }
+        leftNames = Array(leftNames.prefix(EngineNetworkReport.maximumDNSDomains))
         let shown = Array((all.filter(isLocal) + all.filter { !isLocal($0) }).prefix(EngineNetworkReport.maximumSkipped))
         return try? EngineNetworkReport(
             installedRouteCount: report.map { $0.installed.count + $0.dnsServerRoutes.count } ?? 0,
@@ -1264,7 +1367,8 @@ final class EngineSupervisor: @unchecked Sendable {
             // Only beside a lifecycle state: the apply-derived states and a
             // driver still proving readiness carry none.
             dnsDiagnosis: dnsLabel.flatMap(Self.dnsState) == nil ? nil : dnsDiagnosis,
-            dnsHold: dnsState == .publicationHeld ? dnsHold : nil, leftOutRoutes: leftOutRoutes,
+            dnsHold: dnsState == .publicationHeld ? dnsHold : nil, dnsProposal: dnsState == nil || dnsChangedSinceConnect ? nil : dnsProposal,
+            dnsChangedSinceConnect: dnsState != nil && dnsChangedSinceConnect, leftOutRoutes: leftOutRoutes,
             addedRoutes: addedRoutes, addedDomains: addedDomains, ownDNSServers: ownDNSServers,
             requestedReconnects: min(requestedReconnects, Int(UInt16.max)))
     }
@@ -1600,10 +1704,13 @@ final class EngineSupervisor: @unchecked Sendable {
         guard let subject = engine.dnsSubject, !metadata.dnsServers.isEmpty,
               !RouteSliceDNSPlan.domains(metadata, added: engine.addedDomains).isEmpty
         else { return .skipped(nil) }
-        // No activation and no armed pilot: no further system read in this section.
-        let pilotAtStart = ledger.pilotGrant(now: wall())
-        guard Self.mayAuthorize(ledger.fixtureActivation(now: wall(), probe: probe), pilotAtStart)
-        else { return .skipped(pilotAtStart == .notArmed ? nil : .approvalUnreadable) }
+        let uid = engine.connection.uid, profileID = engine.profileID
+        let readApprovals: @Sendable () -> DNSApprovals = { ledger.dnsApprovals(uid: uid, profileID: profileID, now: wall()) }
+        guard subject.approvalsAreNarrowed else { return .skipped(.approvalUnreadable) }
+        // Nothing that could authorize or be approved: no further system read
+        // in this section.
+        guard Self.mayAuthorize(ledger.fixtureActivation(now: wall(), probe: probe), readApprovals())
+        else { return .skipped(.approvalUnreadable) }
         guard let v4 = try? environment.routes.routes(of: .ipv4), let v6 = try? environment.routes.routes(of: .ipv6),
               let subnets = environment.networkSnapshot.attachedSubnets(), let resolvers = environment.networkSnapshot.systemResolvers(),
               let localAddresses = environment.addresses.assignedAddresses(excluding: nil),
@@ -1629,12 +1736,12 @@ final class EngineSupervisor: @unchecked Sendable {
         let authorizationSubject = DNSAuthorization.Subject(profileID: engine.profileID, endpoint: subject.endpoint, pin: subject.pin,
                                                             servers: pushedPlan.servers, domains: pushedPlan.matchDomains,
                                                             profileDomains: pushedPlan.profileDomains)
-        let pilot = ledger.pilotGrant(now: wall())
+        let approvals = readApprovals()
         let bound = DNSAuthorization.bind(ledger.fixtureActivation(now: wall(), probe: probe),
                                           subject: authorizationSubject, now: wall(), at: environment.now())
-            ?? DNSAuthorization.bind(pilot, uid: engine.connection.uid, subject: authorizationSubject, now: wall(), at: environment.now())
-        // Unauthorized: planned on only for an armed pilot, to propose it.
-        guard bound != nil || pilot.approvable else { return .skipped(pilot == .notArmed ? nil : .approvalUnreadable) }
+            ?? DNSAuthorization.bind(approvals, uid: uid, subject: authorizationSubject, now: wall(), at: environment.now())
+        // Unauthorized: planned on only to propose it.
+        guard bound != nil || approvals.approvable else { return .skipped(.approvalUnreadable) }
         let mayPin = bound?.isPilot ?? true
         // Without an approval: what a proposal would name, the gateway's and
         // the profile's names.
@@ -1661,7 +1768,7 @@ final class EngineSupervisor: @unchecked Sendable {
         func isLeftOut(_ address: IPAddressLiteral) -> Bool { engine.leftOutRoutes.contains { $0.contains(address) } }
         guard !plan.servers.contains(where: isLeftOut) else { return .skipped(nil) }
         guard !plan.servers.compactMap(ResolverGuardPlan.partner(of:)).contains(where: isLeftOut) else { return .skipped(.neighbourNotRouted) }
-        // Only a pilot grant lets a partner be pinned; a fixture declares its own.
+        // Only the user's approval lets a partner be pinned; a fixture declares its own.
         func carrier(installed installedPins: [RouteRequest]) -> ResolverGuardPlan.Carrier? {
             mayPin ? .init(tunnelIndex: tunnelIndex, tunnelRoutes: report.installed, installedPins: installedPins,
                                           remainingCapacity: Self.dnsRouteCapacity(report) - plan.pinnedRoutes.count) : nil
@@ -1686,15 +1793,21 @@ final class EngineSupervisor: @unchecked Sendable {
         guard partnerPins.allSatisfy({
             DNSServerRoutes.selectsTunnel($0.prefix.address, tunnelIndex: tunnelIndex, table: environment.routes)
         }) else { return .skipped(.neighbourNotRouted) }
-        if bound?.unapprovedDomains.isEmpty != true {
+        if let uid, let wanted = authorizationSubject.pilotSubject {
             // Everything but the approval is in place, of all names or of
-            // some of the profile's: the user can approve exactly this.
-            if let uid = engine.connection.uid, let wanted = authorizationSubject.pilotSubject,
-               let proposal = DNSPilotProposal(uid: uid, proposedAt: wall(), subject: wanted) { _ = ledger.proposePilot(proposal) }
+            // some of the profile's: the user can approve exactly this. The
+            // app also asks while an administrator's grant still covers it.
+            let isMissing = bound?.unapprovedDomains.isEmpty != true
+            if bound == nil || bound?.isPilot == true {
+                engine.recordDNSProposal(WaitingDNSProposal(subject: wanted, gateways: subject.gateways, isUnlisted: subject.isUnlisted, uid: uid, leaseID: leaseID, attemptID: attemptID,
+                                                            isAnswered: !isMissing && bound?.expiresAt == nil, at: environment.now()))
+            }
+            // For the administrator's command, where its folder exists.
+            if isMissing, let proposal = DNSPilotProposal(uid: uid, proposedAt: wall(), subject: wanted) { _ = ledger.proposePilot(proposal) }
         }
         guard namesFree else { return .skipped(.namesHeld) }
         guard let authorization = bound else {
-            return .skipped(Self.approvalHold(pilot, wanted: authorizationSubject.pilotSubject, uid: engine.connection.uid))
+            return .skipped(approvals.hold(wanted: authorizationSubject.pilotSubject, uid: uid))
         }
         struct CommitRefused: Error {}
         let lifecycle = ResolverLifecycle(
@@ -1715,12 +1828,12 @@ final class EngineSupervisor: @unchecked Sendable {
         // the stop, and last both monotonic bounds: the deadline and the
         // authorization's expiry.
         let proceed = {
-            guard authorization.holds(fixture: { ledger.fixtureActivation(now: wall(), probe: probe) },
-                                      pilot: { ledger.pilotGrant(now: wall()) }, now: wall, at: now),
+            guard let standing = authorization.current(fixture: { ledger.fixtureActivation(now: wall(), probe: probe) },
+                                                       approvals: readApprovals, now: wall, at: now),
                   ledger.dnsRecords(leaseID: leaseID, attemptID: attemptID) != .attemptMismatch, !engine.shouldAbandon
             else { return false }
             let instant = now()
-            return instant < deadline && instant < authorization.expiryInstant
+            return instant < deadline && !standing.hasEnded(at: instant)
         }
         // Each guard would also take its server's healthy path from the pushed
         // route, so the servers' own host routes, and those of partners only
@@ -1782,7 +1895,7 @@ final class EngineSupervisor: @unchecked Sendable {
             requiredPaths: required, reportedPlan: Self.reportedPlan(plan), publishedDomains: plan.matchDomains, heldDomains: held, reader: environment.renderingReader(),
             dependencies: .init(
                 now: now, wallNow: wall, readActivation: { ledger.fixtureActivation(now: wall(), probe: probe) },
-                readPilotGrant: { ledger.pilotGrant(now: wall()) },
+                readApprovals: readApprovals,
                 routes: environment.routes, guardTable: environment.guardTable,
                 inSection: { work in network.withSection(until: now().advanced(by: timeout), now: now) { _ in work() } != nil },
                 makeSession: makeSession,
@@ -1794,23 +1907,11 @@ final class EngineSupervisor: @unchecked Sendable {
         return .started(driver, pinned)
     }
 
-    /// Whether planning DNS can lead anywhere: an active fixture, or an armed
-    /// pilot, whose missing approval is proposed.
-    private static func mayAuthorize(_ fixture: FixtureActivationRead, _ pilot: PilotGrantRead) -> Bool {
+    /// Whether planning DNS can lead anywhere: an active fixture, or the
+    /// user's approval, which is proposed when it is missing.
+    private static func mayAuthorize(_ fixture: FixtureActivationRead, _ approvals: DNSApprovals) -> Bool {
         if case .active = fixture { return true }
-        return pilot.approvable
-    }
-
-    /// Why an approvable read does not cover this attempt.
-    private static func approvalHold(_ pilot: PilotGrantRead, wanted: DNSPilotSubject?, uid: UInt32?) -> EngineNetworkReport.DNSHold {
-        switch pilot {
-        case .active(let grant):
-            guard let wanted, let uid, grant.decision(for: wanted, uid: uid) == .changed else { return .notApproved }
-            return .approvalChanged
-        case .invalid(.expired): return .approvalExpired
-        case .absent, .notArmed: return .notApproved
-        case .refused, .invalid: return .approvalUnreadable
-        }
+        return approvals.approvable
     }
 
     /// What DNS start did inside the apply section.

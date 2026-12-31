@@ -55,6 +55,7 @@ public struct EngineStartParameters: ~Copyable, Sendable {
     private let includedRoutes: [IPPrefix]
     private let extraDomains: [DNSDomain]
     private let dnsServers: [IPAddressLiteral]
+    private let gateways: ProfileGateways?
     private let cookie: SecretBytes
     private let clientIdentity: EngineClientIdentity?
 
@@ -69,13 +70,15 @@ public struct EngineStartParameters: ~Copyable, Sendable {
         excludedRoutes: [IPPrefix] = [],
         includedRoutes: [IPPrefix] = [],
         extraDomains: [DNSDomain] = [],
-        dnsServers: [IPAddressLiteral] = []
+        dnsServers: [IPAddressLiteral] = [],
+        gateways: ProfileGateways? = nil
     ) throws {
         try EngineStartRequest.validateCookie(cookie)
         let excludedRoutes = try EngineStartRequest.validateExcludedRoutes(excludedRoutes)
         let includedRoutes = try EngineStartRequest.validateIncludedRoutes(includedRoutes, excludedRoutes: excludedRoutes)
         let extraDomains = try EngineStartRequest.validateExtraDomains(extraDomains)
         let dnsServers = try EngineStartRequest.validateDNSServers(dnsServers)
+        let gateways = try EngineStartRequest.validateGateways(gateways, connectURL: connectURL, serverPin: serverPin)
         if clientIdentity != nil, engineProtocol != .anyConnect {
             throw EngineRequestError.clientIdentityNotAllowed
         }
@@ -87,6 +90,7 @@ public struct EngineStartParameters: ~Copyable, Sendable {
         self.includedRoutes = includedRoutes
         self.extraDomains = extraDomains
         self.dnsServers = dnsServers
+        self.gateways = gateways
         self.cookie = cookie
         self.clientIdentity = clientIdentity
     }
@@ -108,6 +112,7 @@ public struct EngineStartParameters: ~Copyable, Sendable {
         let includedRoutes = self.includedRoutes
         let extraDomains = self.extraDomains
         let dnsServers = self.dnsServers
+        let gateways = self.gateways
         let cookie = self.cookie
         let clientIdentity = self.clientIdentity
         return try EngineStartRequest(
@@ -124,7 +129,8 @@ public struct EngineStartParameters: ~Copyable, Sendable {
             excludedRoutes: excludedRoutes,
             includedRoutes: includedRoutes,
             extraDomains: extraDomains,
-            dnsServers: dnsServers
+            dnsServers: dnsServers,
+            gateways: gateways
         )
     }
 }

@@ -89,6 +89,7 @@ public enum EngineRequestError: Error, Equatable, Sendable {
     case invalidIncludedRoutes
     case invalidExtraDomains
     case invalidDNSServers
+    case invalidGateways
 }
 
 /// Why an engine result value was refused.
@@ -150,6 +151,10 @@ public struct EngineStartRequest: ~Copyable, Sendable {
     /// The DNS servers the user sets in place of the gateway's, in their
     /// order; empty for the gateway's. They need the same approval.
     public let dnsServers: [IPAddressLiteral]
+    /// What the profile lists at this moment. The user's approval of names
+    /// is for all of them. This connection is one of them, or on another port
+    /// of a listed host, with a listed key. Nil only when the connect URL names no server that a profile could have.
+    public let gateways: ProfileGateways?
     private let capability: LeaseCapability
     private let cookie: SecretBytes
     private let clientIdentity: EngineClientIdentity?
@@ -168,13 +173,15 @@ public struct EngineStartRequest: ~Copyable, Sendable {
         excludedRoutes: [IPPrefix] = [],
         includedRoutes: [IPPrefix] = [],
         extraDomains: [DNSDomain] = [],
-        dnsServers: [IPAddressLiteral] = []
+        dnsServers: [IPAddressLiteral] = [],
+        gateways: ProfileGateways? = nil
     ) throws {
         try Self.validateCookie(cookie)
         let excludedRoutes = try Self.validateExcludedRoutes(excludedRoutes)
         let includedRoutes = try Self.validateIncludedRoutes(includedRoutes, excludedRoutes: excludedRoutes)
         let extraDomains = try Self.validateExtraDomains(extraDomains)
         let dnsServers = try Self.validateDNSServers(dnsServers)
+        let gateways = try Self.validateGateways(gateways, connectURL: connectURL, serverPin: serverPin)
         if clientIdentity != nil, engineProtocol != .anyConnect {
             throw EngineRequestError.clientIdentityNotAllowed
         }
@@ -190,6 +197,7 @@ public struct EngineStartRequest: ~Copyable, Sendable {
         self.includedRoutes = includedRoutes
         self.extraDomains = extraDomains
         self.dnsServers = dnsServers
+        self.gateways = gateways
         self.cookie = cookie
         self.clientIdentity = clientIdentity
     }
@@ -232,6 +240,16 @@ public struct EngineStartRequest: ~Copyable, Sendable {
     /// ``EngineRequestError/invalidDNSServers``.
     package static func validateDNSServers(_ servers: [IPAddressLiteral]) throws -> [IPAddressLiteral] {
         do { return try NetworkPolicy.validatedServers(servers) } catch { throw EngineRequestError.invalidDNSServers }
+    }
+
+    /// The connection's own server and key alone when the profile's are not
+    /// given; otherwise the profile's must admit them. Throws
+    /// ``EngineRequestError/invalidGateways``.
+    package static func validateGateways(_ gateways: ProfileGateways?, connectURL: EngineConnectURL, serverPin: ServerPin) throws -> ProfileGateways? {
+        let endpoint = connectURL.endpoint
+        guard let gateways else { return endpoint.flatMap { ProfileGateways(endpoints: [$0], keys: [serverPin]) } }
+        guard let endpoint, gateways.admits(endpoint, serverPin) else { throw EngineRequestError.invalidGateways }
+        return gateways
     }
 
     public borrowing func withCookieBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {

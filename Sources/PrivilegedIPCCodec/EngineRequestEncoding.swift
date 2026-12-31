@@ -107,6 +107,28 @@ extension WireEnvelopeCodec {
         return frame
     }
 
+    /// Encodes a `dns.approve` request frame into wipeable storage.
+    public static func encodeDNSApproveRequest(
+        requestID: RequestID,
+        protocolVersion: UInt16,
+        request: borrowing DNSApproveRequest
+    ) throws -> SecretBytes {
+        var frame: SecretBytes?
+        let (profileID, leaseID, attemptID, digest) = (request.profileID, request.leaseID, request.attemptID, request.digest)
+        try request.withCapabilityBytes { capability in
+            frame = try encodeFrame(envelope(.dnsApprove, requestID: requestID, protocolVersion: protocolVersion, payload: [
+                ("attemptID", .json(.string(attemptID.rawValue))),
+                ("capability", .base64URL(capability)),
+                ("digest", .json(.string(digest.rawValue))),
+                ("leaseID", .json(.string(leaseID.rawValue))),
+                ("profileID", .json(.string(profileID.rawValue))),
+                ("questionVersion", .json(CodecScalars.numberToken(DNSApproveRequest.questionVersion))),
+            ]))
+        }
+        guard let frame = frame.take() else { throw CodecSemanticError(.internalFailure) }
+        return frame
+    }
+
     // MARK: Documents
 
     /// The copyable members of an `engine.start`.
@@ -122,6 +144,7 @@ extension WireEnvelopeCodec {
         let includedRoutes: [IPPrefix]
         let extraDomains: [DNSDomain]
         let dnsServers: [IPAddressLiteral]
+        let gateways: ProfileGateways?
 
         init(_ request: borrowing EngineStartRequest) {
             profileID = request.profileID
@@ -135,6 +158,7 @@ extension WireEnvelopeCodec {
             includedRoutes = request.includedRoutes
             extraDomains = request.extraDomains
             dnsServers = request.dnsServers
+            gateways = request.gateways
         }
     }
 
@@ -159,7 +183,8 @@ extension WireEnvelopeCodec {
         ] + member("dnsServers", fields.dnsServers.map(\.rawValue)) + member("excludedRoutes", fields.excludedRoutes.map(\.rawValue))
             + member("extraDomains", fields.extraDomains.map(\.rawValue)) + [
             ("gatewayAddress", .json(.string(fields.gatewayAddress.rawValue))),
-        ] + member("includedRoutes", fields.includedRoutes.map(\.rawValue)) + [
+        ] + (PrivilegedIPCWireContract.isRouteSlice(protocolVersion) ? [("gateways", .json(fields.gateways.map(ProfileGatewaysCodec.payload) ?? .null))] : [])
+            + member("includedRoutes", fields.includedRoutes.map(\.rawValue)) + [
             ("leaseID", .json(.string(fields.leaseID.rawValue))),
             ("pkcs12Chunks", identity.map { .chunks($0.pkcs12) } ?? .json(.null)),
             ("profileID", .json(.string(fields.profileID.rawValue))),
