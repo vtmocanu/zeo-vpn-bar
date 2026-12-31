@@ -1910,17 +1910,20 @@ final class EngineSupervisor: @unchecked Sendable {
         let others = otherDrivers.map(\.value.driver)
         // Domains are reserved by the network section this runs in, then by
         // the driver and the journal record: a lease keeps its names until
-        // its entry is proven gone. A record with no driver (a cleanup left
-        // from an earlier run or attempt) names no domain, so it holds every
+        // its entry and guards are proven gone, not until it disconnects. A
+        // record with no driver that holds names (a cleanup left from an
+        // earlier run or attempt) names no domain, so it holds every
         // name. The approval was matched above with every name, so leaving
         // out the ones another VPN publishes never looks like a change of it.
         // A name inside or around another VPN's still holds them all: which
         // of the two resolvers macOS asks then is not measured.
-        let taken = Set(others.flatMap(\.publishedDomains)), held = wantedPlan.matchDomains.filter(taken.contains)
+        let taken = Set(others.filter(\.holdsNames).flatMap(\.publishedDomains)), held = wantedPlan.matchDomains.filter(taken.contains)
         let plan = wantedPlan.without(held)
         // Asked for only after the proposal: what the user can approve does
         // not depend on which VPN is on.
-        let namesFree = ledger.dnsResolverLeases(excludingLease: leaseID).allSatisfy({ otherDrivers[$0.key]?.attempt == $0.value })
+        let namesFree = ledger.dnsResolverLeases(excludingLease: leaseID).allSatisfy({ lease, attempt in
+            otherDrivers[lease].map { $0.attempt == attempt && $0.driver.holdsNames } ?? false
+        })
             && !plan.matchDomains.isEmpty
             && !taken.contains(where: { theirs in plan.matchDomains.contains { DNSDomainOverlap.overlaps($0, theirs) } })
         // Asked of the user's list itself, before any pin or guard, whichever

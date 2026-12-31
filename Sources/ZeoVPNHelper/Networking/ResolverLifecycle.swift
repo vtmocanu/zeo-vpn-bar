@@ -223,6 +223,16 @@ final class ResolverLifecycle {
     /// published until reconciliation proves the key absent.
     var blocksRepublication: Bool { record?.resolver != nil }
 
+    /// Over with nothing left: the entry and every guard are proven gone, the
+    /// journal says so too, and no step leads back from here.
+    var isOverAndClean: Bool {
+        guard record == nil else { return false }
+        return switch state {
+        case .dnsFailed, .tornDown: true
+        default: false
+        }
+    }
+
     /// The current publication's key, once published.
     var key: ResolverKey? { publication?.record.key }
 
