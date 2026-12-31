@@ -302,6 +302,8 @@ jobs:
         run: task test:scan-deps
       - name: Self-test the search for an earlier run
         run: task test:find-tested-run
+      - name: Self-test the end of a frozen test run
+        run: task test:checked-tests
 
   # The one check to require. A failed, cancelled or skipped job fails it. Only
   # when already-tested names a run may the 5 long jobs be skipped.
