@@ -117,7 +117,9 @@ public struct DNSDomain: RawRepresentable, Hashable, Sendable {
     /// final dot and a leading `*.` do not count, because a name always stands
     /// for everything below it too. Nil when it is no name, or an address.
     public static func typed(_ text: String) -> DNSDomain? {
-        var name = text.drop { $0 == " " }.lowercased().trimmingSuffix(" ")
+        // Before lowercasing: some other letters have an ASCII lowercase.
+        guard text.utf8.allSatisfy({ $0 < 0x80 }) else { return nil }
+        var name = Substring(text.drop { $0 == " " }.lowercased()).trimmingSuffix(" ")
         if name.hasPrefix("*.") { name.removeFirst(2) }
         if name.hasSuffix(".") { name.removeLast() }
         guard name.split(separator: ".").last?.allSatisfy(\.isNumber) == false else { return nil }

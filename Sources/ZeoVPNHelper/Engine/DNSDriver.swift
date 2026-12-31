@@ -41,6 +41,9 @@ struct DNSAuthorization: Equatable, Sendable {
     /// Every name this publication answers for.
     var publishedDomains: [DNSDomain] { subject.domains + extraDomains }
 
+    /// The profile's names that wait for an approval.
+    var unapprovedDomains: [DNSDomain] { subject.profileDomains.filter { !extraDomains.contains($0) } }
+
     /// The partners the source declares unused; a pilot grant declares none.
     var unusedPartners: Set<IPAddressLiteral> {
         if case .fixture(_, let entry) = source { entry.unusedPartners } else { [] }

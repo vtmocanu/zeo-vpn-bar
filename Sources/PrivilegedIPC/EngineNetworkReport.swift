@@ -112,9 +112,10 @@ public struct EngineNetworkReport: Equatable, Sendable {
     /// Why a pushed or added domain is not a match domain. `tooMany` only for
     /// an added one: the pushed ones alone are never too many.
     /// `serversUnreachable` keeps the mapping total; the status's skips come
-    /// from the names alone, which never give it.
+    /// from the names alone, which never give it. `notApproved`: a name of the
+    /// profile that the approval in use does not have; the others are in use.
     public enum DNSDomainSkipReason: String, CaseIterable, Sendable {
-        case specialPurpose, requiresVPNWideDNS, tooMany, serversUnreachable
+        case specialPurpose, requiresVPNWideDNS, tooMany, serversUnreachable, notApproved
     }
 
     public struct SkippedDNSServer: Equatable, Sendable {

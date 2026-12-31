@@ -74,8 +74,8 @@ struct NetworkPolicyTests {
     @Test("added names: sorted, at most 32, none repeated, a single label or special; they alone make a policy")
     func addedNames() throws {
         func names(_ texts: [String]) throws -> [DNSDomain] { try texts.map { try #require(DNSDomain(rawValue: $0)) } }
-        let policy = try #require(try NetworkPolicy.leavingOut([], adding: [], names: names(["lab.example", "corp.example", "a.corp.example"])))
-        #expect(policy.extraDomains.map(\.rawValue) == ["a.corp.example", "corp.example", "lab.example"])
+        let policy = try #require(try NetworkPolicy.leavingOut([], adding: [], names: names(["lab.example", "corp.example", "a.lab.example"])))
+        #expect(policy.extraDomains.map(\.rawValue) == ["a.lab.example", "corp.example", "lab.example"])
         #expect(policy.storedSchemaVersion == 3 && policy.excludedRoutes.isEmpty && policy.includedRoutes.isEmpty)
         let most = try names((0..<32).map { "n\($0).example" })
         #expect(try NetworkPolicy.validatedExtra(most).count == 32)

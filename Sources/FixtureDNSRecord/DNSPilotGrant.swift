@@ -55,15 +55,19 @@ public struct DNSPilotSubject: Equatable, Sendable {
                         profileDomains: profileDomains, extraDomains: extra)
     }
 
-    /// Whether this approves what `other`'s connection asks for. Servers and
-    /// the gateway's domains compare as sets; everything else exactly. The
-    /// profile's names must all be approved, as the profile's or as added
+    /// Whether this approves everything that `other`'s connection asks for.
+    /// The profile's names must all be approved, as the profile's or as added
     /// ones; a name approved and no longer asked for changes nothing. They
     /// are never taken for the gateway's, nor the other way round.
     public func covers(_ other: DNSPilotSubject) -> Bool {
+        matches(other) && Set(other.profileDomains).isSubset(of: profileDomains + extraDomains)
+    }
+
+    /// The same without the user's names. Servers and the gateway's domains
+    /// compare as sets; everything else exactly.
+    func matches(_ other: DNSPilotSubject) -> Bool {
         profileID == other.profileID && endpoint == other.endpoint && serverPin == other.serverPin
             && Set(servers) == Set(other.servers) && Set(domains) == Set(other.domains)
-            && Set(other.profileDomains).isSubset(of: profileDomains + extraDomains)
     }
 
     init?(_ raw: JSONValue) {
@@ -187,18 +191,22 @@ public struct DNSPilotGrant: Equatable, Sendable {
         case changed
     }
 
-    /// Whether this grant lets `uid`'s attempt publish exactly `subject`.
+    /// Whether this grant lets `uid`'s attempt publish all of `subject`.
     public func decision(for subject: DNSPilotSubject, uid: UInt32) -> Decision {
         guard uid == self.uid, let entry = entries.first(where: { $0.profileID == subject.profileID }) else { return .notGranted }
         return entry.covers(subject) ? .authorized : .changed
     }
 
-    /// The names beside the gateway's for exactly this attempt: those its
-    /// profile asks for, then the approval's own. Nil unless authorized.
+    /// The names beside the gateway's that this attempt may publish: the
+    /// approved ones of those its profile asks for, then the approval's own. A
+    /// name of the profile that is not approved is only left out, so that it
+    /// does not stop the DNS that works. Nil when anything else differs, or
+    /// when no name would be left at all.
     public func extraDomains(for subject: DNSPilotSubject, uid: UInt32) -> [DNSDomain]? {
-        guard decision(for: subject, uid: uid) == .authorized,
-              let entry = entries.first(where: { $0.profileID == subject.profileID }) else { return nil }
-        return subject.profileDomains + entry.extraDomains.filter { !subject.profileDomains.contains($0) }
+        guard uid == self.uid, let entry = entries.first(where: { $0.profileID == subject.profileID }), entry.matches(subject) else { return nil }
+        let own = subject.profileDomains.filter { (entry.profileDomains + entry.extraDomains).contains($0) }
+        let names = own + entry.extraDomains.filter { !own.contains($0) }
+        return subject.domains.isEmpty && names.isEmpty ? nil : names
     }
 }
 

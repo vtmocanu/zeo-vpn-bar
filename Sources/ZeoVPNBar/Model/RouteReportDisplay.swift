@@ -106,6 +106,7 @@ struct RouteReportDisplay: Equatable, Sendable {
         case .requiresVPNWideDNS: "needs VPN-wide DNS"
         case .tooMany: "over the domain limit"
         case .serversUnreachable: "no usable server"
+        case .notApproved: "waits for your approval"
         }
     }
 
