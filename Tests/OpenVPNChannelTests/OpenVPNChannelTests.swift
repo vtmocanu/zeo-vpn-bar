@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import OpenVPNRecordCoding
+import os
 import PrivilegedIPC
 import Testing
 import VPNCore
@@ -232,6 +233,41 @@ import VPNCore
         let two = Array(try OpenVPNRecordCoding.encode(self.record()))
         #expect(try await received(OpenVPNStartHeader(record: two.count, clientKey: 3, controlKey: 3).bytes + two + keys) == .malformed)
         #expect(try await received(OpenVPNStartHeader(record: 2, clientKey: 3, controlKey: 3).bytes + Array("{}".utf8) + keys) == .malformed)
+    }
+
+    /// Everything is there to be read, and the time ends at one look at the
+    /// clock after the other: before a wait, after it, and at the very end.
+    @Test func aStartThatIsCompleteTooLateIsRefused() throws {
+        final class Clock: Sendable {
+            private let looks = OSAllocatedUnfairLock(initialState: 0)
+            let start = ContinuousClock.now
+            var count: Int { looks.withLock { $0 } }
+            /// Past the limit from look number `last` on.
+            func limit(endsAt last: Int) -> OpenVPNChannel.Limit {
+                .init(deadline: start + .seconds(1)) { [self] in
+                    let look = looks.withLock { $0 += 1; return $0 }
+                    return look < last ? start : start + .seconds(1)
+                }
+            }
+        }
+        let data = Array(try OpenVPNRecordCoding.encode(record({ $0.servers.removeLast() })))
+        let whole = OpenVPNStartHeader(record: data.count, clientKey: 3, controlKey: 3).bytes + data + Array("keykey".utf8)
+        func received(endsAt last: Int) throws -> (OpenVPNChannelError?, looks: Int) {
+            let pair = try Pair(), clock = Clock()
+            pair.write(whole, to: pair.app)
+            do throws(OpenVPNChannelError) {
+                _ = try OpenVPNChannel.receiveStart(from: pair.runner, within: clock.limit(endsAt: last))
+                return (nil, clock.count)
+            } catch { return (error, clock.count) }
+        }
+        let inTime = try received(endsAt: .max)
+        #expect(inTime.0 == nil)
+        // Four parts, each with a look before and after its wait, and the end.
+        #expect(inTime.looks == 9)
+        for last in 1...inTime.looks {
+            let late = try received(endsAt: last)
+            #expect(late.0 == .timedOut && late.looks == last, "look \(last)")
+        }
     }
 
     @Test func aWordAfterTheStartIsAFault() async throws {

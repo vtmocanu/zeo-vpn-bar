@@ -3,8 +3,9 @@ import OpenVPNRecordCoding
 import VPNCore
 
 /// What the app sends to a runner that has greeted it, once: the settings of
-/// one import and its keys. The address, port and transport are not in it. The
-/// runner has them from the helper, and uses no others.
+/// one import and its keys. The numeric address is not in it: the runner has
+/// that from the helper alone, with the host, port and transport. It refuses a
+/// message whose one server has others.
 ///
 /// Version 1 has no sign-in. A profile that needs a password, a code or a
 /// passphrase gets no message; those parts come with a new version.

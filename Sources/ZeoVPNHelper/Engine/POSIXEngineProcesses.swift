@@ -6,6 +6,7 @@ import ZeoVPNHelperLaunch
 /// Launches, reaps, lists and signals engine processes.
 struct POSIXEngineProcesses: EngineProcessControl {
     func launchTunnel(_ launch: TunnelLaunch) throws -> Int32 {
+        guard launch.hasDescriptorsOfItsKind else { throw TunnelInterfaceError.failed(errno: EINVAL) }
         let processID = launch.executablePath.withCString { path in
             launch.kind.identifier.withCString { name in
                 EngineRunnerProtocolContract.tunnelModeArgument.withCString { mode in

@@ -109,6 +109,13 @@ struct TunnelLaunch: Sendable {
     /// The runner's end of its channel to the app. Only an OpenVPN runner
     /// has one, and it has no identity descriptor.
     var channelDescriptor: Int32?
+
+    var hasDescriptorsOfItsKind: Bool {
+        switch kind {
+        case .openConnect: channelDescriptor == nil
+        case .openVPN: channelDescriptor != nil && identityDescriptor == nil
+        }
+    }
 }
 
 protocol EngineProcessControl: Sendable {

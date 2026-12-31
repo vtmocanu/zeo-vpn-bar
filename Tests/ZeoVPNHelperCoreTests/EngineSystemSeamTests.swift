@@ -347,6 +347,29 @@ struct EngineIdentityAndProcessSeamTests {
         #expect(endless.lookup(34_000) == .lookupFailed)
     }
 
+    /// The descriptors are real, so a launch that got past the check would
+    /// start a child and return its number.
+    @Test
+    func aRunnerGetsOnlyTheDescriptorsOfItsKind() throws {
+        var ends: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
+        defer { ends.forEach { close($0) } }
+        func launch(_ kind: RunnerKind, identity: Int32?, channel: Int32?) -> TunnelLaunch {
+            TunnelLaunch(kind: kind, executablePath: "/nonexistent/runner", uid: 4_000_000, gid: 4_000_000,
+                         socketDescriptor: ends[0], tunnelDescriptor: ends[1], identityDescriptor: identity, channelDescriptor: channel)
+        }
+        #expect(launch(.openConnect, identity: nil, channel: nil).hasDescriptorsOfItsKind)
+        #expect(launch(.openConnect, identity: ends[0], channel: nil).hasDescriptorsOfItsKind)
+        #expect(launch(.openVPN, identity: nil, channel: ends[0]).hasDescriptorsOfItsKind)
+        for wrong in [
+            launch(.openConnect, identity: nil, channel: ends[0]), launch(.openConnect, identity: ends[0], channel: ends[0]),
+            launch(.openVPN, identity: ends[0], channel: ends[0]), launch(.openVPN, identity: ends[0], channel: nil),
+            launch(.openVPN, identity: nil, channel: nil),
+        ] {
+            #expect(throws: TunnelInterfaceError.failed(errno: EINVAL)) { _ = try POSIXEngineProcesses().launchTunnel(wrong) }
+        }
+    }
+
     @Test
     func theProcessTableListsAndInspectsByUID() throws {
         let processes = POSIXEngineProcesses()

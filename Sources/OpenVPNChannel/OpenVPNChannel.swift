@@ -35,16 +35,17 @@ public enum OpenVPNChannel {
     ) throws(OpenVPNChannelError) {
         guard let record = try? OpenVPNRecordCoding.encode(message.record), record.count <= OpenVPNRecordCoding.maximumBytes,
               OpenVPNRecordCoding.decode(record) == .ready(message.record) else { throw .notSendable }
-        let received = try receive(OpenVPNGreeting.byteCount, from: descriptor, until: deadline)
+        let limit = Limit(deadline: deadline)
+        let received = try receive(OpenVPNGreeting.byteCount, from: descriptor, within: limit)
         guard greeting.matches(received) else { throw .wrongGreeting }
         guard isCurrent() else { throw .notCurrent }
 
         let header = OpenVPNStartHeader(
             record: record.count, clientKey: message.clientKey.byteCount(), controlKey: message.controlKey.byteCount())
-        try send(header.bytes, to: descriptor, until: deadline)
-        try send(Array(record), to: descriptor, until: deadline)
-        try send(message.clientKey, to: descriptor, until: deadline)
-        try send(message.controlKey, to: descriptor, until: deadline)
+        try send(header.bytes, to: descriptor, within: limit)
+        try send(Array(record), to: descriptor, within: limit)
+        try send(message.clientKey, to: descriptor, within: limit)
+        try send(message.controlKey, to: descriptor, within: limit)
     }
 
     // MARK: The runner's half
@@ -52,9 +53,10 @@ public enum OpenVPNChannel {
     public static func greet(
         _ greeting: OpenVPNGreeting, on descriptor: Int32, until deadline: ContinuousClock.Instant
     ) throws(OpenVPNChannelError) {
+        let limit = Limit(deadline: deadline)
         var failure: OpenVPNChannelError?
         greeting.write { bytes in
-            do throws(OpenVPNChannelError) { try send(bytes, to: descriptor, until: deadline) } catch { failure = error }
+            do throws(OpenVPNChannelError) { try send(bytes, to: descriptor, within: limit) } catch { failure = error }
         }
         if let failure { throw failure }
     }
@@ -65,14 +67,22 @@ public enum OpenVPNChannel {
     public static func receiveStart(
         from descriptor: Int32, until deadline: ContinuousClock.Instant
     ) throws(OpenVPNChannelError) -> OpenVPNStartMessage {
-        let header = try OpenVPNStartHeader(receive(OpenVPNStartHeader.byteCount, from: descriptor, until: deadline))
-        let data = Data(try receive(header.record, from: descriptor, until: deadline))
+        try receiveStart(from: descriptor, within: Limit(deadline: deadline))
+    }
+
+    static func receiveStart(from descriptor: Int32, within limit: Limit) throws(OpenVPNChannelError) -> OpenVPNStartMessage {
+        let header = try OpenVPNStartHeader(receive(OpenVPNStartHeader.byteCount, from: descriptor, within: limit))
+        let data = Data(try receive(header.record, from: descriptor, within: limit))
         guard case .ready(let record) = OpenVPNRecordCoding.decode(data) else { throw .malformed }
-        let clientKey = try receiveSecret(header.clientKey, from: descriptor, until: deadline)
-        let controlKey = try receiveSecret(header.controlKey, from: descriptor, until: deadline)
+        let clientKey = try receiveSecret(header.clientKey, from: descriptor, within: limit)
+        let controlKey = try receiveSecret(header.controlKey, from: descriptor, within: limit)
+        let message: OpenVPNStartMessage
         do {
-            return try OpenVPNStartMessage(record, clientKey: clientKey, controlKey: controlKey)
+            message = try OpenVPNStartMessage(record, clientKey: clientKey, controlKey: controlKey)
         } catch { throw .malformed }
+        // A start that is complete too late is none.
+        _ = try limit.milliseconds()
+        return message
     }
 
     /// Returns when the app is gone or wants the connection to stop. The app
@@ -80,20 +90,35 @@ public enum OpenVPNChannel {
     public static func waitForEnd(of descriptor: Int32) throws(OpenVPNChannelError) {
         var byte: UInt8 = 0
         let count = try withUnsafeMutableBytes(of: &byte) { buffer throws(OpenVPNChannelError) in
-            try receiveSome(into: buffer, from: descriptor, until: nil)
+            try receiveSome(into: buffer, from: descriptor, within: Limit(deadline: nil))
         }
         guard count == 0 else { throw .malformed }
     }
 
     // MARK: Bytes
 
+    /// When a call gives up. Nil waits without end.
+    struct Limit {
+        let deadline: ContinuousClock.Instant?
+        var now: @Sendable () -> ContinuousClock.Instant = { .now }
+
+        /// What is left, as `poll` takes it. Throws `timedOut` when nothing is.
+        func milliseconds() throws(OpenVPNChannelError) -> Int32 {
+            guard let deadline else { return -1 }
+            let left = deadline - now()
+            guard left > .zero else { throw .timedOut }
+            let (seconds, rest) = left.components
+            return Int32(clamping: min(seconds, 3_600) * 1_000 + rest / 1_000_000_000_000_000 + 1)
+        }
+    }
+
     private static func receive(
-        _ count: Int, from descriptor: Int32, until deadline: ContinuousClock.Instant
+        _ count: Int, from descriptor: Int32, within limit: Limit
     ) throws(OpenVPNChannelError) -> [UInt8] {
         var bytes = [UInt8](repeating: 0, count: count)
         var failure: OpenVPNChannelError?
         bytes.withUnsafeMutableBytes { buffer in
-            do throws(OpenVPNChannelError) { try fill(buffer, from: descriptor, until: deadline) } catch { failure = error }
+            do throws(OpenVPNChannelError) { try fill(buffer, from: descriptor, within: limit) } catch { failure = error }
         }
         if let failure { throw failure }
         return bytes
@@ -101,7 +126,7 @@ public enum OpenVPNChannel {
 
     /// Nil for no bytes. They go only through one small buffer, which is wiped.
     private static func receiveSecret(
-        _ count: Int, from descriptor: Int32, until deadline: ContinuousClock.Instant
+        _ count: Int, from descriptor: Int32, within limit: Limit
     ) throws(OpenVPNChannelError) -> SecretBytes? {
         guard count > 0 else { return nil }
         guard var secret = try? SecretBytesBuilder(capacity: count) else { throw .tooLarge }
@@ -112,19 +137,19 @@ public enum OpenVPNChannel {
         }
         while secret.count < count {
             let part = UnsafeMutableRawBufferPointer(rebasing: buffer.prefix(count - secret.count))
-            try fill(part, from: descriptor, until: deadline)
+            try fill(part, from: descriptor, within: limit)
             do { try secret.append(contentsOf: UnsafeRawBufferPointer(part)) } catch { throw .tooLarge }
         }
         return secret.finish()
     }
 
     private static func fill(
-        _ buffer: UnsafeMutableRawBufferPointer, from descriptor: Int32, until deadline: ContinuousClock.Instant
+        _ buffer: UnsafeMutableRawBufferPointer, from descriptor: Int32, within limit: Limit
     ) throws(OpenVPNChannelError) {
         var done = 0
         while done < buffer.count {
             let count = try receiveSome(
-                into: UnsafeMutableRawBufferPointer(rebasing: buffer[done...]), from: descriptor, until: deadline)
+                into: UnsafeMutableRawBufferPointer(rebasing: buffer[done...]), from: descriptor, within: limit)
             guard count > 0 else { throw .closed }
             done += count
         }
@@ -132,10 +157,10 @@ public enum OpenVPNChannel {
 
     /// 0 at the end of the channel.
     private static func receiveSome(
-        into buffer: UnsafeMutableRawBufferPointer, from descriptor: Int32, until deadline: ContinuousClock.Instant?
+        into buffer: UnsafeMutableRawBufferPointer, from descriptor: Int32, within limit: Limit
     ) throws(OpenVPNChannelError) -> Int {
         while true {
-            try wait(for: POLLIN, on: descriptor, until: deadline)
+            try wait(for: POLLIN, on: descriptor, within: limit)
             let count = recv(descriptor, buffer.baseAddress, buffer.count, MSG_DONTWAIT)
             if count >= 0 { return count }
             let error = errno
@@ -145,31 +170,31 @@ public enum OpenVPNChannel {
     }
 
     private static func send(
-        _ secret: borrowing SecretBytes?, to descriptor: Int32, until deadline: ContinuousClock.Instant
+        _ secret: borrowing SecretBytes?, to descriptor: Int32, within limit: Limit
     ) throws(OpenVPNChannelError) {
         var failure: OpenVPNChannelError?
         switch secret {
         case .none: return
         case .some(let secret):
             secret.withUnsafeBytes { bytes in
-                do throws(OpenVPNChannelError) { try send(bytes, to: descriptor, until: deadline) } catch { failure = error }
+                do throws(OpenVPNChannelError) { try send(bytes, to: descriptor, within: limit) } catch { failure = error }
             }
         }
         if let failure { throw failure }
     }
 
     private static func send(
-        _ bytes: [UInt8], to descriptor: Int32, until deadline: ContinuousClock.Instant
+        _ bytes: [UInt8], to descriptor: Int32, within limit: Limit
     ) throws(OpenVPNChannelError) {
         var failure: OpenVPNChannelError?
         bytes.withUnsafeBytes { buffer in
-            do throws(OpenVPNChannelError) { try send(buffer, to: descriptor, until: deadline) } catch { failure = error }
+            do throws(OpenVPNChannelError) { try send(buffer, to: descriptor, within: limit) } catch { failure = error }
         }
         if let failure { throw failure }
     }
 
     private static func send(
-        _ bytes: UnsafeRawBufferPointer, to descriptor: Int32, until deadline: ContinuousClock.Instant
+        _ bytes: UnsafeRawBufferPointer, to descriptor: Int32, within limit: Limit
     ) throws(OpenVPNChannelError) {
         // Otherwise a peer that has gone would end this program with a signal.
         // The system refuses the option once the peer has gone.
@@ -179,7 +204,7 @@ public enum OpenVPNChannel {
         }
         var done = 0
         while done < bytes.count {
-            try wait(for: POLLOUT, on: descriptor, until: deadline)
+            try wait(for: POLLOUT, on: descriptor, within: limit)
             let rest = UnsafeRawBufferPointer(rebasing: bytes[done...])
             let count = Darwin.send(descriptor, rest.baseAddress, rest.count, MSG_DONTWAIT)
             if count >= 0 {
@@ -193,20 +218,16 @@ public enum OpenVPNChannel {
     }
 
     private static func wait(
-        for event: Int32, on descriptor: Int32, until deadline: ContinuousClock.Instant?
+        for event: Int32, on descriptor: Int32, within limit: Limit
     ) throws(OpenVPNChannelError) {
         while true {
-            var limit: Int32 = -1
-            if let deadline {
-                let left = deadline - .now
-                guard left > .zero else { throw .timedOut }
-                let (seconds, rest) = left.components
-                limit = Int32(clamping: min(seconds, 3_600) * 1_000 + rest / 1_000_000_000_000_000 + 1)
-            }
+            let left = try limit.milliseconds()
             var entry = pollfd(fd: descriptor, events: Int16(event), revents: 0)
-            let count = poll(&entry, 1, limit)
+            let count = poll(&entry, 1, left)
             if count > 0 {
                 guard entry.revents & Int16(POLLNVAL) == 0 else { throw .ioFailure(errno: EBADF) }
+                // The thread may have slept past the limit since then.
+                _ = try limit.milliseconds()
                 return
             }
             guard count == 0 || errno == EINTR else { throw .ioFailure(errno: errno) }
