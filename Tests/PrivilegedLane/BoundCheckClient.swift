@@ -217,6 +217,7 @@ private actor BoundCheckClient {
             case .notReady: return "skipped-not-ready"
             case .noRoutesInThisBuild: return "skipped-build"
             case .noRoute: return "skipped-no-route"
+            case .localNetwork: return "skipped-local-network"
             case .ipv6: return "skipped-ipv6"
             }
         case .busy, .cancelled: return "not-run"

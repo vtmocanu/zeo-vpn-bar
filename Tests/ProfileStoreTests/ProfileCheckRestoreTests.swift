@@ -125,6 +125,9 @@ struct ProfileCheckRestoreTests {
         await #expect(throws: ProfileStoreError.savedNotSynced) { try await next.removeUnreferencedClientIdentities() }
         #expect(FileManager.default.fileExists(atPath: files.paths.identityFile(copy).path))
         failing.withLock { $0 = false }
+        // The discard leaves no profile file, so the copy goes only once there is one again.
+        #expect(try await next.removeUnreferencedClientIdentities().isEmpty)
+        try await next.upsert(Fixtures.profile())
         #expect(try await next.removeUnreferencedClientIdentities() == [copy])
     }
 

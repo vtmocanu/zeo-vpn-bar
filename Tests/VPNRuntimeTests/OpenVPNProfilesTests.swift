@@ -688,6 +688,42 @@ import VPNCore
         #expect(try Data(contentsOf: rig.paths.profilesFile) == file)
     }
 
+    /// A program that is being started holds copies of the descriptors for a
+    /// moment. A copy made here stands for them.
+    @Test func aCopyOfTheDescriptorKeepsNoLock() throws {
+        let rig = try Rig()
+        let other = OpenVPNPresence(paths: rig.paths)
+        try #require(other.announceForChange() && rig.presence.beginImport())
+        let copies = try [rig.paths.openVPNLockFile, rig.paths.openVPNImportLockFile].flatMap(copiesOfDescriptors(for:))
+        defer { for copy in copies { close(copy) } }
+        #expect(copies.count == 3)
+        rig.presence.endImport()
+        #expect(other.beginImport())
+        other.endImport()
+        // The same for a copy of Zeo that ends.
+        var third: OpenVPNPresence? = OpenVPNPresence(paths: rig.paths)
+        let hasBegun = third?.beginImport()
+        try #require(hasBegun == true)
+        let late = try [rig.paths.openVPNLockFile, rig.paths.openVPNImportLockFile].flatMap(copiesOfDescriptors(for:))
+        defer { for copy in late { close(copy) } }
+        third = nil
+        #expect(other.beginImport())
+        other.endImport()
+    }
+
+    /// Duplicates every descriptor of this process that is open for `file`.
+    private func copiesOfDescriptors(for file: URL) throws -> [Int32] {
+        var wanted = stat()
+        let result = stat(file.path, &wanted)
+        try #require(result == 0)
+        // All are found before the first copy, which would be found as well.
+        let open = (0..<getdtablesize()).filter { descriptor in
+            var found = stat()
+            return fstat(descriptor, &found) == 0 && found.st_dev == wanted.st_dev && found.st_ino == wanted.st_ino
+        }
+        return open.map { fcntl($0, F_DUPFD_CLOEXEC, 0) }.filter { $0 >= 0 }
+    }
+
     /// macOS keeps the shared lock when it refuses the exclusive one.
     @Test func aRefusedCleanUpKeepsTheLock() throws {
         let rig = try Rig()

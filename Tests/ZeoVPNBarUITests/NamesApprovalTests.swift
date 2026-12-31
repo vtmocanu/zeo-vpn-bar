@@ -20,6 +20,8 @@ struct NamesApprovalTests {
         var isSupported = true
         /// It keeps the yes although its answer is lost.
         var savesSilently = false
+        /// It has this approval after a yes, given by somebody else meanwhile.
+        var savesInstead: KeptNamesApproval?
         /// It answers nothing more after a yes.
         var failsAfterApproval = false
         /// Runs inside each read.
@@ -46,6 +48,7 @@ struct NamesApprovalTests {
                 record = KeptNamesApproval(names: proposal.names, term: .since(Date(timeIntervalSince1970: 1_798_700_000)))
                 self.proposal = nil
             }
+            if let savesInstead { record = savesInstead }
             if failsAfterApproval { isSilent = true }
             return self.answer
         }
@@ -294,7 +297,7 @@ struct NamesApprovalTests {
         await b.review.approve()
         #expect(b.review.phase == .asking(newer, .changed))
         #expect(await b.helper.approvals.isEmpty)
-        #expect(b.model.namesApprovals[b.profile.id]?.kept.isEmpty == true)
+        #expect(await b.helper.record == nil)
     }
 
     @Test("closing the window ends the dialog, and a late confirmation sends nothing")
@@ -390,7 +393,12 @@ struct NamesApprovalTests {
         await b.helper.set { $0.answer = .unknown; $0.savesSilently = isSaved }
         await b.review.approve()
         #expect(b.review.phase == .unknown)
-        #expect(b.model.namesApprovals[b.profile.id]?.reconnect?.attempt == (isSaved ? attempt : nil))
+        // The lost answer is followed either way; the page says something only
+        // beside an approval that is there.
+        let state = try #require(b.model.namesApprovals[b.profile.id])
+        #expect(state.reconnect?.attempt == attempt)
+        #expect(state.reconnect?.said == (isSaved ? .nextConnection : .nothing))
+        #expect(state.saysReconnect == isSaved)
     }
 
     @Test("a different approval that is found after a lost answer gets no hint to reconnect")
@@ -400,11 +408,12 @@ struct NamesApprovalTests {
         b.model.runtimeStates[b.profile.id] = .connected(AttemptID())
         await b.review.start()
         let other = KeptNamesApproval(names: try Self.proposal(added: []).names, term: .since(Date(timeIntervalSince1970: 1_798_800_000)))
-        await b.helper.set { $0.answer = .unknown; $0.record = other }
+        await b.helper.set { $0.answer = .unknown; $0.savesInstead = other }
         await b.review.approve()
         #expect(b.review.phase == .unknown)
         #expect(b.model.namesApprovals[b.profile.id]?.kept == [other])
-        #expect(b.model.namesApprovals[b.profile.id]?.reconnect == nil)
+        #expect(b.model.namesApprovals[b.profile.id]?.saysReconnect == false)
+        #expect(b.model.namesApprovals[b.profile.id]?.reconnect?.said == .nothing)
     }
 
     @Test("the hint to reconnect goes when another approval takes the place of its own")
@@ -594,7 +603,8 @@ struct NamesApprovalTests {
                 skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: skipped.count, failure: nil, dns: dns, dnsPlan: dns == .configured ? plan : nil,
                 dnsSkippedDomains: skipped,
                 dnsDiagnosis: dns != .failed ? nil : try failure.map { try .init(failure: $0, added: true, gradedPolls: 1, evidenceMisses: 0, ungradedPolls: 0, lastPoll: .passed) },
-                dnsHold: hold, dnsProposal: proposal, dnsChangedSinceConnect: hasChanged)
+                // A report without a DNS state never says that it changed.
+                dnsHold: hold, dnsProposal: proposal, dnsChangedSinceConnect: hasChanged && dns != nil)
             b.model.connectionDetails[b.profile.id] = details
             b.model.runtimeStates[b.profile.id] = state ?? .connected(attempt)
             return try #require(b.model.popoverRows.first).namesWait

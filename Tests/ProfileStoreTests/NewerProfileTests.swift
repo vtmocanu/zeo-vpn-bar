@@ -202,6 +202,32 @@ struct ProfilesFileSizeTests {
         #expect(try await store.update(old) { _ in newer } == newer)
     }
 
+    @Test("a profile counts as deleted only once the profiles (1) and the cleanup records (2) are durable", arguments: [1, 2])
+    func deletedOnlyWhenDurable(failing number: Int) async throws {
+        let files = StoreFiles(base: Fixtures.makeBase())
+        let kept = try Fixtures.profile(id: Fixtures.idA), deleted = try Fixtures.profile(id: Fixtures.idB, name: "B")
+        let first = ProfileStore(paths: files.paths)
+        try await first.load()
+        try await first.upsert(kept)
+        try await first.upsert(deleted)
+        try await first.deleteProfile(id: deleted.id, cleanupSteps: [])
+
+        // The next start does not know whether what it reads is durable.
+        let syncs = OSAllocatedUnfairLock<Int?>(initialState: nil)
+        let next = ProfileStore(paths: files.paths, migrators: [], writer: AtomicFileWriter { phase in
+            guard phase == .directorySync else { return }
+            let count = syncs.withLock { count in
+                count = count.map { $0 + 1 }
+                return count
+            }
+            if count == number { throw ProfileStoreError.ioFailure(code: EIO) }
+        })
+        try await next.load()
+        syncs.withLock { $0 = 0 }
+        await #expect(throws: ProfileStoreError.savedNotSynced) { try await next.deletedProfileIDs(among: [kept.id, deleted.id]) }
+        #expect(try await next.deletedProfileIDs(among: [kept.id, deleted.id]) == [deleted.id])
+    }
+
     @Test("a backup that would be too large once it is written is not offered, and nothing is cleared for it", arguments: [0, 1])
     func backupThatGrows(over: Int) async throws {
         let files = StoreFiles(base: Fixtures.makeBase())
@@ -347,7 +373,8 @@ struct NewerProfileTests {
     func editsOfOthers() async throws {
         let kept = try Kept()
         let store = try await kept.open()
-        let a = try #require(await store.profile(id: #require(ProfileID(rawValue: Fixtures.idA))))
+        let idA = try #require(ProfileID(rawValue: Fixtures.idA))
+        let a = try #require(await store.profile(id: idA))
         func order() throws -> [String] {
             let text = String(decoding: try kept.files.readProfiles(), as: UTF8.self)
             return ["Profile A2", "Profile A", "Profile B", "Profile C", "Profile D"]
@@ -458,6 +485,22 @@ struct NewerProfileTests {
         }
         #expect(try kept.files.readProfiles() == Data(contents.utf8))
         #expect(try await store.cleanupEntries().isEmpty)
+    }
+
+    @Test("a deletion is refused before it is recorded when a link took the place of the file")
+    func linkMeanwhile() async throws {
+        let kept = try Kept()
+        try kept.files.writeProfiles(rootJSON(profiles: [profileObjectJSON(id: Fixtures.idA)]))
+        let store = try await kept.reopen()
+        let file = kept.files.paths.profilesFile, away = file.appendingPathExtension("away")
+        try FileManager.default.moveItem(at: file, to: away)
+        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: away)
+        let before = try Data(contentsOf: away)
+        await #expect(throws: ProfileStoreError.writeVerificationFailed) {
+            try await store.deleteProfile(id: #require(ProfileID(rawValue: Fixtures.idA)), cleanupSteps: [])
+        }
+        #expect(try await store.cleanupEntries().isEmpty)
+        #expect(try Data(contentsOf: away) == before)
     }
 
     @Test("a file written by another copy while this one saves is not replaced")

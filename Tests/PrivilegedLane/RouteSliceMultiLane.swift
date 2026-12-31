@@ -25,6 +25,9 @@ struct RootRouteSliceMember {
     /// Its gateway leaves a new connection unanswered once, and its agent
     /// asks for one when the lane signals it.
     var freezes = false
+    /// Its gateway pushes slot A's DNS and stays for this many connections,
+    /// so that an approval for it also holds for a later one.
+    var connections: Int? = nil
 
     var profileID: ProfileID { AuthAgentSetup.profiles[slot]!.id }
 }
@@ -42,7 +45,12 @@ enum RouteSliceMultiFailure: String, Error {
 final class RootRouteSliceParticipant {
     let member: RootRouteSliceMember
     let files: RootLaneFiles
-    let recorder = RouteSliceStatusRecorder()
+    /// Of the present connection: a later one can get the same tunnel name.
+    fileprivate(set) var recorder = RouteSliceStatusRecorder()
+    /// What the next connection's agent is told beside the usual.
+    var adjustAgent: (inout AuthAgentSetup) -> Void = { _ in }
+    fileprivate var ready: RootGatewayReady?
+    fileprivate var connectionCount = 0
     var gateway: (child: LaneChild, channel: Int32)?
     var agent: (child: LaneChild, channel: Int32)?
     var relay: RootAgentRelay?
@@ -87,16 +95,24 @@ final class RootRouteSliceMulti {
         if participant.launch == nil { try files.copyProbe(from: source, invokingUID: invoking.uid) }
         let interfacesBefore = resources.interfaceNames.count
         let launchesBefore = environment.processes.launched.count
-        let gateway = try spawnLaneDesktopChild(agent: false, files: files, resources: resources, invoking: invoking, source: source,
-                                                fixture: fixture)
-        participant.gateway = gateway
-        let gatewaySetup: [String: Any] = ["directory": files.desktopPath, "clientCertificate": false,
-                                           "splitIncludes": member.includes, "tunnelAddress": member.tunnelAddress]
-            .merging(member.freezes ? ["freezes": true] : [:]) { $1 }
-        try LaneMessage(kind: .setup, body: JSONSerialization.data(withJSONObject: gatewaySetup)).write(to: gateway.channel)
-        let readyMessage = try LaneMessage.read(from: gateway.channel, deadline: .now.advanced(by: .seconds(15)))
-        guard readyMessage.kind == .setup else { throw RootJourneyFailure.gatewaySetup }
-        let ready = try RootGatewayReady.decode(readyMessage.body, directory: files.desktopPath, certificate: false)
+        let gateway: (child: LaneChild, channel: Int32), ready: RootGatewayReady
+        participant.recorder = RouteSliceStatusRecorder()
+        // Only a gateway for several connections is still there.
+        let standing = participant.gateway, known = participant.ready
+        if let standing, let known { (gateway, ready) = (standing, known) } else {
+            gateway = try spawnLaneDesktopChild(agent: false, files: files, resources: resources, invoking: invoking, source: source, fixture: fixture)
+            participant.gateway = gateway
+            var gatewaySetup: [String: Any] = ["directory": files.desktopPath, "clientCertificate": false,
+                                               "splitIncludes": member.includes, "tunnelAddress": member.tunnelAddress]
+            if member.freezes { gatewaySetup["freezes"] = true }
+            if let connections = member.connections { gatewaySetup["fixtureDNS"] = true; gatewaySetup["connections"] = connections }
+            try LaneMessage(kind: .setup, body: JSONSerialization.data(withJSONObject: gatewaySetup)).write(to: gateway.channel)
+            let readyMessage = try LaneMessage.read(from: gateway.channel, deadline: .now.advanced(by: .seconds(15)))
+            guard readyMessage.kind == .setup else { throw RootJourneyFailure.gatewaySetup }
+            ready = try RootGatewayReady.decode(readyMessage.body, directory: files.desktopPath, certificate: false)
+            participant.ready = ready
+        }
+        participant.connectionCount += 1
         let agent = try spawnLaneDesktopChild(agent: true, files: files, resources: resources, invoking: invoking, source: source,
                                               fixture: fixture)
         participant.agent = agent
@@ -110,12 +126,22 @@ final class RootRouteSliceMulti {
         setup.profileSlot = member.slot
         if !member.leftOut.isEmpty { setup.leftOut = member.leftOut }
         if member.freezes { setup.longHold = true; setup.reconnectOnSignal = true }
+        if member.connections != nil { setup.longHold = true }
+        participant.adjustAgent(&setup)
         let recorder = participant.recorder
-        let relay = RootAgentRelay(descriptor: agent.channel, router: HelperServiceFactory.makeRouter(sharing: helper),
+        // An approval belongs to a user, so the helper must know who asks.
+        let router = member.connections == nil ? HelperServiceFactory.makeRouter(sharing: helper)
+            : HelperServiceFactory.makeRouter(sharing: helper, clientUID: invoking.uid)
+        let relay = RootAgentRelay(descriptor: agent.channel, router: router,
                                    observeReply: { try recorder.observe($0) })
         participant.relay = relay
-        relay.start(lifetime: .seconds(member.freezes ? 660 : 180))
+        relay.start(lifetime: .seconds(setup.longHold == true ? 660 : 180))
         try LaneMessage(kind: .setup, body: JSONEncoder().encode(setup)).write(to: agent.channel)
+        // Last: the gateway waits only ten seconds for the sign-in, and one
+        // that comes earlier stays in its listener's queue.
+        if participant.connectionCount > 1, standing != nil {
+            try LaneMessage(kind: .progress, body: Data("next-connection".utf8)).write(to: gateway.channel)
+        }
         let deadline = ContinuousClock.now.advanced(by: .seconds(120))
         while !relay.hasConnected && !relay.hasFailed && relay.terminalProgress == nil && ContinuousClock.now < deadline {
             guard !cancellation.isRequested else { throw RootRunFailure.interrupted }
@@ -158,7 +184,11 @@ final class RootRouteSliceMulti {
         }
         while !gone() && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
         guard gone() else { throw RootJourneyFailure.engineTeardown }
-        try stopLaneFixture(gateway.child, channel: gateway.channel)
+        if participant.connectionCount >= participant.member.connections ?? 1 {
+            try stopLaneFixture(gateway.child, channel: gateway.channel)
+            participant.gateway = nil
+            participant.ready = nil
+        }
         relay.invalidate()
         participant.agent = nil
         participant.relay = nil
@@ -200,12 +230,12 @@ func rootRouteSliceMultiJourney(
           Set(members.map(\.tunnelAddress)).count == members.count else { throw LaneMessageError.malformedHeader }
     try RootPreflight.check()
     let resources = try RootResources()
-    let participants = try members.map { RootRouteSliceParticipant(member: $0, files: try RootLaneFiles(identity: invoking)) }
+    let participants = try members.map { RootRouteSliceParticipant(member: $0, files: try owner.history.withholdingOnError { try RootLaneFiles(identity: invoking) }) }
     let helperFiles = participants[0].files
     let environment = RootRuntimeEnvironment(runner: runner, root: helperFiles.path, resources: resources, routeSlice: true,
-                                             extraResolvers: extraResolvers)
+                                             extraResolvers: extraResolvers, fixtureDNS: members.contains { $0.connections != nil })
     var coordinator: LeaseCoordinator?
-    func cleanup() throws {
+    func cleanUpOnce() throws {
         try resources.cleanUp(files: helperFiles, stopEngines: {}, enginesGone: {
             !(coordinator?.engineSupervisor.hasActiveEngines ?? false) && environment.processes.isClean
                 && participants.allSatisfy { $0.relay?.hasEnded ?? true }
@@ -215,6 +245,7 @@ func rootRouteSliceMultiJourney(
         })
         for participant in participants.dropFirst() { try participant.files.cleanUp() }
     }
+    func cleanup() throws { try owner.history.attempt(cleanUpOnce) }
     owner.retainJourneyCleanup(cleanup)
     do {
         try RootPreflight.check()

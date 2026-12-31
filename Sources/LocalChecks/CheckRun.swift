@@ -30,9 +30,13 @@ enum CheckRun {
         return result(of: check, observation, elapsed)
     }
 
-    /// A VPN's check, over sockets that use nothing but its tunnel.
-    static func end(of check: CheckDefinition, sockets: any CheckSockets, clock: some Clock<Duration>) async -> End {
-        let (seen, elapsed) = await run(check, clock) { await observe(check, throughTunnel: sockets, $0) }
+    /// A VPN's check, over sockets that use nothing but its tunnel. An address
+    /// that is left out of the VPN gets no socket.
+    static func end(
+        of check: CheckDefinition, sockets: any CheckSockets, clock: some Clock<Duration>,
+        isLeftOut: @escaping @Sendable (IPAddressLiteral) -> Bool = { _ in false }
+    ) async -> End {
+        let (seen, elapsed) = await run(check, clock) { await observe(check, throughTunnel: sockets, isLeftOut, $0) }
         switch seen {
         case .observation(let observation): return .result(result(of: check, observation, elapsed))
         case .skipped(let reason): return .skipped(reason)
@@ -106,7 +110,8 @@ enum CheckRun {
     // MARK: Through a tunnel
 
     private static func observe(
-        _ check: CheckDefinition, throughTunnel sockets: any CheckSockets, _ isOver: @Sendable () -> Bool
+        _ check: CheckDefinition, throughTunnel sockets: any CheckSockets, _ isLeftOut: @Sendable (IPAddressLiteral) -> Bool,
+        _ isOver: @Sendable () -> Bool
     ) async -> Finding {
         guard !isOver() else { return .cutOff(.timedOut) }
         switch check.kind {
@@ -114,24 +119,28 @@ enum CheckRun {
             // The definition allows no name here.
             guard let address = IPAddressLiteral(rawValue: endpoint.host) else { return .skipped(.noRoute) }
             guard address.family == .ipv4 else { return .skipped(.ipv6) }
-            return await connect(toAny: [address], port: endpoint.port, in: check.scope, sockets, isOver)
+            return await connect(toAny: [address], port: endpoint.port, in: check.scope, sockets, isLeftOut, isOver)
         case .resolverQuery(let resolver, let name, _):
-            return await ask(resolver, for: name, check, sockets)
+            return await ask(resolver, for: name, check, sockets, isLeftOut)
         case .resolvedConnect(let endpoint, let resolver, _):
             guard let name = DNSDomain(rawValue: endpoint.host) else { return .skipped(.noRoute) }
-            let answer = await ask(resolver, for: name, check, sockets)
+            let answer = await ask(resolver, for: name, check, sockets, isLeftOut)
             guard case .decided(.addresses(let addresses)) = answer else { return answer }
-            return await connect(toAny: addresses, port: endpoint.port, in: check.scope, sockets, isOver)
+            return await connect(toAny: addresses, port: endpoint.port, in: check.scope, sockets, isLeftOut, isOver)
         case .systemLookup, .website:
             // The definition allows them for this Mac only.
             return .skipped(.noRoute)
         }
     }
 
+    /// Only the resolver's address counts here: what it answers is true whatever
+    /// way leads to the addresses in the answer. ``connect`` looks at those.
     private static func ask(
-        _ resolver: IPAddressLiteral, for name: DNSDomain, _ check: CheckDefinition, _ sockets: any CheckSockets
+        _ resolver: IPAddressLiteral, for name: DNSDomain, _ check: CheckDefinition, _ sockets: any CheckSockets,
+        _ isLeftOut: @Sendable (IPAddressLiteral) -> Bool
     ) async -> Finding {
         guard resolver.family == .ipv4 else { return .skipped(.ipv6) }
+        guard !isLeftOut(resolver) else { return .skipped(.localNetwork) }
         let question = DNSQuestion(name: name, type: check.askedFamily == .ipv6 ? .aaaa : .a)
         let observation = await sockets.query(question, resolver: resolver)
         switch observation {
@@ -143,10 +152,13 @@ enum CheckRun {
 
     /// One after the other. An address that the tunnel does not take was not
     /// tried, so only what the others said is left, and "refused" needs all.
+    /// If one of them is left out of the VPN, none is tried: which one another
+    /// program would use is not known.
     private static func connect(
         toAny addresses: [IPAddressLiteral], port: UInt16, in scope: CheckDefinition.Scope, _ sockets: any CheckSockets,
-        _ isOver: @Sendable () -> Bool
+        _ isLeftOut: @Sendable (IPAddressLiteral) -> Bool, _ isOver: @Sendable () -> Bool
     ) async -> Finding {
+        guard !addresses.contains(where: isLeftOut) else { return .skipped(.localNetwork) }
         var (refused, failed, notSent) = (0, 0, 0)
         for address in addresses.prefix(CheckRunner.maximumCandidates) {
             // An answer can hold an address the form would refuse.

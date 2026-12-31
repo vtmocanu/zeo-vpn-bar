@@ -90,6 +90,7 @@ extension CheckSkip {
         case .notReady: return "Skipped: this VPN's tunnel is not ready"
         case .noRoutesInThisBuild: return "Skipped: this version of the app sends no traffic through a VPN"
         case .noRoute: return "Skipped: this VPN has no route to the address"
+        case .localNetwork: return "Skipped: an address of this check is in a local network that this VPN leaves out, so other programs may not reach it through the VPN"
         case .ipv6: return "Skipped: IPv6 addresses cannot be checked through a VPN yet"
         }
     }

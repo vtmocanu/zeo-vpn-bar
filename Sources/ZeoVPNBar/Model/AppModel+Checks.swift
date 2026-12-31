@@ -27,10 +27,11 @@ extension AppModel {
 
     /// Removes the checks of those profiles that do not exist. One that only a
     /// newer version can use does exist, and that version needs its checks. Does
-    /// nothing while it is not known which profiles exist.
+    /// nothing while it is not known which profiles exist, as without a profile
+    /// file.
     func removeChecks(ofMissing profiles: Set<ProfileID>) async {
-        guard storeStatus == .ready, catalogIsCurrent, let existing = try? await profileStore.existingProfileIDs() else { return }
-        await checks?.removeChecks(of: profiles.subtracting(existing))
+        guard storeStatus == .ready, catalogIsCurrent, let deleted = try? await profileStore.deletedProfileIDs(among: profiles) else { return }
+        await checks?.removeChecks(of: deleted)
     }
 
     nonisolated static func isConnected(_ state: ProfileRuntimeState) -> Bool {
@@ -54,6 +55,13 @@ extension AppModel {
 #endif
     }
 
+    /// The ranges that a local network has instead of the VPN. Not one whose
+    /// route the VPN kept, nor one whose local network is gone: no other program
+    /// reaches a local device there.
+    nonisolated static func localNetworks(in report: EngineNetworkReport?) -> Set<IPPrefix> {
+        Set((report?.skipped ?? []).filter { [.localNetwork, .localNetworkUnreachable].contains($0.reason) }.map(\.prefix))
+    }
+
 #if ZEOVPN_ROUTE_SLICE
     /// Usable only while connected, with details of the same attempt that
     /// allow it.
@@ -64,7 +72,9 @@ extension AppModel {
         case .connected(let attempt), .connectedWithPersistenceWarning(let attempt, _):
             guard let details = ProfileStatusDisplay.current(connectionDetails[id], for: state),
                   let name = Self.usableInterface(details), var path = tunnelPath(name) else { return .unavailable(.notReady) }
-            if let earlier, earlier.attempt == attempt, earlier.breaks == breaks, earlier.path.interfaceName == path.interfaceName,
+            path.localNetworks = Self.localNetworks(in: details.network)
+            if let earlier, earlier.attempt == attempt, earlier.path.localNetworks == path.localNetworks,
+               earlier.breaks == breaks, earlier.path.interfaceName == path.interfaceName,
                earlier.path.interfaceIndex == path.interfaceIndex { path = earlier.path }
             usableTunnels[id] = UsableTunnel(attempt: attempt, breaks: breaks, path: path)
             return .usable(path)

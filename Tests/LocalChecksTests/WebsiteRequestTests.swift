@@ -150,8 +150,8 @@ struct WebsiteRequestTests {
         try certificates.issuer("root")
         try certificates.server("good", for: "page.example.com", issuer: "root")
         let server = try LocalTLSServer(certificates, "good", kind: .asks)
-        // The app gives that answer itself, and only to a server that asks.
-        for (server, declined) in [(server, 1), (try LocalTLSServer(certificates, "good"), 0)] {
+        // The app gives that answer itself, and only to a server that asks. macOS may want it more than once for one connection.
+        for (server, asks) in [(server, true), (try LocalTLSServer(certificates, "good"), false)] {
             let site = try WebsiteAddress("https://page.example.com:\(server.port)/")
             let request = try #require(WebsiteRequest(site, at: try address(loopback), anchors: [try certificates.certificate("root")]))
             let outcome = await withCheckedContinuation { continuation in
@@ -160,7 +160,8 @@ struct WebsiteRequestTests {
                 }
             }
             #expect(outcome == Self.answered(200))
-            #expect(request.queue.sync { request.trust?.declined } == declined)
+            let declined = try #require(request.queue.sync { request.trust?.declined })
+            #expect((declined > 0) == asks, "\(declined)")
         }
         let said = server.next()
         #expect(said?.hasPrefix("asked page.example.com ") == true && said?.hasSuffix(" none") == true, "\(said ?? "-")")
@@ -206,7 +207,7 @@ struct WebsiteRequestTests {
     // MARK: As a check
 
     private static func result(_ transport: FakeTransport, _ typed: String) async throws -> CheckObservation {
-        await CheckRun.result(of: try CheckDefinition(kind: .website(WebsiteAddress(typed), expect: .success)), transport: transport, clock: ContinuousClock()).observation
+        await CheckRun.result(of: try CheckDefinition(kind: .website(WebsiteAddress(typed), expect: .success)), transport: transport, clock: ManualClock()).observation
     }
 
     @Test("a name's addresses are tried until one takes the connection, but none that no check may be sent to")

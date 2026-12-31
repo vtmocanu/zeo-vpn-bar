@@ -107,6 +107,14 @@ struct AuthAgentSetup: Codable {
     /// Only `true`: on SIGUSR1, approve the names that the connected VPN
     /// waits with, the way the app does after the user's yes.
     var approveOnSignal: Bool? = nil
+    /// Only `true`: on SIGUSR1, take back what was approved for the profile,
+    /// the way the app does.
+    var takeBackOnSignal: Bool? = nil
+    /// Only `true`: the profile leaves out the gateway's names and has one of
+    /// its own, `ownName`.
+    var ownNameOnly: Bool? = nil
+
+    static let ownName = "own.fixture.test"
 
     /// The fixed lane profiles by slot: ID and display name.
     static let profiles: [Int: (id: ProfileID, name: String)] = [
@@ -119,7 +127,7 @@ struct AuthAgentSetup: Codable {
         guard let fields = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
               Set(fields.keys).isSubset(of: ["directory", "runner", "arm64Hash", "x86Hash", "host", "port", "pin", "identityFile",
                                              "certificateMode", "profileSlot", "statusSampling", "longHold", "leftOut",
-                                             "reconnectOnSignal", "approveOnSignal"])
+                                             "reconnectOnSignal", "approveOnSignal", "takeBackOnSignal", "ownNameOnly"])
         else { throw LaneMessageError.malformedHeader }
         let setup = try JSONDecoder().decode(Self.self, from: bytes)
         var info = stat()
@@ -137,6 +145,8 @@ struct AuthAgentSetup: Codable {
               setup.longHold != false,
               setup.reconnectOnSignal.map({ $0 && setup.longHold == true && setup.certificateMode == nil }) ?? true,
               setup.approveOnSignal.map({ $0 && setup.reconnectOnSignal == nil && setup.certificateMode == nil }) ?? true,
+              setup.takeBackOnSignal.map({ $0 && setup.reconnectOnSignal == nil && setup.approveOnSignal == nil && setup.certificateMode == nil }) ?? true,
+              setup.ownNameOnly.map({ $0 && setup.certificateMode == nil }) ?? true,
               setup.leftOut.map({ isLeftOut($0) && setup.certificateMode == nil }) ?? true,
               setup.statusSampling.map({ $0 && setup.certificateMode == nil && (setup.profileSlot ?? 1) == 1 }) ?? true
         else { throw LaneMessageError.malformedHeader }
@@ -235,6 +245,11 @@ struct AuthAgentSetup: Codable {
             let decoded = try? decode(JSONSerialization.data(withJSONObject: fields.merging(extra) { $1 }))
             guard (decoded?.approveOnSignal == true) == isValid else { throw LaneMessageError.ioFailure }
         }
+        // The same for taking back, never beside an approval; and the own name.
+        for (extra, isValid) in [(["takeBackOnSignal": true], true), (["takeBackOnSignal": false], false), (["ownNameOnly": true], true),
+                                 (["ownNameOnly": false], false), (["takeBackOnSignal": true, "approveOnSignal": true], false)] {
+            guard ((try? decode(JSONSerialization.data(withJSONObject: fields.merging(extra) { $1 }))) != nil) == isValid else { throw LaneMessageError.ioFailure }
+        }
         var unknown = fields
         unknown["certificateMode"] = "unknown"
         do { _ = try decode(JSONSerialization.data(withJSONObject: unknown)); throw LaneMessageError.ioFailure }
@@ -331,7 +346,9 @@ func runAuthAgent() async throws {
         username: VPNUsername(rawValue: "fixture-user"), serverPins: [pin], clientIdentityID: identity)
     let profile = try VPNProfile(id: id, displayName: setup.profile.name, backend: .openConnect,
         endpoints: [endpoint], backendExtension: .openConnect(settings),
-        networkPolicyExtension: NetworkPolicy.leavingOut((setup.leftOut ?? []).compactMap(IPPrefix.init(rawValue:)), adding: [], names: [], servers: []))
+        networkPolicyExtension: NetworkPolicy.leavingOut((setup.leftOut ?? []).compactMap(IPPrefix.init(rawValue:)), adding: [],
+            names: setup.ownNameOnly == true ? [AuthAgentSetup.ownName].compactMap(DNSDomain.init(rawValue:)) : [], servers: [],
+            usesGatewayNames: setup.ownNameOnly != true))
     try await store.upsert(profile)
     let credentials = CredentialStore(backend: InMemoryCredentialBackend())
     let adapter = OpenConnectAdapter(profileStore: store, paths: paths,
@@ -378,7 +395,11 @@ func runAuthAgent() async throws {
             let wanted = asked.take()
             if wanted.isRequested {
                 guard connected, let attempt = wanted.attempt else { throw LaneMessageError.ioFailure }
-                if setup.approveOnSignal == true {
+                if setup.takeBackOnSignal == true {
+                    // The lane itself looks whether the names are gone.
+                    guard case .success(let answer) = await client.withdrawNames(of: id), [.withdrawn, .cleaningUp].contains(answer)
+                    else { throw LaneMessageError.ioFailure }
+                } else if setup.approveOnSignal == true {
 #if ZEOVPN_ROUTE_SLICE
                     // Only the answer that the names start now will do.
                     guard let proposal = wanted.proposal,

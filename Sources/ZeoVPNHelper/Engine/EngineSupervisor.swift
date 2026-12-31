@@ -224,10 +224,15 @@ final class EngineSupervisor: @unchecked Sendable {
                 let isUndoing = dns.starting == nil && hasNamesStart(leaseID: leaseID, attemptID: attemptID)
                 let driver = dnsDriver(leaseID: leaseID, attemptID: attemptID)
                 let snapshot = driver?.snapshot
+                let label: ResolverLifecycle.Label? = if let snapshot {
+                    Self.shownLabel(snapshot.label, phase: snapshot.phase, isStarting: dns.starting != nil, hasEnded: dns.lastStart != nil)
+                } else {
+                    isUndoing ? ResolverLifecycle.Label.cleanupPending : dns.failedAtStart ? .dnsFailed : nil
+                }
                 guard let report = Self.networkReport(facts.report, failure: facts.failure, metadata: facts.metadata, retained: retained,
                                                       owners: facts.owners, takeoverFailed: facts.takeoverFailed,
                                                       takeoverFailedPrefixes: facts.takeoverFailedPrefixes,
-                                                      dnsLabel: snapshot?.label ?? (isUndoing ? .cleanupPending : dns.failedAtStart ? .dnsFailed : nil),
+                                                      dnsLabel: label,
                                                       dnsPlan: driver?.reportedPlan, dnsDiagnosis: snapshot?.diagnosis,
                                                       dnsHold: dns.hold, dnsProposal: dns.proposal, dnsChangedSinceConnect: dns.changedSinceConnect,
                                                       dnsStarting: dns.starting, dnsLastStart: dns.lastStart,
@@ -1401,6 +1406,10 @@ final class EngineSupervisor: @unchecked Sendable {
         leftNames += unapprovedDomains.map { .init(domain: $0, reason: .notApproved) }
         var listed = Set(publishedDomains)
         leftNames.removeAll { !listed.insert($0.domain).inserted }
+        // Names that only the approval has come last. The app takes a name that
+        // it asked for as published when it is not listed, and those all fit.
+        let asked = Set(requested.pushed + skippedDomains.map(\.domain) + addedDomains)
+        leftNames = leftNames.filter { asked.contains($0.domain) } + leftNames.filter { !asked.contains($0.domain) }
         // One that waits for the user comes first, before the held ones: the
         // app asks while it sees one, so a full list must not hide them all.
         if let waiting = leftNames.firstIndex(where: { $0.reason == .notApproved }) { leftNames.insert(leftNames.remove(at: waiting), at: 0) }
@@ -1459,6 +1468,15 @@ final class EngineSupervisor: @unchecked Sendable {
         case .tooMany: .tooMany
         case .serversUnreachable: .serversUnreachable
         }
+    }
+
+    /// A driver's label as the status shows it. A start of names is told until
+    /// its end, so while its driver proves readiness it is shown as before the
+    /// driver (nil). Once it is over, names without a label are on their way
+    /// out. A driver of the connect shows nothing in either phase.
+    static func shownLabel(_ label: ResolverLifecycle.Label, phase: DNSDriver.Phase, isStarting: Bool, hasEnded: Bool) -> ResolverLifecycle.Label? {
+        guard label == .none, phase != .other, isStarting || hasEnded else { return label }
+        return isStarting && phase == .proving ? nil : .cleanupPending
     }
 
     /// M3 D2c-2: a DNS driver's lifecycle label on the wire. Nothing is
@@ -1829,7 +1847,10 @@ final class EngineSupervisor: @unchecked Sendable {
         case .started(let driver, let routes):
             table.addDNSServerRoutes(routes, leaseID: leaseID, attemptID: attemptID)
             engine.recordDNSServerRoutes(routes)
-            driver.onLabel = { [weak engine] in engine?.namesReport(Self.dnsState($0), of: start) }
+            // Names that are withdrawn before they were configured have failed.
+            driver.onLabel = { [weak engine, weak driver] label in
+                engine?.namesReport(driver?.snapshot.phase == .withdrawing ? .cleanupPending : Self.dnsState(label), of: start)
+            }
             // The driver is registered. A reconnect counts first and looks for
             // the driver then, so one of the two always tells it.
             if engine.hasReconnected(since: connection) { driver.control.reconnectStarted() }

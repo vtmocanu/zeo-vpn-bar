@@ -28,6 +28,7 @@ enum RouteSlicePilotBatch: String, CaseIterable {
         try RootPilotEndWatch.selfTest()
         try RootPilotWakeWatch.selfTest()
         try RootConfigurationDaemon.selfTest()
+        try NamesCaseOutcome.selfTest()
     }
 }
 
@@ -326,7 +327,7 @@ struct RootPilotEndWatch {
 }
 
 /// What every pilot case starts from and must leave behind.
-private struct RootPilotBaseline {
+struct RootPilotBaseline {
     let evidence: RootDNSEvidence
     let protected: [String]
     let paths: [String]
@@ -494,20 +495,12 @@ func rootRouteSlicePilotApproval() throws -> RootRouteSliceJourney {
 /// is in the run's own helper store, and goes with the run's files.
 ///
 /// It shows the system's own state, not that a program's lookup was answered.
-func rootRouteSliceNamesWhileConnected() throws -> RootRouteSliceJourney {
+func rootRouteSliceNamesWhileConnected(_ baseline: RootPilotBaseline) -> RootRouteSliceJourney {
     let name = "names-while-connected"
-    let baseline = try RootPilotBaseline(), recorder = RouteSliceStatusRecorder(), approval = RootAgentApproval()
+    let recorder = RouteSliceStatusRecorder(), approval = RootAgentApproval()
     var journey = pilotJourney(name, "approved-names-in-place-on-the-same-connection-and-their-system-state-gone-after-it",
                                approved: false, baseline: baseline, recorder: recorder) { _, interface, root, pid, uid in
-        guard let held = recorder.report(for: interface, until: .now.advanced(by: .seconds(30)), where: { $0.dnsProposal != nil }),
-              held.dns == .publicationHeld, held.dnsHold == .notApproved, let proposal = held.dnsProposal else {
-            report("dns-step", "observed", recorder.diagnosis(for: interface))
-            throw rootDNSFailure(.proposal)
-        }
-        let rows = try RootRouteSliceEvidence.routes(), index = if_nametoindex(interface)
-        guard try baseline.evidence.helperKeys().isEmpty, RootPilotEvidence.hostRows(rows).isEmpty,
-              !rows.contains(where: { $0.prefix == RootDNSEvidence.guardPrefix }) else { throw rootDNSFailure(.publication) }
-        try RootDNSEvidence.requireTunnelRoute(interface)
+        let proposal = try baseline.requireHeld(recorder, interface: interface), index = if_nametoindex(interface)
         guard index != 0, let before = POSIXEngineProcesses().inspect(pid), before.realUID == uid, let send = approval.send else {
             throw rootDNSFailure(.tunnelLost)
         }
@@ -517,12 +510,7 @@ func rootRouteSliceNamesWhileConnected() throws -> RootRouteSliceJourney {
         let (_, tunnel) = try baseline.requireConfigured(recorder, root: root, interface: interface, pid: pid, uid: uid)
         report(name + "-timing", "measured", "signal-to-configured-ms-\(RouteSliceStatusRecorder.milliseconds(start.duration(to: .now)))")
         guard tunnel == index, POSIXEngineProcesses().inspect(pid)?.identity == before.identity else { throw rootDNSFailure(.tunnelLost) }
-        guard recorder.report(for: interface, until: .now.advanced(by: .seconds(5)), where: {
-            $0.dnsLastStart == .init(digest: proposal, end: .configured) && $0.dnsProposal == nil && $0.dnsHold == nil && $0.dns == .configured
-        }) != nil else {
-            report("dns-step", "observed", recorder.diagnosis(for: interface))
-            throw rootDNSFailure(.wrongReason)
-        }
+        try baseline.requireStarted(recorder, interface: interface, by: proposal)
     }
     journey.approval = approval
     return journey

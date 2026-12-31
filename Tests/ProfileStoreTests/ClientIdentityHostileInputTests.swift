@@ -112,6 +112,7 @@ struct ClientIdentityHostileInputTests {
     func theSweepLeavesAFIFO() async throws {
         let files = StoreFiles(base: Fixtures.makeBase())
         let store = try await loadedStore(files)
+        try await store.upsert(identityProfile(id: Fixtures.idA, name: "Profile A", identity: nil))
         try FileManager.default.createDirectory(at: files.paths.identitiesDirectory, withIntermediateDirectories: true)
         let fifo = ClientIdentityID()
         #expect(mkfifo(files.paths.identityFile(fifo).path, 0o600) == 0)
