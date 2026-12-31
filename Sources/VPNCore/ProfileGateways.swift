@@ -3,6 +3,9 @@
 public struct ProfileGateways: Equatable, Sendable {
     public static let maximumEndpoints = 16
     public static let maximumKeys = 4
+    /// Of all host names together, so that the largest start request still
+    /// fits its frame. A profile above it is asked for each server alone.
+    public static let maximumHostBytes = 1_280
 
     public let endpoints: [VPNEndpoint]
     public let keys: [ServerPin]
@@ -10,7 +13,8 @@ public struct ProfileGateways: Equatable, Sendable {
     /// Nil outside the bounds or for a repeated one.
     public init?(endpoints: [VPNEndpoint], keys: [ServerPin]) {
         guard (1...Self.maximumEndpoints).contains(endpoints.count), Set(endpoints).count == endpoints.count,
-              (1...Self.maximumKeys).contains(keys.count), Set(keys).count == keys.count else { return nil }
+              (1...Self.maximumKeys).contains(keys.count), Set(keys).count == keys.count,
+              endpoints.reduce(0, { $0 + $1.host.utf8.count }) <= Self.maximumHostBytes else { return nil }
         self.endpoints = endpoints; self.keys = keys
     }
 

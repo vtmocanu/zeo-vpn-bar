@@ -114,6 +114,8 @@ func gateways() throws {
     for bad in [ProfileGateways(endpoints: [backup], keys: [key]), ProfileGateways(endpoints: [own], keys: [otherKey])] {
         #expect(throws: EngineRequestError.invalidGateways) { _ = try startRequest(gateways: #require(bad)) }
     }
+    let long = try (0..<6).map { try VPNEndpoint(host: "\(Array(repeating: String(repeating: "a", count: 60), count: 4).joined(separator: ".")).x\($0)", port: 443) }
+    #expect(ProfileGateways(endpoints: Array(long.dropLast()), keys: [key]) != nil && ProfileGateways(endpoints: long, keys: [key]) == nil)
     #expect(ProfileGateways(endpoints: [], keys: [key]) == nil && ProfileGateways(endpoints: [own, own], keys: [key]) == nil && ProfileGateways(endpoints: [own], keys: []) == nil)
 }
 

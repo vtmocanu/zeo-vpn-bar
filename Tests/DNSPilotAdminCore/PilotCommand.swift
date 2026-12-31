@@ -90,6 +90,7 @@ public struct PilotCommand {
             print("Not allowed. Nothing was changed.")
             return 1
         }
+        guard try !refusesForTheApp(grant.entries.map(\.profileID)) else { return 1 }
         try store.keepStanding(bytes, uid: uid, now: now())
         print("Kept for unattended sessions.")
         return 0
@@ -183,11 +184,12 @@ public struct PilotCommand {
             entries[index] = extended
         }
         let proposed = Set(entries.map(\.profileID))
-        guard try !refusesForTheApp(entries.map(\.profileID)) else { return 1 }
         let shown = try store.grant(now: now())
         if case .valid(let standing) = shown.grant, standing.uid == uid {
             entries += standing.entries.filter { !proposed.contains($0.profileID) }
         }
+        // Also what would only be kept: the whole approval is written anew.
+        guard try !refusesForTheApp(entries.map(\.profileID)) else { return 1 }
         switch scope.refusal(entries: entries, waiting: reviewed.map(\.proposal.subject), standing: shown.grant, uid: uid) {
         case .otherUser?:
             print("Another user's approval is in place. Nothing was changed.")
@@ -221,6 +223,7 @@ public struct PilotCommand {
             print("Not approved. Nothing was changed.")
             return 1
         }
+        guard try !refusesForTheApp(entries.map(\.profileID)) else { return 1 }
         let issued = now()
         guard let grant = DNSPilotGrant(id: UUID(), uid: uid, issuedAt: issued, expiresAt: issued + days * 24 * 60 * 60, entries: entries) else {
             print("The approval is out of bounds. Nothing was changed.")

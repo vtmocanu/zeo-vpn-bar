@@ -62,8 +62,11 @@ public struct DNSApprovalResult: Equatable, Sendable {
 
     /// Why the app has to ask.
     public enum Reason: String, CaseIterable, Sendable {
-        /// The user approved nothing for this profile yet.
+        /// Nothing is approved for this profile: nothing was yet, or the
+        /// profile lists none of the approved servers or keys any more.
         case first
+        /// The user took back what was approved, and approved nothing since.
+        case takenBack
         /// The same names and DNS servers are approved, but not for this
         /// server or key.
         case gateways

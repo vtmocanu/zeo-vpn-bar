@@ -28,7 +28,9 @@ private func startRequest(
     excludedRoutes: [String] = [],
     includedRoutes: [String] = [],
     extraDomains: [String] = [],
-    dnsServers: [String] = []
+    dnsServers: [String] = [],
+    connectURL: String = "https://vpn.example.com/gateway",
+    gateways: ProfileGateways? = nil
 ) throws -> EngineStartRequest {
     let clientIdentity: EngineClientIdentity? = try identity.map {
         try EngineClientIdentity(passphrase: SecretBytes(copying: $0.passphrase), pkcs12: SecretBytes(copying: $0.pkcs12))
@@ -39,7 +41,7 @@ private func startRequest(
         capability: LeaseCapability(copying: capabilityBytes),
         attemptID: #require(AttemptID(rawValue: attemptString)),
         engineProtocol: identity == nil ? .globalProtect : .anyConnect,
-        connectURL: #require(EngineConnectURL(rawValue: "https://vpn.example.com/gateway")),
+        connectURL: #require(EngineConnectURL(rawValue: connectURL)),
         gatewayAddress: #require(IPAddressLiteral(rawValue: "203.0.113.1")),
         serverPin: #require(ServerPin(rawValue: pinString)),
         cookie: SecretBytes(copying: Array(cookie.utf8)),
@@ -47,7 +49,8 @@ private func startRequest(
         excludedRoutes: excludedRoutes.map { try #require(IPPrefix(rawValue: $0)) },
         includedRoutes: includedRoutes.map { try #require(IPPrefix(rawValue: $0)) },
         extraDomains: extraDomains.map { try #require(DNSDomain(rawValue: $0)) },
-        dnsServers: dnsServers.map { try #require(IPAddressLiteral(rawValue: $0)) }
+        dnsServers: dnsServers.map { try #require(IPAddressLiteral(rawValue: $0)) },
+        gateways: gateways
     )
 }
 
@@ -330,16 +333,23 @@ struct EngineRequestEncodeTests {
         }
     }
 
-    @Test("64 of the longest ranges and 32 of the longest names beside maximal secrets fit the frame, and come back whole")
+    @Test("64 of the longest ranges and 32 of the longest names beside maximal secrets, servers and address fit the frame, and come back whole")
     func aMaximalRouteSliceStartFits() throws {
         let routes = (0..<64).map { "2001:db8:ffff:ffff:ffff:ffff:ffff:\(String(0xff00 + $0, radix: 16))/128" }
         let added = (0..<64).map { "2001:db8:ffff:ffff:ffff:ffff:fffe:\(String(0xff00 + $0, radix: 16))/128" }
         let label = String(repeating: "a", count: 63)
         let names = (10..<42).map { "n\($0)\(String(repeating: "c", count: 60)).\(label).\(label).\(String(repeating: "e", count: 54)).test" }
-        let frame = try sliceFrame(routes, added: added, names: names, identity: ([UInt8](repeating: 0x5A, count: 1_024), [UInt8](repeating: 0xA5, count: 30_720)),
-                                   cookie: String(repeating: "c", count: 4_096))
+        let endpoints = try (10..<26).map { try VPNEndpoint(host: "d\($0)\(String(repeating: "c", count: 60)).\(String(repeating: "e", count: 11)).test", port: 65_000) }
+        let keys = try [pinString] + ["B", "C", "D"].map { "pin-sha256:" + String(repeating: $0, count: 42) + "A=" }
+        let gateways = try #require(ProfileGateways(endpoints: endpoints, keys: keys.map { try #require(ServerPin(rawValue: $0)) }))
+        #expect(endpoints.reduce(0) { $0 + $1.host.utf8.count } == ProfileGateways.maximumHostBytes)
+        let start = "https://\(endpoints[0].host):65000/", url = start + String(repeating: "p", count: EngineConnectURL.maximumBytes - start.utf8.count)
+        let servers = ["198.51.100.201", "198.51.100.202", "198.51.100.203"]
+        let frame = text(try WireEnvelopeCodec.encodeEngineStartRequest(requestID: requestID(), protocolVersion: Self.slice, request: startRequest(
+            cookie: String(repeating: "c", count: 4_096), identity: ([UInt8](repeating: 0x5A, count: 1_024), [UInt8](repeating: 0xA5, count: 30_720)),
+            excludedRoutes: routes, includedRoutes: added, extraDomains: names, dnsServers: servers, connectURL: url, gateways: gateways)))
         #expect(frame.utf8.count <= PrivilegedIPCWireContract.maximumFrameBytes)
-        #expect(decodedStart(frame) == .success(Ranges(off: routes, added: added, names: names)))
+        #expect(decodedStart(frame) == .success(Ranges(off: routes, added: added, names: names, servers: servers)))
     }
 
     /// The plain-writer path carries the same bytes whatever the secrets are,

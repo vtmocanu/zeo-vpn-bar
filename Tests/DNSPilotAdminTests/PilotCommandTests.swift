@@ -104,6 +104,26 @@ struct PilotCommandTests {
         #expect(box.output.contains { $0.hasPrefix("Approval withdrawn") } == !yes)
     }
 
+    @Test("an approval that would only be kept counts too, and so does a decision made while the user reads")
+    func decidedForAnother() throws {
+        let box = try Sandbox()
+        try box.propose(profileB, domains: ["lab.example"])
+        box.answers = ["yes"]
+        #expect(box.run("approve") == 0)
+        let standing = box.grant
+        try box.decide(profileB, yes: false)
+        try box.propose()
+        box.answers = ["yes"]
+        #expect(box.run("approve") == 1 && box.grant == standing && box.answers.count == 1)
+        #expect(box.output.last?.contains(profileB) == true)
+
+        let late = try Sandbox()
+        try late.propose()
+        late.answers = ["yes", "yes"]
+        late.onAsk = { try? late.decide(yes: false) }
+        #expect(late.run("approve") == 1 && late.grant == nil && late.answers.count == 1)
+    }
+
     @Test("a decision that cannot be read counts as one")
     func unreadableDecision() throws {
         let box = try Sandbox()

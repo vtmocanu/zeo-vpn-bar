@@ -2015,6 +2015,7 @@ struct RouteSliceDNSApprovalTests {
         let rig = try DNSFixture(alsoRendered: ["lab.test"]), lab = try routedMetadata(split: ["lab.test"])
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
         // The first connection named only its own server: its yes is for that one.
+        #expect(approval(rig)?.proposal?.reason == .first)
         #expect(approve(rig, lease, try #require(rig.status(lease)?.network?.dnsProposal)) == .nextConnection)
         try await connectAgain(rig, lease, attempt: 2, launch: 1, host: "backup.example.com", allHosts: both)
         let more = try #require(approval(rig)?.proposal)
@@ -2118,7 +2119,7 @@ struct RouteSliceDNSApprovalTests {
         #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty && sliceStatus(rig.fixture, lease, attempt: 2)?.engineState == .up)
         // The user changes their mind on the same connection: one more connect, not two.
         let again = try #require(approval(rig)?.proposal)
-        #expect(!again.inUse && approve(rig, lease, again.digest, attempt: 2) == .nextConnection)
+        #expect(!again.inUse && again.reason == .takenBack && approve(rig, lease, again.digest, attempt: 2) == .nextConnection)
         try await connectAgain(rig, lease, attempt: 3, launch: 2)
         #expect(await eventually { sliceStatus(rig.fixture, lease, attempt: 3)?.network?.dns == .configured })
     }
@@ -2152,7 +2153,7 @@ struct RouteSliceDNSApprovalTests {
         try await connectAgain(rig, lease, attempt: 2, launch: 1)
         let status = sliceStatus(rig.fixture, lease, attempt: 2)?.network
         #expect(status?.dns == .publicationHeld && status?.dnsHold == .notApproved && status?.dnsProposal != nil && rig.store.keys.isEmpty)
-        #expect(approval(rig)?.approvals.isEmpty == true && approval(rig)?.proposal?.inUse == false)
+        #expect(approval(rig)?.approvals.isEmpty == true && approval(rig)?.proposal?.inUse == false && approval(rig)?.proposal?.reason == .takenBack)
     }
 
     @Test("a new name in the profile waits alone; its own yes brings it with the next connection")
