@@ -66,7 +66,7 @@ public actor RuntimeCoordinator {
     /// from ones whose backend settings have not been supplied yet.
     public func readiness(profileID: ProfileID) async throws -> EngineProfileReadiness? {
         let profile = try await liveProfile(profileID)
-        return adapters.adapter(for: profile.backend)?.readiness(for: profile)
+        return await adapters.adapter(for: profile.backend)?.readiness(for: profile)
     }
 
     public func connectionDetails(profileID: ProfileID) async -> RuntimeConnectionDetails {
@@ -232,14 +232,17 @@ public actor RuntimeCoordinator {
         if let runtime = runtimes[profileID], await runtime.deleting {
             throw RuntimeError.profileDeletionInProgress
         }
+        let checked = try await liveProfile(profileID)
+        if let expected, !checked.hasSameSettings(as: expected) { throw RuntimeError.settingsChanged }
+        guard let adapter = adapters.adapter(for: checked.backend) else {
+            throw RuntimeError.backendNotInstalled(checked.backend)
+        }
+        let readiness = await adapter.readiness(for: checked)
+        // The check may have taken a while. Its answer, and the attempt, are
+        // only for the profile that was checked.
         let profile = try await liveProfile(profileID)
-        if let expected, !profile.hasSameSettings(as: expected) { throw RuntimeError.settingsChanged }
-        guard let adapter = adapters.adapter(for: profile.backend) else {
-            throw RuntimeError.backendNotInstalled(profile.backend)
-        }
-        guard adapter.readiness(for: profile) == .ready else {
-            throw RuntimeError.profileIncomplete
-        }
+        guard profile.hasSameSettings(as: checked) else { throw RuntimeError.settingsChanged }
+        guard readiness == .ready else { throw RuntimeError.profileIncomplete }
         return try await runtime(for: profileID).connect(
             profile: profile, adapter: adapter, promptingFor: promptingFor, attemptID: attemptID,
             refusingOwedCleanup: refusingOwedCleanup, stillWanted: stillWanted

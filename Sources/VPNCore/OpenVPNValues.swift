@@ -84,6 +84,11 @@ public enum OpenVPN {
     }
 
     public struct Timing: Equatable, Sendable {
+        /// In seconds. 0 turns the last two off.
+        public static let pingRange: ClosedRange<UInt32> = 1...3_600
+        public static let pingRestartRange: ClosedRange<UInt32> = 0...86_400
+        public static let renegotiateRange: ClosedRange<UInt32> = 0...604_800
+
         public var ping: UInt32?, pingRestart: UInt32?, renegotiate: UInt32?
         public init(ping: UInt32? = nil, pingRestart: UInt32? = nil, renegotiate: UInt32? = nil) {
             self.ping = ping

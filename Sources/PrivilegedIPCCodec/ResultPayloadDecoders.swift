@@ -127,6 +127,18 @@ public enum ResultPayloadDecoders {
         }
     }
 
+    public static func decodeEngineStartOpenVPN(_ value: JSONValue) throws -> EngineStartOpenVPNResult {
+        try requireExactKeys(value, .engineStartOpenVPN)
+        guard let encoded = value.member("number").flatMap(CodecScalars.string(from:)) else { throw ResponseDecodeError.malformed }
+        do {
+            return try EngineStartOpenVPNResult(
+                engineState: try engineState(value),
+                number: Base64URLCodec.decode(encoded, expectedByteCount: EngineWireLimits.openVPNNumberBytes))
+        } catch {
+            throw ResponseDecodeError.malformed
+        }
+    }
+
     /// A route-slice session requires `network` (object or null) and
     /// `diagnosticsAppended` (number or null); any other session refuses them,
     /// null included.

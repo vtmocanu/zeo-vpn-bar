@@ -30,6 +30,25 @@ extension PrivilegedHelperClient {
         return try Self.engineResult(body, ResultPayloadDecoders.decodeEngineStart)
     }
 
+    /// Starts an OpenVPN engine. `channel` is the runner's end of its channel
+    /// to the app; the caller closes it when this returns or throws. On a
+    /// session without OpenVPN nothing is sent, because an unknown method
+    /// would end the connection and every VPN on it.
+    public func startOpenVPNEngine(
+        _ request: consuming EngineStartOpenVPNRequest, channel: FileHandle
+    ) async throws -> EngineStartOpenVPNResult {
+        try requireVersion(for: .engineStartOpenVPN)
+        let requestID = RequestID()
+        let frame = try Self.encoded {
+            try WireEnvelopeCodec.encodeEngineStartOpenVPNRequest(
+                requestID: requestID, protocolVersion: selectedProtocolVersion, request: request
+            )
+        }
+        _ = consume request
+        let body = try await sendSecretFrame(frame, requestID: requestID, operation: .engineStartOpenVPN, channel: channel)
+        return try Self.engineResult(body, ResultPayloadDecoders.decodeEngineStartOpenVPN)
+    }
+
     public func engineStatus(_ request: consuming EngineStatusRequest) async throws -> EngineStatusResult {
         try requireVersion(for: .engineStatus)
         let requestID = RequestID()

@@ -35,6 +35,38 @@ import VPNCore
         #expect(report.metadata.ipv4SplitInclude.map(\.rawValue) == ["198.51.100.0/24"])
     }
 
+    /// An IPv6 route and one that was not readable count, too.
+    @Test func onlyOwnNetworksMeansThatNoOtherRouteIsUsed() throws {
+        var alone = collector()
+        do {
+            let taken = alone.address("2001:db8:ffff::2", prefix: 64, isIPv6: true)
+            let same = alone.route("198.51.100.0", prefix: 24, isIPv6: false, isExcluded: false)
+            #expect(taken && same)
+        }
+        // Too wide to be applied, so it is no route that is used.
+        alone.defaultRoute()
+        do {
+            let wide = alone.route("192.0.0.0", prefix: 6, isIPv6: false, isExcluded: false)
+            #expect(wide)
+        }
+        let aloneReport = try alone.report()
+        #expect(aloneReport.wantsAllTraffic)
+        #expect(aloneReport.hasOnlyOwnNetworks)
+
+        var other = collector()
+        do {
+            let taken = other.route("2001:db8::", prefix: 32, isIPv6: true, isExcluded: false)
+            #expect(taken)
+        }
+        let otherReport = try other.report()
+        #expect(!otherReport.hasOnlyOwnNetworks)
+
+        var unreadable = collector()
+        unreadable.omittedRoute()
+        let unreadableReport = try unreadable.report()
+        #expect(!unreadableReport.hasOnlyOwnNetworks)
+    }
+
     /// The narrower route wins in OpenVPN; the helper lets an exclusion win.
     @Test(arguments: [
         // Inside no included range: no effect.

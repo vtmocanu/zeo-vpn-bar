@@ -38,6 +38,14 @@ private final class RecordingEngineService: HelperEngineService, @unchecked Send
         return .success(try! EngineStartResult(engineState: .starting))
     }
 
+    func engineStartOpenVPN(
+        _ request: consuming EngineStartOpenVPNRequest, channel: FileHandle
+    ) async -> EngineCallOutcome<EngineStartOpenVPNResult> {
+        let matches = request.withCapabilityBytes { $0.elementsEqual(capability) }
+        record(Call(operation: .engineStartOpenVPN, profileID: request.profileID, leaseID: request.leaseID, attemptID: request.attemptID, capabilityMatches: matches))
+        return .success(try! EngineStartOpenVPNResult(engineState: .starting, number: [UInt8](repeating: 1, count: 32)))
+    }
+
     func engineStatus(_ request: consuming EngineStatusRequest) async -> EngineCallOutcome<EngineStatusResult> {
         let matches = request.withCapabilityBytes { $0.elementsEqual(capability) }
         record(Call(operation: .engineStatus, profileID: request.profileID, leaseID: request.leaseID, attemptID: request.attemptID, capabilityMatches: matches))
@@ -60,6 +68,12 @@ private func parameters() throws -> EngineStartParameters {
         cookie: SecretBytes(copying: Array("sentinel-cookie".utf8)),
         clientIdentity: nil
     )
+}
+
+private func openVPNParameters(address: String = "203.0.113.1") throws -> OpenVPNStartParameters {
+    return try OpenVPNStartParameters(
+        server: VPNEndpoint(host: "vpn.example.com", port: 1_194), transport: .udp,
+        gatewayAddress: #require(IPAddressLiteral(rawValue: address)), trustDigest: #require(OpenVPNTrustDigest(rawValue: OpenVPNTrustDigest.prefix + String(repeating: "0a", count: 32))))
 }
 
 @Suite("Runtime: engine lease handle", .timeLimit(.minutes(1)))
@@ -93,6 +107,32 @@ struct EngineLeaseHandleTests {
             RecordingEngineService.Call(operation: $0, profileID: profileID, leaseID: leaseID, attemptID: attemptID, capabilityMatches: true)
         })
         #expect(!handle.isRevoked)
+    }
+
+    @Test
+    func anOpenVPNStartCarriesTheLeaseTupleUntilTheLeaseIsReleased() async throws {
+        let service = RecordingEngineService(capability: bytes)
+        let handle = EngineLeaseHandle(
+            profileID: ProfileID(), leaseID: LeaseID(), attemptID: AttemptID(),
+            capability: try LeaseCapability(copying: bytes), service: service)
+        guard case .success = await handle.startOpenVPN(try openVPNParameters(), channel: .nullDevice) else {
+            Issue.record("start did not reach the service")
+            return
+        }
+        // The runner takes IPv4 only, so nothing is sent.
+        guard case .failed(.protocolError(.invalidArgument)) = await handle.startOpenVPN(
+            try openVPNParameters(address: "2001:db8::1"), channel: .nullDevice) else {
+            Issue.record("an IPv6 gateway was sent")
+            return
+        }
+        _ = handle.revoke()
+        guard case .leaseReleased = await handle.startOpenVPN(try openVPNParameters(), channel: .nullDevice) else {
+            Issue.record("start after revoke")
+            return
+        }
+        #expect(service.calls == [.init(
+            operation: .engineStartOpenVPN, profileID: handle.profileID, leaseID: handle.leaseID, attemptID: handle.attemptID,
+            capabilityMatches: true)])
     }
 
     @Test

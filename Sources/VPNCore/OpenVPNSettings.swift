@@ -5,6 +5,11 @@ public struct OpenVPNSettings: Equatable, Sendable {
     public static let maximumRoutes = 64
     public static let maximumAuthorityCertificates = 8
 
+    /// Wider ones could take most of the traffic without saying so.
+    public static func isAllowedRoute(_ prefix: IPPrefix) -> Bool {
+        prefix.length >= (prefix.address.family == .ipv4 ? 8 : 16)
+    }
+
     public struct Server: Hashable, Sendable {
         public let endpoint: VPNEndpoint
         public let transport: OpenVPN.Transport

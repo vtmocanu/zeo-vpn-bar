@@ -485,6 +485,8 @@ struct EngineStartHandoffTests {
             Issue.record("expected tunnelStart")
         case .some(.reconnect):
             Issue.record("expected tunnelStart")
+        case .some(.openVPNStart):
+            Issue.record("expected tunnelStart")
         case .none:
             Issue.record("expected tunnelStart")
         }

@@ -13,6 +13,7 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [
         .library(name: "OpenVPNRunnerCore", targets: ["OpenVPNRunnerCore"]),
+        .executable(name: "OpenVPNRunner", targets: ["OpenVPNRunner"]),
     ],
     dependencies: [.package(name: "ZeoVPNBar", path: "../..")],
     targets: [
@@ -35,11 +36,19 @@ let package = Package(
         ),
         .target(
             name: "OpenVPNRunnerCore",
-            dependencies: ["COpenVPN", .product(name: "VPNCore", package: "ZeoVPNBar")]
+            dependencies: [
+                "COpenVPN", .product(name: "VPNCore", package: "ZeoVPNBar"),
+                .product(name: "EngineRunnerProtocol", package: "ZeoVPNBar"), .product(name: "OpenVPNChannel", package: "ZeoVPNBar"),
+            ]
         ),
+        .executableTarget(name: "OpenVPNRunner", dependencies: ["OpenVPNRunnerCore"]),
         .testTarget(
             name: "OpenVPNRunnerTests",
-            dependencies: ["COpenVPN", "OpenVPNRunnerCore", .product(name: "VPNCore", package: "ZeoVPNBar")]
+            dependencies: [
+                "COpenVPN", "OpenVPNRunnerCore", .product(name: "VPNCore", package: "ZeoVPNBar"),
+                .product(name: "EngineRunnerProtocol", package: "ZeoVPNBar"), .product(name: "OpenVPNChannel", package: "ZeoVPNBar"),
+                .product(name: "PrivilegedIPC", package: "ZeoVPNBar"),
+            ]
         ),
     ],
     cxxLanguageStandard: .cxx17

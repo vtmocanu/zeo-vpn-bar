@@ -11,6 +11,16 @@ import PrivilegedIPC
 /// mismatch.
 public protocol PrivilegedIPCTransport: Sendable {
     func send(_ request: Data) async throws -> Data
+    /// Sends a request with a descriptor, only on a session whose version has
+    /// ``PrivilegedIPCChannelService``. The descriptor stays the caller's.
+    func send(_ request: Data, channel: FileHandle) async throws -> Data
+}
+
+extension PrivilegedIPCTransport {
+    /// A transport that cannot carry a descriptor sends nothing.
+    public func send(_ request: Data, channel: FileHandle) async throws -> Data {
+        throw PrivilegedHelperClientError.helperUnavailableOrUntrusted
+    }
 }
 
 /// Errors surfaced by `PrivilegedHelperClient`.

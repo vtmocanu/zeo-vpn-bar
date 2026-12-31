@@ -243,13 +243,15 @@ struct HygieneAcceptanceTests {
         #expect(findings.isEmpty, "\(findings)")
     }
 
-    @Test("only the OpenConnect adapter and session, and the demo's pretend ones, ship in production sources")
+    @Test("only the two engines' adapters and sessions, and the demo's pretend ones, ship in production sources")
     func noEngineShipsInSources() throws {
         let files = try Self.swiftFiles(under: "Sources")
         #expect(files.contains { $0.0.lastPathComponent == "EngineAdapter.swift" }, "scan root is wrong")
         let allowed: Set<String> = [
             "Sources/OpenConnectEngine/OpenConnectEngine.swift: public struct OpenConnectAdapter: EngineAdapter {",
             "Sources/OpenConnectEngine/OpenConnectSession.swift: actor OpenConnectSession: EngineSession {",
+            "Sources/OpenVPNEngine/OpenVPNAdapter.swift: public struct OpenVPNAdapter: EngineAdapter {",
+            "Sources/OpenVPNEngine/OpenVPNSession.swift: actor OpenVPNSession: EngineSession {",
             // They start no process and open no connection.
             "Sources/ZeoVPNBar/Demo/DemoEngine.swift: struct DemoEngine: EngineAdapter {",
             "Sources/ZeoVPNBar/Demo/DemoEngine.swift: private actor DemoSession: EngineSession {",

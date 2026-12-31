@@ -1,7 +1,7 @@
 import VPNCore
 
 public enum OpenVPNConfigurationError: Error, Equatable {
-    case serverAddress, certificate, key, serverName, fingerprint, cipherNotAllowed, timing, packetSize, tooLarge
+    case serverAddress, certificate, key, serverName, fingerprint, cipherNotAllowed, timing, packetSize, route, tooLarge
 }
 
 /// Writes the library's configuration from typed settings. Each option has one
@@ -61,6 +61,9 @@ enum ConfigurationWriter {
         if let mssfix = start.mssfix {
             lines.append("mssfix \(mssfix.size)" + (mssfix.measure == .packet ? "" : " \(mssfix.measure.rawValue)"))
         }
+        guard (start.routes + start.excludedRoutes).allSatisfy(OpenVPNSettings.isAllowedRoute) else {
+            throw OpenVPNConfigurationError.route
+        }
         lines += start.routes.map { routeLine($0, target: "vpn_gateway") }
         lines += start.excludedRoutes.map { routeLine($0, target: "net_gateway") }
         lines += start.dnsServers.map { "dhcp-option \($0.family == .ipv4 ? "DNS" : "DNS6") \($0.rawValue)" }
@@ -116,10 +119,13 @@ enum ConfigurationWriter {
     }
 
     private static func timingLines(_ timing: OpenVPN.Timing) throws -> [String] {
-        try [("ping", timing.ping), ("ping-restart", timing.pingRestart), ("reneg-sec", timing.renegotiate)]
-            .compactMap { name, value in
+        try [
+            ("ping", timing.ping, OpenVPN.Timing.pingRange), ("ping-restart", timing.pingRestart, OpenVPN.Timing.pingRestartRange),
+            ("reneg-sec", timing.renegotiate, OpenVPN.Timing.renegotiateRange),
+        ]
+            .compactMap { name, value, range in
                 guard let value else { return nil }
-                guard value <= 604_800 else { throw OpenVPNConfigurationError.timing }
+                guard range.contains(value) else { throw OpenVPNConfigurationError.timing }
                 return "\(name) \(value)"
             }
     }

@@ -13,8 +13,12 @@ func wireContractFreezesEnvelopeAndLimits() {
     #expect(PrivilegedIPCWireContract.negotiationProtocolVersion == 0)
     // A route-slice build also offers the provisional slice version (0x7F0B
     // since a start carries the names the user adds); a normal build offers exactly v1 and v2.
-    #if ZEOVPN_ROUTE_SLICE
+    // One with OpenVPN too offers the flavour beside its base.
     #expect(PrivilegedIPCWireContract.routeSliceProtocolVersion == 0x7F0B)
+    #expect(PrivilegedIPCWireContract.openVPNProtocolVersion == 0x7F8B)
+    #if ZEOVPN_ROUTE_SLICE && ZEOVPN_OPENVPN
+    #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2, 0x7F0B, 0x7F8B])
+    #elseif ZEOVPN_ROUTE_SLICE
     #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2, 0x7F0B])
     #else
     #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2])
@@ -71,6 +75,7 @@ func operationAndErrorAllowlistsAreExact() {
         "lifecycle.beginUnregister",
         "lifecycle.cancelUnregister",
         "engine.start",
+        "engine.startOpenVPN",
         "engine.status",
         "engine.stop",
         "engine.reconnect",
@@ -87,6 +92,7 @@ func operationAndErrorAllowlistsAreExact() {
         "lifecycle.beginUnregister",
         "lifecycle.cancelUnregister",
         "engine.start",
+        "engine.startOpenVPN",
         "engine.status",
         "engine.stop",
         "engine.reconnect",

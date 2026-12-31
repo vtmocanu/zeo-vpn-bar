@@ -1,4 +1,5 @@
 import Foundation
+import OpenVPNChannel
 import OpenVPNImport
 import ProfileStore
 import VPNCore
@@ -18,6 +19,34 @@ extension AppModel {
     }
 
     func removeOpenVPNLeftovers() async { try? await dependencies.openVPN?.removeLeftovers() }
+
+    /// What the user must know about a connection that is up, without opening
+    /// its details.
+    func openVPNNotices(for profile: VPNProfile) -> [StatusCardDisplay.Notice] {
+        guard profile.backend == .openVPN else { return [] }
+        return Self.openVPNNotices(state: runtimeStates[profile.id] ?? .disconnected, details: connectionDetails[profile.id])
+    }
+
+    static func openVPNNotices(state: ProfileRuntimeState, details: RuntimeConnectionDetails?) -> [StatusCardDisplay.Notice] {
+        switch state {
+        case .connected, .connectedWithPersistenceWarning: break
+        default: return []
+        }
+        guard let details = ProfileStatusDisplay.current(details, for: state) else { return [] }
+        let notes = details.diagnostics.compactMap { OpenVPNNote(rawValue: $0.rawValue) }
+        var notices: [StatusCardDisplay.Notice] = []
+        if notes.contains(.allTraffic) {
+            notices.append(.init(
+                kind: .warning,
+                text: "This server wants to carry all your traffic. Zeo does not do that yet."
+                    + (notes.contains(.noOtherRoute) ? " Besides the VPN's own network, it sends no route that Zeo can use." : "")))
+        }
+        // Not which way the traffic goes: that depends on the kind of route.
+        if notes.contains(.unreadableRoute) {
+            notices.append(.init(kind: .warning, text: "A route of the server could not be read."))
+        }
+        return notices
+    }
 
     func useImportedServers(_ id: ProfileID) async {
         guard let openVPN = dependencies.openVPN, profileEditingBlock == nil else { return }

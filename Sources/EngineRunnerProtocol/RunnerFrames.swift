@@ -1,4 +1,5 @@
 import Foundation
+import PrivilegedIPC
 import VPNCore
 
 // Frame catalogue. Keys are exact; "?" marks a key that is always present and
@@ -18,6 +19,7 @@ import VPNCore
 // | auth to app    | failed                   | code                                                                                                        |                                                    |
 // | auth to app    | serverKey                | certificates, chainOmitted, pin                                                                             |                                                    |
 // | helper to tun. | tunnelStart              | certificatePassphrase?, connectURL, cookie, gatewayAddress, protocol, serverPin                             | cookie (4,096), certificatePassphrase (1,024)      |
+// | helper to tun. | openVPNStart             | attemptID, gatewayAddress, host, leaseID, number, port, transport, trustDigest                              |                                                    |
 // | helper to tun. | stop                     | (none)                                                                                                      |                                                    |
 // | helper to tun. | reconnect                | deadline                                                                                                    |                                                    |
 // | tun. to helper | tlsConnected, reconnecting | (none)                                                                                                    |                                                    |
@@ -46,6 +48,7 @@ import VPNCore
 // come after `up`, at most once for each `reconnect`, whose deadline it repeats; `diagnostic` may come at
 // any time and one terminal `exited` ends the stream; the helper may send `stop`
 // at any time and `reconnect` after `up`. Any violation takes the crash path (`engineCrashed`).
+// An OpenVPN runner gets `openVPNStart` in place of `tunnelStart`, and never `reconnect`.
 
 /// Why an auth runner attempt failed.
 public enum AuthFailureCode: String, CaseIterable, Sendable {
@@ -313,9 +316,40 @@ public enum RunnerClock {
     public static var nanoseconds: UInt64 { clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) }
 }
 
+/// The helper's `openVPNStart` frame body. It holds no secret: those come from
+/// the app, once it has seen `number` in the runner's greeting.
+public struct OpenVPNStartCommand: Equatable, Sendable {
+    /// The server as the app named it to the helper. The runner refuses
+    /// settings for another one, and connects only to `gatewayAddress`.
+    public let server: VPNEndpoint
+    public let transport: OpenVPN.Transport
+    public let gatewayAddress: IPAddressLiteral
+    public let leaseID: LeaseID
+    public let attemptID: AttemptID
+    public let number: [UInt8]
+    public let trustDigest: OpenVPNTrustDigest
+
+    public init(
+        server: VPNEndpoint, transport: OpenVPN.Transport, gatewayAddress: IPAddressLiteral, leaseID: LeaseID, attemptID: AttemptID,
+        number: [UInt8], trustDigest: OpenVPNTrustDigest
+    ) throws {
+        guard number.count == EngineWireLimits.openVPNNumberBytes, gatewayAddress.family == .ipv4 else {
+            throw RunnerProtocolError.invalidBody
+        }
+        self.server = server
+        self.transport = transport
+        self.gatewayAddress = gatewayAddress
+        self.leaseID = leaseID
+        self.attemptID = attemptID
+        self.number = number
+        self.trustDigest = trustDigest
+    }
+}
+
 /// A frame the helper sends to the tunnel runner.
 public enum TunnelRunnerCommand: ~Copyable, Sendable {
     case tunnelStart(TunnelStartCommand)
+    case openVPNStart(OpenVPNStartCommand)
     case stop
     /// Close the connection and make a new one with the same sign-in. The
     /// runner drops it after `deadline` on ``RunnerClock``, however long the

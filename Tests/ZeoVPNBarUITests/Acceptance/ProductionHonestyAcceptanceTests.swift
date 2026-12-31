@@ -44,7 +44,12 @@ struct ProductionHonestyAcceptanceTests {
 
         #expect(!VPNBackend.allCases.isEmpty)
         for profile in profiles {
+            #if ZEOVPN_OPENVPN
+            // Installed, and incomplete without an import.
+            let installed = true
+            #else
             let installed = profile.backend == .openConnect
+            #endif
             #expect(model.connectControl(for: profile) == (installed ? .unavailable(.profileIncomplete) : .notInstalled(profile.backend)))
             #expect(model.credentialSlots[profile.id] == [])
             #expect(model.promptedSlots(profile.id).isEmpty)

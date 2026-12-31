@@ -19,7 +19,7 @@ public enum RunnerVerificationFailure: Error, Equatable, Sendable {
     case processUnavailable
 }
 
-/// Verifies the OpenConnect runner, for both the app and the helper.
+/// Verifies a runner, for both the app and the helper.
 ///
 /// One code requirement is built from the compiled-in identity. The signed
 /// path requires an Apple anchor, the identity's Team ID, the runner
@@ -54,10 +54,10 @@ public struct RunnerVerifier: Sendable {
         verificationPath = path
     }
 
-    /// A verifier for the installed identity. Throws `identityNotInstalled`
-    /// when nothing is installed.
-    public static func installed() throws -> RunnerVerifier {
-        guard let identity = RunnerIdentityRegistry.installed else {
+    /// A verifier for the installed identity of this kind. Throws
+    /// `identityNotInstalled` when there is none.
+    public static func installed(_ kind: RunnerKind = .openConnect) throws -> RunnerVerifier {
+        guard let identity = RunnerIdentityRegistry.identity(of: kind) else {
             throw RunnerVerificationFailure.identityNotInstalled
         }
         return RunnerVerifier(identity: identity)
@@ -135,7 +135,7 @@ public struct RunnerVerifier: Sendable {
                 throw RunnerVerificationFailure.teamIDMissing
             }
             return "anchor apple generic and certificate leaf[subject.OU] = \"\(teamID)\""
-                + " and identifier \"\(RunnerCodeIdentity.runnerIdentifier)\" and (\(hashClause))"
+                + " and identifier \"\(identity.kind.identifier)\" and (\(hashClause))"
         }
     }
 

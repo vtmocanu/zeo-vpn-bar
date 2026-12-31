@@ -204,13 +204,19 @@ static int drop_identity(uid_t uid, gid_t gid) {
  * number of moves, or -1 for an invalid request. */
 static int tunnel_moves(const struct zeovpn_tunnel_launch *launch, struct zeovpn_descriptor_move *moves) {
     if (launch == 0 || launch->executable_path == 0 || launch->argument_zero == 0 || launch->mode_argument == 0
-        || !identity_in_range(launch->uid, launch->gid)) {
+        || !identity_in_range(launch->uid, launch->gid)
+        || (launch->identity_descriptor >= 0 && launch->channel_descriptor >= 0)) {
         return -1;
     }
     moves[0] = (struct zeovpn_descriptor_move){ launch->socket_descriptor, ZEOVPN_RUNNER_SOCKET_DESCRIPTOR };
     moves[1] = (struct zeovpn_descriptor_move){ launch->tunnel_descriptor, ZEOVPN_RUNNER_TUNNEL_DESCRIPTOR };
-    moves[2] = (struct zeovpn_descriptor_move){ launch->identity_descriptor, ZEOVPN_RUNNER_IDENTITY_DESCRIPTOR };
-    int count = launch->identity_descriptor >= 0 ? 3 : 2;
+    int count = 2;
+    if (launch->identity_descriptor >= 0) {
+        moves[count++] = (struct zeovpn_descriptor_move){ launch->identity_descriptor, ZEOVPN_RUNNER_IDENTITY_DESCRIPTOR };
+    }
+    if (launch->channel_descriptor >= 0) {
+        moves[count++] = (struct zeovpn_descriptor_move){ launch->channel_descriptor, ZEOVPN_RUNNER_CHANNEL_DESCRIPTOR };
+    }
     return moves_valid(moves, count) ? count : -1;
 }
 
@@ -393,5 +399,10 @@ pid_t zeovpn_probe_tunnel_setup(const struct zeovpn_tunnel_launch *launch) {
         { launch->tunnel_descriptor, 4 },
         { launch->identity_descriptor, 5 },
     };
-    return probe(moves, count, layout, launch->identity_descriptor >= 0 ? 3 : 2);
+    int layout_count = launch->identity_descriptor >= 0 ? 3 : 2;
+    if (launch->channel_descriptor >= 0) {
+        layout[2] = (struct zeovpn_descriptor_move){ launch->channel_descriptor, 6 };
+        layout_count = 3;
+    }
+    return probe(moves, count, layout, layout_count);
 }

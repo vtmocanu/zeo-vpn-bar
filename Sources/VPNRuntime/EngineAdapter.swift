@@ -22,6 +22,25 @@ public enum EngineFailureReason: String, CaseIterable, Sendable {
     case ipChangedOnReconnect
     case sessionRejected
     case invalidAuthResult
+    /// By the app only: the settings or a key of an import are missing, or do
+    /// not belong together.
+    case importUnusable
+    /// By the app only: the Keychain is locked, so a key of an import cannot
+    /// be read now.
+    case keychainLocked
+    /// By the app only: the installed helper does not know this engine.
+    case helperTooOld
+
+    // What an OpenVPN runner adds to the helper's reason.
+    /// The certificate or its name is not the one that the import asks for.
+    case serverCertificate
+    case clientCertificate
+    /// Nothing came back. A wrong TLS key looks the same.
+    case serverNotAnswering
+    case noCommonCipher
+    case serverTooOld
+    /// The server insists on a compression that is not allowed.
+    case serverCompression
     #if ZEOVPN_ROUTE_SLICE
     /// The helper could not apply or keep the route plan; the report's
     /// failure token says why.
@@ -185,8 +204,9 @@ public protocol EngineAdapter: Sendable {
     func credentialSlots(for profile: VPNProfile) -> [CredentialSlotDescriptor]
 
     /// Whether `profile` is complete enough to connect. Connect refuses an
-    /// incomplete profile before any credential or helper call.
-    func readiness(for profile: VPNProfile) -> EngineProfileReadiness
+    /// incomplete profile before any credential or helper call. It may read
+    /// files, but no credential.
+    func readiness(for profile: VPNProfile) async -> EngineProfileReadiness
 
     /// A session for one attempt. `lease` is a revocable, non-owning handle to
     /// the attempt's helper lease; after the lease is released every call on it

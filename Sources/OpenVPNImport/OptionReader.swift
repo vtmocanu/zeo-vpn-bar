@@ -221,11 +221,11 @@ struct OptionReader {
         // Times and sizes
         case "keepalive":
             try count(2...2)
-            draft.timing.ping = try number(0, 1...3_600)
+            draft.timing.ping = try number(0, OpenVPN.Timing.pingRange)
             draft.timing.pingRestart = try number(1, 1...86_400)
-        case "ping": try count(1...1); draft.timing.ping = try number(0, 1...3_600)
-        case "ping-restart": try count(1...1); draft.timing.pingRestart = try number(0, 0...86_400)
-        case "reneg-sec": try count(1...1); draft.timing.renegotiate = try number(0, 0...604_800)
+        case "ping": try count(1...1); draft.timing.ping = try number(0, OpenVPN.Timing.pingRange)
+        case "ping-restart": try count(1...1); draft.timing.pingRestart = try number(0, OpenVPN.Timing.pingRestartRange)
+        case "reneg-sec": try count(1...1); draft.timing.renegotiate = try number(0, OpenVPN.Timing.renegotiateRange)
         case "tun-mtu": try count(1...1); draft.tunnelMTU = try number(0, EngineNetworkMetadata.mtuRange)
         case "mssfix":
             try count(0...2)
@@ -315,7 +315,7 @@ struct OptionReader {
         }
         // As in the runner: a route to most of the internet is the wish for all
         // traffic, and the helper takes none that wide.
-        guard prefix.length >= (prefix.address.family == .ipv4 ? 8 : 16) else {
+        guard OpenVPNSettings.isAllowedRoute(prefix) else {
             return note(.notApplied(isExcluded ? "net_gateway" : "route"))
         }
         let known = isExcluded ? draft.excludedRoutes : draft.routes

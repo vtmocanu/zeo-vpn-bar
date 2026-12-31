@@ -60,7 +60,11 @@ public final class LiveXPCTransport: PrivilegedIPCTransport, @unchecked Sendable
             machServiceName: PeerCodeSigningRequirements.machServiceName,
             options: .privileged
         )
+        #if ZEOVPN_OPENVPN
+        connection.remoteObjectInterface = NSXPCInterface(with: PrivilegedIPCChannelService.self)
+        #else
         connection.remoteObjectInterface = NSXPCInterface(with: PrivilegedIPCService.self)
+        #endif
         // Require the signed helper identity before activation. The setter only
         // accepts the pre-validated requirement value.
         connection.setCodeSigningRequirement(helperRequirement.value)
@@ -69,15 +73,27 @@ public final class LiveXPCTransport: PrivilegedIPCTransport, @unchecked Sendable
     }
 
     public func send(_ request: Data) async throws -> Data {
+        try await call(PrivilegedIPCService.self) { $0.perform(request, withReply: $1) }
+    }
+
+    #if ZEOVPN_OPENVPN
+    public func send(_ request: Data, channel: FileHandle) async throws -> Data {
+        try await call(PrivilegedIPCChannelService.self) { $0.perform(request, channel: channel, withReply: $1) }
+    }
+    #endif
+
+    private func call<Service>(
+        _: Service.Type, _ method: (Service, @escaping (Data?, NSError?) -> Void) -> Void
+    ) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             let proxy = connection.remoteObjectProxyWithErrorHandler { error in
                 continuation.resume(throwing: error)
-            } as? PrivilegedIPCService
+            } as? Service
             guard let proxy else {
                 continuation.resume(throwing: PrivilegedHelperClientError.helperUnavailableOrUntrusted)
                 return
             }
-            proxy.perform(request) { data, error in
+            method(proxy) { data, error in
                 if let error {
                     continuation.resume(throwing: error)
                 } else if let data {

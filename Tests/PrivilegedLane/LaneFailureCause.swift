@@ -37,6 +37,15 @@ enum LaneFailureCause {
         case .ipChangedOnReconnect: "ipChangedOnReconnect"
         case .sessionRejected: "sessionRejected"
         case .invalidAuthResult: "invalidAuthResult"
+        case .importUnusable: "importUnusable"
+        case .keychainLocked: "keychainLocked"
+        case .helperTooOld: "helperTooOld"
+        case .serverCertificate: "serverCertificate"
+        case .clientCertificate: "clientCertificate"
+        case .serverNotAnswering: "serverNotAnswering"
+        case .noCommonCipher: "noCommonCipher"
+        case .serverTooOld: "serverTooOld"
+        case .serverCompression: "serverCompression"
         #if ZEOVPN_ROUTE_SLICE
         case .networkApplyFailed: "networkApplyFailed"
         case .routeSliceBusy: "routeSliceBusy"
@@ -58,7 +67,8 @@ enum LaneFailureCause {
         "pinMismatch", "samlRequired", "unsupportedForm", "gatewayUnreachable", "gatewayRouteUnusable",
         "stoppedPassingData", "runnerUntrusted", "interfaceUnavailable", "identityUnavailable", "identityFileFailed", "launchFailed",
         "engineCrashed", "engineExited", "helperStopped", "invalidMetadata", "ipChangedOnReconnect",
-        "sessionRejected", "invalidAuthResult",
+        "sessionRejected", "invalidAuthResult", "importUnusable", "keychainLocked", "helperTooOld",
+        "serverCertificate", "clientCertificate", "serverNotAnswering", "noCommonCipher", "serverTooOld", "serverCompression",
     ]
 
     static func body(_ cause: RuntimeFailureCause) -> Data { Data((prefix + name(cause)).utf8) }

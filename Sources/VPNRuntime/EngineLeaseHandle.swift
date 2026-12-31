@@ -14,12 +14,24 @@ public enum EngineCallOutcome<Result: Sendable>: Sendable {
 /// of throwing. Services never return `leaseReleased`; only the handle does.
 public protocol HelperEngineService: Sendable {
     func engineStart(_ request: consuming EngineStartRequest) async -> EngineCallOutcome<EngineStartResult>
+    /// `channel` is the runner's end of its channel to the app. The caller
+    /// closes it afterwards.
+    func engineStartOpenVPN(
+        _ request: consuming EngineStartOpenVPNRequest, channel: FileHandle
+    ) async -> EngineCallOutcome<EngineStartOpenVPNResult>
     func engineStatus(_ request: consuming EngineStatusRequest) async -> EngineCallOutcome<EngineStatusResult>
     func engineStop(_ request: consuming EngineStopRequest) async -> EngineCallOutcome<EngineStopResult>
     func engineReconnect(_ request: consuming EngineReconnectRequest) async -> EngineCallOutcome<EngineReconnectResult>
 }
 
 extension HelperEngineService {
+    /// For services without OpenVPN.
+    public func engineStartOpenVPN(
+        _ request: consuming EngineStartOpenVPNRequest, channel: FileHandle
+    ) async -> EngineCallOutcome<EngineStartOpenVPNResult> {
+        .failed(.unavailable)
+    }
+
     /// For services without engines of their own.
     public func engineReconnect(_ request: consuming EngineReconnectRequest) async -> EngineCallOutcome<EngineReconnectResult> {
         .failed(.unavailable)
@@ -129,6 +141,27 @@ public struct EngineStartParameters: ~Copyable, Sendable {
     }
 }
 
+/// What a session supplies to start an OpenVPN engine. The settings and the
+/// keys are not in it: they go to the runner, on the channel.
+public struct OpenVPNStartParameters: Sendable {
+    public var server: VPNEndpoint
+    public var transport: OpenVPN.Transport
+    public var gatewayAddress: IPAddressLiteral
+    public var trustDigest: OpenVPNTrustDigest
+    public var excludedRoutes: [IPPrefix]
+
+    public init(
+        server: VPNEndpoint, transport: OpenVPN.Transport, gatewayAddress: IPAddressLiteral, trustDigest: OpenVPNTrustDigest,
+        excludedRoutes: [IPPrefix] = []
+    ) {
+        self.server = server
+        self.transport = transport
+        self.gatewayAddress = gatewayAddress
+        self.trustDigest = trustDigest
+        self.excludedRoutes = excludedRoutes
+    }
+}
+
 /// A revocable, non-owning handle to one attempt's helper lease, held by the
 /// engine session. The capability never leaves this handle except inside the
 /// requests it builds, each with its own copy; once the runtime releases the
@@ -171,6 +204,20 @@ public final class EngineLeaseHandle: @unchecked Sendable {
             return .failed(.protocolError(.invalidArgument))
         }
         return await service.engineStart(request)
+    }
+
+    public func startOpenVPN(
+        _ parameters: OpenVPNStartParameters, channel: FileHandle
+    ) async -> EngineCallOutcome<EngineStartOpenVPNResult> {
+        guard let copy = duplicateCapability() else { return .leaseReleased }
+        let request: EngineStartOpenVPNRequest
+        do {
+            request = try EngineStartOpenVPNRequest(
+                profileID: profileID, leaseID: leaseID, capability: copy, attemptID: attemptID, server: parameters.server,
+                transport: parameters.transport, gatewayAddress: parameters.gatewayAddress, trustDigest: parameters.trustDigest,
+                excludedRoutes: parameters.excludedRoutes)
+        } catch { return .failed(.protocolError(.invalidArgument)) }
+        return await service.engineStartOpenVPN(request, channel: channel)
     }
 
     public func status() async -> EngineCallOutcome<EngineStatusResult> {

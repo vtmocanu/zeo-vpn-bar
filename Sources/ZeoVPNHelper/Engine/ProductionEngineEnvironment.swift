@@ -1,12 +1,12 @@
 import Darwin
-import EngineRunnerProtocol
 import Foundation
+import RunnerTrust
 
-/// Where the bundled runner is, relative to the helper executable: the
+/// Where a bundled runner is, relative to the helper executable: the
 /// helper is `Contents/Resources/<helper>` and the runner
 /// `Contents/Helpers/<runner>` in the same bundle.
 enum BundledRunnerLocation {
-    static func runner(forHelperAt helperPath: String) -> String? {
+    static func runner(_ kind: RunnerKind = .openConnect, forHelperAt helperPath: String) -> String? {
         var parts = helperPath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard helperPath.hasPrefix("/"), parts.count >= 4,
               parts[parts.count - 2] == "Resources", parts[parts.count - 3] == "Contents",
@@ -15,7 +15,7 @@ enum BundledRunnerLocation {
             return nil
         }
         parts.removeLast(2)
-        return (parts + ["Helpers", EngineRunnerProtocolContract.executableName]).joined(separator: "/")
+        return (parts + ["Helpers", kind.identifier]).joined(separator: "/")
     }
 
     /// The running helper's own executable, from the kernel.
@@ -28,14 +28,18 @@ enum BundledRunnerLocation {
 }
 
 extension EngineEnvironment {
-    /// The root helper's seams. Without a bundled runner beside the helper,
-    /// staging fails and every start ends with `runnerUntrusted`.
+    /// The root helper's seams. Without a bundled runner of a kind beside the
+    /// helper, staging it fails and every start of it ends with
+    /// `runnerUntrusted`.
     static func production(runnerSource: String? = nil) -> EngineEnvironment {
-        let source = runnerSource
-            ?? BundledRunnerLocation.currentHelperExecutable().flatMap(BundledRunnerLocation.runner(forHelperAt:))
-            ?? ""
+        let helper = BundledRunnerLocation.currentHelperExecutable()
+        func stager(_ kind: RunnerKind, source: String? = nil) -> RunnerStager {
+            RunnerStager(
+                kind: kind, source: source ?? helper.flatMap { BundledRunnerLocation.runner(kind, forHelperAt: $0) } ?? "",
+                directory: RunnerStager.productionDirectory(for: kind), owner: 0, group: 0)
+        }
         var environment = EngineEnvironment(
-            staging: RunnerStager(source: source, directory: RunnerStager.productionDirectory, owner: 0, group: 0),
+            staging: stager(.openConnect, source: runnerSource),
             interfaces: POSIXTunnelInterfaces(),
             addresses: POSIXInterfaceAddressTable(),
             directory: POSIXEngineIdentityDirectory(),
@@ -43,6 +47,7 @@ extension EngineEnvironment {
             channels: SocketTunnelChannels(),
             scheduler: ThreadEngineScheduler()
         )
+        environment.openVPNStaging = stager(.openVPN)
         environment.interfacePresence = POSIXInterfacePresenceObserver()
         environment.networkServices = SystemNetworkServiceReader()
         #if ZEOVPN_ROUTE_SLICE

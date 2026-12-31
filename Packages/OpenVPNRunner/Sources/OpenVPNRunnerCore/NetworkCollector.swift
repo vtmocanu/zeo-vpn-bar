@@ -6,6 +6,9 @@ public struct OpenVPNNetworkReport: Equatable, Sendable {
     public let metadata: EngineNetworkMetadata
     /// The server wants to carry all traffic. That is reported, never applied.
     public let wantsAllTraffic: Bool
+    /// No route is applied but those to the VPN's own networks, and none was
+    /// unreadable. One that was too wide may have come: see `wantsAllTraffic`.
+    public let hasOnlyOwnNetworks: Bool
     /// Routes that could not be read, for example with a name in place of an
     /// address. The others are applied.
     public let unreadableRoutes: Int
@@ -104,6 +107,7 @@ struct NetworkCollector {
     mutating func report() throws -> OpenVPNNetworkReport {
         // The tunnel's own network is a route like any other here. With it the
         // list is never empty, and an empty one could be read as "everything".
+        let hasOnlyOwnNetworks = included.allSatisfy(ownNetworks.contains) && unreadableRoutes == 0
         for network in ownNetworks where network.length > 0 { insert(network, into: \.included) }
         let excluded = effectiveExclusions()
         let metadata = try EngineNetworkMetadata(
@@ -115,7 +119,8 @@ struct NetworkCollector {
             gatewayAddress: gateway, overflow: overflow
         )
         return OpenVPNNetworkReport(
-            metadata: metadata, wantsAllTraffic: wantsAllTraffic, unreadableRoutes: unreadableRoutes, otherOmissions: otherOmissions)
+            metadata: metadata, wantsAllTraffic: wantsAllTraffic, hasOnlyOwnNetworks: hasOnlyOwnNetworks,
+            unreadableRoutes: unreadableRoutes, otherOmissions: otherOmissions)
     }
 
     /// In OpenVPN the narrower route wins. The helper takes every excluded

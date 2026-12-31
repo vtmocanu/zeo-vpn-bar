@@ -77,7 +77,7 @@ struct StatusCardDisplay: Equatable, Sendable {
     init(
         state: ProfileRuntimeState, control: ConnectControl, details: RuntimeConnectionDetails? = nil,
         reconnect: ReconnectStatus? = nil, message: UIMessage? = nil, offersReplacement: Bool = false,
-        offersKeyReview: Bool = false, warning: String? = nil
+        offersKeyReview: Bool = false, warning: String? = nil, connectionNotices: [Notice] = []
     ) {
         let status = ProfileStatusDisplay(state, details: details)
         let retry = reconnect?.shown(beside: state)
@@ -117,6 +117,7 @@ struct StatusCardDisplay: Equatable, Sendable {
             ))
         }
         if let warning { notices.append(Notice(kind: .warning, text: warning)) }
+        notices += connectionNotices
         if case .stopped(let stop)? = retry { notices.append(Notice(kind: .note, text: ReconnectText.note(stop))) }
         if let text = message?.text, !card.body.contains(text) { notices.append(Notice(kind: .error, text: text)) }
         self.notices = notices

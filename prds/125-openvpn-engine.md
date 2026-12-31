@@ -67,7 +67,7 @@ The user accepted all three recommendations on 2026-12-30.
 
 1. **Old profiles.** Recommended: accept weak but working options with a warning that names them, and refuse broken ones. See the table "Old options".
 2. **Server check.** A file that does not say how to tell a server's certificate from a client's allows any holder of a client certificate to play the server. Recommended: Zeo then demands a server certificate. A server whose certificate is not marked as one cannot be used until its administrator fixes it.
-3. **All traffic.** Many OpenVPN servers send `redirect-gateway`. Recommended: connect with the server's own routes and show "This server wants to carry all your traffic. Zeo does not do that yet." If the server sends no other route, the VPN is connected and carries nothing but its own network, and the message says that, too.
+3. **All traffic.** Many OpenVPN servers send `redirect-gateway`. Recommended: connect with the server's own routes and show "This server wants to carry all your traffic. Zeo does not do that yet." If the server sends no other route, the VPN is connected and carries nothing but its own network, and the message says that the server sends no other route that Zeo can use.
 
 ## Allowed options
 
@@ -132,26 +132,30 @@ The warning is one sentence at import and one line on the profile's page: "This 
   - Its `TunBuilderBase` collects addresses, routes, exclusions, DNS and MTU into today's `EngineNetworkMetadata`, with the same limits. It returns a copy of the helper's descriptor and changes nothing on the Mac.
   - A pushed default route is reported and not applied. Proxy settings, WINS, DNS over TLS or HTTPS and DNS servers on another port are left out and counted.
   - The library copies the password into ordinary C++ strings. Zeo wipes its own buffers; it cannot promise that for the library's. The runner disables core dumps and ends with the connection.
-- **The private channel.** The app makes a pair of connected sockets, keeps one end, and sends the other with the start (see "Helper protocol"). The connection to the helper (`NSXPCConnection`) can carry an open descriptor as a `FileHandle`, so this is one new method beside today's `exchange`. In the launch of a runner the descriptor gets a field and a number of its own. Number 5 stays with the certificate file of OpenConnect and its checks.
+- **The private channel.** The app makes a pair of connected sockets, keeps one end, and sends the other with the start (see "Helper protocol"). The connection to the helper (`NSXPCConnection`) can carry an open descriptor as a `FileHandle`, so this is one new method beside today's `perform`. In the launch of a runner the descriptor gets a field and a number of its own. Number 5 stays with the certificate file of OpenConnect and its checks.
   - The new method goes through the same request, ownership and admission checks as every engine operation.
   - The helper makes one copy of its own that no other program inherits, and closes the received `FileHandle` at once, so the channel does not stay open for as long as the message lives. It checks the copy: exactly one connected Unix stream socket, not a listening or unconnected one. It gives the copy to the runner that it has staged and verified, and closes it.
-  - Copying, checking and closing never happen under a lock of the router, the coordinator or the network section. A caller may send a file on a dead network drive, and there even these calls can wait. For the same reason they do not run in the method that the connection calls, but on one worker of their own with a time limit. While it is busy, another OpenVPN start is refused as busy. Status, stop and every other request of the same connection go on.
+  - Copying, checking and closing never happen under a lock of the router, the coordinator or the network section. A caller may send a file on a dead network drive, and there even these calls can wait. For the same reason they do not run in the method that the connection calls, but on one worker of their own with a time limit of 2 seconds. While it is busy, another OpenVPN start is refused as busy. Status, stop and every other request of the same connection go on.
+  - Until then the start is pending. The time limit, a stop for this attempt or the end of the connection cancels it. Cancelling and admitting exclude each other under the lock of the router. The worker owns the copy until the admission, then the engine; a time limit never closes it from outside.
   - The helper never reads from it, writes to it or waits for it. A source check forbids any other use of that value.
-  - **When the app may send.** Two things must have arrived: the helper's answer that the verified runner is started under its own user ID, and the runner's greeting on the channel. The helper gives the runner a random number for this start and puts the same number in its answer; the greeting must carry it, with the lease and the attempt. A greeting on its own proves only that somebody holds the other end.
-  - The helper answers right after the start of the process. It never waits for a state that needs the secrets, so neither side waits for the other.
-  - The app then sends one start message with the settings, the certificates and the secrets, with the frame format, limits and wiping of today's runner protocol and its own limit for the encoded size. The runner accepts one.
+  - **When the app may send.** Two things must have arrived: the helper's answer, and the runner's greeting on the channel. The answer comes at once and holds a random number for this start. The helper gives the number to the runner only after it has verified, started and journaled it, so a greeting with this number, the lease and the attempt proves all of that. A greeting on its own proves only that somebody holds the other end.
+  - The helper never waits for a state that needs the secrets, so neither side waits for the other.
+  - The app then sends one start message with the settings, the certificates and the secrets, and nothing before the greeting matches. The greeting has a fixed length: version, lease, attempt and the number. The start has a fixed header with its version and the lengths of three parts, then the parts: the settings and certificates, the client key and the control key. The lengths are checked against fixed limits before anything is read, and the buffers with keys are wiped. The runner accepts one start, and only if all of it is there in time.
+  - The start names exactly one server. The runner refuses it when its host, port or transport is not the one that the helper gave, or when its settings give another trust digest.
   - **Who closes what.** The app closes its copy of the runner's end when the helper has answered or the connection is lost. The helper closes its copy on every path: after the start, a refusal, a stop during the start, a failed launch and a lost connection. The runner inherits only its own end. So each side sees the end of the channel as soon as the other is gone.
   - **When it goes wrong.** A lost answer, a cancel before the secrets were sent, a runner that never greets, and a message cut in the middle all end in the same way: the channel is closed and exactly this attempt is torn down, within a time limit.
   - What this does and does not protect: the secrets never lie in the memory, messages or logs of a program that runs as root. A helper that was itself taken over could still read them, because root can read any process. The app therefore keeps checking the helper's signature, as today.
   - Whether a socket sent this way works between the real app and the real helper is proven in two steps: between two ordinary programs by the trial at the start of M1, before anything is built on it, and with the signed app and the root helper in M3. If it does not, the work stops and the question of secrets through the helper goes to the user.
-- **Helper protocol, a new version.** The start of an OpenVPN runner is an operation of its own, with its own fixed keys: server address, port, transport and the left-out routes, with no secret and no certificate. Status and stop are shared with OpenConnect.
+- **Helper protocol, a new version.** The start of an OpenVPN runner is an operation of its own, with its own fixed keys: server address, port, transport, the name of the server as configured, the trust digest and the left-out routes, with no secret and no certificate. The helper does not look the name up. Status and stop are shared with OpenConnect.
+  - The version is a flavour of the base number, base + 0x80. A build with the switch offers both, any other only the base. The highest common one is used.
+  - **The trust digest** (`OpenVPNTrustDigest`) stands for the check of the server: authority, mark and name, or the fingerprints. The runner gets it and the name from the helper and refuses settings from the app that differ. The approval of the VPN's DNS will be bound to both, as it is bound to the pin with OpenConnect. It is not a pin: an authority can stand for more than one key. OpenVPN's DNS is not published before the user approves it.
   - The new method accepts only this operation, and today's method refuses it. Both go through the same router, checks and limits.
   - **A helper without the method is never asked.** A helper offers the new version only if its build contains the method, so an older helper and one built with the switch off look the same to the app. The app decides from the negotiated version and then does not call the method at all. A method that the helper does not know ends the whole connection on the helper's side (seen in the trial of M1), and that stops every VPN that was started over it. The app says that the helper must be updated.
-- **One address for each start.** The helper gives address, port and transport to the runner on its own control channel, and they are the only ones that the runner uses, also when it reconnects. The server's name comes with the app's settings and serves only for the check of the certificate. The runner has no list of servers, looks up no names and does not follow a server to another address: `float` has no effect. Another address always needs a new start.
+- **One address for each start.** The helper gives address, port and transport to the runner on its own control channel, and they are the only ones that the runner uses, also when it reconnects. The helper also gives the server's name as configured. It serves only for comparing it with the app's start message. The runner has no list of servers, looks up no names and does not follow a server to another address: `float` has no effect. Another address always needs a new start.
   - The helper compares the gateway in the runner's report with the one of the start, as today, also after a reconnect. The protection of the route goes by address alone; transport and port do not matter.
   - This is a promise of our own runner, not a barrier. A runner that was taken over could connect elsewhere, as with OpenConnect today.
   - **IPv4 addresses of servers only, for now.** The helper protects an IPv6 gateway at the start with the same code as IPv4, but that has been tested only without a real network. When the Mac changes its network, a protection route for IPv6 is not moved to the new router (`NetworkOwnership`, `Repoint.executable`). So Zeo uses only the IPv4 addresses of a server's name, and a file with an IPv6 address or with `udp6` or `tcp6` is refused with that reason. IPv6 inside the tunnel is not affected.
-- **Nobody is waited for while a runner runs.** Zeo asks for user name, password, key passphrase and an announced code before the start. A question from the server ends the attempt, so the runner, its user ID, the interface and the protection route are gone while the user looks for a code. The helper has its own time limit from the start of the runner to "connected", not only the app. So no state "waiting for a person" is needed, and other VPNs can connect and disconnect meanwhile.
+- **Nobody is waited for while a runner runs.** Zeo asks for user name, password, key passphrase and an announced code before the start. A question from the server ends the attempt, so the runner, its user ID, the interface and the protection route are gone while the user looks for a code. The helper has its own time limit, not only the app: 60 seconds from the registration of the attempt to "connected", so it also covers staging the runner and the check of the gateway. So no state "waiting for a person" is needed, and other VPNs can connect and disconnect meanwhile.
 - **Two runner programs.** The helper has a fixed list of two kinds. The app cannot name a program or a path. Each kind has its own source, staging folder, generations and code identity. These places know only one runner today and need the kind:
   - `BundledRunnerLocation` and `EngineEnvironment.production`: a source and a stager for each kind.
   - `RunnerStager`: the current generation and the names of its files.
@@ -166,7 +170,7 @@ The warning is one sentence at import and one line on the profile's page: "This 
   - It is valid once, only for the same address, port, transport and settings, and only until the prompt closes. The new start goes to exactly the address that asked, without a new name lookup and without the next server of the list, because only that server may know the state. If it does not answer any more, the sign-in begins again from the start.
   - The new start sends the state and the response, not the password and not an earlier code. A failure of any kind drops both, and the next attempt begins with a fresh sign-in.
 - **Keeping the connection.** The library reconnects by itself, within the limits that the OpenConnect runner has. A reconnect never sends an earlier one-time code or challenge response. If it comes back with another address, the attempt ends and starts again. If the server wants a new code, the attempt ends and Zeo asks.
-- **Failures** are fixed codes with one plain sentence each: server not reachable, server certificate not accepted, sign-in rejected, client certificate rejected or expired, no common cipher, server too old, invalid network settings. The library's log lines pass today's redaction before they are shown.
+- **Failures** are fixed codes with one plain sentence each (the helper keeps the exit codes that all runners share, and the runner adds one fixed diagnostic line that the app reads back as a type; the line refines the code and never replaces it): server not reachable, server certificate not accepted, sign-in rejected, client certificate rejected or expired, no common cipher, server too old, invalid network settings. The library's log lines pass today's redaction before they are shown.
 
 ## Testing decisions
 
@@ -235,7 +239,9 @@ Every milestone is safe to merge alone, with the switch off.
 - [ ] While the check of a descriptor hangs, status and stop of another VPN over the same connection still answer, and the hanging start ends at its time limit.
 - [ ] The helper has as many open descriptors after each of these as before: a refusal, a stop during the start, a failed launch, a lost connection, a normal end. A wrong descriptor is refused as in the trial.
 - [ ] A helper that crashed stops a left-over runner of either kind at its next start and cleans both folders.
-- [ ] The helper itself ends a runner that does not connect in time.
+- [ ] The helper itself ends an attempt that is not connected 60 seconds after its registration. A late "connected" does not revive it.
+- [ ] After "connected" the helper ends an attempt whose interface is gone, also one without routes.
+- [ ] Settings with another server name or another check of the server than the helper named are refused, also when two servers share an authority.
 - [ ] Two starts at once with swapped greetings, and an old greeting after a cancel, get no secret.
 - [ ] A lost answer, a cancel before the secrets, a silent runner and a cut message leave no process, no open channel and no route. When the app or the runner ends, the other side notices at once.
 - [ ] The runner connects only to the address of its start, also after a reconnect and with a server that answers from another address.
@@ -244,6 +250,7 @@ Every milestone is safe to merge alone, with the switch off.
 - [ ] Left-out routes, the overlap card, checks, status and the command line's `status`, `connect` and `disconnect` work as for OpenConnect.
 - [ ] Quit, a crash of the app, the runner or the helper, and a stop during the start leave no route, resolver, interface or process.
 - [ ] A server that wants all traffic connects with its other routes and shows the message.
+- [ ] An OpenVPN profile without the settings of its import offers no Connect and takes no lease.
 - [ ] When a route of the server could not be read, the app says "A route of the server could not be read" where the user sees it without opening the details. It does not say which way the traffic goes: for an included range it stays outside the VPN, for an excluded one it goes into it. OpenVPN is not switched on before this is there.
 
 ### M4: Password and one-time code
@@ -263,7 +270,7 @@ Every milestone is safe to merge alone, with the switch off.
 
 **Blocked by:** M3
 
-- [ ] Several servers in order, or shuffled when the file says so; UDP and TCP.
+- [ ] Several servers in order, or shuffled when the file says so; UDP and TCP. Until then only the first server and its first IPv4 address are tried.
 - [ ] Sleep, wake, a change of network and a server restart lead back to a working connection or to a clear failure, within the time limits of today.
 - [ ] A long session renews its keys without a new code when the server gave a session token, and asks when it did not.
 
@@ -271,6 +278,7 @@ Every milestone is safe to merge alone, with the switch off.
 
 **Blocked by:** M4, M5, and a passed root lane
 
+- [ ] First, before the root lane, which needs it: a build with the switch holds the runner, signed, with its identity in the app and the helper, and the bundle check knows it. A build without the switch stays as it is.
 - [ ] The switch is on in every build that can connect, and the runner is signed and checked like the first one.
 - [ ] README, usage, configuration, troubleshooting, architecture and the plan in `docs/prd-plan.md` describe what works and what does not.
 - [ ] An `acceptance` issue lists the live test with Profile C and what it cannot show.
@@ -281,6 +289,7 @@ M1 and M2 share no files except `Package.swift` and can run side by side. M4 and
 
 | Risk | Answer |
 |---|---|
+| An older helper cannot read a DNS approval that has an OpenVPN entry, and then holds back the DNS of every VPN | It fails closed. The notes of the first version with OpenVPN say that going back needs the approvals to be given again |
 | The library is C++17, made of headers, and slow to build | One small C++ file behind a C interface; the result is cached by source hash like the OpenConnect stack |
 | A fault in the library or OpenSSL | The runner has no root, its own user ID and no secret but its own profile's. The dependency scan covers both. A new release changes one line of pins |
 | A server pushes hostile network settings | Same rules and limits as for any gateway (PRD #4) |
@@ -289,7 +298,8 @@ M1 and M2 share no files except `Package.swift` and can run side by side. M4 and
 
 ## Open points
 
-- **More than 64 routes, to decide before M3.** The report to the helper holds 64 routes of each kind. With more, no route is applied and the app says so. Servers with more are to be expected. Raising the limit changes the message format that the OpenConnect engine shares.
+- **More than 64 routes.** The report to the helper holds 64 routes of each kind. With more, no route is applied and the app says so. M3 keeps this. Raising the limit changes the message format that the OpenConnect engine shares, so it is a change of its own, if a real server needs it.
+- **The way back to an older helper.** It ends a left-over OpenVPN runner by its user ID, but the folder with the copies of that runner stays until a newer helper runs. It reports that runner as a mismatch. So the first build that ships OpenVPN brings a check to the installer: no OpenVPN runner may be left before it goes back to an older version.
 - **Routes that cannot be read**, such as one with a name in place of an address, are left out and counted; the others are applied. M3 has an item for how the app says so.
 - **A one-time code after a changed connection.** When a reconnect brings other settings the run ends. The app starts again by itself if it has all it needs, and otherwise says that it needs a code (M4 and M5).
 - **After a delete** the settings file, with the servers' names and certificates but no key, stays until the profile is also out of the backup and Zeo starts again.

@@ -62,12 +62,14 @@ public enum ReconnectPolicy {
     /// default case, so a new cause must be classified here before it builds.
     public static func isEligible(_ cause: RuntimeFailureCause) -> Bool {
         switch cause {
-        case .gatewayUnreachable, .gatewayRouteUnusable, .stoppedPassingData, .ipChangedOnReconnect:
+        case .gatewayUnreachable, .serverNotAnswering, .gatewayRouteUnusable, .stoppedPassingData, .ipChangedOnReconnect:
             return true
         case .userCancelled, .authenticationRejected, .helperDenied, .timedOut, .processExited, .cleanupFailed,
              .credentialStoreFailure, .pinMismatch, .samlRequired, .unsupportedForm, .runnerUntrusted,
              .interfaceUnavailable, .identityUnavailable, .identityFileFailed, .launchFailed, .engineCrashed,
-             .engineExited, .helperStopped, .invalidMetadata, .sessionRejected, .invalidAuthResult:
+             .engineExited, .helperStopped, .invalidMetadata, .sessionRejected, .invalidAuthResult,
+             .importUnusable, .keychainLocked, .helperTooOld, .serverCertificate, .clientCertificate, .noCommonCipher,
+             .serverTooOld, .serverCompression:
             return false
         #if ZEOVPN_ROUTE_SLICE
         // Lost or refused routes, or another connection in the way: trying
@@ -82,7 +84,7 @@ public enum ReconnectPolicy {
     /// password. During sign-in these causes are returned only when no
     /// candidate reached a certificate decision, which comes first.
     static func endedBeforePassword(_ cause: RuntimeFailureCause?) -> Bool {
-        cause == .gatewayUnreachable || cause == .gatewayRouteUnusable
+        cause == .gatewayUnreachable || cause == .serverNotAnswering || cause == .gatewayRouteUnusable
     }
 }
 
