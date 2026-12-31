@@ -28,6 +28,8 @@ struct PopoverDisplay: Equatable, Sendable {
     var sameAddresses: SameAddressesDisplay?
     /// How many checks failed. It opens the Checks page.
     var failedChecks: String?
+    /// How many profiles only a newer version can use.
+    var newerProfiles: String?
     let pendingDeletions: String?
     let helper: String
     let version: String
@@ -92,12 +94,14 @@ extension AppModel {
         case .ready: content = rows.isEmpty ? .empty : shown.isEmpty ? .allHidden : .rows(shown)
         }
         let pending = storeStatus == .ready ? pendingDeletions.count : 0
+        let newer = storeStatus == .ready ? newerProfiles.count : 0
         return PopoverDisplay(
             header: MenuBarIconDisplay(storeStatus: storeStatus, rows: rows, hidden: hidden).header,
             content: content,
             hidden: storeStatus == .ready && !hidden.isEmpty && !shown.isEmpty ? "\(hidden.count) hidden" : nil,
             sameAddresses: storeStatus == .ready ? sameAddresses : nil,
             failedChecks: MenuBarIconDisplay.failedChecks(checks?.failedChecks.count ?? 0),
+            newerProfiles: newer == 0 ? nil : newer == 1 ? "1 VPN needs a newer version of Zeo" : "\(newer) VPNs need a newer version of Zeo",
             pendingDeletions: pending == 0 ? nil : pending == 1 ? "1 deletion pending" : "\(pending) deletions pending",
             helper: helperStatus.title,
             version: AppVersion.current,

@@ -25,11 +25,12 @@ extension AppModel {
         }
     }
 
-    /// Removes the checks of those profiles that do not exist. Does nothing
-    /// while it is not known which profiles exist.
+    /// Removes the checks of those profiles that do not exist. One that only a
+    /// newer version can use does exist, and that version needs its checks. Does
+    /// nothing while it is not known which profiles exist.
     func removeChecks(ofMissing profiles: Set<ProfileID>) async {
-        guard storeStatus == .ready, catalogIsCurrent else { return }
-        await checks?.removeChecks(of: profiles.subtracting(self.profiles.map(\.id)))
+        guard storeStatus == .ready, catalogIsCurrent, let existing = try? await profileStore.existingProfileIDs() else { return }
+        await checks?.removeChecks(of: profiles.subtracting(existing))
     }
 
     nonisolated static func isConnected(_ state: ProfileRuntimeState) -> Bool {

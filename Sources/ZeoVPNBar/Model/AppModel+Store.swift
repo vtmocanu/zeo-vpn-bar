@@ -119,6 +119,7 @@ extension AppModel {
         guard storeStatus == .ready else {
             catalogReadFailed()
             profiles = []
+            newerProfiles = []
             applyNotificationProfiles()
             pendingDeletions = []
             profilesWithLeaseRecords = []
@@ -150,10 +151,12 @@ extension AppModel {
         switch listing.result {
         case .success(let listed):
             profiles = listed
+            newerProfiles = listing.newer
             catalogIsCurrent = true
             applyNotificationProfiles()
             endControlActionsForRemovedProfiles()
             for profile in listed { namesSeen[profile.id] = profile.displayName }
+            for profile in listing.newer { namesSeen[profile.id] = profile.displayName }
         case .failure(let error):
             catalogReadFailed()
             storeMessage = .profileStore(error)
@@ -534,6 +537,7 @@ extension AppModel {
             && storeMessage == nil
             && !pendingDeletions.contains { $0.id == id }
             && !profiles.contains { $0.id == id }
+            && !newerProfiles.contains { $0.id == id }
     }
 
     // MARK: Profile store recovery
