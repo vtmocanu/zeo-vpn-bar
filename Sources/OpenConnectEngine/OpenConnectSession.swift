@@ -53,6 +53,7 @@ actor OpenConnectSession: EngineSession {
     private static let disallowedIdentityLine = rejectionLine("clientIdentityNotAllowed")
     private static let invalidExcludedRoutesLine = rejectionLine("invalidExcludedRoutes")
     private static let invalidIncludedRoutesLine = rejectionLine("invalidIncludedRoutes")
+    private static let invalidExtraDomainsLine = rejectionLine("invalidExtraDomains")
 
     private static func rejectionLine(_ caseName: String) -> EngineDiagnosticLine? {
         EngineDiagnosticLine(rawValue: "auth result rejected: " + caseName)
@@ -66,6 +67,7 @@ actor OpenConnectSession: EngineSession {
         case .clientIdentityNotAllowed: disallowedIdentityLine
         case .invalidExcludedRoutes: invalidExcludedRoutesLine
         case .invalidIncludedRoutes: invalidIncludedRoutesLine
+        case .invalidExtraDomains: invalidExtraDomainsLine
         }
     }
 
@@ -172,18 +174,19 @@ actor OpenConnectSession: EngineSession {
                         let passphrase = try Self.copyCredential(credentials, slot: OpenConnectAdapter.certificatePassphrase, maximum: 1_024)
                         identity = try EngineClientIdentity(passphrase: passphrase, pkcs12: pkcs12)
                     } else { identity = nil }
-                    // Only a route-slice helper applies routes, so only it
-                    // is told which ones the user leaves out or adds.
+                    // Only a route-slice helper applies routes and names, so
+                    // only it is told which ones the user leaves out or adds.
                     #if ZEOVPN_ROUTE_SLICE
                     let excludedRoutes = profile.networkPolicyExtension?.excludedRoutes ?? []
                     let includedRoutes = profile.networkPolicyExtension?.includedRoutes ?? []
+                    let extraDomains = profile.networkPolicyExtension?.extraDomains ?? []
                     #else
-                    let excludedRoutes: [IPPrefix] = [], includedRoutes: [IPPrefix] = []
+                    let excludedRoutes: [IPPrefix] = [], includedRoutes: [IPPrefix] = [], extraDomains: [DNSDomain] = []
                     #endif
                     let parameters = try EngineStartParameters(
                         engineProtocol: settings.engineProtocol, connectURL: connectURL, gatewayAddress: gateway,
                         serverPin: pin, cookie: cookie, clientIdentity: identity, excludedRoutes: excludedRoutes,
-                        includedRoutes: includedRoutes
+                        includedRoutes: includedRoutes, extraDomains: extraDomains
                     )
                     guard !stopping else { return }
                     #if ZEOVPN_ROUTE_SLICE

@@ -109,10 +109,10 @@ public struct EngineNetworkReport: Equatable, Sendable {
         case gateway, helperHost, protected, routedElsewhere, noUsableRoute, overCap
     }
 
-    /// Why a pushed domain is not a match domain. `tooMany` and
-    /// `serversUnreachable` keep the mapping total; the status's skips come
-    /// from the metadata alone (at most `maximumDNSDomains`), which gives
-    /// neither.
+    /// Why a pushed or added domain is not a match domain. `tooMany` only for
+    /// an added one: the pushed ones alone are never too many.
+    /// `serversUnreachable` keeps the mapping total; the status's skips come
+    /// from the names alone, which never give it.
     public enum DNSDomainSkipReason: String, CaseIterable, Sendable {
         case specialPurpose, requiresVPNWideDNS, tooMany, serversUnreachable
     }
@@ -144,7 +144,7 @@ public struct EngineNetworkReport: Equatable, Sendable {
             guard (1...EngineNetworkMetadata.maximumDNSServers).contains(servers.count),
                   servers.count + skipped.count <= EngineNetworkMetadata.maximumDNSServers,
                   Set(servers + skipped).count == servers.count + skipped.count,
-                  (1...EngineNetworkReport.maximumDNSDomains).contains(matchDomainCount)
+                  (1...EngineNetworkReport.maximumMatchDomains).contains(matchDomainCount)
             else { throw EngineResultError.inconsistentStatus }
             self.servers = servers; self.matchDomainCount = matchDomainCount
             self.firstMatchDomain = firstMatchDomain; self.skippedServers = skippedServers
@@ -209,8 +209,11 @@ public struct EngineNetworkReport: Equatable, Sendable {
         }
     }
 
-    /// Every domain the metadata can carry: its split domains and the default.
-    public static let maximumDNSDomains = EngineNetworkMetadata.maximumSplitDNSDomains + 1
+    /// Every domain that can be left out: what the metadata can carry (its
+    /// split domains and the default) and the names the user adds.
+    public static let maximumDNSDomains = EngineNetworkMetadata.maximumSplitDNSDomains + 1 + NetworkPolicy.maximumExtraDomains
+    /// As many names as one approval can hold.
+    public static let maximumMatchDomains = 64
     public static let maximumSkipped = 32
     public static let maximumCount = 1_024
     /// Exact, never clamped. Every skipped prefix is an include or a fragment
@@ -235,6 +238,9 @@ public struct EngineNetworkReport: Equatable, Sendable {
     /// The ranges the user adds that this attempt was started with, in
     /// address order: asked for, not proof that they are installed.
     public let addedRoutes: [IPPrefix]
+    /// The names the user adds that this attempt was started with, in
+    /// alphabetical order: asked for, not proof that they are published.
+    public let addedDomains: [DNSDomain]
     /// Skipped entries omitted beyond `maximumSkipped`.
     public let skippedOverflow: UInt32
     public let dnsServersNotApplied: UInt16
@@ -247,7 +253,8 @@ public struct EngineNetworkReport: Equatable, Sendable {
     /// the failure and cleanup states; never with `publicationHeld` or
     /// `notApplied`, which made no plan.
     public let dnsPlan: DNSPlan?
-    /// Every pushed domain that is not a match domain, in pushed order.
+    /// Every pushed domain that is not a match domain, in pushed order, then
+    /// the added ones that are not.
     public let dnsSkippedDomains: [SkippedDNSDomain]
     /// Only with a resolver lifecycle's states (`configured` and the
     /// failure and cleanup states); with `configured` it carries no failure
@@ -263,7 +270,7 @@ public struct EngineNetworkReport: Equatable, Sendable {
                 skipped: [Skipped], skippedOverflow: Int, dnsServersNotApplied: Int, dnsDomainsNotApplied: Int,
                 failure: Failure?, dns: DNSState? = nil, dnsPlan: DNSPlan? = nil, dnsSkippedDomains: [SkippedDNSDomain] = [],
                 dnsDiagnosis: DNSDiagnosis? = nil, dnsHold: DNSHold? = nil, leftOutRoutes: [IPPrefix] = [], addedRoutes: [IPPrefix] = [],
-                requestedReconnects: Int = 0) throws {
+                addedDomains: [DNSDomain] = [], requestedReconnects: Int = 0) throws {
         let counts = [installedRouteCount, protectionRouteCount, reusedHostRouteCount, retainedProtectionCount,
                       dnsServersNotApplied, dnsDomainsNotApplied]
         guard counts.allSatisfy({ (0...Self.maximumCount).contains($0) }), skipped.count <= Self.maximumSkipped,
@@ -274,6 +281,7 @@ public struct EngineNetworkReport: Equatable, Sendable {
               Self.diagnosisConsistent(dns, dnsDiagnosis), dnsHold == nil || dns == .publicationHeld,
               (try? NetworkPolicy.validated(leftOutRoutes)) == leftOutRoutes,
               (try? NetworkPolicy.validatedIncluded(addedRoutes)) == addedRoutes, Set(addedRoutes).isDisjoint(with: leftOutRoutes),
+              (try? NetworkPolicy.validatedExtra(addedDomains)) == addedDomains,
               let requestedReconnects = UInt16(exactly: requestedReconnects)
         else { throw EngineResultError.inconsistentStatus }
         self.installedRouteCount = UInt16(installedRouteCount); self.protectionRouteCount = UInt16(protectionRouteCount)
@@ -283,6 +291,7 @@ public struct EngineNetworkReport: Equatable, Sendable {
         self.failure = failure
         self.leftOutRoutes = leftOutRoutes
         self.addedRoutes = addedRoutes
+        self.addedDomains = addedDomains
         self.dns = dns
         self.dnsPlan = dnsPlan
         self.dnsSkippedDomains = dnsSkippedDomains
@@ -302,7 +311,7 @@ public struct EngineNetworkReport: Equatable, Sendable {
 
     static func dnsConsistent(_ state: DNSState?, plan: DNSPlan?, skippedDomains: [SkippedDNSDomain]) -> Bool {
         let domains = skippedDomains.map(\.domain)
-        guard Set(domains).count == domains.count, (plan?.matchDomainCount ?? 0) + domains.count <= maximumDNSDomains,
+        guard Set(domains).count == domains.count, domains.count <= maximumDNSDomains,
               plan?.firstMatchDomain.map(domains.contains) != true else { return false }
         switch state {
         case nil: return plan == nil && skippedDomains.isEmpty

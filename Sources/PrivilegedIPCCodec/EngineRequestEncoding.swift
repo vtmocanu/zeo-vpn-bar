@@ -8,7 +8,7 @@ extension WireEnvelopeCodec {
     /// written from the request's own storage; none becomes a `String` or
     /// passes through a growable buffer. Throws `internalFailure` if the
     /// frame would not fit the wire cap, which a valid request cannot reach,
-    /// and `invalidArgument` for ranges left out or added on a session that cannot
+    /// and `invalidArgument` for ranges left out or added, or added names, on a session that cannot
     /// carry them: they are never dropped in silence.
     public static func encodeEngineStartRequest(
         requestID: RequestID,
@@ -16,7 +16,7 @@ extension WireEnvelopeCodec {
         request: borrowing EngineStartRequest
     ) throws -> SecretBytes {
         let fields = EngineStartPlainFields(request)
-        guard (fields.excludedRoutes + fields.includedRoutes).isEmpty || PrivilegedIPCWireContract.isRouteSlice(protocolVersion) else {
+        guard (fields.excludedRoutes + fields.includedRoutes).isEmpty && fields.extraDomains.isEmpty || PrivilegedIPCWireContract.isRouteSlice(protocolVersion) else {
             throw CodecSemanticError(.invalidArgument)
         }
         var frame: SecretBytes?
@@ -119,6 +119,7 @@ extension WireEnvelopeCodec {
         let serverPin: ServerPin
         let excludedRoutes: [IPPrefix]
         let includedRoutes: [IPPrefix]
+        let extraDomains: [DNSDomain]
 
         init(_ request: borrowing EngineStartRequest) {
             profileID = request.profileID
@@ -130,6 +131,7 @@ extension WireEnvelopeCodec {
             serverPin = request.serverPin
             excludedRoutes = request.excludedRoutes
             includedRoutes = request.includedRoutes
+            extraDomains = request.extraDomains
         }
     }
 
@@ -142,8 +144,8 @@ extension WireEnvelopeCodec {
         identity: (passphrase: UnsafeRawBufferPointer, pkcs12: UnsafeRawBufferPointer)?
     ) -> SecretJSON.Value {
         // Only a route-slice session has these members, and there always.
-        func member(_ key: String, _ routes: [IPPrefix]) -> [(key: String, value: SecretJSON.Value)] {
-            PrivilegedIPCWireContract.isRouteSlice(protocolVersion) ? [(key, .json(.array(routes.map { .string($0.rawValue) })))] : []
+        func member(_ key: String, _ texts: [String]) -> [(key: String, value: SecretJSON.Value)] {
+            PrivilegedIPCWireContract.isRouteSlice(protocolVersion) ? [(key, .json(.array(texts.map { .string($0) })))] : []
         }
         let payload: [(key: String, value: SecretJSON.Value)] = [
             ("attemptID", .json(.string(fields.attemptID.rawValue))),
@@ -151,9 +153,10 @@ extension WireEnvelopeCodec {
             ("certificatePassphrase", identity.map { .base64URL($0.passphrase) } ?? .json(.null)),
             ("connectURL", .json(.string(fields.connectURL.rawValue))),
             ("cookie", .raw(cookie)),
-        ] + member("excludedRoutes", fields.excludedRoutes) + [
+        ] + member("excludedRoutes", fields.excludedRoutes.map(\.rawValue))
+            + member("extraDomains", fields.extraDomains.map(\.rawValue)) + [
             ("gatewayAddress", .json(.string(fields.gatewayAddress.rawValue))),
-        ] + member("includedRoutes", fields.includedRoutes) + [
+        ] + member("includedRoutes", fields.includedRoutes.map(\.rawValue)) + [
             ("leaseID", .json(.string(fields.leaseID.rawValue))),
             ("pkcs12Chunks", identity.map { .chunks($0.pkcs12) } ?? .json(.null)),
             ("profileID", .json(.string(fields.profileID.rawValue))),

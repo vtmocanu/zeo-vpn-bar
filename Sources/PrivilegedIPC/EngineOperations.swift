@@ -85,6 +85,7 @@ public enum EngineRequestError: Error, Equatable, Sendable {
     case clientIdentityNotAllowed
     case invalidExcludedRoutes
     case invalidIncludedRoutes
+    case invalidExtraDomains
 }
 
 /// Why an engine result value was refused.
@@ -139,6 +140,9 @@ public struct EngineStartRequest: ~Copyable, Sendable {
     /// The ranges the user adds to this VPN, by the same rules. The helper
     /// keeps them apart from what the gateway reports.
     public let includedRoutes: [IPPrefix]
+    /// The names the user adds to this VPN, in alphabetical order. The
+    /// helper publishes them only with the user's approval.
+    public let extraDomains: [DNSDomain]
     private let capability: LeaseCapability
     private let cookie: SecretBytes
     private let clientIdentity: EngineClientIdentity?
@@ -155,11 +159,13 @@ public struct EngineStartRequest: ~Copyable, Sendable {
         cookie: consuming SecretBytes,
         clientIdentity: consuming EngineClientIdentity?,
         excludedRoutes: [IPPrefix] = [],
-        includedRoutes: [IPPrefix] = []
+        includedRoutes: [IPPrefix] = [],
+        extraDomains: [DNSDomain] = []
     ) throws {
         try Self.validateCookie(cookie)
         let excludedRoutes = try Self.validateExcludedRoutes(excludedRoutes)
         let includedRoutes = try Self.validateIncludedRoutes(includedRoutes, excludedRoutes: excludedRoutes)
+        let extraDomains = try Self.validateExtraDomains(extraDomains)
         if clientIdentity != nil, engineProtocol != .anyConnect {
             throw EngineRequestError.clientIdentityNotAllowed
         }
@@ -173,6 +179,7 @@ public struct EngineStartRequest: ~Copyable, Sendable {
         self.serverPin = serverPin
         self.excludedRoutes = excludedRoutes
         self.includedRoutes = includedRoutes
+        self.extraDomains = extraDomains
         self.cookie = cookie
         self.clientIdentity = clientIdentity
     }
@@ -203,6 +210,12 @@ public struct EngineStartRequest: ~Copyable, Sendable {
         guard let routes = try? NetworkPolicy.validatedIncluded(routes), Set(routes).isDisjoint(with: excludedRoutes)
         else { throw EngineRequestError.invalidIncludedRoutes }
         return routes
+    }
+
+    /// The same for the added names. Throws
+    /// ``EngineRequestError/invalidExtraDomains``.
+    package static func validateExtraDomains(_ names: [DNSDomain]) throws -> [DNSDomain] {
+        do { return try NetworkPolicy.validatedExtra(names) } catch { throw EngineRequestError.invalidExtraDomains }
     }
 
     public borrowing func withCookieBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {

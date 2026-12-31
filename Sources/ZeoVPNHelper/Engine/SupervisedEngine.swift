@@ -66,6 +66,8 @@ final class SupervisedEngine: @unchecked Sendable {
     /// an edit of the profile takes effect at the next connect.
     let leftOutRoutes: [IPPrefix]
     let addedRoutes: [IPPrefix]
+    /// The names it adds, by the same rule.
+    let addedDomains: [DNSDomain]
     private var networkReportValue: RouteSliceApplier.Report?
     /// What the route plan installed in this attempt, refreshed by every
     /// takeover. Kept once applying succeeded, even if publication or a
@@ -208,12 +210,14 @@ final class SupervisedEngine: @unchecked Sendable {
         routeSlice: Bool = false,
         dnsSubject: DNSSubject? = nil,
         leftOutRoutes: [IPPrefix] = [],
-        addedRoutes: [IPPrefix] = []
+        addedRoutes: [IPPrefix] = [],
+        addedDomains: [DNSDomain] = []
     ) {
         self.routeSlice = routeSlice
         self.dnsSubject = dnsSubject
         self.leftOutRoutes = leftOutRoutes
         self.addedRoutes = addedRoutes
+        self.addedDomains = addedDomains
         self.leaseID = leaseID
         self.profileID = profileID
         self.attemptID = attemptID
