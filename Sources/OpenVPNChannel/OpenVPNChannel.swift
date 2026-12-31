@@ -4,8 +4,10 @@ import OpenVPNRecordCoding
 import VPNCore
 
 public enum OpenVPNChannelError: Error, Equatable, Sendable {
-    /// The other side is gone, or the message ended too early.
+    /// The other side is gone and nothing of the message has come.
     case closed
+    /// The message ended too early.
+    case cut
     case timedOut
     /// Not the greeting of the runner that the helper started.
     case wrongGreeting
@@ -72,6 +74,14 @@ public enum OpenVPNChannel {
 
     static func receiveStart(from descriptor: Int32, within limit: Limit) throws(OpenVPNChannelError) -> OpenVPNStartMessage {
         let header = try OpenVPNStartHeader(receive(OpenVPNStartHeader.byteCount, from: descriptor, within: limit))
+        do throws(OpenVPNChannelError) {
+            return try receiveParts(header, from: descriptor, within: limit)
+        } catch { throw error == .closed ? .cut : error }
+    }
+
+    private static func receiveParts(
+        _ header: OpenVPNStartHeader, from descriptor: Int32, within limit: Limit
+    ) throws(OpenVPNChannelError) -> OpenVPNStartMessage {
         let data = Data(try receive(header.record, from: descriptor, within: limit))
         guard case .ready(let record) = OpenVPNRecordCoding.decode(data) else { throw .malformed }
         let clientKey = try receiveSecret(header.clientKey, from: descriptor, within: limit)
@@ -148,9 +158,12 @@ public enum OpenVPNChannel {
     ) throws(OpenVPNChannelError) {
         var done = 0
         while done < buffer.count {
-            let count = try receiveSome(
-                into: UnsafeMutableRawBufferPointer(rebasing: buffer[done...]), from: descriptor, within: limit)
-            guard count > 0 else { throw .closed }
+            let count: Int
+            do throws(OpenVPNChannelError) {
+                count = try receiveSome(
+                    into: UnsafeMutableRawBufferPointer(rebasing: buffer[done...]), from: descriptor, within: limit)
+                guard count > 0 else { throw .closed }
+            } catch { throw error == .closed && done > 0 ? .cut : error }
             done += count
         }
     }

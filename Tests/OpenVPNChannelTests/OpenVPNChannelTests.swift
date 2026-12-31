@@ -239,7 +239,7 @@ import VPNCore
         let whole = OpenVPNStartHeader(record: data.count, clientKey: 3, controlKey: 3).bytes + data + Array("keykey".utf8)
         #expect(try await received(whole) == nil)
         for count in [0, 3, 15, 16, 16 + data.count, whole.count - 1] {
-            #expect(try await received(Array(whole.prefix(count))) == .closed)
+            #expect(try await received(Array(whole.prefix(count))) == (count == 0 ? .closed : .cut))
         }
         #expect(try await received(Array(whole.dropLast()), closes: false) == .timedOut)
         #expect(try await received([0, 0, 0, 2] + whole.dropFirst(4)) == .otherVersion)

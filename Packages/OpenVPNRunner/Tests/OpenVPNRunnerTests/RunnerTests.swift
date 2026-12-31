@@ -13,8 +13,11 @@ import VPNCore
 private final class Program: @unchecked Sendable {
     let helper: Int32
     let app: Int32
+    /// Of the control socket.
+    let runnerEnd: Int32
     private let ends: [Int32]
     private let done = DispatchSemaphore(value: 0)
+    private let watchers = DispatchGroup()
     private var code: Int32?
 
     init(patience: Duration = .seconds(20)) throws {
@@ -26,13 +29,14 @@ private final class Program: @unchecked Sendable {
         let control = try pair(SOCK_STREAM), tunnel = try pair(SOCK_DGRAM), channel = try pair(SOCK_STREAM)
         helper = control[0]
         app = channel[0]
+        runnerEnd = control[1]
         ends = control + tunnel + channel
         var limit = timeval(tv_sec: 40, tv_usec: 0)
         setsockopt(helper, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
         let thread = Thread { [self] in
             code = OpenVPNRunnerMain.run(
                 arguments: ["runner", EngineRunnerProtocolContract.tunnelModeArgument], socket: control[1], tunnel: tunnel[1],
-                channel: channel[1], patience: patience)
+                channel: channel[1], patience: patience, watchers: watchers)
             done.signal()
         }
         thread.stackSize = 8 << 20
@@ -50,8 +54,12 @@ private final class Program: @unchecked Sendable {
     func finish() {
         shutdown(helper, SHUT_RDWR)
         shutdown(app, SHUT_RDWR)
-        #expect(exitCode() != nil)
-        usleep(100_000)
+        // Descriptors that a thread still uses stay open: their numbers would
+        // soon be those of another test.
+        guard exitCode() != nil, watchers.wait(timeout: .now() + 20) == .success else {
+            Issue.record("the runner or one of its watchers still runs")
+            return
+        }
         for end in ends { close(end) }
     }
 
@@ -67,6 +75,14 @@ private final class Program: @unchecked Sendable {
         var event: TunnelRunnerEvent?
         try frame.withUnsafeBytes { event = try RunnerFrameCodec.decodeTunnelEvent($0) }
         return try #require(event)
+    }
+
+    /// After this, nothing that the runner says to the helper gets through.
+    func fillTheHelper() throws {
+        let bytes = [UInt8](repeating: 0, count: 1_024)
+        while send(runnerEnd, bytes, bytes.count, MSG_DONTWAIT) > 0 {}
+        while send(runnerEnd, bytes, 1, MSG_DONTWAIT) > 0 {}
+        try #require(errno == EAGAIN || errno == ENOBUFS)
     }
 
     /// The app sees the end of the channel.
@@ -112,7 +128,7 @@ private struct Attempt {
 struct RunnerStartTests {
     private static let authority = "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n"
 
-    private func attempt() throws -> Attempt { try Attempt(authority: Self.authority, certificate: nil, port: 1_194) }
+    private func attempt() throws -> Attempt { try Attempt(authority: Self.authority, certificate: Self.authority, port: 1_194) }
 
     @Test func onlyTheTunnelModeRuns() {
         for arguments in [[], ["runner"], ["runner", "auth"], ["runner", "tunnel", "x"]] {
@@ -127,8 +143,12 @@ struct RunnerStartTests {
         let other = OpenVPN.ServerTrust.authority(Self.authority, mark: .both, name: nil)
         try program.tell(.openVPNStart(attempt.start(
             what == "host" ? ("other.example.com", attempt.record.settings.trust) : (attempt.server.endpoint.host, other))))
-        try attempt.send(to: program, key: nil)
+        try attempt.send(to: program, key: Array("key".utf8))
         #expect(program.exitCode() == OpenVPNRunnerMain.fault)
+        #expect(throws: RunnerProtocolError.endOfStream) {
+            shutdown(program.runnerEnd, SHUT_RDWR)
+            _ = try program.event()
+        }
     }
 
     /// Before the app has sent anything.
@@ -146,6 +166,27 @@ struct RunnerStartTests {
         defer { program.finish() }
         try program.tell(.openVPNStart(attempt.start()))
         shutdown(program.app, SHUT_RDWR)
+        #expect(try program.event() == .exited(.engineExited))
+        #expect(program.exitCode() == 0)
+    }
+
+    /// Not a decision of the app, so there is no last event.
+    @Test func aStartThatIsCutIsAFault() throws {
+        let program = try Program(), attempt = try attempt()
+        defer { program.finish() }
+        try program.tell(.openVPNStart(attempt.start()))
+        #expect(write(program.app, [0, 0, 0, 1], 4) == 4)
+        shutdown(program.app, SHUT_WR)
+        #expect(program.exitCode() == OpenVPNRunnerMain.fault)
+    }
+
+    @Test func aStopDuringTheStartIsNoFault() throws {
+        let program = try Program(), attempt = try attempt()
+        defer { program.finish() }
+        try program.tell(.openVPNStart(attempt.start()))
+        #expect(write(program.app, [0, 0, 0, 1], 4) == 4)
+        usleep(100_000)
+        try program.tell(.stop)
         #expect(try program.event() == .exited(.engineExited))
         #expect(program.exitCode() == 0)
     }
@@ -215,6 +256,17 @@ final class RunnerConnectionTests {
         #expect(program.appSeesTheEnd)
         #expect(try program.event() == .exited(.engineExited))
         #expect(program.exitCode() == 0)
+    }
+
+    /// The runner waits in a write for a helper that does not read.
+    @Test func aHelperThatDoesNotReadCannotHoldIt() throws {
+        let server = try TestServer(keys)
+        defer { server.stop() }
+        let program = try Program()
+        defer { program.finish() }
+        try program.fillTheHelper()
+        try connect(program, attempt(server))
+        #expect(program.exitCode() == OpenVPNRunnerMain.fault)
     }
 
     @Test func aServerThatStartsOverIsOneRepair() throws {

@@ -14,15 +14,22 @@ public enum OpenVPNRunnerMain {
 
     public static func run() -> Never { exit(run(arguments: CommandLine.arguments)) }
 
-    /// `patience` covers the greeting and the whole start message.
+    /// The helper always reads. When it does not for this long, the runner
+    /// ends instead of waiting in a write that nothing else could end.
+    private static let writePatience = timeval(tv_sec: 5, tv_usec: 0)
+
+    /// `patience` covers the greeting and the whole start message. `watchers`
+    /// is empty once the threads that use the two sockets are done.
     static func run(
         arguments: [String],
         socket: Int32 = EngineRunnerProtocolContract.socketDescriptor,
         tunnel: Int32 = EngineRunnerProtocolContract.tunnelDescriptor,
         channel: Int32 = EngineRunnerProtocolContract.channelDescriptor,
-        patience: Duration = .seconds(20)
+        patience: Duration = .seconds(20), watchers: DispatchGroup = DispatchGroup()
     ) -> Int32 {
         guard arguments.count == 2, arguments[1] == EngineRunnerProtocolContract.tunnelModeArgument else { return 64 }
+        var limit = writePatience
+        guard setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size)) == 0 else { return fault }
         do {
             var budget = RunnerStreamBudget()
             let start: OpenVPNStartCommand
@@ -34,7 +41,7 @@ public enum OpenVPNRunnerMain {
                 return 0
             case .tunnelStart, .reconnect: return fault
             }
-            let brake = Brake(channel: channel)
+            let brake = Brake(channel: channel, watchers: watchers)
             brake.watchHelper(on: socket, budget: budget)
             let end = try connect(start, socket: socket, tunnel: tunnel, channel: channel, patience: patience, brake: brake)
             guard let end, !brake.wasFault else { return fault }
@@ -56,6 +63,8 @@ public enum OpenVPNRunnerMain {
             message = try OpenVPNChannel.receiveStart(from: channel, until: deadline)
         } catch OpenVPNChannelError.closed {
             // The app is gone, or it or the helper wants no connection any more.
+            return .stopped
+        } catch OpenVPNChannelError.cut where brake.isOn {
             return .stopped
         }
         guard message.isFor(start.server, transport: start.transport, trustDigest: start.trustDigest) else { return nil }
@@ -101,7 +110,14 @@ private final class Brake: @unchecked Sendable {
     private var isFault = false
     private var connection: OpenVPNConnection?
 
-    init(channel: Int32) { self.channel = channel }
+    private let watchers: DispatchGroup
+
+    init(channel: Int32, watchers: DispatchGroup) {
+        self.channel = channel
+        self.watchers = watchers
+    }
+
+    var isOn: Bool { lock.withLock { isPulled } }
 
     /// Somebody said something that is not allowed.
     var wasFault: Bool { lock.withLock { isFault } }
@@ -129,7 +145,7 @@ private final class Brake: @unchecked Sendable {
     func detach() { lock.withLock { connection = nil } }
 
     func watchHelper(on socket: Int32, budget: RunnerStreamBudget) {
-        Thread.detachNewThread { [self] in
+        watch { [self] in
             var budget = budget
             do {
                 let command = try HelperLine.read(from: socket, budget: &budget)
@@ -142,11 +158,19 @@ private final class Brake: @unchecked Sendable {
     }
 
     func watchApp() {
-        Thread.detachNewThread { [self] in
+        watch { [self] in
             do throws(OpenVPNChannelError) {
                 try OpenVPNChannel.waitForEnd(of: channel)
                 pull()
             } catch { pull(fault: error == .malformed) }
+        }
+    }
+
+    private func watch(_ body: @escaping @Sendable () -> Void) {
+        watchers.enter()
+        Thread.detachNewThread { [watchers] in
+            body()
+            watchers.leave()
         }
     }
 }
@@ -167,8 +191,10 @@ private final class Voice {
     }
 
     func say(_ event: OpenVPNConnectionEvent) {
-        // The helper is gone or broken: nothing to connect for.
-        do { try tell(event) } catch { brake.pull() }
+        guard !brake.isOn else { return }
+        // The helper is gone or does not read. Half a frame may be out, so
+        // nothing may follow it.
+        do { try tell(event) } catch { brake.pull(fault: true) }
     }
 
     private func tell(_ event: OpenVPNConnectionEvent) throws {

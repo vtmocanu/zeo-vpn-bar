@@ -29,6 +29,30 @@ private func text(_ value: borrowing SecretBytes) -> String {
         ])
     }
 
+    /// The settings file is no proof that the import has checked them.
+    @Test func timesAndRoutesHaveTheLimitsOfTheImport() throws {
+        let times: [(OpenVPN.Timing, Bool)] = [
+            (.init(ping: 0), false), (.init(ping: 1), true), (.init(ping: 3_600), true), (.init(ping: 3_601), false),
+            (.init(pingRestart: 86_400), true), (.init(pingRestart: 86_401), false),
+            (.init(renegotiate: 604_800), true), (.init(renegotiate: 604_801), false),
+        ]
+        for (timing, works) in times {
+            var value = try start()
+            value.timing = timing
+            let lines = try? ConfigurationWriter.publicLines(value)
+            #expect((lines != nil) == works, "\(timing)")
+        }
+        for (route, works) in [("198.0.0.0/8", true), ("0.0.0.0/7", false), ("2001::/16", true), ("2000::/15", false)] {
+            for isExcluded in [false, true] {
+                var value = try start()
+                let prefix = try #require(IPPrefix(rawValue: route))
+                if isExcluded { value.excludedRoutes = [prefix] } else { value.routes = [prefix] }
+                let lines = try? ConfigurationWriter.publicLines(value)
+                #expect((lines != nil) == works, "\(route)")
+            }
+        }
+    }
+
     @Test func certificateAndKeysAreWrittenAsBlocks() throws {
         var value = try start()
         value.clientCertificate = certificate
