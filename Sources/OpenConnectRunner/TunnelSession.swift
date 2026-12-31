@@ -250,9 +250,14 @@ final class TunnelLibraryContext {
         do { try beginReconnect() } catch { control.abortProtocol() }
     }
 
-    /// The next loop starts with a reconnect that no message announces.
+    /// The next loop starts with a reconnect that no message announces. One
+    /// that the helper asked for is new and has its own rescue; after a stall
+    /// the pause was the rescue.
     func resume(after pause: AuthControl.Pause) {
-        watchdog?.armAfterRescue()
+        switch pause {
+        case .requested: watchdog?.arm()
+        case .stalled: watchdog?.armAfterRescue()
+        }
         do {
             if case .requested(let deadline) = pause { try control.send(.requestedReconnect(deadline: deadline)) }
             try beginReconnect()

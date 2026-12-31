@@ -261,7 +261,7 @@ final class BlockingValidator: ClientIdentityValidating, @unchecked Sendable {
 
 @Suite("ProfileStore: client identity validation runs off the store actor")
 struct ClientIdentityValidationIsolationTests {
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.offCooperativePool, .timeLimit(.minutes(1)))
     func otherStoreCallsCompleteWhileAValidationIsHeld() async throws {
         let base = Fixtures.makeBase()
         let files = StoreFiles(base: base)
@@ -270,11 +270,16 @@ struct ClientIdentityValidationIsolationTests {
         try await store.upsert(Fixtures.profile(id: Fixtures.idA, name: "Profile A"))
         let source = try writeSource(Data([1, 2, 3]), in: base)
 
-        let importing = Task {
+        let importing = offPoolTask {
             try await store.importClientIdentity(from: source, passphrase: fixturePassphrase()).id
         }
+        defer {
+            importing.cancel()
+            validator.release()
+        }
         while !validator.hasEntered {
-            try await Task.sleep(for: .milliseconds(10))
+            try Task.checkCancellation()
+            await pauseOffPool(milliseconds: 10)
         }
         // The validation is held; the actor still serves reads and writes.
         #expect(try await store.profiles().map(\.id.rawValue) == [Fixtures.idA])
@@ -290,7 +295,7 @@ struct ClientIdentityValidationIsolationTests {
 extension ClientIdentityValidationIsolationTests {
     /// The store's state is checked again after validation: a reload that
     /// enters recovery while a validation is held refuses the write.
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.offCooperativePool, .timeLimit(.minutes(1)))
     func aStoreThatEntersRecoveryDuringValidationWritesNothing() async throws {
         let base = Fixtures.makeBase()
         let files = StoreFiles(base: base)
@@ -298,11 +303,16 @@ extension ClientIdentityValidationIsolationTests {
         let store = try await loadedStore(files, validator: validator)
         let source = try writeSource(Data([1, 2, 3]), in: base)
 
-        let importing = Task {
+        let importing = offPoolTask {
             try await store.importClientIdentity(from: source, passphrase: fixturePassphrase()).id
         }
+        defer {
+            importing.cancel()
+            validator.release()
+        }
         while !validator.hasEntered {
-            try await Task.sleep(for: .milliseconds(10))
+            try Task.checkCancellation()
+            await pauseOffPool(milliseconds: 10)
         }
         try files.writeProfiles("{")
         try await store.load()

@@ -286,14 +286,18 @@ struct UIHarness {
     }
 }
 
-/// Polls `condition` on the main actor until it holds or the bound passes.
+/// Polls `condition` on the main actor until it holds or the bound passes. It
+/// needs no thread of Swift's shared pool, so a test can still open its gate
+/// while doubles that block hold all of them.
 @MainActor
 func eventually(timeout: Duration = .seconds(30), _ condition: () -> Bool) async -> Bool {
     let clock = ContinuousClock()
     let deadline = clock.now.advanced(by: timeout)
     while clock.now < deadline {
         if condition() { return true }
-        try? await Task.sleep(for: .milliseconds(5))
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(5)) { continuation.resume() }
+        }
     }
     return condition()
 }

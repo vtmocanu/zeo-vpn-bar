@@ -83,6 +83,7 @@ secret_types=(
     PrivilegedIPC:EngineStatusRequest
     PrivilegedIPC:EngineStopRequest
     PrivilegedIPC:EngineReconnectRequest
+    PrivilegedIPC:DNSApproveRequest
     PrivilegedIPCCodec:RequestFrameDecodeResult
     PrivilegedIPCCodec:EngineStartFrame
     CredentialStore:CredentialReadOutcome
@@ -170,6 +171,10 @@ permitted_types=(
     # Validated identifiers and value types, none secret-bearing.
     ProfileID LeaseID AttemptID RequestID OperationID ClientIdentityID ChallengePromptID
     CredentialSlotID
+    # Names one proposal of the helper: 64 hex digits, handed back with a yes.
+    DNSProposalDigest
+    # The servers a profile lists and the pins of their keys, both public.
+    ProfileGateways
     # The key of CredentialStore.candidates; containers may store it.
     CredentialItemKey
     # Only a fingerprint of a profile's servers and pins; a candidate keeps it
@@ -183,6 +188,9 @@ permitted_types=(
     UInt64
     # A left-out route: only a checked address and its length, no free text.
     IPPrefix
+    # A name the user adds to a VPN: only a checked DNS name, sent for the DNS
+    # setup, never as part of a sign-in.
+    DNSDomain
     # The settings of an OpenVPN file without its keys, and what is public in
     # its certificates.
     OpenVPNSettings OpenVPNRecord ImportedCertificate ImportedCertificateSummary

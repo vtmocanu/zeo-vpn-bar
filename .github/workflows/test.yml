@@ -10,12 +10,18 @@ name: test
 # Strangers' pull requests run this code: only `pull_request`, never
 # `pull_request_target`; a read-only token; no secret and no environment. A
 # cache saved by a pull request can be restored only by that pull request, and
-# a fork's run uses only the stack that it built itself, so that an earlier
-# commit cannot prepare the one a later commit is tested with. A release must
+# a fork's run builds the stack in every job and restores none, so that an
+# earlier commit cannot prepare the one a later commit is tested with. A release must
 # not restore any cache of this workflow.
 #
-# At most 5 macOS jobs of one account run at a time, so there are 5 of them
-# after openconnect-stack.
+# After a merge, main has often exactly the files that the pull request's run has
+# tested. already-tested then names that run and the 5 long macOS jobs are
+# skipped; see Scripts/find-tested-run.sh for when a run counts. In every other
+# case, and when anything is unclear, all jobs run. A run started by hand always
+# runs everything.
+#
+# At most 5 macOS jobs of one account run at a time, and GitHub has few Macs with
+# this Xcode, so a pull request asks for 5 and a merge of tested files for 1.
 on:
   push:
     branches: [main]
@@ -39,60 +45,67 @@ env:
   XCODE_BUILD: 27B52
 
 jobs:
-  # Builds the pinned OpenConnect stack once per cache key. The key hashes the
-  # script, the pins, the licence texts and the toolchain.
-  openconnect-stack:
+  # Never fails the run: without an answer everything runs.
+  already-tested:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Look for a run that has tested exactly these files
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          found="$(Scripts/find-tested-run.sh)"
+          if [[ "$found" =~ ^run=[1-9][0-9]*$ ]]; then echo "$found" >> "$GITHUB_OUTPUT"; fi
+      - name: Say which run this one relies on
+        if: steps.find.outputs.run != ''
+        env:
+          RUN: ${{ steps.find.outputs.run }}
+        run: |
+          line="The long macOS jobs are skipped. Run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN has tested exactly these files."
+          echo "::notice title=Already tested::$line"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
+
+  # Saves the pinned OpenConnect stack for the other runs. The key hashes the
+  # script, the pins, the licence texts and the toolchain. A pull request does
+  # without this job: there each job restores that stack, or builds it.
+  openconnect-stack:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && !github.event.repository.private)
     runs-on: xcode-27
     timeout-minutes: 60
     cache-mode: write
-    outputs:
-      key: ${{ steps.key.outputs.key }}
-      entry: ${{ steps.key.outputs.entry }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Set up
+        id: mac
         uses: ./.github/actions/set-up-mac
-      - name: Test the stack build lock
-        run: task test:openconnect-build-lock
-      - name: Compute the stack cache key
-        id: key
-        env:
-          FORK: ${{ github.event.pull_request.head.repo.fork == true }}
-        run: |
-          set -euo pipefail
-          key="$(Scripts/build-openconnect.sh --print-key)"
-          [[ "$key" =~ ^[0-9a-f]{32}$ ]]
-          entry="openconnect-stack-$key"
-          if [ "$FORK" = true ]; then entry="openconnect-stack-fork-$(uuidgen)-$key"; fi
-          printf 'key=%s\nentry=%s\n' "$key" "$entry" >> "$GITHUB_OUTPUT"
-      - name: Restore the OpenConnect stack
-        id: cache
-        if: github.event.pull_request.head.repo.fork != true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ steps.key.outputs.key }}
-          key: ${{ steps.key.outputs.entry }}
-      - name: Build the OpenConnect stack
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          Scripts/build-openconnect.sh --check-prerequisites
-          task deps:openconnect
       - name: Save the OpenConnect stack
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: steps.mac.outputs.restored != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ steps.key.outputs.key }}
-          key: ${{ steps.key.outputs.entry }}
+          path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ steps.mac.outputs.key }}
+          key: openconnect-stack-${{ steps.mac.outputs.key }}
 
-  # It needs only the OpenVPN stack and builds that itself, so it starts
-  # with openconnect-stack. If it is still running after that one, the last of
-  # the 5 jobs waits for it.
+  # Its task builds the OpenVPN stack, which no job saves.
   openvpn-runner:
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || !github.event.repository.private) && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.already-tested.result != 'success' || needs.already-tested.outputs.run == '') }}
+    needs: already-tested
     runs-on: xcode-27
     timeout-minutes: 60
     # As in unit-tests.
@@ -109,8 +122,8 @@ jobs:
         run: Scripts/run-checked-tests.py test:openvpn-runner
 
   unit-tests:
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
-    needs: openconnect-stack
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || !github.event.repository.private) && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.already-tested.result != 'success' || needs.already-tested.outputs.run == '') }}
+    needs: already-tested
     runs-on: xcode-27
     timeout-minutes: 60
     outputs:
@@ -125,39 +138,15 @@ jobs:
           persist-credentials: false
       - name: Set up
         uses: ./.github/actions/set-up-mac
-        with:
-          stack-key: ${{ needs.openconnect-stack.outputs.key }}
-          stack-entry: ${{ needs.openconnect-stack.outputs.entry }}
       - name: Build modules
         run: task build
       - name: Run unit tests
         id: tests
         run: Scripts/run-checked-tests.py test
 
-  route-slice-tests:
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
-    needs: openconnect-stack
-    runs-on: xcode-27
-    timeout-minutes: 60
-    # As in unit-tests.
-    env:
-      SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 8
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up
-        uses: ./.github/actions/set-up-mac
-        with:
-          stack-key: ${{ needs.openconnect-stack.outputs.key }}
-          stack-entry: ${{ needs.openconnect-stack.outputs.entry }}
-      - name: Run the route-slice suites with the opt-in slice compiled in
-        run: Scripts/run-checked-tests.py test:route-slice
-
   thread-sanitizer:
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
-    needs: openconnect-stack
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || !github.event.repository.private) && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.already-tested.result != 'success' || needs.already-tested.outputs.run == '') }}
+    needs: already-tested
     runs-on: xcode-27
     timeout-minutes: 60
     outputs:
@@ -169,9 +158,6 @@ jobs:
           persist-credentials: false
       - name: Set up
         uses: ./.github/actions/set-up-mac
-        with:
-          stack-key: ${{ needs.openconnect-stack.outputs.key }}
-          stack-entry: ${{ needs.openconnect-stack.outputs.entry }}
       # A red run with a ThreadSanitizer report is a data race: fix it, never retry it away.
       # Without one, diagnose readiness timeouts or sanitizer/process stalls before any retry.
       - name: Run unit tests under Thread Sanitizer
@@ -180,8 +166,8 @@ jobs:
 
   # What must compile, and what must not.
   compile-checks:
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
-    needs: openconnect-stack
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || !github.event.repository.private) && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.already-tested.result != 'success' || needs.already-tested.outputs.run == '') }}
+    needs: already-tested
     runs-on: xcode-27
     timeout-minutes: 60
     steps:
@@ -191,9 +177,6 @@ jobs:
           persist-credentials: false
       - name: Set up
         uses: ./.github/actions/set-up-mac
-        with:
-          stack-key: ${{ needs.openconnect-stack.outputs.key }}
-          stack-entry: ${{ needs.openconnect-stack.outputs.entry }}
       - name: Check that CI runs every gate step
         run: task check:ci-covers-gate
       - name: Test publication scanner controls
@@ -215,11 +198,18 @@ jobs:
       - name: Build modules and tests with the live XPC lane compiled in
         run: task build:live-xpc
 
-  app-and-lanes:
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
-    needs: openconnect-stack
+  # Two halves on one Mac, because GitHub has few of them. Every step runs also
+  # after a failed one, so that a failure hides no other; the job still fails.
+  # Measured: the app half takes 9 minutes, building the tests 7, building the
+  # stack 7 when none is saved, and Thread Sanitizer's longer test run 7.
+  app-and-route-slice:
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || !github.event.repository.private) && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.already-tested.result != 'success' || needs.already-tested.outputs.run == '') }}
+    needs: already-tested
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 45
+    # As in unit-tests.
+    env:
+      SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 8
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -227,23 +217,36 @@ jobs:
           persist-credentials: false
       - name: Set up
         uses: ./.github/actions/set-up-mac
-        with:
-          stack-key: ${{ needs.openconnect-stack.outputs.key }}
-          stack-entry: ${{ needs.openconnect-stack.outputs.entry }}
+      - name: Test the stack build lock
+        if: ${{ !cancelled() }}
+        run: Scripts/run-checked-tests.py test:openconnect-build-lock
       - name: Verify Integration build settings
-        run: task check:integration-settings
+        if: ${{ !cancelled() }}
+        run: Scripts/run-checked-tests.py check:integration-settings
       - name: Test signed verifier entitlement controls
-        run: task check:signed-verifier-controls
+        if: ${{ !cancelled() }}
+        run: Scripts/run-checked-tests.py check:signed-verifier-controls
       - name: Self-test the privileged lanes
-        run: task privileged:self-test
+        if: ${{ !cancelled() }}
+        run: Scripts/run-checked-tests.py privileged:self-test
       - name: Build unsigned universal app
-        run: task app:build
+        if: ${{ !cancelled() }}
+        run: Scripts/run-checked-tests.py app:build
       - name: Check that the lanes refuse each other's roles
-        run: task privileged:route-slice:self-test
+        if: ${{ !cancelled() }}
+        run: Scripts/run-checked-tests.py privileged:route-slice:self-test
       - name: Test bundle requirement controls
-        run: task app:verifier-controls
+        if: ${{ !cancelled() }}
+        run: Scripts/run-checked-tests.py app:verifier-controls
       - name: Verify app bundle
-        run: task app:verify
+        if: ${{ !cancelled() }}
+        run: Scripts/run-checked-tests.py app:verify
+      - name: Run the route-slice suites with the opt-in slice compiled in
+        if: ${{ !cancelled() }}
+        run: Scripts/run-checked-tests.py test:route-slice
+      - name: Show the free disk space
+        if: ${{ !cancelled() }}
+        run: df -h "$GITHUB_WORKSPACE"
 
   # The gitleaks binary is pinned by version and by the sha256 from the
   # release's checksums file, recorded here rather than fetched next to the
@@ -280,24 +283,41 @@ jobs:
         run: task scan:secrets
       - name: Self-test the dependency scan with a stub grype
         run: task test:scan-deps
+      - name: Self-test the search for an earlier run
+        run: task test:find-tested-run
+      - name: Self-test the end of a frozen test run
+        run: task test:checked-tests
 
-  # The one check to require. A failed, cancelled or skipped job fails it.
+  # The one check to require. A failed, cancelled or skipped job fails it. Only
+  # when already-tested names a run may the 5 long jobs be skipped, and in a pull
+  # request openconnect-stack is.
   gate:
     if: always() && (github.event_name == 'workflow_dispatch' || !github.event.repository.private)
-    needs: [openconnect-stack, openvpn-runner, unit-tests, route-slice-tests, thread-sanitizer, compile-checks, app-and-lanes, scans]
+    needs: [already-tested, openconnect-stack, openvpn-runner, unit-tests, thread-sanitizer, compile-checks, app-and-route-slice, scans]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
       RESULTS: ${{ toJSON(needs) }}
+      EVENT: ${{ github.event_name }}
+      TESTED_RUN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.already-tested.result == 'success' && needs.already-tested.outputs.run || '' }}
       TESTS: ${{ needs.unit-tests.outputs.tests }}
       TSAN_TESTS: ${{ needs.thread-sanitizer.outputs.tests }}
     steps:
       - name: Require every job
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
-          jq -e 'length > 0 and all(.[]; .result == "success")' <<<"$RESULTS" >/dev/null
+          skipped='[]'
+          if [[ "$EVENT" == pull_request ]]; then
+            skipped='["openconnect-stack"]'
+          elif [[ "$TESTED_RUN" =~ ^[1-9][0-9]*$ ]]; then
+            echo "These files were tested by run $TESTED_RUN."
+            skipped='["app-and-route-slice", "compile-checks", "openvpn-runner", "thread-sanitizer", "unit-tests"]'
+          fi
+          jq -e --argjson skipped "$skipped" 'del(.["already-tested"]) | length > 0
+            and all(to_entries[]; .value.result == (if .key | IN($skipped[]) then "skipped" else "success" end))' <<<"$RESULTS" >/dev/null
       # Both jobs run the whole suite, so a part that one of them lost shows here.
       - name: Compare the test counts
+        if: env.TESTED_RUN == ''
         run: |
           echo "unit tests: $TESTS, under Thread Sanitizer: $TSAN_TESTS"
           [[ "$TESTS" =~ ^[1-9][0-9]*$ && "$TESTS" = "$TSAN_TESTS" ]]

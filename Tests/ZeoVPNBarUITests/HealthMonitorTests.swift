@@ -94,6 +94,8 @@ private final class Bench {
     func rounds(_ count: Int, asleep: Bool = false) async throws {
         for _ in 0..<count {
             await settle()
+            // On a busy Mac the turns above can be too few.
+            for _ in 0..<10_000 where sleepers.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
             try #require(sleepers.count == 1)
             let (key, sleeper) = try #require(sleepers.first)
             clock.continuous += HealthMonitor.interval

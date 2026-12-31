@@ -1,13 +1,13 @@
 name: Set up a Mac job
-description: Puts the pinned task and the native build system on PATH, records the toolchain and restores the OpenConnect stack
+description: Puts the pinned task and the native build system on PATH, records the toolchain, and restores or builds the OpenConnect stack
 
-inputs:
-  stack-key:
-    description: Key of the OpenConnect stack; empty restores nothing
-    default: ''
-  stack-entry:
-    description: Name of the cache entry that holds the stack
-    default: ''
+outputs:
+  key:
+    description: Key of the OpenConnect stack
+    value: ${{ steps.key.outputs.key }}
+  restored:
+    description: true when the stack was restored and not built
+    value: ${{ steps.stack.outputs.cache-hit }}
 
 runs:
   using: composite
@@ -29,18 +29,33 @@ runs:
           echo "::error::Xcode build is '$found', expected '$XCODE_BUILD'"
           exit 1
         fi
+    - name: Compute the stack key
+      id: key
+      shell: bash
+      run: |
+        set -euo pipefail
+        key="$(Scripts/build-openconnect.sh --print-key)"
+        [[ "$key" =~ ^[0-9a-f]{32}$ ]]
+        printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
+    # Never for a fork, or when the origin is unknown: an earlier commit of it
+    # could have saved the entry.
     - name: Restore the OpenConnect stack
       id: stack
-      if: inputs.stack-key != ''
+      if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.id && github.event.pull_request.head.repo.id == github.repository_id)
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ inputs.stack-key }}
-        key: ${{ inputs.stack-entry }}
-        fail-on-cache-miss: true
+        path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ steps.key.outputs.key }}
+        key: openconnect-stack-${{ steps.key.outputs.key }}
     # GitHub also finds an entry whose name only begins with the key.
-    - name: Require exactly that entry
-      if: inputs.stack-key != '' && steps.stack.outputs.cache-hit != 'true'
+    - name: Accept only exactly that entry
+      if: steps.stack.outputs.cache-matched-key != '' && steps.stack.outputs.cache-hit != 'true'
       shell: bash
       run: |
         echo "::error::The restored OpenConnect stack is not the one this run asked for"
         exit 1
+    - name: Build the OpenConnect stack
+      if: steps.stack.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        Scripts/build-openconnect.sh --check-prerequisites
+        task deps:openconnect

@@ -40,6 +40,7 @@ This Development build omits `ZEOVPN_LIVE_XPC`, so it cannot register the daemon
 SwiftPM remains the reusable-module and unit-test path. The tests link the OpenConnect stack and one module needs its headers, so build or reuse it first, with the pinned tools on `PATH` as above:
 
 ```bash
+export PATH="$PWD/Scripts/native-swift:$PATH"
 task deps:openconnect
 swift build
 swift test

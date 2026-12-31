@@ -267,9 +267,18 @@ func rootRouteSliceSilentVPN(_ lane: RootRouteSliceMulti, cancellation: LaneCanc
         guard let launch = participant.launch, let agent = participant.agent, let gateway = participant.gateway else { throw RouteSliceMultiFailure.setup }
         func requireSame() throws {
             guard !cancellation.isRequested else { throw RootRunFailure.interrupted }
-            guard lane.environment.processes.recordedExit(launch.pid) == nil,
-                  lane.environment.processes.inspect(launch.pid)?.executablePath == launch.path,
-                  if_nametoindex(tunnel) == index, participant.relay?.hasFailed == false, participant.relay?.terminalProgress == nil else {
+            // Each condition by name: one look decides, and the report says which.
+            let relay = participant.relay
+            let broken = [
+                (lane.environment.processes.recordedExit(launch.pid) != nil, "program-ended"),
+                (lane.environment.processes.inspect(launch.pid)?.executablePath != launch.path, "program-gone-or-another"),
+                (if_nametoindex(tunnel) != index, "interface-gone-or-another"),
+                (relay?.hasFailed != false, "relay-failed"),
+                (relay?.terminalProgress != nil, "relay-ended"),
+            ].filter(\.0).map(\.1)
+            guard broken.isEmpty else {
+                report(test.name, "measured", "vpn-lost-" + broken.joined(separator: "-and-"))
+                report(test.name, "measured", "relay-" + (relay?.stateLabel ?? "none") + ",runtime-" + (relay?.runtimeFailureCause ?? "none"))
                 throw test.end(.caseFailed, "vpn-did-not-stay")
             }
             guard LaterLocalNetwork.tunnelRoutes(try RootRouteSliceEvidence.routes(), tunnel: index) == ranges else {

@@ -43,6 +43,26 @@ struct OffCooperativePool: SuiteTrait, TestTrait, TestScoping {
     }
 }
 
+/// A pause that needs no thread of the pool. `Task.sleep` resumes through the
+/// pool, also in a task that prefers another executor, so it does not return
+/// while doubles that block hold every pool thread.
+func pauseOffPool(milliseconds: Int) async {
+    await withCheckedContinuation { continuation in
+        pauseQueue.asyncAfter(deadline: .now() + .milliseconds(milliseconds)) { continuation.resume() }
+    }
+}
+
+/// A task of its own that also runs apart from the pool. A plain `Task` does not
+/// take over the executor that its creator prefers.
+func offPoolTask<Success: Sendable>(
+    _ operation: sending @escaping () async throws -> Success
+) -> Task<Success, any Error> {
+    guard #available(macOS 15.0, *) else { return Task(operation: operation) }
+    return Task(executorPreference: DedicatedThreadExecutor.shared, operation: operation)
+}
+
+private let pauseQueue = DispatchQueue(label: "zeovpn-test-pause")
+
 extension Trait where Self == OffCooperativePool {
     /// See ``OffCooperativePool``.
     static var offCooperativePool: Self { Self() }
