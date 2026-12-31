@@ -20,7 +20,7 @@ struct SetupView: View {
                         .font(.largeTitle.bold())
                         .accessibilityAddTraits(.isHeader)
                     Text(verbatim: SetupDisplay.introduction)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(StatusColor.quiet)
                 }
                 SetupStepCard(step: display.helper) {
                     HelperControls(model: model, actions: display.helperActions)
@@ -31,7 +31,7 @@ struct SetupView: View {
                         choices
                         Text(verbatim: SetupDisplay.storage)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(StatusColor.quiet)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -69,7 +69,7 @@ struct SetupStepCard<Content: View>: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text(verbatim: step.title)
                         .font(.headline)
-                        .foregroundStyle(step.state == .current || step.state == .done ? .primary : .secondary)
+                        .foregroundStyle(step.state == .current || step.state == .done ? Color.primary : StatusColor.quiet)
                     Spacer(minLength: 12)
                     if step.state == .done {
                         Text(step.number == 1 ? "Ready" : "Done")
@@ -81,7 +81,7 @@ struct SetupStepCard<Content: View>: View {
                 .accessibilityLabel(Text(verbatim: step.accessibilityLabel))
                 .accessibilityAddTraits(.isHeader)
                 Text(verbatim: step.text)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StatusColor.quiet)
                     .fixedSize(horizontal: false, vertical: true)
                 content
             }
@@ -108,7 +108,7 @@ struct SetupStepCard<Content: View>: View {
             switch step.state {
             case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(StatusColor.good)
             case .current: Image(systemName: "\(step.number).circle.fill").foregroundStyle(StatusColor.working)
-            case .upcoming, .unavailable: Image(systemName: "\(step.number).circle").foregroundStyle(.secondary)
+            case .upcoming, .unavailable: Image(systemName: "\(step.number).circle").foregroundStyle(StatusColor.quiet)
             }
         }
         .font(.title)
@@ -127,7 +127,7 @@ struct SetupChoiceButton: View {
                     .fontWeight(.semibold)
                 Text(verbatim: text)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StatusColor.quiet)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .multilineTextAlignment(.leading)

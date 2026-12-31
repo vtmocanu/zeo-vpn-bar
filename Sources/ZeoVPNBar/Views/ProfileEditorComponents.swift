@@ -44,7 +44,7 @@ struct EditorNote: View {
     var body: some View {
         Text(verbatim: text)
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(StatusColor.quiet)
             .fixedSize(horizontal: false, vertical: true)
     }
 }

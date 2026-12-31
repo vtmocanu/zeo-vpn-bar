@@ -4,7 +4,7 @@ import VPNCore
 extension StatusCardDisplay.Tone {
     var color: Color {
         switch self {
-        case .neutral: return .secondary
+        case .neutral: return StatusColor.quiet
         case .working: return StatusColor.working
         case .needsUser: return StatusColor.warning
         case .good: return StatusColor.good
@@ -91,7 +91,7 @@ struct StatusCardView<RetryTitle: View, Content: View>: View {
 
     private func color(_ kind: StatusCardDisplay.Notice.Kind) -> Color {
         switch kind {
-        case .note: return .secondary
+        case .note: return StatusColor.quiet
         case .warning: return StatusColor.warning
         case .error: return StatusColor.bad
         }

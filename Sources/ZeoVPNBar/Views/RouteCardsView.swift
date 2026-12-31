@@ -33,7 +33,7 @@ struct RouteCardView: View {
                 if let summary = card.summary {
                     Text(verbatim: summary)
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(StatusColor.quiet)
                 }
             }
             if let problem = card.problem { Text(verbatim: problem).foregroundStyle(StatusColor.bad) }
@@ -61,7 +61,7 @@ struct RouteCardView: View {
         ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
             Text(verbatim: note)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(StatusColor.quiet)
         }
     }
 }

@@ -92,11 +92,11 @@ struct ProfileDetailView: View {
                     .disabled(model.profileEditingBlock != nil || model.renaming.contains(profile.id))
             }
             Text(verbatim: ProfileSummary.text(profile))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(StatusColor.quiet)
                 .fixedSize(horizontal: false, vertical: true)
             if let block = model.profileEditingBlock {
                 Text(verbatim: block.text)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(StatusColor.quiet)
             }
         }
     }
@@ -149,7 +149,7 @@ struct PopupSwitch: View {
             .accessibilityHint(Self.note)
             Text(verbatim: Self.note)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(StatusColor.quiet)
                 .accessibilityHidden(true)
             if let failure {
                 Text(verbatim: SettingsDisplay.saveProblem(failure))
@@ -211,7 +211,7 @@ struct LeaseCleanupSection: View {
                 Text(verbatim: lines.headline)
                 ForEach(Array(lines.details.enumerated()), id: \.offset) { _, detail in
                     Text(verbatim: detail)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(StatusColor.quiet)
                 }
                 Button("Retry Cleanup") { Task { await model.retryCleanup(profileID) } }
             }
@@ -238,7 +238,7 @@ struct CredentialsSection: View {
                     HStack(alignment: .firstTextBaseline) {
                         Text(verbatim: DisplayText.sanitize(slot.label))
                         Text(verbatim: display.text)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(StatusColor.quiet)
                         Spacer(minLength: 0)
                         if display.offersForget {
                             Button(display.forgetTitle) {

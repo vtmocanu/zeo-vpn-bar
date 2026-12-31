@@ -7,9 +7,11 @@ import Testing
 @Suite("Colours of texts")
 @MainActor
 struct StatusColorTests {
-    @Test("every status colour keeps 4.5 to 1 on a window's background", arguments: [NSAppearance.Name.aqua, .darkAqua])
+    @Test("every status colour keeps 4.5 to 1 on a window's background", arguments: [
+        NSAppearance.Name.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua,
+    ])
     func contrast(appearance: NSAppearance.Name) throws {
-        for color in [StatusColor.good, StatusColor.warning, StatusColor.bad, StatusColor.working] {
+        for color in [StatusColor.good, StatusColor.warning, StatusColor.bad, StatusColor.working, StatusColor.quiet] {
             #expect(try Self.ratio(NSColor(color), .windowBackgroundColor, appearance) >= 4.5)
         }
     }
