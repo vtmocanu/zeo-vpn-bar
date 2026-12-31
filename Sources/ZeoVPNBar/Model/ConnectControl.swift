@@ -228,7 +228,7 @@ enum RuntimeText {
         case .ipChangedOnReconnect: return "the VPN's network settings changed on reconnect"
         case .sessionRejected: return "the gateway ended the session; sign in again"
         case .invalidAuthResult: return "the sign-in result could not be used"
-        case .importUnusable: return "the imported settings or keys are missing or damaged, or a new file was imported in the meantime"
+        case .importUnusable: return "the imported settings or keys could not be used"
         case .keychainLocked: return "the Keychain is locked"
         case .keyPassphrase: return "the passphrase does not open the private key"
         case .helperTooOld: return "the installed helper cannot run this kind of VPN; update it"
