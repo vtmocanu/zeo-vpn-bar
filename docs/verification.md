@@ -822,15 +822,15 @@ gateways and checks one part, each in at most three minutes:
 
 | Part | What it checks |
 | --- | --- |
-| `cards` | Connect, Disconnect, Enter, Submit, Cancel, a server's question, a wrong pin with Try again, and Delete, each in the card, the sidebar and the popover |
+| `cards` | Connect and Disconnect, with the state in the card and the sidebar and the switch in the popover; in the card also Enter, Submit, Cancel, a server's question, a wrong pin with Try again, and Delete |
 | `reconnect` | A lost gateway that comes back, the three ways to cancel a retry, Connect during a pause, and giving up after five tries. The pauses are asked for as in the app but pass at once |
 | `many` | 16 VPNs in the popover, Tab, ⌘O, the smallest window, and ⌘Q with a VPN on |
 | `icon` | The icon's text and width with up to five VPNs, without letters, and after a failure |
 | `light`, `dark` | Pictures of the popover, the pages, the check form and the editor, and a certificate import without the system's dialog |
 | `setup` | Pictures of the setup page |
 
-Pictures go to FOLDER, which must be private; a person judges them. It ends with
-the exit statuses above. ⌘Q on the stand-in only says that the app would quit.
+Pictures go to FOLDER, which must be private; a person judges them. A missing one is
+`blocked`, and the part does not pass. It ends with the exit statuses above. ⌘Q on the stand-in only says that the app would quit.
 
 `--key-approval-check [FOLDER]` is for the two questions about a server's key (PRD #118).
 Its stand-in has one invented profile and an invented server, whose certificate the check

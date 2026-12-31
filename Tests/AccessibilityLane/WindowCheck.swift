@@ -30,11 +30,13 @@ final class WindowCheck {
     private let host: SignInChild
     private let popover: PopoverDriver
     private let part: Part
+    private let wantsPictures: Bool
+    private var missingPictures = 0
     private var names: [String] { part.scene.names }
     private var told = 0
 
-    init(_ c: LiveContext, host: SignInChild, part: Part) {
-        (self.c, self.host, self.part) = (c, host, part)
+    init(_ c: LiveContext, host: SignInChild, part: Part, wantsPictures: Bool) {
+        (self.c, self.host, self.part, self.wantsPictures) = (c, host, part, wantsPictures)
         popover = PopoverDriver(c: c)
     }
 
@@ -54,7 +56,9 @@ final class WindowCheck {
         case .icon: icon
         case .light, .dark: pictures
         case .setup: setup
-        })
+        }) + [LiveStep(id: "all-pictures-taken", seconds: 5) { [self] in
+            guard missingPictures == 0 else { throw LiveStop.blocked("a-picture-is-missing") }
+        }]
     }
 
     // MARK: The stand-in
@@ -156,15 +160,23 @@ final class WindowCheck {
         try popover.close()
     }
 
-    /// A picture for a person to judge; without one the check goes on.
+    /// A picture for a person to judge. Without one the check goes on, and the
+    /// part does not pass at the end.
     private func picture(_ name: StaticString, _ take: () throws -> Void) throws {
-        do { try take(); axReport("screenshot-\(name)", "pass", "ok") } catch LiveStop.blocked(let reason) { axReport("screenshot-\(name)", "blocked", "\(reason)") }
+        guard wantsPictures else { return }
+        do { try take(); axReport("screenshot-\(name)", "pass", "ok") } catch LiveStop.blocked(let reason) {
+            missingPictures += 1
+            axReport("screenshot-\(name)", "blocked", "\(reason)")
+        }
     }
 
     private func pictureOfWindow(_ name: StaticString) throws {
         // The page moves for a moment after a change.
         Thread.sleep(forTimeInterval: 0.4)
-        try picture(name) { try c.mainWindow().map { try c.capture(window: $0, as: name) } }
+        try picture(name) {
+            guard let window = try c.mainWindow() else { throw LiveStop.blocked("window-not-there") }
+            try c.capture(window: window, as: name)
+        }
     }
 
     private func pictureOfPopover(_ name: StaticString) throws { try picture(name) { try c.capture(window: popover.open(), as: name) } }
@@ -176,6 +188,12 @@ final class WindowCheck {
     private func sheet(having button: String) throws -> AXUIElement? {
         guard let window = try c.mainWindow() else { return nil }
         return try c.descendants(window).first { try c.identity($0, kAXRoleAttribute) == kAXSheetRole && c.find(kAXButtonRole, button, in: $0) != nil }
+    }
+
+    /// Return answers whatever has the keyboard, so that is looked at right before.
+    private func returnKey(if isExpected: Bool) throws {
+        guard isExpected else { throw LiveStop.blocked("keyboard-is-elsewhere") }
+        try c.key(Self.returnKey)
     }
 
     // MARK: cards
@@ -229,9 +247,10 @@ final class WindowCheck {
                 try pressCard("Connect", "connect-missing")
                 try waitCard("Server asks a question", "no-question-in-the-card")
                 try pictureOfWindow("card-question")
-                try c.type("123456", into: field(Self.codeLabel, "code-field-missing"), "code-field-not-focusable")
+                let code = try field(Self.codeLabel, "code-field-missing")
+                try c.type("123456", into: code, "code-field-not-focusable")
                 // Return is never an answer to the server.
-                try c.key(Self.returnKey)
+                try returnKey(if: c.value(code, kAXFocusedAttribute) as? Bool == true)
                 Thread.sleep(forTimeInterval: 0.6)
                 guard host.said("answer").isEmpty else { throw LiveStop.failed("return-sent-the-answer") }
                 try pressCard("Submit", "submit-missing")
@@ -276,9 +295,10 @@ final class WindowCheck {
                     return now != nil && now == place ? true : nil
                 }
                 try pictureOfWindow("delete-question")
-                guard let confirm = try c.find(kAXButtonRole, "Delete Profile", in: question), let frame = c.frame(confirm) else { throw LiveStop.blocked("delete-button-unreadable") }
-                let centre = CGPoint(x: frame.midX, y: frame.midY)
-                try c.click(at: centre) { c.isInside(at: centre, confirm) }
+                guard let confirm = try c.find(kAXButtonRole, "Delete Profile", in: question) else { throw LiveStop.blocked("delete-button-unreadable") }
+                // The question closes under the press, which can then answer
+                // with an error although it worked; the list below decides.
+                do { try c.press(confirm, "delete-not-pressable") } catch LiveStop.failed {}
                 _ = try c.clock.wait(6, "vpn-stayed-in-the-list") { try asked() == nil && rows(wrongPin).isEmpty ? true : nil }
                 Thread.sleep(forTimeInterval: 0.5)
                 guard try card() == nil else { throw LiveStop.failed("another-vpn-got-selected") }
@@ -476,7 +496,7 @@ final class WindowCheck {
                 _ = try c.clock.wait(3, "quit-question-stayed") { try asksToQuit() ? nil : true }
                 guard host.said("quit").isEmpty, try c.status().profiles.first?.state == "connected" else { throw LiveStop.failed("escape-was-taken-as-quit") }
                 try askToQuit()
-                try c.key(Self.returnKey)
+                try returnKey(if: asksToQuit())
                 _ = try c.clock.wait(5, "return-did-not-quit") { host.said("quit").isEmpty ? nil : true }
                 Thread.sleep(forTimeInterval: 0.3)
                 guard host.said("quit").count == 1 else { throw LiveStop.failed("quit-more-than-once") }
@@ -614,7 +634,7 @@ final class WindowCheck {
             return focused
         }
         try c.type("not-a-secret", into: entry, "passphrase-not-focusable")
-        try c.key(Self.returnKey)
+        try returnKey(if: c.value(entry, kAXFocusedAttribute) as? Bool == true)
         _ = try c.clock.wait(6, "certificate-not-imported") { try c.descendants(open()).contains { c.names($0).contains("Alex Example") } ? true : nil }
         guard try c.find(kAXButtonRole, "Replace client certificate", in: open()) != nil else { throw LiveStop.failed("certificate-not-in-the-card") }
         try pictureOfWindow(name(("editor-certificate-light", "editor-certificate-dark")))
@@ -654,7 +674,7 @@ extension LiveCheck {
             let target = LiveTarget(pid: host.process.processIdentifier, bundle: folder.url, tool: lane, toolPrefix: ["--rehearsal-tool", folder.url.path],
                                     control: folder.control, store: folder.store)
             let c = LiveContext(target, evidence: evidence, clock: clock, cleanUp: cleanUp)
-            let check = WindowCheck(c, host: host, part: part)
+            let check = WindowCheck(c, host: host, part: part, wantsPictures: evidence != nil)
             cleanUp.add("popover-left-open") { try check.closePopover() }
             let report: LiveRunner.Report = { axReport("\($0)", $1, $2) }
             return finish(LiveRunner.run(check.steps, clock: clock, cleanUp: cleanUp, secondsEach: cleanUpSecondsEach, notPassed: c.saveTree, report: report),
