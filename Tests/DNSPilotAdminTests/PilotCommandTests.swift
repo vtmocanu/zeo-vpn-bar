@@ -56,7 +56,8 @@ private final class Sandbox {
         let pin = try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "="))
         let subject = try #require(DNSPilotSubject(profileID: id, endpoint: endpoint, serverPin: pin, servers: [IPAddressLiteral(rawValue: "198.51.100.53")!],
                                                    domains: [DNSDomain(rawValue: "corp.example")!]))
-        let one = try #require(DNSApproval.Yes(subject, gateways: #require(ProfileGateways(endpoints: [endpoint], keys: [pin])), approvedAt: now))
+        let gateways = try #require(ProfileGateways(endpoints: [endpoint], keys: [pin]))
+        let one = try #require(DNSApproval.Yes(subject, gateways: gateways, approvedAt: now))
         let record = try #require(DNSApproval(uid: uid, profileID: id, decidedAt: now, decision: yes ? .approved([one]) : .takenBack))
         _ = mkdir(root + "/dns-approvals", 0o700)
         let path = root + "/dns-approvals/" + DNSApproval.fileName(uid: uid, profileID: id)

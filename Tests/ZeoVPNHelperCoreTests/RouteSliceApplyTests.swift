@@ -2007,7 +2007,24 @@ struct RouteSliceScopedDNSTests {
         }
     }
 
-    @Test("one name that waits is listed first, then those another VPN has, also when the list is longer than the wire allows")
+    @Test("a full list still names everything that this connection asked for; only names that the approval alone has are cut off")
+    func askedNamesAreListedFirst() throws {
+        func names(_ count: Int, _ label: String) -> [DNSDomain] { (0..<count).map { DNSDomain(rawValue: "\(label)\($0).test")! } }
+        let limit = EngineNetworkReport.maximumDNSDomains
+        let gateway = names(4, "g"), held = names(8, "h"), waiting = names(8, "w"), removed = names(limit, "r")
+        let metadata = try routedMetadata(split: gateway.map(\.rawValue))
+        let routes = RouteSlicePlan.Plan(outcome: .planned, tunnelRoutes: [], protections: [], reusedHostRoutes: [], skipped: [],
+                                         dnsServersNotApplied: 0, dnsDomainsNotApplied: 0)
+        let report = try #require(EngineSupervisor.networkReport(
+            RouteSliceApplier.Report(plan: routes, installed: [], foreignRoutes: []), failure: nil, metadata: metadata, retained: 0,
+            addedDomains: held + waiting, unapprovedDomains: waiting, heldDomains: removed + gateway + held))
+        let listed = report.dnsSkippedDomains.map(\.domain)
+        #expect(listed.count == limit && listed.first == waiting.first)
+        #expect(Set(gateway + held + waiting).isSubset(of: listed))
+        #expect(listed.last.map(removed.contains) == true)
+    }
+
+    @Test("one name that waits is listed first, then what the gateway sent, then what only the approval has, also when the list is longer than the wire allows")
     func heldNamesReported() throws {
         let metadata = try routedMetadata(split: ["corp.test", "printer.local"])
         func names(_ count: Int, _ label: String) -> [DNSDomain] { (0..<count).map { DNSDomain(rawValue: "\(label)\($0).test")! } }
@@ -2018,7 +2035,8 @@ struct RouteSliceScopedDNSTests {
             let report = try #require(EngineSupervisor.networkReport(applied, failure: nil, metadata: metadata, retained: 0,
                                                                      unapprovedDomains: names(waiting, "w"), heldDomains: names(held, "h")))
             #expect(report.dnsSkippedDomains.first?.reason == .notApproved)
-            #expect(report.dnsSkippedDomains.dropFirst().prefix(held).allSatisfy { $0.reason == .heldByOtherVPN })
+            #expect(report.dnsSkippedDomains.dropFirst().first?.domain.rawValue == "printer.local")
+            #expect(report.dnsSkippedDomains.dropFirst(2).prefix(held).allSatisfy { $0.reason == .heldByOtherVPN })
             #expect(report.dnsSkippedDomains.count == min(held + 1 + waiting, EngineNetworkReport.maximumDNSDomains))
         }
     }

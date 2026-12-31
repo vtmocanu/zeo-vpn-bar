@@ -216,7 +216,8 @@ struct DNSPilotGrantTests {
         }
         func approved(_ own: [DNSDomain]) throws -> DNSApproval.Decision {
             let subject = try #require(wanted(own).pilotSubject)
-            return .approved([try #require(DNSApproval.Yes(subject, gateways: #require(ProfileGateways(endpoints: [subject.endpoint], keys: [subject.serverPin])), approvedAt: now))])
+            let gateways = try #require(ProfileGateways(endpoints: [subject.endpoint], keys: [subject.serverPin]))
+            return .approved([try #require(DNSApproval.Yes(subject, gateways: gateways, approvedAt: now))])
         }
         let grant = PilotGrantRead.active(try grant())
         // Without an end, and only for the user it is for.

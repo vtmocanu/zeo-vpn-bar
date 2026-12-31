@@ -18,8 +18,9 @@ private let pin = ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", cou
 private func subject(_ id: ProfileID = profile, host: String = "vpn.example.com", server: String = "198.51.100.53", domains: [String] = ["corp.example"],
                      own: [String] = [], extra: [String] = []) throws -> DNSPilotSubject {
     func names(_ texts: [String]) throws -> [DNSDomain] { try texts.map { try #require(DNSDomain(rawValue: $0)) } }
+    let address = try #require(IPAddressLiteral(rawValue: server))
     return try #require(DNSPilotSubject(profileID: id, endpoint: try VPNEndpoint(host: host, port: 443), serverPin: pin,
-                                        servers: [try #require(IPAddressLiteral(rawValue: server))], domains: names(domains),
+                                        servers: [address], domains: names(domains),
                                         profileDomains: names(own), extraDomains: names(extra)))
 }
 
