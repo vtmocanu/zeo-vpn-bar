@@ -47,6 +47,7 @@ public enum RuntimeFailureCause: Equatable, Sendable {
     case interfaceUnavailable
     case identityUnavailable
     case identityFileFailed
+    case certificatePassphrase
     case launchFailed
     case engineCrashed
     case engineExited
@@ -73,6 +74,7 @@ public enum RuntimeFailureCause: Equatable, Sendable {
         case .interfaceUnavailable: self = .interfaceUnavailable
         case .identityUnavailable: self = .identityUnavailable
         case .identityFileFailed: self = .identityFileFailed
+        case .certificatePassphrase: self = .certificatePassphrase
         case .launchFailed: self = .launchFailed
         case .engineCrashed: self = .engineCrashed
         case .engineExited: self = .engineExited

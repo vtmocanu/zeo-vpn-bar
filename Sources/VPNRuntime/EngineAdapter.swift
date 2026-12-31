@@ -15,6 +15,9 @@ public enum EngineFailureReason: String, CaseIterable, Sendable {
     case interfaceUnavailable
     case identityUnavailable
     case identityFileFailed
+    /// The passphrase does not open the client certificate. Raised by the app
+    /// only; no sign-in was sent.
+    case certificatePassphrase
     case launchFailed
     case engineCrashed
     case engineExited

@@ -46,6 +46,7 @@ struct AuthPipelineTests {
 
     @Test(arguments: [
         (AuthFailureCode.authenticationRejected, EngineEventKind.authenticationRejected),
+        (.certificatePassphrase, .failed(.certificatePassphrase)),
         (.pinMismatch, .failed(.pinMismatch)), (.samlRequired, .failed(.samlRequired)),
         (.unsupportedForm, .failed(.unsupportedForm)), (.gatewayUnreachable, .failed(.gatewayUnreachable)),
         (.gatewayRouteUnusable, .failed(.gatewayRouteUnusable)), (.engineExited, .failed(.engineExited)),

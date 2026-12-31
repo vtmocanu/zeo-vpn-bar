@@ -21,7 +21,7 @@ struct RunnerProtocolContractTests {
         #expect(EngineRunnerProtocolContract.socketDescriptor == 3)
         #expect(EngineRunnerProtocolContract.tunnelDescriptor == 4)
         #expect(EngineRunnerProtocolContract.identityDescriptor == 5)
-        #expect(AuthFailureCode.allCases.count == 8)
+        #expect(AuthFailureCode.allCases.count == 9)
         #expect(TunnelExitCode.allCases.count == 8)
     }
 

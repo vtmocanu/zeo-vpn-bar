@@ -50,6 +50,8 @@ import VPNCore
 /// Why an auth runner attempt failed.
 public enum AuthFailureCode: String, CaseIterable, Sendable {
     case authenticationRejected
+    /// The passphrase does not open the client certificate's file.
+    case certificatePassphrase
     case pinMismatch
     case samlRequired
     case unsupportedForm

@@ -218,6 +218,7 @@ enum RuntimeText {
         case .interfaceUnavailable: return "no tunnel interface was available"
         case .identityUnavailable: return "no engine identity was available"
         case .identityFileFailed: return "the client certificate could not be used"
+        case .certificatePassphrase: return "the passphrase does not open the client certificate"
         case .launchFailed: return "the engine could not be started"
         case .engineCrashed: return "the engine stopped unexpectedly"
         case .engineExited: return "the engine exited"

@@ -332,6 +332,7 @@ extension AppModel {
         case .interfaceUnavailable: return "interfaceUnavailable"
         case .identityUnavailable: return "identityUnavailable"
         case .identityFileFailed: return "identityFileFailed"
+        case .certificatePassphrase: return "certificatePassphrase"
         case .launchFailed: return "launchFailed"
         case .engineCrashed: return "engineCrashed"
         case .engineExited: return "engineExited"
