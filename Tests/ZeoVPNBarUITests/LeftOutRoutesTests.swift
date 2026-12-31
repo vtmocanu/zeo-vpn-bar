@@ -122,7 +122,7 @@ struct LeftOutRoutesTests {
         let idle = LeftOutRoutesDisplay.applies(whileConnected: false, isAvailable: true)
         let connected = LeftOutRoutesDisplay.applies(whileConnected: true, isAvailable: true)
         #expect(idle == "Changes apply the next time this VPN connects.")
-        #expect(connected == "Changes apply the next time this VPN connects. Disconnect and connect again to apply them now.")
+        #expect(connected == "Changes apply the next time this VPN connects. To apply them now, save, then disconnect and connect again.")
         #expect(LeftOutRoutesDisplay.applies(whileConnected: true, isAvailable: false) == nil)
     }
 

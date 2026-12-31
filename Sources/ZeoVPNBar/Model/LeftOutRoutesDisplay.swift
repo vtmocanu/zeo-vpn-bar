@@ -62,8 +62,8 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
         + "The VPN's server decides what it lets through. A route to one of the VPN's DNS servers can make names work that you already approved."
 
     /// Says where the traffic goes, not that local devices can be reached.
-    static let localNetworks = "A local network with the same addresses can take a route from this VPN, also while it is connected. "
-        + "That traffic then stays outside the VPN, and Zeo puts the route back when the network is gone."
+    static let localNetworks = "A private local network of ordinary size with the same addresses can take a route from this VPN, also while it is connected. "
+        + "That traffic may then go outside the VPN. Zeo tries to put the route back when the network is gone."
 
     static let everything = "Everything through this VPN"
     static let everythingPlanned = "Planned, not available yet."
@@ -71,7 +71,7 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
     /// When a change counts. Nil in a build where routes have no effect.
     static func applies(whileConnected: Bool, isAvailable: Bool = Self.isAvailable) -> String? {
         guard isAvailable else { return nil }
-        return whileConnected ? "Changes apply the next time this VPN connects. Disconnect and connect again to apply them now."
+        return whileConnected ? "Changes apply the next time this VPN connects. To apply them now, save, then disconnect and connect again."
             : "Changes apply the next time this VPN connects."
     }
 
