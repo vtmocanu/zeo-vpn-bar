@@ -506,10 +506,7 @@ import VPNCore
         try await store.deleteProfile(id: id, cleanupSteps: [])
         try await store.removeCleanupEntry(profileID: id)
         let keys = rig.keychain.itemCount
-        let newer = #"{"profiles":[{"backend":"openVPN","backendExtension":null,"displayName":"Work VPN","#
-            + #""endpoints":[{"host":"a.example.com","port":1194}],"id":"\#(id.rawValue)","#
-            + #""networkPolicyExtension":{"payload":{},"schemaVersion":99}}],"schemaVersion":1}"#
-        try Data(newer.utf8).write(to: isInBackup ? rig.paths.profilesBackupFile : rig.paths.profilesFile)
+        try Data(Self.newerProfiles([id]).utf8).write(to: isInBackup ? rig.paths.profilesBackupFile : rig.paths.profilesFile)
         // As it runs, and after a start that reads the file.
         try await openVPN.removeLeftovers()
         let next = try await rig.start()
@@ -517,6 +514,49 @@ import VPNCore
         try await next.openVPN.removeLeftovers()
         #expect(rig.settingsFiles == [id.rawValue])
         #expect(keys > 0 && rig.keychain.itemCount == keys)
+    }
+
+    /// The import window was open while a newer Zeo saved the profile.
+    @Test func aProfileSavedByANewerVersionMeanwhileIsNotImportedAgain() async throws {
+        let rig = try Rig()
+        let (_, openVPN) = try await rig.start()
+        let id = try await openVPN.add(imported("a.example.com"), name: "Work VPN").id
+        let settings = try Data(contentsOf: rig.paths.openVPNFile(id)), accounts = rig.keychain.storedAccounts
+        try Data(Self.newerProfiles([id]).utf8).write(to: rig.paths.profilesFile)
+        await #expect(throws: OpenVPNProfiles.Failure.notSaved) { try await openVPN.replace(id, with: imported("b.example.com", key: "second")) }
+        #expect(try Data(contentsOf: rig.paths.openVPNFile(id)) == settings)
+        #expect(rig.keychain.storedAccounts == accounts)
+    }
+
+    /// Another copy puts two deleted profiles back while the first one's keys
+    /// are being removed: those are gone, everything else stays.
+    @Test(arguments: [true, false])
+    func aProfilePutBackDuringTheCleanUpKeepsItsParts(isInBackup: Bool) async throws {
+        let rig = try Rig()
+        let (store, openVPN) = try await rig.start()
+        var ids: [ProfileID] = []
+        for name in ["Work VPN", "Other VPN"] { ids.append(try await openVPN.add(imported("a.example.com"), name: name).id) }
+        for id in ids {
+            try await store.deleteProfile(id: id, cleanupSteps: [])
+            try await store.removeCleanupEntry(profileID: id)
+        }
+        // The last deletion's backup still has the second one.
+        try Data(contentsOf: rig.paths.profilesFile).write(to: rig.paths.profilesBackupFile)
+        let keys = rig.keychain.itemCount
+        let file = isInBackup ? rig.paths.profilesBackupFile : rig.paths.profilesFile, newer = Data(Self.newerProfiles(ids).utf8)
+        rig.keychain.setBeforeNext(.delete) { try? newer.write(to: file) }
+        try await openVPN.removeLeftovers()
+        #expect(Set(rig.settingsFiles) == Set(ids.map(\.rawValue)))
+        #expect(keys > 0 && rig.keychain.itemCount == keys / 2)
+    }
+
+    private static func newerProfiles(_ ids: [ProfileID]) -> String {
+        let profiles = ids.map { id in
+            #"{"backend":"openVPN","backendExtension":null,"displayName":"\#(id.rawValue.prefix(8))","#
+                + #""endpoints":[{"host":"a.example.com","port":1194}],"id":"\#(id.rawValue)","#
+                + #""networkPolicyExtension":{"payload":{},"schemaVersion":99}}"#
+        }
+        return #"{"profiles":["# + profiles.joined(separator: ",") + #"],"schemaVersion":1}"#
     }
 
     @Test func nothingIsRemovedWithoutAProfileFile() async throws {

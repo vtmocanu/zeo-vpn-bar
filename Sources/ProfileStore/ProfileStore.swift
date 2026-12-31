@@ -420,12 +420,15 @@ public actor ProfileStore {
 
     /// The backup's profiles, also those of a newer version, or nil when it
     /// cannot be read. Without a backup there are none.
-    func backupProfileIDs() -> Set<ProfileID>? {
-        switch try? POSIXFile.read(at: paths.profilesBackupFile, cap: ProfileStoreLimits.maximumProfilesFileBytes) {
+    func backupProfileIDs() -> Set<ProfileID>? { profileIDs(in: paths.profilesBackupFile) }
+
+    /// The same for either file, as it is now.
+    func profileIDs(in file: URL) -> Set<ProfileID>? {
+        switch try? POSIXFile.read(at: file, cap: ProfileStoreLimits.maximumProfilesFileBytes) {
         case .missing?: return []
         case .data(let data)?:
-            guard case .success(let backup) = ProfilesCodec.decodeStrict(data) else { return nil }
-            return backup.ids
+            guard case .success(let stored) = ProfilesCodec.decodeStrict(data) else { return nil }
+            return stored.ids
         case .oversize?, .notRegularFile?, nil: return nil
         }
     }

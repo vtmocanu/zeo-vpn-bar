@@ -217,11 +217,14 @@ extension ProfileStore {
 
     /// Writes the settings of a profile in one step and reads them back. After
     /// an error, ``openVPNRecord(for:)`` tells which ones are in the file.
+    /// Those of a stored profile are replaced only while the profile file is the
+    /// one in memory: another copy may have saved the profile in a newer form.
     public func saveOpenVPNRecord(_ record: OpenVPNRecord, for profile: ProfileID) throws {
         try requireLoaded()
         try requireReady()
         try requireManifestReady()
         guard !manifest.isTombstoned(profile) else { throw ProfileStoreError.profileDeletionPending }
+        guard !catalog.contains(profile) || isProfilesFileCurrent() else { throw ProfileStoreError.profilesFileChanged }
         let data = try OpenVPNRecordFile.encode(record)
         // Before anything reaches the disk: a text in the wrong place could be
         // a key, and a file that stays behind would hold it.
@@ -301,11 +304,15 @@ extension ProfileStore {
         return try FileManager.default.contentsOfDirectory(atPath: paths.openVPNDirectory.path)
     }
 
-    /// Removes the settings of a profile that is not stored any more.
+    /// Removes the settings of a profile that is not stored any more. They stay
+    /// when the profile file or its backup, as they are now, name it or cannot
+    /// be read: another copy may have put the profile back.
     public func removeOpenVPNRecord(for profile: ProfileID) throws {
         try requireLoaded()
         try requireReady()
-        guard !catalog.contains(profile) else { throw ProfileStoreError.duplicateProfileID }
+        guard !catalog.contains(profile), profileIDs(in: paths.profilesFile)?.contains(profile) == false,
+              backupProfileIDs()?.contains(profile) == false
+        else { throw ProfileStoreError.duplicateProfileID }
         try POSIXFile.removeIfPresent(paths.openVPNFile(profile))
     }
 }

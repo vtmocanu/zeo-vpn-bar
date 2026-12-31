@@ -154,7 +154,12 @@ public actor OpenVPNProfiles {
         guard !isSaving else { return }
         isSaving = true
         defer { isSaving = false }
-        for id in try await profiles.leftoverOpenVPNProfiles() { await remove(id) }
+        for id in try await profiles.leftoverOpenVPNProfiles() {
+            // Asked again for each: removing the one before took time, and
+            // another copy may have put this profile back meanwhile.
+            guard try await profiles.leftoverOpenVPNProfiles().contains(id) else { continue }
+            await remove(id)
+        }
         for profile in try await profiles.profiles() where profile.backend == .openVPN {
             // An error with one profile does not stop the others.
             guard case .ready(let record)? = try? await profiles.durableOpenVPNRecord(for: profile.id) else { continue }
