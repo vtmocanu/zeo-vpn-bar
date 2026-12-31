@@ -155,14 +155,14 @@ enum NamesTakeBackAnswer: Equatable, Sendable {
 protocol NamesApprovalService: Sendable {
     func read(for profileID: ProfileID) async throws(NamesApprovalUnavailable) -> NamesApprovalReading
     /// `attempt` is the connection whose proposal was shown.
-    func approve(_ proposal: NamesProposal, for profileID: ProfileID, attempt: AttemptID?, through coordinator: RuntimeCoordinator) async -> NamesApprovalAnswer
+    func approve(_ proposal: NamesProposal, for profileID: ProfileID, attempt: AttemptID?, answer: NamesAnswerID, through coordinator: RuntimeCoordinator) async -> NamesApprovalAnswer
     func takeBack(for profileID: ProfileID) async -> NamesTakeBackAnswer
 }
 
 /// For graphs without a helper that can keep an approval: nothing waits.
 struct NamesApprovalNotIncluded: NamesApprovalService {
     func read(for profileID: ProfileID) async throws(NamesApprovalUnavailable) -> NamesApprovalReading { .init() }
-    func approve(_ proposal: NamesProposal, for profileID: ProfileID, attempt: AttemptID?, through coordinator: RuntimeCoordinator) async -> NamesApprovalAnswer {
+    func approve(_ proposal: NamesProposal, for profileID: ProfileID, attempt: AttemptID?, answer: NamesAnswerID, through coordinator: RuntimeCoordinator) async -> NamesApprovalAnswer {
         .notCurrent
     }
     func takeBack(for profileID: ProfileID) async -> NamesTakeBackAnswer { .done }
@@ -183,10 +183,18 @@ struct NamesApprovalState: Equatable, Sendable {
         let attempt: AttemptID
         /// The approval it is about; the page says it beside no other.
         let names: ApprovedNames
-        /// The proposal that the user said yes to.
+        /// The proposal that the user said yes to, and that yes.
         let token: DNSProposalDigest
-        /// The helper said that it puts the names in place now.
-        var isStarting = false
+        let answer: NamesAnswerID
+        var said = Said.nextConnection
+
+        /// What the helper answered.
+        enum Said: Equatable, Sendable {
+            case starting
+            case nextConnection
+            /// The answer was lost. Only the helper's report can tell more.
+            case nothing
+        }
     }
 
     var isEmpty: Bool { waiting == nil && kept.isEmpty && !isUnreadable && takeBackProblem == nil }
@@ -195,9 +203,10 @@ struct NamesApprovalState: Equatable, Sendable {
     /// or another line that already says what to do.
     func asksForNewConnection(_ needed: Bool) -> Bool { needed && waiting == nil && !isUnreadable && !saysReconnect && takeBackProblem == nil }
 
-    /// Said only beside the approval it is about. It is kept through a failed
-    /// reading, but not said then.
-    var saysReconnect: Bool { reconnect.map { hint in kept.contains { $0.names == hint.names } } ?? false }
+    /// The hint, only beside the approval it is about. It is kept through a
+    /// failed reading, but not said then.
+    var shownHint: Reconnect? { reconnect.flatMap { hint in kept.contains { $0.names == hint.names } ? hint : nil } }
+    var saysReconnect: Bool { shownHint.map { $0.said != .nothing } ?? false }
 }
 
 /// How the names of one yes go on, by the helper's report.
@@ -208,19 +217,23 @@ enum NamesStart: Equatable, Sendable {
     case nextConnection
     /// A later start took its place, so its own end is not known.
     case superseded
+    /// The helper's answer was lost, and its report says nothing either.
+    case unknown
 
     /// `answer`: the latest yes that the report is newer than.
-    init(_ hint: NamesApprovalState.Reconnect, report: EngineNetworkReport?, answer: DNSProposalDigest?) {
+    init(_ hint: NamesApprovalState.Reconnect, report: EngineNetworkReport?, answer: NamesAnswerID?) {
         if report?.dnsStarting == hint.token {
             self = .starting
-        } else if answer == hint.token, let last = report?.dnsLastStart, last.digest == hint.token {
+        } else if answer == hint.answer, let last = report?.dnsLastStart, last.digest == hint.token {
             // Without the answer it can be the end of an earlier yes to the same proposal.
             self = .ended(last.end)
-        } else if hint.isStarting {
-            // An older report cannot know of this start yet.
-            self = answer == hint.token ? .superseded : .starting
         } else {
-            self = .nextConnection
+            self = switch hint.said {
+            // An older report cannot know of this start yet.
+            case .starting: answer == hint.answer ? .superseded : .starting
+            case .nextConnection: .nextConnection
+            case .nothing: .unknown
+            }
         }
     }
 

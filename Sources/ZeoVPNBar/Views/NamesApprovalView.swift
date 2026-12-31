@@ -187,7 +187,7 @@ struct NamesApprovalCard: View {
                 Text(verbatim: NamesApprovalText.needsNewConnection).foregroundStyle(StatusColor.warning)
             }
             // Not beside a question: its answer comes first.
-            if state.waiting == nil, state.saysReconnect, let start = state.reconnect.flatMap({ model.namesStart($0, for: profile.id) }), let text = NamesApprovalText.start(start) {
+            if state.waiting == nil, let start = state.shownHint.flatMap({ model.namesStart($0, for: profile.id) }), let text = NamesApprovalText.start(start) {
                 Text(verbatim: text).foregroundStyle(start == .starting ? Color.primary : StatusColor.warning)
             }
             if let problem = state.takeBackProblem {

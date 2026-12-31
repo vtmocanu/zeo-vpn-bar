@@ -90,12 +90,13 @@ final class NamesApprovalReview: Identifiable {
         guard let latest = await read() else { return }
         guard latest == proposal, attempt == shownAttempt, isShown(proposal, instead: shown) else { return settle(latest, insteadOf: shown) }
         phase = .sending(proposal)
-        let answer = await service.approve(proposal, for: profileID, attempt: attempt, through: model.coordinator)
+        let yes = NamesAnswerID()
+        let answer = await service.approve(proposal, for: profileID, attempt: attempt, answer: yes, through: model.coordinator)
         switch answer {
         case .approved, .starting:
             phase = .approved(proposal)
             model.namesApprovals[profileID, default: NamesApprovalState()].takeBackProblem = nil
-            sayHowItGoesOn(for: proposal, isStarting: answer == .starting)
+            sayHowItGoesOn(for: proposal, yes, said: answer == .starting ? .starting : .nextConnection)
         case .notCurrent:
             if let current = await read() { settle(current, insteadOf: proposal) }
         case .notSaved: phase = .asking(proposal, .notSaved)
@@ -105,16 +106,19 @@ final class NamesApprovalReview: Identifiable {
             // What the helper keeps does not say which yes it came from, so
             // this one stays unknown. A new one for the same names counts from
             // the next connection, though, and the page says so beside it.
+            // The report can name this very proposal later, also when this
+            // reading fails.
+            sayHowItGoesOn(for: proposal, yes, said: .nothing)
             if let kept = try? await service.read(for: profileID).kept, kept.contains(where: { isNew($0, for: proposal) }) {
-                sayHowItGoesOn(for: proposal, isStarting: false)
+                sayHowItGoesOn(for: proposal, yes, said: .nextConnection)
             }
         }
         await model.reloadNamesApproval(profileID)
     }
 
-    private func sayHowItGoesOn(for proposal: NamesProposal, isStarting: Bool) {
-        guard isStarting || !proposal.isInUse, let attempt else { return }
-        let hint = NamesApprovalState.Reconnect(attempt: attempt, names: proposal.names, token: proposal.token, isStarting: isStarting)
+    private func sayHowItGoesOn(for proposal: NamesProposal, _ yes: NamesAnswerID, said: NamesApprovalState.Reconnect.Said) {
+        guard said != .nextConnection || !proposal.isInUse, let attempt else { return }
+        let hint = NamesApprovalState.Reconnect(attempt: attempt, names: proposal.names, token: proposal.token, answer: yes, said: said)
         (self.hint, model.namesApprovals[profileID, default: NamesApprovalState()].reconnect) = (hint, hint)
     }
 
@@ -280,7 +284,7 @@ enum NamesApprovalText {
     static func start(_ start: NamesStart) -> String? {
         switch start {
         case .starting: starting
-        case .ended(.configured), .superseded: nil
+        case .ended(.configured), .superseded, .unknown: nil
         case .ended(.failed), .ended(.held(nil)): couldNotStart + " " + reconnect
         // A reconnect alone would not help: something else has to be approved.
         case .ended(.held(.notApproved)), .ended(.held(.approvalExpired)), .ended(.held(.approvalChanged)): needsNewApproval
@@ -303,7 +307,7 @@ enum NamesApprovalText {
         case .ended(.configured)?: return work ? "Approved. The names work now." : "Approved. This VPN's page shows which names work."
         case .superseded?: return "Approved. This VPN's page shows which names work."
         case .ended?: return start.flatMap(Self.start) ?? ""
-        case .nextConnection?, nil: break
+        case .nextConnection?, .unknown?, nil: break
         }
         guard proposal.isInUse else { return "Approved. Reconnect this VPN to use the names." }
         return work ? "Approved. The names keep working." : "Approved. This approval has no end date."

@@ -24,6 +24,8 @@ private func upStatus(_ network: EngineNetworkReport?) throws -> EngineStatusRes
                                   exitReason: nil, diagnostics: [], network: network)
 }
 
+private func saysStarting(_ outcome: EngineCallOutcome<DNSApproveResult>) -> Bool { if case .success(.starting) = outcome { true } else { false } }
+
 private func index(_ events: [EngineEventKind], _ match: (EngineEventKind) -> Bool) -> Int? { events.firstIndex(where: match) }
 
 @Suite("Route slice: session route report", .serialized, .timeLimit(.minutes(1)))
@@ -62,7 +64,7 @@ struct RouteSliceSessionTests {
     func namesAnswer() async throws {
         let fixture = try DriverFixture.shared.get()
         let service = EngineRecorder()
-        let before = try report(installed: 2), digest = try #require(DNSProposalDigest(rawValue: String(repeating: "a", count: 64)))
+        let before = try report(installed: 2), one = NamesAnswerID(), two = NamesAnswerID(), digest = try #require(DNSProposalDigest(rawValue: String(repeating: "a", count: 64)))
         await service.setStatus(try upStatus(before))
         let world = try await SessionWorld.make(launcher: fixture.scripted, service: service)
         await world.start()
@@ -70,17 +72,18 @@ struct RouteSliceSessionTests {
             try #require(await eventually { world.recorder.kinds.contains { if case .tunnelUp = $0 { true } else { false } } })
             await service.holdNextStatus()
             try #require(await eventually { await service.isHoldingStatus })
-            #expect(await world.session.approveNames(digest) == .success(.starting))
+            #expect(saysStarting(await world.session.approveNames(digest, answer: one)))
             let after = try report(installed: 3)
             await service.setStatus(try upStatus(after))
             await service.releaseStatus()
-            try #require(await eventually { world.recorder.kinds.contains(.namesAnswerReported(digest)) })
+            try #require(await eventually { world.recorder.kinds.contains(.namesAnswerReported(one)) })
             let events = world.recorder.kinds
             let changed = try #require(index(events) { $0 == .networkReported(after) })
-            #expect(try #require(index(events) { $0 == .namesAnswerReported(digest) }) > changed)
+            #expect(try #require(index(events) { $0 == .namesAnswerReported(one) }) > changed)
             // The same proposal once more, and the report stays as it is.
-            #expect(await world.session.approveNames(digest) == .success(.starting))
-            #expect(await eventually { world.recorder.kinds.filter { $0 == .namesAnswerReported(digest) }.count == 2 })
+            #expect(saysStarting(await world.session.approveNames(digest, answer: two)))
+            #expect(await eventually { world.recorder.kinds.contains(.namesAnswerReported(two)) })
+            #expect(world.recorder.kinds.filter { $0 == .namesAnswerReported(one) }.count == 1)
             #expect(world.recorder.kinds.filter { $0 == .networkReported(after) }.count == 1)
             try await world.close()
         } catch {

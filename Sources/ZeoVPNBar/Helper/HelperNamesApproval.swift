@@ -21,9 +21,9 @@ struct HelperNamesApproval: NamesApprovalService {
         }
     }
 
-    func approve(_ proposal: NamesProposal, for profileID: ProfileID, attempt: AttemptID?, through coordinator: RuntimeCoordinator) async -> NamesApprovalAnswer {
+    func approve(_ proposal: NamesProposal, for profileID: ProfileID, attempt: AttemptID?, answer: NamesAnswerID, through coordinator: RuntimeCoordinator) async -> NamesApprovalAnswer {
         guard let attempt else { return .notCurrent }
-        return switch await coordinator.approveNames(proposal.token, profileID: profileID, attemptID: attempt) {
+        return switch await coordinator.approveNames(proposal.token, answer: answer, profileID: profileID, attemptID: attempt) {
         case .success(.nextConnection): .approved
         case .success(.starting): .starting
         case .success(.full): .full
