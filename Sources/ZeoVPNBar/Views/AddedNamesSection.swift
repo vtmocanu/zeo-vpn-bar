@@ -16,7 +16,7 @@ struct AddedNamesSection: View {
             Text(verbatim: Self.meaning)
                 .fixedSize(horizontal: false, vertical: true)
             EditorNote(LeftOutRoutesDisplay.isAvailable ? Self.approval : Self.unavailable)
-            AddedEntriesCard(entries: editor.addedNames.map(\.rawValue), kind: "name") { editor.removeAddedName(editor.addedNames[$0]) }
+            AddedEntriesCard(entries: editor.addedNames, text: \.rawValue, kind: "name") { editor.removeAddedName($0) }
             if LeftOutRoutesDisplay.isAvailable {
                 HStack {
                     TextField(text: Binding { editor.typedDomain } set: { editor.typedDomain = $0 }, prompt: Text(verbatim: "dev.example.com")) {
@@ -39,8 +39,9 @@ struct AddedNamesSection: View {
 struct OwnServersSection: View {
     static let meaning = "Up to 3 IPv4 addresses. They are used in place of all DNS servers this VPN sends, also when it sends none. "
         + "Empty means the VPN's own servers. Zeo never goes back to those by itself."
-    static let route = "A route of this VPN must lead to every server here, or none of them is used. If one is missing, add it above."
-    static let approval = "A change needs a new approval of this VPN's DNS. Until then this VPN answers no names at all."
+    static let route = "A route of this VPN must lead to every server here, or none of them is used. A missing route can be added above; "
+        + "a server that your normal network or another VPN uses, too, may still not work."
+    static let approval = "If the servers differ from the ones in this VPN's DNS approval, it needs a new one. Until then this VPN answers no names at all."
     static let unavailable = "This version of the app cannot set DNS servers. What is set here is kept, and has no effect."
 
     let editor: ProfileEditor
@@ -55,7 +56,7 @@ struct OwnServersSection: View {
             } else {
                 EditorNote(Self.unavailable)
             }
-            AddedEntriesCard(entries: editor.draft.dnsServers.map(\.rawValue), kind: "DNS server") { editor.removeServer(editor.draft.dnsServers[$0]) }
+            AddedEntriesCard(entries: editor.draft.dnsServers, text: \.rawValue, kind: "DNS server") { editor.removeServer($0) }
             if LeftOutRoutesDisplay.isAvailable {
                 HStack {
                     TextField(text: Binding { editor.typedServer } set: { editor.typedServer = $0 }, prompt: Text(verbatim: "192.0.2.53")) {
@@ -76,27 +77,28 @@ struct OwnServersSection: View {
 
 /// What the user added, one per line, each with Remove. Shows nothing for an
 /// empty list. No entry may stand in it twice.
-private struct AddedEntriesCard: View {
-    let entries: [String]
+private struct AddedEntriesCard<Entry: Hashable>: View {
+    let entries: [Entry]
+    let text: KeyPath<Entry, String>
     /// What one entry is, for VoiceOver: "Remove the name dev.example.com".
     let kind: String
-    /// Gets the entry's place in `entries`.
-    let remove: (Int) -> Void
+    let remove: (Entry) -> Void
 
     var body: some View {
         if !entries.isEmpty {
             LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(entries.enumerated()), id: \.element) { index, entry in
+                ForEach(entries, id: \.self) { entry in
+                    let shown = DisplayText.sanitize(entry[keyPath: text])
                     HStack {
-                        Text(verbatim: DisplayText.sanitize(entry))
+                        Text(verbatim: shown)
                             .font(.body.monospaced())
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        Button("Remove") { remove(index) }
-                            .accessibilityLabel(Text(verbatim: "Remove the \(kind) \(DisplayText.sanitize(entry))"))
+                        Button("Remove") { remove(entry) }
+                            .accessibilityLabel(Text(verbatim: "Remove the \(kind) \(shown)"))
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    if index < entries.count - 1 { Divider() }
+                    if entry != entries.last { Divider() }
                 }
             }
             .editorCard()
