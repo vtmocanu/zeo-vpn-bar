@@ -106,6 +106,7 @@ if "$checker" --copy-signing "$temporary/config/linked" "$temporary/config/linke
     printf 'post-copy symlink control accepted\n' >&2; exit 1
 fi
 grep -F 'signing copy is not a regular file' "$temporary/log" >/dev/null
+"$checker" --commit "$repo" | grep -F 'takes the tree of this commit' >/dev/null
 rm -rf "$tree"
 ln -s file "$repo/tracked-link"
 git -C "$repo" add -- tracked-link
@@ -113,4 +114,8 @@ git -C "$repo" -c core.hooksPath=/dev/null -c user.name=Fixture -c user.email=fi
 sha="$(git -C "$repo" rev-parse HEAD)"
 fresh
 expect_rejected 'unsupported tracked object'
+if "$checker" --commit "$repo" >"$temporary/log" 2>&1; then
+    printf 'commit with a tracked link accepted\n' >&2; exit 1
+fi
+grep -F 'unsupported tracked object' "$temporary/log" >/dev/null
 printf '%s\n' 'Snapshot content, mode, extras, generated-project, symlink and signing-copy controls passed.'
