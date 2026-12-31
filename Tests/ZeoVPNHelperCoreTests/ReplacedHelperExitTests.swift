@@ -214,4 +214,19 @@ struct ReplacedHelperExitTests {
         #expect(seen == [.waitingForApp])
         #expect(admitted == [true])
     }
+
+    @Test("the timer alone notices the new app and ends it once", .timeLimit(.minutes(1)))
+    func timer() async throws {
+        let scene = try Scene()
+        // More than the settle time with every look.
+        scene.exit.startLooking(every: .milliseconds(10), leeway: .milliseconds(1))
+        scene.exit.startLooking(every: .milliseconds(10), leeway: .milliseconds(1))
+        scene.pass(60)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(scene.ends.value == 0 && scene.checks.value == 0)
+        try scene.replace()
+        #expect(await eventually(timeout: .seconds(50)) { scene.pass(6); return scene.ends.value == 1 })
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(scene.ends.value == 1)
+    }
 }

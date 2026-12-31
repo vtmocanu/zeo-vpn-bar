@@ -3,8 +3,11 @@ import Foundation
 /// Ends the helper after an update of the app, once it has nothing left to do.
 /// macOS then starts the new helper for the next message. It never stops a VPN.
 ///
-/// Only the steps are here. Who calls ``step()`` holds no lock of the gate, the
-/// coordinator or the supervisor.
+/// It looks by a timer and not by an event of its own file: moving the app's
+/// folder away, as an update can do, gives the files inside no event. The timer
+/// also covers the last reply, the end of a connection and of a cleanup, so
+/// nothing else has to call it. Who calls ``step()`` holds no lock of the gate,
+/// the coordinator or the supervisor.
 final class ReplacedHelperExit: @unchecked Sendable {
     struct Environment: Sendable {
         var now: @Sendable () -> ContinuousClock.Instant = { .now }
@@ -50,12 +53,28 @@ final class ReplacedHelperExit: @unchecked Sendable {
     private let lock = NSLock()
     private var executable: ReplacedExecutable
     private var failedCheck: FailedCheck?
+    private var timer: (any DispatchSourceTimer)?
 
     init(executable: ReplacedExecutable, gate: OpenRequestGate, environment: Environment) {
         self.executable = executable
         self.gate = gate
         self.environment = environment
         started = environment.now()
+    }
+
+    deinit { timer?.cancel() }
+
+    /// Calls ``step()`` again and again, on a queue of its own, as long as this
+    /// object lives. A second call changes nothing.
+    func startLooking(every interval: DispatchTimeInterval = .seconds(5), leeway: DispatchTimeInterval = .seconds(1)) {
+        lock.withLock {
+            guard timer == nil else { return }
+            let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "helper-update", qos: .utility))
+            timer.schedule(deadline: .now() + interval, repeating: interval, leeway: leeway)
+            timer.setEventHandler { [weak self] in self?.step() }
+            timer.resume()
+            self.timer = timer
+        }
     }
 
     /// Looks once, and ends the helper if everything allows it. A step that

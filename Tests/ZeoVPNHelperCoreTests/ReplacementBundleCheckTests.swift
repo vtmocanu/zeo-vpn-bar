@@ -10,7 +10,7 @@ struct ReplacementBundleCheckTests {
     private static let helperRequirement = "identifier \"\(helperName)\""
 
     /// A small app, signed without a certificate. Nothing in it is run.
-    private final class App {
+    final class App {
         let folder: URL
         var bundle: URL { folder.appendingPathComponent("Test.app") }
         var helper: URL { bundle.appendingPathComponent("Contents/Resources/" + ReplacementBundleCheckTests.helperName) }
