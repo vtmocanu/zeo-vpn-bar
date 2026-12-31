@@ -9,7 +9,7 @@ What was tried, on 30 December 2026: steps 1 to 4 in a fresh copy of the source,
 - **A free Apple account means building again every 7 days.** Apple's permission for the app (its provisioning profile) then ends, and macOS no longer starts the app. See [Every 7 days, and to update](#every-7-days-and-to-update).
 - **The app is for the Mac that built it.** Do not pass it on to others.
 - **One Zeo per Mac.** The helper's name, the profile folder and the folder for the `zeovpn` tool are the same in every build. Do not run two copies.
-- **A normal build does not apply the VPN's routes or DNS.** It brings the tunnel up and shows what the gateway sent. A route build applies routes too. For DNS it also needs your approval, once per VPN: connect the VPN and choose Review… on its page. [Replacing your own DNS setup](replacing-other-dns.md) shows how.
+- **A normal build does not apply the VPN's routes or DNS.** It brings the tunnel up and shows what the gateway sent. A route build applies routes too. For DNS it also needs your approval, once per VPN: connect the VPN and choose Review… on its page. See [Approve a VPN's names](approve-names.md).
 - **The helper runs as root.** Read what you build, and build only commits from this repository's `main` branch.
 
 ## What you need
