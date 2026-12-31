@@ -1,7 +1,7 @@
 name: scan-deps
 
-# Runs `task scan:deps` (Scripts/scan-deps.sh): the pinned OpenConnect stack
-# against published vulnerabilities. Its own workflow so the weekly schedule
+# Runs `task scan:deps` (Scripts/scan-deps.sh): the pinned OpenConnect and
+# OpenVPN stacks against published vulnerabilities. Its own workflow so the weekly schedule
 # does not rerun the macOS jobs in test.yml. The schedule surfaces new CVEs
 # against unchanged pins; it runs even while the repository is private (a few
 # ubuntu minutes a week). Push and pull-request runs are skipped while the
@@ -61,5 +61,5 @@ jobs:
         run: Scripts/ci-install-task.sh
       - name: Self-test the dependency scan with a stub grype
         run: task test:scan-deps
-      - name: Scan the pinned OpenConnect stack for vulnerabilities
+      - name: Scan the pinned OpenConnect and OpenVPN stacks for vulnerabilities
         run: task scan:deps

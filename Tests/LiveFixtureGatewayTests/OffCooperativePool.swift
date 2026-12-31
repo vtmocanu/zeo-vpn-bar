@@ -3,7 +3,6 @@ import Testing
 
 /// Runs each job on a new thread of its own, outside Swift's cooperative
 /// pool, so a job that blocks holds only that thread.
-@available(macOS 15.0, *)
 final class DedicatedThreadExecutor: TaskExecutor {
     static let shared = DedicatedThreadExecutor()
 
@@ -33,21 +32,36 @@ final class DedicatedThreadExecutor: TaskExecutor {
 /// enough such tests at once leave no thread to do that work, and every
 /// waiting test runs to its deadline; unrelated async tests stall meanwhile.
 /// Under this trait the test body keeps its task (so issues stay attributed
-/// to the test and test case) but runs on a thread of its own. Before
-/// macOS 15 there is no task executor preference and tests run as usual.
+/// to the test and test case) but runs on a thread of its own.
 struct OffCooperativePool: SuiteTrait, TestTrait, TestScoping {
     var isRecursive: Bool { true }
 
     func provideScope(
         for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void
     ) async throws {
-        if #available(macOS 15.0, *) {
-            try await withTaskExecutorPreference(DedicatedThreadExecutor.shared) { try await function() }
-        } else {
-            try await function()
-        }
+        try await withTaskExecutorPreference(DedicatedThreadExecutor.shared) { try await function() }
     }
 }
+
+/// A pause that needs no thread of the pool. `Task.sleep` resumes through the
+/// pool, also in a task that prefers another executor, so it does not return
+/// while doubles that block hold every pool thread.
+func pauseOffPool(milliseconds: Int) async {
+    await withCheckedContinuation { continuation in
+        pauseQueue.asyncAfter(deadline: .now() + .milliseconds(milliseconds)) { continuation.resume() }
+    }
+}
+
+/// A task of its own that also runs apart from the pool. A plain `Task` does not
+/// take over the executor that its creator prefers.
+func offPoolTask<Success: Sendable>(
+    _ operation: sending @escaping () async throws -> Success
+) -> Task<Success, any Error> {
+    guard #available(macOS 15.0, *) else { return Task(operation: operation) }
+    return Task(executorPreference: DedicatedThreadExecutor.shared, operation: operation)
+}
+
+private let pauseQueue = DispatchQueue(label: "zeovpn-test-pause")
 
 extension Trait where Self == OffCooperativePool {
     /// See ``OffCooperativePool``.

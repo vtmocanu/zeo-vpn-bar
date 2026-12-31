@@ -27,7 +27,7 @@ struct CertificateCardDisplay: Equatable, Sendable {
     let offersDetails: Bool
 
     /// `details` is nil while no certificate is selected.
-    init(status: CertificateStatus, details: Details?, canReadDetails: Bool, now: Date, calendar: Calendar) {
+    init(status: CertificateStatus, details: Details?, now: Date, calendar: Calendar) {
         self.status = status.text
         let known: ClientIdentityDetails? = switch details {
         case .known(let value)?, .notSaved(let value)?: value
@@ -43,6 +43,6 @@ struct CertificateCardDisplay: Equatable, Sendable {
         case .known?, .notSaved?: expiry.text(in: calendar.timeZone) ?? Self.noExpiry
         }
         note = if case .notSaved? = details { Self.notSavedNote } else { nil }
-        offersDetails = if case .chosen = status { false } else { details == .missing && canReadDetails }
+        offersDetails = if case .chosen = status { false } else { details == .missing }
     }
 }

@@ -106,7 +106,7 @@ struct AppControlRenameTests {
         }
     }
 
-    @Test("a settings check that runs during the rename keeps its results")
+    @Test("a settings check that runs during the rename keeps its results", .offCooperativePool)
     func readinessSurvives() async throws {
         try await Self.with { h, a, b in
             let held = HeldWrite()
@@ -302,7 +302,7 @@ struct AppControlRenameTests {
         }
     }
 
-    @Test("while the name is being written no editor opens for this profile, one of another does, and a second rename is told to wait")
+    @Test("while the name is being written no editor opens for this profile, one of another does, and a second rename is told to wait", .offCooperativePool)
     func reservation() async throws {
         try await Self.with { h, a, b in
             let held = HeldWrite()

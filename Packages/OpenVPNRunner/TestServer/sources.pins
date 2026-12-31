@@ -1,0 +1,7 @@
+# Sources of the test server that build.sh makes: name version sha256 url.
+# The program is GPL-2.0. It is built on the machine that runs the tests, it is
+# never shipped, and none of its code is in this repository.
+# openvpn: checked with its OpenPGP signature on 2026-12-30, made by the
+# project's own signing key. lzo: no signature was checked, only this value.
+lzo 2.10 c0f892943208266f9b6543b3ae308fab6284c5c90e627931446fb49b4221a072 https://www.oberhumer.com/opensource/lzo/download/lzo-2.10.tar.gz
+openvpn 2.5.11 7e2672119bd4639819d560f332a8b9b7e28f562425c77899f36d419fe4265f56 https://swupdate.openvpn.org/community/releases/openvpn-2.5.11.tar.gz

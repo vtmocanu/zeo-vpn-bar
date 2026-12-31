@@ -74,6 +74,9 @@ High nettle 3.7.2 CVE-2021-3580
 Critical libtasn1 4.18.0 CVE-2021-46848
 High gnutls 3.6.13 CVE-2020-13777
 Critical openconnect 8.09 CVE-2020-12823
+High openssl 3.0.6 CVE-2022-3602
+Critical lz4 1.9.3 CVE-2021-3520
+Medium openvpn3 3.8.3 CVE-2023-6247
 Critical gnutls 3.6.13 CVE-2026-33845'
 
 # Writes the clean answers for every scan into $1.
@@ -123,7 +126,9 @@ expect() {
 
 new_case clean
 run_scan "$case_dir" GRYPE_FAIL_ON_SEVERITY=critical
-expect clean 0 'dependency scan passed: 5 pinned components, nothing at or above high'
+expect clean 0 'dependency scan passed: 9 pinned components, nothing at or above high'
+grep -q -F 'not covered: asio 1.24.0' "$case_dir/output.txt" \
+    || fail 'clean: the component without a database entry is not named'
 grep -q -F 'gnutls 3.8.13: CVE-2025-32989 (High)' "$case_dir/output.txt" \
     || fail 'clean: the ignored matches are not listed'
 grep -q -F '  - vulnerability: CVE-2025-32989' "$case_dir/seen-config.yaml" \

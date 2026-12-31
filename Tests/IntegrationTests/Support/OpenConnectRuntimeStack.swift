@@ -91,7 +91,8 @@ struct OpenConnectRuntimeStack {
     @MainActor
     static func make(
         gateway: EngineGateway,
-        makeProfileStore: (ProfileStorePaths) -> ProfileStore = { ProfileStore(paths: $0) }
+        makeProfileStore: (ProfileStorePaths) -> ProfileStore = { ProfileStore(paths: $0) },
+        makeLooker: ((AuthRunnerLauncher) -> ServerKeyLooker)? = nil
     ) async throws -> OpenConnectRuntimeStack {
         let interfaces = LaneInterfaces()
         let arguments = ChildArgumentCapture()
@@ -150,11 +151,13 @@ struct OpenConnectRuntimeStack {
         let adapter = OpenConnectAdapter(profileStore: store, paths: paths, launcher: launcher)
         let client = try sandbox.client()
         try await client.negotiate()
-        let model = AppModel(dependencies: AppDependencies(
+        var dependencies = AppDependencies(
             profileStore: store, credentialStore: credentials, helperLeaseService: client,
             helperStatusSource: LaneHelperStatusSource(client: client),
             adapters: EngineAdapterRegistry(adapters: [CapturingAdapter(wrapped: adapter, capture: events)]),
-            clock: ContinuousClock(), timeouts: .default, engineService: client))
+            clock: ContinuousClock(), timeouts: .default, engineService: client)
+        if let looker = makeLooker?(launcher) { dependencies.lookAtServerKey = { await looker.look(at: $0) } }
+        let model = AppModel(dependencies: dependencies)
         var world = OpenConnectRuntimeStack(sandbox: sandbox, processes: processes, interfaces: interfaces,
             profileStore: store, coordinator: model.coordinator, profileID: IntegrationFixtures.idA,
             credentials: credentials, adapter: adapter, paths: paths, client: client, model: model,

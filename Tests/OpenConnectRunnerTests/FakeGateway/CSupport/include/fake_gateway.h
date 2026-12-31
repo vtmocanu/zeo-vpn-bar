@@ -49,6 +49,9 @@ int fake_gateway_add_rsa_certificate(fake_gateway *gateway);
 /* The same key with a certificate from an intermediate, which is sent too.
  * Without this the server sends only its own certificate. */
 int fake_gateway_use_intermediate(fake_gateway *gateway);
+/* The same key and issuer with another certificate: valid from and until so
+ * many seconds from now, and for `name` only, or as before when it is NULL. */
+int fake_gateway_change_certificate(fake_gateway *gateway, const char *name, int64_t starts_in, int64_t ends_in);
 /* The root's DER bytes; returns their number, or an error below zero. */
 int fake_gateway_copy_ca(const fake_gateway *gateway, unsigned char *buffer, unsigned int capacity);
 int fake_gateway_respond(fake_gateway *gateway, const char *xml);

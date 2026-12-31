@@ -7,6 +7,8 @@ import VPNCore
 struct CheckFormView: View {
     let model: ChecksModel
     let check: CheckDefinition?
+    /// The name of the VPN whose check it is.
+    let vpn: String?
     @State private var form: CheckForm
     @State private var problem: CheckForm.Problem?
     /// The run of what is typed; any change of the form ends it.
@@ -25,20 +27,24 @@ struct CheckFormView: View {
         case none
         case running
         case ended(CheckResultDisplay)
+        case skipped(CheckSkip)
     }
 
-    init(model: ChecksModel, check: CheckDefinition?) {
+    init(model: ChecksModel, check: CheckDefinition?, scope: CheckDefinition.Scope = .thisMac, vpn: String? = nil) {
         self.model = model
         self.check = check
-        let opened = check.map { CheckForm($0) } ?? CheckForm(schedule: model.newCheckSchedule)
+        self.vpn = vpn
+        let opened = check.map { CheckForm($0) } ?? CheckForm(scope: scope, schedule: model.newCheckSchedule)
         _opened = State(initialValue: opened)
         _form = State(initialValue: opened)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(check == nil ? "New check" : "Edit check")
+            Text(verbatim: (check == nil ? "New check" : "Edit check") + (vpn.map { " for " + $0 } ?? ""))
                 .font(.title2.bold())
+                // A long VPN name wraps.
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
                 .padding(.horizontal, 28)
                 .padding(.vertical, 18)
@@ -49,6 +55,12 @@ struct CheckFormView: View {
                     .padding(.vertical, 20)
             }
             Divider()
+            // In sight before saving, wherever the fields are scrolled to.
+            if let typed = try? form.definition() {
+                EditorNote(CheckDisplay(typed).egress)
+                    .padding(.horizontal, 28)
+                    .padding(.top, 12)
+            }
             footer
         }
         .frame(minWidth: 520, idealWidth: 560, minHeight: 420, idealHeight: 520)
@@ -60,6 +72,8 @@ struct CheckFormView: View {
             endTrial()
         }
         .onChange(of: saving || form != opened, initial: true) { _, unsaved in quitSheet?.hasUnsavedChanges = unsaved }
+        // What a test run saw holds only while the VPN's tunnel lasts.
+        .onChange(of: model.period(of: form.scope)) { endTrial() }
         .onDisappear { endTrial() }
     }
 
@@ -68,6 +82,7 @@ struct CheckFormView: View {
         case .connection: .host
         case .resolver: .resolver
         case .systemLookup: .name
+        case .website: .website
         }
     }
 
@@ -75,10 +90,12 @@ struct CheckFormView: View {
         VStack(alignment: .leading, spacing: 18) {
             EditorGroup(title: "What to test") {
                 Picker("What to test", selection: $form.subject) {
-                    ForEach(CheckForm.Subject.allCases, id: \.self) { Text(verbatim: $0.title).tag($0) }
+                    ForEach(form.subjects, id: \.self) { Text(verbatim: $0.title).tag($0) }
                 }
-                .pickerStyle(.segmented)
+                // Four segments are wider than the form.
+                .pickerStyle(.menu)
                 .labelsHidden()
+                .fixedSize()
             }
             switch form.subject {
             case .connection:
@@ -87,11 +104,16 @@ struct CheckFormView: View {
                     field("Port", text: $form.port, .port)
                         .frame(width: 110)
                 }
+                if form.needsResolver { field("Resolver to ask for the host's address", text: $form.resolver, .resolver) }
             case .resolver:
                 field("Resolver address", text: $form.resolver, .resolver)
                 field("Name", text: $form.name, .name)
             case .systemLookup:
                 field("Name", text: $form.name, .name)
+            case .website:
+                field("Address of the page", text: $form.website, .website)
+                EditorNote(CheckForm.websiteBelongsToThisMac)
+                EditorNote("Checks are saved as plain text. Do not enter a page whose address is itself a secret.")
             }
             EditorGroup(title: "Expected result", note: "Optional") {
                 if form.subject == .connection {
@@ -101,6 +123,14 @@ struct CheckFormView: View {
                     }
                     .labelsHidden()
                     .fixedSize()
+                } else if form.subject == .website {
+                    Picker("Expected result", selection: $form.websiteExpectation) {
+                        ForEach(CheckDefinition.WebsiteExpectation.allCases, id: \.self) { Text(verbatim: CheckForm.title($0)).tag(Optional($0)) }
+                        Text(verbatim: CheckForm.title(nil as CheckDefinition.WebsiteExpectation?)).tag(nil as CheckDefinition.WebsiteExpectation?)
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    if form.websiteExpectation == .successOrRedirect { EditorNote("A redirect counts as an answer. It is not followed.") }
                 } else {
                     Picker("Expected result", selection: $form.lookupChoice) {
                         ForEach(CheckForm.LookupChoice.allCases, id: \.self) { Text(verbatim: $0.title).tag($0) }
@@ -133,7 +163,6 @@ struct CheckFormView: View {
                     EditorNote("After two scheduled runs in a row failed.")
                 }
             }
-            if let typed = try? form.definition() { EditorNote(CheckDisplay(typed).egress) }
             trialResult
         }
     }
@@ -166,6 +195,8 @@ struct CheckFormView: View {
                 ProgressView().controlSize(.small)
                 Text("Test run…")
             }
+        case .skipped(let reason):
+            Text(verbatim: "Test run: " + reason.text)
         case .ended(let result):
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: "Test run: " + CheckRowDisplay.verdict(result))
@@ -211,10 +242,14 @@ struct CheckFormView: View {
         trialNumber = number
         trial = .running
         Task {
-            let result = await model.tryOut(draft, trial: number)
+            let outcome = await model.tryOut(draft, trial: number)
             // Not the result of an older form.
             guard number == trialNumber else { return }
-            trial = result.map { .ended(CheckResultDisplay(draft, observation: $0.observation, elapsed: $0.elapsed)) } ?? .none
+            switch outcome {
+            case .finished(let result): trial = .ended(CheckResultDisplay(draft, observation: result.observation, elapsed: result.elapsed))
+            case .skipped(let reason, _): trial = .skipped(reason)
+            case .busy, .cancelled: trial = .none
+            }
         }
     }
 

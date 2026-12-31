@@ -15,8 +15,8 @@ struct SanitizerRecipeTests {
         let lines = recipe.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
         #expect(lines.filter { $0.hasPrefix("- ") } == [
             "- task: test:engine-driver",
-            "- Scripts/check-test-folders.py swift test --scratch-path .build/tsan --sanitize=thread --no-parallel --filter {{.TSAN_FORK_SELECTOR | shellQuote}}",
-            "- SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8 Scripts/check-test-folders.py swift test --scratch-path .build/tsan --skip-build --sanitize=thread --skip {{.TSAN_FORK_SELECTOR | shellQuote}}",
+            "- Scripts/check-test-folders.py Scripts/native-swift/swift test --scratch-path .build/tsan --sanitize=thread --no-parallel --filter {{.TSAN_FORK_SELECTOR | shellQuote}}",
+            "- SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8 Scripts/check-test-folders.py Scripts/native-swift/swift test --scratch-path .build/tsan --skip-build --sanitize=thread --skip {{.TSAN_FORK_SELECTOR | shellQuote}}",
         ])
         let selector = "^(ZeoVPNHelperCoreTests[.]LaunchShimTests|SessionBrokerTests[.]FixtureLaunchTests)/"
         #expect(lines.filter { $0.hasPrefix("TSAN_FORK_SELECTOR:") } == ["TSAN_FORK_SELECTOR: '\(selector)'"])

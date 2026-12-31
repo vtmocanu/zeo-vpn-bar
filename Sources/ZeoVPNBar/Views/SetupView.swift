@@ -6,6 +6,7 @@ struct SetupView: View {
     let model: AppModel
     /// Opens the editor with the chosen protocol.
     let add: (OpenConnectProtocol) -> Void
+    var importOpenVPN: () -> Void = {}
 
     var body: some View {
         let display = SetupDisplay(helperStatus: model.helperStatus)
@@ -47,10 +48,10 @@ struct SetupView: View {
     private var choices: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 10, alignment: .top)], alignment: .leading, spacing: 10) {
             ForEach(SetupChoice.allCases, id: \.self) { choice in
-                SetupChoiceButton(choice: choice) {
-                    if let preset = choice.preset { add(preset) }
+                SetupChoiceButton(choice: choice, importsOpenVPN: model.importsOpenVPN) {
+                    if let preset = choice.preset { add(preset) } else { importOpenVPN() }
                 }
-                .disabled(choice.preset == nil || model.profileEditingBlock != nil)
+                .disabled((choice.preset == nil && !model.importsOpenVPN) || model.profileEditingBlock != nil)
             }
         }
     }
@@ -118,6 +119,7 @@ struct SetupStepCard<Content: View>: View {
 
 struct SetupChoiceButton: View {
     let choice: SetupChoice
+    var importsOpenVPN = false
     let choose: () -> Void
 
     var body: some View {
@@ -141,8 +143,5 @@ struct SetupChoiceButton: View {
         .accessibilityValue(Text(verbatim: text))
     }
 
-    private var text: String {
-        if #available(macOS 15, *) { return choice.text(importsCertificates: true) }
-        return choice.text(importsCertificates: false)
-    }
+    private var text: String { choice.text(importsOpenVPN: importsOpenVPN) }
 }

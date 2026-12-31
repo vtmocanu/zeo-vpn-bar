@@ -15,6 +15,15 @@ public struct CredentialBinding: Equatable, Sendable {
         case .openConnect(let settings)?: settings.serverPins
         case nil: []
         }
+        self.init(label: "credential-binding-1", lists: [
+            // A port has no space and a host cannot contain one.
+            profile.endpoints.map { "\($0.port) \($0.host)" }.sorted(),
+            pins.map(\.rawValue).sorted(),
+        ])
+    }
+
+    /// `label` names the kind of binding, so two kinds never match.
+    init(label: String, lists: [[String]]) {
         // Each value has its length in front, and each list its count, so two
         // different sets never give the same bytes.
         var bytes: [UInt8] = []
@@ -26,10 +35,8 @@ public struct CredentialBinding: Equatable, Sendable {
                 bytes += text.utf8
             }
         }
-        append(["credential-binding-1"])
-        // A port has no space and a host cannot contain one.
-        append(profile.endpoints.map { "\($0.port) \($0.host)" }.sorted())
-        append(pins.map(\.rawValue).sorted())
+        append([label])
+        lists.forEach(append)
         fingerprint = Data(SHA256.hash(data: bytes))
     }
 }

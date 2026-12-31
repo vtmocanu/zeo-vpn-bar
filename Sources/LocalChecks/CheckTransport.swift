@@ -12,6 +12,17 @@ enum ConnectOutcome: Equatable, Sendable {
     case interrupted
 }
 
+/// What trying one address of a server ended with.
+enum AttemptOutcome: Equatable, Sendable {
+    /// The address accepted the connection, so no other one is tried.
+    case observed(CheckObservation)
+    /// The connection was not made.
+    case refused
+    case failed
+    /// Cancelled before it was decided.
+    case interrupted
+}
+
 /// The addresses of a name as they arrive.
 struct LookupProgress: Equatable, Sendable {
     enum State: Equatable, Sendable {
@@ -46,8 +57,9 @@ protocol CheckSockets: Sendable {
     func query(_ question: DNSQuestion, resolver: IPAddressLiteral) async -> CheckObservation
 }
 
-/// How a check of this Mac reaches the network. The system lookup is only
-/// here, so a VPN's check has no way to use it.
+/// How a check of this Mac reaches the network. The system lookup and the
+/// request for a page are only here, so a VPN's check has no way to use them.
 protocol CheckTransport: CheckSockets {
+    func ask(for site: WebsiteAddress, at address: IPAddressLiteral) async -> AttemptOutcome
     func lookUp(_ name: String) -> any HostLookup
 }

@@ -109,6 +109,34 @@ struct NetworkPolicyTests {
         #expect(try gateway.using(dnsServersOf: []) == gateway)
     }
 
+    @Test("without the gateway's routes or names only those go: its excludes, servers and the mark of a cut route list stay")
+    func gatewaySwitches() throws {
+        func ip(_ text: String) throws -> IPAddressLiteral { try #require(IPAddressLiteral(rawValue: text)) }
+        func gateway(_ overflow: EngineNetworkOverflow) throws -> EngineNetworkMetadata {
+            try EngineNetworkMetadata(
+                ipv4: IPv4Assignment(address: ip("198.51.100.200"), netmask: ip("255.255.255.255")), ipv6: IPv6Assignment(address: ip("2001:db8:9::2"), prefixLength: 64), mtu: 1_400,
+                dnsServers: [ip("192.0.2.53")], defaultDomain: DNSDomain(rawValue: "corp.example"), splitDNSDomains: [#require(DNSDomain(rawValue: "lab.example"))],
+                ipv4SplitInclude: prefixes(["192.0.2.0/24"]), ipv4SplitExclude: prefixes(["192.0.2.0/28"]), ipv6SplitInclude: prefixes(["2001:db8:1::/64"]),
+                ipv6SplitExclude: prefixes(["2001:db8:1::/80"]), gatewayAddress: ip("203.0.113.1"), overflow: overflow)
+        }
+        let sent = try gateway([.routePrefixes, .splitDNSDomains])
+        let noRoutes = try sent.using(dnsServersOf: [], gatewayRoutes: false)
+        #expect(noRoutes.ipv4SplitInclude.isEmpty && noRoutes.ipv6SplitInclude.isEmpty && noRoutes.overflow == sent.overflow)
+        #expect(noRoutes.ipv4SplitExclude == sent.ipv4SplitExclude && noRoutes.ipv6SplitExclude == sent.ipv6SplitExclude)
+        #expect(noRoutes.splitDNSDomains == sent.splitDNSDomains && noRoutes.defaultDomain == sent.defaultDomain)
+        let noNames = try sent.using(dnsServersOf: [], gatewayNames: false)
+        #expect(noNames.splitDNSDomains.isEmpty && noNames.defaultDomain == nil && noNames.dnsServers == sent.dnsServers)
+        #expect(noNames.overflow == .routePrefixes && noNames.ipv4SplitInclude == sent.ipv4SplitInclude)
+
+        // A switch that is off is a policy of its own; with both on and nothing else there is none.
+        let routesOff = try #require(try NetworkPolicy.leavingOut([], adding: [], names: [], servers: [], usesGatewayRoutes: false))
+        let namesOff = try #require(try NetworkPolicy.leavingOut([], adding: [], names: [], servers: [], usesGatewayNames: false))
+        #expect(routesOff.storedSchemaVersion == 4 && !routesOff.usesGatewayRoutes && routesOff.usesGatewayNames)
+        #expect(namesOff.storedSchemaVersion == 4 && namesOff.usesGatewayRoutes && !namesOff.usesGatewayNames)
+        #expect(try NetworkPolicy.leavingOut([], adding: [], names: [], servers: []) == nil)
+        #expect(throws: NetworkPolicy.ValidationError.nothingChanged) { try NetworkPolicy(excludedRoutes: []) }
+    }
+
     @Test("a typed range: an address alone, spaces, any IPv6 spelling; host bits name the range around them", arguments: [
         ("198.51.100.0/24", "198.51.100.0/24", true), (" 198.51.100.7 ", "198.51.100.7/32", true), ("2001:DB8:0::/48 ", "2001:db8::/48", true),
         ("2001:db8::7", "2001:db8::7/128", true), ("198.51.100.7/24", "198.51.100.0/24", false), ("2001:db8::7/64", "2001:db8::/64", false),

@@ -47,9 +47,9 @@ fail() {
     exit 1
 }
 
-(cd "$root" && swift build --scratch-path "$scratch" -Xswiftc -DZEOVPN_LIVE_XPC >"$temp_dir/build.log" 2>&1) \
+(cd "$root" && Scripts/native-swift/swift build --scratch-path "$scratch" -Xswiftc -DZEOVPN_LIVE_XPC >"$temp_dir/build.log" 2>&1) \
     || fail "live-flag build failed: $(grep -F 'error:' "$temp_dir/build.log" | head -3)"
-modules="$(cd "$root" && swift build --scratch-path "$scratch" --show-bin-path)/Modules"
+modules="$(cd "$root" && Scripts/native-swift/swift build --scratch-path "$scratch" --show-bin-path)/Modules"
 [[ -d "$modules" ]] || fail "no module directory at $modules"
 
 # Compiles `source` to SIL under the live flag; the log is "$temp_dir/<name>.log".

@@ -20,7 +20,13 @@ struct HelperRemovalScanTests {
         var limit: Int?
         /// One whole line that one other file may hold, once, in the live lane.
         var exemptLine: (path: String, line: String)?
+        /// One quoted literal that one other file may hold, once. Everything
+        /// around it on the line still counts.
+        var exemptLiteral: (path: String, literal: String)?
     }
+
+    /// OpenVPN has an option of this name, which the import refuses.
+    static let optionList = "Sources/OpenVPNImport/OptionReader.swift"
 
     /// The app's own login item. Its one call is exempt, not its file.
     static let loginItem = "Sources/ZeoVPNBar/Composition/SystemLoginItem.swift"
@@ -40,7 +46,8 @@ struct HelperRemovalScanTests {
             pattern: #"\b(daemon|plistName)\b"#,
             allowedIn: ["Sources/HelperClient/LiveXPCTransport.swift"],
             liveOnly: true,
-            limit: 2
+            limit: 2,
+            exemptLiteral: (optionList, #""daemon""#)
         ),
         Rule(
             name: "unregister call",
@@ -154,7 +161,13 @@ struct HelperRemovalScanTests {
                 var matches = 0
                 var hit = false
                 var exemptions = rule.exemptLine?.path == file.relative ? 1 : 0
-                for (line, live) in codeLines(file.text) {
+                var literal = rule.exemptLiteral?.path == file.relative ? rule.exemptLiteral?.literal : nil
+                for (whole, live) in codeLines(file.text) {
+                    var line = whole
+                    if let exempt = literal, let place = line.range(of: exempt) {
+                        line.replaceSubrange(place, with: #""""#)
+                        literal = nil
+                    }
                     if exemptions > 0, live, line == rule.exemptLine?.line {
                         exemptions -= 1
                         continue
@@ -232,6 +245,27 @@ struct HelperRemovalScanTests {
         #expect(Self.violations([(transport, "#if ZEOVPN_LIVE_XPC\n\(line)\n#endif")]).isEmpty)
         #expect(Self.violations([(transport, "#if ZEOVPN_LIVE_XPC\n\(line)\n\(line)\n#endif")]) == ["\(transport): daemon service"])
         #expect(Self.violations([(transport, line)]) == ["\(transport): daemon service"])
+    }
+
+    @Test("the list of refused OpenVPN options may name daemon once, as a quoted literal and nothing else")
+    func optionListException() throws {
+        let file = try #require(Self.swiftFiles().first { $0.relative == Self.optionList })
+        #expect(file.text.components(separatedBy: #""daemon""#).count == 2)
+        #expect(Self.violations([file]) == [])
+        let caught = ["\(Self.optionList): daemon service"]
+        let call = "SMAppService.daemon(plistName: name)"
+        for planted in [#"let more = "daemon""#, call, "let plistName = 1", "let use = SMAppService.daemon"] {
+            #expect(Self.violations([(Self.optionList, file.text + "\n" + planted)]) == caught, "\(planted)")
+            #expect(Self.violations([(Self.optionList, planted + "\n" + file.text)]) == caught, "\(planted) before it")
+        }
+        for (line, isAllowed) in [
+            (#"["cd", "daemon", "log"]"#, true), (#"["daemon", "daemon"]"#, false), (#"["daemon"]; \#(call)"#, false),
+            (#"\#(call); ["daemon"]"#, false), (#"["daemon", plistName]"#, false), (#"[" daemon "]"#, false),
+        ] {
+            #expect(Self.violations([(Self.optionList, line)]) == (isAllowed ? [] : caught), "\(line)")
+        }
+        let other = "Sources/OpenVPNImport/OptionNames.swift"
+        #expect(Self.violations([(other, #"["daemon"]"#)]) == ["\(other): daemon service"])
     }
 
     @Test("control: each rule fires on a planted call outside the removal files", arguments: [

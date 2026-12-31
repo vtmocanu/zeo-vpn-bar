@@ -10,29 +10,26 @@ enum AXFixtures {
     static let productionTitle = "M9 production views"
     static let controlTitle = "M9 unfiltered control"
     /// The tabs of a new profile, which the lane's editors are for.
-    static let editorTabs: [ProfileEditorTab] = [.general, .signInAndTrust]
+    static let editorTabs: [ProfileEditorTab] = [.general, .signInAndTrust, .checks]
     static let editorTitles: [ProfileEditorTab: String] = [
         .general: "PRD 43 editor general", .signInAndTrust: "PRD 43 editor sign-in and trust",
+        .checks: "PRD 53 editor checks",
     ]
     /// Names a screen reader must find on each editor tab. The tab strip and
-    /// the footer are on both; the hidden tab's controls are on neither.
+    /// the footer are on all; a hidden tab's controls are on none.
     static func editorNames(_ tab: ProfileEditorTab) -> [String] {
-        let shared = ["General", "Sign-in and trust", "Cancel", "Save", "Save and connect"]
+        let shared = ["General", "Sign-in and trust", "Checks", "Cancel", "Save", "Save and connect"]
         switch tab {
         case .general:
             return shared + ["Menu bar letter", "Server 1 host", "Server 1 port", "Remove server 1", "Move server 1 down",
                              "Server 2 host", "Server 2 port", "Remove server 2", "Move server 2 up", "Add backup server",
                              "Start a new connection automatically if this one ends"]
         case .signInAndTrust:
-            // Before macOS 15 the card explains why there is no Import button.
-            let certificate: String
-            if #available(macOS 15, *) {
-                certificate = "Import client certificate"
-            } else {
-                certificate = UIText.clientIdentity(.importRequiresMacOS15)
-            }
-            return shared + [certificate, "Server pin 1", "Remove pin 1", "Add pin"]
+            return shared + ["Import client certificate", "Server pin 1", "Remove pin 1", "Add pin"]
         case .routes: return shared // not in `editorTabs`
+        case .checks:
+            // A VPN that is not saved yet.
+            return shared + ["Save this VPN first. Then you can add checks to it."]
         }
     }
     static func editorHiddenName(_ tab: ProfileEditorTab) -> String {
@@ -53,9 +50,8 @@ enum AXFixtures {
         return draft
     }
     static var certificateNames: [String] {
-        var names = ["Client certificate", CertificateCardDisplay.notAvailable, "Remove client certificate"]
-        if #available(macOS 15, *) { names += ["Replace client certificate", "Show details"] }
-        return names
+        ["Client certificate", CertificateCardDisplay.notAvailable, "Remove client certificate",
+         "Replace client certificate", "Show details"]
     }
     static func requireCertificate(_ values: [String]) throws {
         guard certificateNames.allSatisfy(values.contains) else { throw AXObservationFailure.missingExpectedText }
@@ -85,7 +81,7 @@ enum AXFixtures {
     static var setupTexts: [String] {
         let setup = SetupDisplay(helperStatus: .unavailable)
         return [setup.helper, setup.addVPN, setup.connect].map(\.accessibilityLabel)
-            + [SetupChoice.openVPN.title, SetupChoice.openVPN.text(importsCertificates: true)]
+            + [SetupChoice.openVPN.title, SetupChoice.openVPN.text()]
     }
     /// The Helper page of the same model.
     static var helperTexts: [String] {

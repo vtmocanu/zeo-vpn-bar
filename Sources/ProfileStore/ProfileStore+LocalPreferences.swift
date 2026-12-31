@@ -68,6 +68,16 @@ extension ProfileStore {
         try persistLocalPreferences(tree)
     }
 
+    /// Keeps that the user turned off the warning about this profile's share of
+    /// all public addresses, in percent. A failure can still leave the new
+    /// value on disk, as with ``setReconnectAutomatically(_:for:)``.
+    public func setDismissedShare(_ percent: Int, of profileID: ProfileID) throws {
+        guard try profile(id: profileID) != nil else { throw ProfileStoreError.profileNotFound }
+        var tree = pruned(try editableLocalPreferences())
+        tree.setDismissedShare(percent, of: profileID)
+        try persistLocalPreferences(tree)
+    }
+
     /// Stores the profile's menu bar label, normalized; nil removes it. No two
     /// profiles can have the same one. A failure can still leave the new value
     /// on disk, as with ``setReconnectAutomatically(_:for:)``.
@@ -198,12 +208,13 @@ extension ProfileStore {
         localPreferencesFile = .tree(tree)
     }
 
-    /// Without entries of unknown profiles. While the profile file is in
+    /// Without entries of unknown profiles. One that only a newer version can
+    /// use is not unknown: that version needs them again. While the profile file is in
     /// recovery the catalog is empty, so nothing is dropped then.
     private func pruned(_ tree: LocalPreferencesTree) -> LocalPreferencesTree {
         guard state == .ready else { return tree }
         var tree = tree
-        tree.removeProfiles(except: Set(catalog.profiles.map(\.id.rawValue)))
+        tree.removeProfiles(except: Set(catalog.ids.map(\.rawValue)))
         return tree
     }
 }

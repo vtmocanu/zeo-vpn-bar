@@ -125,13 +125,13 @@ public struct EngineNetworkMetadata: Equatable, Sendable {
     public let mtu: UInt16
     /// At most 3; never unspecified, multicast or the limited broadcast.
     public private(set) var dnsServers: [IPAddressLiteral]
-    public let defaultDomain: DNSDomain?
+    public private(set) var defaultDomain: DNSDomain?
     /// At most 32.
-    public let splitDNSDomains: [DNSDomain]
+    public private(set) var splitDNSDomains: [DNSDomain]
     /// At most 64 each, family-checked.
-    public let ipv4SplitInclude: [IPPrefix]
+    public private(set) var ipv4SplitInclude: [IPPrefix]
     public let ipv4SplitExclude: [IPPrefix]
-    public let ipv6SplitInclude: [IPPrefix]
+    public private(set) var ipv6SplitInclude: [IPPrefix]
     public let ipv6SplitExclude: [IPPrefix]
     public let gatewayAddress: IPAddressLiteral
     /// What the engine dropped because the gateway pushed more entries than
@@ -193,12 +193,25 @@ public struct EngineNetworkMetadata: Equatable, Sendable {
     }
 
     /// The same settings with the DNS servers of the profile's policy in place
-    /// of the gateway's; without any, exactly these.
-    public func using(dnsServersOf policy: [IPAddressLiteral]) throws -> Self {
-        guard !policy.isEmpty else { return self }
+    /// of the gateway's, and without the gateway's routes or names if the
+    /// policy does not use them; otherwise exactly these. The gateway's
+    /// excludes stay, and so does the mark of a cut route list, which can
+    /// have lost excludes.
+    public func using(dnsServersOf policy: [IPAddressLiteral], gatewayRoutes: Bool = true, gatewayNames: Bool = true) throws -> Self {
         var used = self
-        used.dnsServers = try NetworkPolicy.validatedServers(policy)
-        used.overflow.remove(.dnsServers)
+        if !policy.isEmpty {
+            used.dnsServers = try NetworkPolicy.validatedServers(policy)
+            used.overflow.remove(.dnsServers)
+        }
+        if !gatewayRoutes {
+            used.ipv4SplitInclude = []
+            used.ipv6SplitInclude = []
+        }
+        if !gatewayNames {
+            used.defaultDomain = nil
+            used.splitDNSDomains = []
+            used.overflow.remove(.splitDNSDomains)
+        }
         return used
     }
 

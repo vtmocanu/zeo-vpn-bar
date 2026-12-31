@@ -20,6 +20,8 @@ struct NamesApprovalTests {
         var isSupported = true
         /// It keeps the yes although its answer is lost.
         var savesSilently = false
+        /// It answers nothing more after a yes.
+        var failsAfterApproval = false
         /// Runs inside each read.
         var whileReading: (@Sendable () async -> Void)?
         private(set) var approvals: [NamesProposal] = []
@@ -37,14 +39,15 @@ struct NamesApprovalTests {
             return reading
         }
 
-        func approve(_ proposal: NamesProposal, for profileID: ProfileID, attempt: AttemptID?, through coordinator: RuntimeCoordinator) async -> NamesApprovalAnswer {
+        func approve(_ proposal: NamesProposal, for profileID: ProfileID, attempt: AttemptID?, answer: NamesAnswerID, through coordinator: RuntimeCoordinator) async -> NamesApprovalAnswer {
             approvals.append(proposal)
             attempts.append(attempt)
-            if answer == .approved || savesSilently {
+            if [.approved, .starting].contains(self.answer) || savesSilently {
                 record = KeptNamesApproval(names: proposal.names, term: .since(Date(timeIntervalSince1970: 1_798_700_000)))
                 self.proposal = nil
             }
-            return answer
+            if failsAfterApproval { isSilent = true }
+            return self.answer
         }
 
         func takeBack(for profileID: ProfileID) async -> NamesTakeBackAnswer {
@@ -639,6 +642,167 @@ struct NamesApprovalTests {
         #expect(try !waits(.configured, proposal: nil) && !b.model.namesNeedNewConnection(for: b.profile.id))
         #expect(try !waits(.publicationHeld, .notApproved, proposal: nil, state: .disconnected) && !b.model.namesNeedNewConnection(for: b.profile.id))
     }
+
+    private static func startReport(_ dns: EngineNetworkReport.DNSState = .publicationHeld, starting: DNSProposalDigest? = nil,
+                                    last: EngineNetworkReport.DNSLastStart? = nil) throws -> EngineNetworkReport {
+        let plan = try EngineNetworkReport.DNSPlan(servers: [try #require(IPAddressLiteral(rawValue: "192.0.2.53"))], matchDomainCount: 1, skippedServers: [])
+        return try EngineNetworkReport(
+            installedRouteCount: 1, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0, skipped: [], skippedOverflow: 0,
+            dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: nil, dns: dns, dnsPlan: dns == .configured ? plan : nil,
+            dnsStarting: starting, dnsLastStart: last)
+    }
+
+    private static func show(_ report: EngineNetworkReport, answer: NamesAnswerID?, in b: Bench, attempt: AttemptID) {
+        var details = RuntimeConnectionDetails(attemptID: attempt)
+        (details.network, details.namesAnswer) = (report, answer)
+        b.model.connectionDetails[b.profile.id] = details
+    }
+
+    @Test("names that start right after the yes: no hint to reconnect while they start, and the end is told as the helper reports it")
+    func startsWhileConnected() async throws {
+        let shown = try Self.proposal(), attempt = AttemptID(), token = shown.token
+        let b = try await Self.bench(shown)
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        b.model.runtimeStates[b.profile.id] = .connected(attempt)
+        Self.show(try Self.startReport(), answer: nil, in: b, attempt: attempt)
+        await b.review.start()
+        await b.helper.set { $0.answer = .starting }
+        await b.review.approve()
+        let yes = try #require(b.model.namesApprovals[b.profile.id]?.reconnect?.answer)
+        func text() -> String? {
+            NamesApprovalText.approved(shown, work: b.review.namesWork, start: b.review.namesStart)
+        }
+        // aStatusAskedBeforeTheYesDecidesNothing
+        #expect(b.review.phase == .approved(shown) && b.review.namesStart == .starting && text() == NamesApprovalText.starting)
+        Self.show(try Self.startReport(starting: token), answer: yes, in: b, attempt: attempt)
+        #expect(b.review.namesStart == .starting && !b.model.namesWait(for: b.profile.id))
+        await b.model.reloadNamesApproval(b.profile.id)
+        #expect(b.model.namesApprovals[b.profile.id]?.saysReconnect == true)
+
+        let failed = EngineNetworkReport.DNSLastStart(digest: token, end: .held(.namesHeld))
+        Self.show(try Self.startReport(last: failed), answer: yes, in: b, attempt: attempt)
+        #expect(text() == NamesApprovalText.heldElsewhere)
+        await b.model.reloadNamesApproval(b.profile.id)
+        #expect(b.model.namesApprovals[b.profile.id]?.reconnect != nil)
+
+        Self.show(try Self.startReport(.configured, last: .init(digest: token, end: .configured)), answer: yes, in: b, attempt: attempt)
+        #expect(text() == "Approved. The names work now.")
+        await b.model.reloadNamesApproval(b.profile.id)
+        #expect(b.model.namesApprovals[b.profile.id]?.reconnect == nil)
+        // Another connection: nothing of this start holds there.
+        b.model.runtimeStates[b.profile.id] = .connected(AttemptID())
+        #expect(b.review.namesStart == nil)
+    }
+
+    @Test("after a lost answer and a failed reading, the helper's report still tells how the names go on")
+    func lostAnswerThenReport() async throws {
+        let shown = try Self.proposal(), attempt = AttemptID()
+        let b = try await Self.bench(shown)
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        b.model.runtimeStates[b.profile.id] = .connected(attempt)
+        await b.review.start()
+        await b.helper.set { $0.answer = .unknown; $0.savesSilently = true; $0.failsAfterApproval = true }
+        await b.review.approve()
+        #expect(b.review.phase == .unknown && b.model.namesApprovals[b.profile.id]?.saysReconnect == false)
+        Self.show(try Self.startReport(starting: shown.token), answer: nil, in: b, attempt: attempt)
+        await b.helper.set { $0.isSilent = false }
+        await b.model.reloadNamesApproval(b.profile.id)
+        #expect(b.model.namesApprovals[b.profile.id]?.shownHint != nil && b.review.namesStart == .starting)
+    }
+
+    @Test("after a lost answer an approval that is not there yet proves nothing, and the later report is still understood")
+    func lostAnswerSavedLater() async throws {
+        let shown = try Self.proposal(), attempt = AttemptID()
+        let b = try await Self.bench(shown)
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        b.model.runtimeStates[b.profile.id] = .connected(attempt)
+        await b.review.start()
+        await b.helper.set { $0.answer = .unknown }
+        await b.review.approve()
+        await b.model.reloadNamesApproval(b.profile.id)
+        let early = try #require(b.model.namesApprovals[b.profile.id])
+        #expect(early.kept.isEmpty && early.reconnect != nil && early.shownHint == nil && !early.saysReconnect)
+        let names = shown.names
+        await b.helper.set {
+            $0.record = KeptNamesApproval(names: names, term: .since(Date(timeIntervalSince1970: 1_798_700_000)))
+            $0.proposal = nil
+        }
+        Self.show(try Self.startReport(starting: shown.token), answer: nil, in: b, attempt: attempt)
+        await b.model.reloadNamesApproval(b.profile.id)
+        #expect(b.model.namesApprovals[b.profile.id]?.shownHint != nil && b.review.namesStart == .starting)
+    }
+
+    @Test("a yes in a connection that shows a later start says nothing about its own end, and its line goes")
+    func supersededStart() async throws {
+        let shown = try Self.proposal(), attempt = AttemptID()
+        let b = try await Self.bench(shown)
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        b.model.runtimeStates[b.profile.id] = .connected(attempt)
+        await b.review.start()
+        await b.helper.set { $0.answer = .starting }
+        await b.review.approve()
+        let yes = try #require(b.model.namesApprovals[b.profile.id]?.reconnect?.answer)
+        let later = EngineNetworkReport.DNSLastStart(digest: try Self.proposal("b").token, end: .failed)
+        // twoStartsThatEndedBetweenTwoLooksLeaveNoStartingText
+        Self.show(try Self.startReport(.failed, last: later), answer: yes, in: b, attempt: attempt)
+        #expect(b.review.namesStart == .superseded && NamesApprovalText.start(.superseded) == nil)
+        await b.model.reloadNamesApproval(b.profile.id)
+        #expect(b.model.namesApprovals[b.profile.id]?.reconnect == nil && b.model.namesApprovals[b.profile.id]?.kept.count == 1)
+    }
+
+    @Test("an approval taken back while its names start asks again, although the same proposal is the one whose start ended")
+    func takenBackWhileStarting() async throws {
+        let shown = try Self.proposal(), attempt = AttemptID(), token = shown.token
+        let b = try await Self.bench(shown)
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        b.model.runtimeStates[b.profile.id] = .connected(attempt)
+        await b.review.start()
+        await b.helper.set { $0.answer = .starting }
+        await b.review.approve()
+        await b.model.takeBackNamesApproval(b.profile.id)
+        await b.helper.set { $0.proposal = shown }
+        var details = RuntimeConnectionDetails(attemptID: attempt)
+        details.network = try EngineNetworkReport(
+            installedRouteCount: 1, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0, skipped: [], skippedOverflow: 0,
+            dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: nil, dns: .publicationHeld, dnsHold: .notApproved, dnsProposal: token,
+            dnsLastStart: .init(digest: token, end: .held(nil)))
+        b.model.connectionDetails[b.profile.id] = details
+        await b.model.reloadNamesApproval(b.profile.id)
+        let state = try #require(b.model.namesApprovals[b.profile.id])
+        #expect(state.waiting == shown && state.reconnect == nil && state.kept.isEmpty)
+    }
+
+    @Test("a start is told by its own yes alone")
+    func startOrder() throws {
+        let mine = try Self.proposal("a"), other = try Self.proposal("b").token, attempt = AttemptID(), yes = NamesAnswerID(), earlier = NamesAnswerID()
+        func hint(_ said: NamesApprovalState.Reconnect.Said) -> NamesApprovalState.Reconnect {
+            .init(attempt: attempt, names: mine.names, token: mine.token, answer: yes, said: said)
+        }
+        func last(_ digest: DNSProposalDigest) -> EngineNetworkReport.DNSLastStart { .init(digest: digest, end: .failed) }
+        // anOlderEndDoesNotStopTheStartingText
+        #expect(NamesStart(hint(.starting), report: try Self.startReport(starting: mine.token, last: last(other)), answer: yes) == .starting)
+        #expect(NamesStart(hint(.starting), report: try Self.startReport(last: last(other)), answer: nil) == .starting)
+        #expect(NamesStart(hint(.starting), report: try Self.startReport(last: last(other)), answer: earlier) == .starting)
+        #expect(NamesStart(hint(.starting), report: try Self.startReport(starting: other, last: last(mine.token)), answer: yes) == .ended(.failed))
+        #expect(NamesStart(hint(.starting), report: try Self.startReport(starting: other), answer: yes) == .superseded)
+        // The same proposal answered twice: the earlier end is not the end of the new start.
+        #expect(NamesStart(hint(.starting), report: try Self.startReport(last: last(mine.token)), answer: nil) == .starting)
+        #expect(NamesStart(hint(.starting), report: try Self.startReport(last: last(mine.token)), answer: earlier) == .starting)
+        #expect(NamesStart(hint(.starting), report: try Self.startReport(starting: mine.token), answer: yes) == .starting)
+        // The answer was lost, or it was "the next connection".
+        #expect(NamesStart(hint(.nextConnection), report: try Self.startReport(), answer: yes) == .nextConnection)
+        #expect(NamesStart(hint(.nextConnection), report: try Self.startReport(starting: mine.token), answer: nil) == .starting)
+        #expect(NamesStart(hint(.nothing), report: try Self.startReport(), answer: yes) == .unknown && NamesApprovalText.start(.unknown) == nil)
+        #expect(NamesStart(hint(.nothing), report: try Self.startReport(last: last(mine.token)), answer: yes) == .ended(.failed))
+        // Another approval is needed: a reconnect alone would not help.
+        #expect(NamesApprovalText.start(.ended(.held(.approvalChanged))) == NamesApprovalText.needsNewApproval)
+        #expect(NamesApprovalText.start(.nextConnection) == NamesApprovalText.reconnect)
+        let unusable = try #require(NamesApprovalText.start(.ended(.held(.ownServerUnusable))))
+        #expect(unusable.hasPrefix(NamesApprovalText.couldNotStart) && unusable.hasSuffix(NamesApprovalText.reconnect))
+        #expect(unusable.contains(RouteReportDisplay.reason(EngineNetworkReport.DNSHold.ownServerUnusable)))
+        #expect(RouteReportDisplay(try Self.startReport(starting: other), ended: false).dnsState == "DNS starting: you approved the names")
+        #expect(RouteReportDisplay(try Self.startReport(starting: other), ended: true).dnsState != "DNS starting: you approved the names")
+    }
     #endif
 
     @Test("the page tells an earlier approval, a change and a first question apart")
@@ -657,7 +821,7 @@ struct NamesApprovalTests {
         // One line says what to do, never two.
         #expect(NamesApprovalState(kept: [kept]).asksForNewConnection(true) && !NamesApprovalState(kept: [kept]).asksForNewConnection(false))
         #expect(!NamesApprovalState(waiting: try Self.proposal()).asksForNewConnection(true) && !NamesApprovalState(isUnreadable: true).asksForNewConnection(true))
-        #expect(!NamesApprovalState(kept: [kept], reconnect: .init(attempt: AttemptID(), names: kept.names)).asksForNewConnection(true))
+        #expect(try !NamesApprovalState(kept: [kept], reconnect: .init(attempt: AttemptID(), names: kept.names, token: Self.proposal().token, answer: NamesAnswerID())).asksForNewConnection(true))
         let earlier = KeptNamesApproval(names: kept.names, term: .until(Date(timeIntervalSince1970: 1_799_300_000)))
         #expect(NamesApprovalText.kept(kept).hasPrefix("Approved on "))
         #expect(NamesApprovalText.kept(earlier).hasPrefix("Approved until "))
@@ -732,7 +896,7 @@ struct NamesApprovalTests {
         defer { try? FileManager.default.removeItem(at: b.base) }
         let live = HelperNamesApproval(helper: Kept())
         for attempt in [nil, AttemptID()] {
-            #expect(await live.approve(try Self.proposal(), for: b.profile.id, attempt: attempt, through: b.model.coordinator) == .notCurrent)
+            #expect(await live.approve(try Self.proposal(), for: b.profile.id, attempt: attempt, answer: NamesAnswerID(), through: b.model.coordinator) == .notCurrent)
         }
     }
 

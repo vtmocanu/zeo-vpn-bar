@@ -10,6 +10,5 @@ extension ProfileStore {
 
 private struct ExampleIdentityValidator: ClientIdentityValidating {
     let details: ClientIdentityDetails?
-    var isAvailable: Bool { true }
     func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails? { details }
 }

@@ -40,6 +40,11 @@ private struct ExampleTransport: CheckTransport {
         return examples.addresses.isEmpty ? .nameNotFound : .addresses(examples.addresses)
     }
 
+    func ask(for site: WebsiteAddress, at address: IPAddressLiteral) async -> AttemptOutcome {
+        guard await pause() else { return .interrupted }
+        return examples.refusedPorts.contains(site.endpoint.port) ? .refused : .observed(.answered(status: 200, redirect: nil))
+    }
+
     func lookUp(_ name: String) -> any HostLookup { ExampleLookup(addresses: examples.addresses) }
 }
 

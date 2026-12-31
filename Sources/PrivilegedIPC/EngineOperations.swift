@@ -157,6 +157,11 @@ public struct EngineStartRequest: ~Copyable, Sendable {
     /// also because it is over the bounds: an approval is then for this
     /// connection's server and key alone.
     public let gateways: ProfileGateways?
+    /// Whether this attempt uses the names, and the routes, that the gateway
+    /// reports. If not, only the user's are used; the gateway's excludes hold
+    /// either way.
+    public let usesGatewayNames: Bool
+    public let usesGatewayRoutes: Bool
     private let capability: LeaseCapability
     private let cookie: SecretBytes
     private let clientIdentity: EngineClientIdentity?
@@ -176,7 +181,9 @@ public struct EngineStartRequest: ~Copyable, Sendable {
         includedRoutes: [IPPrefix] = [],
         extraDomains: [DNSDomain] = [],
         dnsServers: [IPAddressLiteral] = [],
-        gateways: ProfileGateways? = nil
+        gateways: ProfileGateways? = nil,
+        usesGatewayNames: Bool = true,
+        usesGatewayRoutes: Bool = true
     ) throws {
         try Self.validateCookie(cookie)
         let excludedRoutes = try Self.validateExcludedRoutes(excludedRoutes)
@@ -200,6 +207,8 @@ public struct EngineStartRequest: ~Copyable, Sendable {
         self.extraDomains = extraDomains
         self.dnsServers = dnsServers
         self.gateways = gateways
+        self.usesGatewayNames = usesGatewayNames
+        self.usesGatewayRoutes = usesGatewayRoutes
         self.cookie = cookie
         self.clientIdentity = clientIdentity
     }
