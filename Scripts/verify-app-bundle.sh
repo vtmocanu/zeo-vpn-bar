@@ -397,7 +397,7 @@ openvpn_search() {
     LC_ALL=C grep -r -a -l -F -- "$1" "$app" || status=$?
     [[ "$status" -le 1 ]] || fail "the search for \"$1\" in the app failed"
 }
-[[ "$(openvpn_search SystemKeychainBackend)" == *"$app_executable"* ]] \
+[[ "$(openvpn_search PrivilegedHelperClient)" == *"$app_executable"* ]] \
     || fail 'the search for the OpenVPN library cannot read the app'
 for text in 'OpenVPN core' 'OpenSSL 3.'; do
     found="$(openvpn_search "$text")"
