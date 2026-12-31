@@ -150,7 +150,18 @@ struct WebsiteRequestTests {
         try certificates.issuer("root")
         try certificates.server("good", for: "page.example.com", issuer: "root")
         let server = try LocalTLSServer(certificates, "good", kind: .asks)
-        #expect(try await Self.ask(server, certificates, trusting: "root") == Self.answered(200))
+        // The app gives that answer itself, and only to a server that asks.
+        for (server, declined) in [(server, 1), (try LocalTLSServer(certificates, "good"), 0)] {
+            let site = try WebsiteAddress("https://page.example.com:\(server.port)/")
+            let request = try #require(WebsiteRequest(site, at: try address(loopback), anchors: [try certificates.certificate("root")]))
+            let outcome = await withCheckedContinuation { continuation in
+                request.queue.async {
+                    if request.wait(continuation) { request.connection.start(queue: request.queue) }
+                }
+            }
+            #expect(outcome == Self.answered(200))
+            #expect(request.queue.sync { request.trust?.declined } == declined)
+        }
         let said = server.next()
         #expect(said?.hasPrefix("asked page.example.com ") == true && said?.hasSuffix(" none") == true, "\(said ?? "-")")
     }

@@ -18,7 +18,7 @@ final class WebsiteRequest: @unchecked Sendable {
     let queue = DispatchQueue(label: "zeo.check.website")
     private let site: WebsiteAddress
     let connection: NWConnection
-    private let trust: ServerTrust?
+    let trust: ServerTrust?
     private var head = ResponseHead()
     private var continuation: CheckedContinuation<AttemptOutcome, Never>?
     private var outcome: AttemptOutcome?
@@ -168,10 +168,12 @@ final class WebsiteRequest: @unchecked Sendable {
 
 /// Decides whether the server is the one that was typed, with this Mac's own
 /// trust settings and without any traffic of its own.
-private final class ServerTrust: @unchecked Sendable {
+final class ServerTrust: @unchecked Sendable {
     let options = NWProtocolTLS.Options()
     /// Only on the request's queue.
     private(set) var isRefused = false
+    /// How often the server asked for a certificate of the user and got none.
+    private(set) var declined = 0
 
     init(host: String, anchors: [SecCertificate], queue: DispatchQueue) {
         let security = options.securityProtocolOptions
@@ -182,6 +184,11 @@ private final class ServerTrust: @unchecked Sendable {
         // Every run sees the certificate again.
         sec_protocol_options_set_tls_resumption_enabled(security, false)
         sec_protocol_options_set_tls_tickets_enabled(security, false)
+        // Answered here, so that the choice of a certificate is not left to macOS.
+        sec_protocol_options_set_challenge_block(security, { [weak self] _, complete in
+            self?.declined += 1
+            complete(nil)
+        }, queue)
         sec_protocol_options_set_verify_block(security, { [weak self] _, trust, complete in
             let trust = sec_trust_copy_ref(trust).takeRetainedValue()
             guard Self.prepare(trust, host: host, anchors: anchors) else {
