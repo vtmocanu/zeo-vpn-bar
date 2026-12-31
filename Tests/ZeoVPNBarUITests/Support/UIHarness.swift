@@ -157,8 +157,8 @@ struct UIHarness {
         helperObservation: HelperObservation = FixedHelperStatusSource.ready,
         beforeLoad: ((URL) async throws -> Void)? = nil,
         lookAtServerKey: (@Sendable (VPNEndpoint) async -> Result<ServerKeyReport, ServerKeyLookFailure>)? = nil,
-        start: Bool = true,
-        store: ((ProfileStorePaths) -> ProfileStore)? = nil
+        makeStore: (ProfileStorePaths) -> ProfileStore = { ProfileStore(paths: $0) },
+        start: Bool = true
     ) async throws -> UIHarness {
         let base = UIFixtures.makeBase()
         let paths = ProfileStorePaths(baseDirectory: base)
@@ -175,7 +175,7 @@ struct UIHarness {
             engine: FakeEngineAdapter(policy: policy),
             status: FixedHelperStatusSource(helperObservation),
             lookAtServerKey: lookAtServerKey,
-            store: store
+            makeStore: makeStore
         )
         if start { await harness.model.start() }
         return harness
@@ -202,12 +202,12 @@ struct UIHarness {
         engine: FakeEngineAdapter,
         status: FixedHelperStatusSource,
         lookAtServerKey: (@Sendable (VPNEndpoint) async -> Result<ServerKeyReport, ServerKeyLookFailure>)? = nil,
-        store: ((ProfileStorePaths) -> ProfileStore)? = nil
+        makeStore: (ProfileStorePaths) -> ProfileStore = { ProfileStore(paths: $0) }
     ) -> UIHarness {
         let paths = ProfileStorePaths(baseDirectory: base)
         let credentialStore = CredentialStore(backend: backend)
         var dependencies = AppDependencies(
-            profileStore: store?(paths) ?? ProfileStore(paths: paths),
+            profileStore: makeStore(paths),
             credentialStore: credentialStore,
             helperLeaseService: helper,
             helperStatusSource: status,

@@ -475,7 +475,9 @@ public actor ProfileStore {
             // If it cannot go, the next start finishes this deletion, as after
             // a crash; the caller must not run its steps now.
             do { try requireSameNewerProfiles() } catch ProfileStoreError.profilesFileChanged {
-                try? persistManifest(before)
+                do { try persistManifest(before) }
+                catch ProfileStoreError.savedNotSynced {} // The record is gone from the file.
+                catch { throw ProfileStoreError.deletionNotTakenBack }
                 throw ProfileStoreError.profilesFileChanged
             }
             throw error

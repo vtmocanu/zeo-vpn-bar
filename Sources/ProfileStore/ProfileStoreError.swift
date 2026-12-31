@@ -35,6 +35,9 @@ public enum ProfileStoreError: Error, Equatable, Sendable {
     /// something that this version would lose. Nothing is written until the
     /// file is read again, at the next start.
     case profilesFileChanged
+    /// The same during a deletion, whose record could then not be taken back:
+    /// the next start finishes it, with what the other copy wrote.
+    case deletionNotTakenBack
     /// A low-level file operation failed; `code` is the captured `errno`.
     case ioFailure(code: Int32)
     /// Bytes written to disk did not decode back to the intended value.

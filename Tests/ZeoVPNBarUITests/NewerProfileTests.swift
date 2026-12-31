@@ -85,7 +85,7 @@ struct NewerProfileUITests {
         let h = try await UIHarness.make(beforeLoad: { directory in
             try root(Self.newer).write(to: directory.appendingPathComponent("profiles.json"))
             try checks.write(to: directory.appendingPathComponent("checks.json"))
-        }, store: { paths in
+        }, makeStore: { paths in
             let file = paths.profilesFile, written = root(theirs)
             return ProfileStore(paths: paths, migrators: [], writer: AtomicFileWriter { phase in
                 guard phase == .afterTempWrite else { return }
@@ -99,9 +99,7 @@ struct NewerProfileUITests {
         let id = try #require(ProfileID(rawValue: Self.newerID)), model = try #require(h.model.checks)
         writes.withLock { $0 = 0 }
         await h.model.deleteProfile(id)
-        #expect(h.model.profileMessages[id] == .runtime(.profileStore(.profilesFileChanged)))
         #expect(try await h.model.profileStore.cleanupEntries().count == (recordStays ? 1 : 0))
-        #expect(try Data(contentsOf: h.paths.profilesFile) == root(theirs))
         #expect(model.newerCount(of: .profile(id)) == 1)
         #expect(try Data(contentsOf: h.paths.storeDirectory.appendingPathComponent("checks.json")) == checks)
 
@@ -109,6 +107,61 @@ struct NewerProfileUITests {
         let next = await h.restarted()
         #expect(try #require(next.model.checks).newerCount(of: .profile(id)) == (recordStays ? 0 : 1))
         #expect(next.model.newerProfiles.count == (recordStays ? 0 : 1))
+    }
+
+    @Test("a deletion during which another copy writes the file says whether it is given up or finished later", arguments: [false, true])
+    func writtenDuringTheDeletion(recordStays: Bool) async throws {
+        let theirs = Data(#"{"profiles":[\#(Self.newer.replacingOccurrences(of: ":99}", with: ":100}"))],"schemaVersion":1}"#.utf8)
+        let h = try await UIHarness.make(beforeLoad: { directory in
+            try Data(#"{"profiles":[\#(Self.newer)],"schemaVersion":1}"#.utf8).write(to: directory.appendingPathComponent("profiles.json"))
+        }, makeStore: { paths in
+            ProfileStore(paths: paths, migrators: [], writer: AtomicFileWriter { phase in
+                // Only once the deletion is recorded: then the other copy
+                // writes, and after that the record is to go again.
+                guard phase == .afterTempWrite, let records = try? Data(contentsOf: paths.manifestFile),
+                      records.range(of: Data(Self.newerID.utf8)) != nil else { return }
+                if try Data(contentsOf: paths.profilesFile) != theirs {
+                    try theirs.write(to: paths.profilesFile)
+                } else if recordStays {
+                    throw ProfileStoreError.ioFailure(code: EIO)
+                }
+            })
+        })
+        let id = try #require(ProfileID(rawValue: Self.newerID))
+        await h.model.deleteProfile(id)
+        #expect(try Data(contentsOf: h.paths.profilesFile) == theirs)
+        #expect(h.model.notice == nil)
+        // Its page, which has the text, stays: it is still listed, and nothing
+        // moves the selection while the file is not the one that was read.
+        #expect(h.model.newerProfiles.map(\.id) == [id])
+        #expect(h.model.settledSidebar == nil)
+        #expect(h.model.pendingDeletions.map(\.id) == (recordStays ? [id] : []))
+        let text = try #require(h.model.profileMessages[id]?.text)
+        #expect(text == (recordStays
+            ? "Another copy of Zeo changed your profiles during the deletion. Zeo finishes deleting “Profile B” at the next start. A change that the other copy made to it meanwhile is deleted too."
+            : "Another copy of Zeo changed your profiles, so nothing was saved. Quit Zeo and open it again."))
+        let next = await h.restarted()
+        #expect(next.model.newerProfiles.count == (recordStays ? 0 : 1))
+        #expect(next.model.pendingDeletions.isEmpty)
+    }
+
+    @Test("the selection follows it to its pending deletion, whose page shows the message")
+    func selectionFollows() async throws {
+        let h = try await harness([Self.newer])
+        let model = h.model, id = try #require(ProfileID(rawValue: Self.newerID))
+        let older = model.beginCleanupRead()
+        model.newerProfiles = []
+        #expect(!model.showPendingDeletions([], from: older))
+        let row = PendingDeletion(id: id, name: "Profile B", steps: [PendingCleanupStep(kind: .credentials, status: .pending)])
+        #expect(model.showPendingDeletions([row], from: model.beginCleanupRead()))
+        let lists = try #require(model.settledSidebar)
+        // The list clears the row first; that is not the user's choice.
+        let cleared = SidebarItem.chosen(nil, over: .newerProfile(id), profiles: lists.profiles)
+        #expect(cleared == .newerProfile(id))
+        #expect(SidebarItem.settled(cleared, profiles: lists.profiles, pending: lists.pending) == .pendingDeletion(id))
+        // Gone without a rest, or still there.
+        #expect(SidebarItem.settled(.newerProfile(id), profiles: [], pending: []) == nil)
+        #expect(SidebarItem.settled(.newerProfile(id), profiles: [id], pending: []) == .newerProfile(id))
     }
 
     @Test("alone it keeps the normal window, so that nobody thinks the VPN is gone")

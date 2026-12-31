@@ -84,7 +84,8 @@ struct PendingDeletion: Identifiable, Equatable, Sendable {
     }
 }
 
-/// One read of the pending deletions: its order, and the profiles then listed.
+/// One read of the pending deletions: its order, and the profiles then listed,
+/// also those that need a newer version.
 struct CleanupRead: Equatable, Sendable {
     let number: UInt64
     let profiles: [ProfileID]
@@ -221,8 +222,11 @@ extension AppModel {
     /// Call right before reading the pending deletions.
     func beginCleanupRead() -> CleanupRead {
         cleanupReadsBegun &+= 1
-        return CleanupRead(number: cleanupReadsBegun, profiles: profiles.map(\.id))
+        return CleanupRead(number: cleanupReadsBegun, profiles: listedIDs)
     }
+
+    /// Every profile in the sidebar, also those that need a newer version.
+    var listedIDs: [ProfileID] { profiles.map(\.id) + newerProfiles.map(\.id) }
 
     /// Shows the rows of one read and settles the sidebar with them. Refuses a
     /// read that ends after a newer one was shown, or that began before the
@@ -230,7 +234,7 @@ extension AppModel {
     /// profile's row can then not be lost to an older read. Without a current
     /// catalog the rows are shown, but nothing is settled.
     func showPendingDeletions(_ rows: [PendingDeletion], from read: CleanupRead) -> Bool {
-        guard read.number > cleanupReadShown, read.profiles == profiles.map(\.id) else { return false }
+        guard read.number > cleanupReadShown, read.profiles == listedIDs else { return false }
         cleanupReadShown = read.number
         pendingDeletions = rows
         settledSidebar = catalogIsCurrent ? SettledSidebar(profiles: read.profiles, pending: rows.map(\.id)) : nil
@@ -471,13 +475,16 @@ extension AppModel {
         // real result otherwise.
         beginControlDeletion(id)
         applyNotificationCertificates()
+        // The profile then stays in the file. If the record of its deletion
+        // could not be taken back, the next start finishes the deletion.
         var isRefused = false
         do {
             try await coordinator.deleteProfile(id: id)
             profileMessages[id] = nil
+        } catch RuntimeError.profileStore(.deletionNotTakenBack) {
+            isRefused = true
+            profileMessages[id] = .deletionFinishesLater(name: name)
         } catch let error as RuntimeError {
-            // The profile stays in the file, even if a record of its deletion
-            // could not be taken back. Then the next start finishes it.
             isRefused = error == .profileStore(.profilesFileChanged)
             profileMessages[id] = .runtime(error)
         } catch {
