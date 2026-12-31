@@ -9,7 +9,7 @@
 # It has the same shape as Scripts/build-openconnect.sh: a cache for each user
 # under ~/Library/Caches/zeo-vpn-bar/openvpn/stack-<key>, reached through the
 # gitignored symlink .deps/openvpn/active. The key hashes this script, the pin
-# file, the licence texts, the Xcode version and the SDK. The two scripts share
+# file, the licence texts and notices, the Xcode version and the SDK. The two scripts share
 # no code, because a change to the other script would rebuild its stack.
 #
 # Usage:
@@ -20,6 +20,7 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 pins="$root/ThirdParty/openvpn/stack.pins"
 licenses="$root/ThirdParty/openvpn/licenses"
+notices="$root/ThirdParty/openvpn/notices"
 cache_root="$HOME/Library/Caches/zeo-vpn-bar/openvpn"
 sources="$cache_root/sources"
 link="$root/.deps/openvpn/active"
@@ -92,6 +93,9 @@ cache_key() {
         (cd "$licenses" && find . -type f -print | LC_ALL=C sort | while IFS= read -r file; do
             printf 'license %s %s\n' "$file" "$(sha256_of "$file")"
         done)
+        (cd "$notices" && find . -type f -print | LC_ALL=C sort | while IFS= read -r file; do
+            printf 'notice %s %s\n' "$file" "$(sha256_of "$file")"
+        done)
         printf '%s\n' "$xcode_version"
         printf 'sdk %s %s %s\n' "$(xcrun --sdk macosx --show-sdk-version)" \
             "$(xcrun --sdk macosx --show-sdk-build-version)" "${sdk_path##*/}"
@@ -147,6 +151,39 @@ check_licenses() {
     done
 }
 
+# Some files of OpenSSL carry a second licence text beside Apache-2.0. The
+# committed notices are such texts, each one a comment of the file at the same
+# path without the ending ".txt". Every file with the usual opening words of
+# such a text must contain a committed notice word for word, and every notice
+# must be used. Code for other systems and processors is not compiled here.
+# Other wordings are not found: a new release needs a look by a person, too.
+check_notices() {
+    local openssl="$1/${pin_directories[0]}" file relative text found status=0
+    (cd "$notices/openssl" && find . -type f -print | sed 's|^\./||') >"$work/notice-texts"
+    [[ -s "$work/notice-texts" ]] || fail 'there are no notices of OpenSSL'
+    (cd "$openssl" && grep -rlE 'Redistribution and use in source' crypto ssl providers include) \
+        >"$work/notice-files" || status=$?
+    [[ "$status" -eq 0 ]] || fail 'the search for notices in OpenSSL failed'
+    while IFS= read -r file; do
+        case "$file" in
+            crypto/LPdir_nyi.c | crypto/LPdir_vms.c | crypto/LPdir_win*.c | *riscv*) continue ;;
+        esac
+        text="$(<"$openssl/$file")"
+        found=''
+        while IFS= read -r relative; do
+            [[ "$text" != *"$(<"$notices/openssl/$relative")"* ]] || found="$relative"
+        done <"$work/notice-texts"
+        [[ -n "$found" ]] || fail "$file of OpenSSL carries a text that is not under ThirdParty/openvpn/notices"
+    done <"$work/notice-files"
+    while IFS= read -r relative; do
+        [[ -s "$notices/openssl/$relative" && -f "$openssl/${relative%.txt}" ]] \
+            || fail "the notice $relative is empty or its file is not in the pinned archive"
+        text="$(<"$openssl/${relative%.txt}")"
+        [[ "$text" == *"$(<"$notices/openssl/$relative")"* ]] \
+            || fail "the notice $relative differs from the pinned archive"
+    done <"$work/notice-texts"
+}
+
 run_logged() {
     local log="$1"
     shift
@@ -156,13 +193,13 @@ run_logged() {
     fi
 }
 
-# The library's files that went into its object file, from the compiler's own
+# The library's files that went into one object file, from the compiler's own
 # list. Each must offer MPL-2.0, except the files named here: the Unicode
 # conversion and three HTTP files that come from Asio, whose notices are in the
 # licence folders. A new release that pulls in a file under other terms stops
 # here instead of shipping without its notice.
 check_library_file_licenses() {
-    local dependencies="$1" source="$2" file relative count=0
+    local dependencies="$1" source="$2" minimum="$3" file relative count=0
     while IFS= read -r file; do
         relative="${file#"$source"/}"
         [[ "$relative" != "$file" ]] || continue
@@ -173,8 +210,11 @@ check_library_file_licenses() {
         esac
         grep -Eq 'SPDX-License-Identifier: MPL-2\.0 OR ' "$file" \
             || fail "$relative does not offer MPL-2.0; check its terms and add its notice"
+        # Some files offer MPL-2.0 and still contain older code under other terms.
+        ! grep -Eqi 'the following license|Redistribution and use|Permission is hereby granted' "$file" \
+            || fail "$relative contains a second licence; check its terms and add its notice"
     done < <(tr -s ' \\' '\n\n' <"$dependencies" | grep "^$source/")
-    [[ "$count" -gt 50 ]] || fail 'the compiler listed too few files of the library'
+    [[ "$count" -ge "$minimum" ]] || fail 'the compiler listed too few files of the library'
 }
 
 build_architecture() {
@@ -229,8 +269,11 @@ build_architecture() {
             "${compile[@]}" -std=c++17 -fvisibility=hidden "${defines[@]}" \
             -I"$library" -I"$extracted/${pin_directories[1]}/asio/include" -I"$prefix/include" \
             -MD -MF "$tree/${object##*/}.d" -c "$library/$object.cpp" -o "$tree/${object##*/}.o"
-        # Only the first is large; the second alone lists few files.
-        [[ "$object" != 'client/ovpncli' ]] || check_library_file_licenses "$tree/ovpncli.d" "$library"
+        # The first is large; the second alone lists few files.
+        case "$object" in
+            client/ovpncli) check_library_file_licenses "$tree/ovpncli.d" "$library" 50 ;;
+            *) check_library_file_licenses "$tree/${object##*/}.d" "$library" 2 ;;
+        esac
     done
     run_logged "$logs/$arch-openvpn3-ar.log" "$(xcrun -f libtool)" -static \
         -o "$prefix/lib/libopenvpn3client.a" "$tree/ovpncli.o" "$tree/data_epoch.o"
@@ -287,6 +330,11 @@ PROGRAM
         strings -a - "$binary" >"$strings_file"
         # The search itself must work: this class is always in the program.
         grep -q 'openvpn::TunBuilderClient::' "$symbols" || fail "$arch self-test has no readable symbols"
+        # Scripts/verify-app-bundle.sh looks for these two texts to prove that
+        # the app does not contain the library.
+        for word in 'OpenVPN core' 'OpenSSL 3.'; do
+            grep -qF "$word" "$strings_file" || fail "$arch self-test does not contain the text \"$word\""
+        done
         if grep 'openvpn::TunMac::' "$symbols" >&2; then
             fail "$arch self-test contains the library's macOS tunnel code"
         fi
@@ -314,6 +362,7 @@ build_stack() {
         [[ -d "$extracted/${pin_directories[$index]}" ]] || fail "${pin_names[$index]} unpacks to another directory"
     done
     check_licenses "$extracted"
+    check_notices "$extracted"
     for arch in "${architectures[@]}"; do
         build_architecture "$arch" "$extracted"
     done
