@@ -42,7 +42,7 @@ private final class Connections: @unchecked Sendable {
         let number: Int
         let owner: Connections
         func send(_ request: Data) async throws -> Data { try owner.answer(number) }
-        func send(_ request: Data, channel: FileHandle) async throws -> Data {
+        func send(_ request: Data, channel: FileHandle, over connection: UInt64) async throws -> Data {
             owner.take(channel.fileDescriptor)
             return try owner.answer(number)
         }
@@ -96,7 +96,7 @@ private final class Connections: @unchecked Sendable {
         let transport = transport
         _ = try await transport.send(Data())
         let channel = FileHandle.nullDevice
-        #expect(try await transport.send(Data(), channel: channel) == Data([1]))
+        #expect(try await transport.send(Data(), channel: channel, over: 1) == Data([1]))
         #expect(connections.received == [channel.fileDescriptor])
         #expect(connections.opened == 1)
     }
@@ -106,16 +106,34 @@ private final class Connections: @unchecked Sendable {
         let transport = transport
         func sendDescriptor() async {
             await #expect(throws: PrivilegedHelperClientError.helperUnavailableOrUntrusted) {
-                try await transport.send(Data(), channel: .nullDevice)
+                try await transport.send(Data(), channel: .nullDevice, over: 1)
             }
         }
+        #expect(transport.connectionNumber == 1)
         await sendDescriptor()
         #expect(connections.opened == 0)
         _ = try await transport.send(Data())
+        #expect(transport.connectionNumber == 1)
         connections.report(1)
+        #expect(transport.connectionNumber == 2)
         await sendDescriptor()
         #expect(connections.opened == 1)
         #expect(connections.received.isEmpty)
+    }
+
+    /// Another request may have opened a new connection after the version was
+    /// agreed.
+    @Test func aDescriptorDoesNotGoOverALaterConnection() async throws {
+        let transport = transport
+        _ = try await transport.send(Data())
+        connections.report(1)
+        #expect(try await transport.send(Data()) == Data([2]))
+        await #expect(throws: PrivilegedHelperClientError.helperUnavailableOrUntrusted) {
+            try await transport.send(Data(), channel: .nullDevice, over: 1)
+        }
+        #expect(connections.received.isEmpty)
+        #expect(try await transport.send(Data(), channel: .nullDevice, over: 2) == Data([2]))
+        #expect(connections.received.count == 1)
     }
 
     @Test func aConnectionThatCannotOpenIsTriedAgain() async throws {

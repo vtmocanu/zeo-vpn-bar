@@ -238,7 +238,7 @@ struct EngineClientTests {
 
         func send(_ request: Data) async throws -> Data { try await plain.send(request) }
 
-        func send(_ request: Data, channel: FileHandle) async throws -> Data {
+        func send(_ request: Data, channel: FileHandle, over connection: UInt64) async throws -> Data {
             guard case .decoded(let frame) = WireEnvelopeCodec.decodeRequestFrame(request) else { throw TransportDown.down }
             _ = try RequestPayloadDecoders.decodeEngineStartOpenVPN(frame.payload)
             lock.withLock {
@@ -283,6 +283,45 @@ struct EngineClientTests {
             }
             #expect(older.carried.requests.isEmpty && older.plain.retained.count == 1)
         }
+    }
+
+    /// The version was agreed on the first connection. An ordinary request
+    /// opens the second one, to a helper that may not have the method.
+    @Test
+    func anOpenVPNStartDoesNotGoOverALaterConnection() async throws {
+        let openVPN = PrivilegedIPCWireContract.openVPNProtocolVersion
+        let first = ChannelTransport(selected: openVPN), second = ChannelTransport(selected: openVPN)
+        let opened = OpenedConnections([first, second])
+        let client = try PrivilegedHelperClient(
+            transport: ReopeningTransport { opened.next($0) }, supportedProtocolVersions: [1, 2, openVPN])
+        try await client.negotiate()
+        opened.endLatest()
+        _ = try? await client.health()
+        #expect(second.plain.retained.count == 1)
+        await #expect(throws: PrivilegedHelperClientError.helperUnavailableOrUntrusted) {
+            _ = try await client.startOpenVPNEngine(openVPNRequest(), channel: .nullDevice)
+        }
+        #expect(first.carried.requests.isEmpty && second.carried.requests.isEmpty)
+        try await client.negotiate()
+        _ = try await client.startOpenVPNEngine(openVPNRequest(), channel: .nullDevice)
+        #expect(first.carried.requests.isEmpty && second.carried.requests.count == 1)
+    }
+
+    private final class OpenedConnections: @unchecked Sendable {
+        private let lock = NSLock()
+        private var waiting: [ChannelTransport]
+        private var report: (@Sendable () -> Void)?
+
+        init(_ transports: [ChannelTransport]) { waiting = transports }
+
+        func next(_ invalidated: @escaping @Sendable () -> Void) -> (any PrivilegedIPCTransport)? {
+            lock.withLock {
+                report = invalidated
+                return waiting.isEmpty ? nil : waiting.removeFirst()
+            }
+        }
+
+        func endLatest() { lock.withLock { report }?() }
     }
 
     /// R N6: a transport that retains the `Data` still sees it wiped, at the

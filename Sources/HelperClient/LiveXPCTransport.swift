@@ -77,7 +77,7 @@ public final class LiveXPCTransport: PrivilegedIPCTransport, @unchecked Sendable
     }
 
     #if ZEOVPN_OPENVPN
-    public func send(_ request: Data, channel: FileHandle) async throws -> Data {
+    public func send(_ request: Data, channel: FileHandle, over _: UInt64) async throws -> Data {
         try await call(PrivilegedIPCChannelService.self) { $0.perform(request, channel: channel, withReply: $1) }
     }
     #endif
