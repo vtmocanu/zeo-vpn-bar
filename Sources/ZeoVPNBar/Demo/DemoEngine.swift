@@ -52,7 +52,8 @@ struct DemoEngine: EngineAdapter {
     }
 
     func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession {
-        DemoSession(attemptID: attemptID, script: script(for: profile), leftOut: profile.networkPolicyExtension?.excludedRoutes ?? [], pause: pause)
+        DemoSession(attemptID: attemptID, script: script(for: profile), leftOut: profile.networkPolicyExtension?.excludedRoutes ?? [],
+                    added: profile.networkPolicyExtension?.includedRoutes ?? [], pause: pause)
     }
 }
 
@@ -63,15 +64,17 @@ private actor DemoSession: EngineSession {
     private let script: DemoScript
     /// The routes that the user switched off in the example.
     private let leftOut: [IPPrefix]
+    private let added: [IPPrefix]
     private let pause: Duration
     private var openPrompt: ChallengePromptID?
     private var work: Task<Void, Never>?
     private var isStopped = false
 
-    init(attemptID: AttemptID, script: DemoScript, leftOut: [IPPrefix], pause: Duration) {
+    init(attemptID: AttemptID, script: DemoScript, leftOut: [IPPrefix], added: [IPPrefix], pause: Duration) {
         self.attemptID = attemptID
         self.script = script
         self.leftOut = leftOut
+        self.added = added
         self.pause = pause
         (events, continuation) = AsyncStream.makeStream()
     }
@@ -115,7 +118,7 @@ private actor DemoSession: EngineSession {
             $0.emit(.authenticated)
             $0.emit(.metadataReceived($0.script.metadata))
             #if ZEOVPN_ROUTE_SLICE
-            if let report = $0.script.report(leavingOut: $0.leftOut) { $0.emit(.networkReported(report)) }
+            if let report = $0.script.report(leavingOut: $0.leftOut, adding: $0.added) { $0.emit(.networkReported(report)) }
             #endif
             $0.emit(.tunnelUp(interfaceName: $0.script.interface))
         }
@@ -134,11 +137,11 @@ private actor DemoSession: EngineSession {
 
 #if ZEOVPN_ROUTE_SLICE
 extension DemoScript {
-    /// The example's own routes without those that are off. An example reports no
+    /// The example's own routes and the added ones, without those that are off. An example reports no
     /// route inside another, so each is off as a whole or not at all. Its DNS is
     /// used only while a route leads to every DNS server.
-    func report(leavingOut leftOut: [IPPrefix]) -> EngineNetworkReport? {
-        let installed = metadata.ipv4SplitInclude.filter { route in !leftOut.contains { $0.contains(route) } }
+    func report(leavingOut leftOut: [IPPrefix], adding added: [IPPrefix] = []) -> EngineNetworkReport? {
+        let installed = (metadata.ipv4SplitInclude + added.filter { !metadata.ipv4SplitInclude.contains($0) }).filter { route in !leftOut.contains { $0.contains(route) } }
         let servers = metadata.dnsServers
         let reachesDNS = servers.allSatisfy { server in installed.contains { $0.contains(server) } }
         let plan = usesDNS && reachesDNS ? try? EngineNetworkReport.DNSPlan(
@@ -147,7 +150,7 @@ extension DemoScript {
             installedRouteCount: installed.count, protectionRouteCount: 1, reusedHostRouteCount: 0, retainedProtectionCount: 0,
             skipped: [], skippedOverflow: 0, dnsServersNotApplied: plan == nil ? servers.count : 0,
             dnsDomainsNotApplied: usesDNS && plan == nil ? 1 : 0, failure: nil,
-            dns: plan == nil ? nil : .configured, dnsPlan: plan, leftOutRoutes: leftOut
+            dns: plan == nil ? nil : .configured, dnsPlan: plan, leftOutRoutes: leftOut, addedRoutes: added
         )
     }
 }

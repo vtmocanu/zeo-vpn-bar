@@ -108,10 +108,11 @@ private final class MultiLeaseRig {
     /// Starts the member's slice engine and pushes `up` without waiting for
     /// the apply.
     @discardableResult
-    func start(_ member: Member, v4: [String], v6: [String] = [], v6Excludes: [String] = [], leftOut: [String] = []) async throws -> FakeRunner {
+    func start(_ member: Member, v4: [String], v6: [String] = [], v6Excludes: [String] = [], leftOut: [String] = [],
+               added: [String] = []) async throws -> FakeRunner {
         let index = fixture.harness.processes.launches.count
         guard case .success = fixture.supervisor.start(
-            try startRequest(member.lease, profile: member.profile, attempt: member.attempt, gateway: member.gateway, leftOut: leftOut),
+            try startRequest(member.lease, profile: member.profile, attempt: member.attempt, gateway: member.gateway, leftOut: leftOut, added: added),
             connection: fixture.connection, routeSlice: true) else { throw LeaseTestError.unexpectedBody }
         let runner = try #require(await fixture.launchedRunner(index))
         runners[member.lease.leaseID] = runner
@@ -124,8 +125,8 @@ private final class MultiLeaseRig {
     /// As `start`, then waits until the engine is up or exited.
     @discardableResult
     func connect(_ member: Member, v4: [String], v6: [String] = [], v6Excludes: [String] = [],
-                 leftOut: [String] = []) async throws -> EngineStatusResult? {
-        try await start(member, v4: v4, v6: v6, v6Excludes: v6Excludes, leftOut: leftOut)
+                 leftOut: [String] = [], added: [String] = []) async throws -> EngineStatusResult? {
+        try await start(member, v4: v4, v6: v6, v6Excludes: v6Excludes, leftOut: leftOut, added: added)
         _ = await eventually { [.up, .exited].contains(status(member)?.engineState) }
         return status(member)
     }
@@ -711,6 +712,23 @@ struct LocalNetworkArrivalTests {
         await rig.disconnect(a)
         await rig.disconnect(b)
         #expect(rig.health == .active && rig.routes.rows == [RouteTableDouble.row(for: defaultRoute), connected(lan)])
+    }
+
+    @Test("a route the user added yields to a local network and comes back after it like any other")
+    func addedRoute() async throws {
+        let rig = try rig(), a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: ["203.0.113.128/25"], added: ["198.51.100.0/25"])
+        let route = RouteTableDouble.row(for: try rig.link("198.51.100.0/25", a))
+        #expect(rig.routes.rows.contains(route))
+        rig.routes.place(connected(lan))
+        set(rig, lans: [lan])
+        #expect(await eventually { reasons(rig, a)["198.51.100.0/25"] == .localNetwork })
+        #expect(!rig.routes.rows.contains(route))
+        rig.routes.drop(connected(lan))
+        set(rig, lans: [])
+        #expect(await eventually { rig.routes.rows.contains(route) })
+        #expect(rig.status(a)?.engineState == .up && rig.status(a)?.network?.failure == nil)
+        await rig.disconnect(a)
     }
 
     @Test("a VPN's wider route stays: the smaller local network wins by itself")
@@ -1440,6 +1458,29 @@ struct LeftOutRouteEngineTests {
         #expect(status.network?.leftOutRoutes == [prefix("198.51.100.0/25")])
         #expect(rig.adds.dropFirst() == [try rig.link("198.51.100.128/25", a)])
         await rig.disconnect(a)
+        #expect(rig.routes.rows == [RouteTableDouble.row(for: defaultRoute)])
+    }
+
+    @Test("a route the user adds is installed, also when the gateway reports none, and taken over from another VPN; a reconnect keeps it")
+    func added() async throws {
+        let rig = try MultiLeaseRig()
+        let a = try rig.member(1, profileA), b = try rig.member(2, profileB)
+        try await rig.connect(a, v4: ["198.51.100.0/24"])
+        let status = try #require(try await rig.connect(b, v4: [], added: ["198.51.100.0/24", "203.0.113.128/25"]))
+        #expect(status.engineState == .up && status.network?.installedRouteCount == 1)
+        #expect(status.network?.addedRoutes == [prefix("198.51.100.0/24"), prefix("203.0.113.128/25")])
+        #expect(status.network?.skipped == [.owned(prefix("198.51.100.0/24"), by: profileA)])
+        await rig.disconnect(a)
+        let taken = RouteTableDouble.row(for: try rig.link("198.51.100.0/24", b))
+        #expect(await eventually { rig.routes.rows.contains(taken) })
+
+        let runner = try #require(rig.runners[b.lease.leaseID]), adds = rig.adds
+        runner.push(.reconnecting)
+        #expect(await eventually { rig.status(b)?.engineState == .reconnecting })
+        runner.push(.metadata(try rig.metadata(b, v4: [])))
+        #expect(await eventually { rig.status(b)?.engineState == .up })
+        #expect(rig.adds == adds && rig.status(b)?.network?.addedRoutes.count == 2)
+        await rig.disconnect(b)
         #expect(rig.routes.rows == [RouteTableDouble.row(for: defaultRoute)])
     }
 

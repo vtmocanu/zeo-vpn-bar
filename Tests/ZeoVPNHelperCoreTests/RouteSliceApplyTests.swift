@@ -37,9 +37,10 @@ private func sliceStatus(_ fixture: EngineFixture, _ lease: CreatedLease, profil
 }
 
 /// Starts a route-slice engine and brings its runner up with `metadata`.
-private func startSlice(_ fixture: EngineFixture, metadata: EngineNetworkMetadata, leftOut: [String] = []) async throws -> (CreatedLease, FakeRunner) {
+private func startSlice(_ fixture: EngineFixture, metadata: EngineNetworkMetadata, leftOut: [String] = [],
+                        added: [String] = []) async throws -> (CreatedLease, FakeRunner) {
     let lease = try fixture.lease(profileA, 1)
-    guard case .success = fixture.supervisor.start(try startRequest(lease, profile: profileA, attempt: attempt(1), leftOut: leftOut),
+    guard case .success = fixture.supervisor.start(try startRequest(lease, profile: profileA, attempt: attempt(1), leftOut: leftOut, added: added),
                                                    connection: fixture.connection, routeSlice: true) else {
         throw LeaseTestError.unexpectedBody
     }
@@ -963,6 +964,21 @@ struct RouteSliceScopedDNSTests {
         let (lease, _) = try await startSlice(rig.fixture, metadata: both, leftOut: ["198.51.100.60/31"])
         #expect(rig.status(lease)?.engineState == .up && rig.status(lease)?.network?.dnsHold == .approvalChanged)
         #expect(rig.store.keys.isEmpty && rig.table.installs == 0 && rig.serverHostAdds == 0)
+    }
+
+    @Test("a gateway that reports no route: an added one leads to its DNS server, and only an approval publishes it", arguments: [false, true])
+    func addedRouteToServer(approved: Bool) async throws {
+        let rig = try DNSFixture()
+        // A grant for another server stands for "not approved".
+        try rig.grant(servers: approved ? ["198.51.100.53"] : ["198.51.100.61"])
+        let bare = try routedMetadata(includes: [], split: ["corp.test"])
+        let (lease, _) = try await startSlice(rig.fixture, metadata: bare, added: ["198.51.100.0/24"])
+        #expect(rig.status(lease)?.engineState == .up)
+        if approved {
+            #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        } else {
+            #expect(rig.status(lease)?.network?.dnsHold == .approvalChanged && rig.store.keys.isEmpty)
+        }
     }
 
     @Test("a neighbour declared unused, in a range the user leaves out: no guard and no DNS")

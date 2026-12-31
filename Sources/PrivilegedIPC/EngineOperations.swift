@@ -84,6 +84,7 @@ public enum EngineRequestError: Error, Equatable, Sendable {
     case invalidPKCS12
     case clientIdentityNotAllowed
     case invalidExcludedRoutes
+    case invalidIncludedRoutes
 }
 
 /// Why an engine result value was refused.
@@ -135,6 +136,9 @@ public struct EngineStartRequest: ~Copyable, Sendable {
     /// The ranges the user leaves out of this VPN, in address order. They
     /// hold for the whole attempt. Only a route-slice session carries them.
     public let excludedRoutes: [IPPrefix]
+    /// The ranges the user adds to this VPN, by the same rules. The helper
+    /// keeps them apart from what the gateway reports.
+    public let includedRoutes: [IPPrefix]
     private let capability: LeaseCapability
     private let cookie: SecretBytes
     private let clientIdentity: EngineClientIdentity?
@@ -150,10 +154,12 @@ public struct EngineStartRequest: ~Copyable, Sendable {
         serverPin: ServerPin,
         cookie: consuming SecretBytes,
         clientIdentity: consuming EngineClientIdentity?,
-        excludedRoutes: [IPPrefix] = []
+        excludedRoutes: [IPPrefix] = [],
+        includedRoutes: [IPPrefix] = []
     ) throws {
         try Self.validateCookie(cookie)
         let excludedRoutes = try Self.validateExcludedRoutes(excludedRoutes)
+        let includedRoutes = try Self.validateIncludedRoutes(includedRoutes, excludedRoutes: excludedRoutes)
         if clientIdentity != nil, engineProtocol != .anyConnect {
             throw EngineRequestError.clientIdentityNotAllowed
         }
@@ -166,6 +172,7 @@ public struct EngineStartRequest: ~Copyable, Sendable {
         self.gatewayAddress = gatewayAddress
         self.serverPin = serverPin
         self.excludedRoutes = excludedRoutes
+        self.includedRoutes = includedRoutes
         self.cookie = cookie
         self.clientIdentity = clientIdentity
     }
@@ -188,6 +195,14 @@ public struct EngineStartRequest: ~Copyable, Sendable {
     /// the wire. Throws ``EngineRequestError/invalidExcludedRoutes``.
     package static func validateExcludedRoutes(_ routes: [IPPrefix]) throws -> [IPPrefix] {
         do { return try NetworkPolicy.validated(routes) } catch { throw EngineRequestError.invalidExcludedRoutes }
+    }
+
+    /// The same for the added routes, none of which may be left out too.
+    /// Throws ``EngineRequestError/invalidIncludedRoutes``.
+    package static func validateIncludedRoutes(_ routes: [IPPrefix], excludedRoutes: [IPPrefix]) throws -> [IPPrefix] {
+        guard let routes = try? NetworkPolicy.validatedIncluded(routes), Set(routes).isDisjoint(with: excludedRoutes)
+        else { throw EngineRequestError.invalidIncludedRoutes }
+        return routes
     }
 
     public borrowing func withCookieBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {

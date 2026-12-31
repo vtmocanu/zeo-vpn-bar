@@ -52,6 +52,7 @@ public struct EngineStartParameters: ~Copyable, Sendable {
     private let gatewayAddress: IPAddressLiteral
     private let serverPin: ServerPin
     private let excludedRoutes: [IPPrefix]
+    private let includedRoutes: [IPPrefix]
     private let cookie: SecretBytes
     private let clientIdentity: EngineClientIdentity?
 
@@ -63,10 +64,12 @@ public struct EngineStartParameters: ~Copyable, Sendable {
         serverPin: ServerPin,
         cookie: consuming SecretBytes,
         clientIdentity: consuming EngineClientIdentity?,
-        excludedRoutes: [IPPrefix] = []
+        excludedRoutes: [IPPrefix] = [],
+        includedRoutes: [IPPrefix] = []
     ) throws {
         try EngineStartRequest.validateCookie(cookie)
         let excludedRoutes = try EngineStartRequest.validateExcludedRoutes(excludedRoutes)
+        let includedRoutes = try EngineStartRequest.validateIncludedRoutes(includedRoutes, excludedRoutes: excludedRoutes)
         if clientIdentity != nil, engineProtocol != .anyConnect {
             throw EngineRequestError.clientIdentityNotAllowed
         }
@@ -75,6 +78,7 @@ public struct EngineStartParameters: ~Copyable, Sendable {
         self.gatewayAddress = gatewayAddress
         self.serverPin = serverPin
         self.excludedRoutes = excludedRoutes
+        self.includedRoutes = includedRoutes
         self.cookie = cookie
         self.clientIdentity = clientIdentity
     }
@@ -93,6 +97,7 @@ public struct EngineStartParameters: ~Copyable, Sendable {
         let gatewayAddress = self.gatewayAddress
         let serverPin = self.serverPin
         let excludedRoutes = self.excludedRoutes
+        let includedRoutes = self.includedRoutes
         let cookie = self.cookie
         let clientIdentity = self.clientIdentity
         return try EngineStartRequest(
@@ -106,7 +111,8 @@ public struct EngineStartParameters: ~Copyable, Sendable {
             serverPin: serverPin,
             cookie: cookie,
             clientIdentity: clientIdentity,
-            excludedRoutes: excludedRoutes
+            excludedRoutes: excludedRoutes,
+            includedRoutes: includedRoutes
         )
     }
 }

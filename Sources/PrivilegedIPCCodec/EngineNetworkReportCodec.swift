@@ -6,12 +6,13 @@ import VPNCore
 /// every count bounded; unknown tokens refused.
 public enum EngineNetworkReportCodec {
     static let keys: Set<String> = [
-        "dns", "dnsDomainsNotApplied", "dnsServersNotApplied", "failure", "installedRouteCount", "leftOutRoutes", "protectionRouteCount",
+        "addedRoutes", "dns", "dnsDomainsNotApplied", "dnsServersNotApplied", "failure", "installedRouteCount", "leftOutRoutes", "protectionRouteCount",
         "requestedReconnects", "retainedProtectionCount", "reusedHostRouteCount", "skipped", "skippedOverflow",
     ]
 
     public static func payload(_ report: EngineNetworkReport) -> JSONValue {
         .object([
+            "addedRoutes": .array(report.addedRoutes.map { .string($0.rawValue) }),
             "dns": report.dns.map {
                 dnsPayload($0, plan: report.dnsPlan, skippedDomains: report.dnsSkippedDomains, diagnosis: report.dnsDiagnosis,
                            hold: report.dnsHold)
@@ -38,6 +39,7 @@ public enum EngineNetworkReportCodec {
               let domains = count(value, "dnsDomainsNotApplied"), let reconnects = count(value, "requestedReconnects"),
               case .array(let rawSkipped)? = value.member("skipped"), rawSkipped.count <= EngineNetworkReport.maximumSkipped,
               case .array(let rawLeftOut)? = value.member("leftOutRoutes"), rawLeftOut.count <= NetworkPolicy.maximumExcludedRoutes,
+              case .array(let rawAdded)? = value.member("addedRoutes"), rawAdded.count <= NetworkPolicy.maximumIncludedRoutes,
               let failureValue = value.member("failure"), let dnsValue = value.member("dns")
         else { return nil }
         let dns: EngineNetworkReport.DNSState?, dnsPlan: EngineNetworkReport.DNSPlan?
@@ -69,12 +71,13 @@ public enum EngineNetworkReportCodec {
             skipped.append(entry)
         }
         let leftOut = rawLeftOut.compactMap { CodecScalars.string(from: $0).flatMap(IPPrefix.init(rawValue:)) }
-        guard leftOut.count == rawLeftOut.count else { return nil }
+        let added = rawAdded.compactMap { CodecScalars.string(from: $0).flatMap(IPPrefix.init(rawValue:)) }
+        guard leftOut.count == rawLeftOut.count, added.count == rawAdded.count else { return nil }
         return try? EngineNetworkReport(installedRouteCount: installed, protectionRouteCount: protections, reusedHostRouteCount: reused,
                                         retainedProtectionCount: retained, skipped: skipped, skippedOverflow: overflow,
                                         dnsServersNotApplied: servers, dnsDomainsNotApplied: domains, failure: failure, dns: dns,
                                         dnsPlan: dnsPlan, dnsSkippedDomains: dnsSkippedDomains, dnsDiagnosis: dnsDiagnosis, dnsHold: dnsHold,
-                                        leftOutRoutes: leftOut, requestedReconnects: reconnects)
+                                        leftOutRoutes: leftOut, addedRoutes: added, requestedReconnects: reconnects)
     }
 
     /// `owner` is present exactly for `ownedByOtherProfile`, as a canonical

@@ -52,6 +52,7 @@ actor OpenConnectSession: EngineSession {
     private static let invalidPKCS12Line = rejectionLine("invalidPKCS12")
     private static let disallowedIdentityLine = rejectionLine("clientIdentityNotAllowed")
     private static let invalidExcludedRoutesLine = rejectionLine("invalidExcludedRoutes")
+    private static let invalidIncludedRoutesLine = rejectionLine("invalidIncludedRoutes")
 
     private static func rejectionLine(_ caseName: String) -> EngineDiagnosticLine? {
         EngineDiagnosticLine(rawValue: "auth result rejected: " + caseName)
@@ -64,6 +65,7 @@ actor OpenConnectSession: EngineSession {
         case .invalidPKCS12: invalidPKCS12Line
         case .clientIdentityNotAllowed: disallowedIdentityLine
         case .invalidExcludedRoutes: invalidExcludedRoutesLine
+        case .invalidIncludedRoutes: invalidIncludedRoutesLine
         }
     }
 
@@ -171,15 +173,17 @@ actor OpenConnectSession: EngineSession {
                         identity = try EngineClientIdentity(passphrase: passphrase, pkcs12: pkcs12)
                     } else { identity = nil }
                     // Only a route-slice helper applies routes, so only it
-                    // is told which ones the user leaves out.
+                    // is told which ones the user leaves out or adds.
                     #if ZEOVPN_ROUTE_SLICE
                     let excludedRoutes = profile.networkPolicyExtension?.excludedRoutes ?? []
+                    let includedRoutes = profile.networkPolicyExtension?.includedRoutes ?? []
                     #else
-                    let excludedRoutes: [IPPrefix] = []
+                    let excludedRoutes: [IPPrefix] = [], includedRoutes: [IPPrefix] = []
                     #endif
                     let parameters = try EngineStartParameters(
                         engineProtocol: settings.engineProtocol, connectURL: connectURL, gatewayAddress: gateway,
-                        serverPin: pin, cookie: cookie, clientIdentity: identity, excludedRoutes: excludedRoutes
+                        serverPin: pin, cookie: cookie, clientIdentity: identity, excludedRoutes: excludedRoutes,
+                        includedRoutes: includedRoutes
                     )
                     guard !stopping else { return }
                     #if ZEOVPN_ROUTE_SLICE
