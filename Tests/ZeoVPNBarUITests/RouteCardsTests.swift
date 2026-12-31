@@ -18,12 +18,13 @@ struct RouteCardsTests {
     private static func report(
         installed: Int = 3, protection: Int = 0, reused: Int = 0, skipped: [Report.Skipped] = [], overflow: Int = 0,
         failure: Report.Failure? = nil, dns: Report.DNSState? = nil, plan: Report.DNSPlan? = nil,
-        domains: [Report.SkippedDNSDomain] = [], hold: Report.DNSHold? = nil, added: [String] = []
+        domains: [Report.SkippedDNSDomain] = [], hold: Report.DNSHold? = nil, added: [String] = [], servers: [String] = []
     ) throws -> Report {
         try Report(installedRouteCount: installed, protectionRouteCount: protection, reusedHostRouteCount: reused, retainedProtectionCount: 0,
                    skipped: skipped, skippedOverflow: overflow, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: failure,
                    dns: dns, dnsPlan: plan, dnsSkippedDomains: domains, dnsHold: hold,
-                   addedDomains: added.map { try #require(DNSDomain(rawValue: $0)) })
+                   addedDomains: added.map { try #require(DNSDomain(rawValue: $0)) },
+                   ownDNSServers: servers.map { try #require(IPAddressLiteral(rawValue: $0)) })
     }
 
     private static func plan(skipping: Bool = false) throws -> Report.DNSPlan {
@@ -96,8 +97,10 @@ struct RouteCardsTests {
 
         // The user's own names, also beside a hold.
         for state in [Report.DNSState.configured, .publicationHeld] {
-            let own = Self.cards(try Self.report(dns: state, plan: state == .configured ? Self.plan() : nil, added: ["a.example", "b.example"]), metadata: metadata).names
+            let own = Self.cards(try Self.report(dns: state, plan: state == .configured ? Self.plan() : nil, added: ["a.example", "b.example"], servers: ["198.51.100.53"]), metadata: metadata).names
             #expect(Self.lines(own, "Added by you") == ["a.example", "b.example"])
+            #expect(Self.lines(own, "DNS servers set by you") == ["198.51.100.53"])
+            #expect(Self.lines(own, "DNS servers sent by the gateway") == ["192.0.2.53", "2001:db8::53"])
         }
 
         for state in Report.DNSState.allCases where state != .configured {

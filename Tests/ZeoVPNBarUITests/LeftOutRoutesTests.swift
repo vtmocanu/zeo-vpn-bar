@@ -216,6 +216,41 @@ struct LeftOutRoutesTests {
         #expect(editor.fieldErrors == [.newName: .tooManyAddedNames] && editor.addedNames.count == NetworkPolicy.maximumExtraDomains)
     }
 
+    @Test("DNS servers of the user's own keep their order, are saved, and one that cannot be used says why")
+    func ownServers() async throws {
+        let profile = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        editor.typedServer = " 198.51.100.54 "
+        #expect(await editor.save() == false)
+        #expect(editor.fieldErrors == [.newServer: .serverNotAdded] && ProfileEditorTab(showing: .newServer) == .routes)
+        editor.addTypedServer()
+        for (text, error) in [
+            ("", ProfileFieldError.invalidServer), ("dns.example", .invalidServer), ("198.51.100.53/32", .invalidServer), ("198.51.100.053", .invalidServer),
+            ("198.51.100.5 3", .invalidServer), ("2001:db8::53", .unsupportedServer), ("0.0.0.0", .unsupportedServer), ("198.51.100.54", .serverAlreadyAdded),
+        ] {
+            editor.typedServer = text
+            editor.addTypedServer()
+            #expect(editor.fieldErrors == [.newServer: error] && editor.typedServer == text, "\(text)")
+        }
+        for text in ["198.51.100.53", "198.51.100.52", "198.51.100.51"] {
+            editor.typedServer = text
+            editor.addTypedServer()
+        }
+        #expect(editor.fieldErrors == [.newServer: .tooManyServers])
+        #expect(editor.draft.dnsServers.map(\.rawValue) == ["198.51.100.54", "198.51.100.53", "198.51.100.52"])
+        editor.typedServer = ""
+        #expect(await editor.save())
+        #expect(h.model.profiles.first?.networkPolicyExtension?.dnsServers == editor.draft.dnsServers)
+
+        let again = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        #expect(again.tabs.contains(.routes))
+        for server in again.draft.dnsServers { again.removeServer(server) }
+        #expect(await again.save())
+        #expect(h.model.profiles == [profile])
+    }
+
     @Test("an added route names what is off around it or inside it, and one the VPN reports too")
     func addedNotes() {
         let display = LeftOutRoutesDisplay(

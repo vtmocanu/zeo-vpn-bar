@@ -88,6 +88,7 @@ final class ProfileEditor {
     /// when switched on, also when the VPN does not report them now.
     private var savedLeftOutRoutes: Set<IPPrefix> = []
     private var savedAddedNames: Set<DNSDomain> = []
+    private var savedServers: [IPAddressLiteral] = []
     private var savedAddedRoutes: Set<IPPrefix> = []
     @ObservationIgnored private var discarded = false
     /// Ends the store call that checks a certificate file, while one runs.
@@ -134,6 +135,7 @@ final class ProfileEditor {
         savedLeftOutRoutes = draft.leftOutRoutes
         savedAddedRoutes = draft.addedRoutes
         savedAddedNames = draft.addedNames
+        savedServers = draft.dnsServers
         baseline = Fields(draft: draft, reconnectAutomatically: reconnectAutomatically, menuBarLabel: menuBarLabelText)
         model.openEditors.removeAll { $0.editor == nil }
         model.openEditors.append(OpenEditor(editor: self))
@@ -281,7 +283,7 @@ final class ProfileEditor {
         guard case .edit = mode, draft.backend == .openConnect,
               LeftOutRoutesDisplay.isAvailable || !savedLeftOutRoutes.isEmpty || !draft.leftOutRoutes.isEmpty
               || !savedAddedRoutes.isEmpty || !draft.addedRoutes.isEmpty
-              || !savedAddedNames.isEmpty || !draft.addedNames.isEmpty
+              || !savedAddedNames.isEmpty || !draft.addedNames.isEmpty || !savedServers.isEmpty || !draft.dnsServers.isEmpty
         else { return [.general, .signInAndTrust] }
         return [.general, .signInAndTrust, .routes]
     }
@@ -289,6 +291,8 @@ final class ProfileEditor {
     var routesDisplay: LeftOutRoutesDisplay {
         var reported: ReportedNetwork?
         if case .edit(let id) = mode { reported = model.reportedNetworks[id] }
+        // The servers this profile will use are the ones that need a route.
+        if !draft.dnsServers.isEmpty, let last = reported { reported = .init(routes: last.routes, dnsServers: draft.dnsServers) }
         return .init(reported: reported, shown: savedLeftOutRoutes, leftOut: draft.leftOutRoutes, added: draft.addedRoutes)
     }
 
@@ -368,7 +372,41 @@ final class ProfileEditor {
         fieldErrors[.newName] = nil
     }
 
-    /// A running connection keeps the routes and names it started with.
+    // MARK: DNS servers
+
+    /// As `typedRoute`, for one more DNS server.
+    var typedServer: String {
+        get { draft.newServer }
+        set {
+            draft.newServer = newValue
+            fieldErrors[.newServer] = nil
+        }
+    }
+
+    /// Adds the typed server at the end of the draft's list, or marks what is
+    /// wrong with it.
+    func addTypedServer() {
+        let typed = IPAddressLiteral(rawValue: draft.newServer.split(separator: " ").joined(separator: " "))
+        let error: ProfileFieldError? = if let typed {
+            if !NetworkPolicy.canAsk(typed) { .unsupportedServer }
+            else if draft.dnsServers.contains(typed) { .serverAlreadyAdded }
+            else if draft.dnsServers.count >= NetworkPolicy.maximumDNSServers { .tooManyServers }
+            else { nil }
+        } else { .invalidServer }
+        if error == nil, let typed {
+            draft.dnsServers.append(typed)
+            draft.newServer = ""
+        }
+        fieldErrors[.newServer] = error
+    }
+
+    func removeServer(_ server: IPAddressLiteral) {
+        draft.dnsServers.removeAll { $0 == server }
+        // The typed one may have been refused because of it.
+        fieldErrors[.newServer] = nil
+    }
+
+    /// A running connection keeps the routes and DNS settings it started with.
     var routesNeedNewConnection: Bool { LeftOutRoutesDisplay.isAvailable && appliesOnNextConnect }
 
     // MARK: Client certificate
@@ -856,6 +894,7 @@ final class ProfileEditor {
             savedLeftOutRoutes = draft.leftOutRoutes
             savedAddedRoutes = draft.addedRoutes
             savedAddedNames = draft.addedNames
+            savedServers = draft.dnsServers
             let unused = importedIdentities
             importedIdentities.removeAll()
             for identity in unused { await discardImport(identity) }

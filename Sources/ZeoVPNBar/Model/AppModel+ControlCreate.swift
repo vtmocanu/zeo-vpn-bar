@@ -93,6 +93,7 @@ extension AppModel {
         case .leftOutRoutes: return ControlFieldError(field: "leftOutRoutes", message: message)
         case .newRoute: return ControlFieldError(field: "newRoute", message: message)
         case .newName: return ControlFieldError(field: "newName", message: message)
+        case .newServer: return ControlFieldError(field: "newServer", message: message)
         }
     }
 }

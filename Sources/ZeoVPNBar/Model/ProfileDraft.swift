@@ -30,6 +30,8 @@ struct ProfileDraft: Equatable, Sendable {
     var newName = ""
     /// The DNS servers used in place of the gateway's, in the user's order.
     var dnsServers: [IPAddressLiteral] = []
+    /// What is typed in the field for one more server, until it is added.
+    var newServer = ""
 
     init(displayName: String = "", backend: VPNBackend = .openConnect, endpoints: [Endpoint] = [Endpoint()]) {
         self.displayName = displayName
@@ -72,6 +74,7 @@ enum ProfileField: Hashable, Sendable {
     case leftOutRoutes
     case newRoute
     case newName
+    case newServer
 
     /// The server row this field belongs to, if any.
     var endpointRow: Int? {
@@ -135,6 +138,11 @@ enum ProfileFieldError: Equatable, Sendable {
     case unsupportedName
     case nameAlreadyAdded
     case nameNotAdded
+    case tooManyServers
+    case invalidServer
+    case unsupportedServer
+    case serverAlreadyAdded
+    case serverNotAdded
 
     var text: String {
         switch self {
@@ -177,6 +185,11 @@ enum ProfileFieldError: Equatable, Sendable {
             return "A VPN cannot answer this name. Enter one with a dot in it, and none that belongs to this Mac or the local network, such as printer.local."
         case .nameAlreadyAdded: return "This name is already added."
         case .nameNotAdded: return "Press Add to add this name, or clear the field."
+        case .tooManyServers: return "Add at most \(NetworkPolicy.maximumDNSServers) DNS servers."
+        case .invalidServer: return "Enter an IPv4 address, such as 198.51.100.53."
+        case .unsupportedServer: return "Zeo cannot use this address as a DNS server. Enter an ordinary IPv4 address, not one of this Mac."
+        case .serverAlreadyAdded: return "This DNS server is already added."
+        case .serverNotAdded: return "Press Add to add this DNS server, or clear the field."
         }
     }
 }
@@ -244,6 +257,7 @@ enum ProfileDraftValidator {
         if draft.leftOutRoutes.count > NetworkPolicy.maximumExcludedRoutes { errors[.leftOutRoutes] = .tooManyLeftOutRoutes }
         if !draft.newRoute.allSatisfy(\.isWhitespace) { errors[.newRoute] = .routeNotAdded }
         if !draft.newName.allSatisfy(\.isWhitespace) { errors[.newName] = .nameNotAdded }
+        if !draft.newServer.allSatisfy(\.isWhitespace) { errors[.newServer] = .serverNotAdded }
 
         var backendExtension: BackendExtension?
         if draft.backend == .openConnect, let settingsDraft = draft.openConnect {
