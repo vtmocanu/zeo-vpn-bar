@@ -1349,6 +1349,8 @@ struct RouterChangeTests {
     func oldNetworkGone() async throws {
         let rig = try self.rig(), a = try rig.member(1, profileA)
         try await rig.connect(a, v4: [covering])
+        // A virtual machine's network has a way of its own for good, scoped to it.
+        rig.routes.place(KernelRoute(prefix: prefix("0.0.0.0/0"), gateway: .link(index: 7), interfaceIndex: 7, flags: UInt32(RTF_UP | RTF_IFSCOPE)))
         let mark = rig.routes.operations.count
         rig.routes.purge(interfaceIndex: 4)
         #expect(await looks(rig))
@@ -1358,6 +1360,7 @@ struct RouterChangeTests {
         #expect(await eventually { (try? rig.journaled(a)) == [record(moved)] })
         #expect(await looks(rig))
         #expect(writes(rig, after: mark) == [.add(moved)] && has(rig, moved) && rig.status(a)?.engineState == .up)
+        rig.routes.purge(interfaceIndex: 7)
         await end(rig, [a], default: other)
     }
 

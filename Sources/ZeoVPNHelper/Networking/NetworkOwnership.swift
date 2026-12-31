@@ -69,9 +69,9 @@ final class NetworkOwnership: @unchecked Sendable {
         /// their references. The same shape the plans take.
         var view: RouteSlicePlan.OwnershipView = .empty
         /// Protected addresses that the kernel routes into a helper tunnel
-        /// although the Mac has another way, with the lease whose look saw it
+        /// although the Mac has another way, with the attempt whose look saw it
         /// first (`follow`).
-        var exposed: [IPAddressLiteral: LeaseID] = [:]
+        var exposed: [IPAddressLiteral: NetworkOwnership.Attempt] = [:]
         private var nextOrder: UInt64 = 0
 
         func lease(_ leaseID: LeaseID) -> Lease? { leases.first { $0.leaseID == leaseID } }

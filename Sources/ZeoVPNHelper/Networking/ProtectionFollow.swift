@@ -32,14 +32,14 @@ extension NetworkOwnership.Table {
     /// `observer`, while the Mac has another way to it, ends the leases that
     /// cover it. Without any other way nothing of the VPN gets out either,
     /// and the look waits for one.
-    mutating func follow(facts: NetworkOwnership.ReleaseFacts, helperTunnels: Set<UInt32>, observer: LeaseID) -> ProtectionFollow {
+    mutating func follow(facts: NetworkOwnership.ReleaseFacts, helperTunnels: Set<UInt32>, observer: NetworkOwnership.Attempt) -> ProtectionFollow {
         var result = settleProtections(facts: facts, helperTunnels: helperTunnels)
         if result.unproven.isEmpty { result.unproven = exposedLeases(facts: facts, helperTunnels: helperTunnels, observer: observer) }
         return result
     }
 
-    private mutating func exposedLeases(facts: NetworkOwnership.ReleaseFacts, helperTunnels: Set<UInt32>, observer: LeaseID) -> Set<LeaseID> {
-        let before = exposed, gateways = live, leaseIDs = Set(live.map(\.leaseID))
+    private mutating func exposedLeases(facts: NetworkOwnership.ReleaseFacts, helperTunnels: Set<UInt32>, observer: NetworkOwnership.Attempt) -> Set<LeaseID> {
+        let before = exposed, gateways = live, attempts = self.attempts
         exposed = [:]
         var ending: Set<LeaseID> = []
         for address in Set(gateways.map(\.gatewayAddress) + (facts.snapshot.systemResolvers() ?? [])) {
@@ -58,14 +58,16 @@ extension NetworkOwnership.Table {
                         && DNSServerRoutes.observe($0.route, in: rows) == .matching
                 }) { continue }
             }
-            // A route scoped to an interface is a way too, and an unreadable
-            // table counts as one.
-            if let rows, !rows.contains(where: { $0.isUp && !helperTunnels.contains($0.interfaceIndex) && $0.prefix.contains(address) }) { continue }
+            // Unscoped rows only, as for the choice of the next hop: neither
+            // the VPN's own connection nor a protection can use another one,
+            // and a virtual machine's network has one for good. An unreadable
+            // table counts as a way.
+            if let rows, !rows.contains(where: { !$0.isScoped && $0.isUp && !helperTunnels.contains($0.interfaceIndex) && $0.prefix.contains(address) }) { continue }
             if let first = before[address], first == observer {
                 ending.formUnion(covering.map(\.owner) + owners)
             }
-            // Of a lease that has left, no second look comes.
-            exposed[address] = before[address].flatMap { leaseIDs.contains($0) ? $0 : nil } ?? observer
+            // Of an attempt that is over, no second look comes.
+            exposed[address] = before[address].flatMap { attempts.contains($0) ? $0 : nil } ?? observer
         }
         return ending
     }
