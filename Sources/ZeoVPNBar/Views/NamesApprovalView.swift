@@ -76,6 +76,7 @@ struct NamesApprovalView: View {
         }
         .frame(maxHeight: 300)
         .editorCard()
+        if !proposal.isInUse { Text(verbatim: NamesApprovalText.nextConnection) }
         EditorNote(NamesApprovalText.howToConfirm)
     }
 }

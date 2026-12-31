@@ -110,6 +110,7 @@ enum NamesApprovalText {
     static let approve = "Approve…"
     static let meaning = "While this VPN is connected, this Mac asks the DNS servers below about these names and everything below them. All other names stay with your normal DNS."
     static let howToConfirm = "macOS then asks for Touch ID or your Mac password. The approval stays until the VPN asks for something else or you take it back."
+    static let nextConnection = "Names that do not work yet start with the next connection. Reconnect this VPN after you approve; it may ask you to sign in again."
     static let waiting = "This VPN's names do not work until you approve them."
     static let waitingWithKept = "This VPN's names or DNS servers are not the ones you approved."
     static let inUse = "The names work now, with an earlier approval that has an end date. Approve them here once, so that they do not stop then."
