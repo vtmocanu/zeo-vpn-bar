@@ -177,6 +177,79 @@ final class LeaseStore {
         return true
     }
 
+    // MARK: Approvals of names in the app
+
+    static let approvalDirectoryName = "dns-approvals"
+    /// Far above what one Mac's users have; a bound on what an app can fill.
+    static let maximumApprovals = 256
+
+    /// One user's decision about one profile, under the same checks. Only a
+    /// missing directory or file is `.absent`.
+    func readApproval(uid: UInt32, profileID: ProfileID) -> FixtureActivationFile {
+        readPrivateRecord(directory: Self.approvalDirectoryName, name: DNSApproval.fileName(uid: uid, profileID: profileID), limit: DNSApproval.maximumBytes)
+    }
+
+    /// Replaces it atomically, making the directory if needed. True only once
+    /// it is on disk; after false the earlier or the new one stands, whole.
+    func writeApproval(_ approval: DNSApproval) -> Bool {
+        let name = DNSApproval.fileName(uid: approval.uid, profileID: approval.profileID), temporary = "approval.new"
+        guard let data = try? approval.encoded(), data.count <= DNSApproval.maximumBytes, let directory = openApprovals(creating: true) else { return false }
+        defer { fileSystem.close(directory) }
+        try? fileSystem.removeFile(in: directory, name: temporary)
+        guard let names = try? fileSystem.entries(in: directory), names.contains(name) || names.count < Self.maximumApprovals,
+              let fd = try? fileSystem.createFile(in: directory, name: temporary, mode: Self.fileMode) else { return false }
+        do {
+            defer { fileSystem.close(fd) }
+            try data.withUnsafeBytes { try fileSystem.write(fd, bytes: $0) }
+            try fileSystem.synchronize(fd)
+            try fileSystem.rename(in: directory, from: temporary, to: name)
+        } catch {
+            try? fileSystem.removeFile(in: directory, name: temporary)
+            return false
+        }
+        return (try? fileSystem.synchronize(directory)) != nil
+    }
+
+    enum TakingBack: Equatable, Sendable { case takenBack, absent, notSaved }
+
+    /// While the administrator's folder exists the decision is written down:
+    /// a grant there, or one renewed later, would count again without it.
+    /// Otherwise the record goes, and the profile is as if never asked.
+    func takeBackApproval(uid: UInt32, profileID: ProfileID, now: Int64) -> TakingBack {
+        do {
+            if try fileSystem.status(in: rootFD, name: Self.pilotDirectoryName) != nil {
+                guard let record = DNSApproval(uid: uid, profileID: profileID, decidedAt: now, decision: .takenBack) else { return .notSaved }
+                return writeApproval(record) ? .takenBack : .notSaved
+            }
+            guard try fileSystem.status(in: rootFD, name: Self.approvalDirectoryName) != nil else { return .absent }
+            guard let directory = openApprovals(creating: false) else { return .notSaved }
+            defer { fileSystem.close(directory) }
+            let name = DNSApproval.fileName(uid: uid, profileID: profileID)
+            guard try fileSystem.status(in: directory, name: name) != nil else { return .absent }
+            try fileSystem.removeFile(in: directory, name: name)
+            try fileSystem.synchronize(directory)
+            return .takenBack
+        } catch { return .notSaved }
+    }
+
+    /// The private directory of the store's owner, or nil.
+    private func openApprovals(creating: Bool) -> Int32? {
+        let name = Self.approvalDirectoryName
+        do {
+            if creating, try fileSystem.status(in: rootFD, name: name) == nil {
+                try fileSystem.makeDirectory(in: rootFD, name: name, mode: Self.directoryMode)
+                try fileSystem.setDirectoryMode(in: rootFD, name: name, mode: Self.directoryMode)
+                try fileSystem.synchronize(rootFD)
+            }
+            let directory = try fileSystem.openDirectory(in: rootFD, name: name)
+            guard Self.isPrivateDirectory(try? fileSystem.status(of: directory), owner: expectedOwnerUID) else {
+                fileSystem.close(directory)
+                return nil
+            }
+            return directory
+        } catch { return nil }
+    }
+
     private func readPrivateRecord(directory directoryName: String, name: String, limit: Int) -> FixtureActivationFile {
         let directory: Int32
         do {

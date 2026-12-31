@@ -70,6 +70,18 @@ public struct DNSPilotSubject: Equatable, Sendable {
             && Set(servers) == Set(other.servers) && Set(domains) == Set(other.domains)
     }
 
+    /// The names beside the gateway's that `wanted`'s connection may publish
+    /// under this approval: the approved ones of those its profile asks for,
+    /// then the approval's own. A name of the profile that is not approved is
+    /// only left out, so that it does not stop the DNS that works. Nil when
+    /// anything else differs, or when no name would be left at all.
+    func approvedNames(for wanted: DNSPilotSubject) -> [DNSDomain]? {
+        guard matches(wanted) else { return nil }
+        let own = wanted.profileDomains.filter { (profileDomains + extraDomains).contains($0) }
+        let names = own + extraDomains.filter { !own.contains($0) }
+        return wanted.domains.isEmpty && names.isEmpty ? nil : names
+    }
+
     init?(_ raw: JSONValue) {
         guard case .object(let fields) = raw, Set(fields.keys).subtracting(["extraDomains", "profileDomains"]) == ["profileID", "endpoint", "serverPin", "servers", "domains"],
               case .string(let profileText)? = fields["profileID"], let profileID = ProfileID(rawValue: profileText),
@@ -197,16 +209,12 @@ public struct DNSPilotGrant: Equatable, Sendable {
         return entry.covers(subject) ? .authorized : .changed
     }
 
-    /// The names beside the gateway's that this attempt may publish: the
-    /// approved ones of those its profile asks for, then the approval's own. A
-    /// name of the profile that is not approved is only left out, so that it
-    /// does not stop the DNS that works. Nil when anything else differs, or
-    /// when no name would be left at all.
+    /// The names beside the gateway's that this attempt may publish, as
+    /// `DNSPilotSubject.approvedNames(for:)` finds them. Nil also for another
+    /// user's grant or a profile it does not name.
     public func extraDomains(for subject: DNSPilotSubject, uid: UInt32) -> [DNSDomain]? {
-        guard uid == self.uid, let entry = entries.first(where: { $0.profileID == subject.profileID }), entry.matches(subject) else { return nil }
-        let own = subject.profileDomains.filter { (entry.profileDomains + entry.extraDomains).contains($0) }
-        let names = own + entry.extraDomains.filter { !own.contains($0) }
-        return subject.domains.isEmpty && names.isEmpty ? nil : names
+        guard uid == self.uid, let entry = entries.first(where: { $0.profileID == subject.profileID }) else { return nil }
+        return entry.approvedNames(for: subject)
     }
 }
 
