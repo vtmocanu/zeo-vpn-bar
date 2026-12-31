@@ -461,6 +461,22 @@ struct NewerProfileTests {
         #expect(try await store.cleanupEntries().isEmpty)
     }
 
+    @Test("a deletion is refused before it is recorded when a link took the place of the file")
+    func linkMeanwhile() async throws {
+        let kept = try Kept()
+        try kept.files.writeProfiles(rootJSON(profiles: [profileObjectJSON(id: Fixtures.idA)]))
+        let store = try await kept.reopen()
+        let file = kept.files.paths.profilesFile, away = file.appendingPathExtension("away")
+        try FileManager.default.moveItem(at: file, to: away)
+        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: away)
+        let before = try Data(contentsOf: away)
+        await #expect(throws: ProfileStoreError.writeVerificationFailed) {
+            try await store.deleteProfile(id: #require(ProfileID(rawValue: Fixtures.idA)), cleanupSteps: [])
+        }
+        #expect(try await store.cleanupEntries().isEmpty)
+        #expect(try Data(contentsOf: away) == before)
+    }
+
     @Test("a file written by another copy while this one saves is not replaced")
     func writtenDuringASave() async throws {
         let kept = try Kept()
