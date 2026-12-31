@@ -27,10 +27,10 @@ struct NewerCheckTests {
 
     private func holds(_ text: String) throws -> Bool { try Data(contentsOf: paths.checksFile).range(of: Data(text.utf8)) != nil }
 
-    /// The IDs in the file, in order.
+    /// The IDs in the file, in order. Without a newer check the file has spaces around its colons, so only the value is looked for.
     private func order() throws -> [Int] {
         let text = String(decoding: try Data(contentsOf: paths.checksFile), as: UTF8.self)
-        return (0...9).compactMap { number in text.range(of: #""id":"\#(Self.id(number))""#).map { (number, $0.lowerBound) } }
+        return (0...9).compactMap { number in text.range(of: "\"\(Self.id(number))\"").map { (number, $0.lowerBound) } }
             .sorted { $0.1 < $1.1 }.map(\.0)
     }
 
