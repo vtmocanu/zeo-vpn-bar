@@ -154,7 +154,7 @@ public actor OpenVPNProfiles {
     /// import and its keys stay as they are.
     public func setUsername(_ username: VPNUsername, for id: ProfileID) async throws {
         // Another copy that imports meanwhile would lose its import to this one.
-        guard !isSaving, presence.beginImport() else { throw Failure.busy }
+        try beginImport()
         defer { presence.endImport() }
         isSaving = true
         defer { isSaving = false }
