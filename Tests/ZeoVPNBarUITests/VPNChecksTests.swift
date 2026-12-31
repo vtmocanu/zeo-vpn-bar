@@ -293,8 +293,8 @@ struct VPNChecksTests {
         try await rig.connect(hasRound: false)
         await rig.model.runAll()
         func text(_ scope: CheckDefinition.Scope?) -> String? { ChecksSummary(rig.model, scope: scope).text }
-        #expect(text(.profile(Self.profile)) == "1 pass, 1 failed" && text(.profile(Self.other)) == "1 skipped")
-        #expect(text(.thisMac) == "1 pass" && text(nil) == "2 pass, 1 failed, 1 skipped")
+        #expect(text(.profile(Self.profile)) == "1 passed, 1 failed" && text(.profile(Self.other)) == "1 skipped")
+        #expect(text(.thisMac) == "1 passed" && text(nil) == "2 passed, 1 failed, 1 skipped")
     }
 
     @Test("a round of this Mac that is due goes before the next VPN's")
@@ -480,7 +480,7 @@ struct VPNChecksTests {
 
     @Test("the summary counts what there is")
     func summary() {
-        #expect(ChecksSummary(passed: 5, failed: 1, skipped: 1).text == "5 pass, 1 failed, 1 skipped")
+        #expect(ChecksSummary(passed: 5, failed: 1, skipped: 1).text == "5 passed, 1 failed, 1 skipped")
         #expect(ChecksSummary(passed: 0, failed: 0, skipped: 2).text == "2 skipped" && ChecksSummary(passed: 0, failed: 0, skipped: 0).text == nil)
     }
 

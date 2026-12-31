@@ -66,6 +66,7 @@ struct ProfileDetailView: View {
                         .font(.headline)
                         .accessibilityAddTraits(.isHeader)
                     CheckListView(model: checks, scope: .profile(profile.id))
+                    CheckNote("To add or change checks, edit this VPN and open Checks.")
                 }
             }
             CredentialsSection(model: model, profileID: profile.id)

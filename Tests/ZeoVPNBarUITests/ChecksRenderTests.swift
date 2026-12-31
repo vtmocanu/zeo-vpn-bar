@@ -143,6 +143,10 @@ struct ChecksRenderTests {
         let vpns = h.model.profiles.map { ChecksPageView.VPN(id: $0.id, name: $0.displayName) }
         try await Self.write(
             ScrollView { ChecksPageView(model: model, vpns: vpns) { _ in }.padding() }, "checks-vpns", size: NSSize(width: 720, height: 1100))
+        let long = "Work VPN of the Example Company, second site, for the people on call"
+        let renamed = vpns.map { $0.id == work.id ? ChecksPageView.VPN(id: $0.id, name: long) : $0 }
+        try await Self.write(
+            ScrollView { ChecksPageView(model: model, vpns: renamed) { _ in }.padding() }, "checks-vpns-long", size: NSSize(width: 560, height: 700))
         let window = NSSize(width: 960, height: 1000)
         try await MainWindowRenderTests.writeWindow(MainWindowView(model: h.model), "window-checks", size: window) {
             h.model.requestWindow(.checks)
@@ -155,6 +159,8 @@ struct ChecksRenderTests {
         }
         let form = CheckFormView(model: model, check: model.checks(of: .profile(work.id)).first, scope: .profile(work.id), vpn: "Work VPN")
         try await Self.write(form, "check-form-vpn", size: NSSize(width: 560, height: 560))
+        let titled = CheckFormView(model: model, check: nil, scope: .profile(work.id), vpn: long)
+        try await Self.write(titled, "check-form-vpn-long", size: NSSize(width: 520, height: 420))
         #expect(model.lastRuns.count == 4)
     }
 

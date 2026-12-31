@@ -42,6 +42,8 @@ struct CheckFormView: View {
         VStack(alignment: .leading, spacing: 0) {
             Text(verbatim: (check == nil ? "New check" : "Edit check") + (vpn.map { " for " + $0 } ?? ""))
                 .font(.title2.bold())
+                // A long VPN name wraps.
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
                 .padding(.horizontal, 28)
                 .padding(.vertical, 18)
