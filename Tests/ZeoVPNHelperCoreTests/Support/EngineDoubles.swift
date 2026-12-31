@@ -765,5 +765,18 @@ final class FakeNetworkSnapshot: NetworkSnapshotReader, @unchecked Sendable {
         hook?(count)
         return value
     }
+    /// The same networks, on interface 5.
+    /// Runs once, after the next answer of `attachedNetworks` was taken.
+    var afterAttachedRead: (@Sendable () -> Void)?
+    func attachedNetworks() -> [LocalNetwork]? {
+        let (answer, then) = lock.withLock {
+            defer { afterAttachedRead = nil }
+            return (attached ?? lans?.map { LocalNetwork(prefix: $0, interfaceIndex: 5) }, afterAttachedRead)
+        }
+        then?()
+        return answer
+    }
+    /// Set: what a read finds that comes after the plan's.
+    var attached: [LocalNetwork]?
     func systemResolvers() -> [IPAddressLiteral]? { lock.withLock { resolvers } }
 }

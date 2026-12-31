@@ -1105,6 +1105,48 @@ withdrawal a sufficient recovery, while a LAN equal to one half reproduced
 the suppression. Splitting was rejected on 2026-12-13, also for a LAN that
 appears after installation (decision log).
 
+**M5, a local network that appears under an installed route (written
+2026-12-30, on a branch; not proven on a real interface).** The helper's
+periodic route check does it; there is no network monitor yet. It reads the
+attached networks with their interfaces. A collision is acted on at the
+second look that finds the same network on the same interface:
+
+- Only a private network of an ordinary size takes a range: IPv4 from /16,
+  IPv6 unique local from /64. A network chooses its own addresses, so a
+  hostile one could otherwise claim every range of the VPN. For any other
+  network the VPN keeps its route, and the report says so
+  (`localNetworkKept`). The limit is for taking a range: one that is already
+  outside stays there while any local network holds it. A hostile network can still claim a fitting private
+  range: that rest is for the user to decide, as is the same limit for the
+  rule at the connect, which has none.
+- The helper does not withdraw a route that a DNS server of the VPN needs
+  because of a local network.
+- Only the exact owned route goes, matched right before the delete. The
+  VPN stays up. If the system itself replaced a route that the VPN keeps,
+  that is a loss, and the VPN ends.
+- The route, also one left out at the connect, comes back at the second look
+  that finds no local network with the range, planned and written as a takeover is. Until then the reason is
+  `localNetworkGone`; the system's own row can outlive its network, so it is
+  tried again. A wider route waits while a local network inside it, also a new
+  and smaller one, has no route of its own.
+- **LAN recovery incomplete** is the skip reason `localNetworkUnreachable`
+  (protocol 0x7F09). It is reported until the network's own on-link route
+  is back on its interface, one host of the range selects it, and no
+  protection route inside the range leads to a router. No packet is sent.
+- With an equal key this state is expected, not an exception: in
+  measurement 7b the withdrawal alone did not bring the connected route back
+  within 10 s. The text asks the user to reconnect the interface; whether
+  that helps on a real interface is open.
+- Open: the delete is by key, as in every release, so a system route that
+  takes the key between the match and the delete would go with it. In 7b the
+  system did not replace the tunnel route. A root case with this code has to
+  confirm that before the equal key is used daily.
+- While a part of the VPN may be outside the tunnel, a notification and a
+  line in the profile's popover row say so. The report lists those ranges
+  before all others, so a full list cannot hide them all.
+- Not done: re-pointing protection routes, new system resolvers,
+  IPv6 on a real interface.
+
 **Run C rerun (2026-12-02, `daa2ece`): passed** with lane exit 0, every case
 passing (pass record `s7-and-m2-cases-and-owned-resource-cleanup`), including
 the live shared-protection re-point case `network-protection-repoint` (IPv4

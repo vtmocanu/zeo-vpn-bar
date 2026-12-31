@@ -110,6 +110,7 @@ struct IntegrationInterfacePresence: InterfacePresenceObserver {
 /// No local networks and no system resolvers: nothing is skipped or protected.
 struct IntegrationNetworkSnapshot: NetworkSnapshotReader {
     func localNetworks() -> [IPPrefix]? { [] }
+    func attachedNetworks() -> [LocalNetwork]? { [] }
     func systemResolvers() -> [IPAddressLiteral]? { [] }
 }
 #endif

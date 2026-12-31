@@ -52,6 +52,8 @@ enum RouteSlicePlan {
         /// Kept apart from the gateway's own facts in `metadata`, and without
         /// a default: no plan may forget them.
         let leftOutRoutes: [IPPrefix]
+        /// Routes a local network took out of the attempt: never planned again.
+        var withheld: Set<IPPrefix> = []
         let tunnelIndex: UInt32
         /// Every helper tunnel, including retained or stale ones; contains
         /// `tunnelIndex`.
@@ -93,6 +95,9 @@ enum RouteSlicePlan {
         /// Present when the input carried a cross-lease context and split
         /// includes (a `noSplitRoutes` plan has none).
         var crossLease: CrossLeasePlan? = nil
+
+        /// The exact routes left out because a local network holds them.
+        var localRanges: Set<IPPrefix> { Set(skipped.filter { $0.reason == .localNetwork }.map(\.prefix)) }
     }
 
     /// `helperRouteLimit` applies only with a cross-lease context: a connect
@@ -137,7 +142,7 @@ enum RouteSlicePlan {
         for decision in decisions {
             for skip in decision.skipped { skipped.append(Skipped(prefix: skip.prefix, reason: reason(skip.reason))) }
             // Different includes can leave identical fragments: keep the first.
-            for route in decision.routes where seen.insert(route).inserted { candidates.append(route) }
+            for route in decision.routes where !input.withheld.contains(route) && seen.insert(route).inserted { candidates.append(route) }
         }
         /// Cutting a range out of a wide route makes several, which can push
         /// routes the user kept over the cap. Dropping those would send their

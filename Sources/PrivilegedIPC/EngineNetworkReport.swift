@@ -19,6 +19,16 @@ public struct EngineNetworkReport: Equatable, Sendable {
         /// The profile that held the key disconnected, and this attempt's
         /// takeover of it failed or did not run: the prefix stays unrouted.
         case takeoverFailed
+        /// A local network that appeared after the connect holds the range,
+        /// and it is not proven that its devices can be reached: the route
+        /// is still on the tunnel, or the system has not put its own back.
+        case localNetworkUnreachable
+        /// A local network that appeared after the connect uses the range
+        /// too, and the VPN kept its route: devices there cannot be reached.
+        case localNetworkKept
+        /// The local network that took the range is gone, and the VPN's
+        /// route is not back yet.
+        case localNetworkGone
     }
 
     public struct Skipped: Equatable, Sendable {

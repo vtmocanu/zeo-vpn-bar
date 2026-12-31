@@ -26,6 +26,18 @@ struct SystemNetworkSnapshotTests {
         #expect(try LocalNetworks.subnets(records) == [try prefix("192.0.2.0/24"), try prefix("198.51.100.0/25"), try prefix("2001:db8:1::/64")])
     }
 
+    @Test("each connected subnet names its interface; one that is gone makes the read incomplete")
+    func attached() throws {
+        let records: [InterfaceAddressRecord] = [
+            .init(name: "en0", flags: lan, address: try address("192.0.2.10"), netmask: [255, 255, 255, 0]),
+            .init(name: "utun9", flags: UInt32(IFF_UP | IFF_RUNNING | IFF_POINTOPOINT), address: try address("203.0.113.9"), netmask: [255, 255, 255, 255]),
+            .init(name: "en1", flags: lan, address: try address("192.0.2.11"), netmask: [255, 255, 255, 0]),
+        ]
+        let subnet = try prefix("192.0.2.0/24")
+        #expect(try LocalNetworks.attached(records) { $0 == "en0" ? 4 : 5 } == [.init(prefix: subnet, interfaceIndex: 4), .init(prefix: subnet, interfaceIndex: 5)])
+        #expect(throws: LocalNetworks.Failure.unreadable) { try LocalNetworks.attached(records) { $0 == "en0" ? 4 : 0 } }
+    }
+
     @Test("an eligible interface without a readable contiguous netmask makes the table unclassifiable")
     func unclassifiable() throws {
         for mask in [nil, [255, 0, 255, 0], [255, 255]] as [[UInt8]?] {

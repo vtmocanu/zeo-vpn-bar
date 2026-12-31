@@ -83,6 +83,28 @@ final class SupervisedEngine: @unchecked Sendable {
     /// `takeoverFailed`, never as still used by that profile.
     private var takeoverFailedPrefixesValue: Set<IPPrefix> = []
 
+    /// The ranges a local network concerns (`LocalNetworkSettlement.ranges`).
+    private var localRangesValue: [IPPrefix: LocalRange] = [:]
+    var localRanges: [IPPrefix: LocalRange] { lock.withLock { localRangesValue } }
+
+    /// Ranges whose routes came back: nothing to say about them any more.
+    func recordRestored(_ prefixes: Set<IPPrefix>) {
+        lock.withLock { for prefix in prefixes { localRangesValue[prefix] = nil } }
+    }
+
+    /// One look at the local networks: routes it took out are no longer
+    /// installed. Inside the network section, as every takeover's refresh.
+    func recordLocalNetworks(_ settlement: LocalNetworkSettlement) {
+        lock.withLock {
+            guard stage != .exited else { return }
+            localRangesValue = settlement.ranges
+            guard !settlement.withdrawn.isEmpty, let current = networkReportValue else { return }
+            networkReportValue = .init(plan: current.plan, installed: current.installed.filter { !settlement.withdrawn.contains($0) },
+                                       foreignRoutes: current.foreignRoutes, installedProtectionCount: current.installedProtectionCount)
+            networkReportValue?.dnsServerRoutes = current.dnsServerRoutes.filter { !settlement.withdrawn.contains($0) }
+        }
+    }
+
     /// The report facts, read together: the current report, the first
     /// network failure, the latest metadata pushed to the plan, the owners'
     /// profiles, whether the latest takeover failed, and the prefixes it

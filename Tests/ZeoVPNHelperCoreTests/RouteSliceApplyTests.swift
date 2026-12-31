@@ -710,6 +710,7 @@ private final class DNSFixture: @unchecked Sendable {
         let offset = clockOffset, onNow = self.onNow, wallOffset = self.wallOffset
         fixture = try EngineFixture(configure: { environment in
             if let routeCheckInterval { environment.routeCheckInterval = routeCheckInterval }
+            environment.localNetworkYields = { $0.length >= 16 }
             environment.now = {
                 onNow.value?()
                 return ContinuousClock.now + offset.value
@@ -1073,6 +1074,45 @@ struct RouteSliceScopedDNSTests {
             return (try? removeOutcome(body)) == .removed
         })
         #expect(rig.table.rows.isEmpty && rig.outsideWrites.value == 0)
+    }
+
+    @Test("a new local network holds the DNS server's range: the VPN keeps the route and its DNS, and says so")
+    func localNetworkHoldsServer() async throws {
+        let rig = try DNSFixture(routeCheckInterval: .milliseconds(100))
+        try rig.activate()
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        let routes = rig.fixture.harness.routes, snapshot = rig.fixture.harness.snapshot
+        let before = routes.rows, keys = rig.store.keys, guards = rig.table.rows, deleted = Locked(0)
+        routes.onDelete = { _ in deleted.set(deleted.value + 1) }
+        snapshot.lock.withLock { snapshot.lans = [prefix("198.51.100.0/24")] }
+        #expect(await eventually {
+            rig.status(lease)?.network?.skipped.contains(.init(prefix: prefix("198.51.100.0/25"), reason: .localNetworkKept)) == true
+        })
+        let dumps = routes.operations.filter { $0 == .routes }.count
+        #expect(await eventually { routes.operations.filter { $0 == .routes }.count >= dumps + 6 })
+        #expect(deleted.value == 0 && routes.rows == before && rig.store.keys == keys && rig.table.rows == guards)
+        #expect(rig.status(lease)?.engineState == .up && rig.status(lease)?.network?.dns == .configured)
+        _ = rig.fixture.stop(lease, profileA, attempt(1))
+        #expect(await eventually { (try? rig.fixture.journalEngine(lease)) == .some(nil) })
+    }
+
+    @Test("the system itself replaced the route the DNS server needs: that is a loss, so the VPN ends and takes its DNS with it")
+    func systemReplacedServerRoute() async throws {
+        let rig = try DNSFixture(routeCheckInterval: .milliseconds(100))
+        try rig.activate()
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        let routes = rig.fixture.harness.routes, snapshot = rig.fixture.harness.snapshot, range = prefix("198.51.100.0/25")
+        let own = try #require(routes.rows.first { $0.prefix == range })
+        let system = KernelRoute(prefix: range, gateway: .link(index: 5), interfaceIndex: 5, flags: UInt32(RTF_UP))
+        // Both in one step: no check may see the one without the other.
+        _ = rig.fixture.supervisor.network.withSection { _ in
+            routes.replace(own, with: system)
+            snapshot.lock.withLock { snapshot.lans = [range] }
+        }
+        #expect(await eventually { rig.status(lease)?.engineState == .exited && rig.store.keys.isEmpty && rig.table.rows.isEmpty })
+        #expect(rig.status(lease)?.network?.failure == .routesLost && routes.rows.contains(system))
     }
 
     @Test("configd restarts while configured: the attempt stays up, DNS failed, nothing re-added; teardown still clears")

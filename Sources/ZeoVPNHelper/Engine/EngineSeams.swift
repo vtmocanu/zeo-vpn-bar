@@ -226,6 +226,8 @@ struct EngineEnvironment: Sendable {
     /// How often a connected route-slice attempt's split routes are read
     /// back: the polling target, before any wait for the network section.
     var routeCheckInterval: Duration = .seconds(5)
+    /// Which local networks may take a range from a connected VPN.
+    var localNetworkYields: @Sendable (IPPrefix) -> Bool = { LocalNetworkCollision.isOrdinary($0) }
     /// `NetworkOwnership.repointsEnabled` for this helper's network section:
     /// on in production since the lane readback of the kernel route change
     /// passed (2026-12-01), for `Repoint.executable` re-points only. A test

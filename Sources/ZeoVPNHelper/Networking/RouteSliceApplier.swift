@@ -7,16 +7,20 @@ import VPNCore
 /// unknown read, distinct from a known empty one.
 protocol NetworkSnapshotReader: Sendable {
     func localNetworks() -> [IPPrefix]?
+    /// The same networks, each with the interface that has the address.
+    func attachedNetworks() -> [LocalNetwork]?
     func systemResolvers() -> [IPAddressLiteral]?
 }
 
 struct SystemNetworkSnapshotReader: NetworkSnapshotReader {
     func localNetworks() -> [IPPrefix]? { try? LocalNetworks.subnets(LocalNetworks.readRecords()) }
+    func attachedNetworks() -> [LocalNetwork]? { try? LocalNetworks.attached(LocalNetworks.readRecords()) { if_nametoindex($0) } }
     func systemResolvers() -> [IPAddressLiteral]? { try? SystemResolvers.read() }
 }
 
 struct UnknownNetworkSnapshotReader: NetworkSnapshotReader {
     func localNetworks() -> [IPPrefix]? { nil }
+    func attachedNetworks() -> [LocalNetwork]? { nil }
     func systemResolvers() -> [IPAddressLiteral]? { nil }
 }
 
