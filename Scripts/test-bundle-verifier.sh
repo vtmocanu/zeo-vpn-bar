@@ -41,6 +41,27 @@ expect_rejected() {
         || fail "$label failed outside the expected assertion: $(cat "$log")"
 }
 
+# Another app identifier is refused unless the signed mode names it.
+other_app="$temp_dir/OtherIdentifier.app"
+cp -R "$app" "$other_app"
+/usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier com.example.my-zeo' "$other_app/Contents/Info.plist"
+expect_rejected "$other_app" 'app bundle identifier is incorrect' 'an unconfigured app identifier'
+
+# One helper slice whose requirement names another app of the same length.
+helper_path='Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper'
+for changed_arch in arm64 x86_64; do
+    slice_app="$temp_dir/OtherClient-$changed_arch.app"
+    cp -R "$app" "$slice_app"
+    for arch in arm64 x86_64; do
+        lipo -thin "$arch" "$app/$helper_path" -output "$temp_dir/client-$arch"
+    done
+    perl -0777 -pi -e '$n = s/(identifier (?:"|&quot;)io\.github\.vtmocanu\.zeo-vpn-ba)r(?="|&quot;)/${1}z/g; END { exit($n == 1 ? 0 : 1) }' \
+        "$temp_dir/client-$changed_arch" || fail "could not change the $changed_arch helper requirement exactly once"
+    lipo -create "$temp_dir/client-arm64" "$temp_dir/client-x86_64" -output "$slice_app/$helper_path"
+    expect_rejected "$slice_app" "$changed_arch helper client requirement does not match the exact requirement template" \
+        "another app identifier in the $changed_arch helper slice"
+done
+
 daemon_plist_path='Contents/Library/LaunchDaemons/io.github.vtmocanu.zeo-vpn-bar.helper.plist'
 environment_app="$temp_dir/Environment.app"
 cp -R "$app" "$environment_app"
@@ -409,6 +430,79 @@ for arch in arm64 x86_64; do
     fi
     grep -F "runner $arch entitlement inspection failed" "$log" >/dev/null \
         || fail "$arch inspection failed outside the entitlement-status assertion"
+done
+
+# The signed mode with a configured app identifier. codesign's answers about the
+# app and the helper are made up here; the bundle, its Info.plists and every
+# comparison are real. The custom name is ten characters shorter, which leaves
+# room for a Team ID in the helper's embedded requirement. The bundle's runner is
+# ad hoc, so a bundle whose identifiers are all accepted stops at its Team ID.
+own_id='com.example.my-zeo01'
+own_app="$temp_dir/OwnIdentifier.app"
+cp -R "$app" "$own_app"
+/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $own_id" "$own_app/Contents/Info.plist"
+own_requirement="$(plutil -extract ZeoVPNAuthorizedHelperRequirement raw -o - "$own_app/Contents/Info.plist")"
+no_team='[subject.OU] = ""'
+with_team='[subject.OU] = "ABCDE12345"'
+plutil -replace ZeoVPNAuthorizedHelperRequirement -string "${own_requirement/"$no_team"/$with_team}" "$own_app/Contents/Info.plist"
+for arch in arm64 x86_64; do
+    lipo -thin "$arch" "$app/$helper_path" -output "$temp_dir/own-$arch"
+    perl -0777 -pi -e '$n = s/(identifier ("|&quot;))io\.github\.vtmocanu\.zeo-vpn-bar(\2 and certificate leaf\[subject\.OU\] = \2)(?=\2)/$1com.example.my-zeo01$3ABCDE12345/g; END { exit($n == 1 ? 0 : 1) }' \
+        "$temp_dir/own-$arch" || fail "could not name the app in the $arch helper requirement exactly once"
+    cp "$temp_dir/own-$arch" "$temp_dir/other-$arch"
+    perl -0777 -pi -e '$n = s/com\.example\.my-zeo01/com.example.my-zeo02/g; END { exit($n == 1 ? 0 : 1) }' \
+        "$temp_dir/other-$arch" || fail "could not rename the app in the $arch helper requirement exactly once"
+    [[ "$(wc -c <"$temp_dir/client-$arch")" == "$(wc -c <"$temp_dir/own-$arch")" \
+        && "$(wc -c <"$temp_dir/own-$arch")" == "$(wc -c <"$temp_dir/other-$arch")" ]] \
+        || fail "changing the $arch helper requirement changed the slice length"
+done
+lipo -create "$temp_dir/own-arm64" "$temp_dir/own-x86_64" -output "$own_app/$helper_path"
+mkdir "$temp_dir/signed-tools"
+cat >"$temp_dir/signed-tools/codesign" <<'STUB'
+#!/bin/bash
+target="${!#}"
+case "$target" in
+    *.app) name=app; identifier=com.example.my-zeo01 ;;
+    */io.github.vtmocanu.zeo-vpn-bar.helper) name=helper; identifier=io.github.vtmocanu.zeo-vpn-bar.helper ;;
+    *) exec /usr/bin/codesign "$@" ;;
+esac
+arch=arm64
+[[ " $* " != *' --arch x86_64 '* ]] || arch=x86_64
+if [[ "$*" == *' -R='* ]]; then
+    [[ "$name-$arch" != "${ZEO_TEST_REFUSED:-}" ]]
+    exit
+fi
+[[ "$name-$arch" != "${ZEO_TEST_RENAMED:-}" ]] || identifier=com.example.renamed
+printf 'Identifier=%s\nTeamIdentifier=ABCDE12345\n' "$identifier" >&2
+STUB
+chmod +x "$temp_dir/signed-tools/codesign"
+# Runs the signed mode on `$1` with the configured identifier `$2`; it must stop
+# with exactly the message `$3`.
+expect_signed_stop() {
+    if env PATH="$temp_dir/signed-tools:$PATH" \
+        "$root/Scripts/verify-app-bundle.sh" --signed ABCDE12345 "$2" "$1" >"$log" 2>&1; then
+        fail "signed mode passed instead of: $3"
+    fi
+    grep -Fx -- "bundle verification failed: $3" "$log" >/dev/null \
+        || fail "signed mode failed outside the expected assertion ($3): $(cat "$log")"
+}
+expect_signed_stop "$own_app" "$own_id" 'runner arm64 slice has an unexpected Team ID'
+expect_signed_stop "$own_app" io.github.vtmocanu.zeo-vpn-bar 'app bundle identifier is incorrect'
+expect_signed_stop "$own_app" io.github.vtmocanu.zeo-vpn-bar.helper 'app identifier is reserved for this project'
+for arch in arm64 x86_64; do
+    for name in app helper; do
+        ZEO_TEST_RENAMED="$name-$arch" expect_signed_stop "$own_app" "$own_id" "$name $arch slice has an unexpected identifier"
+    done
+    ZEO_TEST_REFUSED="app-$arch" expect_signed_stop "$own_app" "$own_id" "app $arch slice does not satisfy the helper's requirement"
+    ZEO_TEST_REFUSED="helper-$arch" expect_signed_stop "$own_app" "$own_id" "helper $arch slice does not satisfy the app's requirement"
+    mismatched_app="$temp_dir/OwnIdentifier-$arch.app"
+    cp -R "$own_app" "$mismatched_app"
+    if [[ "$arch" == arm64 ]]; then
+        lipo -create "$temp_dir/other-arm64" "$temp_dir/own-x86_64" -output "$mismatched_app/$helper_path"
+    else
+        lipo -create "$temp_dir/own-arm64" "$temp_dir/other-x86_64" -output "$mismatched_app/$helper_path"
+    fi
+    expect_signed_stop "$mismatched_app" "$own_id" "$arch helper client requirement does not match the exact requirement template"
 done
 
 printf '%s\n' 'Bundle verifier hostile requirement, daemon environment, slice string, runner, command-line tool, licence and release marker controls passed.'

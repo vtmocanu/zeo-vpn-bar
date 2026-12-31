@@ -94,6 +94,7 @@ do {
                       answers.withText(for: GatewayAuthFieldName(rawValue: "answer")!, { $0.elementsEqual("fixture-code".utf8) }) == true else { exit(70) }
             case .cancel: try send(.failed(.cancelled)); exit(0)
             case .authStart: exit(70)
+            case .serverKeyLook: exit(70)
             }
         }
         if scenario == "never-answer" { while true { sleep(1) } }
@@ -110,6 +111,7 @@ do {
         try send(.succeeded(result))
         if scenario == "terminal-hang" { while true { sleep(1) } }
     case .cancel: break
+    case .serverKeyLook: exit(70)
     case .formResponse: exit(70)
     }
 } catch { exit(70) }

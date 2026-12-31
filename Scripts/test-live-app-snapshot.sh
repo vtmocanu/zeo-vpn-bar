@@ -69,6 +69,25 @@ mv "$glob_tree" "$tree"
 mkdir "$temporary/config"
 printf '// neutral comment\nDEVELOPMENT_TEAM = ABCDE12345\nZEO_APP_PROVISIONING_PROFILE = 11111111-2222-3333-4444-555555555555\n' >"$temporary/config/local"
 "$checker" --copy-signing "$temporary/config/local" "$temporary/config/copied"
+[[ -z "$("$checker" --app-identifier "$temporary/config/local")" ]] || { printf 'unset app identifier was reported\n' >&2; exit 1; }
+cp "$temporary/config/local" "$temporary/config/own"
+printf 'ZEO_APP_BUNDLE_IDENTIFIER = com.example.my-zeo // note\n' >>"$temporary/config/own"
+[[ "$("$checker" --app-identifier "$temporary/config/own")" == com.example.my-zeo ]] || { printf 'app identifier was not reported\n' >&2; exit 1; }
+[[ "$("$checker" --signing-values "$temporary/config/own")" == "$("$checker" --signing-values "$temporary/config/local")" ]]
+expect_bad_identifier() {
+    local diagnosis="$1"; shift
+    cp "$temporary/config/local" "$temporary/config/bad-identifier"
+    printf 'ZEO_APP_BUNDLE_IDENTIFIER = %s\n' "$@" >>"$temporary/config/bad-identifier"
+    if "$checker" --check-signing "$temporary/config/bad-identifier" >"$temporary/log" 2>&1; then
+        printf 'app identifier control accepted: %s\n' "$*" >&2; exit 1
+    fi
+    grep -F "$diagnosis" "$temporary/log" >/dev/null
+}
+expect_bad_identifier 'invalid local signing grammar' ''
+expect_bad_identifier 'invalid local signing grammar' 'com.example.a b'
+expect_bad_identifier 'invalid local signing grammar' com.example.one com.example.two
+expect_bad_identifier 'app identifier is invalid' '$(DEVELOPMENT_TEAM).zeo'
+expect_bad_identifier 'app identifier is reserved' io.github.vtmocanu.zeo-vpn-bar.helper
 printf '#include "unexpected.xcconfig"\n' >"$temporary/config/bad"
 if "$checker" --copy-signing "$temporary/config/bad" "$temporary/config/bad-copy" >"$temporary/log" 2>&1; then
     printf 'signing grammar control accepted\n' >&2; exit 1

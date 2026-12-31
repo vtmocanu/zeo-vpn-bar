@@ -309,6 +309,23 @@ public actor ProfileStore {
         }
     }
 
+    /// Changes a stored profile only if it is still `expected`, apart from its
+    /// name; otherwise throws `profileChanged` and writes nothing. `change`
+    /// gets the stored version, in the same step that writes the result.
+    public func update(
+        _ expected: VPNProfile, _ change: @Sendable (VPNProfile) throws -> VPNProfile
+    ) throws -> VPNProfile {
+        try requireLoaded()
+        try requireReady()
+        try confirmLastWrite()
+        guard let stored = catalog.profiles.first(where: { $0.id == expected.id }) else { throw ProfileStoreError.profileNotFound }
+        guard stored.hasSameSettings(as: expected) else { throw ProfileStoreError.profileChanged }
+        let changed = try change(stored)
+        guard changed.id == stored.id else { throw ProfileStoreError.profileChanged }
+        try upsert(changed)
+        return changed
+    }
+
     /// Changes only the name of a profile, on what is stored now. Both stores
     /// must be ready, so a pending deletion is always known. `admit` gets the
     /// profiles listed at that moment, right before the write; if it says no or

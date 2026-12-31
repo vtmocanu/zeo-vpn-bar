@@ -48,21 +48,23 @@ if [[ "${1:-}" == '--route-slice' ]]; then
     route_slice=YES
     shift
 fi
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/app-integration-provisioning.sh"
 signature_mode='unsigned'
 expected_team_id=''
 if [[ "${1:-}" == '--signed' ]]; then
-    [[ "$#" -eq 3 ]] || {
-        printf '%s\n' 'usage: verify-app-bundle.sh --signed TEAMID /path/to/ZeoVPNBar.app' >&2
+    [[ "$#" -eq 4 ]] || {
+        printf '%s\n' 'usage: verify-app-bundle.sh --signed TEAMID APP_IDENTIFIER /path/to/ZeoVPNBar.app' >&2
         exit 2
     }
     signature_mode='signed'
     expected_team_id="$2"
-    app="$3"
+    select_app_identifier "$3"
+    app="$4"
 else
     app="${1:?usage: verify-app-bundle.sh /path/to/ZeoVPNBar.app}"
 fi
 
-app_id='io.github.vtmocanu.zeo-vpn-bar'
+app_id="$app_bundle_id"
 helper_id='io.github.vtmocanu.zeo-vpn-bar.helper'
 app_info="$app/Contents/Info.plist"
 app_executable="$app/Contents/MacOS/ZeoVPNBar"
@@ -252,6 +254,22 @@ signature_field() {
     done <<<"$details"
     return 0
 }
+
+# The signatures carry the identifiers that the two requirements name.
+if [[ "$signature_mode" == 'signed' ]]; then
+    for arch in arm64 x86_64; do
+        details="$(codesign -d --verbose=4 --arch "$arch" "$app" 2>&1)" || fail "app $arch slice is not signed"
+        [[ "$(signature_field "$details" Identifier)" == "$app_id" ]] || fail "app $arch slice has an unexpected identifier"
+        details="$(codesign -d --verbose=4 --arch "$arch" "$helper" 2>&1)" || fail "helper $arch slice is not signed"
+        [[ "$(signature_field "$details" Identifier)" == "$helper_id" ]] || fail "helper $arch slice has an unexpected identifier"
+        # The system's own evaluation: each real product must satisfy the
+        # requirement that the other one embeds.
+        codesign --verify --strict --arch "$arch" -R="$helper_requirement" "$app" 2>/dev/null \
+            || fail "app $arch slice does not satisfy the helper's requirement"
+        codesign --verify --strict --arch "$arch" -R="$app_requirement" "$helper" 2>/dev/null \
+            || fail "helper $arch slice does not satisfy the app's requirement"
+    done
+fi
 
 # The OpenConnect runner: universal, and per slice signed with the hardened
 # runtime, no entitlements and a 40-hex CDHash; ad hoc with no Team ID when

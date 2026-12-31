@@ -1,5 +1,6 @@
 import CredentialStore
 import HelperClient
+import OpenConnectEngine
 import PrivilegedIPC
 import ProfileStore
 import VPNCore
@@ -25,6 +26,8 @@ enum UIMessage: Equatable, Sendable {
     indirect case menuBarLabelUnconfirmed(UIMessage)
     indirect case several([UIMessage])
     case certificateNeedsIdle
+    /// The look at the server's key; nothing was saved.
+    case serverKeyLook(ServerKeyLookFailure)
     case profileSaveBusy
     case helperRegistrationFailed
     /// Removal is refused while these profiles (sanitized names) have an
@@ -66,6 +69,7 @@ enum UIMessage: Equatable, Sendable {
             return "The profile was saved, but saving its menu bar letter could not be confirmed. Save again. " + reason.text
         case .several(let messages): return messages.map(\.text).joined(separator: "\n")
         case .certificateNeedsIdle: return "The client certificate can change only while this profile is disconnected."
+        case .serverKeyLook(let failure): return UIText.serverKeyLook(failure)
         case .profileSaveBusy: return "A client certificate change is already being saved for this profile."
         case .helperRegistrationFailed: return "The helper could not be registered. Check its status in System Settings."
         case .helperRemovalBlocked(let profiles):
@@ -123,6 +127,20 @@ enum ProfileEditingBlock: Equatable, Sendable {
 }
 
 enum UIText {
+    static func serverKeyLook(_ failure: ServerKeyLookFailure) -> String {
+        let cause = switch failure {
+        case .unreachable: "The server could not be reached."
+        case .noUsableRoute: "There is no usable network route to the server."
+        case .timedOut: "The server did not answer in time."
+        case .cancelled: "The look at the server was cancelled."
+        case .unusableCertificate: "The server showed no certificate that Zeo can use."
+        case .runnerUntrusted: "Zeo's sign-in program failed its signature check. Reinstall the app."
+        case .runnerFailed: "Zeo could not look at the server."
+        case .busy: "Zeo is already looking at a server. Try again in a moment."
+        }
+        return cause + " Nothing was saved. You can also enter the server's pin yourself."
+    }
+
     static func clientIdentity(_ error: ClientIdentityError) -> String {
         switch error {
         case .identityInUse: return "That client certificate is already referenced by a profile."
@@ -209,6 +227,8 @@ enum UIText {
             return "That action does not apply right now."
         case .profileIncomplete:
             return "The profile is missing settings required by its engine."
+        case .settingsChanged:
+            return "The profile was changed before the connection started. Check it, then connect again."
         case .stalePrompt:
             return "That sign-in prompt has already been answered or replaced."
         case .promptBeingAnswered:
@@ -240,6 +260,7 @@ enum UIText {
         case .profileLimitExceeded: return "The maximum number of profiles is reached."
         case .duplicateProfileID: return "A profile with this identity already exists."
         case .profileNotFound: return "The profile no longer exists."
+        case .profileChanged: return "The profile was changed meanwhile, so nothing was saved."
         case .ioFailure(let code): return "A file operation failed (error \(code))."
         case .writeVerificationFailed: return "The saved file could not be verified."
         case .manifestCorrupt: return "Cleanup records are damaged."

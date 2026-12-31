@@ -1,6 +1,7 @@
 import CredentialStore
 import Darwin
 import Foundation
+import OpenConnectEngine
 import ProfileStore
 import SwiftUI
 import Testing
@@ -282,6 +283,49 @@ struct DemoModeTests {
         await w.cleanUp()
     }
 
+    @Test("a server's key: the examples show an invented one, look at no server, and trust it only among themselves")
+    func serverKey() async throws {
+        let looks = Counter()
+        let w = try await World {
+            $0.lookAtServerKey = { _ in
+                await MainActor.run { looks.count += 1 }
+                return .failure(.unreachable)
+            }
+        }
+        let own = try await w.own.model.profileStore.profiles()
+        await w.shown.turnOn()
+        try #require(w.shown.model !== w.own.model)
+        let model = w.shown.model, pin = try #require(DemoServerKey.pin)
+
+        // A new VPN without a pin.
+        let editor = ProfileEditor(model: model, mode: .create)
+        editor.draft = ProfileDraft(displayName: "New VPN", endpoints: [.init(host: "new.example.com", port: "443")])
+        editor.draft.openConnect = OpenConnectDraft()
+        let save = Task { await editor.save(passphrase: { nil }) }
+        try #require(await eventually { editor.serverKeyQuestion != nil })
+        let report = try #require(editor.serverKeyQuestion).report
+        #expect(report.pin == pin && report.subject == "*.example.com" && report.issuer?.contains("invented") == true)
+        editor.answerServerKeyQuestion(true)
+        #expect(await save.value)
+        #expect(model.profiles.first { $0.displayName == "New VPN" }?.openConnectPins == [pin.rawValue])
+
+        // The example whose key changed.
+        let office = try Self.id("Office", in: model)
+        #expect(await eventually { model.runtimeStates[office] == .failed(.pinMismatch) })
+        let example = try #require(model.profiles.first { $0.id == office })
+        let review = try #require(ServerKeyReview(model: model, profile: example))
+        review.start()
+        #expect(await eventually { review.canApprove })
+        #expect(await review.approve())
+        #expect(await eventually { model.promptedSlots(office).map(\.id) == [DemoEngine.loginPassword] })
+        await model.answer(office, slot: DemoEngine.loginPassword, secret: SecretBytes(copying: [0x78]), remember: false)
+        #expect(await eventually { model.runtimeStates[office]?.isConnected == true })
+
+        #expect(looks.count == 0)
+        #expect(try await w.own.model.profileStore.profiles() == own)
+        await w.cleanUp()
+    }
+
     @Test("a window that was still coming forward for one model does not take the keyboard for the other", arguments: [true, false])
     func windowOnItsWay(turnsOn: Bool) async throws {
         let w = try await World()
@@ -298,6 +342,31 @@ struct DemoModeTests {
         #expect(forward.count == 0)
         await w.cleanUp()
     }
+
+    #if ZEOVPN_ROUTE_SLICE
+    @Test("DNS: one example uses its own DNS server, the others do not, and without the route to it neither does that one")
+    func exampleDNS() async throws {
+        let w = try await World()
+        await w.shown.turnOn()
+        let model = w.shown.model, work = try Self.id("Work VPN", in: model), lab = try Self.id("Lab", in: model)
+        #expect(await eventually { [work, lab].allSatisfy { model.runtimeStates[$0]?.isConnected == true && model.connectionDetails[$0]?.network != nil } })
+        let used = RouteReportDisplay(try #require(model.connectionDetails[work]?.network), ended: false)
+        #expect(used.dnsState == "DNS configured: 198.51.100.53 · 1 domain" && used.dnsNotApplied == nil)
+        let unused = RouteReportDisplay(try #require(model.connectionDetails[lab]?.network), ended: false)
+        #expect(unused.dnsState == nil && unused.dnsNotApplied == "DNS not applied: 1 server, 0 domains")
+
+        let editor = ProfileEditor(model: model, mode: .edit(work))
+        editor.setCarried(false, try #require(IPPrefix(rawValue: "198.51.100.0/24")))
+        #expect(await editor.save())
+        await model.disconnect(work)
+        #expect(await eventually { model.runtimeStates[work] == .disconnected })
+        await model.connect(work)
+        #expect(await eventually { model.runtimeStates[work]?.isConnected == true && model.connectionDetails[work]?.network != nil })
+        let without = RouteReportDisplay(try #require(model.connectionDetails[work]?.network), ended: false)
+        #expect(without.dnsState == nil && without.dnsNotApplied == "DNS not applied: 1 server, 1 domain")
+        await w.cleanUp()
+    }
+    #endif
 
     @Test("routes: an example offers only its own, a route that is off is left out, and the user's profiles keep theirs")
     func leftOutRoutes() async throws {
@@ -385,6 +454,8 @@ struct DemoModeTests {
         defer { window.close() }
         let host = NSHostingView(rootView: view.background(Color(nsColor: .windowBackgroundColor)))
         window.contentView = host
+        // The settings are taller than the window, and what is cut off is not compared.
+        window.setContentSize(NSSize(width: 900, height: max(700, host.fittingSize.height)))
         host.layoutSubtreeIfNeeded()
         let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)

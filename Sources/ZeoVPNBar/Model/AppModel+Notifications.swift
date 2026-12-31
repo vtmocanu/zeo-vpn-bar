@@ -55,6 +55,7 @@ extension AppModel {
     func notifyOfState(_ profileID: ProfileID, _ state: ProfileRuntimeState) {
         let earlier = notifications.restoredConnection(of: profileID)
         notifications.handle { $0.stateChanged(profileID, state, visible: $1) }
+        notifications.sounds.handle { $0.stateChanged(profileID, state) }
         guard let attemptID = notifications.restoredConnection(of: profileID), attemptID != earlier else { return }
         Task { [weak self, reconnectionHold] in
             guard (try? await reconnectionHold()) != nil else { return }
@@ -124,6 +125,9 @@ extension AppModel {
                 showsNames: localPreferences.isOn(.showProfileNamesInNotifications)
             ))
         }
+        notifications.sounds.note {
+            $0.settings = .init(dropped: localPreferences.isOn(.playSoundWhenDropped), connected: localPreferences.isOn(.playSoundWhenConnected))
+        }
         knowsNotificationSettings = true
         applyNotificationChecks()
     }
@@ -132,6 +136,7 @@ extension AppModel {
     func applyNotificationProfiles() {
         let names = Dictionary(profiles.map { ($0.id, $0.displayName) }) { first, _ in first }
         notifications.handle { planner, _ in planner.profilesChanged(names) }
+        notifications.sounds.note { $0.profilesChanged(Set(names.keys)) }
     }
 
     /// Stores one setting of the app. Returns why it was refused, if it was.

@@ -160,6 +160,9 @@ permitted_types=(
     # Only a fingerprint of a profile's servers and pins; a candidate keeps it
     # until it is saved.
     CredentialBinding
+    # What a server shows to everyone before any sign-in: its certificates and
+    # the pin of its key. A look sends no secret and gets none.
+    ServerKeySighting
     ServerPin EngineConnectURL IPAddressLiteral OpenConnectProtocol GlobalProtectEntry
     # A left-out route: only a checked address and its length, no free text.
     IPPrefix

@@ -38,15 +38,15 @@ real app connections still need the live helper lane below.
 
 This Development build omits `ZEOVPN_LIVE_XPC`, so it cannot register the daemon and its helper returns without starting a listener. The debug-only fake transport compiles into it, but the app does not construct or use it, and there is no signing fallback. The separate [signed local lane](live-helper-verification.md) supplies the live flag and has measured Apple Development registration, trusted helper health, and two OpenConnect tunnels up at the same time and torn down one after the other. In a separate build the user reported that one GlobalProtect login was saved, used again after a restart of the app, and forgotten. Other credential cases, the reverse disconnect order and negative/dedicated-account acceptance remain open; distribution acceptance is separate. See [Signing configurations](../Configurations/README.md) for build mechanics.
 
-SwiftPM remains the reusable-module and unit-test path. The tests link the OpenConnect stack, so build or reuse it first, with the pinned tools on `PATH` as above:
+SwiftPM remains the reusable-module and unit-test path. The tests link the OpenConnect stack and one module needs its headers, so build or reuse it first, with the pinned tools on `PATH` as above:
 
 ```bash
-swift build
 task deps:openconnect
+swift build
 swift test
 ```
 
-There is no SwiftPM application executable. A packaged, notarized application is not available yet.
+There is no SwiftPM application executable. A packaged, notarized application is not available yet. For real connections, [build and sign it with your own Apple account](build-it-yourself.md).
 
 The debug root and Accessibility harnesses are separate SwiftPM executables
 under `Tests/`. Build them as the desktop user with `task privileged:build`;

@@ -96,6 +96,28 @@ public struct VPNProfile: Identifiable, Equatable, Sendable {
         self.networkPolicyExtension = networkPolicyExtension
     }
 
+    /// Whether two versions of one profile differ at most in the name. It
+    /// compares the whole profile, and both ways: a later field that
+    /// ``renamed(to:)`` forgets to copy can then only make them differ.
+    public func hasSameSettings(as other: Self) -> Bool {
+        (try? renamed(to: other.displayName)) == other && (try? other.renamed(to: displayName)) == self
+    }
+
+    /// The same profile with other pins; nil settings have none to replace.
+    public func replacingServerPins(_ pins: [ServerPin]) throws -> Self {
+        guard case .openConnect(let settings)? = backendExtension else {
+            throw VPNProfileValidationError.unsupportedExtension
+        }
+        return try Self(
+            id: id, displayName: displayName, backend: backend, endpoints: endpoints,
+            backendExtension: .openConnect(OpenConnectSettings(
+                engineProtocol: settings.engineProtocol, gpEntry: settings.gpEntry, authGroup: settings.authGroup,
+                username: settings.username, serverPins: pins, clientIdentityID: settings.clientIdentityID
+            )),
+            networkPolicyExtension: networkPolicyExtension
+        )
+    }
+
     public func renamed(to displayName: String) throws -> Self {
         try Self(
             id: id,

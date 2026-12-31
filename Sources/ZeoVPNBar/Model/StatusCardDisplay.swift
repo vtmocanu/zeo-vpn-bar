@@ -24,6 +24,7 @@ struct StatusCardDisplay: Equatable, Sendable {
         case retryCredentialAccess
         case retrySave
         case replaceSavedCredential
+        case reviewServerKey
 
         var title: String {
             switch self {
@@ -33,6 +34,7 @@ struct StatusCardDisplay: Equatable, Sendable {
             case .cancel, .cancelReconnect: return "Cancel"
             case .retrySave: return "Retry Save"
             case .replaceSavedCredential: return "Replace Saved Credential…"
+            case .reviewServerKey: return "Review Server Key…"
             }
         }
 
@@ -43,7 +45,7 @@ struct StatusCardDisplay: Equatable, Sendable {
         /// Whether it is the step to take, when it comes first.
         var leads: Bool {
             switch self {
-            case .connect, .tryAgain, .retryCredentialAccess, .replaceSavedCredential: return true
+            case .connect, .tryAgain, .retryCredentialAccess, .replaceSavedCredential, .reviewServerKey: return true
             case .disconnect, .cancel, .cancelReconnect, .retrySave: return false
             }
         }
@@ -74,11 +76,14 @@ struct StatusCardDisplay: Equatable, Sendable {
     /// Reads the reconnecting flag only from the same attempt's `details`.
     init(
         state: ProfileRuntimeState, control: ConnectControl, details: RuntimeConnectionDetails? = nil,
-        reconnect: ReconnectStatus? = nil, message: UIMessage? = nil, offersReplacement: Bool = false
+        reconnect: ReconnectStatus? = nil, message: UIMessage? = nil, offersReplacement: Bool = false,
+        offersKeyReview: Bool = false
     ) {
         let status = ProfileStatusDisplay(state, details: details)
         let retry = reconnect?.shown(beside: state)
-        var card = Self.content(state, control, recovering: status.mark == .recovering, offersReplacement: offersReplacement)
+        var card = Self.content(
+            state, control, recovering: status.mark == .recovering, offersReplacement: offersReplacement, offersKeyReview: offersKeyReview
+        )
         if let retry, let number = retry.tryNumber {
             card.tone = .working
             card.title = ReconnectText.progress(number)
@@ -124,7 +129,8 @@ struct StatusCardDisplay: Equatable, Sendable {
     }
 
     private static func content(
-        _ state: ProfileRuntimeState, _ control: ConnectControl, recovering: Bool, offersReplacement: Bool
+        _ state: ProfileRuntimeState, _ control: ConnectControl, recovering: Bool, offersReplacement: Bool,
+        offersKeyReview: Bool
     ) -> Content {
         switch state {
         case .disconnected:
@@ -185,9 +191,10 @@ struct StatusCardDisplay: Equatable, Sendable {
             let copy = FailureCopy(.userCancelled)
             return Content(tone: .neutral, title: copy.title, body: [copy.explanation] + reason(control), actions: ordinary(control))
         case .failed(let cause):
-            let copy = FailureCopy(cause, offersReplacement: offersReplacement)
+            let copy = FailureCopy(cause, offersReplacement: offersReplacement, offersKeyReview: offersKeyReview)
             var actions: [Action] = []
             if offersReplacement, cause == .authenticationRejected { actions.append(.replaceSavedCredential) }
+            if offersKeyReview, cause == .pinMismatch { actions.append(.reviewServerKey) }
             if control == .connect { actions.append(.tryAgain) }
             return Content(
                 tone: .bad, title: copy.title,

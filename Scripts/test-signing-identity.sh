@@ -37,12 +37,13 @@ select_certificate() {
 }
 validate() {
     env PATH="$temp_dir/tools:$PATH" \
-        CONFIGURATION=Integration DEVELOPMENT_TEAM=ABCDE12345 \
+        CONFIGURATION="${ZEO_TEST_CONFIGURATION:-Integration}" DEVELOPMENT_TEAM=ABCDE12345 \
         CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES CODE_SIGN_STYLE="${ZEO_TEST_SIGN_STYLE:-Automatic}" \
         CODE_SIGN_IDENTITY='Apple Development' CODE_SIGN_ALLOW_ENTITLEMENTS_MODIFICATION=NO \
         CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO ENABLE_DEBUG_DYLIB=NO ENABLE_HARDENED_RUNTIME=YES \
         ENABLE_TESTABILITY=NO OTHER_CODE_SIGN_FLAGS= SWIFT_ACTIVE_COMPILATION_CONDITIONS=ZEO_SIGNED_INTEGRATION \
         PRODUCT_BUNDLE_IDENTIFIER="${ZEO_TEST_PRODUCT:-io.github.vtmocanu.zeo-vpn-bar}" \
+        ZEO_APP_BUNDLE_IDENTIFIER="${ZEO_TEST_APP_IDENTIFIER-io.github.vtmocanu.zeo-vpn-bar}" \
         CODE_SIGN_ENTITLEMENTS="${ZEO_TEST_ENTITLEMENTS:-Resources/ZeoVPNBarApp-Integration.entitlements}" SRCROOT="$root" \
         PROVISIONING_PROFILE_SPECIFIER="${ZEO_TEST_APP_SELECTOR:-}" PROVISIONING_PROFILE="${ZEO_TEST_LEGACY_SELECTOR:-}" \
         ZEO_APP_PROVISIONING_PROFILE=11111111-2222-3333-4444-555555555555 ZEO_SKIP_APP_PROFILE_CHECK=YES \
@@ -77,6 +78,16 @@ ZEO_TEST_APP_SELECTOR=11111111-2222-3333-4444-555555555555 expect_rejected 'must
 ZEO_TEST_LEGACY_SELECTOR=11111111-2222-3333-4444-555555555555 expect_rejected 'must not use explicit provisioning selectors'
 ZEO_TEST_PRODUCT=io.github.vtmocanu.zeo-vpn-bar.helper ZEO_TEST_ENTITLEMENTS=Resources/ZeoVPNHelperDaemon.entitlements \
     expect_rejected 'CODE_SIGN_STYLE must be Manual' 'helper rejects Automatic signing'
+# A builder's own app identifier: the product must carry it, and only in Integration.
+ZEO_TEST_APP_IDENTIFIER=com.example.my-zeo ZEO_TEST_PRODUCT=com.example.my-zeo expect_accepted
+ZEO_TEST_APP_IDENTIFIER=com.example.my-zeo expect_rejected 'unexpected product bundle identifier' 'product with the default identifier'
+ZEO_TEST_PRODUCT=com.example.my-zeo expect_rejected 'unexpected product bundle identifier' 'product with an unconfigured identifier'
+ZEO_TEST_APP_IDENTIFIER='' expect_rejected 'app identifier is invalid' 'missing app identifier'
+for configuration in Development Release; do
+    ZEO_TEST_CONFIGURATION="$configuration" expect_accepted
+    ZEO_TEST_CONFIGURATION="$configuration" ZEO_TEST_APP_IDENTIFIER=com.example.my-zeo \
+        expect_rejected 'only the Integration configuration may use another app identifier' "$configuration with another identifier"
+done
 select_certificate wrong-ou ABCDE12345
 expect_rejected 'no valid Apple Development identity matches the configured certificate subject OU' 'displayed team with wrong certificate OU'
 printf '     0 valid identities found\n' >"$LH1_IDENTITIES"

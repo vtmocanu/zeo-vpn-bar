@@ -32,6 +32,7 @@ struct LiveStatus: Decodable, Equatable {
 struct LiveTarget {
     static let bundleID = "io.github.vtmocanu.zeo-vpn-bar"
     let pid: pid_t
+    let bundle: URL
     let tool: URL
     var toolPrefix: [String] = []
     /// The control socket `tool` talks to.
@@ -51,9 +52,22 @@ struct LiveTarget {
             throw LiveStop.failed("one-running-app-at-that-path-required")
         }
         guard let control = ControlEndpointLocation.standard() else { throw LiveStop.failed("no-control-socket-location") }
-        return LiveTarget(pid: found.processIdentifier, tool: bundle.appendingPathComponent("Contents/Helpers/zeovpn"), control: control,
+        return LiveTarget(pid: found.processIdentifier, bundle: bundle, tool: bundle.appendingPathComponent("Contents/Helpers/zeovpn"), control: control,
                           store: FileManager.default.homeDirectoryForCurrentUser
                               .appendingPathComponent("Library/Application Support/" + bundleID + "/ProfileStore"))
+    }
+
+    /// Every running process of a program with this file name, wherever it is:
+    /// a second copy of the app counts too.
+    static func processes(named name: String) -> Set<pid_t> {
+        // Room for processes that start between the two calls.
+        var pids = [pid_t](repeating: 0, count: max(0, Int(proc_listallpids(nil, 0))) + 256)
+        let count = pids.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, Int32($0.count)) }
+        return Set(pids.prefix(max(0, Int(count))).filter { pid in
+            var path = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
+            let length = path.withUnsafeMutableBytes { proc_pidpath(pid, $0.baseAddress, UInt32($0.count)) }
+            return length > 0 && String(decoding: path.prefix(Int(length)), as: UTF8.self).hasSuffix("/" + name)
+        })
     }
 
     /// Whether the app that is clicked is also the one that answers `tool`.
@@ -105,6 +119,8 @@ final class LiveContext {
     private let target: LiveTarget
     var identities: URL { target.identities }
     var isStandIn: Bool { target.isStandIn }
+    /// Whether the app that is clicked still is the one that answers `zeovpn`.
+    var isAnswering: Bool { target.servesItsSocket }
     /// Set while the system's open dialog can be there: it shows the user's
     /// files, and may be exposed anywhere, so evidence then holds no window.
     var fileDialogMayBeOpen = false
@@ -263,6 +279,46 @@ final class LiveContext {
     func windows() throws -> [AXUIElement] { try elements(app, kAXWindowsAttribute) }
 
     func mainWindow() throws -> AXUIElement? { try windows().first { try identity($0, kAXTitleAttribute) == Self.windowTitle } }
+
+    func closeMainWindow() throws {
+        guard let window = try mainWindow() else { return }
+        guard let button = value(window, kAXCloseButtonAttribute), CFGetTypeID(button) == AXUIElementGetTypeID() else { throw LiveStop.failed("close-button-missing") }
+        try press(button as! AXUIElement, "close-button")
+        _ = try clock.wait(4, "window-did-not-close") { try mainWindow() == nil ? true : nil }
+    }
+
+    /// Asks this very process to open again, with the event a running app gets
+    /// from macOS. It cannot start an app. Where macOS would first ask the user
+    /// whether this program may send it, nothing is sent and nothing is asked.
+    func askToOpenAgain() throws {
+        try clock.check()
+        guard target.servesItsSocket else { throw LiveStop.blocked("app-not-running") }
+        let event = NSAppleEventDescriptor(
+            eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEReopenApplication),
+            targetDescriptor: NSAppleEventDescriptor(processIdentifier: pid),
+            returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID)
+        )
+        let doNotPrompt = NSAppleEventDescriptor.SendOptions(rawValue: UInt(kAEDoNotPromptForUserConsent))
+        do { _ = try event.sendEvent(options: [.noReply, doNotPrompt], timeout: 1) } catch { throw LiveStop.blocked("open-event-not-allowed") }
+    }
+
+    /// Opens the running app once more, as Finder does. Asked right before:
+    /// without this very process, macOS would start a new one.
+    /// `inBackground` asks macOS to leave the app in front where it is.
+    func openAgain(inBackground: Bool = false) throws {
+        guard target.servesItsSocket else { throw LiveStop.blocked("app-not-running") }
+        guard try tool(URL(fileURLWithPath: "/usr/bin/open"), (inBackground ? ["-g"] : []) + [target.bundle.path], reading: false, seconds: 8)?.exit == 0 else {
+            throw LiveStop.blocked("open-command-failed")
+        }
+    }
+
+    /// The app's processes, the clicked one among them.
+    func appProcesses() throws -> Set<pid_t> {
+        guard let program = Bundle(url: target.bundle)?.executableURL?.lastPathComponent else { throw LiveStop.blocked("app-program-unknown") }
+        let found = LiveTarget.processes(named: program)
+        guard found.contains(pid) else { throw LiveStop.failed("app-process-gone") }
+        return found
+    }
 
     /// The editor, which the main window shows as a sheet.
     func editor() throws -> AXUIElement? { try mainWindow().flatMap { try children($0).first { try identity($0, kAXRoleAttribute) == kAXSheetRole } } }
