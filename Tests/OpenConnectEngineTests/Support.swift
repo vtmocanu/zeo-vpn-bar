@@ -7,6 +7,7 @@ import OpenConnectRunnerTestSupport
 import PrivilegedIPC
 import ProfileStore
 import RunnerTrust
+import TestFolders
 import Testing
 import VPNCore
 @testable import OpenConnectEngine
@@ -21,7 +22,7 @@ struct DriverFixture: Sendable {
     let scriptURL: URL
 
     private init() throws {
-        directory = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-adapter-driver-\(UUID())")
+        directory = TestFolders.run.appendingPathComponent("zeo-adapter-driver-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
@@ -151,7 +152,7 @@ struct SessionWorld {
                      group: String? = nil, endpoints: [VPNEndpoint]? = nil,
                      engineProtocol: OpenConnectProtocol = .anyConnect, gpEntry: GlobalProtectEntry? = nil,
                      service suppliedService: EngineRecorder? = nil) async throws -> SessionWorld {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-adapter-session-\(UUID())")
+        let directory = TestFolders.run.appendingPathComponent("zeo-adapter-session-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let paths = ProfileStorePaths(baseDirectory: directory)
         let store = ProfileStore(paths: paths)

@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 @testable import SessionBrokerCore
 @testable import SessionBrokerRuntime
+import TestFolders
 import Testing
 
 private let pinA = "pin-sha256:" + String(repeating: "A", count: 43) + "="
@@ -75,7 +76,7 @@ private final class StubFixture {
     let user = InvokingUser(uid: getuid(), gid: getgid())
 
     init(body: String) throws {
-        directory = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-fixture-\(UUID().uuidString)")
+        directory = TestFolders.run.appendingPathComponent("zeo-fixture-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         script = directory.appendingPathComponent("fixture").path
         try ("#!/bin/sh\n" + body + "\n").write(toFile: script, atomically: false, encoding: .utf8)
@@ -156,7 +157,7 @@ struct FixtureLaunchTests {
 
     @Test func aPipeEndThatCannotBeMarkedCloseOnExecStartsNothingAndLeaksNothing() throws {
         guard getuid() >= 500 else { return }
-        let marker = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-started-\(UUID().uuidString)").path
+        let marker = TestFolders.run.appendingPathComponent("zeo-started-\(UUID().uuidString)").path
         let stub = try StubFixture(body: "/usr/bin/touch '\(marker)'")
         for failing in 0..<4 {
             var calls = 0

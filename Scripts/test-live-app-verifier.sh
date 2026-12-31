@@ -97,11 +97,11 @@ write_code() {
     } >"$temp_dir/toy.c"
 }
 write_code
-xcrun clang -arch arm64 -arch x86_64 -o "$temp_dir/live" "$temp_dir/toy.c"
+TMPDIR="$temp_dir" xcrun clang -arch arm64 -arch x86_64 -o "$temp_dir/live" "$temp_dir/toy.c"
 "$verifier" --check-live-code "$temp_dir/live" >/dev/null
 for marker in SystemKeychainBackend LiveXPCTransport ReopeningTransport LiveHelperStatusSource; do
     write_code "$marker"
-    xcrun clang -arch arm64 -arch x86_64 -o "$temp_dir/missing" "$temp_dir/toy.c"
+    TMPDIR="$temp_dir" xcrun clang -arch arm64 -arch x86_64 -o "$temp_dir/missing" "$temp_dir/toy.c"
     expect_failure "live app arm64 slice omits $marker" "$verifier" --check-live-code "$temp_dir/missing"
 done
 # A good arm64 slice must not conceal missing live code in x86_64.
@@ -110,23 +110,23 @@ lipo "$temp_dir/missing" -thin x86_64 -output "$temp_dir/bad-x86_64"
 lipo -create "$temp_dir/good-arm64" "$temp_dir/bad-x86_64" -output "$temp_dir/mixed"
 expect_failure 'live app x86_64 slice omits LiveHelperStatusSource' "$verifier" --check-live-code "$temp_dir/mixed"
 write_code LiveHelperListener
-xcrun clang -arch arm64 -arch x86_64 -o "$temp_dir/no-listener" "$temp_dir/toy.c"
+TMPDIR="$temp_dir" xcrun clang -arch arm64 -arch x86_64 -o "$temp_dir/no-listener" "$temp_dir/toy.c"
 expect_failure 'live helper arm64 slice omits LiveHelperListener' "$verifier" --check-live-helper-code "$temp_dir/no-listener"
 write_code LeaseCoordinator
-xcrun clang -arch arm64 -arch x86_64 -o "$temp_dir/no-coordinator" "$temp_dir/toy.c"
+TMPDIR="$temp_dir" xcrun clang -arch arm64 -arch x86_64 -o "$temp_dir/no-coordinator" "$temp_dir/toy.c"
 expect_failure 'live helper arm64 slice omits LeaseCoordinator' "$verifier" --check-live-helper-code "$temp_dir/no-coordinator"
 lipo "$temp_dir/no-listener" -thin x86_64 -output "$temp_dir/no-listener-x86_64"
 lipo -create "$temp_dir/good-arm64" "$temp_dir/no-listener-x86_64" -output "$temp_dir/mixed-helper"
 expect_failure 'live helper x86_64 slice omits LiveHelperListener' "$verifier" --check-live-helper-code "$temp_dir/mixed-helper"
 write_code '' 'ZEOVPN-ADHOC-RUNNER-VERIFIER-v1'
-xcrun clang -arch arm64 -arch x86_64 -o "$temp_dir/adhoc-marker" "$temp_dir/toy.c"
+TMPDIR="$temp_dir" xcrun clang -arch arm64 -arch x86_64 -o "$temp_dir/adhoc-marker" "$temp_dir/toy.c"
 expect_failure 'live app arm64 slice includes the ad hoc runner verifier' \
     "$verifier" --check-live-code "$temp_dir/adhoc-marker"
 
 # The route-slice marker: required in both slices of a route-slice run,
 # refused in a normal one.
 write_code '' 'ZEOVPN-ROUTE-SLICE-BUILD-v1'
-xcrun clang -arch arm64 -arch x86_64 -o "$temp_dir/slice-live" "$temp_dir/toy.c"
+TMPDIR="$temp_dir" xcrun clang -arch arm64 -arch x86_64 -o "$temp_dir/slice-live" "$temp_dir/toy.c"
 "$verifier" --check-route-slice-marker "$temp_dir/slice-live" helper route-slice >/dev/null
 "$verifier" --check-route-slice-marker "$temp_dir/live" helper normal >/dev/null
 expect_failure 'helper arm64 slice includes the route-slice marker' \

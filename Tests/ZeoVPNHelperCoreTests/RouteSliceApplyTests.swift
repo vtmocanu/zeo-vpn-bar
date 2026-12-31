@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import PrivilegedIPC
+import TestFolders
 import Testing
 import VPNCore
 @testable import ZeoVPNHelperCore
@@ -540,7 +541,7 @@ private final class DNSFixture: @unchecked Sendable {
 
     init(alsoRendered: [String] = [], body: ((String) -> String)? = nil, reapTimeout: Duration? = nil, withholdKill: Bool = false,
          routeCheckInterval: Duration? = nil) throws {
-        directory = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-dns-\(UUID().uuidString)")
+        directory = TestFolders.run.appendingPathComponent("zeo-dns-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         let added = alsoRendered.enumerated().map { index, name in
             """
@@ -748,7 +749,8 @@ struct RouteSliceScopedDNSTests {
         let rig = try DNSFixture()
         try rig.grant(extra: ["extra.test"])
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
-        #expect(await eventually { rig.status(lease)?.network?.dns == .failed })
+        // The helper itself waits 10 seconds (ResolverLifecycle.deadline) before it gives up.
+        #expect(await eventually(timeout: .seconds(40)) { rig.status(lease)?.network?.dns == .failed })
         #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty && rig.status(lease)?.engineState == .up)
     }
 

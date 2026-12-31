@@ -3,6 +3,7 @@ import EngineRunnerProtocol
 import Foundation
 import PrivilegedIPC
 import RunnerTrust
+import TestFolders
 import Testing
 import VPNCore
 @testable import OpenConnectEngine
@@ -78,7 +79,7 @@ struct LauncherAndSessionTests {
         let fixture = try DriverFixture.shared.get()
         let hash = RunnerCodeDirectoryHash(hex: String(repeating: "0", count: 40))!
         let wrong = try RunnerCodeIdentity(teamID: nil, codeDirectoryHashes: [.arm64: hash, .x86_64: hash])
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("rejected-runner-\(UUID())")
+        let directory = TestFolders.run.appendingPathComponent("rejected-runner-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let executable = directory.appendingPathComponent("ScriptedAuthRunner")

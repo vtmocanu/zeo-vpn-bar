@@ -2,13 +2,14 @@ import CryptoKit
 import Darwin
 import Foundation
 import SessionBrokerCore
+import TestFolders
 import Testing
 
 @Suite(.timeLimit(.minutes(1))) final class FileDigestTests {
     let directory: URL
 
     init() throws {
-        directory = FileManager.default.temporaryDirectory.appendingPathComponent("broker-digest-\(UUID().uuidString)")
+        directory = TestFolders.run.appendingPathComponent("broker-digest-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 

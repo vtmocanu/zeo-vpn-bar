@@ -1,5 +1,6 @@
 import Foundation
 import os
+import TestFolders
 import Testing
 import VPNCore
 @testable import ProfileStore
@@ -13,7 +14,7 @@ struct ProfileRenameTests {
         let store: ProfileStore
 
         init(_ profiles: VPNProfile..., writer: AtomicFileWriter = AtomicFileWriter()) async throws {
-            base = FileManager.default.temporaryDirectory.appendingPathComponent("zeovpnbar-rename-\(UUID().uuidString)", isDirectory: true)
+            base = TestFolders.run.appendingPathComponent("zeovpnbar-rename-\(UUID().uuidString)", isDirectory: true)
             files = StoreFiles(base: base)
             store = ProfileStore(paths: files.paths, migrators: [], writer: writer)
             try await store.load()

@@ -3,6 +3,7 @@ import EngineRunnerProtocol
 import Foundation
 import PrivilegedIPC
 import RunnerTrust
+import TestFolders
 import Testing
 import VPNCore
 @testable import ZeoVPNHelperCore
@@ -20,7 +21,7 @@ private final class StagingSandbox {
     let directory: String
 
     init() throws {
-        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-stage-\(UUID().uuidString.lowercased())")
+        let temporary = TestFolders.run.appendingPathComponent("zeo-stage-\(UUID().uuidString.lowercased())")
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: false)
         guard let resolved = realpath(temporary.path, nil) else { throw LeaseFileSystemError(code: errno) }
         base = String(cString: resolved)

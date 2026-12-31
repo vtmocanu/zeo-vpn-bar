@@ -5,6 +5,7 @@ import Foundation
 import PrivilegedIPC
 import ProfileStore
 import RunnerTrust
+import TestFolders
 import Testing
 import VPNCore
 @testable import OpenConnectEngine
@@ -64,7 +65,7 @@ private struct RuntimeWorld: Sendable {
                      clock: any Clock<Duration> = ContinuousClock(), detailsObserver: RuntimeDetailsObserver? = nil,
                      sessionObserver: @escaping @Sendable (any EngineSession) -> Void = { _ in }) async throws -> RuntimeWorld {
         let fixture = try DriverFixture.shared.get()
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-auth-runtime-\(UUID())")
+        let directory = TestFolders.run.appendingPathComponent("zeo-auth-runtime-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let paths = ProfileStorePaths(baseDirectory: directory)
         let store = ProfileStore(paths: paths)
