@@ -96,7 +96,7 @@ struct RouteCardsDisplay: Equatable, Sendable {
     private static func names(_ report: EngineNetworkReport, _ texts: RouteReportDisplay, title: String) -> Card {
         let added = (report.addedDomains.isEmpty ? [] : [Part(title: "Added by you", lines: report.addedDomains.map(\.rawValue))])
             + (report.ownDNSServers.isEmpty ? [] : [Part(title: "DNS servers set by you", lines: report.ownDNSServers.map(\.rawValue),
-                                                         notes: ["Used in place of the gateway's."])])
+                                                         notes: ["Asked for in place of the gateway's."])])
         return Card(
             title: title, state: texts.dnsState ?? texts.dnsNotApplied ?? "No DNS state reported",
             parts: added + (texts.dnsSkipped.isEmpty ? [] : [Part(title: "Left out by the helper", lines: texts.dnsSkipped)])

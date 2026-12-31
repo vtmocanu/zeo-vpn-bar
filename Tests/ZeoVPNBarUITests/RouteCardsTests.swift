@@ -117,6 +117,8 @@ struct RouteCardsTests {
             let own = Self.cards(try Self.report(dns: state, plan: state == .configured ? Self.plan() : nil, added: ["a.example", "b.example"], servers: ["198.51.100.53"]), metadata: metadata).names
             #expect(Self.lines(own, "Added by you") == ["a.example", "b.example"])
             #expect(Self.lines(own, "DNS servers set by you") == ["198.51.100.53"])
+            // Also while the names are held, so it claims no use.
+            #expect(own.parts.first { $0.title == "DNS servers set by you" }?.notes == ["Asked for in place of the gateway's."])
             #expect(Self.lines(own, "DNS servers sent by the gateway") == ["192.0.2.53", "2001:db8::53"])
         }
 
