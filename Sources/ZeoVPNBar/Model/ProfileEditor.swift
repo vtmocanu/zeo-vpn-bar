@@ -1,5 +1,6 @@
 import Observation
 import Foundation
+import OpenConnectEngine
 import ProfileStore
 import VPNCore
 
@@ -71,6 +72,16 @@ final class ProfileEditor {
     /// The user asked for the details, which needs the passphrase.
     private var detailsRequested = false
     private var savedIdentity: ClientIdentityID?
+    /// The question about the server's key, while a save waits for its answer.
+    private(set) var serverKeyQuestion: ServerKeyQuestion?
+    @ObservationIgnored private var serverKeyAnswer: CheckedContinuation<Bool, Never>?
+    /// The look at the server, while one runs.
+    private var serverKeyLook: Task<Result<ServerKeyReport, ServerKeyLookFailure>, Never>?
+    /// The stored profile this editor started from; nil for a new one.
+    @ObservationIgnored private let openedProfile: VPNProfile?
+    /// The stored profile has pins, or had them when the editor opened. Also
+    /// set for a stored profile that could not be read then.
+    private var hasHadPins = false
     /// Off when the editor opened or last saved: these rows stay in the list
     /// when switched on, also when the VPN does not report them now.
     private var savedLeftOutRoutes: Set<IPPrefix> = []
@@ -97,11 +108,15 @@ final class ProfileEditor {
         self.model = model
         self.mode = mode
         if case .edit(let id) = mode, let profile = model.profiles.first(where: { $0.id == id }) {
+            openedProfile = profile
+            hasHadPins = profile.backendExtension != nil
             draft = ProfileDraft(profile)
             reconnectAutomatically = model.localPreferences?.reconnectAutomatically(id) ?? false
             menuBarLabelText = model.storedMenuBarLabels[id] ?? ""
             title = "Edit " + DisplayText.sanitize(profile.displayName)
         } else {
+            openedProfile = nil
+            if case .edit = mode { hasHadPins = true }
             var new = ProfileDraft()
             if let preset, mode == .create {
                 var settings = OpenConnectDraft()
@@ -210,7 +225,9 @@ final class ProfileEditor {
     }
 
     private func currentErrors() -> [ProfileField: ProfileFieldError] {
-        var errors = ProfileDraftValidator.validate(draft).errors
+        // A missing pin that the save will ask about is no error.
+        let checked = pinSource == .look ? Self.settingPin(Self.placeholderPin, in: draft) : draft
+        var errors = ProfileDraftValidator.validate(checked).errors
         errors[.menuBarLabel] = menuBarLabelError
         return errors
     }
@@ -520,6 +537,7 @@ final class ProfileEditor {
 
     func discard() async {
         discarded = true
+        cancelServerKeyLook()
         cancelCertificateCheck?()
         model.setDraftCertificateExpiry(nil)
         pendingCertificateFile = nil
@@ -605,12 +623,96 @@ final class ProfileEditor {
         reindexErrors { $0.movingPinRow { $0 == index ? nil : $0 > index ? $0 - 1 : $0 } }
     }
 
+    // MARK: Server key
+
+    /// Which way the pin of this draft can come in.
+    enum PinSource: Equatable, Sendable {
+        /// Saving looks at the server and asks.
+        case look
+        /// Only typed pins count.
+        case typed(TypedPinReason)
+    }
+
+    enum TypedPinReason: Equatable, Sendable {
+        case pinEntered
+        case severalServers
+        case portal
+        /// The saved profile had a pin: emptying the list is no way around the
+        /// rules for a changed key.
+        case hadPins
+    }
+
+    var pinSource: PinSource {
+        guard let settings = draft.openConnect, settings.serverPins.allSatisfy({ $0.allSatisfy(\.isWhitespace) }) else {
+            return .typed(.pinEntered)
+        }
+        if hasHadPins { return .typed(.hadPins) }
+        if draft.endpoints.count != 1 { return .typed(.severalServers) }
+        if settings.engineProtocol == .globalProtect, settings.gpEntry == .portal { return .typed(.portal) }
+        return .look
+    }
+
+    var isLookingAtServer: Bool { serverKeyLook != nil }
+
+    /// Ends the look or its question like Cancel; the draft stays.
+    func cancelServerKeyLook() {
+        serverKeyLook?.cancel()
+        answerServerKeyQuestion(false)
+    }
+
+    /// Each question takes one answer.
+    func answerServerKeyQuestion(_ approved: Bool) {
+        serverKeyQuestion = nil
+        serverKeyAnswer?.resume(returning: approved)
+        serverKeyAnswer = nil
+    }
+
+    /// The draft with a pin that the user has just approved for it, or nil
+    /// with the reason shown. The pin never enters the editor's own fields.
+    private func draftWithApprovedPin(for purpose: ServerKeyQuestion.Purpose) async -> ProfileDraft? {
+        let asked = draft
+        guard let endpoint = ProfileDraftValidator.validate(Self.settingPin(Self.placeholderPin, in: asked)).endpoints?.first
+        else { return nil }
+        let look = Task { [model] in await model.dependencies.lookAtServerKey(endpoint) }
+        serverKeyLook = look
+        let result = await look.value
+        serverKeyLook = nil
+        guard !discarded else { return nil }
+        let report: ServerKeyReport
+        switch result {
+        case .success(let seen): report = seen
+        case .failure(.cancelled): return nil
+        case .failure(let failure):
+            formMessage = .serverKeyLook(failure)
+            return nil
+        }
+        // A cancel can come after the look had its answer.
+        guard !look.isCancelled, report.endpoint == endpoint else { return nil }
+        let approved = await withCheckedContinuation { continuation in
+            serverKeyAnswer = continuation
+            serverKeyQuestion = ServerKeyQuestion(report: report, purpose: purpose)
+        }
+        // The approval is for the draft that was looked at, and no other.
+        guard approved, !discarded, draft == asked else { return nil }
+        return Self.settingPin(report.pin.rawValue, in: asked)
+    }
+
+    /// Stands for the missing pin while the rest of a draft is checked. A
+    /// server's pin is only ever set from an approved report.
+    private static let placeholderPin = "pin-sha256:" + String(repeating: "A", count: 43) + "="
+
+    private static func settingPin(_ pin: String, in draft: ProfileDraft) -> ProfileDraft {
+        var draft = draft
+        draft.openConnect?.serverPins = [pin]
+        return draft
+    }
+
     // MARK: Saving
 
     /// Validates, imports a chosen certificate file, then saves. Returns true
     /// only when the profile was saved; a failed import saves nothing.
     /// `passphrase` is used as in ``importPendingCertificate(passphrase:)``.
-    func save(passphrase: @MainActor () -> SecretBytes?) async -> Bool { await saveProfile(passphrase) != nil }
+    func save(passphrase: @MainActor () -> SecretBytes?) async -> Bool { await saveProfile(passphrase, for: .save) != nil }
 
     /// A saved profile and the connection attempt that follows its save.
     struct SavedConnection {
@@ -624,13 +726,17 @@ final class ProfileEditor {
     /// was saved; the draft and its errors are then kept. An editor dismissed
     /// during the save connects nothing, although the profile may be saved.
     func saveAndConnect(passphrase: @MainActor () -> SecretBytes?) async -> SavedConnection? {
-        guard offersSaveAndConnect, let saved = await saveProfile(passphrase), !discarded else { return nil }
+        guard offersSaveAndConnect, let saved = await saveProfile(passphrase, for: .connect), !discarded else { return nil }
         return SavedConnection(profileID: saved.id, start: Task { [model] in await model.connectOnceChecked(saved) })
     }
 
-    /// Returns the exact profile this save wrote, or nil.
-    private func saveProfile(_ takePassphrase: @MainActor () -> SecretBytes?) async -> VPNProfile? {
+    /// Returns the exact profile this save wrote, or nil. Without a pin it
+    /// first looks at the server and asks, before a certificate is imported.
+    private func saveProfile(
+        _ takePassphrase: @MainActor () -> SecretBytes?, for purpose: ServerKeyQuestion.Purpose
+    ) async -> VPNProfile? {
         guard !saving, !importing, !discarded else { return nil }
+        let looks = draft.backend == .openConnect && pinSource == .look
         fieldErrors = currentErrors()
         formMessage = nil
         guard fieldErrors.isEmpty else { return nil }
@@ -641,6 +747,14 @@ final class ProfileEditor {
         }
         saving = true
         defer { saving = false }
+        var approvedDraft: ProfileDraft?
+        if looks {
+            guard let approved = await draftWithApprovedPin(for: purpose) else {
+                if discarded { await discardOwnedImports() }
+                return nil
+            }
+            approvedDraft = approved
+        }
         if hasPendingCertificate {
             let imported = await startChosenImport(takePassphrase)?.value ?? false
             // Dismissed meanwhile: `discard` left the copies to this save.
@@ -648,8 +762,14 @@ final class ProfileEditor {
             guard imported, !discarded else { return nil }
         }
         var stored: VPNProfile?
-        switch await model.save(draft, mode: mode, onStored: { stored = $0 }) {
+        // An approved pin is saved only with the settings it was approved for.
+        // The import may have changed the certificate, nothing else.
+        var saved = approvedDraft ?? draft
+        saved.openConnect?.clientIdentityID = draft.openConnect?.clientIdentityID
+        switch await model.save(saved, mode: mode, expecting: looks ? openedProfile : nil, onStored: { stored = $0 }) {
         case .saved:
+            draft = saved
+            if draft.backend == .openConnect { hasHadPins = true }
             // The persisted identity now belongs to the profile. Discard only
             // unused imports, including when another backend was selected.
             if draft.backend == .openConnect, let identity = draft.openConnect?.clientIdentityID {

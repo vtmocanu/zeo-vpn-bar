@@ -538,8 +538,8 @@ extension LiveCheck {
 
     static func standIn(_ child: SignInChild, _ folder: RehearsalFolder, _ clock: LiveClock, _ cleanUp: LiveCleanUp, evidence: URL? = nil) -> LiveContext {
         // No `zeovpn` command is used here; the prefix marks a stand-in.
-        LiveContext(LiveTarget(pid: child.process.processIdentifier, tool: URL(fileURLWithPath: "/usr/bin/false"), toolPrefix: ["none"],
-                               control: folder.control, store: folder.store), evidence: evidence, clock: clock, cleanUp: cleanUp)
+        LiveContext(LiveTarget(pid: child.process.processIdentifier, bundle: folder.url, tool: URL(fileURLWithPath: "/usr/bin/false"),
+                               toolPrefix: ["none"], control: folder.control, store: folder.store), evidence: evidence, clock: clock, cleanUp: cleanUp)
     }
 
     /// Runs the sign-in check against two programs of its own.

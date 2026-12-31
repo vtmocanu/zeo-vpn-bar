@@ -159,7 +159,7 @@ extension AppModel {
     /// Whether two versions of one profile differ at most in the name, which
     /// neither a settings check nor a connection depends on.
     nonisolated static func sameSettings(_ a: VPNProfile, _ b: VPNProfile) -> Bool {
-        (try? a.renamed(to: b.displayName)) == b
+        a.hasSameSettings(as: b)
     }
 
     /// Reloads pending deletions and outstanding lease records. Nothing is
@@ -249,9 +249,11 @@ extension AppModel {
 
     /// Creates or updates a profile from a draft that already validated.
     /// Create mints a new profile ID; edit keeps the existing profile ID.
-    /// `onStored` gets the exact profile once it is written.
+    /// `onStored` gets the exact profile once it is written. With `expected`
+    /// an edit is refused if the stored settings are no longer those.
     func save(
-        _ draft: ProfileDraft, mode: ProfileEditorMode, onStored: (VPNProfile) -> Void = { _ in }
+        _ draft: ProfileDraft, mode: ProfileEditorMode, expecting expected: VPNProfile? = nil,
+        onStored: (VPNProfile) -> Void = { _ in }
     ) async -> ProfileSaveOutcome {
         if let block = profileEditingBlock { return .failed(.profileEditingBlocked(block)) }
         var markedProfile: ProfileID?
@@ -323,7 +325,11 @@ extension AppModel {
             profileReadiness[profile.id] = nil
             // A notice about the old certificate ends before it is replaced.
             if markedProfile != nil { applyNotificationCertificates() }
-            try await profileStore.upsert(profile)
+            if let expected {
+                _ = try await profileStore.update(expected) { _ in profile }
+            } else {
+                try await profileStore.upsert(profile)
+            }
             onStored(profile)
             if let releasedIdentity {
                 await discardClientIdentity(releasedIdentity)
@@ -417,7 +423,7 @@ extension AppModel {
                 // finishes, and a new check can start during this read.
                 guard let stored = try? await profileStore.profile(id: saved.id), Self.sameSettings(stored, saved) else { break }
                 if storeStatus == .ready, isListed, profileReadiness[saved.id] != nil {
-                    return await connect(saved.id, attemptID: attemptID, begun: begun)
+                    return await connect(saved.id, attemptID: attemptID, begun: begun, expecting: saved)
                 }
             } else if settledReadinessGeneration == readinessGeneration {
                 // The last check ended without reaching this profile.

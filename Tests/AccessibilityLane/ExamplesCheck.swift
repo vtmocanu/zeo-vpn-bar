@@ -11,6 +11,7 @@ final class ExamplesCheck {
     private static let question = "Quit Zeo VPN Bar? Any unsaved changes will be lost."
     private static let failed = "1 check failed"
     private static let failedHost = "db.example.com"
+    private static let otherHosts = [host, "wiki.example.com"]
     private static let hidden = "Backup Site"
     private static let shared = ["Work VPN", "Lab"]
     private static let sidebar: Set<String> = [kAXOutlineRole, kAXListRole]
@@ -239,7 +240,19 @@ final class ExamplesCheck {
                 try picture("icon-with-badge") { try x.capture(area: popover.icon(), as: "icon-with-badge") }
                 try follow(Self.failed, "failed-check-line-missing")
                 try waitPage("New Check…", "checks-page-did-not-open")
-                // The mark goes with the check that failed.
+                /// The checks on the page, from one look: which hosts are
+                /// named, and how many checks have a button to delete them.
+                func listed() throws -> (hosts: Set<String>, count: Int) {
+                    guard let window = try x.mainWindow() else { throw LiveStop.unreadable }
+                    let seen = try x.descendants(window, skipping: Self.sidebar.union([kAXSheetRole]))
+                    let names = seen.flatMap(x.names)
+                    return (Set((Self.otherHosts + [Self.failedHost]).filter { host in names.contains { $0.contains(host) } }),
+                            seen.filter { x.role($0) == kAXButtonRole && x.names($0).contains("Delete…") }.count)
+                }
+                _ = try x.clock.wait(3, "not-the-three-example-checks") {
+                    let now = try listed()
+                    return now.hosts.count == 3 && now.count == 3 ? true : nil
+                }
                 let delete = try x.clock.wait(3, "failed-check-row-missing") { () -> AXUIElement? in
                     guard let window = try x.mainWindow() else { return nil }
                     // Known by the host, and with one check's buttons only.
@@ -252,7 +265,7 @@ final class ExamplesCheck {
                     return first
                 }
                 try x.press(delete, "delete-not-pressable")
-                let confirm = try x.clock.wait(3, "delete-question-missing") { () -> AXUIElement? in
+                func question() throws -> AXUIElement? {
                     guard let window = try x.mainWindow() else { return nil }
                     let questions = try sheets(x, in: window).filter { try x.find(kAXButtonRole, "Delete Check", in: $0) != nil }
                     guard questions.count == 1 else { return nil }
@@ -260,9 +273,45 @@ final class ExamplesCheck {
                     guard try x.descendants(questions[0]).contains(where: { x.names($0).contains { $0.contains(Self.failedHost) } }) else {
                         throw LiveStop.failed("delete-question-about-another-check")
                     }
-                    return try x.find(kAXButtonRole, "Delete Check", in: questions[0])
+                    return questions[0]
                 }
-                try x.press(confirm, "delete-check-not-pressable")
+                _ = try x.clock.wait(3, "delete-question-missing", for: question)
+                // The question slides in. Its button counts once the question
+                // stood still between two looks.
+                var place: CGRect?
+                _ = try x.clock.wait(5, "delete-question-does-not-stand-still") { () -> Bool? in
+                    let now = try question().flatMap(x.frame)
+                    defer { place = now }
+                    return now != nil && now == place ? true : nil
+                }
+                let confirm = try x.clock.wait(3, "delete-check-switched-off") { () -> AXUIElement? in
+                    guard let button = try question().flatMap({ try x.find(kAXButtonRole, "Delete Check", in: $0) }), x.isEnabled(button) else { return nil }
+                    return button
+                }
+                // The button goes with its question, so the answer to a press
+                // proves nothing: it is noted, and the result decides. When the
+                // press did nothing, a click as a person makes it follows, once.
+                try x.clock.check()
+                let answer = AXUIElementPerformAction(confirm, kAXPressAction as CFString)
+                var worked = true
+                do { _ = try x.clock.wait(2, "still-asked") { try x.mainWindow().flatMap { try sheets(x, in: $0).isEmpty ? true : nil } } } catch LiveStop.failed { worked = false }
+                axReport("delete-check-press", worked ? "pass" : "fail", "\(worked ? "question-closed" : "no-effect-within-2s") code \(answer.rawValue)")
+                if !worked {
+                    guard try listed().hosts.contains(Self.failedHost) else { throw LiveStop.failed("deleted-but-the-question-stayed") }
+                    let button = try x.clock.wait(3, "delete-check-gone-before-the-click") { try question().flatMap { try x.find(kAXButtonRole, "Delete Check", in: $0) } }
+                    guard let frame = x.frame(button) else { throw LiveStop.blocked("frame-unavailable") }
+                    let centre = CGPoint(x: frame.midX, y: frame.midY)
+                    try x.click(at: centre) { x.isInside(at: centre, button) }
+                }
+                _ = try x.clock.wait(3, "delete-question-stayed") { try x.mainWindow().flatMap { try sheets(x, in: $0).isEmpty ? true : nil } }
+                // That check is gone, and only that one.
+                _ = try x.clock.wait(3, "failed-check-stayed") { try listed().hosts.contains(Self.failedHost) ? nil : true }
+                Thread.sleep(forTimeInterval: 0.3)
+                let left = try x.clock.wait(3, "checks-unreadable") { try listed() }
+                guard left.hosts == Set(Self.otherHosts), left.count == 2 else { throw LiveStop.failed("other-checks-changed") }
+                // After a click it stays open which of the two deleted it.
+                axReport("delete-check-result", "pass", worked ? "deleted-after-press" : "deleted-after-press-and-fallback-click")
+                // The mark goes with the check that failed.
                 _ = try x.clock.wait(3, "icon-still-says-it") { try iconSays("check failed") ? nil : true }
                 try picture("icon-without-badge") { try x.capture(area: popover.icon(), as: "icon-without-badge") }
                 guard try link(Self.failed, in: popover.open()) == nil else { throw LiveStop.failed("failed-check-line-stayed") }

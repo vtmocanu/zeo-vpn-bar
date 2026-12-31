@@ -15,6 +15,8 @@ enum NotificationPresentation: Equatable, Sendable {
     case alert
     /// In Notification Center, without a banner.
     case listOnly
+    /// For a sound: it has nothing to show.
+    case soundOnly
     case nothing
 }
 
@@ -34,6 +36,15 @@ protocol NotificationDelivery: AnyObject {
     /// Removes it whether it is waiting or already shown.
     func remove(_ id: UUID)
     func removeAll()
+    /// Has the system play it with a notification that shows nothing, so that
+    /// it follows the user's settings for notifications and Focus.
+    /// Returns whether the system took it.
+    func play(_ id: UUID, _ sound: VPNSound) async -> Bool
+    /// Whether the system plays the app's sounds. Call only with the
+    /// permission for notifications.
+    func canPlay() async -> Bool
+    /// Whether the user turned the app's sounds off in System Settings.
+    func isSoundOff() async -> Bool
     /// Whether the system took it but has not shown it yet.
     func isWaiting(_ id: UUID) async -> Bool
     /// The app's own that wait or are shown. The system removes in its own time.
@@ -50,6 +61,9 @@ final class NoNotificationDelivery: NotificationDelivery {
     func add(_ id: UUID, _ text: NotificationText) async -> Bool { false }
     func remove(_ id: UUID) {}
     func removeAll() {}
+    func play(_ id: UUID, _ sound: VPNSound) async -> Bool { false }
+    func canPlay() async -> Bool { false }
+    func isSoundOff() async -> Bool { false }
     func isWaiting(_ id: UUID) async -> Bool { false }
     func present() async -> Set<UUID> { [] }
 }
@@ -59,6 +73,13 @@ final class NoNotificationDelivery: NotificationDelivery {
 @Observable
 final class NotificationDispatcher {
     private(set) var permission: NotificationPermission = .notAsked
+    /// The user turned the app's sounds off in System Settings.
+    private(set) var isSoundOff = false
+    @ObservationIgnored private(set) lazy var sounds = SoundDispatcher(
+        isReady: { [weak self] in await self?.canPlay() ?? false }, play: { [weak self] in await self?.play($0) ?? false }
+    )
+    /// The sounds the system may play: those it got since the last hold.
+    @ObservationIgnored private var playable: Set<UUID> = []
     @ObservationIgnored private var planner = NotificationPlanner()
     @ObservationIgnored private let delivery: any NotificationDelivery
     /// Gives a window the time to draw what just happened, so that `visible`
@@ -81,6 +102,7 @@ final class NotificationDispatcher {
     /// While true, nothing new is posted: the app shows examples instead of
     /// the user's VPNs, or is about to, and a notification can carry a real name.
     private(set) var isHolding = false
+    @ObservationIgnored private var isShutDown = false
     /// The system has none left since the hold began.
     @ObservationIgnored private var isCleared = false
     /// The user's VPNs in trouble during a hold.
@@ -114,7 +136,41 @@ final class NotificationDispatcher {
     private func destination(of id: UUID) -> WindowRequest? { isHolding ? nil : planner.destination(of: id) }
 
     /// Reads the permission again; the user can change it at any time.
-    func refreshPermission() async { permission = await delivery.permission() }
+    func refreshPermission() async {
+        permission = await delivery.permission()
+        isSoundOff = await delivery.isSoundOff()
+    }
+
+    /// A sound never asks for the permission. The first notification does, as
+    /// without sounds, so a connection is never interrupted by the question.
+    private func canPlay() async -> Bool {
+        guard await delivery.permission() == .allowed else { return false }
+        return await delivery.canPlay()
+    }
+
+    /// Returns whether the system took it.
+    private func play(_ sound: VPNSound) async -> Bool {
+        guard !isHolding, !isShutDown else { return false }
+        let id = UUID()
+        playable.insert(id)
+        // A hold waits until the system has answered, and then clears it.
+        adding.insert(id)
+        let accepted = await delivery.play(id, sound)
+        adding.remove(id)
+        // A hold or a quit began while the system took it.
+        guard playable.contains(id) else {
+            delivery.remove(id)
+            return false
+        }
+        if !accepted { playable.remove(id) }
+        return accepted
+    }
+
+    private func silence() {
+        for id in playable { delivery.remove(id) }
+        playable = []
+        sounds.note { $0.setSilent(true) }
+    }
 
     /// Applies one event to the planner, with what is on screen, and carries
     /// out the changes.
@@ -145,6 +201,7 @@ final class NotificationDispatcher {
     func hold(limit: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(5)) }) async -> Bool {
         guard !isHolding else { return false }
         isHolding = true
+        silence()
         planner.holdBegan()
         updateTrouble()
         // The system may never answer, so nothing here waits for it alone.
@@ -161,6 +218,7 @@ final class NotificationDispatcher {
     func release() {
         guard isHolding else { return }
         (isHolding, isCleared) = (false, false)
+        if !isShutDown { sounds.note { $0.setSilent(false) } }
         let changes = planner.holdEnded(onTheirWay: adding)
         updateTrouble()
         carryOut(changes)
@@ -211,13 +269,18 @@ final class NotificationDispatcher {
 
     func automaticTryWillStart(_ profileID: ProfileID, _ attemptID: AttemptID) {
         planner.automaticTryWillStart(profileID, attemptID)
+        sounds.note { $0.automaticTryWillStart(profileID, attemptID) }
     }
 
     /// See ``NotificationPlanner/restoredConnection(of:)``.
     func restoredConnection(of profileID: ProfileID) -> AttemptID? { planner.restoredConnection(of: profileID) }
 
     /// For an accepted quit.
-    func shutDown() { handle { planner, _ in planner.shutDown() } }
+    func shutDown() {
+        isShutDown = true
+        silence()
+        handle { planner, _ in planner.shutDown() }
+    }
 
     private func post(_ notification: NotificationPlanner.Notification) async {
         await settle()
@@ -257,6 +320,7 @@ final class NotificationDispatcher {
     }
 
     private func presentation(of id: UUID) -> NotificationPresentation {
+        if playable.contains(id) { return .soundOnly }
         if isCleared {
             planner.wasSuppressed(id)
             return .nothing

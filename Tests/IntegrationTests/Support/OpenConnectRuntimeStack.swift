@@ -192,6 +192,49 @@ struct OpenConnectRuntimeStack {
         await model.reloadReadiness()
     }
 
+    /// For a journey that searches everything after its disconnect: what exists
+    /// only while the tunnel is up, which is the app's connected state and the
+    /// files on disk. The recordings keep growing and wait for the full search.
+    func auditConnectedState(encryptedCopies: [URL: Data] = [:]) async throws {
+        // The app's own copy of the state follows the coordinator's.
+        try #require(await eventually { await MainActor.run { model.runtimeStates[profileID]?.isConnected == true } })
+        let (profiles, viewState, isConnected) = await MainActor.run {
+            (sentinels.profiles, SentinelScanner.text((model.runtimeStates, model.connectionDetails)),
+             model.runtimeStates[profileID]?.isConnected == true && model.connectionDetails[profileID]?.interfaceName != nil)
+        }
+        #expect(isConnected, "The searched view state is not that of a connected VPN")
+        let secrets = profiles.values.flatMap(\.all)
+        try SentinelScanner.check(viewState, absent: secrets + Set(encryptedCopies.values), name: "connected app view-state mirrors")
+        let checked = try Self.auditFiles(under: URL(fileURLWithPath: sandbox.base), secrets: secrets, encryptedCopies: encryptedCopies)
+        #expect(checked == Set(encryptedCopies.keys))
+    }
+
+    /// Searches every file below a directory, of which there must be some, and
+    /// returns the encrypted copies it met.
+    private static func auditFiles(under directory: URL, secrets: [Data], encryptedCopies: [URL: Data]) throws -> Set<URL> {
+        let enumerator = try #require(FileManager.default.enumerator(at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]))
+        var files = 0
+        var checkedEncrypted: Set<URL> = []
+        while let file = enumerator.nextObject() as? URL {
+            let kind = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            try #require(kind.isSymbolicLink != true, "Unexpected symlink in the owned persistence capture")
+            guard kind.isRegularFile == true else { continue }
+            let bytes = try Data(contentsOf: file)
+            files += 1
+            if let encrypted = encryptedCopies[file] {
+                checkedEncrypted.insert(file)
+                #expect(bytes == encrypted)
+                #expect(SentinelScanner.carries(bytes, encrypted))
+                try SentinelScanner.check(bytes, absent: secrets, name: "encrypted identity file")
+            } else {
+                try SentinelScanner.check(bytes, absent: secrets + Set(encryptedCopies.values), name: "persistent file")
+            }
+        }
+        #expect(files > 0)
+        return checkedEncrypted
+    }
+
     /// Not on the main actor: the search takes seconds under the sanitizer, and
     /// every UI test would wait for it. Only the app's own state is read there.
     func auditSentinels(encryptedCopies: [URL: Data] = [:]) async throws {
@@ -274,30 +317,11 @@ struct OpenConnectRuntimeStack {
         if !diagnosticEvents.isEmpty {
             try SentinelScanner.check(SentinelScanner.text(diagnosticEvents), absent: all, name: "diagnostics")
         }
-        let base = URL(fileURLWithPath: sandbox.base)
-        let enumerator = try #require(FileManager.default.enumerator(at: base,
-            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]))
-        var files = 0
-        var checkedEncrypted: Set<URL> = []
-        while let file = enumerator.nextObject() as? URL {
-            let kind = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-            try #require(kind.isSymbolicLink != true, "Unexpected symlink in the owned persistence capture")
-            guard kind.isRegularFile == true else { continue }
-            let bytes = try Data(contentsOf: file)
-            files += 1
-            if let encrypted = encryptedCopies[file] {
-                checkedEncrypted.insert(file)
-                #expect(bytes == encrypted)
-                #expect(SentinelScanner.carries(bytes, encrypted))
-                try SentinelScanner.check(bytes, absent: values.flatMap(\.all), name: "encrypted identity file")
-            } else {
-                try SentinelScanner.check(bytes, absent: all, name: "persistent file")
-            }
-        }
+        let checkedEncrypted = try Self.auditFiles(under: URL(fileURLWithPath: sandbox.base), secrets: values.flatMap(\.all),
+                                                   encryptedCopies: encryptedCopies)
         // The app goes on during the search, so its state may have changed.
         let lastViewState = await MainActor.run { SentinelScanner.text((model.runtimeStates, model.connectionDetails)) }
         try SentinelScanner.check(lastViewState, absent: all, name: "app view-state mirrors after the search")
-        #expect(files > 0)
         #expect(checkedEncrypted == Set(encryptedCopies.keys))
         #expect(processes.unknownPIDPolls.isEmpty)
     }

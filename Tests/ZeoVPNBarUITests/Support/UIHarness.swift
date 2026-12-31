@@ -2,6 +2,7 @@ import CredentialStore
 import CredentialStoreTestSupport
 import Foundation
 @testable import LocalChecks
+import OpenConnectEngine
 import PrivilegedIPC
 import ProfileStore
 import Testing
@@ -155,6 +156,7 @@ struct UIHarness {
         helperObservation: HelperObservation = FixedHelperStatusSource.ready,
         beforeLoad: ((URL) async throws -> Void)? = nil,
         openVPN: Bool = false,
+        lookAtServerKey: (@Sendable (VPNEndpoint) async -> Result<ServerKeyReport, ServerKeyLookFailure>)? = nil,
         start: Bool = true
     ) async throws -> UIHarness {
         let base = UIFixtures.makeBase()
@@ -171,7 +173,8 @@ struct UIHarness {
             helper: ScriptedHelperLeaseService(),
             engine: FakeEngineAdapter(policy: policy),
             status: FixedHelperStatusSource(helperObservation),
-            openVPN: openVPN
+            openVPN: openVPN,
+            lookAtServerKey: lookAtServerKey
         )
         if start { await harness.model.start() }
         return harness
@@ -198,7 +201,8 @@ struct UIHarness {
         helper: ScriptedHelperLeaseService,
         engine: FakeEngineAdapter,
         status: FixedHelperStatusSource,
-        openVPN: Bool
+        openVPN: Bool,
+        lookAtServerKey: (@Sendable (VPNEndpoint) async -> Result<ServerKeyReport, ServerKeyLookFailure>)? = nil
     ) -> UIHarness {
         let paths = ProfileStorePaths(baseDirectory: base)
         let credentialStore = CredentialStore(backend: backend)
@@ -214,6 +218,7 @@ struct UIHarness {
             checks: { ChecksModel(store: CheckStore(paths: paths), runner: CheckRunner(transport: SampleTransport(), clock: ContinuousClock())) }
         )
         if openVPN { dependencies.openVPN = OpenVPNProfiles(profiles: profileStore, credentials: credentialStore) }
+        if let lookAtServerKey { dependencies.lookAtServerKey = lookAtServerKey }
         return UIHarness(
             base: base,
             paths: paths,

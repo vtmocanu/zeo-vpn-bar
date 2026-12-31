@@ -128,7 +128,7 @@ struct OpenConnectTrustSection<Certificate: View>: View {
 
     private func pins(_ settings: OpenConnectDraft) -> some View {
         EditorGroup(title: "Server identity", note: "Up to \(OpenConnectSettings.maximumServerPins) pins") {
-            Text("Zeo connects only to a server whose public key matches one of these pins. Get the pin from your VPN administrator.")
+            Text(verbatim: "Zeo connects only to a server whose public key matches one of these pins. " + editor.pinSource.hint)
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
             ForEach(settings.serverPins.indices, id: \.self) { index in
@@ -179,6 +179,18 @@ struct OpenConnectIncompleteNotice: View {
                 onConfigure()
             }
             .disabled(editor.saving || editor.importing)
+        }
+    }
+}
+
+extension ProfileEditor.PinSource {
+    var hint: String {
+        switch self {
+        case .look: "Leave the pin empty and Zeo looks at the server when you save, then asks whether to trust its key."
+        case .typed(.pinEntered): "Get the pin from your VPN administrator."
+        case .typed(.severalServers): "With more than one server, enter the pins yourself. Get them from your VPN administrator."
+        case .typed(.portal): "For a portal, enter the pins yourself. Get them from your VPN administrator."
+        case .typed(.hadPins): "This profile already had a pin, so enter the new one yourself. Get it from your VPN administrator."
         }
     }
 }

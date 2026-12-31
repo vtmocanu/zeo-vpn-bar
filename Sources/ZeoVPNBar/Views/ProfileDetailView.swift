@@ -10,6 +10,7 @@ struct ProfileDetailView: View {
     let onEdit: () -> Void
     var onImport: () -> Void = {}
     @State private var confirmingDelete = false
+    @State private var keyReview: ServerKeyReview?
 
     private var state: ProfileRuntimeState { model.runtimeStates[profile.id] ?? .disconnected }
     private var details: RuntimeConnectionDetails? {
@@ -69,6 +70,10 @@ struct ProfileDetailView: View {
                 .padding(.top, 8)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .sheet(item: $keyReview) { review in
+            ServerKeyReviewView(review: review, editProfile: onEdit)
+                .modifier(QuitQuestionSheet(model: model))
+        }
         .confirmationDialog(
             Text(verbatim: "Delete " + DisplayText.sanitize(profile.displayName) + "?"), isPresented: $confirmingDelete
         ) {
@@ -105,7 +110,7 @@ struct ProfileDetailView: View {
             display: StatusCardDisplay(
                 state: state, control: model.connectControl(for: profile), details: details,
                 reconnect: model.shownReconnect(profile.id), message: model.profileMessages[profile.id],
-                offersReplacement: model.offersReplacement(profile.id)
+                offersReplacement: model.offersReplacement(profile.id), offersKeyReview: model.offersKeyReview(profile)
             ),
             perform: { action in Task { await perform(action) } },
             retryTitle: { ReconnectStatusView(model: model, profileID: profile.id) },
@@ -123,6 +128,7 @@ struct ProfileDetailView: View {
         case .retryCredentialAccess: await model.retryCredentialAccess(profile.id)
         case .retrySave: await model.retryCredentialSave(profile.id)
         case .replaceSavedCredential: await model.replaceSavedCredential(profile.id)
+        case .reviewServerKey: keyReview = ServerKeyReview(model: model, profile: profile)
         }
     }
 }

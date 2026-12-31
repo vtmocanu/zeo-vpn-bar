@@ -63,6 +63,7 @@ validate_target() {
         PROVISIONING_PROFILE="$(setting_value "$settings" PROVISIONING_PROFILE)" \
         ZEO_APP_PROVISIONING_PROFILE=11111111-2222-3333-4444-555555555555 \
         ZEO_SKIP_APP_PROFILE_CHECK=YES \
+        ZEO_APP_BUNDLE_IDENTIFIER="$(setting_value "$settings" ZEO_APP_BUNDLE_IDENTIFIER)" \
         SRCROOT="$(setting_value "$settings" SRCROOT)" \
         ZEO_SKIP_SIGNING_IDENTITY_CHECK=YES \
         "$validator"
@@ -124,6 +125,15 @@ for configuration in Development Integration Release; do
         -configuration "$configuration" \
         -showBuildSettings \
         DEVELOPMENT_TEAM="$fixture_team_id" ZEO_APP_PROVISIONING_PROFILE=11111111-2222-3333-4444-555555555555)"
+    # The app and the helper's requirement on it read the same setting. Only
+    # Integration lets it change the app.
+    own_product="$(setting_value "$(xcodebuild -project "$project" -target ZeoVPNBarApp -configuration "$configuration" \
+        -showBuildSettings ZEO_APP_BUNDLE_IDENTIFIER=com.example.my-zeo)" PRODUCT_BUNDLE_IDENTIFIER)"
+    if [[ "$configuration" == Integration ]]; then
+        [[ "$own_product" == com.example.my-zeo ]] || fail 'Integration ignores the configured app identifier'
+    else
+        [[ "$own_product" == io.github.vtmocanu.zeo-vpn-bar ]] || fail "$configuration lets the app identifier change"
+    fi
     if [[ "$configuration" != Integration ]]; then
         [[ "$(setting_value "$app_settings" ZEO_APP_SIGNING_INPUT)" == "$root/Resources/ZeoVPNBarApp.entitlements" ]] \
             || fail "ZeoVPNBarApp $configuration requires private signing input"

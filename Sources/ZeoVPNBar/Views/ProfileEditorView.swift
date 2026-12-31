@@ -30,6 +30,31 @@ enum ProfileEditorTab: CaseIterable, Hashable {
     }
 }
 
+/// It is as wide selected as not, and marked as not, so no tab moves when one
+/// changes.
+struct EditorTabLabel: View {
+    let title: String
+    let isSelected: Bool
+    /// The tab has fields to fix.
+    let isMarked: Bool
+
+    var body: some View {
+        ZStack {
+            Text(verbatim: title).fontWeight(.semibold).hidden()
+            Text(verbatim: title)
+                .fontWeight(isSelected ? .semibold : .regular)
+                .foregroundStyle(isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+        }
+        .overlay(alignment: .trailing) {
+            if isMarked { Circle().fill(.red).frame(width: 6, height: 6).offset(x: 11) }
+        }
+        .padding(.vertical, 8)
+        .overlay(alignment: .bottom) {
+            if isSelected { Rectangle().fill(.tint).frame(height: 2) }
+        }
+    }
+}
+
 /// Create or edit a profile. Errors show next to their field and the draft is
 /// kept until a save succeeds.
 struct ProfileEditorView: View {
@@ -39,6 +64,9 @@ struct ProfileEditorView: View {
     /// save takes it; the editor never stores it.
     @State private var certificatePassphrase = ""
     @FocusState private var certificatePassphraseFocused: Bool
+    /// The tab that has the keyboard, if one has it.
+    @FocusState private var focusedTab: ProfileEditorTab?
+    @FocusState private var nameFocused: Bool
     /// Called with the saved profile when Save and connect succeeds.
     private let onSaveAndConnect: (ProfileID) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -76,6 +104,12 @@ struct ProfileEditorView: View {
         }
         .frame(minWidth: 620, idealWidth: 720, minHeight: 480, idealHeight: 680)
         .interactiveDismissDisabled(editor.saving)
+        .sheet(item: Binding(get: { editor.serverKeyQuestion }, set: { if $0 == nil { editor.answerServerKeyQuestion(false) } })) { question in
+            ServerKeyQuestionView(question: question) { editor.answerServerKeyQuestion($0) }
+                .interactiveDismissDisabled()
+        }
+        // Without it, the first tab has the keyboard when the editor opens.
+        .defaultFocus($nameFocused, true)
         .onChange(of: editor.hasUnsavedChanges || !certificatePassphrase.isEmpty, initial: true) { _, unsaved in
             quitSheet?.hasUnsavedChanges = unsaved
         }
@@ -105,6 +139,12 @@ struct ProfileEditorView: View {
             HStack(spacing: 22) {
                 ForEach(editor.tabs, id: \.self) { item in tabButton(item) }
             }
+            .onKeyPress(keys: [.leftArrow, .rightArrow]) { press in
+                guard let focusedTab, let next = Self.tab(beside: focusedTab, in: editor.tabs, forward: press.key == .rightArrow) else { return .ignored }
+                tab = next
+                self.focusedTab = next
+                return .handled
+            }
             .accessibilityElement(children: .contain)
             .accessibilityAddTraits(.isTabBar)
         }
@@ -120,23 +160,23 @@ struct ProfileEditorView: View {
         return editor.mode == .create ? type : type + " · the engine cannot change after a profile is created"
     }
 
+    /// Nil at either end.
+    static func tab(beside tab: ProfileEditorTab, in tabs: [ProfileEditorTab], forward: Bool) -> ProfileEditorTab? {
+        guard let index = tabs.firstIndex(of: tab) else { return nil }
+        let next = forward ? index + 1 : index - 1
+        return tabs.indices.contains(next) ? tabs[next] : nil
+    }
+
     private func tabButton(_ item: ProfileEditorTab) -> some View {
         let selected = item == tab
         let marked = hasErrors(item)
         return Button { tab = item } label: {
-            HStack(spacing: 5) {
-                Text(verbatim: item.title)
-                    .fontWeight(selected ? .semibold : .regular)
-                    .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
-                if marked { Circle().fill(.red).frame(width: 6, height: 6) }
-            }
-            .padding(.vertical, 8)
-            .overlay(alignment: .bottom) {
-                if selected { Rectangle().fill(.tint).frame(height: 2) }
-            }
+            EditorTabLabel(title: item.title, isSelected: selected, isMarked: marked)
             .contentShape(Rectangle())
+            .contentShape(.focusEffect, RoundedRectangle(cornerRadius: 5).inset(by: -4))
         }
         .buttonStyle(.plain)
+        .focused($focusedTab, equals: item)
         .accessibilityLabel(Text(verbatim: item.title))
         .accessibilityValue(Text(verbatim: marked ? "Has fields to fix" : ""))
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -163,6 +203,7 @@ struct ProfileEditorView: View {
                 HStack(alignment: .top, spacing: 16) {
                     EditorGroup(title: "Name") {
                         TextField("Name", text: $editor.typedName)
+                            .focused($nameFocused)
                             .accessibilityLabel("Name")
                             .markedInvalid(editor.fieldErrors[.displayName])
                         FieldErrorText(error: editor.fieldErrors[.displayName])
@@ -255,6 +296,12 @@ struct ProfileEditorView: View {
                     Text(verbatim: message.text)
                         .foregroundStyle(.red)
                 }
+                if editor.isLookingAtServer {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Looking at the server's key…")
+                    }
+                }
                 if editor.needsConfiguration {
                     OpenConnectIncompleteNotice(editor: editor) { tab = .signInAndTrust }
                 }
@@ -265,9 +312,10 @@ struct ProfileEditorView: View {
             .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             Button("Cancel", role: .cancel) {
-                Task { await editor.discard(); dismiss() }
+                // During a look it ends only the look, and the editor stays.
+                if editor.isLookingAtServer { editor.cancelServerKeyLook() } else { Task { await editor.discard(); dismiss() } }
             }
-            .disabled(editor.saving)
+            .disabled(editor.saving && !editor.isLookingAtServer)
             Button("Save") {
                 Task {
                     if await editor.save(passphrase: takeCertificatePassphrase) { dismiss() } else { showMarkedTab() }

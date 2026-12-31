@@ -62,6 +62,7 @@ A run on the installed app, also:
 | Put a test window in front after its start | Ask for it again until it reads back | Asking once: right after the start it has no effect **[proven]** |
 | Send keys | Post them to the app's process only | Posting them to whatever is in front |
 | Find a result | Wait for the window or text itself | Trusting a return code |
+| Press a button that closes its own question | Look whether the question closed and its work is done | Stopping at the error: the press can work and still answer -25205 **[seen once]** |
 | Read the unified log | `/usr/bin/log` | `log`, which is a zsh builtin |
 
 - An accessibility press is fine for controls that only change something inside a

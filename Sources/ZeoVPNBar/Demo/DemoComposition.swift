@@ -75,6 +75,7 @@ enum DemoComposition {
             timeouts: .default,
             helperRemoval: helper,
             terminate: quit.quit,
+            lookAtServerKey: { await DemoServerKey.look(at: $0) },
             quitQuestion: quit.question,
             checks: { ChecksModel(store: CheckStore(paths: paths), runner: CheckRunner(examples: examples.checkAnswers)) },
             loginItem: DemoLoginItem(),

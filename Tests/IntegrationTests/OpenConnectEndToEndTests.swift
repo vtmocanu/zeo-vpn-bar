@@ -4,6 +4,7 @@ import Testing
 import VPNCore
 import VPNRuntime
 import Darwin
+import os
 @testable import ProfileStore
 @testable import ZeoVPNHelperCore
 
@@ -54,7 +55,7 @@ struct OpenConnectEndToEndTests {
             #expect(interface.applied?.2 == 1_400)
             #expect(world.processes.launchedPIDs.count == 1)
             #expect(world.processes.activeCount == 1)
-            try await world.auditSentinels()
+            try await world.auditConnectedState()
             #expect(gateway.sawPassword)
             #expect(gateway.sawCookie)
             #expect(world.sandbox.wire.exchanges.contains { $0.operation == .engineStart })
@@ -80,6 +81,8 @@ struct OpenConnectEndToEndTests {
             // release proved the interface absent before reporting done.
             #expect(routes.rows.isEmpty, "Routes left after teardown: \(routes.rows)")
             #endif
+            // After the disconnect, so that what it recorded is searched too.
+            try await world.auditSentinels()
             try gateway.finish()
             try SentinelScanner.check(try await logs.finish(), absent: [
                 Data(EngineGateway.password.utf8), Data(EngineGateway.cookie.utf8),
@@ -119,8 +122,9 @@ struct OpenConnectEndToEndTests {
         #expect(try await start.value == attempt)
         try #require(await eventually { await world.coordinator.state(of: world.profileID) == .connected(attempt) })
         #expect(gateway.sawPassword && gateway.sawAnswer && gateway.sawCookie)
-        try await world.auditSentinels()
+        try await world.auditConnectedState()
         try await Self.clean(world)
+        try await world.auditSentinels()
         try gateway.finish()
         try SentinelScanner.check(try await logs.finish(), absent: [Data(EngineGateway.password.utf8),
             Data(EngineGateway.answer.utf8), Data(EngineGateway.cookie.utf8)], name: "challenge app/helper logs")
@@ -150,11 +154,12 @@ struct OpenConnectEndToEndTests {
         #expect(file.actualOwner == getuid())
         #expect(file.mode == 0o400)
         #expect(file.bytes == encrypted)
-        try await world.auditSentinels(encryptedCopies: [source: encrypted, world.paths.identityFile(identity): encrypted])
+        try await world.auditConnectedState(encryptedCopies: [source: encrypted, world.paths.identityFile(identity): encrypted])
         try await Self.clean(world)
         #expect(world.interfaces.opened.allSatisfy { $0.isClosed && $0.addressesRemoved })
         let leaseFiles = try FileManager.default.contentsOfDirectory(atPath: world.sandbox.root + "/leases")
         #expect(leaseFiles.isEmpty)
+        try await world.auditSentinels(encryptedCopies: [source: encrypted, world.paths.identityFile(identity): encrypted])
         try gateway.finish()
         try SentinelScanner.check(try await logs.finish(), absent: [Data(EngineGateway.password.utf8),
             Data(EngineGateway.passphrase.utf8), Data(EngineGateway.cookie.utf8),
@@ -315,8 +320,23 @@ struct OpenConnectEndToEndTests {
         gateway.start()
         _ = try await Self.connected(world)
         #expect(gateway.sawPassword && gateway.sawCookie)
-        try await world.auditSentinels()
+        try await world.auditConnectedState()
+        // The control for a search after the disconnect: a secret recorded while
+        // it stops the engine is found, once by each of the two checks of such a
+        // request. Any other finding still fails this test.
+        world.sandbox.wire.plant(Data(EngineGateway.answer.utf8), after: .engineStop)
         try await Self.clean(world)
+        #expect(!world.sandbox.wire.isPlantOwed)
+        let found = OSAllocatedUnfairLock(initialState: [String]())
+        try await withKnownIssue("a secret recorded during the disconnect is found") {
+            try await world.auditSentinels()
+        } matching: { issue in
+            guard let comment = issue.comments.first?.rawValue,
+                  ["Secret in helper request", "Secret in non-start helper request"].contains(comment) else { return false }
+            found.withLock { $0.append(comment) }
+            return true
+        }
+        #expect(found.withLock { $0.sorted() } == ["Secret in helper request", "Secret in non-start helper request"])
         try gateway.finish()
     }
 
@@ -399,7 +419,7 @@ private final class CleanupAuditWriteGate: @unchecked Sendable {
         case .afterRename:
             renamedValue = true
             armed = false
-        case .beforeRename:
+        case .beforeRename, .beforeSync:
             break
         }
     }

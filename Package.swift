@@ -133,10 +133,13 @@ let package = Package(
         .target(name: "ZeoVPNHelperLaunch"),
         // The OpenConnect stack is built by Scripts/build-openconnect.sh (task
         // deps:openconnect) and reached through the gitignored symlink below.
-        // Only targets that link (tests, executables) need it; `swift build`
-        // of the libraries does not.
+        // Every build of this target needs its headers, so `swift build` does
+        // too; targets that link also need the libraries.
         .target(
             name: "COpenConnect",
+            cSettings: [
+                .unsafeFlags(["-I\(Context.packageDirectory)/.deps/openconnect/active/include"]),
+            ],
             linkerSettings: [
                 .unsafeFlags(["-L\(Context.packageDirectory)/.deps/openconnect/active/lib"]),
                 .linkedLibrary("openconnect"),
@@ -281,7 +284,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ZeoVPNBarUITests",
-            dependencies: ["ZeoVPNBarUI", "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "HelperClient", "VPNRuntime", "AppControl", "LocalChecks", "OpenVPNImport"]
+            dependencies: ["ZeoVPNBarUI", "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "HelperClient", "VPNRuntime", "OpenConnectEngine", "AppControl", "LocalChecks", "OpenVPNImport"]
         ),
         .testTarget(
             name: "SessionBrokerTests",
