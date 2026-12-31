@@ -39,7 +39,7 @@ struct IdentityForwardingTests {
         let secrets = AttemptSecrets()
         secrets.store(SecretBytes(copying: Array("fixture-password".utf8)), for: OpenConnectAdapter.loginPassword)
         secrets.store(SecretBytes(copying: Array("fixture-pass".utf8)), for: OpenConnectAdapter.certificatePassphrase)
-        let credentials = AttemptCredentials(box: secrets)
+        let credentials = AttemptCredentials(box: secrets, binding: CredentialBinding(profile: profile))
         await session.start(credentials: credentials)
         #expect(await service.starts == 1)
         #expect(await service.identityMatches)

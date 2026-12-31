@@ -125,7 +125,12 @@ private struct World {
         listener = Task { [session, heard] in for await event in session.events { heard.add(event.kind) } }
     }
 
-    func start() async { await session.start(credentials: AttemptCredentials(box: AttemptSecrets())) }
+    /// `binding` is the one of the profile's import unless the test says so.
+    func start(_ binding: CredentialBinding? = nil) async {
+        let adapter = OpenVPNAdapter(profiles: store, credentials: CredentialStore(backend: keychain))
+        let expected = await adapter.signIn(for: profile).binding
+        await session.start(credentials: AttemptCredentials(box: AttemptSecrets(), binding: binding ?? expected))
+    }
 
     func finish() async {
         await session.stop()
@@ -245,6 +250,23 @@ struct OpenVPNSessionTests {
         #expect(await adapter.readiness(for: world.profile) == .ready)
         let other = try VPNProfile(displayName: "Other VPN", backend: .openVPN, endpoints: world.profile.endpoints)
         #expect(await adapter.readiness(for: other) == .incomplete)
+        await world.finish()
+    }
+
+    /// A new import while the user is asked: what was entered for the old
+    /// server must not go to the new one.
+    @Test func otherSettingsThanAtTheStartOfTheAttemptStartNothing() async throws {
+        let world = try await World()
+        guard case .ready(let record) = try await world.store.openVPNRecord(for: world.profile.id) else { throw CancellationError() }
+        let before = CredentialBinding(openVPNSignIn: record.settings)
+        var settings = record.settings
+        settings.trust = .authority(certificate + certificate, mark: .extendedKeyUsage, name: nil)
+        try await world.store.saveOpenVPNRecord(
+            OpenVPNRecord(importID: record.importID, settings: settings, clientKeyNeedsPassphrase: false), for: world.profile.id)
+        guard case .ready = try await world.store.openVPNRecord(for: world.profile.id) else { throw CancellationError() }
+        await world.start(before)
+        #expect(await eventually { world.heard.kinds == [.failed(.importUnusable)] })
+        #expect(world.helper.starts.isEmpty)
         await world.finish()
     }
 

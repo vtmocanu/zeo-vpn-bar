@@ -72,7 +72,7 @@ extension AppModel {
 
     func refreshCredentialStates(_ profileID: ProfileID) async {
         guard let profile = profiles.first(where: { $0.id == profileID }) else { return }
-        let binding = CredentialBinding(profile: profile)
+        let binding = (try? await coordinator.signIn(profileID: profileID))?.binding ?? CredentialBinding(profile: profile)
         for slot in credentialSlots[profileID] ?? [] {
             let key = CredentialKey(profileID: profileID, slotID: slot.id)
             do {

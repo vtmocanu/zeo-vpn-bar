@@ -59,10 +59,11 @@ actor OpenVPNSession: EngineSession {
 
     // MARK: Start
 
-    func start(credentials _: borrowing AttemptCredentials) async {
+    func start(credentials: borrowing AttemptCredentials) async {
         guard !hasStarted, !isStopping else { return }
         hasStarted = true
-        do { try await connect() } catch let failure as Failure { fail(failure.reason) } catch { fail(.engineCrashed) }
+        let binding = credentials.binding
+        do { try await connect(binding) } catch let failure as Failure { fail(failure.reason) } catch { fail(.engineCrashed) }
         startEnded = true
         let waiters = startWaiters
         startWaiters = []
@@ -70,8 +71,8 @@ actor OpenVPNSession: EngineSession {
     }
 
     /// Returns early, without an error, when the attempt is being stopped.
-    private func connect() async throws {
-        let record = try await usableRecord()
+    private func connect(_ binding: CredentialBinding) async throws {
+        let record = try await usableRecord(binding)
         // One server and one address for each start; the other servers of the
         // file come with PRD #125 M5.
         let server = record.settings.servers[0]
@@ -132,10 +133,12 @@ actor OpenVPNSession: EngineSession {
         }
     }
 
-    /// The settings of the import, if the profile still has its servers.
-    private func usableRecord() async throws -> OpenVPNRecord {
+    /// The settings of the import, if the profile still has its servers and
+    /// they are the settings that the attempt began with. A new import can come
+    /// while the user is asked, and its server must not get the answer.
+    private func usableRecord(_ binding: CredentialBinding) async throws -> OpenVPNRecord {
         guard case .ready(let record)? = try? await profiles.openVPNRecord(for: profile.id),
-              record.settings.endpoints == profile.endpoints else { throw Failure(reason: .importUnusable) }
+              record.settings.endpoints == profile.endpoints, CredentialBinding(openVPNSignIn: record.settings) == binding else { throw Failure(reason: .importUnusable) }
         // Until the sign-in of PRD #125 M4. Nothing has been started yet.
         guard !record.settings.asksForPassword, record.settings.challenge == nil, !record.clientKeyNeedsPassphrase else {
             throw Failure(reason: .unsupportedForm)

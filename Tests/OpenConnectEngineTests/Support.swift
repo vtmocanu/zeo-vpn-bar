@@ -140,6 +140,7 @@ actor EngineRecorder: HelperEngineService {
 
 struct SessionWorld {
     let session: OpenConnectSession
+    let binding: CredentialBinding
     let service: EngineRecorder
     let secrets: AttemptSecrets
     let recorder: EventRecorder
@@ -170,11 +171,11 @@ struct SessionWorld {
         secrets.store(SecretBytes(copying: Array("fixture-password".utf8)), for: OpenConnectAdapter.loginPassword)
         let recorder = EventRecorder()
         let consumer = Task { for await event in session.events { recorder.record(event) } }
-        return SessionWorld(session: session, service: service, secrets: secrets, recorder: recorder, consumer: consumer, directory: directory)
+        return SessionWorld(session: session, binding: CredentialBinding(profile: profile), service: service, secrets: secrets, recorder: recorder, consumer: consumer, directory: directory)
     }
 
     func start() async {
-        let credentials = AttemptCredentials(box: secrets)
+        let credentials = AttemptCredentials(box: secrets, binding: binding)
         await session.start(credentials: credentials)
         secrets.wipe()
     }

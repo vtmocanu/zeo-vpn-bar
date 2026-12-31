@@ -60,9 +60,13 @@ final class AttemptSecrets: @unchecked Sendable {
 /// a scoped borrow.
 public struct AttemptCredentials: ~Copyable, @unchecked Sendable {
     private let box: AttemptSecrets
+    /// What the user was asked for, and what every saved value was saved for.
+    /// An engine that reads settings again must not send a value to others.
+    public let binding: CredentialBinding
 
-    init(box: AttemptSecrets) {
+    init(box: AttemptSecrets, binding: CredentialBinding) {
         self.box = box
+        self.binding = binding
     }
 
     /// The slots that hold a value for this attempt.

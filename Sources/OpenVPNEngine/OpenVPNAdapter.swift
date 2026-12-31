@@ -23,9 +23,19 @@ public struct OpenVPNAdapter: EngineAdapter {
         return .ready
     }
 
-    /// None that the user is asked for. The keys of the import are not
-    /// remembered input: the session reads them.
+    /// The profile alone does not tell; ``signIn(for:)`` does.
     public func credentialSlots(for profile: VPNProfile) -> [CredentialSlotDescriptor] { [] }
+
+    /// The keys of the import are not among the slots, because nobody is asked
+    /// for them: the session reads them.
+    public func signIn(for profile: VPNProfile) async -> EngineSignIn {
+        // Without its import the profile cannot connect, and nothing is saved
+        // under this binding.
+        guard case .ready(let record)? = try? await profiles.openVPNRecord(for: profile.id) else {
+            return EngineSignIn(slots: [], binding: CredentialBinding(profile: profile))
+        }
+        return EngineSignIn(slots: [], binding: CredentialBinding(openVPNSignIn: record.settings))
+    }
 
     public func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession {
         OpenVPNSession(profile: profile, attemptID: attemptID, lease: lease, profiles: profiles, credentials: credentials)
