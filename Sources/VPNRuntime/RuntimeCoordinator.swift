@@ -609,7 +609,7 @@ public actor RuntimeCoordinator {
             return .profileDeletionInProgress
         case .profileChanged:
             return .settingsChanged
-        case .notInRecovery, .backupUnavailable, .corruptOriginalUnretainable, .profileLimitExceeded,
+        case .notInRecovery, .backupUnavailable, .corruptOriginalUnretainable, .profileLimitExceeded, .profilesTooLarge, .cleanupRecordsFull,
              .duplicateProfileID, .ioFailure, .writeVerificationFailed, .writeOutcomeUnknown, .savedNotSynced, .leaseIntentLimitExceeded,
              .leaseIntentConflict, .madeWithNewerVersion, .profilesFileChanged, .deletionNotTakenBack:
             return .profileStore(storeError)

@@ -6,6 +6,8 @@ Automatic reconnect is set for each profile, but it is not part of the profile: 
 
 A letter read from the file is reduced to at most two uppercase letters or digits and 16 bytes, and one with nothing left counts as not set. If two profiles have the same letter in the file, the first one in the profile list keeps it and the other gets its default.
 
+The file with all profiles can be up to 2 MiB. A save that would make it larger is refused, and nothing is written. Only very many profiles with long lists of routes and names get there.
+
 Each profile contains:
 
 - A stable, opaque UUID

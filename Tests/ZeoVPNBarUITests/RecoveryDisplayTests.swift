@@ -94,6 +94,15 @@ struct RecoveryDisplayTests {
     }
 }
 
+@Test("profiles that would not fit their file: the text says that nothing was saved, and what to do")
+func profilesTooLargeText() {
+    let text = UIMessage.profileStore(.profilesTooLarge).text
+    #expect(text.hasPrefix("Nothing was saved") && text.contains("Remove routes, names or servers") && text.contains("delete a VPN"))
+    #expect(UIMessage.runtime(.profileStore(.profilesTooLarge)).text == text)
+    let full = UIMessage.runtime(.profileStore(.cleanupRecordsFull)).text
+    #expect(full.hasPrefix("Nothing was changed") && full.contains("Quit Zeo and open it again"))
+}
+
 @Suite("A restore that failed after the VPNs' checks were removed")
 struct RestoreAfterClearingTextTests {
     @Test(arguments: [

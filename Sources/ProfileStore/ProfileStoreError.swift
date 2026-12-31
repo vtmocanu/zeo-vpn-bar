@@ -22,6 +22,12 @@ public enum ProfileStoreError: Error, Equatable, Sendable {
     case corruptOriginalUnretainable
     /// Upserting would exceed `VPNProfileContract.maximumProfiles`.
     case profileLimitExceeded
+    /// The profiles file would become larger than ``ProfileStore/load()``
+    /// reads. Nothing was written.
+    case profilesTooLarge
+    /// The cleanup records have no room for another one, with whatever its steps
+    /// may still have to say. Nothing was written.
+    case cleanupRecordsFull
     /// A profile with the same identity already exists in the catalog.
     case duplicateProfileID
     /// The referenced profile is not present in the catalog.
