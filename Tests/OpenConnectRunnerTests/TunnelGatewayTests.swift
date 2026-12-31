@@ -1153,7 +1153,7 @@ func tlsNegotiationStartsAReconnectOnlyForAnyConnect(engineProtocol: OpenConnect
 
 /// A pause that a confirmed session still consumes: the reconnect it causes
 /// is reported and limited, although the library announces nothing. One that
-/// the helper asked for is told apart first.
+/// the helper asked for is told apart first, and has its own rescue.
 @Test(arguments: [false, true]) func aPauseConsumedAfterTheConfirmationReportsAndLimitsTheReconnect(isRequested: Bool) throws {
     let runner = try TunnelRunnerFixture()
     defer { withExtendedLifetime(runner) {} }
@@ -1172,8 +1172,49 @@ func tlsNegotiationStartsAReconnectOnlyForAnyConnect(engineProtocol: OpenConnect
     #expect(context.reconnecting)
     if isRequested { #expect(try tunnelEvent(runner) == .requestedReconnect(deadline: 17)) }
     #expect(try tunnelEvent(runner) == .reconnecting)
-    #expect(expired.wait(timeout: .now() + 10) == .success && rescued.wait(timeout: .now()) == .timedOut)
+    #expect(expired.wait(timeout: .now() + 10) == .success)
+    #expect(rescued.wait(timeout: .now() + (isRequested ? 10 : 0)) == (isRequested ? .success : .timedOut))
     watchdog.finish()
+}
+
+/// The helper asks, and the gateway does not answer the new connection: it is
+/// tried once more with the same cookie. Only a second silence ends the VPN,
+/// after both limits.
+@Test(arguments: [OpenConnectProtocol.globalProtect, .anyConnect], [true, false])
+func aSilentReconnectAskedForByTheHelperHasItsOwnRescue(engineProtocol: OpenConnectProtocol, answers: Bool) throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    if engineProtocol == .globalProtect {
+        gateway.startGlobalProtect(reconnect: answers ? .silentThenAnswered : .silentTwice)
+        runner.start(globalProtectTLSOnly: true, stallLimit: .seconds(2))
+    } else {
+        gateway.startReconnect(holdResponse: true, answersRescue: answers)
+        runner.start(stallLimit: .seconds(2))
+    }
+    try startTunnel(runner, gateway, engineProtocol: engineProtocol)
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    guard case .up = try tunnelEvent(runner) else { Issue.record("expected up"); return }
+    let started = ContinuousClock.now
+    try send(.reconnect(deadline: .max), to: runner)
+    #expect(try tunnelEvent(runner) == .requestedReconnect(deadline: .max))
+    #expect(try tunnelEvent(runner) == .reconnecting)
+    // Only now does the gateway leave the first connection and take another.
+    gateway.triggerReconnect()
+    if answers {
+        guard case .metadata = try tunnelEvent(runner) else { Issue.record("expected metadata; \(runner.transitions())"); return }
+        #expect(started.duration(to: .now) >= .seconds(2))
+        // Longer than both limits: a rescued tunnel is a normal one again.
+        Thread.sleep(forTimeInterval: 5)
+        try stopTunnel(runner)
+        #expect(try tunnelEvent(runner) == .exited(.engineExited))
+    } else {
+        #expect(try tunnelEvent(runner) == .exited(.gatewayUnreachable), "\(runner.transitions())")
+        let took = started.duration(to: .now)
+        #expect(took >= .seconds(4) && took < .seconds(12), "took \(took)")
+    }
+    try runner.finish(); try gateway.finish()
 }
 
 @Test func aSilentAnyConnectReconnectIsRescuedWithTheSameCookieAndASecondSilenceEndsIt() throws {

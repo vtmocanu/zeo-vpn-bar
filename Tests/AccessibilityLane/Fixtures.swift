@@ -25,14 +25,7 @@ enum AXFixtures {
                              "Server 2 host", "Server 2 port", "Remove server 2", "Move server 2 up", "Add backup server",
                              "Start a new connection automatically if this one ends"]
         case .signInAndTrust:
-            // Before macOS 15 the card explains why there is no Import button.
-            let certificate: String
-            if #available(macOS 15, *) {
-                certificate = "Import client certificate"
-            } else {
-                certificate = UIText.clientIdentity(.importRequiresMacOS15)
-            }
-            return shared + [certificate, "Server pin 1", "Remove pin 1", "Add pin"]
+            return shared + ["Import client certificate", "Server pin 1", "Remove pin 1", "Add pin"]
         case .routes: return shared // not in `editorTabs`
         case .checks:
             // A VPN that is not saved yet.
@@ -57,9 +50,8 @@ enum AXFixtures {
         return draft
     }
     static var certificateNames: [String] {
-        var names = ["Client certificate", CertificateCardDisplay.notAvailable, "Remove client certificate"]
-        if #available(macOS 15, *) { names += ["Replace client certificate", "Show details"] }
-        return names
+        ["Client certificate", CertificateCardDisplay.notAvailable, "Remove client certificate",
+         "Replace client certificate", "Show details"]
     }
     static func requireCertificate(_ values: [String]) throws {
         guard certificateNames.allSatisfy(values.contains) else { throw AXObservationFailure.missingExpectedText }
@@ -89,7 +81,7 @@ enum AXFixtures {
     static var setupTexts: [String] {
         let setup = SetupDisplay(helperStatus: .unavailable)
         return [setup.helper, setup.addVPN, setup.connect].map(\.accessibilityLabel)
-            + [SetupChoice.openVPN.title, SetupChoice.openVPN.text(importsCertificates: true)]
+            + [SetupChoice.openVPN.title, SetupChoice.openVPN.text()]
     }
     /// The Helper page of the same model.
     static var helperTexts: [String] {

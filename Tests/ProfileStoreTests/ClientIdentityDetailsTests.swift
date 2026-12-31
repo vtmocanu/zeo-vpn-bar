@@ -13,12 +13,11 @@ private func contents(_ data: Data) -> SecretBytes { SecretBytes(copying: Array(
 private func date(_ text: String) throws -> Date { try Date(text, strategy: .iso8601) }
 
 private struct StubValidator: ClientIdentityValidating {
-    var isAvailable = true
     var details: ClientIdentityDetails?
     func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails? { details }
 }
 
-@Suite("ProfileStore: details of a validated certificate", .enabled(if: PKCS12Validation.isAvailable))
+@Suite("ProfileStore: details of a validated certificate")
 struct ClientIdentityDetailsValidationTests {
     @Test(arguments: [
         (ClientIdentityFixtures.rsaIdentity, "RSA test identity", "2036-12-31T23:59:59Z"),
@@ -222,7 +221,6 @@ struct ClientIdentityDetailsStoreTests {
 
     @Test
     func aWrongPassphraseStoresNothing() async throws {
-        guard PKCS12Validation.isAvailable else { return }
         let w = try await Self.world(validator: SystemClientIdentityValidator())
         defer { w.remove() }
         let identity = try await w.savedCopy()
@@ -264,17 +262,24 @@ struct ClientIdentityDetailsStoreTests {
 
     enum Change: CaseIterable { case removed, replaced, linked, directoryLinked, recovery }
 
-    /// One at a time: each case holds a thread, and together with the other
-    /// tests that do, all at once can use up the threads that tests run on.
-    @Test(.serialized, arguments: Change.allCases)
+    /// One at a time, and apart from the threads that tests share: each case
+    /// holds one while it waits.
+    @Test(.serialized, .offCooperativePool, arguments: Change.allCases)
     func aChangeDuringValidationWritesNothing(change: Change) async throws {
         let details = try #require(ClientIdentityDetails(name: "Test identity", expires: nil))
         let validator = BlockingValidator(details: details)
         let w = try await Self.world(validator: validator)
         defer { w.remove() }
         let identity = try await w.savedCopy()
-        let reading = Task { try await w.store.readDetails(of: identity, passphrase: secret()) }
-        while !validator.hasEntered { try await Task.sleep(for: .milliseconds(10)) }
+        let reading = offPoolTask { try await w.store.readDetails(of: identity, passphrase: secret()) }
+        defer {
+            reading.cancel()
+            validator.release()
+        }
+        while !validator.hasEntered {
+            try Task.checkCancellation()
+            await pauseOffPool(milliseconds: 10)
+        }
 
         let copy = w.file(identity)
         let aside = w.base.appendingPathComponent("aside")

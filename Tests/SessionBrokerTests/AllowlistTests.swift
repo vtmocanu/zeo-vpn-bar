@@ -43,8 +43,8 @@ func report(_ caseID: String, _ status: String, _ reason: String = "r") -> LaneR
         #expect(classify(0, [report("other", "fail")]) == .pass)
     }
 
-    @Test func theMacOS14LineIsIgnored() {
-        #expect(LaneAllowlist.rootCases.classify(0, [report("macos-14", "blocked", "no-host")]) == .pass)
+    @Test func theMacOS15LineIsIgnored() {
+        #expect(LaneAllowlist.rootCases.classify(0, [report("macos-15", "blocked", "no-host")]) == .pass)
     }
 
     @Test func onlyASafetyStopKeepsTheBundle() {

@@ -105,7 +105,7 @@ final class RunnerChildFixture: Sendable {
         }
         """.utf8).write(to: source)
         let arguments = architectures.flatMap { ["-arch", $0] }
-        try run("/usr/bin/xcrun", ["clang"] + arguments + ["-mmacosx-version-min=14.0", "-o", output.path, source.path])
+        try run("/usr/bin/xcrun", ["clang"] + arguments + ["-mmacosx-version-min=15.0", "-o", output.path, source.path])
     }
 
     private static func sign(_ file: URL, options: [String]) throws {

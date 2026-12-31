@@ -42,6 +42,9 @@ struct AppDependencies: Sendable {
     var notifications: @MainActor @Sendable () -> any NotificationDelivery = { NoNotificationDelivery() }
     /// Injected graphs default to none, so no test registers a login item.
     var loginItem: any LoginItemService = LoginItemNotIncluded()
+    /// Imported OpenVPN profiles. Without it nothing offers an import, which
+    /// is the only switch of the window's part (PRD #125).
+    var openVPN: OpenVPNProfiles?
     /// Injected graphs default to none, so no test opens a dialog.
     var systemActions: any SystemActions = NoSystemActions()
     /// Keeps the user's approvals of names and DNS servers. Injected graphs
@@ -66,6 +69,9 @@ enum AppComposition {
         let network = NetworkPresence()
         dependencies.isOnline = { network.isPresent }
         dependencies.networkPeriod = { network.period }
+        #if ZEOVPN_OPENVPN
+        dependencies.openVPN = OpenVPNProfiles(profiles: dependencies.profileStore, credentials: dependencies.credentialStore)
+        #endif
         #if ZEOVPN_LIVE_XPC
         dependencies.loginItem = SystemLoginItem()
         #endif

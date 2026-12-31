@@ -153,6 +153,7 @@ struct ModelStopTests {
         func update(_ key: CredentialItemKey, secret: borrowing SecretBytes, binding: CredentialBinding) throws {
             try backend.update(key, secret: secret, binding: binding)
         }
+        func slots(forProfile profileID: ProfileID) throws -> [CredentialSlotID] { try backend.slots(forProfile: profileID) }
         func delete(_ key: CredentialItemKey) throws -> Bool {
             lock.withLock { begun = true }
             // Also ends if the test failed before it opened this.
@@ -162,7 +163,7 @@ struct ModelStopTests {
         func deleteAll(forProfile profileID: ProfileID) throws -> Int { try backend.deleteAll(forProfile: profileID) }
     }
 
-    @Test("a password that is being forgotten is waited for, and a later request does nothing")
+    @Test("a password that is being forgotten is waited for, and a later request does nothing", .offCooperativePool)
     func forgetting() async throws {
         let a = try UIFixtures.profile(UIFixtures.nameA), backend = SlowBackend()
         let base = try await UIHarness.make(profiles: [a], start: false).model.dependencies

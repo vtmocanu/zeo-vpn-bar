@@ -9,6 +9,7 @@ struct ProfileDetailView: View {
     let model: AppModel
     let profile: VPNProfile
     let onEdit: () -> Void
+    var onImport: () -> Void = {}
     @State private var confirmingDelete = false
     @State private var keyReview: ServerKeyReview?
     @State private var namesReview: NamesApprovalReview?
@@ -62,6 +63,9 @@ struct ProfileDetailView: View {
             }
             #endif
             if let warning = AppModel.noRouteWarning(for: profile) { CertificateWarningView(warning: warning) }
+            if profile.backend == .openVPN {
+                OpenVPNProfileSection(model: model, profileID: profile.id, importAgain: onImport)
+            }
             PopupSwitch(model: model, profileID: profile.id).id(profile.id)
             if let details {
                 let display = display(of: details)

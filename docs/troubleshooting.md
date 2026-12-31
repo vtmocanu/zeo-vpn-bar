@@ -38,7 +38,7 @@ Confirm the active Swift toolchain:
 swift --version
 ```
 
-Zeo VPN Bar requires Swift 6.3 or newer and macOS 14 or newer.
+Zeo VPN Bar requires Swift 6.3 or newer and macOS 15 or newer.
 
 ## The Xcode product does not build
 
@@ -98,7 +98,7 @@ The status card on a failed profile's page gives the cause and a next step:
 
 - **Connection failed.** The connection could not be made, or one that was up ended. The card names the cause, for example a gateway that could not be reached.
 - **This VPN stopped passing data.** The connection stood, but nothing arrived for some minutes, also after the app had reconnected it once. Try again; if it happens again, ask your VPN administrator. See [A VPN that stops passing data](usage.md#a-vpn-that-stops-passing-data).
-- **The server's public key failed this profile's pin check.** Zeo VPN Bar never accepts a different key on its own. For a profile with one server, one pin and no portal mode, choose Review Server Key…: the app looks at the server again and shows the saved and the new pin. If macOS trusts the new certificate for that host, you can approve it with Trust and Connect. Otherwise, and for every other profile, get the full pin from your VPN administrator and enter it in the profile.
+- **The server's public key failed this profile's pin check.** Zeo VPN Bar never accepts a different key on its own. For a profile with one server, one pin and no portal mode, choose Review Server Key…: the app looks at the server again and shows the saved and the new pin. If macOS trusts the new certificate for that host, you can approve it with Trust and Connect. Otherwise, and for every other profile, get the full pin from your VPN administrator and enter it in the profile. How far this was tested is in [Usage](usage.md).
 - **The editor could not look at the server's key.** Nothing was saved and the editor keeps what you typed. The message names the cause, for example a server that could not be reached. Try again, or enter the full pin from your VPN administrator.
 - **Sign-in rejected.** The sign-in was not accepted. If a saved credential was used, Replace Saved Credential… asks for a new one and saves it only if the sign-in succeeds.
 - **Waiting for the Keychain.** Unlock this Mac and choose Try again. It does not mean that the saved credential is wrong.
@@ -108,6 +108,10 @@ In a build with routes, the VPN's page also says why a route or name is not in u
 
 - **would capture the gateway, a resolver or this Mac's router.** Traffic to the VPN's own server, to a DNS server of this Mac or to its router would have gone into the VPN, and the helper found no route that keeps it outside. It left that range out; the other ranges work. See which route leads there now with `route -n get` and the address. The usual causes are another VPN or a script that added routes: disconnect or stop it, then connect again.
 - **the local networks, the routing table or the system resolvers could not be read**, or **the network changed** while the routes were set: no routes were applied. Connect again once the network is stable.
+- **overlaps a local network.** Your local network uses these addresses too and gets this traffic, not the VPN. See [When your local network uses the same addresses](usage.md#when-your-local-network-uses-the-same-addresses), also for the next three texts.
+- **also your local network: the VPN keeps this range.** You joined the network while connected. Its devices with these addresses cannot be reached until you disconnect.
+- **also your local network, which may not be reachable.** The helper could not confirm that this traffic goes to the local network. Turn Wi-Fi off and on, or reconnect the cable. If that does not help, disconnect the VPN.
+- **was your local network and is not back in the VPN yet.** You left that network. Zeo keeps trying; to be sure, disconnect and connect again.
 - **another route already holds it.** Another program added exactly this range. Zeo never replaces it. `netstat -rn -f inet` shows the interface it uses.
 - **Other DNS settings on this Mac** lists settings of other programs for the same names. See [Replacing your own DNS setup](replacing-other-dns.md).
 
@@ -135,7 +139,7 @@ root, real-gateway and accessibility checks.
 
 ## A check of a local address fails
 
-macOS 15 and later ask before an app may contact devices on your local network. Without that permission, a check of a local address may fail, for example with "Could not connect" or "The query could not be sent", the same as for a host that is not there. The app cannot tell the two apart. Look in System Settings, Privacy & Security, Local Network, and turn on Zeo VPN Bar.
+macOS asks before an app may contact devices on your local network. Without that permission, a check of a local address may fail, for example with "Could not connect" or "The query could not be sent", the same as for a host that is not there. The app cannot tell the two apart. Look in System Settings, Privacy & Security, Local Network, and turn on Zeo VPN Bar.
 
 ## A check of a VPN is skipped
 

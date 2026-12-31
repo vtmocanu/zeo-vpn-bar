@@ -44,12 +44,13 @@ private final class BusyBackend: CredentialBackend, @unchecked Sendable {
     func update(_ key: CredentialItemKey, secret: borrowing SecretBytes, binding: CredentialBinding) throws {
         try memory.update(key, secret: secret, binding: binding)
     }
+    func slots(forProfile profileID: ProfileID) throws -> [CredentialSlotID] { try memory.slots(forProfile: profileID) }
     func delete(_ key: CredentialItemKey) throws -> Bool { try memory.delete(key) }
     func deleteAll(forProfile profileID: ProfileID) throws -> Int { try memory.deleteAll(forProfile: profileID) }
 }
 
 /// A claim while the remembered password of its submission is being staged.
-@Suite("Credential prompt claims during staging", .timeLimit(.minutes(1)))
+@Suite("Credential prompt claims during staging", .offCooperativePool, .timeLimit(.minutes(1)))
 struct PromptClaimStagingTests {
     private static let second = FakeEngineAdapter.certificatePassphrase
     private static let both: Set<CredentialSlotID> = [login, second]
@@ -75,9 +76,9 @@ struct PromptClaimStagingTests {
         let claim = try await runtime.claimPrompt(attemptID: attempt, displayed: both)
 
         let binding = CredentialBinding(profile: a)
-        let busy = Task { _ = try await store.currentState(profileID: RuntimeFixtures.idB, slotID: login, binding: binding) }
+        let busy = offPoolTask { _ = try await store.currentState(profileID: RuntimeFixtures.idB, slotID: login, binding: binding) }
         #expect(await eventually { backend.isBusy })
-        let submit = Task {
+        let submit = offPoolTask {
             try await runtime.submitCredential(
                 attemptID: attempt, slotID: login, secret: SecretBytes(copying: RuntimeFixtures.secretA),
                 remember: true, claim: claim

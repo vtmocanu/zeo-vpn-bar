@@ -166,7 +166,7 @@ printf 'DEVELOPMENT_TEAM = ABCDE12345\nZEO_APP_PROVISIONING_PROFILE = 11111111-2
 : >"$temporary/build.log"
 for module in HelperClient ZeoVPNBarUI RunnerTrust ZeoVPNHelperCore; do
     for arch in arm64 x86_64; do
-        printf 'swiftc -module-name %s -DZEOVPN_LIVE_XPC -DZEO_SIGNED_INTEGRATION -target %s-apple-macos14.0 -O\n' "$module" "$arch" >>"$temporary/build.log"
+        printf 'swiftc -module-name %s -DZEOVPN_LIVE_XPC -DZEO_SIGNED_INTEGRATION -target %s-apple-macos15.0 -O\n' "$module" "$arch" >>"$temporary/build.log"
     done
 done
 verify_frozen() {

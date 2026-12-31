@@ -2,8 +2,7 @@
 
 ## Requirements
 
-- macOS 14 Sonoma or newer
-- macOS 15 or newer for client-certificate import and replacement
+- macOS 15 Sequoia or newer. On an older version macOS refuses to open the app and names the version that it needs
 - Xcode 26.5 with Swift 6.3 or newer; CI is set up for Xcode 27.2 (Swift 6.4), and the package manifest refuses older Swift toolchains. Xcode 27.2 (Swift 6.4) defaults to the Swift Build system, which does not yet link the OpenConnect test bundle ([#7](https://github.com/vtmocanu/zeo-vpn-bar/issues/7)); until that is fixed, run `swift build`, `swift test` and `swift run` with `--build-system native` (put [Scripts/native-swift](../Scripts/native-swift) first on `PATH`, as CI does)
 - `devbox`, which provides the pinned `pkg-config` the OpenConnect stack build needs (`devbox install`)
 - Rosetta 2 on Apple Silicon, for the OpenConnect stack's x86_64 self-test (`softwareupdate --install-rosetta`)
@@ -41,6 +40,7 @@ This Development build omits `ZEOVPN_LIVE_XPC`, so it cannot register the daemon
 SwiftPM remains the reusable-module and unit-test path. The tests link the OpenConnect stack and one module needs its headers, so build or reuse it first, with the pinned tools on `PATH` as above:
 
 ```bash
+export PATH="$PWD/Scripts/native-swift:$PATH"
 task deps:openconnect
 swift build
 swift test

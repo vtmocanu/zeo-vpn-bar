@@ -8,21 +8,29 @@ public enum ClientIdentityContract {
     public static let maximumFileBytes = 30_720
     /// The longest certificate passphrase accepted (the `engine.start` limit).
     public static let maximumPassphraseBytes = 1_024
+    /// The most text that a file's certificates and key may make.
+    static let maximumUnpackedBytes = 32 * 1_024
 }
 
-/// Whether PKCS#12 validation is available, and the validation itself.
-/// Production uses ``SystemClientIdentityValidator``; tests inject a double to
-/// reach the refusal taken on macOS 14 and to count validation calls.
+/// Validates PKCS#12 files. Production uses ``ClientIdentityCheckLauncher``;
+/// tests inject a double, for example to count validation calls.
 protocol ClientIdentityValidating: Sendable {
-    var isAvailable: Bool { get }
     /// Returns what the certificate shows about itself, or nil when that
     /// cannot be read. Missing details are never an error.
     func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails?
+    /// The file's certificates and its private key as PEM text. Only the
+    /// separate process does this, because the key passes through memory that
+    /// cannot be wiped; every other validator refuses.
+    func unpack(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> SecretBytes
+}
+
+extension ClientIdentityValidating {
+    func unpack(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> SecretBytes {
+        throw ClientIdentityError.checkDidNotFinish
+    }
 }
 
 struct SystemClientIdentityValidator: ClientIdentityValidating {
-    var isAvailable: Bool { PKCS12Validation.isAvailable }
-
     func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails? {
         try PKCS12Validation.validate(contents, passphrase: passphrase)
     }
@@ -37,8 +45,7 @@ extension ProfileStore {
     /// Imports the PKCS#12 file at `source` as a new identity and returns its
     /// ID with the certificate's display details.
     ///
-    /// Refused on macOS 14 before the source is opened. The source is read
-    /// with ``ClientIdentityFileReader``'s rules, validated with
+    /// The source is read with ``ClientIdentityFileReader``'s rules, validated with
     /// `passphrase`, and written to a new file created `O_EXCL`, set to 0600
     /// with `fchmod`, and fsynced with its directory. No decrypted material is
     /// written. The identity counts as referenced for the unreferenced-identity
@@ -56,7 +63,6 @@ extension ProfileStore {
     ) async throws -> ImportedClientIdentity {
         try requireLoaded()
         try requireReady()
-        guard identityValidator.isAvailable else { throw ClientIdentityError.importRequiresMacOS15 }
         guard passphrase.count <= ClientIdentityContract.maximumPassphraseBytes else {
             throw ClientIdentityError.passphraseTooLong
         }
@@ -86,6 +92,20 @@ extension ProfileStore {
         unsavedImports.insert(identity)
         guard let details else { return ImportedClientIdentity(id: identity, details: .unreadable) }
         return ImportedClientIdentity(id: identity, details: stored ? .saved(details) : .notSaved(details))
+    }
+
+    /// Opens a PKCS#12 file that an OpenVPN file names, and returns its
+    /// certificates and its key as PEM text for the import. Nothing is stored.
+    /// The file is read by the same rules as for an identity.
+    @concurrent
+    public nonisolated func unpackClientIdentity(
+        from source: URL, passphrase: borrowing SecretBytes
+    ) async throws -> SecretBytes {
+        guard passphrase.count <= ClientIdentityContract.maximumPassphraseBytes else {
+            throw ClientIdentityError.passphraseTooLong
+        }
+        let contents = try ClientIdentityFileReader.read(at: source)
+        return try identityValidator.unpack(contents, passphrase: passphrase)
     }
 
     /// The stored details of every certificate a profile references. One
@@ -119,7 +139,6 @@ extension ProfileStore {
     ) async throws -> ClientIdentityDetailsResult {
         try requireLoaded()
         try requireReady()
-        guard identityValidator.isAvailable else { throw ClientIdentityError.importRequiresMacOS15 }
         guard passphrase.count <= ClientIdentityContract.maximumPassphraseBytes else {
             throw ClientIdentityError.passphraseTooLong
         }

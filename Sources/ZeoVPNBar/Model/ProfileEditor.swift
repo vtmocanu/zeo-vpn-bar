@@ -99,6 +99,8 @@ final class ProfileEditor {
     /// when the on-disk catalog and startup sweep decide their ownership.
     @ObservationIgnored private var uncertainImports: Set<ClientIdentityID> = []
     @ObservationIgnored let model: AppModel
+    /// Then an OpenVPN profile comes only from a file.
+    var importsOpenVPN: Bool { model.importsOpenVPN }
     /// What the fields held when the editor opened or last saved the profile.
     private var baseline: Fields?
     /// Names this editor's server list in a drag, so a row dragged from
@@ -452,7 +454,7 @@ final class ProfileEditor {
 
     var certificateCard: CertificateCardDisplay {
         CertificateCardDisplay(
-            status: certificateStatus, details: draftDetails, canReadDetails: Self.canReadDetails,
+            status: certificateStatus, details: draftDetails,
             now: model.certificateNow, calendar: model.certificateCalendar()
         )
     }
@@ -460,11 +462,6 @@ final class ProfileEditor {
     private var draftDetails: CertificateCardDisplay.Details? {
         guard let identity = draft.openConnect?.clientIdentityID else { return nil }
         return detailsRead[identity] ?? model.certificateDetails[identity].map { .known($0) } ?? .missing
-    }
-
-    private static var canReadDetails: Bool {
-        if #available(macOS 15, *) { return true }
-        return false
     }
 
     /// Whether the passphrase entry of Show details is open.
