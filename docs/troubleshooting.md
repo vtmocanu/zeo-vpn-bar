@@ -147,7 +147,7 @@ macOS asks before an app may contact devices on your local network. Without that
 
 ## A check of a VPN is skipped
 
-The row says why. "This VPN's tunnel is not ready" passes when the VPN has reconnected. "This version of the app sends no traffic through a VPN" stays: a normal build connects, but has no routes through the tunnel yet. "This VPN has no route to the address" means that the VPN's gateway did not send a route for it, that you switched the route off, or that another connected VPN holds it.
+The row says why. "This VPN's tunnel is not ready" passes when the VPN has reconnected. "This version of the app sends no traffic through a VPN" stays: a normal build connects, but has no routes through the tunnel yet. "This VPN has no route to the address" means that the VPN's gateway did not send a route for it, that you switched the route off, or that another connected VPN holds it. "In a local network that this VPN leaves out" means that this Mac is in a network with the same addresses. The check runs again when the Mac has left that network.
 
 ## The checks file is damaged
 

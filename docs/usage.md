@@ -184,18 +184,19 @@ Such a check uses only this VPN's tunnel, and never another way. It can ask a re
 
 A check with a schedule runs once after the VPN connects, and then on its schedule while it stays connected. The run after connecting shows its result, but does not count towards the two failed runs of a notification, unless the check's scheduled time comes while that run still waits for its turn. A check without a schedule runs only when you ask. With many checks that time out, a round can take longer than a minute. A check that comes due while it already waits is not lined up a second time. A waiting check is dropped when the tunnel breaks or you change the check.
 
-**Skipped** is not a failure. It never marks the icon and never notifies. When the VPN disconnects or its tunnel breaks, its checks are skipped at once, and a failure they had is forgotten. A check is skipped while:
+**Skipped** is not a failure. It never marks the icon and never notifies. When the VPN disconnects or its tunnel breaks, its checks are skipped at once, and a failure they had is forgotten. When a local network is left out of the VPN, or comes back to it, earlier results are forgotten too and the checks with a schedule run again. A check is skipped while:
 
 - the VPN is not connected, or its tunnel is not ready, for example while it reconnects;
 - this version of the app sends no traffic through a VPN. That is so in every normal build today;
 - the VPN has no route to the address;
+- the address, the resolver's address or one of the addresses found for the name is in a local network that Zeo left out of the VPN. Other programs may reach the local network there and not the VPN, so neither a pass nor a failure would be true for them;
 - the address is an IPv6 address.
 
 What a result does not say:
 
 - A pass means that the host was reached through this VPN. Another program can use another way to the same address, for example a second VPN with a more exact route.
 - A network filter of another program can take over a connection before the way is chosen.
-- Another program can also reach the address on your local network instead, if you left that network out of the VPN.
+- Another program can also reach the address on your local network instead, if that network is a smaller part of a range that the VPN has. The check is skipped only when the VPN's details list the local network as left out.
 - After sleep, or when this Mac loses its network, a VPN can look connected for a while although nothing gets through. Its checks can then fail instead of being skipped. If that lasts after the Mac has its network again, two scheduled failures in a row can notify you if the check has that option.
 
 Deleting a VPN deletes its checks. Restoring the profiles from a backup removes the checks of every VPN and keeps those of this Mac. While a VPN has a check, a version of the app from before these checks runs no checks at all, and leaves the file alone.
