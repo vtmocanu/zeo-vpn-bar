@@ -21,6 +21,10 @@ public enum OpenVPNNote: String, CaseIterable, Sendable {
     case serverCertificate = "openvpn: ended, the server's certificate was not accepted"
     case clientCertificate = "openvpn: ended, the client certificate was not accepted"
     case signInRejected = "openvpn: ended, the sign-in was rejected"
+    /// The server wants the password or a code once more, and what the user
+    /// entered for this connection may not be sent again.
+    case signInNeeded = "openvpn: ended, a new sign-in is needed"
+    case keyPassphrase = "openvpn: ended, the passphrase does not open the key"
     case challenge = "openvpn: ended, the server asks for an answer"
     case noCommonCipher = "openvpn: ended, no common cipher"
     case serverCompression = "openvpn: ended, the server demands compression"

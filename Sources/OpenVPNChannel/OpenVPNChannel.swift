@@ -25,7 +25,7 @@ public enum OpenVPNChannelError: Error, Equatable, Sendable {
 /// The descriptor stays the caller's, who closes it after any error.
 public enum OpenVPNChannel {
     /// Of the greeting and of the start.
-    static let version: UInt32 = 1
+    static let version: UInt32 = 2
 
     // MARK: The app's half
 
@@ -43,11 +43,15 @@ public enum OpenVPNChannel {
         guard isCurrent() else { throw .notCurrent }
 
         let header = OpenVPNStartHeader(
-            record: record.count, clientKey: message.clientKey.byteCount(), controlKey: message.controlKey.byteCount())
+            record: record.count, clientKey: message.clientKey.byteCount(), controlKey: message.controlKey.byteCount(),
+            password: message.password.byteCount(), code: message.code.byteCount(), keyPassphrase: message.keyPassphrase.byteCount())
         try send(header.bytes, to: descriptor, within: limit)
         try send(Array(record), to: descriptor, within: limit)
         try send(message.clientKey, to: descriptor, within: limit)
         try send(message.controlKey, to: descriptor, within: limit)
+        try send(message.password, to: descriptor, within: limit)
+        try send(message.code, to: descriptor, within: limit)
+        try send(message.keyPassphrase, to: descriptor, within: limit)
     }
 
     // MARK: The runner's half
@@ -86,9 +90,13 @@ public enum OpenVPNChannel {
         guard case .ready(let record) = OpenVPNRecordCoding.decode(data) else { throw .malformed }
         let clientKey = try receiveSecret(header.clientKey, from: descriptor, within: limit)
         let controlKey = try receiveSecret(header.controlKey, from: descriptor, within: limit)
+        let password = try receiveSecret(header.password, from: descriptor, within: limit)
+        let code = try receiveSecret(header.code, from: descriptor, within: limit)
+        let keyPassphrase = try receiveSecret(header.keyPassphrase, from: descriptor, within: limit)
         let message: OpenVPNStartMessage
         do {
-            message = try OpenVPNStartMessage(record, clientKey: clientKey, controlKey: controlKey)
+            message = try OpenVPNStartMessage(
+                record, clientKey: clientKey, controlKey: controlKey, password: password, code: code, keyPassphrase: keyPassphrase)
         } catch { throw .malformed }
         // A start that is complete too late is none.
         _ = try limit.milliseconds()

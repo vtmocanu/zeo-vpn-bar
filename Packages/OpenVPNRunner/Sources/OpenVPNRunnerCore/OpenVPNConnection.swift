@@ -7,7 +7,7 @@ public enum OpenVPNConnectionEnd: Equatable, Sendable {
     case stopped, invalidConfiguration, unreachable
     /// Nothing came back. A wrong TLS key looks the same from here.
     case noAnswer
-    case serverCertificate, clientCertificate, signInRejected, challenge, noCommonCipher, compression
+    case serverCertificate, clientCertificate, signInRejected, signInNeeded, keyPassphrase, challenge, noCommonCipher, compression
     case serverTooOld, invalidNetworkSettings, settingsChanged, endedByServer, handshake, other
 
     init(_ end: copenvpn_end) {
@@ -19,6 +19,8 @@ public enum OpenVPNConnectionEnd: Equatable, Sendable {
         case COPENVPN_END_SERVER_CERTIFICATE: .serverCertificate
         case COPENVPN_END_CLIENT_CERTIFICATE: .clientCertificate
         case COPENVPN_END_SIGN_IN: .signInRejected
+        case COPENVPN_END_SIGN_IN_AGAIN: .signInNeeded
+        case COPENVPN_END_KEY_PASSPHRASE: .keyPassphrase
         case COPENVPN_END_CHALLENGE: .challenge
         case COPENVPN_END_CIPHER: .noCommonCipher
         case COPENVPN_END_COMPRESSION: .compression
@@ -98,18 +100,21 @@ public final class OpenVPNConnection: @unchecked Sendable {
         let end = configuration.withUnsafeBytes { configuration in
             username.withUTF8 { username in
                 request.password.withOptionalBytes { password in
-                    request.clientKeyPassphrase.withOptionalBytes { passphrase in
-                        var options = copenvpn_options()
-                        options.configuration = Self.view(configuration)
-                        options.username = Self.view(UnsafeRawBufferPointer(username))
-                        options.password = Self.view(password)
-                        options.key_passphrase = Self.view(passphrase)
-                        options.allow_cbc = start.allowsCBC
-                        options.allow_compression = start.allowsCompression
-                        options.connect_timeout_seconds = timeouts.0
-                        options.reconnect_timeout_seconds = timeouts.1
-                        // The library holds only a plain pointer to this object.
-                        return withExtendedLifetime(self) { copenvpn_run(session, &options) }
+                    request.code.withOptionalBytes { code in
+                        request.clientKeyPassphrase.withOptionalBytes { passphrase in
+                            var options = copenvpn_options()
+                            options.configuration = Self.view(configuration)
+                            options.username = Self.view(UnsafeRawBufferPointer(username))
+                            options.password = Self.view(password)
+                            options.response = Self.view(code)
+                            options.key_passphrase = Self.view(passphrase)
+                            options.allow_cbc = start.allowsCBC
+                            options.allow_compression = start.allowsCompression
+                            options.connect_timeout_seconds = timeouts.0
+                            options.reconnect_timeout_seconds = timeouts.1
+                            // The library holds only a plain pointer to this object.
+                            return withExtendedLifetime(self) { copenvpn_run(session, &options) }
+                        }
                     }
                 }
             }

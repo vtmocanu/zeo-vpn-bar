@@ -68,6 +68,8 @@ public struct OpenVPNSettings: Equatable, Sendable {
     public var clientCertificate: String?
     public var controlKeyKind: OpenVPN.ControlKeyKind?
     public var asksForPassword = false
+    /// The user's own entry. A name in the file is not taken over.
+    public var username: VPNUsername?
     /// Password and code are not kept for a renewal of the keys.
     public var forgetsPassword = false
     public var challenge: Challenge?

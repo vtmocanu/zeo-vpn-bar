@@ -37,7 +37,10 @@ enum copenvpn_end {
     COPENVPN_END_HANDSHAKE = 13,
     COPENVPN_END_OTHER = 14,
     /* The server sent other network settings than at the start. */
-    COPENVPN_END_SETTINGS_CHANGED = 15
+    COPENVPN_END_SETTINGS_CHANGED = 15,
+    /* The server wants a password or a code that may not be sent again. */
+    COPENVPN_END_SIGN_IN_AGAIN = 16,
+    COPENVPN_END_KEY_PASSPHRASE = 17
 };
 
 enum copenvpn_state {
@@ -94,6 +97,8 @@ struct copenvpn_options {
     struct copenvpn_bytes configuration;
     struct copenvpn_bytes username;
     struct copenvpn_bytes password;
+    /* A one-time code. It is sent once: when the server asks again, the run
+     * ends with COPENVPN_END_SIGN_IN_AGAIN. */
     struct copenvpn_bytes response;
     struct copenvpn_bytes key_passphrase;
     /* AES-CBC, for this connection only. BF-CBC and DES cannot be allowed. */

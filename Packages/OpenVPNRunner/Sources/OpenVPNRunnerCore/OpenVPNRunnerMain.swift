@@ -251,10 +251,10 @@ extension OpenVPNConnectionEnd {
         switch self {
         case .serverCertificate: .pinMismatch
         case .unreachable, .noAnswer: .gatewayUnreachable
-        case .clientCertificate, .signInRejected, .challenge: .sessionRejected
+        case .clientCertificate, .signInRejected, .signInNeeded, .challenge: .sessionRejected
         case .invalidNetworkSettings: .invalidMetadata
         case .settingsChanged: .ipChangedOnReconnect
-        case .stopped, .invalidConfiguration, .noCommonCipher, .compression, .serverTooOld, .endedByServer, .handshake, .other: .engineExited
+        case .stopped, .invalidConfiguration, .keyPassphrase, .noCommonCipher, .compression, .serverTooOld, .endedByServer, .handshake, .other: .engineExited
         }
     }
 
@@ -267,6 +267,8 @@ extension OpenVPNConnectionEnd {
         case .serverCertificate: .serverCertificate
         case .clientCertificate: .clientCertificate
         case .signInRejected: .signInRejected
+        case .signInNeeded: .signInNeeded
+        case .keyPassphrase: .keyPassphrase
         case .challenge: .challenge
         case .noCommonCipher: .noCommonCipher
         case .compression: .serverCompression
@@ -287,6 +289,10 @@ extension OpenVPNStart {
         self.init(address: address, port: server.endpoint.port, transport: server.transport, trust: settings.trust)
         clientCertificate = settings.clientCertificate
         clientKey = try message.clientKey.copied()
+        clientKeyPassphrase = try message.keyPassphrase.copied()
+        if settings.asksForPassword { username = settings.username?.rawValue }
+        password = try message.password.copied()
+        code = try message.code.copied()
         controlKeyKind = settings.controlKeyKind
         controlKey = try message.controlKey.copied()
         cipher = settings.cipher
