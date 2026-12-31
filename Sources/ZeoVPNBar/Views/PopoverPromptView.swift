@@ -86,7 +86,7 @@ struct PopoverPromptView: View {
                 .padding(.vertical, 10)
         }
         .onAppear { shown(connect) }
-        // One turn later, as in the main window's prompt.
+        // After a yield, as in the main window's prompt.
         .task {
             await Task.yield()
             if !Task.isCancelled, focus == nil { focus = slots.first?.id }

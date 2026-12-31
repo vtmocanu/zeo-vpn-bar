@@ -28,7 +28,7 @@ struct CertificateDetailsPrompt: View {
                     }
                     .accessibilityLabel(Text("Cancel showing details"))
                 }
-                // One turn later, as in a sign-in question.
+                // After a yield, as in the prompt for passwords.
                 .task {
                     await Task.yield()
                     if !Task.isCancelled { focused = true }

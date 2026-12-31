@@ -64,9 +64,10 @@ struct CredentialPromptView: View {
             session.show(.credentials(profileID, attemptID))
             model.watch(session)
         }
-        // Not in onAppear: this view is not in its window yet then, and on a busy
-        // Mac SwiftUI drops the request, so nothing has the cursor. A task
-        // waits one turn and is cancelled when the view goes.
+        // Not in onAppear: this view is not in its window yet then, and SwiftUI
+        // sometimes drops the request, so the cursor stays where it was. The yield
+        // lets other work of the main actor go first. Swift does not promise that
+        // the window is there afterwards; in 64 test runs on a busy Mac it was.
         .task {
             await Task.yield()
             if !Task.isCancelled, focus == nil { focus = shownSlots.first }
