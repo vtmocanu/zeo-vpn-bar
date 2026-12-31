@@ -320,9 +320,18 @@ struct OpenVPNSessionTests {
         world.helper.releaseStatus()
         // The report itself is the same one all the time.
         #expect(await eventually { world.heard.kinds.contains(.namesAnswerReported(two)) })
-        #expect(world.heard.kinds.filter { $0 == .namesAnswerReported(one) }.count == 1)
-        #expect(world.heard.kinds.filter { $0 == .networkReported(report) }.count == 1)
+        // One more whole status with the same answer: the second hold begins
+        // only after the first status was taken in.
+        world.helper.holdNextStatus()
+        #expect(await eventually { world.helper.isHoldingStatus })
+        world.helper.holdTheOneAfter()
+        #expect(await eventually { world.helper.isHoldingStatus })
+        world.helper.releaseStatus()
         await world.finish()
+        // Every event was heard by now.
+        #expect(world.heard.kinds.filter { $0 == .namesAnswerReported(one) }.count == 1)
+        #expect(world.heard.kinds.filter { $0 == .namesAnswerReported(two) }.count == 1)
+        #expect(world.heard.kinds.filter { $0 == .networkReported(report) }.count == 1)
         #expect(world.helper.approvals == [digest, digest])
     }
     #endif
