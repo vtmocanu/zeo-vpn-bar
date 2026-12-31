@@ -257,7 +257,7 @@ enum CheckRun {
             switch await attempt(address) {
             case .observed(let observation): return observation
             case .refused: return .refused(candidates: 1)
-            case .failed: return .notConnected
+            case .failed, .notSent: return .notConnected
             case .interrupted: return .timedOut
             }
         }
@@ -290,7 +290,7 @@ enum CheckRun {
                     return observation
                 case .refused:
                     refused += 1
-                case .failed:
+                case .failed, .notSent:
                     break
                 case .interrupted:
                     _ = await lookup.finish()

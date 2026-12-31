@@ -14,11 +14,16 @@ import VPNCore
 /// The system can be told to prefer a direct connection, not to insist on one: if
 /// that fails it may try a proxy of this Mac. So each connection is asked how it
 /// was made, and through a proxy nothing is sent.
+///
+/// Through a VPN it connects to a ``PageRelay`` of the app and is never told the
+/// server's address. It then asks for nothing before the relay has seen that the
+/// connection is the app's own.
 final class WebsiteRequest: @unchecked Sendable {
     let queue = DispatchQueue(label: "zeo.check.website")
     private let site: WebsiteAddress
     let connection: NWConnection
     let trust: ServerTrust?
+    private let relay: PageRelay?
     private var head = ResponseHead()
     private var continuation: CheckedContinuation<AttemptOutcome, Never>?
     private var outcome: AttemptOutcome?
@@ -31,18 +36,28 @@ final class WebsiteRequest: @unchecked Sendable {
         _ site: WebsiteAddress, at address: IPAddressLiteral, anchors: [SecCertificate] = [], proxies: [ProxyConfiguration] = []
     ) async -> AttemptOutcome {
         guard let request = WebsiteRequest(site, at: address, anchors: anchors, proxies: proxies) else { return .failed }
-        return await withTaskCancellationHandler {
+        return await request.answer()
+    }
+
+    static func run(
+        _ site: WebsiteAddress, through relay: PageRelay, anchors: [SecCertificate] = [], proxies: [ProxyConfiguration] = []
+    ) async -> AttemptOutcome {
+        await WebsiteRequest(site, to: .unix(path: relay.path), relay: relay, anchors: anchors, proxies: proxies).answer()
+    }
+
+    private func answer() async -> AttemptOutcome {
+        await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                request.queue.async {
-                    if request.wait(continuation) { request.connection.start(queue: request.queue) }
+                queue.async { [self] in
+                    if wait(continuation) { connection.start(queue: queue) }
                 }
             }
         } onCancel: {
-            request.queue.async { request.end(.interrupted) }
+            queue.async { [self] in end(.interrupted) }
         }
     }
 
-    init?(_ site: WebsiteAddress, at address: IPAddressLiteral, anchors: [SecCertificate] = [], proxies: [ProxyConfiguration] = []) {
+    convenience init?(_ site: WebsiteAddress, at address: IPAddressLiteral, anchors: [SecCertificate] = [], proxies: [ProxyConfiguration] = []) {
         let host: NWEndpoint.Host
         switch address.family {
         case .ipv4:
@@ -53,7 +68,12 @@ final class WebsiteRequest: @unchecked Sendable {
             host = .ipv6(ipv6)
         }
         guard let port = NWEndpoint.Port(rawValue: site.endpoint.port) else { return nil }
+        self.init(site, to: .hostPort(host: host, port: port), anchors: anchors, proxies: proxies)
+    }
+
+    init(_ site: WebsiteAddress, to endpoint: NWEndpoint, relay: PageRelay? = nil, anchors: [SecCertificate] = [], proxies: [ProxyConfiguration] = []) {
         self.site = site
+        self.relay = relay
         trust = site.isEncrypted ? ServerTrust(host: site.endpoint.host, anchors: anchors, queue: queue) : nil
         let parameters = NWParameters(tls: trust?.options, tcp: NWProtocolTCP.Options())
         parameters.preferNoProxies = proxies.isEmpty
@@ -62,7 +82,7 @@ final class WebsiteRequest: @unchecked Sendable {
             context.proxyConfigurations = proxies
             parameters.setPrivacyContext(context)
         }
-        connection = NWConnection(host: host, port: port, using: parameters)
+        connection = NWConnection(to: endpoint, using: parameters)
     }
 
     /// All of the request. Nothing in it comes from the user but the host and the
@@ -102,8 +122,17 @@ final class WebsiteRequest: @unchecked Sendable {
             guard let self, self.outcome == nil else { return }
             // Not reached directly, or not known.
             guard let report, !report.usedProxy else { return self.end(.failed) }
-            self.send()
+            guard let relay = self.relay else { return self.send() }
+            relay.whenAdmitted { [weak self] isOwn in
+                guard let self else { return }
+                self.queue.async { self.admitted(isOwn) }
+            }
         }
+    }
+
+    private func admitted(_ isOwn: Bool) {
+        guard outcome == nil else { return }
+        if isOwn { send() } else { end(.failed) }
     }
 
     private func send() {

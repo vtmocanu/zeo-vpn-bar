@@ -1,5 +1,6 @@
 import Darwin
 import Dispatch
+import class Foundation.NSLock
 import VPNCore
 
 /// The real network, without privileges: plain sockets and the system's
@@ -40,6 +41,8 @@ final class SocketOperation<Value: Sendable>: @unchecked Sendable {
     private var continuation: CheckedContinuation<Value, Never>?
     private var work: (any SocketWork<Value>)?
     private var isOver = false
+    /// Takes the socket at the end, in place of closing it.
+    var heir: OpenSocket?
 
     static func run(interrupted: @escaping @Sendable () -> Value, _ make: @escaping @Sendable (SocketOperation) -> any SocketWork<Value>) async -> Value {
         let operation = SocketOperation()
@@ -96,7 +99,9 @@ final class SocketOperation<Value: Sendable>: @unchecked Sendable {
         guard !isOver else { return }
         isOver = true
         let close = { [self] in
-            if descriptor >= 0 { Darwin.close(descriptor) }
+            if descriptor >= 0 {
+                if let heir { heir.take(descriptor) } else { Darwin.close(descriptor) }
+            }
             descriptor = -1
             work = nil
             continuation?.resume(returning: value)
@@ -185,16 +190,40 @@ struct SocketAddress {
     }
 }
 
+/// A connected socket on its way from the attempt that opened it to whoever uses
+/// it. Closed with this object, unless it was given away.
+final class OpenSocket: @unchecked Sendable {
+    private let lock = NSLock()
+    private var descriptor: Int32 = -1
+
+    func take(_ descriptor: Int32) { lock.withLock { self.descriptor = descriptor } }
+
+    /// The socket, once: whoever asks has to close it. -1 when there is none.
+    func give() -> Int32 {
+        lock.withLock {
+            defer { descriptor = -1 }
+            return descriptor
+        }
+    }
+
+    deinit { if descriptor >= 0 { Darwin.close(descriptor) } }
+}
+
 /// Opens one TCP connection and sends nothing over it.
 final class ConnectAttempt: SocketWork {
     private unowned let operation: SocketOperation<ConnectOutcome>
     private let address: SocketAddress
     private let tunnel: TunnelBinding?
+    /// Gets the socket if the connection was made; without one it is closed.
+    private let heir: OpenSocket?
     let interrupted: ConnectOutcome? = nil
 
-    init(operation: SocketOperation<ConnectOutcome>, address: IPAddressLiteral, port: UInt16, tunnel: TunnelBinding? = nil) {
+    init(
+        operation: SocketOperation<ConnectOutcome>, address: IPAddressLiteral, port: UInt16, tunnel: TunnelBinding? = nil, heir: OpenSocket? = nil
+    ) {
         self.operation = operation
         self.tunnel = tunnel
+        self.heir = heir
         self.address = SocketAddress(address, port: port)
     }
 
@@ -218,6 +247,7 @@ final class ConnectAttempt: SocketWork {
         case 0:
             // A local port nothing listens on can end up connected to itself.
             guard let ends = SocketAddress.ends(of: operation.descriptor), ends.local != ends.peer else { return operation.end(.failed) }
+            operation.heir = heir
             operation.end(.connected)
         case ECONNREFUSED:
             operation.end(.refused)
