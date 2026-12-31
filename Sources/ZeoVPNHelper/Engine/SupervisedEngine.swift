@@ -203,23 +203,29 @@ final class SupervisedEngine: @unchecked Sendable {
 
     /// What waits for the user, while the attempt runs.
     var dnsProposal: WaitingDNSProposal? {
-        lock.withLock { stage == .exited || stopRequested ? nil : dnsProposalValue }
+        lock.withLock { stage == .exited || stopRequested || dnsProposalValue?.isAnswered == true ? nil : dnsProposalValue }
     }
 
     /// The same, for the app to show.
     func readDNSProposal(at now: ContinuousClock.Instant) -> WaitingDNSProposal? {
         lock.withLock {
-            guard stage != .exited, !stopRequested else { return nil }
+            guard stage != .exited, !stopRequested, dnsProposalValue?.isAnswered == false else { return nil }
             dnsProposalValue?.read(at: now)
             return dnsProposalValue
         }
     }
 
-    func renewDNSProposal() { lock.withLock { dnsProposalValue?.renew() } }
+    /// The user took their decision back: it waits again.
+    func reopenDNSProposal() {
+        lock.withLock {
+            dnsProposalValue?.isAnswered = false
+            dnsProposalValue?.renew()
+        }
+    }
 
-    /// Answered: one yes uses it up.
-    func endDNSProposal(_ digest: DNSProposalDigest) {
-        lock.withLock { if dnsProposalValue?.digest == digest { dnsProposalValue = nil } }
+    /// One yes answers it.
+    func answerDNSProposal(_ digest: DNSProposalDigest) {
+        lock.withLock { if dnsProposalValue?.digest == digest { dnsProposalValue?.isAnswered = true } }
     }
     #endif
 

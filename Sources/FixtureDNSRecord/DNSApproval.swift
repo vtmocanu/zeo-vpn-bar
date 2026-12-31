@@ -11,7 +11,7 @@ import VPNCore
 /// that user and profile, whichever way the decision went. Pure: the caller
 /// reads the file and passes its bytes.
 public struct DNSApproval: Equatable, Sendable {
-    public static let maximumBytes = 16 * 1024
+    public static let maximumBytes = 32 * 1024
 
     public enum Decision: Equatable, Sendable {
         case approved(DNSPilotSubject)

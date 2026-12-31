@@ -2042,6 +2042,11 @@ struct RouteSliceDNSApprovalTests {
         #expect(await eventually { sliceStatus(rig.fixture, lease, attempt: 2)?.network?.dns == .failed })
         #expect(await eventually { withdraw(rig) == .withdrawn } && approval(rig)?.approval == nil)
         #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty && sliceStatus(rig.fixture, lease, attempt: 2)?.engineState == .up)
+        // The user changes their mind on the same connection: one more connect, not two.
+        let again = try #require(approval(rig)?.proposal)
+        #expect(!again.inUse && approve(rig, lease, again.digest, attempt: 2) == .nextConnection)
+        try await connectAgain(rig, lease, attempt: 3, launch: 2)
+        #expect(await eventually { sliceStatus(rig.fixture, lease, attempt: 3)?.network?.dns == .configured })
     }
 
     @Test("while an administrator's grant covers it the app can ask; the yes outlives the grant without touching what is in place")
