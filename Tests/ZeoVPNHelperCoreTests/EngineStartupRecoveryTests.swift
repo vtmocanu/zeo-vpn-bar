@@ -48,12 +48,12 @@ struct EngineStartupRecoveryTests {
     /// Every recorded fact matches: the process is signalled from the
     /// helper's context, the UID swept, `client.p12` unlinked, the record
     /// cleared, and the lease can then be removed.
-    @Test
-    func aJournaledEngineIsSignalledSweptAndCleared() throws {
+    @Test(arguments: [fakeStagedRunner, fakeStagedOpenVPNRunner])
+    func aJournaledEngineIsSignalledSweptAndCleared(runner: String) throws {
         let sandbox = try prepared(journal())
         let harness = EngineHarness()
         harness.processes.setInspected(InspectedProcess(
-            effectiveUID: 34_000, realUID: 34_000, identity: recordedProcess, executablePath: harness.staging.stagedRunnerLocation
+            effectiveUID: 34_000, realUID: 34_000, identity: recordedProcess, executablePath: runner
         ))
         let coordinator = coordinator(sandbox, harness)
         #expect(harness.processes.killedFromHelper == [recordedProcess.processID])
@@ -80,6 +80,7 @@ struct EngineStartupRecoveryTests {
         #expect(harness.processes.killedFromHelper == [recordedProcess.processID])
         #expect(try journalSnapshot(sandbox).leases.first?.engine == nil)
         #expect(harness.staging.prunes == 1)
+        #expect(harness.openVPNStaging.prunes == 1)
     }
 
     /// A process ID that matches only some of the recorded facts is not

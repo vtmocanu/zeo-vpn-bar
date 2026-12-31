@@ -261,9 +261,10 @@ struct RunnerStagingTests {
     /// store root, and on this host every existing ancestor is root-owned,
     /// not group- or other-writable, and searchable by others, which the
     /// dropped engine UID needs to load the copy.
-    @Test
-    func theProductionLocationIsTraversableAndOutsideTheStore() throws {
-        let directory = RunnerStager.productionDirectory
+    @Test(arguments: RunnerKind.allCases)
+    func theProductionLocationIsTraversableAndOutsideTheStore(kind: RunnerKind) throws {
+        let directory = RunnerStager.productionDirectory(for: kind)
+        #expect(RunnerKind.allCases.filter { RunnerStager.productionDirectory(for: $0) == directory } == [kind])
         #expect(!directory.hasPrefix(LeaseCoordinator.productionRoot + "/"))
         #expect(directory != LeaseCoordinator.productionRoot)
         var current = ""
@@ -283,11 +284,34 @@ struct RunnerStagingTests {
         }
     }
 
+    /// Each stager names, recognizes and removes only the files of its own
+    /// kind, even in one folder.
+    @Test
+    func theTwoKindsNeverTouchEachOthersFiles() throws {
+        let sandbox = try StagingSandbox()
+        try sandbox.writeSource([1, 2, 3])
+        let stagers = RunnerKind.allCases.map {
+            RunnerStager(kind: $0, source: sandbox.source, directory: sandbox.directory, owner: getuid(), group: getgid(), anchor: sandbox.base)
+        }
+        let paths = try stagers.map { try $0.stagedRunnerPath() }
+        for (index, stager) in stagers.enumerated() {
+            #expect(paths[index].hasPrefix(sandbox.directory + "/" + RunnerKind.allCases[index].identifier + "."))
+            #expect(paths.map(stager.isStagedRunnerPath) == [index == 0, index == 1])
+            stager.releaseStagedRunner(at: paths[1 - index])
+        }
+        #expect(sandbox.entries.count == 2)
+        stagers[1].releaseStagedRunner(at: paths[1])
+        stagers[1].removeUnreferencedGenerations()
+        #expect(sandbox.entries == [String(paths[0].dropFirst(sandbox.directory.count + 1))])
+    }
+
     @Test
     func theBundledRunnerIsFoundBesideTheHelper() {
         let name = EngineRunnerProtocolContract.executableName
         #expect(BundledRunnerLocation.runner(forHelperAt: "/Applications/Zeo.app/Contents/Resources/helper")
             == "/Applications/Zeo.app/Contents/Helpers/\(name)")
+        #expect(BundledRunnerLocation.runner(.openVPN, forHelperAt: "/Applications/Zeo.app/Contents/Resources/helper")
+            == "/Applications/Zeo.app/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openvpn-runner")
         #expect(BundledRunnerLocation.runner(forHelperAt: "/Applications/Zeo.app/Contents/MacOS/helper") == nil)
         #expect(BundledRunnerLocation.runner(forHelperAt: "/usr/local/bin/helper") == nil)
         #expect(BundledRunnerLocation.runner(forHelperAt: "relative/Contents/Resources/helper") == nil)

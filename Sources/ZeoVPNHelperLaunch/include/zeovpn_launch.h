@@ -22,6 +22,7 @@ enum {
     ZEOVPN_RUNNER_SOCKET_DESCRIPTOR = 3,
     ZEOVPN_RUNNER_TUNNEL_DESCRIPTOR = 4,
     ZEOVPN_RUNNER_IDENTITY_DESCRIPTOR = 5,
+    ZEOVPN_RUNNER_CHANNEL_DESCRIPTOR = 6,
 };
 
 /* Fixed exit statuses of a child that failed before loading the runner, or a
@@ -48,7 +49,7 @@ struct zeovpn_descriptor_move {
 };
 
 /* At most this many moves per child. */
-enum { ZEOVPN_MAXIMUM_MOVES = 3 };
+enum { ZEOVPN_MAXIMUM_MOVES = 4 };
 
 struct zeovpn_tunnel_launch {
     /* The verified staged copy, an absolute path. */
@@ -62,12 +63,15 @@ struct zeovpn_tunnel_launch {
     int tunnel_descriptor;
     /* -1 when the engine has no client identity. */
     int identity_descriptor;
+    /* The runner's end of its channel to the app, or -1. Never together with
+     * an identity descriptor. */
+    int channel_descriptor;
 };
 
 /*
  * Starts the tunnel runner. The child resets its signal mask and
  * dispositions, changes to "/", places the socket, tunnel and optional
- * identity descriptors at the fixed numbers (each source first duplicated
+ * identity or channel descriptors at the fixed numbers (each source first duplicated
  * above the highest target, so no move overwrites another's source), binds
  * 0-2 to /dev/null, closes every other descriptor below the larger of the
  * table size and the kernel's per-process ceiling, sets RLIMIT_CORE and
@@ -101,8 +105,8 @@ pid_t zeovpn_launch_sweeper(uid_t uid, gid_t gid);
  *
  * zeovpn_probe_child_setup takes arbitrary moves; zeovpn_probe_tunnel_setup
  * builds them from a launch request with the same table
- * zeovpn_launch_tunnel uses, and checks the result against descriptors 3, 4
- * and 5 stated separately. The check scans up to the kernel's per-process
+ * zeovpn_launch_tunnel uses, and checks the result against descriptors 3, 4,
+ * 5 and 6 stated separately. The check scans up to the kernel's per-process
  * descriptor ceiling, read by the probe itself.
  */
 pid_t zeovpn_probe_child_setup(const struct zeovpn_descriptor_move *moves, int count);

@@ -1,6 +1,7 @@
 import EngineRunnerProtocol
 import Foundation
 import PrivilegedIPC
+import RunnerTrust
 import VPNCore
 
 /// Identifies the connection whose router started an engine.
@@ -26,6 +27,7 @@ final class SupervisedEngine: @unchecked Sendable {
         case exited
     }
 
+    let kind: RunnerKind
     let leaseID: LeaseID
     let profileID: ProfileID
     let attemptID: AttemptID
@@ -176,6 +178,7 @@ final class SupervisedEngine: @unchecked Sendable {
     }
 
     init(
+        kind: RunnerKind = .openConnect,
         leaseID: LeaseID,
         profileID: ProfileID,
         attemptID: AttemptID,
@@ -186,6 +189,7 @@ final class SupervisedEngine: @unchecked Sendable {
         dnsSubject: DNSSubject? = nil,
         leftOutRoutes: [IPPrefix] = []
     ) {
+        self.kind = kind
         self.routeSlice = routeSlice
         self.dnsSubject = dnsSubject
         self.leftOutRoutes = leftOutRoutes

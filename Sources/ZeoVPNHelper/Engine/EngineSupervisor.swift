@@ -357,8 +357,8 @@ final class EngineSupervisor: @unchecked Sendable {
             let removed = previousHelperEngines.remove(leaseID) != nil
             return (parked, removed && previousHelperEngines.isEmpty)
         }
-        if let parked { environment.staging.releaseStagedRunner(at: parked) }
-        if previousCleared { environment.staging.removeUnreferencedGenerations() }
+        if let parked { environment.releaseStagedRunner(at: parked) }
+        if previousCleared { environment.removeUnreferencedGenerations() }
     }
 
     /// Helper start, before any request is served: tears down every
@@ -396,7 +396,7 @@ final class EngineSupervisor: @unchecked Sendable {
             tearDownJournaled(leaseID: entry.leaseID, record: entry.record, ledger: ledger)
         }
         #endif
-        if journaled.isEmpty { environment.staging.removeUnreferencedGenerations() }
+        if journaled.isEmpty { environment.removeUnreferencedGenerations() }
         sweepReservedRange(excluding: Set(ledger.journaledEngineIdentities()), ledger: ledger)
     }
 
@@ -512,9 +512,9 @@ final class EngineSupervisor: @unchecked Sendable {
         // verified; it holds that generation until teardown.
         let executablePath: String
         do {
-            executablePath = try environment.staging.stagedRunnerPath()
+            executablePath = try environment.staging(of: engine.kind).stagedRunnerPath()
             engine.attach(stagedRunner: executablePath)
-            try environment.staging.verifyStagedRunner(at: executablePath)
+            try environment.staging(of: engine.kind).verifyStagedRunner(at: executablePath)
         } catch {
             engine.decide(.runnerUntrusted)
             return false
@@ -613,6 +613,7 @@ final class EngineSupervisor: @unchecked Sendable {
         let processID: Int32
         do {
             processID = try environment.processes.launchTunnel(TunnelLaunch(
+                kind: engine.kind,
                 executablePath: executablePath,
                 uid: reservation.uid,
                 gid: reservation.gid,
@@ -1424,7 +1425,7 @@ final class EngineSupervisor: @unchecked Sendable {
         if cleared { releaseRouteSliceEngine(leaseID: engine.leaseID, attemptID: engine.attemptID) }
         // Still journaled: the generation stays parked until the record is cleared.
         if cleared, let parked = lock.withLock({ parkedGenerations.removeValue(forKey: engine.leaseID) }) {
-            environment.staging.releaseStagedRunner(at: parked)
+            environment.releaseStagedRunner(at: parked)
         }
         engine.markExited()
     }
@@ -1819,7 +1820,7 @@ final class EngineSupervisor: @unchecked Sendable {
         else { return }
         releaseRouteSliceEngine(leaseID: leaseID, attemptID: attemptID)
         if let parked = lock.withLock({ parkedGenerations.removeValue(forKey: leaseID) }) {
-            environment.staging.releaseStagedRunner(at: parked)
+            environment.releaseStagedRunner(at: parked)
         }
     }
     #endif
@@ -1963,7 +1964,7 @@ final class EngineSupervisor: @unchecked Sendable {
         if !LeaseJournalSnapshot.engineIdentities.contains(inspected.effectiveUID) || inspected.effectiveUID != uid {
             mismatched.append(.uid)
         }
-        if !(inspected.executablePath.map(environment.staging.isStagedRunnerPath) ?? false) { mismatched.append(.executablePath) }
+        if !(inspected.executablePath.map(environment.isStagedRunnerPath) ?? false) { mismatched.append(.executablePath) }
         guard mismatched.isEmpty else {
             // Not signalled; reported instead (PRD "Stop and teardown").
             record(JournaledProcessReport(processID: process.processID, mismatched: mismatched))

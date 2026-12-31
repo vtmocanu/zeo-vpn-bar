@@ -60,6 +60,8 @@ final class Gate: @unchecked Sendable {
 /// The staged runner generation `FakeStaging` hands out.
 let fakeStagedRunner = "/staged/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner.00000000000000a1"
 
+let fakeStagedOpenVPNRunner = "/staged-openvpn/io.github.vtmocanu.zeo-vpn-bar.openvpn-runner.00000000000000b2"
+
 final class FakeStaging: RunnerStaging, @unchecked Sendable {
     let lock = NSLock()
     var failure = false
@@ -69,7 +71,9 @@ final class FakeStaging: RunnerStaging, @unchecked Sendable {
     private var holders = 0
     private var pruneCount = 0
     /// The one generation this double hands out.
-    let stagedRunnerLocation = fakeStagedRunner
+    let stagedRunnerLocation: String
+
+    init(at path: String = fakeStagedRunner) { stagedRunnerLocation = path }
 
     func stagedRunnerPath() throws -> String {
         let (fail, gate) = lock.withLock { (failure, self.gate) }
@@ -624,6 +628,7 @@ final class TestClock: @unchecked Sendable {
 /// Every double wired into one environment.
 struct EngineHarness {
     let staging = FakeStaging()
+    let openVPNStaging = FakeStaging(at: fakeStagedOpenVPNRunner)
     let interfaces = FakeInterfaces()
     let addresses = FakeAddressTable()
     let services = FakeNetworkServices()
@@ -649,6 +654,7 @@ struct EngineHarness {
             channels: channels,
             scheduler: TestScheduler()
         )
+        environment.openVPNStaging = openVPNStaging
         environment.stopTimeout = stopTimeout
         environment.reapTimeout = .milliseconds(500)
         environment.routes = routes

@@ -2,6 +2,7 @@ import Darwin
 import EngineRunnerProtocol
 import Foundation
 import PrivilegedIPC
+import RunnerTrust
 import VPNCore
 
 // The engine supervisor's seams. Each production implementation needs root
@@ -98,12 +99,16 @@ struct InspectedProcess: Equatable, Sendable {
 
 /// The launch request for one tunnel runner.
 struct TunnelLaunch: Sendable {
+    var kind = RunnerKind.openConnect
     let executablePath: String
     let uid: UInt32
     let gid: UInt32
     let socketDescriptor: Int32
     let tunnelDescriptor: Int32
     let identityDescriptor: Int32?
+    /// The runner's end of its channel to the app. Only an OpenVPN runner
+    /// has one, and it has no identity descriptor.
+    var channelDescriptor: Int32?
 }
 
 protocol EngineProcessControl: Sendable {
@@ -195,7 +200,10 @@ struct UnknownInterfacePresenceObserver: InterfacePresenceObserver {
 }
 
 struct EngineEnvironment: Sendable {
+    /// The OpenConnect runner's. Whoever does not know the kind uses the calls
+    /// below, which ask both.
     var staging: any RunnerStaging
+    var openVPNStaging: any RunnerStaging = UnavailableEngineSeams.refusing
     var interfaces: any TunnelInterfaceProvider
     var addresses: any InterfaceAddressTable
     /// DNS servers and routers no tunnel may get as its address. Unknown
@@ -246,6 +254,29 @@ struct EngineEnvironment: Sendable {
     var fixtureOwnerProbe: any FixtureOwnerProbe = ProcessOwnerProbe.production
     var renderingReader: @Sendable () -> ResolverRenderingReader = { ResolverRenderingReader.production() }
     #endif
+}
+
+/// The calls for a staged file whose kind is not recorded. A stager ignores a
+/// path that is not one of its own.
+extension EngineEnvironment {
+    func staging(of kind: RunnerKind) -> any RunnerStaging {
+        switch kind {
+        case .openConnect: staging
+        case .openVPN: openVPNStaging
+        }
+    }
+
+    func releaseStagedRunner(at path: String) {
+        for kind in RunnerKind.allCases { staging(of: kind).releaseStagedRunner(at: path) }
+    }
+
+    func isStagedRunnerPath(_ path: String) -> Bool {
+        RunnerKind.allCases.contains { staging(of: $0).isStagedRunnerPath(path) }
+    }
+
+    func removeUnreferencedGenerations() {
+        for kind in RunnerKind.allCases { staging(of: kind).removeUnreferencedGenerations() }
+    }
 }
 
 /// A thread per engine; delayed work on a global queue.
