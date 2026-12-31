@@ -766,6 +766,8 @@ enum RouteSliceOptIn {
     case leaveOut
     /// PRD #4 M5: a local network that takes a range of a connected VPN.
     case localRange
+    /// PRD #4 M5: the Mac's way out moves to another router.
+    case routerChange
     /// PRD #4 M6: a VPN whose gateway does not answer any more.
     case silentVPN
     /// PRD #4: names that start while the VPN is connected.
@@ -879,6 +881,18 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
             }
             try cleanup()
             report("route-slice-cases", "pass", "network-local-range-and-owned-resource-cleanup")
+            return
+        }
+        if case .routerChange? = selection {
+            try run("network-router-change") {
+                try rootRouteSliceMultiJourney(invoking: invoking, source: source, owner: resources, fixture: fixture, runner: runner,
+                    identity: identity, cancellation: cancellation, members: RootRouteSliceMultiCases.protectionRepoint,
+                    extraResolvers: [RootRouteSliceMultiEvidence.resolver]) { lane in
+                    try rootRouteSliceRouterChange(lane, cancellation: cancellation)
+                }
+            }
+            try cleanup()
+            report("route-slice-cases", "pass", "network-router-change-and-owned-resource-cleanup")
             return
         }
         if case .silentVPN? = selection {

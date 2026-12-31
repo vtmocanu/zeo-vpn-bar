@@ -217,7 +217,9 @@ As built (2026-12-31); the first design had listeners for routing-socket and dyn
 - Any other split route of the VPN that is gone or replaced ends it, and so do two unreadable reads in a row. Nothing is repaired. The host route of a DNS server is not a split route: losing only that withdraws DNS, see the next point.
 - A VPN with DNS in place has its approval, resolver entry, guards and host routes checked again every 15 s. A failed check withdraws its DNS and keeps the VPN up.
 - The helper has no sleep or wake hook. The app has one, and it also watches whether there is a network.
-- Open: whether a change of the main network by itself re-points a protection route, as M5's acceptance asks, was not checked.
+- Every look, also during a transport reconnect, compares the protection routes of all VPNs with the way out the Mac has now (written 2026-12-31, not run on a real change of network). A standing one is changed in place to the new router. One that went with the old network is added again. A new system resolver gets its route before the route of one that is no longer used is deleted. Without a single usable next hop nothing is written, and the next look decides again. Another program's route at the address is left alone.
+- A write that is proven not to have happened is tried again at the next look. One whose result is not known ends the VPNs that need that route, as `routesUnverified`.
+- Known limits: when the address lies inside the new local network, a route that still stands is not changed, because a change of the gateway's kind is not proven in place; that VPN may then have to end. IPv6 routes are not changed in place either. Between the loss of a protection route and the next look, up to 5 s, its address can be routed into a tunnel. Whether macOS removes the route when a network goes is measured by the root case `network-router-change` (not yet run).
 
 ### Wire (PrivilegedIPC, codec, HelperClient)
 
@@ -1189,8 +1191,8 @@ second look that finds the same network on the same interface:
 - While a part of the VPN may be outside the tunnel, a notification and a
   line in the profile's popover row say so. The report lists those ranges
   before all others, so a full list cannot hide them all.
-- Not done: re-pointing protection routes, new system resolvers,
-  IPv6 on a real interface.
+- Not done: IPv6 on a real interface. Protection routes and new system
+  resolvers are followed since 2026-12-31 ("Network monitor"), not run yet.
 
 **Run C rerun (2026-12-02, `daa2ece`): passed** with lane exit 0, every case
 passing (pass record `s7-and-m2-cases-and-owned-resource-cleanup`), including

@@ -368,6 +368,20 @@ must reach the gateway, with the same process, tunnel and routes. It does not
 show that a real gateway still accepts the first sign-in, how the app decides
 that a VPN is frozen, or that data comes back.
 
+### Another router lane case (not yet run)
+
+`Scripts/print-privileged-lane-command.sh --route-slice-cases network-router-change`
+runs one case alone (PRD #4 M5), with stand-in gateways and documentation
+addresses. Two VPNs cover one documentation resolver and share its protection
+route; the way out to it is a route of the case over two fixture interfaces.
+The case points that way at a router on the other interface. Within 15 seconds
+the helper must change the protection in place, with one of the two allowed
+routes in every readable dump. Then that interface loses its address. Whether
+macOS removes the routes with it, and how long the address was routed into a
+tunnel, is measured. With a way out again, the protection must name it within
+15 seconds, both VPNs must stay, and none is left at the end. It does not show
+a real change of network or of the default route.
+
 ### Names while connected lane case (not yet run)
 
 `Scripts/print-privileged-lane-command.sh --route-slice-cases names-while-connected`
