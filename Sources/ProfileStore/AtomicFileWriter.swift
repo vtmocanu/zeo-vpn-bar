@@ -14,8 +14,7 @@ struct AtomicFileWriter: Sendable {
         case afterTempWrite
         case beforeRename
         case afterRename
-        /// Before a folder is synced once more, after a write that failed.
-        case beforeSync
+        case directorySync
     }
 
     /// Test-only fault injection. Nil in production.
@@ -71,17 +70,17 @@ struct AtomicFileWriter: Sendable {
             POSIXFile.remove(temp)
             throw error
         }
-        try POSIXFile.fsyncDirectory(directory)
+        try syncDirectory(directory)
 
         if let backup, !preserveExistingPrimaryAsBackup {
             try installFile(data, at: backup, directory: directory)
         }
     }
 
-    /// Makes the names in `directory` durable, for example after a write that
-    /// failed behind its rename.
-    func sync(_ directory: URL) throws {
-        try failureHook?(.beforeSync)
+    /// Makes a rename in `directory` durable, as far as `fsync` promises it: the
+    /// drive may still hold it in its own cache for a moment.
+    func syncDirectory(_ directory: URL) throws {
+        try failureHook?(.directorySync)
         try POSIXFile.fsyncDirectory(directory)
     }
 

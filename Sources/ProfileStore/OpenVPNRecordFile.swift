@@ -243,14 +243,15 @@ extension ProfileStore {
         // Without the folder there are no settings, and only its absence has
         // to last.
         let hasFolder = try openVPNFileNames() != nil
-        if hasFolder { try writer.sync(paths.openVPNDirectory) }
-        try writer.sync(paths.storeDirectory)
+        if hasFolder { try writer.syncDirectory(paths.openVPNDirectory) }
+        try writer.syncDirectory(paths.storeDirectory)
         return hasFolder ? try readOpenVPNRecord(profile) : .missing
     }
 
     /// Makes an imported profile visible, or gives it the servers of its
     /// import. The name and the user's own routes of a stored one stay.
-    /// `writeVerificationFailed` means that it is not known what is stored.
+    /// After `savedNotSynced` it is in the file, after `writeOutcomeUnknown` it
+    /// may be; after any other error it is not.
     @discardableResult
     public func publishOpenVPNProfile(_ id: ProfileID, newName: String?, endpoints: [VPNEndpoint]) throws -> VPNProfile {
         try requireLoaded()
@@ -269,11 +270,13 @@ extension ProfileStore {
     /// The profiles whose settings are left over: neither in the profile file
     /// nor in its backup, and with no clean-up open. Empty as long as one of
     /// the files cannot be read, and when there is no profile file at all: it
-    /// may come back, and the keys would be gone.
+    /// may come back, and the keys would be gone. Throws while the last write of
+    /// the profile file is not confirmed, for the same reason.
     public func leftoverOpenVPNProfiles() throws -> [ProfileID] {
         try requireLoaded()
         try requireReady()
         try requireManifestReady()
+        try syncProfiles()
         guard try hasProfilesFile(), let backup = backupProfileIDs(), let names = try openVPNFileNames() else { return [] }
         // Every write here is one step of this actor, so none is under way.
         for name in names where name.hasPrefix(".tmp.") {
