@@ -24,7 +24,8 @@ public actor OpenVPNProfiles {
     }
 
     public enum Failure: Error, Equatable, Sendable {
-        /// Another import is being saved.
+        /// Another import is being saved, or another copy of Zeo removes
+        /// leftovers.
         case busy
         /// Nothing was saved.
         case notSaved
@@ -37,11 +38,14 @@ public actor OpenVPNProfiles {
 
     private let profiles: ProfileStore
     private let credentials: CredentialStore
+    private let presence: OpenVPNPresence
     private var isSaving = false
 
-    public init(profiles: ProfileStore, credentials: CredentialStore) {
+    /// `presence` is this program's; only a test with several stores gives one.
+    public init(profiles: ProfileStore, credentials: CredentialStore, presence: OpenVPNPresence? = nil) {
         self.profiles = profiles
         self.credentials = credentials
+        self.presence = presence ?? profiles.openVPNPresence()
     }
 
     // MARK: Import
@@ -49,7 +53,7 @@ public actor OpenVPNProfiles {
     /// Saves an import as a new profile. The profile comes last, so that it is
     /// never there without its settings and keys.
     public func add(_ imported: consuming ImportedOpenVPN, name: String) async throws -> VPNProfile {
-        guard !isSaving else { throw Failure.busy }
+        guard !isSaving, presence.announce() else { throw Failure.busy }
         guard Self.hasItsKeys(imported) else { throw Failure.notSaved }
         isSaving = true
         defer { isSaving = false }
@@ -78,7 +82,7 @@ public actor OpenVPNProfiles {
     /// the profile was deleted meanwhile. A key is
     /// removed only when it is certain which import the file names from now on.
     public func replace(_ id: ProfileID, with imported: consuming ImportedOpenVPN) async throws {
-        guard !isSaving else { throw Failure.busy }
+        guard !isSaving, presence.announce() else { throw Failure.busy }
         guard Self.hasItsKeys(imported) else { throw Failure.notSaved }
         isSaving = true
         defer { isSaving = false }
@@ -117,7 +121,7 @@ public actor OpenVPNProfiles {
 
     /// Gives the profile the servers of its import again.
     public func useImportedServers(_ id: ProfileID) async throws {
-        guard !isSaving else { throw Failure.busy }
+        guard !isSaving, presence.announce() else { throw Failure.busy }
         // A new import in between would get the servers of the old one.
         isSaving = true
         defer { isSaving = false }
@@ -149,14 +153,19 @@ public actor OpenVPNProfiles {
     // MARK: Clean-up
 
     /// Removes the keys of imports that are not in use, and the settings and
-    /// keys of profiles that do not exist. Does nothing during an import.
+    /// keys of profiles that do not exist. Does nothing during an import, nor
+    /// while another copy of Zeo runs, which may be importing or still have a
+    /// deleted profile in its list; the next start does it then.
     public func removeLeftovers() async throws {
-        guard !isSaving else { return }
+        guard !isSaving, presence.beginAlone() else { return }
         isSaving = true
-        defer { isSaving = false }
+        defer {
+            isSaving = false
+            presence.endAlone()
+        }
         for id in try await profiles.leftoverOpenVPNProfiles() {
-            // Asked again for each: removing the one before took time, and
-            // another copy may have put this profile back meanwhile.
+            // Asked again for each: removing the one before took time, and a
+            // version that does not announce itself may have put this one back.
             guard try await profiles.leftoverOpenVPNProfiles().contains(id) else { continue }
             await remove(id)
         }

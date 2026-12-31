@@ -26,11 +26,14 @@ import VPNCore
     private final class Rig: Sendable {
         let paths: ProfileStorePaths
         let keychain = InMemoryCredentialBackend()
+        /// All starts of a test are one program.
+        let presence: OpenVPNPresence
 
         init() throws {
             let base = TestFolders.run.appending(path: "openvpn-profiles-\(UUID().uuidString)")
             try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
             paths = ProfileStorePaths(baseDirectory: base)
+            presence = OpenVPNPresence(paths: paths)
         }
 
         deinit { try? FileManager.default.removeItem(at: paths.baseDirectory) }
@@ -53,7 +56,7 @@ import VPNCore
             }
             let store = ProfileStore(paths: paths, migrators: [], writer: writer)
             try await store.load()
-            return (store, OpenVPNProfiles(profiles: store, credentials: CredentialStore(backend: keychain)))
+            return (store, OpenVPNProfiles(profiles: store, credentials: CredentialStore(backend: keychain), presence: presence))
         }
 
         /// Puts `backup` in place of the profile file's backup, damages the
@@ -195,7 +198,7 @@ import VPNCore
             }
         })
         try await store.load()
-        let openVPN = OpenVPNProfiles(profiles: store, credentials: CredentialStore(backend: rig.keychain))
+        let openVPN = OpenVPNProfiles(profiles: store, credentials: CredentialStore(backend: rig.keychain), presence: rig.presence)
         await #expect(throws: OpenVPNProfiles.Failure.unknown) {
             try await openVPN.add(imported("a.example.com"), name: "Work VPN")
         }
@@ -279,7 +282,7 @@ import VPNCore
             throw ProfileStoreError.ioFailure(code: EIO)
         })
         try await store.load()
-        let openVPN = OpenVPNProfiles(profiles: store, credentials: CredentialStore(backend: rig.keychain))
+        let openVPN = OpenVPNProfiles(profiles: store, credentials: CredentialStore(backend: rig.keychain), presence: rig.presence)
         await #expect(throws: OpenVPNProfiles.Failure.unknown) {
             try await openVPN.replace(id, with: imported("b.example.com", key: "second"))
         }
@@ -327,7 +330,7 @@ import VPNCore
             if phase == .directorySync, syncs.next() == 2 { throw ProfileStoreError.ioFailure(code: EIO) }
         })
         try await store.load()
-        let openVPN = OpenVPNProfiles(profiles: store, credentials: CredentialStore(backend: rig.keychain))
+        let openVPN = OpenVPNProfiles(profiles: store, credentials: CredentialStore(backend: rig.keychain), presence: rig.presence)
         try await openVPN.removeLeftovers()
         #expect(rig.keychain.itemCount == 5)
         try await openVPN.removeLeftovers()
@@ -528,8 +531,45 @@ import VPNCore
         #expect(rig.keychain.storedAccounts == accounts)
     }
 
-    /// Another copy puts two deleted profiles back while the first one's keys
-    /// are being removed: those are gone, everything else stays.
+    /// While another copy runs, nothing is removed: it may be importing, or
+    /// still have a deleted profile in its list. Once it has ended, all is.
+    @Test func nothingIsRemovedWhileAnotherCopyRuns() async throws {
+        let rig = try Rig()
+        let (store, openVPN) = try await rig.start()
+        let id = try await openVPN.add(imported("a.example.com"), name: "Work VPN").id
+        try await store.deleteProfile(id: id, cleanupSteps: [])
+        try await store.removeCleanupEntry(profileID: id)
+        let keys = rig.keychain.itemCount
+        var other: OpenVPNPresence? = OpenVPNPresence(paths: rig.paths)
+        #expect(other?.announce() == true)
+        try await openVPN.removeLeftovers()
+        #expect(rig.settingsFiles == [id.rawValue])
+        #expect(keys > 0 && rig.keychain.itemCount == keys)
+        // Both still run, so an import is possible.
+        _ = try await openVPN.add(imported("b.example.com"), name: "Other VPN")
+        other = nil
+        try await openVPN.removeLeftovers()
+        #expect(!rig.settingsFiles.contains(id.rawValue))
+        #expect(rig.keychain.itemCount == keys)
+    }
+
+    @Test func noImportStartsWhileAnotherCopyRemovesLeftovers() async throws {
+        let rig = try Rig()
+        let id = try await rig.start().openVPN.add(imported("a.example.com"), name: "Work VPN").id
+        let store = ProfileStore(paths: rig.paths)
+        try await store.load()
+        // The other copy came first, so this one has no lock yet.
+        let (cleaning, late) = (rig.presence, rig.presence.beginAlone() ? OpenVPNPresence(paths: rig.paths) : nil)
+        let openVPN = OpenVPNProfiles(profiles: store, credentials: CredentialStore(backend: rig.keychain), presence: try #require(late))
+        await #expect(throws: OpenVPNProfiles.Failure.busy) { try await openVPN.add(imported("b.example.com"), name: "Other VPN") }
+        await #expect(throws: OpenVPNProfiles.Failure.busy) { try await openVPN.replace(id, with: imported("b.example.com", key: "second")) }
+        cleaning.endAlone()
+        try await openVPN.replace(id, with: imported("b.example.com", key: "second"))
+    }
+
+    /// A version that does not announce itself puts two deleted profiles back
+    /// while the first one's keys are being removed: those are gone, everything
+    /// else stays.
     @Test(arguments: [true, false])
     func aProfilePutBackDuringTheCleanUpKeepsItsParts(isInBackup: Bool) async throws {
         let rig = try Rig()
@@ -599,7 +639,7 @@ import VPNCore
             if phase == .afterTempWrite { try gate.pass() }
         })
         try await store.load()
-        let openVPN = OpenVPNProfiles(profiles: store, credentials: CredentialStore(backend: rig.keychain))
+        let openVPN = OpenVPNProfiles(profiles: store, credentials: CredentialStore(backend: rig.keychain), presence: rig.presence)
         let id = try await openVPN.add(imported("a.example.com"), name: "Work VPN").id
         gate.arm()
         async let repair = failure { try await openVPN.useImportedServers(id) }
@@ -639,7 +679,7 @@ import VPNCore
             if phase == .directorySync, fault.isOn { throw ProfileStoreError.ioFailure(code: EIO) }
         })
         try await store.load()
-        let openVPN = OpenVPNProfiles(profiles: store, credentials: CredentialStore(backend: rig.keychain))
+        let openVPN = OpenVPNProfiles(profiles: store, credentials: CredentialStore(backend: rig.keychain), presence: rig.presence)
         let id = try await openVPN.add(imported("a.example.com"), name: "Work VPN").id
         gate.arm()
         // The old key is deleted after the settings and before the profile.
