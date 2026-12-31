@@ -184,6 +184,22 @@ extension ProfileStore {
         return try ClientIdentityFileReader.read(inDirectory: paths.identitiesDirectory, name: identity.rawValue)
     }
 
+    /// Whether `passphrase` certainly does not open `contents`, asked before a
+    /// sign-in. False when it opens them, and also when the check ends in any
+    /// other way: then the sign-in decides, as without this check. Cancelling
+    /// ends the check.
+    @concurrent
+    public nonisolated func isWrongPassphrase(
+        _ passphrase: borrowing SecretBytes, for contents: borrowing SecretBytes
+    ) async -> Bool {
+        do {
+            _ = try identityValidator.validate(contents, passphrase: passphrase)
+            return false
+        } catch {
+            return error as? ClientIdentityError == .wrongPassphrase
+        }
+    }
+
     /// Removes an imported identity's file: the `removeClientIdentity`
     /// cleanup step, and discarding an import that will not be saved.
     ///

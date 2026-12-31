@@ -80,6 +80,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Fixed
 
+- A wrong passphrase of a client certificate is found on this Mac before the sign-in starts, and Zeo says so. Before, it was shown as a rejected sign-in. Zeo offers to replace only this passphrase, keeps the saved login password, and automatic reconnect stops. See [Troubleshooting](docs/troubleshooting.md).
 - The tabs of the profile editor moved when you clicked them, and the first one had a box around it. They now stay where they are, the editor opens with the keyboard in the name field, and the arrow keys go from tab to tab. Automated tests cover the width of the tabs and which tab an arrow key leads to, not the keyboard in a running app; not yet tried in a signed build.
 - The small buttons in the popover, such as "3 hidden" and "Details", were blue on a translucent background and hard to read. They now have the colour of the other text, on a shape of their own. Automated tests calculate the contrast in light and dark and in every state of the buttons; not yet tried in a signed build.
 - A VPN server can no longer give the tunnel the address of one of this Mac's DNS servers or routers. The connection ends with the message about invalid network settings.

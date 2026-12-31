@@ -237,8 +237,9 @@ final class AuthLibraryContext {
         if let identifier = form.pointee.auth_id,
            strcmp(identifier, "openconnect_pkcs12") == 0 || strcmp(identifier, "openconnect_pem") == 0 {
             // Library-local key unlock forms are not gateway challenges. The
-            // certificate slot reaches the library only through its setter.
-            return refuse(.authenticationRejected)
+            // certificate slot reaches the library only through its setter, and
+            // the library asks only when that passphrase did not open the file.
+            return refuse(.certificatePassphrase)
         }
         do {
             return try fillForm(form)

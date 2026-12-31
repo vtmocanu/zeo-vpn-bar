@@ -8,7 +8,7 @@ private let ineligible: [RuntimeFailureCause] = [
     .authenticationRejected, .helperDenied(.leaseIntentNotRecorded), .helperDenied(.helper(.unavailable)),
     .timedOut(.connecting), .timedOut(.disconnecting), .processExited(status: nil), .processExited(status: 1),
     .cleanupFailed, .credentialStoreFailure(status: -1), .pinMismatch, .samlRequired, .unsupportedForm,
-    .runnerUntrusted, .interfaceUnavailable, .identityUnavailable, .identityFileFailed, .launchFailed,
+    .runnerUntrusted, .interfaceUnavailable, .identityUnavailable, .identityFileFailed, .certificatePassphrase, .launchFailed,
     .engineCrashed, .engineExited, .helperStopped, .invalidMetadata, .sessionRejected, .invalidAuthResult,
 ]
 
@@ -129,8 +129,8 @@ func twoSignInAttemptsInARollingHourAreTheLimit() {
     #expect(ledger.limit(at: start.advanced(by: .seconds(3_600))) == nil)
 }
 
-@Test(arguments: [RuntimeFailureCause.gatewayUnreachable, .gatewayRouteUnusable])
-func anUnreachableEndIsRefundedOnlyBeforeAuthenticated(cause: RuntimeFailureCause) {
+@Test(arguments: [RuntimeFailureCause.gatewayUnreachable, .gatewayRouteUnusable, .certificatePassphrase])
+func anEndBeforeThePasswordIsRefundedOnlyBeforeAuthenticated(cause: RuntimeFailureCause) {
     func limitAfterTwo(_ end: (inout ReconnectTryLedger, AttemptID) -> Void) -> ReconnectPolicy.HourlyLimit? {
         var ledger = ReconnectTryLedger()
         for _ in 0..<2 {

@@ -66,7 +66,7 @@ public enum ReconnectPolicy {
             return true
         case .userCancelled, .authenticationRejected, .helperDenied, .timedOut, .processExited, .cleanupFailed,
              .credentialStoreFailure, .pinMismatch, .samlRequired, .unsupportedForm, .runnerUntrusted,
-             .interfaceUnavailable, .identityUnavailable, .identityFileFailed, .launchFailed, .engineCrashed,
+             .interfaceUnavailable, .identityUnavailable, .identityFileFailed, .certificatePassphrase, .launchFailed, .engineCrashed,
              .engineExited, .helperStopped, .invalidMetadata, .sessionRejected, .invalidAuthResult:
             return false
         #if ZEOVPN_ROUTE_SLICE
@@ -80,9 +80,10 @@ public enum ReconnectPolicy {
 
     /// Whether a try that ended this way before `authenticated` never sent the
     /// password. During sign-in these causes are returned only when no
-    /// candidate reached a certificate decision, which comes first.
+    /// candidate reached a certificate decision, which comes first. The client
+    /// certificate is opened before any sign-in, too.
     static func endedBeforePassword(_ cause: RuntimeFailureCause?) -> Bool {
-        cause == .gatewayUnreachable || cause == .gatewayRouteUnusable
+        cause == .gatewayUnreachable || cause == .gatewayRouteUnusable || cause == .certificatePassphrase
     }
 }
 

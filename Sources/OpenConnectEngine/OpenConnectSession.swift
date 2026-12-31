@@ -27,6 +27,8 @@ actor OpenConnectSession: EngineSession {
     private var engineStarted = false
     private var engineStop: Task<Void, Never>?
     private var polling: Task<Void, Never>?
+    private var certificateCheck: Task<Bool, Never>?
+    private let certificateCheckLimit: Duration
     private var lastStatus: EngineStatusResult?
     private var helperDiagnostics: [EngineDiagnosticLine] = []
     private var helperDiagnosticsAppended: UInt64?
@@ -80,13 +82,15 @@ actor OpenConnectSession: EngineSession {
     }
 
     init(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle,
-         profileStore: ProfileStore, paths: ProfileStorePaths, launcher: AuthRunnerLauncher) {
+         profileStore: ProfileStore, paths: ProfileStorePaths, launcher: AuthRunnerLauncher,
+         certificateCheckLimit: Duration = .seconds(5)) {
         self.profile = profile
         self.attemptID = attemptID
         self.lease = lease
         self.profileStore = profileStore
         self.paths = paths
         self.launcher = launcher
+        self.certificateCheckLimit = certificateCheckLimit
         diagnosticBudget = launcher.diagnosticBudget()
         (events, output) = AsyncStream.makeStream(of: EngineEvent.self)
     }
@@ -112,7 +116,13 @@ actor OpenConnectSession: EngineSession {
                 // Read and validate the copy before launching a child. The helper
                 // receives a fresh bounded read below, after auth succeeds.
                 let bytes = try await readIdentity(identity)
-                _ = consume bytes
+                guard !stopping else { return }
+                let entry = try Self.copyCredential(credentials, slot: OpenConnectAdapter.certificatePassphrase, maximum: 1_024)
+                if await isWrongPassphrase(entry, for: bytes) {
+                    if !stopping { emit(.failed(.certificatePassphrase)) }
+                    output.finish()
+                    return
+                }
                 guard !stopping else { return }
                 passphrase = try Self.copyCredential(credentials, slot: OpenConnectAdapter.certificatePassphrase, maximum: 1_024)
                 identityPath = RunnerFilePath(rawValue: paths.identityFile(identity).path)
@@ -253,6 +263,23 @@ actor OpenConnectSession: EngineSession {
         return builder.finish()
     }
 
+    /// Asks the check that the import uses, before anything reaches the network.
+    /// It ends at the limit and with ``stop()``; then nothing is known.
+    private func isWrongPassphrase(_ passphrase: consuming SecretBytes, for contents: consuming SecretBytes) async -> Bool {
+        let entry = AuthFrameHandoff(passphrase), file = AuthFrameHandoff(contents)
+        let check = Task { [profileStore] in
+            guard let passphrase = entry.take(), let contents = file.take() else { return false }
+            return await profileStore.isWrongPassphrase(passphrase, for: contents)
+        }
+        certificateCheck = check
+        let limit = Task { [certificateCheckLimit] in
+            do { try await Task.sleep(for: certificateCheckLimit) } catch { return }
+            check.cancel()
+        }
+        defer { limit.cancel(); certificateCheck = nil }
+        return await check.value
+    }
+
     private func readIdentity(_ id: ClientIdentityID) async throws -> SecretBytes {
         do { return try await profileStore.readClientIdentity(id) }
         catch { throw AuthIdentityReadError.unavailable }
@@ -281,6 +308,7 @@ actor OpenConnectSession: EngineSession {
         stopping = true
         prompt = nil
         polling?.cancel()
+        certificateCheck?.cancel()
         if let connection {
             // The finish backstop starts independently of a blocked writer.
             async let finished: Void = connection.finish()
@@ -455,6 +483,7 @@ actor OpenConnectSession: EngineSession {
     static func authFailure(_ code: AuthFailureCode, cancellationRequested: Bool = false) -> EngineEventKind? {
         switch code {
         case .authenticationRejected: .authenticationRejected
+        case .certificatePassphrase: .failed(.certificatePassphrase)
         case .cancelled: cancellationRequested ? nil : .failed(.engineCrashed)
         case .pinMismatch: .failed(.pinMismatch)
         case .samlRequired: .failed(.samlRequired)

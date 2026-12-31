@@ -1176,12 +1176,12 @@ private func checkWrongCertificatePassphrase(iteration: Int) throws -> Bool {
     var rejected = false
     switch consume event {
     case .failed(let code):
-        rejected = code == .authenticationRejected
-        if code != .authenticationRejected {
+        rejected = code == .certificatePassphrase
+        if code != .certificatePassphrase {
             trace.record("fixture.serverStage=\(fake_gateway_stage(gateway.pointer))")
             Issue.record("wrong-passphrase iteration \(iteration) transitions: \(trace.snapshot())")
         }
-        #expect(code == .authenticationRejected)
+        #expect(code == .certificatePassphrase)
     case .succeeded: Issue.record("wrong certificate passphrase succeeded")
     case .form: Issue.record("library-local key unlock escaped as a gateway form")
     case .diagnostic: Issue.record("unexpected diagnostic")

@@ -161,6 +161,21 @@ struct ReconnectWiringTests {
         #expect(delivery.presented == 2 && hold.requested.isEmpty)
     }
 
+    @Test("a certificate that does not open ends the retries: the same saved passphrase would fail again")
+    func certificatePassphraseEndsTheRetries() async throws {
+        let w = try await Self.world()
+        defer { w.cleanUp() }
+        let first = try await Self.dropped(w)
+        w.delays.release()
+        #expect(await eventually {
+            guard let attempt = w.model.runtimeStates[w.id]?.attemptID, attempt != first.attemptID else { return false }
+            return w.h.engine.session(attempt) != nil
+        })
+        let attempt = try #require(w.model.runtimeStates[w.id]?.attemptID)
+        try #require(w.h.engine.session(attempt)).emit(.failed(.certificatePassphrase))
+        #expect(await eventually { w.status == .stopped(.policy(.causeNotEligible(.certificatePassphrase))) })
+    }
+
     /// #127: the runtime's events reach the sounds.
     @Test("a drop sounds only after its wait, and the connection after it then too", arguments: [true, false])
     func sounds(lasts: Bool) async throws {
