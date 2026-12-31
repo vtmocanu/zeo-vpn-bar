@@ -96,20 +96,37 @@ extension CredentialBinding {
     /// servers, the way to recognise them, and the encryption it asks for. So a
     /// settings file that another program made weaker leaves the keys unused.
     public init(openVPN record: OpenVPNRecord) {
-        let trust: [String] = switch record.settings.trust {
+        self.init(label: "openvpn-key-binding-1", lists: [[record.importID.rawValue]] + Self.lists(record.settings))
+    }
+
+    /// A remembered password or passphrase is used only for the same user name
+    /// and the same servers, recognised in the same way and with the same encryption, also of the
+    /// control channel, which carries the password. A new import of
+    /// the same file keeps it, so the import has no part in it.
+    public init(openVPNSignIn settings: OpenVPNSettings) {
+        let control: [String] = switch settings.controlKeyKind {
+        case .tlsAuth(let direction)?: ["tls-auth", direction.map { "\($0)" } ?? ""]
+        case .tlsCrypt?: ["tls-crypt"]
+        case .tlsCryptV2?: ["tls-crypt-v2"]
+        case nil: []
+        }
+        self.init(label: "openvpn-sign-in-binding-1", lists: Self.lists(settings) + [control, [settings.username?.rawValue ?? ""]])
+    }
+
+    private static func lists(_ settings: OpenVPNSettings) -> [[String]] {
+        let trust: [String] = switch settings.trust {
         case .authority(let text, let mark, let name):
-            ["authority", text, mark.rawValue] + (name.map(Self.parts) ?? [])
+            ["authority", text, mark.rawValue] + (name.map(parts) ?? [])
         case .fingerprints(let values, let mark): ["fingerprints", mark?.rawValue ?? ""] + values
         }
-        self.init(label: "openvpn-key-binding-1", lists: [
-            [record.importID.rawValue],
-            record.settings.servers.map { "\($0.endpoint.port) \($0.transport.rawValue) \($0.endpoint.host)" }.sorted(),
+        return [
+            settings.servers.map { "\($0.endpoint.port) \($0.transport.rawValue) \($0.endpoint.host)" }.sorted(),
             trust,
             [
-                record.settings.cipher.rawValue, record.settings.cbc.rawValue, record.settings.digest.rawValue,
-                record.settings.requiresTLS13 ? "tls-1.3" : "", record.settings.compression?.rawValue ?? "",
+                settings.cipher.rawValue, settings.cbc.rawValue, settings.digest.rawValue,
+                settings.requiresTLS13 ? "tls-1.3" : "", settings.compression?.rawValue ?? "",
             ],
-        ])
+        ]
     }
 
     private static func parts(_ check: OpenVPN.NameCheck) -> [String] {

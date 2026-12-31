@@ -423,9 +423,13 @@ public struct EngineStatusResult: Equatable, Sendable {
     public let diagnosticsAppended: UInt64?
     /// Route-slice sessions only.
     public let network: EngineNetworkReport?
+    /// The helper has proven that nothing of an OpenVPN engine is left: no
+    /// process, interface, route, DNS or record. False when it has not, and on
+    /// sessions without OpenVPN.
+    public let cleanupComplete: Bool
 
-    /// An exit reason requires `exited`; metadata is absent while `starting`;
-    /// the lines are the last ones of the count.
+    /// An exit reason and `cleanupComplete` require `exited`; metadata is
+    /// absent while `starting`; the lines are the last ones of the count.
     public init(
         engineState: EngineState,
         interfaceName: TunnelInterfaceName?,
@@ -433,9 +437,10 @@ public struct EngineStatusResult: Equatable, Sendable {
         exitReason: EngineExitReason?,
         diagnostics: [EngineDiagnosticLine],
         diagnosticsAppended: UInt64? = nil,
-        network: EngineNetworkReport? = nil
+        network: EngineNetworkReport? = nil,
+        cleanupComplete: Bool = false
     ) throws {
-        guard exitReason == nil || engineState == .exited,
+        guard exitReason == nil || engineState == .exited, !cleanupComplete || engineState == .exited,
               metadata == nil || engineState != .starting
         else {
             throw EngineResultError.inconsistentStatus
@@ -455,5 +460,6 @@ public struct EngineStatusResult: Equatable, Sendable {
         self.diagnostics = diagnostics
         self.diagnosticsAppended = diagnosticsAppended
         self.network = network
+        self.cleanupComplete = cleanupComplete
     }
 }

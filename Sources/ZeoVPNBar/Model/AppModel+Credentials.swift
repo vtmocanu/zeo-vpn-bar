@@ -9,6 +9,8 @@ enum CredentialSlotDisplay: Equatable, Sendable {
     case memoryOnly
     case persistenceWarning(status: Int32)
     case state(CredentialState)
+    /// An OpenVPN entry of another user name or file.
+    case savedForOtherSettings
     case unreadable(UIMessage)
     case unknown
 
@@ -20,6 +22,7 @@ enum CredentialSlotDisplay: Equatable, Sendable {
         case .persistenceWarning(let status): return "Could not be saved. " + UIText.keychain(status: status)
         case .unreadable(let message): return message.text
         case .unknown: return "Checking…"
+        case .savedForOtherSettings: return "Saved for another username or file of this VPN. It is not used."
         case .state(let state):
             switch state {
             case .absent: return "Not saved"
@@ -38,7 +41,7 @@ enum CredentialSlotDisplay: Equatable, Sendable {
     /// Whether Forget (or retrying it) is offered.
     var offersForget: Bool {
         switch self {
-        case .forgetFailed, .state(.saved), .state(.savedForOtherServer), .state(.savedWithoutServer),
+        case .forgetFailed, .savedForOtherSettings, .state(.saved), .state(.savedForOtherServer), .state(.savedWithoutServer),
              .state(.deletionPending):
             return true
         default: return false
@@ -48,7 +51,7 @@ enum CredentialSlotDisplay: Equatable, Sendable {
     /// The button's title: a Forget that failed is retried.
     var forgetTitle: String {
         switch self {
-        case .state(.saved), .state(.savedForOtherServer), .state(.savedWithoutServer): return "Forget"
+        case .savedForOtherSettings, .state(.saved), .state(.savedForOtherServer), .state(.savedWithoutServer): return "Forget"
         default: return "Retry Forget"
         }
     }
@@ -71,9 +74,22 @@ extension AppModel {
     }
 
     func refreshCredentialStates(_ profileID: ProfileID) async {
+        let signIn = try? await coordinator.signIn(profileID: profileID)
+        let savable = (try? await coordinator.savableSlots(profileID: profileID)) ?? []
         guard let profile = profiles.first(where: { $0.id == profileID }) else { return }
-        let binding = CredentialBinding(profile: profile)
-        for slot in credentialSlots[profileID] ?? [] {
+        // The slots and what they are bound to come from the same answer.
+        var slots = signIn?.slots ?? []
+        let binding = signIn?.binding ?? CredentialBinding(profile: profile)
+        // An entry that is not asked for any more can still be forgotten.
+        for slot in savable where !slots.contains(where: { $0.id == slot.id }) {
+            switch try? await credentialStore.currentState(profileID: profileID, slotID: slot.id, binding: binding) {
+            case .absent?, nil: break
+            case .some: slots.append(slot)
+            }
+        }
+        guard profiles.contains(where: { $0.id == profileID }) else { return }
+        if credentialSlots[profileID] != slots { credentialSlots[profileID] = slots }
+        for slot in slots {
             let key = CredentialKey(profileID: profileID, slotID: slot.id)
             do {
                 credentialStates[key] = try await credentialStore.currentState(
@@ -101,6 +117,9 @@ extension AppModel {
            case .connectedWithPersistenceWarning(_, let statuses)? = runtimeStates[profileID],
            let status = statuses[slotID] {
             return .persistenceWarning(status: status)
+        }
+        if credentialStates[key] == .savedForOtherServer, profiles.first(where: { $0.id == profileID })?.backend == .openVPN {
+            return .savedForOtherSettings
         }
         if let state = credentialStates[key] { return .state(state) }
         return .unknown
@@ -142,7 +161,10 @@ extension AppModel {
     func promptedSlots(_ profileID: ProfileID, of attempt: AttemptID? = nil) -> [CredentialSlotDescriptor] {
         guard case .waitingForAuthentication(let current, .credentials(let ids))? = runtimeStates[profileID],
               attempt == nil || attempt == current else { return [] }
-        let declared = credentialSlots[profileID] ?? []
+        // The profile can have got other settings since the attempt began.
+        let details = connectionDetails[profileID]
+        let own = details?.attemptID == current ? details?.promptedSlots ?? [] : []
+        let declared = own.isEmpty ? credentialSlots[profileID] ?? [] : own
         return ids.compactMap { id in declared.first { $0.id == id } }
     }
 
@@ -207,10 +229,19 @@ extension AppModel {
 
     // MARK: Replacement
 
-    /// The saved slots a replacement would prompt for, after a rejection.
+    /// The saved slots a replacement would prompt for, after a rejection. When
+    /// a key did not open, no server has judged the password.
     func replaceableSlots(_ profileID: ProfileID) -> Set<CredentialSlotID> {
-        guard case .failed(.authenticationRejected)? = runtimeStates[profileID] else { return [] }
+        let kinds: [CredentialSlotKind]
+        switch runtimeStates[profileID] {
+        // An OpenVPN server judges the sign-in only after the key was opened.
+        case .failed(.authenticationRejected)?:
+            kinds = profiles.first { $0.id == profileID }?.backend == .openVPN ? [.password] : CredentialSlotKind.allCases
+        case .failed(.keyPassphrase)?: kinds = [.passphrase]
+        default: return []
+        }
         let saved = (credentialSlots[profileID] ?? []).filter {
+            guard kinds.contains($0.kind) else { return false }
             let state = credentialStates[CredentialKey(profileID: profileID, slotID: $0.id)]
             return state == .saved || state == .deletionPending
         }

@@ -28,8 +28,8 @@ public enum PrivilegedIPCWireContract {
     /// slice app does not fall back: it starts no engine on that session.
     public static let routeSliceProtocolVersion: UInt16 = 0x7F0B
     /// The route-slice version of a build that has OpenVPN (PRD #125). It adds
-    /// `engine.startOpenVPN` and the method that carries its descriptor, and
-    /// changes nothing else. Such a build offers both, so beside one without
+    /// `engine.startOpenVPN`, the method that carries its descriptor and
+    /// `cleanupComplete` in the status, and changes nothing else. Such a build offers both, so beside one without
     /// OpenVPN it speaks the plain route-slice version. A flavour of the base
     /// number, so that a new base moves both.
     public static let openVPNProtocolVersion: UInt16 = routeSliceProtocolVersion + 0x80
@@ -171,7 +171,7 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
         guard self == .engineStatus, PrivilegedIPCWireContract.isRouteSlice(protocolVersion), let keys = successResultKeys else {
             return successResultKeys
         }
-        return (keys + ["diagnosticsAppended", "network"]).sorted()
+        return (keys + ["diagnosticsAppended", "network"] + (PrivilegedIPCWireContract.hasOpenVPN(protocolVersion) ? ["cleanupComplete"] : [])).sorted()
     }
 
     public var successResultKeys: [String]? {

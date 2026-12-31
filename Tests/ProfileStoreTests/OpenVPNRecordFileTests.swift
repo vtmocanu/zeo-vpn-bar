@@ -49,6 +49,7 @@ import OpenVPNRecordCoding
             $0.trust = .authority(Self.certificate, mark: .both, name: .namePrefix("Example \u{E9}"))
             $0.clientCertificate = Self.certificate
             $0.controlKeyKind = .tlsAuth(direction: 1)
+            $0.username = VPNUsername(rawValue: "user.a")
             $0.forgetsPassword = true
             $0.challenge = .init(question: "Your \"code\"", showsAnswer: true)
             ($0.cipher, $0.cbc, $0.digest) = (.aes256CBC, .fallback, .sha512)
@@ -81,6 +82,7 @@ import OpenVPNRecordCoding
         (#""schemaVersion":1"#, #""schemaVersion":0"#), ("QUJD", "</ca>"), (#""mark":"remote-cert-tls server""#, #""mark":"none""#),
         (#""asksForPassword":true"#, #""asksForPassword":false"#), (#""routes":[]"#, #""routes":["x"]"#),
         (#""schemaVersion":1"#, #""schemaVersion":1,"tunnelMTU":1"#), (#""schemaVersion":1"#, #""schemaVersion":1,"mssfix":1400"#),
+        (#""schemaVersion":1"#, #""schemaVersion":1,"username":"a\nb""#),
     ])
     func aChangedFileIsUnreadable(old: String, new: String) throws {
         let text = String(decoding: try OpenVPNRecordCoding.encode(record()), as: UTF8.self)

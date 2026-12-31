@@ -7,6 +7,9 @@ import Testing
 struct TestKeys {
     enum Mark: String { case server, client, oldServer, none }
 
+    /// Of locked-client.key.
+    static let passphrase = "key passphrase"
+
     let folder: URL
 
     init() throws {
@@ -52,6 +55,8 @@ struct TestKeys {
                         "-CAkey", "\(authority).key", "-CAcreateserial", "-extfile", "openssl.cnf",
                         "-extensions", mark.rawValue, "-out", "\(name).crt")
         }
+        try openssl("pkcs8", "-topk8", "-v2", "aes-256-cbc", "-passout", "pass:\(Self.passphrase)", "-in", "client.raw",
+                    "-out", "locked-client.key")
         for name in ["control", "other-control"] {
             var bytes = [UInt8](repeating: 0, count: 256)
             arc4random_buf(&bytes, bytes.count)
@@ -102,12 +107,15 @@ final class TestServer {
     private let process = Process()
     private let log: URL
     private let configuration: URL
+    /// Nil unless the server asks for a user name and a password.
+    let desk: SignInDesk?
 
     /// The loopback address as text.
     static let address = String(cString: inet_ntoa(in_addr(s_addr: INADDR_LOOPBACK.bigEndian)))
     static let program: String? = ProcessInfo.processInfo.environment["ZEO_OPENVPN_TEST_SERVER"]
 
-    init(_ keys: TestKeys, certificate: String = "server", tcp: Bool = false, options: [String] = []) throws {
+    init(_ keys: TestKeys, certificate: String = "server", tcp: Bool = false, options: [String] = [],
+         signIn: ((SignInDesk.Request) -> SignInDesk.Answer)? = nil) throws {
         let program = try #require(Self.program, "set ZEO_OPENVPN_TEST_SERVER to the output of TestServer/build.sh")
         port = try Self.freePort(tcp: tcp)
         log = keys.folder.appending(path: "server-\(port).log")
@@ -117,7 +125,7 @@ final class TestServer {
             "server 198.51.100.0 255.255.255.0", "client-to-client", "duplicate-cn",
             "ifconfig-noexec", "route-noexec", "dh none", "verb 4", "keepalive 1 20",
             "ca ca.crt", "cert \(certificate).crt", "key \(certificate).key",
-        ] + options
+        ] + options + (signIn == nil ? [] : ["management \(SignInDesk.name) unix", "management-client-auth"])
         try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: configuration)
         process.executableURL = URL(filePath: program)
         process.arguments = ["--cd", keys.folder.path, "--config", configuration.path, "--log", log.path]
@@ -126,12 +134,18 @@ final class TestServer {
         process.standardError = FileHandle.nullDevice
         try process.run()
         let deadline = ContinuousClock.now + .seconds(20)
-        while !logText.contains("Initialization Sequence Completed") {
+        let logFile = self.log
+        func logText() -> String { (try? String(contentsOf: logFile, encoding: .utf8)) ?? "" }
+        while !logText().contains("Initialization Sequence Completed") {
             guard process.isRunning, ContinuousClock.now < deadline else {
                 process.terminate()
-                throw Failure(log: logText)
+                throw Failure(log: logText())
             }
             usleep(20_000)
+        }
+        do { desk = try signIn.map { try SignInDesk(in: keys.folder, answer: $0) } } catch {
+            process.terminate()
+            throw error
         }
     }
 
@@ -172,5 +186,83 @@ final class TestServer {
         }
         try #require(bound)
         return UInt16(bigEndian: address.sin_port)
+    }
+}
+
+/// Records what each client signs in with, and answers for the server, over the
+/// server's management socket.
+final class SignInDesk: @unchecked Sendable {
+    struct Request: Equatable { let username: String, password: String }
+    enum Answer { case accept, refuse, ask(String), wait }
+
+    /// Short, and relative to the server's folder: a socket's path has 103 bytes
+    /// at most.
+    static let name = "m"
+
+    private let descriptor: Int32
+    private let lock = NSLock()
+    private var received: [Request] = []
+
+    var requests: [Request] { lock.withLock { received } }
+
+    init(in folder: URL, answer: @escaping (Request) -> Answer) throws {
+        let path = Array(folder.appending(path: Self.name).path.utf8)
+        var address = sockaddr_un()
+        try #require(path.count < MemoryLayout.size(ofValue: address.sun_path))
+        address.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path) }
+        descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+        try #require(descriptor >= 0)
+        let isOpen = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0
+            }
+        }
+        try #require(isOpen)
+        let box = Box(answer)
+        Thread.detachNewThread { [self] in serve(box) }
+    }
+
+    private final class Box: @unchecked Sendable {
+        let answer: (Request) -> Answer
+        init(_ answer: @escaping (Request) -> Answer) { self.answer = answer }
+    }
+
+    /// Until the server is gone.
+    private func serve(_ box: Box) {
+        var text = "", client = "", username = "", password = ""
+        var buffer = [UInt8](repeating: 0, count: 4_096)
+        while true {
+            let count = read(descriptor, &buffer, buffer.count)
+            if count < 0, errno == EINTR { continue }
+            guard count > 0 else { break }
+            text += String(decoding: buffer.prefix(count).filter { $0 != 0x0D }, as: UTF8.self)
+            while let end = text.firstIndex(of: "\n") {
+                let line = String(text[..<end])
+                text = String(text[text.index(after: end)...])
+                for start in [">CLIENT:CONNECT,", ">CLIENT:REAUTH,"] where line.hasPrefix(start) {
+                    client = line.dropFirst(start.count).replacingOccurrences(of: ",", with: " ")
+                    (username, password) = ("", "")
+                }
+                if line.hasPrefix(">CLIENT:ENV,username=") { username = String(line.dropFirst(21)) }
+                if line.hasPrefix(">CLIENT:ENV,password=") { password = String(line.dropFirst(21)) }
+                guard line == ">CLIENT:ENV,END", !client.isEmpty else { continue }
+                let request = Request(username: username, password: password)
+                lock.withLock { received.append(request) }
+                switch box.answer(request) {
+                case .accept: say("client-auth-nt \(client)")
+                case .wait: break
+                case .refuse: say("client-deny \(client) \"no\"")
+                case .ask(let question): say("client-deny \(client) \"question\" \"\(question)\"")
+                }
+                client = ""
+            }
+        }
+        close(descriptor)
+    }
+
+    private func say(_ line: String) {
+        let bytes = Array((line + "\n").utf8)
+        _ = write(descriptor, bytes, bytes.count)
     }
 }

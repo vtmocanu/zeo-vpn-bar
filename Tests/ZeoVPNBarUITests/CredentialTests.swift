@@ -216,6 +216,19 @@ struct CredentialTests {
         #expect(!h.model.remembersByDefault(a.id, certificate))
     }
 
+    @Test("a key that did not open offers to replace its passphrase, not the password")
+    func replaceOnlyThePassphrase() async throws {
+        let a = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [a])
+        try await h.saveCredential(UIFixtures.loginSentinel, profileID: a.id, slot: Self.login)
+        try await h.saveCredential(UIFixtures.certificateSentinel, profileID: a.id, slot: FakeEngineAdapter.certificatePassphrase)
+        await h.model.refreshCredentialStates(a.id)
+        h.model.runtimeStates[a.id] = .failed(.keyPassphrase)
+        #expect(h.model.replaceableSlots(a.id) == [FakeEngineAdapter.certificatePassphrase])
+        h.model.runtimeStates[a.id] = .failed(.authenticationRejected)
+        #expect(h.model.replaceableSlots(a.id) == [Self.login, FakeEngineAdapter.certificatePassphrase])
+    }
+
     @Test("a withdrawn Connect does not change the Remember selection of a newer replacement")
     func withdrawnConnectKeepsTheNewerPreset() async throws {
         let a = try UIFixtures.profile(UIFixtures.nameA)

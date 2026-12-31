@@ -12,8 +12,8 @@ extern "C" {
 /* One connection through the OpenVPN library.
  *
  * The library's log lines and event texts never cross this interface: they can
- * hold server text, addresses and account names. Only the fixed codes below and
- * the network settings do. Every callback runs on the thread that called
+ * hold server text, addresses and account names. Only the fixed codes below, the
+ * network settings and the question of a server do. Every callback runs on the thread that called
  * copenvpn_run, and every pointer is valid only during its call. */
 
 /* Why a run ended. */
@@ -37,7 +37,10 @@ enum copenvpn_end {
     COPENVPN_END_HANDSHAKE = 13,
     COPENVPN_END_OTHER = 14,
     /* The server sent other network settings than at the start. */
-    COPENVPN_END_SETTINGS_CHANGED = 15
+    COPENVPN_END_SETTINGS_CHANGED = 15,
+    /* The server wants a password or a code that may not be sent again. */
+    COPENVPN_END_SIGN_IN_AGAIN = 16,
+    COPENVPN_END_KEY_PASSPHRASE = 17
 };
 
 enum copenvpn_state {
@@ -83,6 +86,9 @@ struct copenvpn_callbacks {
      * settings that cannot be used, or COPENVPN_CHANGED. Each packet on the
      * descriptor has the four-byte header of a macOS utun. */
     int (*establish)(void *context);
+    /* Before the run ends with COPENVPN_END_CHALLENGE: what the server asks,
+     * `CRV1:` and what follows. It stands for the password, so it is a secret. */
+    void (*question)(void *context, const char *bytes, size_t count);
 };
 
 struct copenvpn_bytes {
@@ -94,7 +100,13 @@ struct copenvpn_options {
     struct copenvpn_bytes configuration;
     struct copenvpn_bytes username;
     struct copenvpn_bytes password;
+    /* A one-time code. The configuration then has auth-nocache, so that the
+     * library sends it once: when the server asks again and has given no token,
+     * the run ends with COPENVPN_END_SIGN_IN_AGAIN. */
     struct copenvpn_bytes response;
+    /* What `question` gave in an earlier run. `response` is then the answer to
+     * it, `password` is not used, and auth-nocache is needed as well. */
+    struct copenvpn_bytes question;
     struct copenvpn_bytes key_passphrase;
     /* AES-CBC, for this connection only. BF-CBC and DES cannot be allowed. */
     bool allow_cbc;

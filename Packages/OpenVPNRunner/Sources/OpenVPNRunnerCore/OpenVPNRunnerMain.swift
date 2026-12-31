@@ -78,7 +78,16 @@ public enum OpenVPNRunnerMain {
             tunnel: tunnel, onEvent: voice.say) else { return .other }
         brake.attach(connection)
         defer { brake.detach() }
-        return connection.run(request)
+        let end = connection.run(request)
+        // Later than at the start of a connection it is a new sign-in, and the
+        // app may not have seen that there was a connection.
+        if end == .challenge, voice.wasUp { return .signInNeeded }
+        // Before the helper hears of the end: the app reads it then. When this
+        // fails, the app says that it cannot show the question.
+        if end == .challenge, let question = connection.takeQuestion() {
+            try? OpenVPNChannel.leave(question: question, on: channel, until: .now + .seconds(5))
+        }
+        return end
     }
 }
 
@@ -189,6 +198,8 @@ final class Voice {
     private var metadata: EngineNetworkMetadata?
     private var noted: Set<OpenVPNNote> = []
 
+    var wasUp: Bool { phase != .comingUp }
+
     init(socket: Int32, brake: Brake) {
         self.socket = socket
         self.brake = brake
@@ -251,10 +262,10 @@ extension OpenVPNConnectionEnd {
         switch self {
         case .serverCertificate: .pinMismatch
         case .unreachable, .noAnswer: .gatewayUnreachable
-        case .clientCertificate, .signInRejected, .challenge: .sessionRejected
+        case .clientCertificate, .signInRejected, .signInNeeded, .challenge: .sessionRejected
         case .invalidNetworkSettings: .invalidMetadata
         case .settingsChanged: .ipChangedOnReconnect
-        case .stopped, .invalidConfiguration, .noCommonCipher, .compression, .serverTooOld, .endedByServer, .handshake, .other: .engineExited
+        case .stopped, .invalidConfiguration, .keyPassphrase, .noCommonCipher, .compression, .serverTooOld, .endedByServer, .handshake, .other: .engineExited
         }
     }
 
@@ -267,6 +278,8 @@ extension OpenVPNConnectionEnd {
         case .serverCertificate: .serverCertificate
         case .clientCertificate: .clientCertificate
         case .signInRejected: .signInRejected
+        case .signInNeeded: .signInNeeded
+        case .keyPassphrase: .keyPassphrase
         case .challenge: .challenge
         case .noCommonCipher: .noCommonCipher
         case .compression: .serverCompression
@@ -287,6 +300,13 @@ extension OpenVPNStart {
         self.init(address: address, port: server.endpoint.port, transport: server.transport, trust: settings.trust)
         clientCertificate = settings.clientCertificate
         clientKey = try message.clientKey.copied()
+        clientKeyPassphrase = try message.keyPassphrase.copied()
+        if settings.asksForPassword { username = settings.username?.rawValue }
+        password = try message.password.copied()
+        code = try message.code.copied()
+        question = try message.question.copied()
+        // The library takes other texts for a cookie, too.
+        if let cookie = try message.question.copied(), OpenVPNQuestion(cookie) == nil { throw OpenVPNConfigurationError.signIn }
         controlKeyKind = settings.controlKeyKind
         controlKey = try message.controlKey.copied()
         cipher = settings.cipher

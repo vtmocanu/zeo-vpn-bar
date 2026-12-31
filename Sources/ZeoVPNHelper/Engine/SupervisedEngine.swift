@@ -54,6 +54,7 @@ final class SupervisedEngine: @unchecked Sendable {
 
     private let lock = NSLock()
     private var stage = Stage.preparing
+    private var cleanupComplete = false
     private var stopRequested = false
     /// The first decided outcome wins; `.some(nil)` is a requested stop.
     private var decided: EngineExitReason??
@@ -295,7 +296,8 @@ final class SupervisedEngine: @unchecked Sendable {
                 metadata: state == .starting ? nil : sentMetadata,
                 exitReason: reason,
                 diagnostics: diagnostics,
-                diagnosticsAppended: diagnosticsAppended
+                diagnosticsAppended: diagnosticsAppended,
+                cleanupComplete: state == .exited && cleanupComplete
             )
         }
     }
@@ -592,9 +594,12 @@ final class SupervisedEngine: @unchecked Sendable {
         }
     }
 
-    func markExited() {
+    /// `cleanupComplete`: proven, for an OpenVPN engine, that nothing of it is
+    /// left.
+    func markExited(cleanupComplete: Bool = false) {
         lock.withLock {
             if decided == nil { decided = .some(.engineCrashed) }
+            self.cleanupComplete = cleanupComplete
             stage = .exited
         }
     }

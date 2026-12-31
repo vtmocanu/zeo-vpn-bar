@@ -279,7 +279,8 @@ final class EngineSupervisor: @unchecked Sendable {
                       let withReport = try? EngineStatusResult(engineState: status.engineState, interfaceName: status.interfaceName,
                                                                metadata: status.metadata, exitReason: status.exitReason,
                                                                diagnostics: status.diagnostics,
-                                                               diagnosticsAppended: status.diagnosticsAppended, network: report)
+                                                               diagnosticsAppended: status.diagnosticsAppended, network: report,
+                                                               cleanupComplete: status.cleanupComplete)
                 else { return .success(status) }
                 return .success(withReport)
             }
@@ -1616,12 +1617,15 @@ final class EngineSupervisor: @unchecked Sendable {
                                      reaped: !engine.hasUnreapedChild, swept: swept, ledger: ledger)
                 && ledger.clearEngine(leaseID: engine.leaseID, attemptID: engine.attemptID, quarantining: swept ? nil : reservation.uid)
         }
+        // `cleared` alone proves this only in route-slice builds.
+        var isProven = engine.openVPN != nil && cleared && swept && !engine.hasUnreapedChild
+        if isProven, let reservation = engine.currentReservation { isProven = interfaceAbsent(unit: reservation.interfaceUnit) }
         if cleared { releaseRouteSliceEngine(leaseID: engine.leaseID, attemptID: engine.attemptID) }
         // Still journaled: the generation stays parked until the record is cleared.
         if cleared, let parked = lock.withLock({ parkedGenerations.removeValue(forKey: engine.leaseID) }) {
             environment.releaseStagedRunner(at: parked)
         }
-        engine.markExited()
+        engine.markExited(cleanupComplete: isProven)
     }
 
     private func releaseRouteSliceEngine(leaseID: LeaseID, attemptID: AttemptID) {

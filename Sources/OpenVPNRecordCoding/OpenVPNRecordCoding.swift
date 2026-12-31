@@ -36,6 +36,7 @@ public enum OpenVPNRecordCoding {
         var controlKey: String?
         var controlKeyDirection: UInt8?
         var asksForPassword: Bool
+        var username: String?
         var forgetsPassword: Bool
         var challenge: Challenge?
         var cipher: String
@@ -81,7 +82,7 @@ public enum OpenVPNRecordCoding {
             servers: settings.servers.map { Server(host: $0.endpoint.host, port: Int($0.endpoint.port), transport: $0.transport.rawValue) },
             shufflesServers: settings.shufflesServers, trust: trust, clientCertificate: settings.clientCertificate,
             clientKeyNeedsPassphrase: record.clientKeyNeedsPassphrase, controlKey: controlKey, controlKeyDirection: direction,
-            asksForPassword: settings.asksForPassword, forgetsPassword: settings.forgetsPassword,
+            asksForPassword: settings.asksForPassword, username: settings.username?.rawValue, forgetsPassword: settings.forgetsPassword,
             challenge: settings.challenge.map { Challenge(question: $0.question, showsAnswer: $0.showsAnswer) },
             cipher: settings.cipher.rawValue, cbc: settings.cbc.rawValue, digest: settings.digest.rawValue,
             requiresTLS13: settings.requiresTLS13, compression: settings.compression?.rawValue,
@@ -132,6 +133,7 @@ public enum OpenVPNRecordCoding {
               root.challenge.map({ (1...OpenVPNSettings.Challenge.maximumBytes).contains($0.question.utf8.count) }) ?? true,
               let cipher = OpenVPN.Cipher(rawValue: root.cipher), let cbc = OpenVPNSettings.CBCUse(rawValue: root.cbc),
               cipher.isCBC == (cbc != .never), let digest = OpenVPN.Digest(rawValue: root.digest),
+              let username = optional(root.username, VPNUsername.init),
               let compression = optional(root.compression, OpenVPN.Compression.init),
               root.tunnelMTU.map(EngineNetworkMetadata.mtuRange.contains) ?? true,
               let mssfix = segmentLimit(root),
@@ -153,6 +155,7 @@ public enum OpenVPNRecordCoding {
         settings.shufflesServers = root.shufflesServers
         settings.clientCertificate = root.clientCertificate
         settings.asksForPassword = root.asksForPassword
+        settings.username = username
         settings.forgetsPassword = root.forgetsPassword
         settings.challenge = root.challenge.map { .init(question: $0.question, showsAnswer: $0.showsAnswer) }
         (settings.cipher, settings.cbc, settings.digest) = (cipher, cbc, digest)

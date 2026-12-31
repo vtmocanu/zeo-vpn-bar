@@ -27,13 +27,13 @@ struct PopoverDisplayTests {
         .cleanupFailed, .credentialStoreFailure(status: -25_308), .pinMismatch, .samlRequired, .unsupportedForm,
         .gatewayUnreachable, .gatewayRouteUnusable, .stoppedPassingData, .runnerUntrusted, .interfaceUnavailable, .identityUnavailable,
         .identityFileFailed, .launchFailed, .engineCrashed, .engineExited, .helperStopped, .invalidMetadata,
-        .ipChangedOnReconnect, .sessionRejected, .invalidAuthResult, .importUnusable, .keychainLocked, .helperTooOld,
+        .ipChangedOnReconnect, .sessionRejected, .invalidAuthResult, .importUnusable, .keychainLocked, .keyPassphrase, .helperTooOld,
         .serverCertificate, .clientCertificate, .noCommonCipher, .serverTooOld, .serverCompression, .serverNotAnswering,
     ]
 
     static let reasons: [ConnectUnavailableReason] = [
         .storeUnavailable, .helperNotReady, .cleanupRecordsNeedRecovery, .deletionPending, .busy,
-        .profileIncomplete, .checkingSettings, .settingsUnavailable, .profileSaveBusy,
+        .profileIncomplete, .importIncomplete, .checkingSettings, .settingsUnavailable, .profileSaveBusy,
     ]
 
     static func details(

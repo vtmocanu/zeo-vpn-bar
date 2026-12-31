@@ -1,13 +1,14 @@
 import COpenVPN
 import Darwin
 import Foundation
+import OpenVPNChannel
 import VPNCore
 
 public enum OpenVPNConnectionEnd: Equatable, Sendable {
     case stopped, invalidConfiguration, unreachable
     /// Nothing came back. A wrong TLS key looks the same from here.
     case noAnswer
-    case serverCertificate, clientCertificate, signInRejected, challenge, noCommonCipher, compression
+    case serverCertificate, clientCertificate, signInRejected, signInNeeded, keyPassphrase, challenge, noCommonCipher, compression
     case serverTooOld, invalidNetworkSettings, settingsChanged, endedByServer, handshake, other
 
     init(_ end: copenvpn_end) {
@@ -19,6 +20,8 @@ public enum OpenVPNConnectionEnd: Equatable, Sendable {
         case COPENVPN_END_SERVER_CERTIFICATE: .serverCertificate
         case COPENVPN_END_CLIENT_CERTIFICATE: .clientCertificate
         case COPENVPN_END_SIGN_IN: .signInRejected
+        case COPENVPN_END_SIGN_IN_AGAIN: .signInNeeded
+        case COPENVPN_END_KEY_PASSPHRASE: .keyPassphrase
         case COPENVPN_END_CHALLENGE: .challenge
         case COPENVPN_END_CIPHER: .noCommonCipher
         case COPENVPN_END_COMPRESSION: .compression
@@ -62,6 +65,7 @@ public final class OpenVPNConnection: @unchecked Sendable {
     private var protection: OpenVPNProtection?
     private var accepted: OpenVPNNetworkReport?
     private var announced: OpenVPNProtection?
+    private var question: SecretBytes?
 
     private struct Limits {
         let gateway: IPAddressLiteral
@@ -88,6 +92,9 @@ public final class OpenVPNConnection: @unchecked Sendable {
 
     public func stop() { copenvpn_stop(session) }
 
+    /// What the server asked, once, after `run` has returned `.challenge`.
+    public func takeQuestion() -> SecretBytes? { question.take() }
+
     public func run(_ request: consuming OpenVPNStart) -> OpenVPNConnectionEnd {
         guard request.address == start.gateway, request.allowsCBC == start.allowsCBC,
               (request.compression?.needsConsent == true) == start.allowsCompression,
@@ -98,18 +105,24 @@ public final class OpenVPNConnection: @unchecked Sendable {
         let end = configuration.withUnsafeBytes { configuration in
             username.withUTF8 { username in
                 request.password.withOptionalBytes { password in
-                    request.clientKeyPassphrase.withOptionalBytes { passphrase in
-                        var options = copenvpn_options()
-                        options.configuration = Self.view(configuration)
-                        options.username = Self.view(UnsafeRawBufferPointer(username))
-                        options.password = Self.view(password)
-                        options.key_passphrase = Self.view(passphrase)
-                        options.allow_cbc = start.allowsCBC
-                        options.allow_compression = start.allowsCompression
-                        options.connect_timeout_seconds = timeouts.0
-                        options.reconnect_timeout_seconds = timeouts.1
-                        // The library holds only a plain pointer to this object.
-                        return withExtendedLifetime(self) { copenvpn_run(session, &options) }
+                    request.code.withOptionalBytes { code in
+                        request.question.withOptionalBytes { question in
+                            request.clientKeyPassphrase.withOptionalBytes { passphrase in
+                                var options = copenvpn_options()
+                                options.configuration = Self.view(configuration)
+                                options.username = Self.view(UnsafeRawBufferPointer(username))
+                                options.password = Self.view(password)
+                                options.response = Self.view(code)
+                                options.question = Self.view(question)
+                                options.key_passphrase = Self.view(passphrase)
+                                options.allow_cbc = start.allowsCBC
+                                options.allow_compression = start.allowsCompression
+                                options.connect_timeout_seconds = timeouts.0
+                                options.reconnect_timeout_seconds = timeouts.1
+                                // The library holds only a plain pointer to this object.
+                                return withExtendedLifetime(self) { copenvpn_run(session, &options) }
+                            }
+                        }
                     }
                 }
             }
@@ -175,7 +188,10 @@ public final class OpenVPNConnection: @unchecked Sendable {
             OpenVPNConnection.at(context).accept(
                 cipher: String(cString: cipher!), digest: String(cString: digest!), compression: String(cString: compression!))
         },
-        establish: { context in OpenVPNConnection.at(context).establish() }
+        establish: { context in OpenVPNConnection.at(context).establish() },
+        question: { context, bytes, count in
+            OpenVPNConnection.at(context).keep(question: UnsafeRawBufferPointer(start: bytes, count: count))
+        }
     ) }
 
     /// The push limits should have refused all of this before. Looked at once
@@ -205,6 +221,14 @@ public final class OpenVPNConnection: @unchecked Sendable {
             cipher: cipher, digest: digest, compression: compression,
             allowsCBC: start.allowsCBC, allowsCompression: start.allowsCompression)
         return protection != nil
+    }
+
+    /// One that is too long is not kept, and the app then has none to show.
+    private func keep(question bytes: UnsafeRawBufferPointer) {
+        guard (1...OpenVPNQuestion.maximumBytes).contains(bytes.count),
+              var copy = try? SecretBytesBuilder(capacity: bytes.count),
+              (try? copy.append(contentsOf: bytes)) != nil else { return }
+        question = copy.finish()
     }
 
     /// The settings of a connection are fixed when it is first established. If

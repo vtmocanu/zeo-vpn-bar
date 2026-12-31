@@ -38,8 +38,8 @@ struct FatalEvent {
 // The library's fatal events that have a meaning of their own here.
 constexpr FatalEvent fatal_events[] = {
     {"AUTH_FAILED", COPENVPN_END_SIGN_IN},
-    {"SESSION_EXPIRED", COPENVPN_END_SIGN_IN},
-    {"NEED_CREDS", COPENVPN_END_SIGN_IN},
+    {"SESSION_EXPIRED", COPENVPN_END_SIGN_IN_AGAIN},
+    {"NEED_CREDS", COPENVPN_END_SIGN_IN_AGAIN},
     {"DYNAMIC_CHALLENGE", COPENVPN_END_CHALLENGE},
     {"CERT_VERIFY_FAIL", COPENVPN_END_SERVER_CERTIFICATE},
     {"SSL_CA_MD_TOO_WEAK", COPENVPN_END_SERVER_CERTIFICATE},
@@ -91,9 +91,18 @@ class Session final : public ClientAPI::OpenVPNClient {
         credentials.username = text(options.username);
         credentials.password = text(options.password);
         credentials.response = text(options.response);
+        if (options.question.count > 0) {
+            // The library sends the answer in the place of a password, and
+            // would send it again until it has a token. It stops before a
+            // second time only if it had a password and has forgotten it. This
+            // one is never sent.
+            credentials.dynamicChallengeCookie = text(options.question);
+            credentials.password = "unused";
+        }
         const ClientAPI::Status provided = provide_creds(credentials);
         wipe(credentials.password);
         wipe(credentials.response);
+        wipe(credentials.dynamicChallengeCookie);
         if (provided.error) return stopped_or(COPENVPN_END_INVALID_CONFIGURATION);
 
         if (stop_requested_) return COPENVPN_END_STOPPED;
@@ -101,6 +110,10 @@ class Session final : public ClientAPI::OpenVPNClient {
         const ClientAPI::Status status = connect();
         if (ended_) return end_;
         if (stop_requested_) return COPENVPN_END_STOPPED;
+        if (status.error && options.key_passphrase.count > 0
+            && status.message.find("PKey::parse_pem") != std::string::npos) {
+            return COPENVPN_END_KEY_PASSPHRASE;
+        }
         // OpenSSL does not load an own certificate that is below its level.
         if (status.error && status.message.find("SSL_CTX_use_certificate failed") != std::string::npos) {
             return COPENVPN_END_CLIENT_CERTIFICATE;
@@ -170,7 +183,11 @@ class Session final : public ClientAPI::OpenVPNClient {
             transport_failed_ = true;
         } else if (event.fatal) {
             for (const auto &known : fatal_events) {
-                if (event.name == known.name) return end_with(known.end);
+                if (event.name != known.name) continue;
+                if (known.end == COPENVPN_END_CHALLENGE && !ended_) {
+                    callbacks_.question(callbacks_.context, event.info.data(), event.info.size());
+                }
+                return end_with(known.end);
             }
             end_with(COPENVPN_END_OTHER);
         }

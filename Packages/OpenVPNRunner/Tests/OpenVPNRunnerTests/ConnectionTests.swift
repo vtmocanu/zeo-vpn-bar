@@ -6,7 +6,7 @@ import VPNCore
 @testable import OpenVPNRunnerCore
 
 /// One connection on a thread of its own, with a socket pair as its tunnel.
-private final class Client: @unchecked Sendable {
+final class Client: @unchecked Sendable {
     let connection: OpenVPNConnection
     /// The test's end of the tunnel. Packets have the four-byte utun header.
     let tunnel: Int32

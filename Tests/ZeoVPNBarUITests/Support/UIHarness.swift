@@ -154,6 +154,7 @@ struct UIHarness {
     static func make(
         profiles: [VPNProfile] = [],
         policy: CredentialPersistencePolicy = .allowed,
+        engine: FakeEngineAdapter? = nil,
         helperObservation: HelperObservation = FixedHelperStatusSource.ready,
         beforeLoad: ((URL) async throws -> Void)? = nil,
         openVPN: Bool = false,
@@ -173,7 +174,7 @@ struct UIHarness {
             base: base,
             backend: backend,
             helper: ScriptedHelperLeaseService(),
-            engine: FakeEngineAdapter(policy: policy),
+            engine: engine ?? FakeEngineAdapter(policy: policy),
             status: FixedHelperStatusSource(helperObservation),
             openVPN: openVPN,
             lookAtServerKey: lookAtServerKey,

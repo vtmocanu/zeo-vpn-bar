@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import OpenVPNChannel
+import VPNCore
 
 /// The app's end of the private channel to one runner. As long as it is open,
 /// the runner knows that the app wants the connection.
@@ -20,6 +21,15 @@ final class RunnerChannel: @unchecked Sendable {
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0 else { return nil }
         // No program that the app starts may hold the channel open.
         guard ends.allSatisfy({ fcntl($0, F_SETFD, FD_CLOEXEC) == 0 }) else {
+            for end in ends { close(end) }
+            return nil
+        }
+        // Room for a question of the server, so that a runner can leave it and
+        // end though nobody reads yet.
+        var room = Int32(4 * OpenVPNQuestion.maximumBytes)
+        guard ends.allSatisfy({ end in
+            [SO_SNDBUF, SO_RCVBUF].allSatisfy { setsockopt(end, SOL_SOCKET, $0, &room, socklen_t(MemoryLayout<Int32>.size)) == 0 }
+        }) else {
             for end in ends { close(end) }
             return nil
         }
@@ -50,6 +60,44 @@ final class RunnerChannel: @unchecked Sendable {
             }
         }
     }
+}
+
+extension RunnerChannel {
+    /// What a runner that has ended left here. Nil when there is nothing that
+    /// can be asked.
+    func question(within limit: Duration) async -> QuestionHolder? {
+        await withCheckedContinuation { continuation in
+            Thread.detachNewThread { [self] in continuation.resume(returning: readQuestion(until: .now + limit)) }
+        }
+    }
+
+    private func readQuestion(until deadline: ContinuousClock.Instant) -> QuestionHolder? {
+        guard let cookie = try? OpenVPNChannel.receiveQuestion(from: descriptor, until: deadline) else { return nil }
+        guard let question = OpenVPNQuestion(cookie) else { return nil }
+        return QuestionHolder(question)
+    }
+}
+
+/// Carries a server's question out of the thread that reads it.
+final class QuestionHolder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var question: OpenVPNQuestion?
+
+    init(_ question: consuming OpenVPNQuestion) { self.question = consume question }
+
+    /// Once.
+    func take() -> OpenVPNQuestion? {
+        lock.lock()
+        defer { lock.unlock() }
+        return question.take()
+    }
+}
+
+/// Keeps one secret between two starts of an attempt.
+final class SecretHolder: Sendable {
+    let secret: SecretBytes
+
+    init(_ secret: consuming SecretBytes) { self.secret = secret }
 }
 
 /// Carries the move-only start into the thread that sends it. The keys are

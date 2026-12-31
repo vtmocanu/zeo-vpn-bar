@@ -67,6 +67,20 @@ struct ExpectedSettingsTests {
         if change != .deleted { #expect(await h.coordinator.state(of: checked.id) == .disconnected) }
     }
 
+    /// The check found the engine's settings, and right after it they are gone.
+    @Test(.timeLimit(.minutes(1)))
+    func settingsThatAreGoneAfterTheCheckMakeNoAttempt() async throws {
+        let profile = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
+        let h = try await RuntimeHarness.make(profiles: [profile])
+        try await h.saveCredential(RuntimeFixtures.secretA, profileID: profile.id, slot: login)
+        let operationsBefore = h.backend.operations
+        h.adapter.loseSignIn()
+        await #expect(throws: RuntimeError.profileIncomplete) { try await h.coordinator.connect(profileID: profile.id) }
+        #expect(h.backend.operations == operationsBefore)
+        #expect(h.helper.calls.isEmpty && h.adapter.sessions.isEmpty)
+        #expect(await h.coordinator.state(of: profile.id) == .disconnected)
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func anotherNameIsStillTheExpectedVersion() async throws {
         let approved = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)

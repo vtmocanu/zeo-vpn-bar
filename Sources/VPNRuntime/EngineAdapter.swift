@@ -28,6 +28,8 @@ public enum EngineFailureReason: String, CaseIterable, Sendable {
     /// By the app only: the Keychain is locked, so a key of an import cannot
     /// be read now.
     case keychainLocked
+    /// The passphrase does not open the private key. No server has seen it.
+    case keyPassphrase
     /// By the app only: the installed helper does not know this engine.
     case helperTooOld
 
@@ -139,6 +141,18 @@ public enum EngineProfileReadiness: Equatable, Sendable {
     case incomplete
 }
 
+/// What an attempt signs in with: the values it needs, and what a saved value
+/// must have been saved for.
+public struct EngineSignIn: Equatable, Sendable {
+    public let slots: [CredentialSlotDescriptor]
+    public let binding: CredentialBinding
+
+    public init(slots: [CredentialSlotDescriptor], binding: CredentialBinding) {
+        self.slots = slots
+        self.binding = binding
+    }
+}
+
 /// One engine event, tagged with the attempt that produced it. The runtime
 /// consumes only its own session's stream and still ignores any event whose
 /// attempt is not current.
@@ -200,8 +214,14 @@ extension EngineSession {
 public protocol EngineAdapter: Sendable {
     var backend: VPNBackend { get }
 
-    /// The runtime-only slots this engine needs for `profile`.
+    /// The slots that the profile alone tells. Ask ``signIn(for:)`` instead,
+    /// which an engine with settings of its own answers from them.
     func credentialSlots(for profile: VPNProfile) -> [CredentialSlotDescriptor]
+
+    /// What an attempt for `profile` signs in with. It may read files, but no
+    /// credential. Nil when settings that the engine keeps for itself are
+    /// missing or do not belong to the profile: then there is no attempt.
+    func signIn(for profile: VPNProfile) async -> EngineSignIn?
 
     /// Whether `profile` is complete enough to connect. Connect refuses an
     /// incomplete profile before any credential or helper call. It may read
@@ -212,6 +232,13 @@ public protocol EngineAdapter: Sendable {
     /// the attempt's helper lease; after the lease is released every call on it
     /// answers lease-released without any I/O.
     func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession
+}
+
+extension EngineAdapter {
+    /// For engines whose settings are all in the profile.
+    public func signIn(for profile: VPNProfile) async -> EngineSignIn? {
+        EngineSignIn(slots: credentialSlots(for: profile), binding: CredentialBinding(profile: profile))
+    }
 }
 
 /// Whether a profile's backend has an installed adapter.

@@ -40,6 +40,9 @@ final class OpenVPNImportModel: Identifiable {
     /// What the window says after the import was saved.
     private(set) var endNote = savedNote
     var name = ""
+    /// For a server that asks for one. It can also be entered later.
+    var username = ""
+    private(set) var asksForUsername = false
     /// The profile that gets a new import, or nil for a new profile.
     let replacing: ProfileID?
 
@@ -75,10 +78,16 @@ final class OpenVPNImportModel: Identifiable {
     }
 
     var canSave: Bool {
-        guard case .review = stage, !isSaving else { return false }
+        guard case .review = stage, !isSaving, !usernameIsWrong else { return false }
         return replacing != nil || (try? VPNProfile(
             displayName: name, backend: .openVPN, endpoints: [VPNEndpoint(host: "vpn.example.com", port: 1)])) != nil
     }
+
+    /// Too long, or with characters that no field shows.
+    var usernameIsWrong: Bool { asksForUsername && !username.isEmpty && VPNUsername(rawValue: username) == nil }
+
+    /// The field was emptied. The profile then keeps the name that it has.
+    var keepsUsername: Bool { asksForUsername && username.isEmpty && replacing.flatMap(app.openVPNUsername) != nil }
 
     func open(_ url: URL) async {
         do {
@@ -162,6 +171,8 @@ final class OpenVPNImportModel: Identifiable {
                 certificate: ClientIdentityDetails(name: result.certificate?.name, expires: result.certificate?.expires),
                 needsPassphrase: result.clientKeyNeedsPassphrase, now: app.certificateDate(), calendar: app.certificateCalendar()))
             if result.settings.clientCertificate != nil || result.settings.controlKeyKind != nil { endNote = Self.keyNote }
+            asksForUsername = result.settings.asksForPassword
+            if username.isEmpty, let replacing { username = app.openVPNUsername(replacing) ?? "" }
             imported = consume result
         } catch { refuse(error) }
     }
@@ -178,10 +189,10 @@ final class OpenVPNImportModel: Identifiable {
         do {
             let id: ProfileID
             if let replacing {
-                try await openVPN.replace(replacing, with: result)
+                try await openVPN.replace(replacing, with: result, username: VPNUsername(rawValue: username))
                 id = replacing
             } else {
-                id = try await openVPN.add(result, name: name).id
+                id = try await openVPN.add(result, name: name, username: VPNUsername(rawValue: username)).id
             }
             stage = .saved(id)
         } catch OpenVPNProfiles.Failure.unknown {

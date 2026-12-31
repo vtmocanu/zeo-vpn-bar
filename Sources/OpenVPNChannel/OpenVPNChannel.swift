@@ -25,7 +25,7 @@ public enum OpenVPNChannelError: Error, Equatable, Sendable {
 /// The descriptor stays the caller's, who closes it after any error.
 public enum OpenVPNChannel {
     /// Of the greeting and of the start.
-    static let version: UInt32 = 1
+    static let version: UInt32 = 2
 
     // MARK: The app's half
 
@@ -43,11 +43,29 @@ public enum OpenVPNChannel {
         guard isCurrent() else { throw .notCurrent }
 
         let header = OpenVPNStartHeader(
-            record: record.count, clientKey: message.clientKey.byteCount(), controlKey: message.controlKey.byteCount())
+            record: record.count, clientKey: message.clientKey.byteCount(), controlKey: message.controlKey.byteCount(),
+            password: message.password.byteCount(), code: message.code.byteCount(), keyPassphrase: message.keyPassphrase.byteCount(),
+            question: message.question.byteCount())
         try send(header.bytes, to: descriptor, within: limit)
         try send(Array(record), to: descriptor, within: limit)
         try send(message.clientKey, to: descriptor, within: limit)
         try send(message.controlKey, to: descriptor, within: limit)
+        try send(message.password, to: descriptor, within: limit)
+        try send(message.code, to: descriptor, within: limit)
+        try send(message.keyPassphrase, to: descriptor, within: limit)
+        try send(message.question, to: descriptor, within: limit)
+    }
+
+    /// The cookie of the question that a runner has left before it ended.
+    /// Throws `closed` when there is none.
+    public static func receiveQuestion(
+        from descriptor: Int32, until deadline: ContinuousClock.Instant
+    ) throws(OpenVPNChannelError) -> SecretBytes {
+        let limit = Limit(deadline: deadline)
+        let count = try receive(4, from: descriptor, within: limit).reduce(0) { $0 << 8 | Int($1) }
+        guard count <= OpenVPNQuestion.maximumBytes else { throw .tooLarge }
+        guard let cookie = try receiveSecret(count, from: descriptor, within: limit) else { throw .malformed }
+        return cookie
     }
 
     // MARK: The runner's half
@@ -58,6 +76,21 @@ public enum OpenVPNChannel {
         let limit = Limit(deadline: deadline)
         var failure: OpenVPNChannelError?
         greeting.write { bytes in
+            do throws(OpenVPNChannelError) { try send(bytes, to: descriptor, within: limit) } catch { failure = error }
+        }
+        if let failure { throw failure }
+    }
+
+    /// Leaves the server's question for the app, which reads it when the helper
+    /// says that this runner has ended. The helper never gets it.
+    public static func leave(
+        question cookie: borrowing SecretBytes, on descriptor: Int32, until deadline: ContinuousClock.Instant
+    ) throws(OpenVPNChannelError) {
+        guard (1...OpenVPNQuestion.maximumBytes).contains(cookie.count) else { throw .notSendable }
+        let limit = Limit(deadline: deadline)
+        try send(UInt32(cookie.count).bytes, to: descriptor, within: limit)
+        var failure: OpenVPNChannelError?
+        cookie.withUnsafeBytes { bytes in
             do throws(OpenVPNChannelError) { try send(bytes, to: descriptor, within: limit) } catch { failure = error }
         }
         if let failure { throw failure }
@@ -86,9 +119,15 @@ public enum OpenVPNChannel {
         guard case .ready(let record) = OpenVPNRecordCoding.decode(data) else { throw .malformed }
         let clientKey = try receiveSecret(header.clientKey, from: descriptor, within: limit)
         let controlKey = try receiveSecret(header.controlKey, from: descriptor, within: limit)
+        let password = try receiveSecret(header.password, from: descriptor, within: limit)
+        let code = try receiveSecret(header.code, from: descriptor, within: limit)
+        let keyPassphrase = try receiveSecret(header.keyPassphrase, from: descriptor, within: limit)
+        let question = try receiveSecret(header.question, from: descriptor, within: limit)
         let message: OpenVPNStartMessage
         do {
-            message = try OpenVPNStartMessage(record, clientKey: clientKey, controlKey: controlKey)
+            message = try OpenVPNStartMessage(
+                record, clientKey: clientKey, controlKey: controlKey, password: password, code: code, keyPassphrase: keyPassphrase,
+                question: question)
         } catch { throw .malformed }
         // A start that is complete too late is none.
         _ = try limit.milliseconds()

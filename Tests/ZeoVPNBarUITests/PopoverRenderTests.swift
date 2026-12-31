@@ -104,7 +104,7 @@ struct PopoverRenderTests {
             let session = PromptSession(surface: .popover) {}
             session.show(.credentials(ProfileID(), AttemptID()))
             if refused { session.refuse(slots[0].id, .secretTooLong) }
-            let view = PopoverPromptView(name: "Staging", slots: slots, explanations: explanations, serverChanged: explanations.values.contains { $0.hasPrefix("The server") }, remembered: [], session: session,
+            let view = PopoverPromptView(name: "Staging", slots: slots, explanations: explanations, changeWarning: explanations.values.contains { $0.hasPrefix("The server") } ? PopoverPromptView.serverChangedText : nil, remembered: [], session: session,
                                          promptKey: try #require(session.key),
                                          submit: { _, _ in }, cancel: {}, back: {})
                 .frame(width: PopoverContentView.width)

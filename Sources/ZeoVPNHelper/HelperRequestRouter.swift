@@ -337,7 +337,8 @@ public final class HelperRequestRouter: @unchecked Sendable {
         switch answer {
         case .success(let result):
             return success(frame, operation: .engineStatus, version: negotiatedVersion,
-                           result: PayloadEncoders.engineStatusResultPayload(result, routeSlice: routeSliceSession))
+                           result: PayloadEncoders.engineStatusResultPayload(
+                               result, routeSlice: routeSliceSession, openVPN: PrivilegedIPCWireContract.hasOpenVPN(negotiatedVersion)))
         case .failure(let code):
             return failure(frame, operation: .engineStatus, version: negotiatedVersion, code: code)
         }

@@ -57,6 +57,7 @@ public enum RuntimeFailureCause: Equatable, Sendable {
     case invalidAuthResult
     case importUnusable
     case keychainLocked
+    case keyPassphrase
     case helperTooOld
     case serverCertificate
     case clientCertificate
@@ -92,6 +93,7 @@ public enum RuntimeFailureCause: Equatable, Sendable {
         case .invalidAuthResult: self = .invalidAuthResult
         case .importUnusable: self = .importUnusable
         case .keychainLocked: self = .keychainLocked
+        case .keyPassphrase: self = .keyPassphrase
         case .helperTooOld: self = .helperTooOld
         case .serverCertificate: self = .serverCertificate
         case .clientCertificate: self = .clientCertificate

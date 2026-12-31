@@ -3,6 +3,7 @@ import CredentialStoreTestSupport
 import Darwin
 import Foundation
 import OpenVPNChannel
+import os
 import PrivilegedIPC
 import ProfileStore
 import TestFolders
@@ -17,6 +18,7 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
     static let number = [UInt8](repeating: 9, count: 32)
 
     struct Start {
+        let attempt: AttemptID
         let server: VPNEndpoint, transport: OpenVPN.Transport, address: IPAddressLiteral, trust: OpenVPNTrustDigest
         let channel: Int32
     }
@@ -40,7 +42,7 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
         _ request: consuming EngineStartOpenVPNRequest, channel: FileHandle
     ) async -> EngineCallOutcome<EngineStartOpenVPNResult> {
         let start = Start(
-            server: request.server, transport: request.transport, address: request.gatewayAddress, trust: request.trustDigest,
+            attempt: request.attemptID, server: request.server, transport: request.transport, address: request.gatewayAddress, trust: request.trustDigest,
             channel: dup(channel.fileDescriptor))
         let failure = lock.withLock {
             _starts.append(start)
@@ -60,11 +62,13 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
     }
 
     static func status(
-        _ state: EngineState, reason: EngineExitReason? = nil, metadata: EngineNetworkMetadata? = nil
+        _ state: EngineState, reason: EngineExitReason? = nil, metadata: EngineNetworkMetadata? = nil, note: OpenVPNNote? = nil,
+        cleanupComplete: Bool = false
     ) -> EngineStatusResult {
         try! EngineStatusResult(
             engineState: state, interfaceName: metadata == nil ? nil : TunnelInterfaceName(rawValue: "utun256"), metadata: metadata,
-            exitReason: reason, diagnostics: [])
+            exitReason: reason, diagnostics: note.flatMap { EngineDiagnosticLine(rawValue: $0.rawValue) }.map { [$0] } ?? [],
+            cleanupComplete: cleanupComplete)
     }
 }
 
@@ -126,7 +130,15 @@ private struct World {
         listener = Task { [session, heard] in for await event in session.events { heard.add(event.kind) } }
     }
 
-    func start() async { await session.start(credentials: AttemptCredentials(box: AttemptSecrets())) }
+    /// `binding` is the one of the profile's import unless the test says so.
+    func start(
+        _ binding: CredentialBinding? = nil, entered: [CredentialSlotID: String] = [:], box: AttemptSecrets = AttemptSecrets()
+    ) async {
+        let adapter = OpenVPNAdapter(profiles: store, credentials: CredentialStore(backend: keychain))
+        let expected = await adapter.signIn(for: profile)?.binding ?? CredentialBinding(profile: profile)
+        for (slot, text) in entered { box.store(SecretBytes(copying: Array(text.utf8)), for: slot) }
+        await session.start(credentials: AttemptCredentials(box: box, binding: binding ?? expected))
+    }
 
     func finish() async {
         await session.stop()
@@ -136,10 +148,10 @@ private struct World {
 
     /// The runner's greeting, with another number if asked.
     func greet(number: [UInt8] = TestHelper.number) throws -> Int32 {
-        let runner = try #require(helper.starts.first).channel
-        let greeting = try #require(OpenVPNGreeting(lease: lease, attempt: attempt, number: number))
-        try OpenVPNChannel.greet(greeting, on: runner, until: .now + .seconds(20))
-        return runner
+        let start = try #require(helper.starts.last)
+        let greeting = try #require(OpenVPNGreeting(lease: lease, attempt: start.attempt, number: number))
+        try OpenVPNChannel.greet(greeting, on: start.channel, until: .now + .seconds(20))
+        return start.channel
     }
 
     /// What the attempt says when it cannot start at all.
@@ -206,6 +218,135 @@ struct OpenVPNSessionTests {
         await started
     }
 
+    /// The server refuses the sign-in of a reconnect. It is the session that
+    /// has ended, and the attempt must say so.
+    @Test func aRefusalAfterTheConnectionIsNotARejectedSignIn() async throws {
+        let world = try await World()
+        async let started: Void = world.start()
+        #expect(await eventually { world.helper.starts.count == 1 })
+        _ = try OpenVPNChannel.receiveStart(from: world.greet(), until: .now + .seconds(20))
+        await started
+        world.helper.say(TestHelper.status(.up, metadata: try metadata()))
+        #expect(await eventually { world.heard.kinds.count == 3 })
+        world.helper.say(TestHelper.status(.exited, reason: .sessionRejected, note: .signInRejected))
+        #expect(await eventually { world.heard.kinds.last == .failed(.sessionRejected) })
+        #expect(!world.heard.kinds.contains(.authenticationRejected))
+        await world.finish()
+    }
+
+    private static let cookie = "CRV1:R,E:c3RhdGU=:dXNlci5h:Which colour?"
+
+    private static func text(_ secret: borrowing SecretBytes?) -> String {
+        switch secret {
+        case .none: ""
+        case .some(let secret): secret.withUnsafeBytes { String(decoding: $0, as: UTF8.self) }
+        }
+    }
+
+    /// A first runner that the server has asked something.
+    private func askedWorld(
+        _ cookie: String? = cookie, cleanupComplete: Bool = true, lookUp: @escaping @Sendable (String) async -> [IPAddressLiteral]
+    ) async throws -> World {
+        let world = try await World({
+            $0.asksForPassword = true
+            $0.username = VPNUsername(rawValue: "user.a")
+        }, needsPassphrase: true, lookUp: lookUp)
+        async let started: Void = world.start(entered: [
+            OpenVPNAdapter.password: "marker password", OpenVPNAdapter.keyPassphrase: "marker phrase",
+        ])
+        #expect(await eventually { world.helper.starts.count == 1 })
+        let runner = try world.greet()
+        _ = try OpenVPNChannel.receiveStart(from: runner, until: .now + .seconds(20))
+        await started
+        if let cookie {
+            try OpenVPNChannel.leave(question: SecretBytes(copying: Array(cookie.utf8)), on: runner, until: .now + .seconds(20))
+        }
+        shutdown(runner, SHUT_WR)
+        world.helper.say(TestHelper.status(.exited, reason: .sessionRejected, note: .challenge, cleanupComplete: cleanupComplete))
+        #expect(await eventually { world.heard.kinds.contains { if case .diagnosticsUpdated = $0 { false } else { true } } })
+        return world
+    }
+
+    private func answer(_ text: String, _ prompt: UInt32 = 1) throws -> ChallengeResponse {
+        var response = ChallengeResponse(promptID: try #require(ChallengePromptID(rawValue: prompt)))
+        try response.setText(SecretBytes(copying: Array(text.utf8)), for: OpenVPNSession.answerField)
+        return response
+    }
+
+    /// Nothing runs while the question is open. The answer goes to the address
+    /// that asked, though the name has another one by then, without the password.
+    @Test func theAnswerGoesOnceToTheAddressThatAsked() async throws {
+        let lookups = OSAllocatedUnfairLock(initialState: 0)
+        let world = try await askedWorld { _ in
+            let number = lookups.withLock { $0 += 1; return $0 }
+            return [IPAddressLiteral(rawValue: "192.0.2.\(number)")].compactMap(\.self)
+        }
+        guard case .authenticationChallenge(let form)? = world.heard.kinds.last else { Issue.record("no question"); return }
+        #expect(form.message == "Which colour?" && form.fields.map(\.kind) == [.text] && form.isSecondFactor)
+        #expect(world.helper.starts.count == 1)
+
+        world.helper.say(TestHelper.status(.starting))
+        let wrong = try await world.session.submitChallengeResponse(answer("blue", 2))
+        #expect(wrong == .stalePrompt)
+        let first = try await world.session.submitChallengeResponse(answer("blue"))
+        let second = try await world.session.submitChallengeResponse(answer("red"))
+        #expect(first == .accepted && second == .stalePrompt)
+        #expect(await eventually { world.helper.starts.count == 2 })
+        let starts = world.helper.starts
+        #expect(starts[0].attempt == world.attempt && starts[1].attempt != world.attempt)
+        #expect(starts[1].address == starts[0].address && starts[1].server == starts[0].server && starts[1].trust == starts[0].trust)
+        #expect(lookups.withLock { $0 } == 1)
+
+        let message = try OpenVPNChannel.receiveStart(from: world.greet(), until: .now + .seconds(20))
+        let parts = [Self.text(message.password), Self.text(message.code), Self.text(message.question), Self.text(message.keyPassphrase)]
+        #expect(parts == ["", "blue", Self.cookie, "marker phrase"])
+        world.helper.say(TestHelper.status(.up, metadata: try metadata()))
+        #expect(await eventually { world.heard.kinds.contains(.authenticated) })
+
+        // Neither the profile's files nor what the page can show has any of it.
+        var places = String(describing: world.heard.kinds)
+        for case let file as URL in try #require(FileManager.default.enumerator(at: world.folder, includingPropertiesForKeys: nil)) {
+            places += (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        }
+        #expect(places.contains("user.a") && places.contains("Which colour?"))
+        for marker in ["marker password", "marker phrase", "blue", "c3RhdGU="] { #expect(!places.contains(marker)) }
+        await world.finish()
+    }
+
+    @Test(arguments: [nil, "CRV1:E:c3RhdGU=:dXNlci5h:Read this", "CRV1:R", "other"] as [String?])
+    func aQuestionThatCannotBeShownEndsTheAttempt(cookie: String?) async throws {
+        let world = try await askedWorld(cookie) { _ in [IPAddressLiteral(rawValue: "192.0.2.1")].compactMap(\.self) }
+        #expect(await eventually { world.heard.kinds.last == .failed(.unsupportedForm) })
+        await world.finish()
+    }
+
+    /// The helper has not proven that nothing of the runner is left.
+    @Test func nobodyIsAskedWithoutAProvenCleanup() async throws {
+        let world = try await askedWorld(cleanupComplete: false) { _ in [IPAddressLiteral(rawValue: "192.0.2.1")].compactMap(\.self) }
+        #expect(await eventually { world.heard.kinds.last == .failed(.engineExited) })
+        #expect(world.helper.starts.count == 1)
+        await world.finish()
+    }
+
+    /// The user edits the profile while the question is open.
+    @Test func anAnswerForOtherSettingsStartsNothing() async throws {
+        let world = try await askedWorld { _ in [IPAddressLiteral(rawValue: "192.0.2.1")].compactMap(\.self) }
+        try await OpenVPNProfiles(profiles: world.store, credentials: CredentialStore(backend: world.keychain))
+            .setUsername(#require(VPNUsername(rawValue: "user.b")), for: world.profile.id)
+        let delivery = try await world.session.submitChallengeResponse(answer("blue"))
+        #expect(delivery == .accepted)
+        #expect(await eventually { world.heard.kinds.last == .failed(.importUnusable) })
+        #expect(world.helper.starts.count == 1)
+        await world.finish()
+    }
+
+    @Test func aStopClosesTheQuestion() async throws {
+        let world = try await askedWorld { _ in [IPAddressLiteral(rawValue: "192.0.2.1")].compactMap(\.self) }
+        await world.finish()
+        let delivery = try await world.session.submitChallengeResponse(answer("blue"))
+        #expect(delivery == .stalePrompt && world.helper.starts.count == 1)
+    }
+
     /// The helper ends a late start by itself: first "stopping", then why.
     @Test func theReasonIsTheOneAtTheEndOfTheStopping() async throws {
         let world = try await World()
@@ -239,6 +380,63 @@ struct OpenVPNSessionTests {
         #expect(OpenVPNSession.reason(status) == expected)
     }
 
+    /// Everything that was asked for reaches the runner, and nothing of it the
+    /// helper.
+    @Test func whatWasEnteredGoesToTheRunner() async throws {
+        let world = try await World({
+            $0.asksForPassword = true
+            $0.username = VPNUsername(rawValue: "user.a")
+            $0.challenge = .init(question: "Code", showsAnswer: true)
+        }, needsPassphrase: true)
+        let box = AttemptSecrets()
+        async let started: Void = world.start(entered: [
+            OpenVPNAdapter.password: "marker password", OpenVPNAdapter.code: "123456", OpenVPNAdapter.keyPassphrase: "marker phrase",
+        ], box: box)
+        #expect(await eventually { world.helper.starts.count == 1 })
+        // Only the message for the runner still has them.
+        #expect(box.slots.isEmpty)
+        let message = try OpenVPNChannel.receiveStart(from: world.greet(), until: .now + .seconds(20))
+        let parts = [Self.text(message.password), Self.text(message.code), Self.text(message.keyPassphrase)]
+        #expect(parts == ["marker password", "123456", "marker phrase"])
+        #expect(message.record.settings.username?.rawValue == "user.a")
+        await started
+        await world.finish()
+    }
+
+    @Test(arguments: [
+        (.sessionRejected, .signInRejected, .authenticationRejected), (.engineExited, .keyPassphrase, .failed(.keyPassphrase)),
+        (.sessionRejected, .signInNeeded, .failed(.sessionRejected)), (.sessionRejected, .challenge, .failed(.sessionRejected)),
+        // A note alone rejects nothing.
+        (.helperStopped, .signInRejected, .failed(.helperStopped)),
+    ] as [(EngineExitReason, OpenVPNNote, EngineEventKind)])
+    func aRejectedSignInIsAnEndOfItsOwn(exit: EngineExitReason, note: OpenVPNNote, expected: EngineEventKind) throws {
+        let line = try #require(EngineDiagnosticLine(rawValue: note.rawValue))
+        let status = try EngineStatusResult(
+            engineState: .exited, interfaceName: nil, metadata: nil, exitReason: exit, diagnostics: [line])
+        #expect(OpenVPNSession.end(status) == expected)
+    }
+
+    /// Only what the settings ask for, and a code can never be remembered.
+    @Test func theQuestionsComeFromTheImport() throws {
+        func slots(_ change: (inout OpenVPNSettings) -> Void, locked: Bool = false) -> [CredentialSlotDescriptor] {
+            var settings = OpenVPNSettings(servers: [], trust: .authority(certificate, mark: .extendedKeyUsage, name: nil))
+            change(&settings)
+            return OpenVPNAdapter.slots(OpenVPNRecord(importID: OpenVPNImportID(), settings: settings, clientKeyNeedsPassphrase: locked))
+        }
+        #expect(slots { _ in }.isEmpty)
+        let all = slots({
+            $0.asksForPassword = true
+            $0.challenge = .init(question: "Your\u{202E} code\n", showsAnswer: false)
+        }, locked: true)
+        #expect(all.map(\.id) == [OpenVPNAdapter.keyPassphrase, OpenVPNAdapter.password, OpenVPNAdapter.code])
+        #expect(all.map(\.persistencePolicy) == [.allowed, .allowed, .forbidden])
+        #expect(all.last?.label == "Your code")
+        for question in [" \n", String(repeating: "\u{1F511}", count: 64), String(repeating: "x", count: 256)] {
+            let slot = slots { $0.challenge = .init(question: question, showsAnswer: true) }.first
+            #expect(slot?.id == OpenVPNAdapter.code && slot?.label.isEmpty == false)
+        }
+    }
+
     /// Without the settings of the import there is no Connect, and no lease.
     @Test func aProfileWithoutItsImportIsIncomplete() async throws {
         let world = try await World()
@@ -246,27 +444,70 @@ struct OpenVPNSessionTests {
         #expect(await adapter.readiness(for: world.profile) == .ready)
         let other = try VPNProfile(displayName: "Other VPN", backend: .openVPN, endpoints: world.profile.endpoints)
         #expect(await adapter.readiness(for: other) == .incomplete)
+        #expect(await adapter.signIn(for: world.profile) != nil)
+        #expect(await adapter.signIn(for: other) == nil)
+        // What may be saved for it can still be found and forgotten.
+        #expect(adapter.credentialSlots(for: other).map(\.id) == [OpenVPNAdapter.keyPassphrase, OpenVPNAdapter.password])
+        let moved = try VPNProfile(
+            id: world.profile.id, displayName: "Work VPN", backend: .openVPN,
+            endpoints: [VPNEndpoint(host: "c.example.com", port: 1_194)])
+        #expect(await adapter.signIn(for: moved) == nil)
         await world.finish()
+
+        // The server asks for a name that Zeo does not know yet.
+        let nameless = try await World({ $0.asksForPassword = true })
+        let second = OpenVPNAdapter(profiles: nameless.store, credentials: CredentialStore(backend: nameless.keychain))
+        #expect(await second.readiness(for: nameless.profile) == .incomplete)
+        #expect(await second.signIn(for: nameless.profile) == nil)
+        await nameless.finish()
+    }
+
+    /// A new import while the user is asked: what was entered for the old
+    /// server must not go to the new one.
+    @Test func otherSettingsThanAtTheStartOfTheAttemptStartNothing() async throws {
+        let world = try await World()
+        guard case .ready(let record) = try await world.store.openVPNRecord(for: world.profile.id) else { throw CancellationError() }
+        let before = CredentialBinding(openVPNSignIn: record.settings)
+        var settings = record.settings
+        settings.trust = .authority(certificate + certificate, mark: .extendedKeyUsage, name: nil)
+        try await world.store.saveOpenVPNRecord(
+            OpenVPNRecord(importID: record.importID, settings: settings, clientKeyNeedsPassphrase: false), for: world.profile.id)
+        guard case .ready = try await world.store.openVPNRecord(for: world.profile.id) else { throw CancellationError() }
+        await world.start(before)
+        #expect(await eventually { world.heard.kinds == [.failed(.importUnusable)] })
+        #expect(world.helper.starts.isEmpty)
+        await world.finish()
+
+        // Another user name: the password was entered for the old one.
+        let named = try await World({
+            $0.asksForPassword = true
+            $0.username = VPNUsername(rawValue: "user.a")
+        })
+        guard case .ready(let old) = try await named.store.openVPNRecord(for: named.profile.id) else { throw CancellationError() }
+        try await OpenVPNProfiles(profiles: named.store, credentials: CredentialStore(backend: named.keychain))
+            .setUsername(#require(VPNUsername(rawValue: "user.b")), for: named.profile.id)
+        await named.start(CredentialBinding(openVPNSignIn: old.settings), entered: [OpenVPNAdapter.password: "p"])
+        #expect(await eventually { named.heard.kinds == [.failed(.importUnusable)] })
+        #expect(named.helper.starts.isEmpty)
+        await named.finish()
     }
 
     // MARK: Nothing is started
 
     enum Fault: CaseIterable {
-        case password, passphrase, question, noKey, lockedKeychain, otherServers, noSettings, noAddress
+        case nothingEntered, noKey, lockedKeychain, otherServers, noSettings, noAddress
     }
 
     @Test(arguments: Fault.allCases)
     func anImportThatCannotBeUsedStartsNothing(fault: Fault) async throws {
         let world = switch fault {
-        case .password: try await World({ $0.asksForPassword = true })
-        case .question: try await World({ $0.challenge = .init(question: "Code", showsAnswer: true) })
-        case .passphrase: try await World(needsPassphrase: true)
+        case .nothingEntered: try await World(needsPassphrase: true)
         case .noAddress: try await World(lookUp: { _ in [IPAddressLiteral(rawValue: "2001:db8::1")!] })
         default: try await World()
         }
         let expected: EngineFailureReason
         switch fault {
-        case .password, .passphrase, .question: expected = .unsupportedForm
+        case .nothingEntered: expected = .launchFailed
         case .noAddress: expected = .gatewayUnreachable
         case .noKey:
             _ = try world.keychain.deleteAll(forProfile: world.profile.id)
