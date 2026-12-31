@@ -122,8 +122,9 @@ struct copenvpn_options {
     int answer_timeout_seconds;
     /* From the loss of a connection to the next one, over all attempts. */
     int reconnect_timeout_seconds;
-    /* Above 0. After so long without any packet from the server the connection
-     * is made again, whatever the configuration or the server says about it. */
+    /* Above 0. When the tunnel is used for so long without any packet from the
+     * server, the connection is made again, whatever the configuration or the
+     * server says about it. Not a second time before something came through. */
     int silence_timeout_seconds;
 };
 

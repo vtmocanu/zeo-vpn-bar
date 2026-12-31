@@ -161,21 +161,38 @@ class Session final : public ClientAPI::OpenVPNClient {
 
     void clock_tick() override {
         if (stop_requested_ || ended_) return stop();
-        if (!end_if_late()) reconnect_if_silent();
+        if (!end_if_late()) reconnect_if_unanswered();
     }
 
     // The library waits up to seven days when the file or the server says so.
-    // A server that sends nothing at all while nobody uses the VPN looks the
-    // same as a dead one, so this limit is long.
-    void reconnect_if_silent() {
+    // Silence alone proves nothing: a server without pings sends nothing to a
+    // tunnel that nobody uses. So it counts from a packet that went in and got
+    // no sign of the server, and only while more go in.
+    void reconnect_if_unanswered() {
         if (!connected_) return;
+        // In 1/1024 of a second, below 0 when unknown. Only packets from the
+        // server's address count, but not only those that pass its checks: the
+        // library shows no time for these. A tick looks five times a second.
+        const auto age = transport_stats().lastPacketReceived;
+        const auto tunnel = tun_stats();
+        const bool sent = tunnel.packetsOut != tunnel_sent_;
+        tunnel_sent_ = tunnel.packetsOut;
+        if (tunnel.packetsIn != tunnel_received_) {
+            tunnel_received_ = tunnel.packetsIn;
+            may_reconnect_ = true;
+        }
+        if (age >= 0 && age < 1024) {
+            is_unanswered_ = false;
+            return;
+        }
+        if (!sent) return;
         const auto now = Clock::now();
-        const auto packets = transport_stats().packetsIn;
-        if (packets != packets_in_) {
-            packets_in_ = packets;
-            last_heard_ = now;
-        } else if (now - last_heard_ >= silence_timeout_) {
-            last_heard_ = now;
+        if (!is_unanswered_) {
+            is_unanswered_ = true;
+            unanswered_since_ = now;
+        } else if (may_reconnect_ && now - unanswered_since_ >= silence_timeout_) {
+            is_unanswered_ = false;
+            may_reconnect_ = false;
             reconnect(0);
         }
     }
@@ -207,7 +224,7 @@ class Session final : public ClientAPI::OpenVPNClient {
         } else if (event.name == "CONNECTED") {
             connected_ = true;
             is_first_ = false;
-            last_heard_ = Clock::now();
+            is_unanswered_ = false;
             callbacks_.state(callbacks_.context, COPENVPN_STATE_CONNECTED);
         } else if (event.name == "RECONNECTING") {
             // Also said for each further attempt, which gets no new time.
@@ -383,9 +400,14 @@ class Session final : public ClientAPI::OpenVPNClient {
     bool is_first_ = true;
     std::chrono::seconds reconnect_timeout_{0};
     std::chrono::seconds silence_timeout_{0};
-    // When the count of the server's packets last changed.
-    Clock::time_point last_heard_;
-    long long packets_in_ = 0;
+    // The library's counts at the last tick.
+    long long tunnel_sent_ = 0;
+    long long tunnel_received_ = 0;
+    bool is_unanswered_ = false;
+    Clock::time_point unanswered_since_;
+    // Once, and again only after something came out of the tunnel. A program
+    // that asks a machine that is off would otherwise cause one after another.
+    bool may_reconnect_ = true;
     // Since the start, or since the last connection was lost.
     bool answered_ = false;
     bool transport_failed_ = false;

@@ -125,6 +125,21 @@ final class Client: @unchecked Sendable {
 
     func send(_ packet: [UInt8]) { _ = Darwin.send(tunnel, packet, packet.count, 0) }
 
+    /// Asks an address that nobody has.
+    func use(seconds: Double, until isDone: () -> Bool = { false }) throws {
+        let own = try #require(waitForConnection()?.0.metadata.ipv4?.address.rawValue)
+        let question = packet(from: own, to: "198.51.100.200", payload: [1])
+        let deadline = Date(timeIntervalSinceNow: seconds)
+        while Date() < deadline, !isDone() {
+            send(question)
+            usleep(300_000)
+        }
+    }
+
+    var hasEnded: Bool { condition.withLock { end != nil } }
+
+    var connections: Int { condition.withLock { events.count { $0 == .connected } } }
+
     func receive() -> [UInt8]? {
         var limit = timeval(tv_sec: 0, tv_usec: 300_000)
         setsockopt(tunnel, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
@@ -474,32 +489,58 @@ final class ConnectionTests {
 
     /// Neither the file nor the server can switch the check off.
     @Test(arguments: [false, true])
-    func aSilenceIsNoticedWithoutTheLibrarysCheck(pushed: Bool) throws {
-        let server = try TestServer(keys, oneClient: true, options: pushed ? ["push \"ping-restart 0\""] : [])
+    func aServerThatIsUsedInVainIsNoticedWithoutTheLibrarysCheck(pushed: Bool) throws {
+        let server = try TestServer(keys, oneClient: true, pings: false, options: pushed ? ["push \"ping-restart 0\""] : [])
         defer { server.stop() }
         let client = try Client(keys, server) {
             if !pushed { $0.timing.pingRestart = 0 }
-            $0.silenceTimeoutSeconds = 4
+            $0.silenceTimeoutSeconds = 3
         }
         defer { client.finish() }
         try #require(client.waitForConnection() != nil)
         try #require(client.isStillInItsFirstConnection)
         server.freeze()
-        #expect(client.waitForReconnecting())
+        // The library alone would take 40 seconds at least.
+        try client.use(seconds: 15) { !client.isStillInItsFirstConnection }
+        #expect(!client.isStillInItsFirstConnection)
         server.thaw()
         #expect(client.waitForSecondConnection())
         #expect(client.networkReports == 1)
     }
 
-    /// The pings of a server count, without any other traffic.
-    @Test func aServerThatPingsIsNotSilent() throws {
-        let server = try TestServer(keys, options: ["ping 1", "push \"ping-restart 0\""])
+    /// Its server sends no pings, so nothing at all arrives.
+    @Test func aTunnelThatNobodyUsesStaysUp() throws {
+        let server = try TestServer(keys, oneClient: true, pings: false)
         defer { server.stop() }
-        let client = try Client(keys, server) { $0.silenceTimeoutSeconds = 4 }
+        let client = try Client(keys, server) { $0.silenceTimeoutSeconds = 3 }
         defer { client.finish() }
         try #require(client.waitForConnection() != nil)
         usleep(8_000_000)
         #expect(client.isStillInItsFirstConnection)
+    }
+
+    @Test func aServerThatPingsIsNotSilent() throws {
+        let server = try TestServer(keys)
+        defer { server.stop() }
+        let client = try Client(keys, server) { $0.silenceTimeoutSeconds = 3 }
+        defer { client.finish() }
+        try #require(client.waitForConnection() != nil)
+        try client.use(seconds: 8)
+        #expect(client.isStillInItsFirstConnection)
+    }
+
+    /// The server works, only the machine that is asked does not answer.
+    @Test func useInVainReconnectsOnlyOnce() throws {
+        let server = try TestServer(keys, oneClient: true, pings: false)
+        defer { server.stop() }
+        let client = try Client(keys, server) { $0.silenceTimeoutSeconds = 3 }
+        defer { client.finish() }
+        try #require(client.waitForConnection() != nil)
+        try client.use(seconds: 15) { client.connections > 1 }
+        try #require(client.connections == 2)
+        try client.use(seconds: 8)
+        #expect(client.connections == 2)
+        #expect(!client.hasEnded)
     }
 
     @Test(arguments: ["block-ipv6", "block-ipv4", "block-outside-dns"])

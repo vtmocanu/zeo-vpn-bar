@@ -130,7 +130,7 @@ This part is a draft. It describes a build that defines `ZEOVPN_OPENVPN` and con
 
 **Your own routes, names and DNS servers** are set on the Routes and DNS tab. The routes apply as for an OpenConnect profile. Names and DNS servers are only saved for later, because this version cannot ask you to approve the DNS of an OpenVPN server.
 
-**A silent server.** Zeo connects again when nothing comes from the server for the time that the file or the server sets, and after an hour at the latest. A server that sends nothing while you do not use the VPN looks the same, so Zeo then connects again although nothing is wrong. If that needs a code, it asks for one.
+**A silent server.** Zeo connects again when nothing comes from the server for the time that the file or the server sets. If they switch this off or make it very long, Zeo still connects again when this Mac has sent into the VPN for 10 minutes and nothing at all came back. It does so once, and again only after something came through the VPN. A VPN that nobody uses is left alone by this second check. If the server then wants a new password or code, the connection ends, and the next Connect asks for it. Zeo never sends a code twice.
 
 **Not supported:**
 
