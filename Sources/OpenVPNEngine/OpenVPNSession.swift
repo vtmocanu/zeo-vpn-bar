@@ -452,6 +452,9 @@ actor OpenVPNSession: EngineSession {
 
     // MARK: Follow
 
+    /// For tests: returns once the helper's last answer was dealt with.
+    func untilPollingEnded() async { await polling?.value }
+
     private func poll() async {
         var last: EngineStatusResult?
         var wasUp = false

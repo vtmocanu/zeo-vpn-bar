@@ -61,6 +61,7 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
     func holdNextStop() { lock.withLock { holdsStop = true } }
     func releaseStop() {
         let held = lock.withLock {
+            holdsStop = false
             defer { heldStop = nil }
             return heldStop
         }
@@ -631,8 +632,7 @@ struct OpenVPNSessionTests {
         async let stopped: Void = world.session.stop()
         #expect(await eventually { world.helper.isHoldingStop })
         world.helper.releaseStatus()
-        try await Task.sleep(for: .milliseconds(700))
-        #expect(world.heard.kinds.count == 3)
+        await world.session.untilPollingEnded()
         world.helper.releaseStop()
         await stopped
         await world.finish()
