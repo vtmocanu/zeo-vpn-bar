@@ -17,7 +17,9 @@ struct DNSAuthorization: Equatable, Sendable {
         let endpoint: VPNEndpoint
         let pin: ServerPin
         let servers: [IPAddressLiteral]
+        /// The gateway's names, and apart from them the ones the profile adds.
         let domains: [DNSDomain]
+        var profileDomains: [DNSDomain] = []
     }
 
     /// What the authorization came from. The two never stand in for each other.
@@ -32,7 +34,8 @@ struct DNSAuthorization: Equatable, Sendable {
     let subject: Subject
     /// `expiresAt` on the monotonic clock, as of binding.
     let expiryInstant: ContinuousClock.Instant
-    /// Names the pilot grant adds to the subject's own; a fixture adds none.
+    /// The names beside the gateway's: the profile's, and those that the
+    /// pilot grant adds itself. A fixture adds none.
     var extraDomains: [DNSDomain] = []
 
     /// Every name this publication answers for.
@@ -48,10 +51,10 @@ struct DNSAuthorization: Equatable, Sendable {
     static func bind(_ read: FixtureActivationRead, subject: Subject, now: Int64, at instant: ContinuousClock.Instant) -> DNSAuthorization? {
         guard case .active(let activation) = read,
               let entry = activation.authorizing(profileID: subject.profileID, endpoint: subject.endpoint, matchedPin: subject.pin,
-                                                 servers: subject.servers, domains: subject.domains, now: now)
+                                                 servers: subject.servers, domains: subject.domains + subject.profileDomains, now: now)
         else { return nil }
         return DNSAuthorization(source: .fixture(owner: activation.owner, entry: entry), expiresAt: activation.expiresAt, subject: subject,
-                                expiryInstant: instant.advanced(by: .seconds(max(activation.expiresAt - now, 0))))
+                                expiryInstant: instant.advanced(by: .seconds(max(activation.expiresAt - now, 0))), extraDomains: subject.profileDomains)
     }
 
     /// `uid` is the connecting client's, as the kernel reported it; nil never binds.
@@ -67,7 +70,7 @@ struct DNSAuthorization: Equatable, Sendable {
         guard case .fixture(let owner, let entry) = source, instant < expiryInstant, now < expiresAt,
               case .active(let activation) = read, activation.owner == owner, activation.expiresAt == expiresAt else { return false }
         return activation.authorizing(profileID: subject.profileID, endpoint: subject.endpoint, matchedPin: subject.pin,
-                                      servers: subject.servers, domains: subject.domains, now: now) == entry
+                                      servers: subject.servers, domains: subject.domains + subject.profileDomains, now: now) == entry
     }
 
     func holds(_ read: PilotGrantRead, now: Int64, at instant: ContinuousClock.Instant) -> Bool {
@@ -92,7 +95,7 @@ struct DNSAuthorization: Equatable, Sendable {
 extension DNSAuthorization.Subject {
     /// Nil when it is outside what a pilot grant can name.
     var pilotSubject: DNSPilotSubject? {
-        DNSPilotSubject(profileID: profileID, endpoint: endpoint, serverPin: pin, servers: servers, domains: domains)
+        DNSPilotSubject(profileID: profileID, endpoint: endpoint, serverPin: pin, servers: servers, domains: domains, profileDomains: profileDomains)
     }
 }
 

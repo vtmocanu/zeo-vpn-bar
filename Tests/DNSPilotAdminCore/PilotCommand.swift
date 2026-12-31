@@ -228,7 +228,8 @@ public struct PilotCommand {
         print("    gateway  \(subject.endpoint.host), port \(subject.endpoint.port)")
         print("    pin      \(subject.serverPin.rawValue)")
         print("    servers  \(subject.servers.map(\.rawValue).joined(separator: ", "))")
-        print("    names    \(subject.domains.map(\.rawValue).joined(separator: ", "))")
+        if !subject.domains.isEmpty { print("    names    \(subject.domains.map(\.rawValue).joined(separator: ", "))") }
+        if !subject.profileDomains.isEmpty { print("    yours    \(subject.profileDomains.map(\.rawValue).joined(separator: ", "))   (entered in the profile)") }
         if !subject.extraDomains.isEmpty { print("    added    \(subject.extraDomains.map(\.rawValue).joined(separator: ", "))") }
     }
 

@@ -124,6 +124,43 @@ struct DNSPilotGrantTests {
         }
     }
 
+    @Test("names of the profile: approved apart from the gateway's, covered by an added name too, and published only while asked for")
+    func profileNames() throws {
+        func asking(_ names: [String], domains: [String] = ["corp.example", "lab.example"]) throws -> DNSPilotSubject {
+            let base = try subject(domains: domains)
+            return try #require(DNSPilotSubject(profileID: base.profileID, endpoint: base.endpoint, serverPin: base.serverPin, servers: base.servers,
+                                                domains: base.domains, profileDomains: names.map(domain)))
+        }
+        func names(_ grant: DNSPilotGrant, _ asked: DNSPilotSubject) -> [String]? { grant.extraDomains(for: asked, uid: 501)?.map(\.rawValue) }
+        let approved = try grant(entries: [asking(["one.example", "two.example"])])
+        #expect(try DNSPilotGrant.parse(approved.encoded(), now: now) == approved)
+        #expect(try names(approved, asking(["two.example", "one.example"])) == ["two.example", "one.example"])
+        // One taken out of the profile is not published any more, a new one waits for an approval.
+        #expect(try names(approved, asking(["two.example"])) == ["two.example"] && names(approved, asking([])) == [])
+        #expect(try approved.decision(for: asking(["one.example", "new.example"]), uid: 501) == .changed)
+        // Neither list stands in for the other, although the names together are the same.
+        #expect(try approved.decision(for: asking(["two.example"], domains: ["corp.example", "lab.example", "one.example"]), uid: 501) == .changed)
+        #expect(try grant(entries: [asking([], domains: ["corp.example", "one.example"])])
+            .decision(for: asking(["one.example"], domains: ["corp.example"]), uid: 501) == .changed)
+        // The approval's own names cover the profile's and are published without it.
+        let own = try grant(entries: [#require(asking([]).adding([domain("one.example"), domain("two.example")]))])
+        #expect(try names(own, asking(["two.example"])) == ["two.example", "one.example"] && names(own, asking([])) == ["one.example", "two.example"])
+        let moved = try #require(asking(["one.example", "two.example"]).adding([domain("one.example")]))
+        #expect(moved.profileDomains.map(\.rawValue) == ["two.example"] && moved.extraDomains.map(\.rawValue) == ["one.example"])
+        // A gateway that names nothing itself.
+        #expect(try names(grant(entries: [asking(["one.example"], domains: [])]), asking(["one.example"], domains: [])) == ["one.example"])
+        // A connection's proposal carries them, in its own member.
+        let proposal = try #require(DNSPilotProposal(uid: 501, proposedAt: now, subject: asking(["one.example"])))
+        #expect(try DNSPilotProposal.parse(proposal.encoded()) == proposal)
+        for value in [[String](), ["One.example"], ["corp.example"], ["example"], ["one.example", "one.example"]] {
+            #expect(try refusal { root in
+                var entries = root["entries"] as? [[String: Any]] ?? []
+                entries[0]["profileDomains"] = value
+                root["entries"] = entries
+            } == .invalidEntry)
+        }
+    }
+
     @Test("domains overlap when equal or nested on a label boundary")
     func overlap() {
         #expect(DNSDomainOverlap.overlaps(domain("lab.example"), domain("lab.example")))
