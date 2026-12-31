@@ -222,7 +222,10 @@ struct DNSDriverTests {
 
         let session: ResolverStoreDouble.Session
 
-        init(render: Bool = true, scriptBody: ((String) -> String)? = nil, withholdKill: Bool = false, expiresIn: Int64 = 600,
+        /// `warmUp` runs the stand-in tool once before anything is published:
+        /// the first run of a new script can take longer than two passes may
+        /// be apart, because macOS checks it.
+        init(render: Bool = true, scriptBody: ((String) -> String)? = nil, withholdKill: Bool = false, warmUp: Bool = false, expiresIn: Int64 = 600,
              requiredPaths: DNSDriver.RequiredPaths = .init(), grant: DNSPilotGrant? = nil) throws {
             pilot = Locked(grant.map(PilotGrantRead.active) ?? .notArmed)
             activation = Locked(activationRead(expiresAt: wallNow + expiresIn))
@@ -235,6 +238,9 @@ struct DNSDriverTests {
             let body = scriptBody?(directory.path) ?? "exec /bin/cat '\(dumpPath)'"
             try ("#!/bin/sh\n" + body + "\n").write(toFile: scriptPath, atomically: false, encoding: .utf8)
             guard chmod(scriptPath, 0o755) == 0 else { throw POSIXError(.EPERM) }
+            if warmUp {
+                _ = ResolverRenderingReader(executable: scriptPath, now: { ContinuousClock.now }).read(until: ContinuousClock.now + .seconds(10))
+            }
             for server in subject.servers {
                 let prefix = IPPrefix(rawValue: "\(server.rawValue)/32")!
                 routes.selections[.init(prefix: prefix, scope: nil)] = KernelRoute(
@@ -839,7 +845,7 @@ struct DNSDriverTests {
         // Only passes that start at most 250 ms apart (maximumGap) can pair. A
         // busy machine can miss that, so there are a few tries.
         for _ in 1...5 {
-            let rig = try Rig()
+            let rig = try Rig(warmUp: true)
             defer { stop(rig) }
             let driver = rig.driver, control = driver.control, activation = rig.activation
             let fired = Locked(false), readyAfter = Locked<Int?>(nil), firstPassed = Locked(false)

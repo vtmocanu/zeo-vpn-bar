@@ -177,9 +177,9 @@ struct AttemptGatingAcceptanceTests {
         #expect(await Acceptance.eventually { world.log.holdReached })
 
         async let deleting: Void = world.coordinator.deleteProfile(id: Acceptance.idA)
-        try? await Task.sleep(for: .milliseconds(100))
+        await pauseOffPool(milliseconds: 100)
         async let racing = Acceptance.runtimeError { _ = try await world.coordinator.connect(profileID: Acceptance.idA) }
-        try? await Task.sleep(for: .milliseconds(100))
+        await pauseOffPool(milliseconds: 100)
         release.signal()
 
         await cancelling

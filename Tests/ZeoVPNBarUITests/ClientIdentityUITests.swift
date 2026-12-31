@@ -174,7 +174,7 @@ struct ClientIdentityUITests {
         #expect(!FileManager.default.fileExists(atPath: h.paths.identityFile(identity).path))
     }
 
-    @Test("cancelling while validation is off-actor leaves no copy")
+    @Test("cancelling while validation is off-actor leaves no copy", .offCooperativePool)
     func cancellationDuringImport() async throws {
         let base = UIFixtures.makeBase()
         defer { try? FileManager.default.removeItem(at: base) }
@@ -204,7 +204,7 @@ struct ClientIdentityUITests {
         #expect(!FileManager.default.fileExists(atPath: paths.identitiesDirectory.path), "nothing was written")
     }
 
-    @Test("cancelling the returned import task ends the check and writes nothing")
+    @Test("cancelling the returned import task ends the check and writes nothing", .offCooperativePool)
     func cancellingTheTaskEndsTheCheck() async throws {
         let base = UIFixtures.makeBase()
         defer { try? FileManager.default.removeItem(at: base) }
@@ -228,7 +228,7 @@ struct ClientIdentityUITests {
     }
 
     /// Without the cancel this would wait for the check's own limit.
-    @Test("Cancel ends a running certificate check, also one that a save started", arguments: [false, true])
+    @Test("Cancel ends a running certificate check, also one that a save started", .offCooperativePool, arguments: [false, true])
     func cancelEndsTheCheck(saves: Bool) async throws {
         let base = UIFixtures.makeBase()
         defer { try? FileManager.default.removeItem(at: base) }

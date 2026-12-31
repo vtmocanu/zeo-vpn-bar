@@ -195,7 +195,7 @@ struct ServerKeyQuestionTests {
     }
 
     /// The form is locked meanwhile; this checks the model behind it.
-    @Test("an approved pin is saved only with the server it was approved for")
+    @Test("an approved pin is saved only with the server it was approved for", .offCooperativePool)
     func changedDuringTheImport() async throws {
         let base = UIFixtures.makeBase()
         defer { try? FileManager.default.removeItem(at: base) }
