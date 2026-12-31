@@ -83,6 +83,9 @@ public struct EngineNetworkReport: Equatable, Sendable {
         /// An address that shares a server's guard is not routed through
         /// this VPN alone, so the guard could block it.
         case neighbourNotRouted
+        /// A DNS server the user set cannot be used through this VPN, for
+        /// example because no route of it leads there. None is used then.
+        case ownServerUnusable
     }
 
     /// The attempt's scoped DNS, as `network.dns.state` (protocol 0x7F04).

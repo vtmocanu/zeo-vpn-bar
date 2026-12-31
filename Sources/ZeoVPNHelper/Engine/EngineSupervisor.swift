@@ -828,7 +828,7 @@ final class EngineSupervisor: @unchecked Sendable {
                     let deadline = environment.now().advanced(by: environment.networkApplyTimeout)
                     // Up (published inside the section) or failed with the
                     // failure recorded; a failure ends the attempt through teardown.
-                    guard applyRoutes(engine, metadata: metadata, interface: interface, deadline: deadline, ledger: ledger) else {
+                    guard applyRoutes(engine, metadata: metadata, sent: sent, interface: interface, deadline: deadline, ledger: ledger) else {
                         end(engine, .networkApplyFailed)
                         return
                     }
@@ -836,7 +836,7 @@ final class EngineSupervisor: @unchecked Sendable {
                     continue
                 }
                 #endif
-                engine.markUp(metadata: metadata)
+                engine.markUp(metadata: metadata, sent: sent)
             case .requestedReconnect(let deadline):
                 guard engine.requestedReconnectRan(deadline: deadline) else {
                     violation(engine)
@@ -875,7 +875,7 @@ final class EngineSupervisor: @unchecked Sendable {
                     // First, no range the user leaves out may be on the tunnel.
                     let up: Result<Bool, RouteSliceApplier.Failure>? = network.withSection(until: deadline, now: environment.now) { _ in
                         if let failure = leftOutFailure(engine, metadata: metadata) { return .failure(failure) }
-                        return .success(engine.markRoutedUp(metadata: metadata, report: nil))
+                        return .success(engine.markRoutedUp(metadata: metadata, sent: sent, report: nil))
                     }
                     switch up {
                     case .success(true)?: break
@@ -895,7 +895,7 @@ final class EngineSupervisor: @unchecked Sendable {
                     continue
                 }
                 #endif
-                engine.markUp(metadata: metadata)
+                engine.markUp(metadata: metadata, sent: sent)
             case .exited(let code):
                 engine.decide(Self.exitReason(for: code))
                 return
@@ -917,7 +917,7 @@ final class EngineSupervisor: @unchecked Sendable {
     /// or failure (recorded as the engine's network failure, with the report
     /// when the apply itself succeeded); the caller ends the engine and its
     /// teardown removes whatever was installed.
-    private func applyRoutes(_ engine: SupervisedEngine, metadata: EngineNetworkMetadata, interface: any TunnelInterface,
+    private func applyRoutes(_ engine: SupervisedEngine, metadata: EngineNetworkMetadata, sent: EngineNetworkMetadata, interface: any TunnelInterface,
                              deadline: ContinuousClock.Instant, ledger: any EngineLeaseLedger) -> Bool {
         guard let tunnelIndex = environment.interfacePresence.index(of: interface.name.rawValue) else {
             engine.recordNetworkFailure(.unreadable)
@@ -988,7 +988,7 @@ final class EngineSupervisor: @unchecked Sendable {
                 // The ranges the user leaves out are proven off the tunnel
                 // first, with every route this attempt writes in place.
                 let leftOut = leftOutFailure(engine, metadata: metadata, tunnelIndex: tunnelIndex)
-                guard leftOut == nil, engine.markRoutedUp(metadata: metadata, report: report, deadline: deadline, now: now) else {
+                guard leftOut == nil, engine.markRoutedUp(metadata: metadata, sent: sent, report: report, deadline: deadline, now: now) else {
                     // Never started: teardown claims the driver's lifecycle.
                     dnsDriver?.control.requestStop()
                     _ = dnsDriver?.control.finish()
@@ -1604,10 +1604,17 @@ final class EngineSupervisor: @unchecked Sendable {
                   metadata: metadata, addedDomains: engine.addedDomains, leftOutRoutes: engine.leftOutRoutes, tunnelIndex: tunnelIndex, tunnelRoutes: report.installed, protectedAddresses: ownProtected,
                   helperTunnelHosts: helperHosts, systemResolvers: resolvers, localNetworks: lans, kernelRoutes: v4 + v6,
                   helperTunnelInterfaces: helperTunnels,
-                  remainingRouteCapacity: Self.dnsRouteCapacity(report))),
-              // Only servers this attempt's routes already carry: a host route
-              // over the default route is not installed in this slice.
-              pushedPlan.publishes, pushedPlan.serverRoutes.isEmpty
+                  remainingRouteCapacity: Self.dnsRouteCapacity(report)))
+        else { return .skipped(nil) }
+        // The approval names the servers in use, so a list of the user's is
+        // used whole or not at all: no part of it passes for the whole. (Without
+        // a usable name the plan holds no server, whatever the servers are.)
+        guard engine.ownDNSServers.isEmpty || pushedPlan.matchDomains.isEmpty && pushedPlan.profileDomains.isEmpty
+                || Set(pushedPlan.servers) == Set(engine.ownDNSServers) && pushedPlan.serverRoutes.isEmpty
+        else { return .skipped(.ownServerUnusable) }
+        // Only servers this attempt's routes already carry: a host route over
+        // the default route is not installed in this slice.
+        guard pushedPlan.publishes, pushedPlan.serverRoutes.isEmpty
         else { return .skipped(nil) }
         let authorizationSubject = DNSAuthorization.Subject(profileID: engine.profileID, endpoint: subject.endpoint, pin: subject.pin,
                                                             servers: pushedPlan.servers, domains: pushedPlan.matchDomains,

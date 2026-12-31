@@ -75,6 +75,7 @@ struct RouteReportDisplay: Equatable, Sendable {
         case .approvalUnreadable: "the approval cannot be read"
         case .namesHeld: "another VPN uses these names"
         case .neighbourNotRouted: "an address next to a DNS server is not routed through this VPN"
+        case .ownServerUnusable: "a DNS server you set cannot be used through this VPN"
         }
     }
 

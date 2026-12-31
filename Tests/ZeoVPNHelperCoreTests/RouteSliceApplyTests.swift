@@ -926,13 +926,15 @@ struct RouteSliceScopedDNSTests {
         #expect(rig.store.keys.count == 1)
     }
 
-    @Test("own DNS servers that are not approved, or that no route leads to: no DNS, and never the gateway's in their place",
-          arguments: ["198.51.100.54", "192.0.2.53"])
-    func ownServersNotUsable(server: String) async throws {
+    @Test("own DNS servers that are not approved, or that cannot all be used: no DNS, never the gateway's in their place, and never only some",
+          arguments: [(["198.51.100.54"], EngineNetworkReport.DNSHold.approvalChanged), (["192.0.2.53"], .ownServerUnusable),
+                      (["198.51.100.53", "192.0.2.53"], .ownServerUnusable), (["198.51.100.53", "198.51.100.55"], .approvalChanged)])
+    func ownServersNotUsable(servers: [String], hold: EngineNetworkReport.DNSHold) async throws {
         let rig = try DNSFixture()
         try rig.grant()
-        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed, servers: [server])
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed, servers: servers)
         #expect(rig.status(lease)?.engineState == .up && rig.status(lease)?.network?.dns == .publicationHeld)
+        #expect(rig.status(lease)?.network?.dnsHold == hold && rig.status(lease)?.metadata == pushed)
         #expect(rig.store.keys.isEmpty && rig.table.installs == 0)
     }
 
