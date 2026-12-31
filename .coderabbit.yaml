@@ -25,15 +25,9 @@ reviews:
     - "!devbox.lock"
     - "!ThirdParty/licenses/**"
     - "!docs/img/**"
+  # Asked for by a comment, once, on the final head.
   auto_review:
-    enabled: true
-    drafts: false
-    ignore_usernames:
-      - "renovate[bot]"
-    ignore_title_keywords:
-      - "chore(deps)"
-      - "fix(deps)"
-      - "build(deps)"
+    enabled: false
   path_instructions:
     - path: "Sources/{ZeoVPNHelper,ZeoVPNHelperLaunch}/**"
       instructions: "This runs as root. Look for input from the app or the gateway that is used before it is checked, a file or process that another user could swap between check and use, and a route, DNS entry, process or tunnel interface that is left behind after an error, a crash or a lost connection. It must refuse when it cannot tell."
