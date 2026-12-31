@@ -64,7 +64,7 @@ The window lists these, and the import goes on:
 One of these refuses the whole file:
 
 - options that can start a program or change this Mac, such as `up`, `down`, `script-security`, `plugin`, `setenv` or `management`
-- broken or missing encryption, such as `BF-CBC`, DES or `none`, and `auth` with MD5 or `none`
+- broken or missing encryption: `BF-CBC`, DES or `none` in `cipher` or `data-ciphers-fallback`, a `data-ciphers` list without any cipher that Zeo uses, and `auth` with MD5 or `none`; next to a cipher that Zeo uses, the other names in the list are left out
 - a certificate with an RSA key under 2048 bits, or one signed with MD5 or SHA-1; the signature does not count if the certificate names itself as its issuer, as a root authority does
 - a security check that Zeo cannot make, such as `crl-verify` or `tls-cipher`: without it the VPN would be less safe than its administrator wanted
 - `dev tap`, `secret` (static-key mode), `fragment`, HTTP and SOCKS proxies, and servers with an IPv6 address
