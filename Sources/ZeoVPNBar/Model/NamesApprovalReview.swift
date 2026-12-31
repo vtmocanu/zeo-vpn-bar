@@ -32,6 +32,13 @@ final class NamesApprovalReview: Identifiable {
     private(set) var phase = Phase.reading
     /// Names that are approved now and that a yes to the shown list ends.
     private(set) var ending: [DNSDomain] = []
+    /// What the shown list has that was not approved before.
+    private(set) var new = NewInProposal()
+    /// Whether the user approved anything for this VPN before.
+    private(set) var hasEarlier = false
+    /// The shown connection uses a server or port that the profile does not
+    /// list; a yes then counts for that one alone.
+    private(set) var isUnlisted = false
     @ObservationIgnored private let model: AppModel
     @ObservationIgnored private var isClosed = false
     /// The connection that the shown proposal belongs to.
@@ -122,10 +129,31 @@ final class NamesApprovalReview: Identifiable {
         return kept.names == proposal.names && !keptBefore.contains { $0.names == kept.names && $0.term == kept.term }
     }
 
-    /// Only an earlier approval with an end date stops counting. One that was
-    /// given in the app stays beside the new one.
+    /// An earlier approval with an end date stops counting. One that was given
+    /// in the app stays beside the new one, unless it is for the same DNS
+    /// servers and names of the gateway: the helper then replaces it.
     private func names(endedBy proposal: NamesProposal) -> [DNSDomain] {
-        keptBefore.flatMap { kept in if case .until = kept.term { kept.names.missing(in: proposal.names) } else { [] } }
+        keptBefore.flatMap { kept in
+            if case .since = kept.term, !isReplaced(kept.names, by: proposal.names) { return [DNSDomain]() }
+            return kept.names.missing(in: proposal.names)
+        }
+    }
+
+    /// As the helper does it: one for an unlisted port only by the same.
+    private func isReplaced(_ kept: ApprovedNames, by names: ApprovedNames) -> Bool {
+        let isAlone = isForUnlisted(kept)
+        return Set(kept.servers) == Set(names.servers) && Set(kept.gatewayNames) == Set(names.gatewayNames) && isAlone == isForUnlisted(names)
+            && (!isAlone || kept.gateways == names.gateways && kept.keys == names.keys)
+    }
+
+    private func isForUnlisted(_ names: ApprovedNames) -> Bool {
+        guard names.gateways.count == 1, let profile = model.profiles.first(where: { $0.id == profileID }) else { return false }
+        return !profile.endpoints.contains(names.gateways[0])
+    }
+
+    private func marks(in proposal: NamesProposal) -> NewInProposal {
+        let profile = model.profiles.first { $0.id == profileID }
+        return NewInProposal(proposal.names, since: keptBefore.map(\.names), ownServers: profile?.networkPolicyExtension?.dnsServers ?? [])
     }
 
     /// Whether the names work at this moment, by the helper's report.
@@ -133,7 +161,8 @@ final class NamesApprovalReview: Identifiable {
 
     /// Whether the window looks the same with it.
     private func isShown(_ proposal: NamesProposal, instead shown: NamesProposal) -> Bool {
-        proposal.names == shown.names && names(endedBy: proposal) == ending
+        proposal.names == shown.names && names(endedBy: proposal) == ending && marks(in: proposal) == new
+            && keptBefore.isEmpty != hasEarlier && isForUnlisted(proposal.names) == isUnlisted
     }
 
     /// Asks again after a yes that did not count.
@@ -144,6 +173,9 @@ final class NamesApprovalReview: Identifiable {
 
     private func settle(_ proposal: NamesProposal?, note: Note?) {
         ending = proposal.map(names(endedBy:)) ?? []
+        new = proposal.map(marks(in:)) ?? NewInProposal()
+        hasEarlier = !keptBefore.isEmpty
+        isUnlisted = proposal.map { isForUnlisted($0.names) } ?? false
         phase = proposal.map { .asking($0, note) } ?? .nothingWaits
     }
 
@@ -184,7 +216,11 @@ enum NamesApprovalText {
     static let waiting = "This VPN's names do not work until you approve them."
     static let waitingWithKept = "This VPN's names or DNS servers are not the ones you approved."
     static let otherServer = "This VPN's server, or its key, is not one that you approved, so it needs your approval again."
-    static let gateways = "The approval counts for all servers of this VPN that are listed, with any of the listed keys."
+    static let gateways = "The approval counts for all servers of this VPN in this list, with any of the keys in it."
+    static let unlisted = "This connection uses a server or port that is not in this VPN's profile. The approval counts for this one alone, with this key."
+    static let newMark = "New"
+    static let newFromGateway = "This VPN sends names or DNS servers that you did not approve before. They are marked “New”."
+    static let notTogether = "You approved each entry of this list before, but not all of them together."
     static let covered = "An earlier approval with an end date covers these names. Approve them here once, so that they do not stop then."
     static let needsNewConnection = "This VPN asks for other names or DNS servers since it reconnected, so its names do not work now. Disconnect it and connect it again to see and approve them."
     static let inUse = "The names work now, with an earlier approval that has an end date. Approve them here once, so that they do not stop then."
@@ -198,6 +234,17 @@ enum NamesApprovalText {
     static let unavailable = "The helper did not answer, so nothing was approved. Try again."
     static let unknown = "The helper did not answer, so it is not known whether the approval counts. This VPN's page shows it once the helper answers."
 
+    /// One sentence about what is new, whatever the VPN asks for. The profile
+    /// comes first: another program can have changed it.
+    static func new(_ new: NewInProposal, hasEarlier: Bool, isInUse: Bool) -> String? {
+        if !new.inProfile.isEmpty {
+            let kinds = new.inProfile.map(\.rawValue).formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
+            return "The profile of this VPN has \(kinds) that you did not approve before, marked “New”: if you did not add them, choose Cancel."
+        }
+        if !new.isEmpty { return newFromGateway }
+        return hasEarlier && !isInUse ? notTogether : nil
+    }
+
     static func title(_ vpnName: String) -> String { "Use these names with \(vpnName)?" }
     /// Completes "Zeo is trying to …".
     static func reason(_ vpnName: String) -> String { "approve the names and DNS servers of \(vpnName)" }
@@ -210,7 +257,7 @@ enum NamesApprovalText {
 
     static func note(_ note: NamesApprovalReview.Note) -> String {
         switch note {
-        case .changed: "The names or DNS servers are different now, so nothing was approved. This is the new list."
+        case .changed: "What this VPN asks for, or what you approved before, is different now, so nothing was approved. This is the new list."
         case .renewed: "The VPN asked again in the meantime, so nothing was approved. The list is the same: approve it once more."
         case .cancelled: "Not confirmed, so nothing was approved."
         case .notConfirmed: "macOS could not confirm that it is you, so nothing was approved."

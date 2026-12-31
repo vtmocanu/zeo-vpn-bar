@@ -57,6 +57,44 @@ struct KeptNamesApproval: Equatable, Sendable {
     var isCurrent = false
 }
 
+/// What a proposal has that no earlier approval of this VPN has, by the
+/// helper's list of them. Empty when nothing was approved before: then all of
+/// it is new.
+struct NewInProposal: Equatable, Sendable {
+    /// In words for the user, in the order of the window.
+    enum Kind: String, CaseIterable, Sendable {
+        case dnsServers = "DNS servers", names, servers, keys
+    }
+
+    private(set) var servers: Set<IPAddressLiteral> = []
+    private(set) var names: Set<DNSDomain> = []
+    private(set) var gateways: Set<VPNEndpoint> = []
+    private(set) var keys: Set<ServerPin> = []
+    /// What of it stands in the profile. The gateway sent the rest.
+    private(set) var inProfile: [Kind] = []
+
+    init() {}
+
+    /// `ownServers` are the DNS servers that the profile sets.
+    init(_ proposal: ApprovedNames, since kept: [ApprovedNames], ownServers: [IPAddressLiteral]) {
+        guard !kept.isEmpty else { return }
+        servers = Set(proposal.servers).subtracting(kept.flatMap(\.servers))
+        names = Set(proposal.gatewayNames + proposal.addedNames).subtracting(kept.flatMap { $0.gatewayNames + $0.addedNames })
+        gateways = Set(proposal.gateways).subtracting(kept.flatMap(\.gateways))
+        keys = Set(proposal.keys).subtracting(kept.flatMap(\.keys))
+        inProfile = Kind.allCases.filter { kind in
+            switch kind {
+            case .dnsServers: !servers.isDisjoint(with: ownServers)
+            case .names: !names.isDisjoint(with: proposal.addedNames)
+            case .servers: !gateways.isEmpty
+            case .keys: !keys.isEmpty
+            }
+        }
+    }
+
+    var isEmpty: Bool { servers.isEmpty && names.isEmpty && gateways.isEmpty && keys.isEmpty }
+}
+
 /// One answer of the helper about a profile.
 struct NamesApprovalReading: Equatable, Sendable {
     var waiting: NamesProposal?

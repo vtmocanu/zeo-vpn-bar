@@ -71,7 +71,14 @@ struct NamesApprovalView: View {
         if let note { Text(verbatim: NamesApprovalText.note(note)).foregroundStyle(StatusColor.warning) }
         if !proposal.isInUse, proposal.reason == .gateways { Text(verbatim: NamesApprovalText.otherServer).foregroundStyle(StatusColor.warning) }
         Text(verbatim: NamesApprovalText.meaning)
-        if !proposal.names.gateways.isEmpty { Text(verbatim: NamesApprovalText.gateways) }
+        if review.isUnlisted {
+            Text(verbatim: NamesApprovalText.unlisted).foregroundStyle(StatusColor.warning)
+        } else if !proposal.names.gateways.isEmpty {
+            Text(verbatim: NamesApprovalText.gateways)
+        }
+        if let new = NamesApprovalText.new(review.new, hasEarlier: review.hasEarlier, isInUse: proposal.isInUse) {
+            Text(verbatim: new).foregroundStyle(review.new.isEmpty ? Color.primary : StatusColor.warning)
+        }
         // A long list scrolls, so that the buttons stay on a small screen.
         ViewThatFits(in: .vertical) {
             lists(proposal)
@@ -84,29 +91,40 @@ struct NamesApprovalView: View {
         EditorNote(NamesApprovalText.howToConfirm)
     }
 
-    private func lists(_ proposal: NamesProposal) -> some View { ApprovedNamesList(names: proposal.names, ending: review.ending) }
+    private func lists(_ proposal: NamesProposal) -> some View { ApprovedNamesList(names: proposal.names, new: review.new, ending: review.ending) }
 }
 
-/// Every server and name, each in full.
+/// Every server and name, each in full, the new ones first.
 struct ApprovedNamesList: View {
+    struct Line: Equatable {
+        let text: String
+        let isNew: Bool
+    }
+
     let names: ApprovedNames
+    var new = NewInProposal()
     var ending: [DNSDomain] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            part("DNS servers", names.servers.map(\.rawValue))
-            part("Names the VPN asks for", names.gatewayNames.map(\.rawValue))
-            part("Names you added", names.addedNames.map(\.rawValue))
-            part("Servers of this VPN", names.gateways.map { "\($0.host):\($0.port)" })
-            part("Keys of these servers", names.keys.map(\.rawValue))
-            part("Approved now, but not in this list", ending.map(\.rawValue))
+            part("DNS servers", Self.lines(names.servers, new: new.servers, text: \.rawValue))
+            part("Names the VPN asks for", Self.lines(names.gatewayNames, new: new.names, text: \.rawValue))
+            part("Names in the profile", Self.lines(names.addedNames, new: new.names, text: \.rawValue))
+            part("Servers of this VPN", Self.lines(names.gateways, new: new.gateways) { "\($0.host):\($0.port)" })
+            part("Keys of these servers", Self.lines(names.keys, new: new.keys, text: \.rawValue))
+            part("Approved now, but not in this list", Self.lines(ending, new: [], text: \.rawValue))
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// Each group stays in its own order.
+    static func lines<Entry: Hashable>(_ entries: [Entry], new: Set<Entry>, text: (Entry) -> String) -> [Line] {
+        (entries.filter(new.contains) + entries.filter { !new.contains($0) }).map { Line(text: text($0), isNew: new.contains($0)) }
+    }
+
     @ViewBuilder
-    private func part(_ title: String, _ lines: [String]) -> some View {
+    private func part(_ title: String, _ lines: [Line]) -> some View {
         if !lines.isEmpty {
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: "\(title) (\(lines.count))")
@@ -114,10 +132,18 @@ struct ApprovedNamesList: View {
                     .foregroundStyle(StatusColor.quiet)
                     .accessibilityAddTraits(.isHeader)
                 ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                    Text(verbatim: DisplayText.sanitize(line))
-                        .font(.body.monospaced())
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        if line.isNew {
+                            Text(verbatim: NamesApprovalText.newMark)
+                                .font(.caption.bold())
+                                .foregroundStyle(StatusColor.warning)
+                        }
+                        Text(verbatim: DisplayText.sanitize(line.text))
+                            .font(.body.monospaced())
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityElement(children: .combine)
                 }
             }
         }

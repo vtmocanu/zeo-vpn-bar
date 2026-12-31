@@ -70,11 +70,13 @@ struct NamesApprovalTests {
         func cancel() { cancels += 1 }
     }
 
-    private static func proposal(_ token: String = "a", added: [String] = ["dev.example.com"], inUse: Bool = false, reason: NamesProposal.Reason = .first) throws -> NamesProposal {
+    private static func proposal(_ token: String = "a", added: [String] = ["dev.example.com"], inUse: Bool = false, reason: NamesProposal.Reason = .first,
+                                 servers: [String] = ["192.0.2.53"], pushed: [String] = ["corp.example.com"], gateways: [VPNEndpoint] = [],
+                                 keys: [ServerPin] = []) throws -> NamesProposal {
         NamesProposal(token: try #require(DNSProposalDigest(rawValue: String(repeating: token, count: 64))), names: ApprovedNames(
-            servers: [try #require(IPAddressLiteral(rawValue: "192.0.2.53"))],
-            gatewayNames: [try #require(DNSDomain(rawValue: "corp.example.com"))],
-            addedNames: try added.map { try #require(DNSDomain(rawValue: $0)) }
+            servers: try servers.map { try #require(IPAddressLiteral(rawValue: $0)) },
+            gatewayNames: try pushed.map { try #require(DNSDomain(rawValue: $0)) },
+            addedNames: try added.map { try #require(DNSDomain(rawValue: $0)) }, gateways: gateways, keys: keys
         ), isInUse: inUse, reason: reason)
     }
 
@@ -116,14 +118,72 @@ struct NamesApprovalTests {
         #expect(b.model.namesApprovals[b.profile.id]?.waiting == nil)
     }
 
-    @Test("an approval given in the app stays beside a new one, so none of its names is said to end")
+    @Test("an approval given in the app stays beside one for another list; one for the same list is replaced, and its other names are said to end")
     func sideBySide() async throws {
-        let b = try await Self.bench(try Self.proposal(added: [], reason: .settings))
+        let shown = try Self.proposal(added: [], reason: .settings)
+        let day = Date(timeIntervalSince1970: 1_798_600_000)
+        for (pushed, ending) in [("other.example.com", [String]()), ("corp.example.com", ["lab.example.com"])] {
+            let b = try await Self.bench(shown)
+            defer { try? FileManager.default.removeItem(at: b.base) }
+            let other = KeptNamesApproval(names: try Self.proposal(added: ["lab.example.com"], pushed: [pushed]).names, term: .since(day))
+            await b.helper.set { $0.record = other }
+            await b.review.start()
+            #expect(b.review.phase == .asking(shown, nil) && b.review.ending.map(\.rawValue) == ending, "\(pushed)")
+        }
+    }
+
+    private static func pin(_ byte: UInt8) throws -> ServerPin {
+        try #require(ServerPin(rawValue: "pin-sha256:" + Data(repeating: byte, count: 32).base64EncodedString()))
+    }
+
+    @Test("what was not approved before is marked and comes first, whatever the VPN asks for", arguments: [NamesProposal.Reason.gateways, .settings])
+    func marksNew(reason: NamesProposal.Reason) throws {
+        let first = try VPNEndpoint(host: "vpn.example.com", port: 443), second = try VPNEndpoint(host: "backup.example.com", port: 443)
+        let kept = try Self.proposal(gateways: [first], keys: [Self.pin(1)]).names
+        func new(_ proposal: NamesProposal, own: [String] = []) throws -> NewInProposal {
+            NewInProposal(proposal.names, since: [kept], ownServers: try own.map { try #require(IPAddressLiteral(rawValue: $0)) })
+        }
+        // Names and a server together, and the new server is not the one in use.
+        let both = try Self.proposal(added: ["dev.example.com", "lab.example.com"], reason: reason, gateways: [first, second], keys: [Self.pin(1)])
+        let marks = try new(both)
+        #expect(marks.gateways == [second] && marks.names.map(\.rawValue) == ["lab.example.com"] && marks.keys.isEmpty && marks.servers.isEmpty)
+        #expect(marks.inProfile == [.names, .servers])
+        #expect(ApprovedNamesList.lines(both.names.gateways, new: marks.gateways, text: \.host)
+            == [.init(text: "backup.example.com", isNew: true), .init(text: "vpn.example.com", isNew: false)])
+        #expect(NamesApprovalText.new(marks, hasEarlier: true, isInUse: false)
+            == "The profile of this VPN has names and servers that you did not approve before, marked “New”: if you did not add them, choose Cancel.")
+        // Only a server, only a key.
+        #expect(try new(Self.proposal(reason: reason, gateways: [first, second], keys: [Self.pin(1)])).inProfile == [.servers])
+        #expect(try new(Self.proposal(reason: reason, gateways: [first], keys: [Self.pin(1), Self.pin(2)])).inProfile == [.keys])
+        // What the gateway sends is not said to be in the profile; own DNS servers are.
+        let sent = try Self.proposal(reason: reason, servers: ["192.0.2.54"], pushed: ["corp.example.com", "new.example.com"], gateways: [first], keys: [Self.pin(1)])
+        #expect(try new(sent).inProfile.isEmpty && new(sent).servers.count == 1 && new(sent).names.count == 1)
+        #expect(try NamesApprovalText.new(new(sent), hasEarlier: true, isInUse: false) == NamesApprovalText.newFromGateway)
+        #expect(try new(sent, own: ["192.0.2.54"]).inProfile == [.dnsServers])
+        // Without an earlier approval nothing is marked: all of it is new.
+        #expect(NewInProposal(both.names, since: [], ownServers: []).isEmpty)
+        #expect(NamesApprovalText.new(NewInProposal(), hasEarlier: false, isInUse: false) == nil)
+        #expect(NamesApprovalText.new(NewInProposal(), hasEarlier: true, isInUse: false) == NamesApprovalText.notTogether)
+    }
+
+    @Test("the window marks by the helper's list, and says when the connection's port is not in the profile")
+    func marksInTheWindow() async throws {
+        let b = try await Self.bench(nil)
         defer { try? FileManager.default.removeItem(at: b.base) }
-        let other = KeptNamesApproval(names: try Self.proposal(added: ["lab.example.com"]).names, term: .since(Date(timeIntervalSince1970: 1_798_600_000)))
-        await b.helper.set { $0.record = other }
+        let listed = try #require(b.profile.endpoints.first), other = try VPNEndpoint(host: "backup.example.com", port: 8443)
+        let shown = try Self.proposal(reason: .settings, gateways: [listed, other], keys: [Self.pin(1)])
+        let earlier = KeptNamesApproval(names: try Self.proposal(gateways: [listed], keys: [Self.pin(1)]).names, term: .since(Date(timeIntervalSince1970: 1_798_600_000)))
+        await b.helper.set { ($0.proposal, $0.record) = (shown, earlier) }
         await b.review.start()
-        #expect(b.review.phase == .asking(try Self.proposal(added: [], reason: .settings), nil) && b.review.ending.isEmpty)
+        #expect(b.review.new.gateways == [other] && b.review.hasEarlier && !b.review.isUnlisted)
+        // The earlier approval goes while the window is open: it looks different, so no dialog opens.
+        await b.helper.set { $0.record = nil }
+        await b.review.approve()
+        #expect(b.review.phase == .asking(shown, .changed) && b.review.new.isEmpty && !b.review.hasEarlier && b.owner.reasons.isEmpty)
+        let alone = try Self.proposal("b", reason: .gateways, gateways: [other], keys: [Self.pin(1)])
+        await b.helper.set { $0.proposal = alone }
+        await b.review.approve()
+        #expect(b.review.phase == .asking(alone, .changed) && b.review.isUnlisted)
     }
 
     @Test("names that only the earlier approval has are named before the yes")
