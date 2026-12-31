@@ -3402,14 +3402,13 @@ class Runner:
             if interface is None or interface not in new or interface in used:
                 return f"{slot}: the app reports interface {interface!r}, not a new utun of its own ({sorted(new)})"
             # The tunnel's own address (the fixture assigns .10) must have
-            # its host route on that utun. The session runs the normal build,
-            # which applies no split routes (they come with PRD #4), so the
-            # /24 (netstat prints "192.0.2" or "192.0.2/24") is allowed there
-            # but not required: split routing is unmeasured here. Nothing
-            # else inside the network, nor on another interface.
+            # its host route on that utun, and so must the /24 that the
+            # fixture pushes (netstat prints "192.0.2" or "192.0.2/24").
+            # Nothing else inside the network, nor on another interface.
             prefix = FIXTURE_NETWORKS[slot]
             host = (prefix + FIXTURE_CLIENT_HOST, interface)
-            allowed = {host, (prefix, interface), (prefix + "/24", interface)}
+            pushed = {(prefix, interface), (prefix + "/24", interface)}
+            allowed = {host} | pushed
             required = {host}
             if slot in self.dns_published:
                 # A published resolver: its server's /31 guard on the
@@ -3419,12 +3418,12 @@ class Runner:
                 guard = (values["partner"] + "/31", "lo0")
                 required.add(guard)
                 allowed |= {guard, (values["server"], interface)}
-            if not required <= routes[slot] or not routes[slot] <= allowed:
+            if not required <= routes[slot] or not routes[slot] <= allowed or not pushed & routes[slot]:
                 if slot in self.dns_published:
-                    return (f"{slot}'s routes are {sorted(routes[slot])}, expected {sorted(required)} "
-                            f"(and at most {sorted(allowed - required)})")
+                    return (f"{slot}'s routes are {sorted(routes[slot])}, expected {sorted(required)} and "
+                            f"{prefix}/24 on {interface} (and at most {sorted(allowed - required - pushed)})")
                 return (f"{slot}'s routes are {sorted(routes[slot])}, expected the host route of "
-                        f"{prefix}{FIXTURE_CLIENT_HOST} on {interface} (and at most its /24 there)")
+                        f"{prefix}{FIXTURE_CLIENT_HOST} and {prefix}/24 on {interface}, and nothing else")
             used.add(interface)
         return None
 
@@ -3500,10 +3499,10 @@ class Runner:
         self.expect_idle("A", "status after A disconnected")
         self.all_ended("network after A disconnected")
         if self.dns_mode:
-            return ("connected with no input through its own utun and host route; published " + published
+            return ("connected with no input through its own utun, with its host route and the pushed /24; published " + published
                     + " with its guard; disconnected by its token, resolver and guard gone")
-        return ("connected with no input through its own utun and host route; disconnected by its token, none left "
-                "(split routing unmeasured: the normal build applies none)")
+        return ("connected with no input through its own utun, with its host route and the pushed /24; disconnected by "
+                "its token, none left")
 
     def check_b(self, ids):
         tool, token = self.start_tracked("B", "challenge")

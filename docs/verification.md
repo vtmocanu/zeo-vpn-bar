@@ -905,14 +905,14 @@ revalidates both fixture profiles, and runs the checks:
 
 | Check | What passes |
 |---|---|
-| A: connects with no input | Connected with no prompt, with a new utun of its own carrying the fixture's host route; disconnected by its attempt, none left |
+| A: connects with no input | Connected with no prompt, with a new utun of its own carrying its host route and the `/24` that the fixture sends; disconnected by its attempt, none left |
 | B: needs input, cancelled | Waits for the one-time code with the needs-input notice; cancelling that attempt ends it as `userCancelled` |
 | Two at once | A connected while B waits; both end clean |
 | Quit while waiting | A guarded quit while B waits: the connect exits 75 and `logs --follow` exits 0; after a relaunch B is disconnected, nothing owed |
 | Leases | A fresh read shows the helper ready with no lease and every profile settled |
 
-Split routing is not measured: the normal build applies no split routes, so
-the checks verify the tunnel's own host route only.
+The checks require the tunnel's own host route and the `/24` that the fixture
+sends, both on that `utun`, and nothing else inside that network.
 
 The runner only ever ends attempts it started, and only by their attempt ID.
 If it finds a fixture profile active with an attempt that is not its own, a

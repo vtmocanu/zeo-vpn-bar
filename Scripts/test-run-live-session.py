@@ -636,8 +636,7 @@ class FakeApp:
                 interface = "utun0"
             # The shapes a live session captured: the /24 printed without its
             # length, and the tunnel's own .10 host route.
-            # The normal build's shape: only the tunnel's own .10 host route.
-            if "split route" in self.faults:
+            if "no split route" not in self.faults:
                 lines.append(f"{prefix}            link#50            US1c              {interface}")
             if "no host route" not in self.faults:
                 lines.append(f"{prefix}.10         {prefix}.10         UH                {interface}")
@@ -3339,20 +3338,26 @@ class CheckTests(FixtureCase):
 
     def test_a_route_on_another_interface_fails_a(self):
         fixture, code, items = self.run_checks("wrong interface")
-        self.assert_after(items, self.CHECKS[0], "A's routes are [('192.0.2.10', 'utun0')], expected the host route "
-                                                 "of 192.0.2.10 on utun10")
+        self.assert_after(items, self.CHECKS[0], "A's routes are [('192.0.2', 'utun0'), ('192.0.2.10', 'utun0')], expected "
+                                                 "the host route of 192.0.2.10 and 192.0.2/24 on utun10")
 
     def test_a_host_route_inside_the_fixture_network_fails_a(self):
         fixture, code, items = self.run_checks("host route")
-        self.assert_after(items, self.CHECKS[0], "A's routes are [('192.0.2.10', 'utun10'), ('192.0.2.7', 'utun10')]")
+        self.assert_after(items, self.CHECKS[0], "A's routes are [('192.0.2', 'utun10'), ('192.0.2.10', 'utun10'), "
+                                                 "('192.0.2.7', 'utun10')]")
 
-    def test_a_split_route_on_the_same_utun_also_passes(self):
-        fixture, code, items = self.run_checks("split route")
+    def test_the_pushed_route_is_named_in_the_result(self):
+        fixture, code, items = self.run_checks()
         self.assertEqual(code, runner.EXIT_PASS, fixture.output)
-        self.assertIn("split routing unmeasured", items[self.CHECKS[0]][1])
+        self.assertIn("with its host route and the pushed /24", items[self.CHECKS[0]][1])
+
+    def test_a_tunnel_without_the_pushed_route_fails_a(self):
+        fixture, code, items = self.run_checks("no split route")
+        self.assert_after(items, self.CHECKS[0], "A's routes are [('192.0.2.10', 'utun10')], expected the host route "
+                                                 "of 192.0.2.10 and 192.0.2/24 on utun10")
 
     def test_a_tunnel_without_its_host_route_fails_a(self):
-        fixture, code, items = self.run_checks("split route", "no host route")
+        fixture, code, items = self.run_checks("no host route")
         self.assert_after(items, self.CHECKS[0], "A's routes are [('192.0.2', 'utun10')], expected the host route")
 
     def test_a_route_on_a_utun_the_app_does_not_report_fails_a(self):
@@ -3568,9 +3573,16 @@ class CheckTests(FixtureCase):
         checker.base_utuns = frozenset({"utun0"})
         problem = checker.network_problem
         a5, b5, b6 = ("192.0.2.10", "utun5"), ("198.51.100.10", "utun5"), ("198.51.100.10", "utun6")
+        net5, net6 = ("192.0.2/24", "utun5"), ("198.51.100", "utun6")
         both = frozenset({"utun0", "utun5", "utun6"})
-        self.assertIsNone(problem((frozenset({"utun0", "utun5"}), {"A": frozenset({a5})}), {"A"}, {"A": "utun5"}))
-        self.assertIsNone(problem((both, {"A": frozenset({a5}), "B": frozenset({b6})}), {"A", "B"},
+        self.assertIsNone(problem((frozenset({"utun0", "utun5"}), {"A": frozenset({a5, net5})}), {"A"},
+                                  {"A": "utun5"}))
+        self.assertIn("192.0.2/24 on utun5", problem((frozenset({"utun0", "utun5"}), {"A": frozenset({a5})}), {"A"},
+                                                     {"A": "utun5"}))
+        self.assertIn("expected the host route", problem((frozenset({"utun0", "utun5"}),
+                                                          {"A": frozenset({a5, net5, ("192.0.2", "en0")})}), {"A"},
+                                                         {"A": "utun5"}))
+        self.assertIsNone(problem((both, {"A": frozenset({a5, net5}), "B": frozenset({b6, net6})}), {"A", "B"},
                                   {"A": "utun5", "B": "utun6"}))
         self.assertIn("not a new utun of its own", problem((both, {"A": frozenset({a5}), "B": frozenset({b5})}),
                                                            {"A", "B"}, {"A": "utun5", "B": "utun5"}))

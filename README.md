@@ -27,13 +27,12 @@ There is no ready download yet. You can build Zeo on your own Mac and sign it wi
 
 ## What works today
 
-There are three kinds of builds. All of them are built from this source:
+There are two kinds of builds, both from this source:
 
 | Build | What it can do |
 |---|---|
 | Unsigned (Quick Start below) | Look around: add and edit profiles, import a client certificate, define checks, and see example VPNs. **It cannot connect to a VPN.** |
-| [Signed with your own Apple account](docs/build-it-yourself.md) | Connects AnyConnect-compatible and GlobalProtect VPNs, also at the same time, and saves passwords in the Keychain if you ask for it. It shows the routes and DNS settings that the VPN sent, but does not apply them. |
-| Signed, as a route build | The same, and it installs the VPN's routes that pass its checks. It applies the VPN's DNS settings once you have [approved them](docs/approve-names.md). |
+| [Signed with your own Apple account](docs/build-it-yourself.md) | Connects AnyConnect-compatible and GlobalProtect VPNs, also at the same time, and saves passwords in the Keychain if you ask for it. It installs the VPN's routes that pass its checks, and applies the VPN's DNS settings once you have [approved them](docs/approve-names.md). |
 
 How far this has been tried: two OpenConnect tunnels at the same time, and one GlobalProtect password that was saved, used again after a restart of the app, and forgotten, all with builds signed with the project's own Apple account. Building with another Apple account, and installing an app with its own identifier, have not been tried. The records are in [local verification](docs/live-helper-verification.md).
 
