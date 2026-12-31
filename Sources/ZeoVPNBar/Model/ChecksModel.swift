@@ -41,6 +41,9 @@ final class ChecksModel {
     private var skips: [CheckDefinition: Skip] = [:]
     /// Checks with a run that was asked for here or by the schedule.
     private(set) var running: [CheckID: Int] = [:]
+    /// How it was when the first of the requests in ``running`` was made. All
+    /// of them can share one run, also one that began before a sleep.
+    @ObservationIgnored private var began: [CheckID: Calm] = [:]
     private(set) var problem: Problem?
     /// What the form of a new check starts with, from the Settings page.
     var newCheckSchedule: CheckDefinition.Schedule?
@@ -75,7 +78,7 @@ final class ChecksModel {
     @ObservationIgnored private var tunnelRound: Task<Void, Never>?
     /// The scheduled rounds of this Mac are handed to the runner, and counted,
     /// one after the other.
-    @ObservationIgnored private var lastRequest: Task<ScheduledRun?, Never>?
+    @ObservationIgnored private var lastRequest: Task<AsyncStream<(check: CheckDefinition, outcome: CheckRunOutcome)>?, Never>?
     @ObservationIgnored private var lastRound: Task<Void, Never>?
     /// The clock and the wait; tests replace them before ``start()``.
     @ObservationIgnored var now: @MainActor () -> ContinuousClock.Instant = { .now }
@@ -96,11 +99,6 @@ final class ChecksModel {
     private struct Calm: Equatable {
         let sleeps: Int
         let network: UInt64
-    }
-
-    private struct ScheduledRun {
-        let before: Calm?
-        let outcomes: AsyncStream<(check: CheckDefinition, outcome: CheckRunOutcome)>
     }
 
     private struct Skip {
@@ -331,7 +329,7 @@ final class ChecksModel {
     func run(_ check: CheckDefinition) async {
         let period = period(of: check.scope)
         guard canRun(check) else { return }
-        running[check.id, default: 0] += 1
+        willRun(check)
         if check.scope != .thisMac { await lastTunnel?.value }
         ended(check, await runner.run(check, in: period), askedIn: period)
     }
@@ -341,7 +339,7 @@ final class ChecksModel {
         let checks = checks(of: .thisMac) + checks.filter { $0.scope != .thisMac && canRun($0) }
         var periods: [ProfileID: TunnelPath.Period] = [:]
         for profile in profiles { periods[profile] = period(of: .profile(profile)) }
-        for check in checks { running[check.id, default: 0] += 1 }
+        for check in checks { willRun(check) }
         await lastTunnel?.value
         for await (check, outcome) in await runner.runAll(checks, in: periods) {
             ended(check, outcome, askedIn: check.scope.profile.flatMap { periods[$0] })
@@ -374,6 +372,7 @@ final class ChecksModel {
     func ended(_ check: CheckDefinition, _ outcome: CheckRunOutcome, askedIn period: TunnelPath.Period? = nil) {
         let left = (running[check.id] ?? 1) - 1
         running[check.id] = left > 0 ? left : nil
+        if left <= 0 { began[check.id] = nil }
         switch outcome {
         case .finished(let result): show(result, of: check)
         case .skipped(let reason, let number):
@@ -413,6 +412,17 @@ final class ChecksModel {
     }
 
     // MARK: Schedule
+
+    private func willRun(_ check: CheckDefinition) {
+        if running[check.id] == nil { began[check.id] = undisturbed() }
+        running[check.id, default: 0] += 1
+    }
+
+    /// Whether nothing disturbed the check's run. Ask before ``ended(_:_:askedIn:)``.
+    private func wasUndisturbed(_ check: CheckDefinition) -> Bool {
+        let now = undisturbed()
+        return now != nil && began[check.id] == now
+    }
 
     /// Notices a sleep. Nil shortly after one and without a network. A result
     /// counts only when the value is the same before and after its run.
@@ -475,29 +485,26 @@ final class ChecksModel {
     /// Shows each result at once, and counts them together when all are there:
     /// several checks that fail at the same time are one piece of news.
     private func run(round checks: [CheckDefinition]) {
-        for check in checks { running[check.id, default: 0] += 1 }
+        for check in checks { willRun(check) }
         let (earlierRequest, earlierRound) = (lastRequest, lastRound)
-        let request = Task { [runner] () -> ScheduledRun? in
+        let request = Task { [runner] () -> AsyncStream<(check: CheckDefinition, outcome: CheckRunOutcome)>? in
             _ = await earlierRequest?.value
-            guard !postpone(checks) else { return nil }
-            let before = undisturbed()
-            return ScheduledRun(before: before, outcomes: await runner.runAll(checks))
+            return postpone(checks) ? nil : await runner.runAll(checks)
         }
         lastRequest = request
         lastRound = Task {
-            guard let run = await request.value else {
+            guard let outcomes = await request.value else {
                 for check in checks { ended(check, .cancelled) }
                 await earlierRound?.value
                 return
             }
             var results: [(check: CheckDefinition, result: CheckResult)] = []
-            for await (check, outcome) in run.outcomes {
+            for await (check, outcome) in outcomes {
+                if case .finished(let result) = outcome, wasUndisturbed(check) { results.append((check, result)) }
                 ended(check, outcome)
-                if case .finished(let result) = outcome { results.append((check, result)) }
             }
-            let isUndisturbed = run.before != nil && undisturbed() == run.before
             await earlierRound?.value
-            count(isUndisturbed ? results : [])
+            count(results)
         }
     }
 
@@ -548,7 +555,7 @@ final class ChecksModel {
         // The tunnel can have ended, and a check changed, while it waited.
         let checks = round.checks.filter { path(for: $0) == round.path && self.checks.contains($0) }
         guard !checks.isEmpty else { return }
-        for check in checks { running[check.id, default: 0] += 1 }
+        for check in checks { willRun(check) }
         await lastTunnel?.value
         guard !isStopped, !postpone(checks) else {
             for check in checks { ended(check, .cancelled) }
@@ -556,13 +563,11 @@ final class ChecksModel {
         }
         let periods = Dictionary(uniqueKeysWithValues: Set(checks.compactMap(\.scope.profile)).map { ($0, round.path.period) })
         var results: [(check: CheckDefinition, result: CheckResult)] = []
-        let before = undisturbed()
         for await (check, outcome) in await runner.runAll(checks, in: periods) {
+            if case .finished(let result) = outcome, wasUndisturbed(check) { results.append((check, result)) }
             ended(check, outcome, askedIn: round.path.period)
-            if case .finished(let result) = outcome { results.append((check, result)) }
         }
-        let isUndisturbed = before != nil && undisturbed() == before
-        count(isUndisturbed ? results.filter { round.counted.contains($0.check) } : [])
+        count(results.filter { round.counted.contains($0.check) })
     }
 
     // MARK: Notifications

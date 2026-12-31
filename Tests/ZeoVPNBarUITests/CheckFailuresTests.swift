@@ -158,6 +158,26 @@ struct CheckFailuresTests {
         #expect(rig.model.failing.count == 1)
     }
 
+    @Test("a scheduled run that joins one from before a sleep does not count")
+    func joinedAcrossSleep() async throws {
+        let check = try Self.check(1), rig = await Rig([check]), hosts: Set = [Self.host(1)]
+        await rig.round(refusing: hosts)
+        rig.transport.hold(true)
+        let run = Task { await rig.model.run(check) }
+        #expect(await eventually { !rig.transport.held.requested.isEmpty })
+        await rig.wake(afterMinutes: 5)
+        let before = rig.counted
+        rig.time.advance(minutes: 1)
+        await rig.waiting(2, for: check)
+        rig.transport.hold(false)
+        rig.transport.held.release()
+        await run.value
+        #expect(await eventually { rig.counted == before + 1 })
+        #expect(rig.transport.tried == 2 && rig.model.failing.isEmpty)
+        await rig.round(refusing: hosts)
+        #expect(rig.transport.tried == 3 && rig.model.failing.count == 1)
+    }
+
     @Test("a network that went and came back during a run: the result does not count")
     func shortLoss() async throws {
         let check = try Self.check(1), rig = await Rig([check]), hosts: Set = [Self.host(1)]
