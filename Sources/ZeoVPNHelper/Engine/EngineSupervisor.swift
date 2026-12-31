@@ -290,7 +290,7 @@ final class EngineSupervisor: @unchecked Sendable {
             dnsDriver(leaseID: leaseID, attemptID: attemptID)?.control.approvalChanged()
             // It counts, but may not last: the app must not say either.
             guard written == .saved else { return .failure(.internalFailure) }
-            engine.endDNSProposal(digest)
+            engine.answerDNSProposal(digest)
             return .success(.nextConnection)
         }
     }
@@ -319,7 +319,7 @@ final class EngineSupervisor: @unchecked Sendable {
         let taken = ledger.takeBackDNSApproval(uid: uid, profileID: profileID, now: environment.wallSeconds())
         // Also when it is not certain to last: it may count now.
         for engine in lock.withLock({ engines.values.filter { $0.profileID == profileID && $0.connection.uid == uid } }) {
-            engine.renewDNSProposal()
+            engine.reopenDNSProposal()
             dnsDriver(leaseID: engine.leaseID, attemptID: engine.attemptID)?.control.approvalChanged()
         }
         guard taken != .notSaved else { return .success(.notSaved) }
@@ -1780,8 +1780,9 @@ final class EngineSupervisor: @unchecked Sendable {
             // some of the profile's: the user can approve exactly this. The
             // app also asks while an administrator's grant still covers it.
             let isMissing = bound?.unapprovedDomains.isEmpty != true
-            if isMissing || (bound?.isPilot == true && bound?.expiresAt != nil) {
-                engine.recordDNSProposal(WaitingDNSProposal(subject: wanted, uid: uid, leaseID: leaseID, attemptID: attemptID, at: environment.now()))
+            if bound == nil || bound?.isPilot == true {
+                engine.recordDNSProposal(WaitingDNSProposal(subject: wanted, uid: uid, leaseID: leaseID, attemptID: attemptID,
+                                                            isAnswered: !isMissing && bound?.expiresAt == nil, at: environment.now()))
             }
             // For the administrator's command, where its folder exists.
             if isMissing, let proposal = DNSPilotProposal(uid: uid, proposedAt: wall(), subject: wanted) { _ = ledger.proposePilot(proposal) }

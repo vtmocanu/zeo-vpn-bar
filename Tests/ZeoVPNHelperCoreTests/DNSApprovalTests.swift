@@ -140,10 +140,20 @@ struct DNSApprovalStoreTests {
         let opened = try Opened(), record = try approval(subject())
         #expect(opened.store.writeApproval(record) == .saved)
         for index in 1..<LeaseStore.maximumApprovals {
-            #expect(FileManager.default.createFile(atPath: opened.folder + "/\(index)", contents: Data()))
+            #expect(FileManager.default.createFile(atPath: opened.folder + "/approval-501-\(index)", contents: Data()))
         }
         #expect(try opened.store.writeApproval(approval(subject(otherProfile))) == .unchanged)
         #expect(opened.store.writeApproval(record) == .saved)
+        // Another user has room of their own.
+        #expect(try opened.store.writeApproval(approval(uid: 502, subject())) == .saved)
+        // An old decision to take back makes room; a recent one and an approval do not.
+        let later = now + LeaseStore.takenBackKept, third = try #require(ProfileID(rawValue: "00000000-0000-4000-8000-0000000000c3"))
+        let retaken = try #require(DNSApproval(uid: 501, profileID: profile, decidedAt: now, decision: .takenBack))
+        #expect(opened.store.writeApproval(retaken) == .saved)
+        #expect(try opened.store.writeApproval(#require(DNSApproval(uid: 501, profileID: third, decidedAt: later, decision: .takenBack))) == .unchanged)
+        #expect(opened.read()?.decision == .takenBack)
+        #expect(try opened.store.writeApproval(#require(DNSApproval(uid: 501, profileID: third, decidedAt: later + 1, decision: .takenBack))) == .saved)
+        #expect(opened.read() == nil && opened.read(third) != nil)
     }
 
     @Test("taking back is always written down; only a profile with neither a record nor the administrator's folder has nothing", arguments: [false, true])

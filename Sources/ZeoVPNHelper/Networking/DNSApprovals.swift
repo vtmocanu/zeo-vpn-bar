@@ -85,8 +85,9 @@ extension DNSPilotSubject {
     }
 }
 
-/// What one running attempt would publish and the user has not approved in
-/// the app. In memory only; it ends with the attempt or after one yes.
+/// What one running attempt would publish, for the user to approve in the
+/// app. In memory only, until the attempt ends: after a yes it stays, so that
+/// the user can approve again when they took that back.
 struct WaitingDNSProposal: Sendable {
     /// A digest counts this long after the app last read what it names. The
     /// app's steady status questions do not prolong it.
@@ -96,12 +97,14 @@ struct WaitingDNSProposal: Sendable {
     let uid: UInt32
     private let context: String
     private(set) var digest: DNSProposalDigest
+    /// The user's own decision covers it: nothing waits.
+    var isAnswered: Bool
     private var lastRead: ContinuousClock.Instant
 
-    init?(subject: DNSPilotSubject, uid: UInt32, leaseID: LeaseID, attemptID: AttemptID, at now: ContinuousClock.Instant) {
+    init?(subject: DNSPilotSubject, uid: UInt32, leaseID: LeaseID, attemptID: AttemptID, isAnswered: Bool, at now: ContinuousClock.Instant) {
         let context = "\(uid)|\(leaseID.rawValue)|\(attemptID.rawValue)|"
         guard uid != 0, let digest = Self.makeDigest(context, subject) else { return nil }
-        self.subject = subject; self.uid = uid; self.context = context; self.digest = digest
+        self.subject = subject; self.uid = uid; self.context = context; self.digest = digest; self.isAnswered = isAnswered
         lastRead = now
     }
 
