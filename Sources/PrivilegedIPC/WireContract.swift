@@ -16,9 +16,9 @@ public enum PrivilegedIPCWireContract {
     /// 0x7F07 when `engine.start` gained `excludedRoutes` and the report
     /// `leftOutRoutes` (M4), and from 0x7F08 when it gained the skips of a
     /// local network that came later (M5), `engine.reconnect` (M6) and the
-    /// routes the user adds (`includedRoutes`, `addedRoutes`; M4) came
-    /// (0x7F09 was M5 alone and is in no installed build), so mismatched slice builds refuse at
-    /// negotiation instead of at a status decode. Only the current value is
+    /// routes the user adds (`includedRoutes`, `addedRoutes`; M4). 0x7F09
+    /// was M5 alone and is in no installed build. Mismatched slice builds so
+    /// refuse at negotiation instead of at a status decode. Only the current value is
     /// offered, so an app and helper from different slice builds negotiate
     /// v2. The helper then serves an ordinary v2 session (no `network`, a
     /// slice engine's status is a conflict, v2 stop still cleans up), and a

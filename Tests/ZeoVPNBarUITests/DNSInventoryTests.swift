@@ -1,6 +1,7 @@
 #if ZEOVPN_ROUTE_SLICE
 import Darwin
 import Foundation
+import TestFolders
 import Testing
 import VPNCore
 @testable import ZeoVPNBarUI
@@ -123,7 +124,7 @@ struct DNSInventoryTests {
 
     @Test("a link, a folder, a pipe and a large file are not read")
     func folder() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("dns-inventory-" + UUID().uuidString)
+        let folder = TestFolders.run.appendingPathComponent("dns-inventory-" + UUID().uuidString)
         let missing = DNSInventory.resolverFiles(in: folder.path)
         #expect(missing.files.isEmpty && missing.isComplete)
         try FileManager.default.createDirectory(at: folder.appendingPathComponent("b-folder"), withIntermediateDirectories: true)
