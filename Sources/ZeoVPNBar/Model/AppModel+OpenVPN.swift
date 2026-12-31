@@ -47,6 +47,10 @@ extension AppModel {
         if notes.contains(.unreadableRoute) {
             notices.append(.init(kind: .warning, text: "A route of the server could not be read."))
         }
+        if notes.contains(.blockingLeftOut) {
+            notices.append(.init(
+                kind: .warning, text: "This server asks to block IPv4, IPv6 or DNS outside the VPN. Zeo does not do that."))
+        }
         return notices
     }
 

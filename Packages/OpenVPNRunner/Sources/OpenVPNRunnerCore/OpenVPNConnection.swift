@@ -100,10 +100,11 @@ public final class OpenVPNConnection: @unchecked Sendable {
     public func run(_ request: consuming OpenVPNStart) -> OpenVPNConnectionEnd {
         guard request.address == start.gateway, request.allowsCBC == start.allowsCBC,
               (request.compression?.needsConsent == true) == start.allowsCompression,
-              let configuration = try? ConfigurationWriter.write(request)
+              request.silenceTimeoutSeconds > 0, let configuration = try? ConfigurationWriter.write(request)
         else { return .invalidConfiguration }
         var username = request.username ?? ""
-        let timeouts = (request.connectTimeoutSeconds, request.reconnectTimeoutSeconds, request.answerTimeoutSeconds)
+        let timeouts = (request.connectTimeoutSeconds, request.reconnectTimeoutSeconds, request.answerTimeoutSeconds,
+                        request.silenceTimeoutSeconds)
         let end = configuration.withUnsafeBytes { configuration in
             username.withUTF8 { username in
                 request.password.withOptionalBytes { password in
@@ -122,6 +123,7 @@ public final class OpenVPNConnection: @unchecked Sendable {
                                 options.connect_timeout_seconds = timeouts.0
                                 options.reconnect_timeout_seconds = timeouts.1
                                 options.answer_timeout_seconds = timeouts.2
+                                options.silence_timeout_seconds = timeouts.3
                                 // The library holds only a plain pointer to this object.
                                 return withExtendedLifetime(self) { copenvpn_run(session, &options) }
                             }
@@ -184,6 +186,7 @@ public final class OpenVPNConnection: @unchecked Sendable {
             case COPENVPN_OMITTED_ROUTE: connection.collector.omittedRoute()
             case COPENVPN_OMITTED_DNS: connection.collector.omittedDNS()
             case COPENVPN_OMITTED_DOMAIN: connection.collector.omittedDomain()
+            case COPENVPN_OMITTED_BLOCK: connection.collector.omittedBlock()
             default: connection.collector.omittedOther()
             }
         },

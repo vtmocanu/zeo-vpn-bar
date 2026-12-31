@@ -125,6 +125,21 @@ final class Client: @unchecked Sendable {
 
     func send(_ packet: [UInt8]) { _ = Darwin.send(tunnel, packet, packet.count, 0) }
 
+    /// Asks an address that nobody has.
+    func use(seconds: Double, until isDone: () -> Bool = { false }) throws {
+        let own = try #require(waitForConnection()?.0.metadata.ipv4?.address.rawValue)
+        let question = packet(from: own, to: "198.51.100.200", payload: [1])
+        let deadline = Date(timeIntervalSinceNow: seconds)
+        while Date() < deadline, !isDone() {
+            send(question)
+            usleep(300_000)
+        }
+    }
+
+    var hasEnded: Bool { condition.withLock { end != nil } }
+
+    var connections: Int { condition.withLock { events.count { $0 == .connected } } }
+
     func receive() -> [UInt8]? {
         var limit = timeval(tv_sec: 0, tv_usec: 300_000)
         setsockopt(tunnel, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
@@ -195,6 +210,7 @@ final class ConnectionTests {
         #expect(report.metadata.gatewayAddress.rawValue == TestServer.address)
         #expect(report.wantsAllTraffic)
         #expect(report.otherOmissions == 1)
+        #expect(!report.wantsBlocking)
         #expect(protection == OpenVPNProtection(cipher: .aes256GCM, digest: nil, unpacksCompression: false))
         try exchange(first, second)
         first.connection.stop()
@@ -469,6 +485,73 @@ final class ConnectionTests {
         server.thaw()
         #expect(client.waitForSecondConnection())
         #expect(client.networkReports == 1)
+    }
+
+    /// Neither the file nor the server can switch the check off.
+    @Test(arguments: [false, true])
+    func aServerThatIsUsedInVainIsNoticedWithoutTheLibrarysCheck(pushed: Bool) throws {
+        let server = try TestServer(keys, oneClient: true, pings: false, options: pushed ? ["push \"ping-restart 0\""] : [])
+        defer { server.stop() }
+        let client = try Client(keys, server) {
+            if !pushed { $0.timing.pingRestart = 0 }
+            $0.silenceTimeoutSeconds = 3
+        }
+        defer { client.finish() }
+        try #require(client.waitForConnection() != nil)
+        try #require(client.isStillInItsFirstConnection)
+        server.freeze()
+        try client.use(seconds: 15) { !client.isStillInItsFirstConnection }
+        #expect(!client.isStillInItsFirstConnection)
+        server.thaw()
+        #expect(client.waitForSecondConnection())
+        #expect(client.networkReports == 1)
+    }
+
+    /// Its server sends no pings, so nothing at all arrives. The library's own
+    /// limit would be 40 seconds.
+    @Test func aTunnelThatNobodyUsesStaysUp() throws {
+        let server = try TestServer(keys, oneClient: true, pings: false)
+        defer { server.stop() }
+        let client = try Client(keys, server) { $0.silenceTimeoutSeconds = 3 }
+        defer { client.finish() }
+        try #require(client.waitForConnection() != nil)
+        usleep(48_000_000)
+        #expect(client.isStillInItsFirstConnection)
+    }
+
+    @Test func aServerThatPingsIsNotSilent() throws {
+        let server = try TestServer(keys)
+        defer { server.stop() }
+        let client = try Client(keys, server) { $0.silenceTimeoutSeconds = 3 }
+        defer { client.finish() }
+        try #require(client.waitForConnection() != nil)
+        try client.use(seconds: 8)
+        #expect(client.isStillInItsFirstConnection)
+    }
+
+    /// The server works, only the machine that is asked does not answer.
+    @Test func useInVainReconnectsOnlyOnce() throws {
+        let server = try TestServer(keys, oneClient: true, pings: false)
+        defer { server.stop() }
+        let client = try Client(keys, server) { $0.silenceTimeoutSeconds = 3 }
+        defer { client.finish() }
+        try #require(client.waitForConnection() != nil)
+        try client.use(seconds: 15) { client.connections > 1 }
+        try #require(client.connections == 2)
+        try client.use(seconds: 8)
+        #expect(client.connections == 2)
+        #expect(!client.hasEnded)
+    }
+
+    @Test(arguments: ["block-ipv6", "block-ipv4", "block-outside-dns"])
+    func theWishToBlockOtherTrafficIsReported(option: String) throws {
+        let server = try TestServer(keys, options: ["push \"\(option)\""])
+        defer { server.stop() }
+        let client = try Client(keys, server)
+        defer { client.finish() }
+        let report = try #require(client.waitForConnection()?.0)
+        #expect(report.wantsBlocking)
+        #expect(report.otherOmissions == 0)
     }
 
     /// Where the Mac has slept since its start, the other clock is ahead.

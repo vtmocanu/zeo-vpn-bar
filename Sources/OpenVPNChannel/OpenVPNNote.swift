@@ -9,6 +9,8 @@ public enum OpenVPNNote: String, CaseIterable, Sendable {
     case noOtherRoute = "openvpn: the server sends no other route that is used"
     case unreadableRoute = "openvpn: a route of the server could not be read"
     case otherSettingsLeftOut = "openvpn: proxy or WINS settings were left out"
+    /// The server wants IPv4, IPv6 or DNS outside the VPN blocked.
+    case blockingLeftOut = "openvpn: the wish to block other traffic was left out"
     /// AES-CBC is in use. Old, not broken.
     case oldCipher = "openvpn: the connection uses AES-CBC"
     case compression = "openvpn: the server may compress"

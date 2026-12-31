@@ -46,6 +46,11 @@ struct OpenVPNNoticeTests {
         ])
     }
 
+    @Test func theWishToBlockOtherTrafficIsSaidOnce() throws {
+        let notices = AppModel.openVPNNotices(state: .connected(attempt), details: try details([.blockingLeftOut]))
+        #expect(notices.map(\.text) == ["This server asks to block IPv4, IPv6 or DNS outside the VPN. Zeo does not do that."])
+    }
+
     @Test func onlyAConnectionThatIsUpAndItsOwnLinesCount() throws {
         #expect(AppModel.openVPNNotices(state: .connecting(attempt), details: try details([.unreadableRoute])).isEmpty)
         #expect(AppModel.openVPNNotices(state: .disconnected, details: try details([.unreadableRoute])).isEmpty)

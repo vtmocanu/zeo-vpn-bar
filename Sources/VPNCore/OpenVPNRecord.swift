@@ -104,16 +104,16 @@ extension CredentialBinding {
     /// control channel, which carries the password. A new import of
     /// the same file keeps it, so the import has no part in it.
     public init(openVPNSignIn settings: OpenVPNSettings) {
+        self.init(label: "openvpn-sign-in-binding-1", lists: Self.lists(settings) + [[settings.username?.rawValue ?? ""]])
+    }
+
+    private static func lists(_ settings: OpenVPNSettings) -> [[String]] {
         let control: [String] = switch settings.controlKeyKind {
         case .tlsAuth(let direction)?: ["tls-auth", direction.map { "\($0)" } ?? ""]
         case .tlsCrypt?: ["tls-crypt"]
         case .tlsCryptV2?: ["tls-crypt-v2"]
         case nil: []
         }
-        self.init(label: "openvpn-sign-in-binding-1", lists: Self.lists(settings) + [control, [settings.username?.rawValue ?? ""]])
-    }
-
-    private static func lists(_ settings: OpenVPNSettings) -> [[String]] {
         let trust: [String] = switch settings.trust {
         case .authority(let text, let mark, let name):
             ["authority", text, mark.rawValue] + (name.map(parts) ?? [])
@@ -126,6 +126,7 @@ extension CredentialBinding {
                 settings.cipher.rawValue, settings.cbc.rawValue, settings.digest.rawValue,
                 settings.requiresTLS13 ? "tls-1.3" : "", settings.compression?.rawValue ?? "",
             ],
+            control,
         ]
     }
 

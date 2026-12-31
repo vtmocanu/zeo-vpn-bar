@@ -42,6 +42,9 @@ public struct OpenVPNStart: ~Copyable {
     /// For all attempts together after a lost connection, as in the other
     /// runner. Long enough for a change of network.
     public var reconnectTimeoutSeconds: Int32 = 60
+    /// Of use without any packet of the server, also when the file or the
+    /// server switches the library's own check off or makes it longer.
+    public var silenceTimeoutSeconds: Int32 = 600
 
     public init(address: IPAddressLiteral, port: UInt16, transport: OpenVPN.Transport, trust: OpenVPN.ServerTrust) {
         self.address = address

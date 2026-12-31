@@ -225,6 +225,7 @@ final class Voice {
             }
             if report.unreadableRoutes > 0 { try note(.unreadableRoute) }
             if report.otherOmissions > 0 { try note(.otherSettingsLeftOut) }
+            if report.wantsBlocking { try note(.blockingLeftOut) }
             try describe(protection)
         case .protection(let protection): try describe(protection)
         case .connected:

@@ -61,6 +61,18 @@ struct OpenVPNSignInBindingTests {
         #expect(changed != Self.binding { _ in })
     }
 
+    /// Without a password the client key is all that the user has.
+    @Test(arguments: [nil, .tlsCrypt, .tlsAuth(direction: nil)] as [OpenVPN.ControlKeyKind?])
+    func anotherControlKeyLeavesTheKeysUnused(kind: OpenVPN.ControlKeyKind?) {
+        let id = OpenVPNImportID()
+        var changed = Self.settings()
+        changed.controlKeyKind = kind
+        let bindings = [Self.settings(), changed].map {
+            CredentialBinding(openVPN: OpenVPNRecord(importID: id, settings: $0, clientKeyNeedsPassphrase: false))
+        }
+        #expect(bindings[0] != bindings[1])
+    }
+
     @Test func whatDoesNotDecideItKeepsTheSavedValue() {
         let changed = Self.binding { settings in
             settings.servers.reverse()

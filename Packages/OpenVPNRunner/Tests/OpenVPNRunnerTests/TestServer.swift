@@ -114,7 +114,7 @@ final class TestServer {
     static let address = String(cString: inet_ntoa(in_addr(s_addr: INADDR_LOOPBACK.bigEndian)))
     static let program: String? = ProcessInfo.processInfo.environment["ZEO_OPENVPN_TEST_SERVER"]
 
-    init(_ keys: TestKeys, certificate: String = "server", tcp: Bool = false, oneClient: Bool = false, options: [String] = [],
+    init(_ keys: TestKeys, certificate: String = "server", tcp: Bool = false, oneClient: Bool = false, pings: Bool = true, options: [String] = [],
          signIn: ((SignInDesk.Request) -> SignInDesk.Answer)? = nil) throws {
         let program = try #require(Self.program, "set ZEO_OPENVPN_TEST_SERVER to the output of TestServer/build.sh")
         port = try Self.freePort(tcp: tcp)
@@ -123,9 +123,9 @@ final class TestServer {
         let lines = [
             "local \(Self.address)", "port \(port)", "proto \(tcp ? "tcp-server" : "udp")", "dev tun", "topology subnet",
             "server 198.51.100.0 255.255.255.0", "client-to-client",
-            "ifconfig-noexec", "route-noexec", "dh none", "verb 4", "keepalive 1 20",
+            "ifconfig-noexec", "route-noexec", "dh none", "verb 4",
             "ca ca.crt", "cert \(certificate).crt", "key \(certificate).key",
-        ] + (oneClient ? [] : ["duplicate-cn"]) + options + (signIn == nil ? [] : ["management \(SignInDesk.name) unix", "management-client-auth"])
+        ] + (pings ? ["keepalive 1 20"] : []) + (oneClient ? [] : ["duplicate-cn"]) + options + (signIn == nil ? [] : ["management \(SignInDesk.name) unix", "management-client-auth"])
         try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: configuration)
         process.executableURL = URL(filePath: program)
         process.arguments = ["--cd", keys.folder.path, "--config", configuration.path, "--log", log.path]

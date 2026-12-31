@@ -3,6 +3,7 @@
 #include <client/ovpncli.hpp>
 #include <openssl/crypto.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -90,6 +91,7 @@ class Session final : public ClientAPI::OpenVPNClient {
         // kept here instead, in clock_tick.
         config.connTimeout = 0;
         reconnect_timeout_ = std::chrono::seconds(options.reconnect_timeout_seconds);
+        silence_timeout_ = std::chrono::seconds(options.silence_timeout_seconds);
         config.compressionMode = options.allow_compression ? "asym" : "no";
         config.enableNonPreferredDCAlgorithms = options.allow_cbc;
         config.tlsVersionMinOverride = "tls_1_2";
@@ -160,8 +162,34 @@ class Session final : public ClientAPI::OpenVPNClient {
 
     void clock_tick() override {
         if (stop_requested_ || ended_) return stop();
-        end_if_late();
+        if (!end_if_late()) reconnect_if_unanswered();
     }
+
+    // The library waits up to seven days when the file or the server says so.
+    void reconnect_if_unanswered() {
+        if (!connected_) return;
+        // Only packets from the server's address have a time here, but not only
+        // those that pass its checks: the library shows no time for these.
+        // Its age is counted from a moment between these two. If they are far
+        // apart, the same packet could look like a new one; the next tick asks
+        // again.
+        const auto before = static_cast<long long>(Time::now().raw());
+        const auto transport = transport_stats();
+        const auto after = static_cast<long long>(Time::now().raw());
+        if (after < before || after - before > COPENVPN_SAME_PACKET) return;
+        const auto tunnel = tun_stats();
+        copenvpn_look look{};
+        look.now = nanoseconds(Clock::now().time_since_epoch());
+        look.limit = nanoseconds(silence_timeout_);
+        look.last_wait = nanoseconds(std::min(silence_timeout_, std::chrono::seconds(10)));
+        look.heard_at = transport.lastPacketReceived < 0 ? 0 : before - transport.lastPacketReceived;
+        look.received = transport.packetsIn;
+        look.sent = tunnel.packetsOut;
+        look.delivered = tunnel.packetsIn;
+        if (copenvpn_watch_look(&watch_, &look)) reconnect(0);
+    }
+
+    static uint64_t nanoseconds(std::chrono::nanoseconds value) { return static_cast<uint64_t>(value.count()); }
 
     bool end_if_late() {
         // An answer that comes late, but before the next look, still counts:
@@ -190,6 +218,7 @@ class Session final : public ClientAPI::OpenVPNClient {
         } else if (event.name == "CONNECTED") {
             connected_ = true;
             is_first_ = false;
+            copenvpn_watch_connected(&watch_);
             callbacks_.state(callbacks_.context, COPENVPN_STATE_CONNECTED);
         } else if (event.name == "RECONNECTING") {
             // Also said for each further attempt, which gets no new time.
@@ -314,6 +343,9 @@ class Session final : public ClientAPI::OpenVPNClient {
     bool tun_builder_set_proxy_https(const std::string &, int) override { return omit(COPENVPN_OMITTED_PROXY); }
     bool tun_builder_add_wins_server(const std::string &) override { return omit(COPENVPN_OMITTED_WINS); }
 
+    bool tun_builder_set_allow_family(int, bool allow) override { return allow || omit(COPENVPN_OMITTED_BLOCK); }
+    bool tun_builder_set_allow_local_dns(bool allow) override { return allow || omit(COPENVPN_OMITTED_BLOCK); }
+
     int tun_builder_establish() override {
         // No cipher known means that the library's text changed: better no
         // connection than one that nobody has checked.
@@ -361,6 +393,8 @@ class Session final : public ClientAPI::OpenVPNClient {
     Clock::time_point answer_deadline_;
     bool is_first_ = true;
     std::chrono::seconds reconnect_timeout_{0};
+    std::chrono::seconds silence_timeout_{0};
+    copenvpn_watch watch_{};
     // Since the start, or since the last connection was lost.
     bool answered_ = false;
     bool transport_failed_ = false;
