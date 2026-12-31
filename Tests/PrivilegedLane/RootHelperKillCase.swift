@@ -29,7 +29,8 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
         throw RootJourneyFailure.runnerIdentity
     }
     let resources = try RootResources()
-    let files = try RootLaneFiles(identity: invoking)
+    // A failed start can leave its directory, before any clean-up knows of it.
+    let files = try owner.history.withholdingOnError { try RootLaneFiles(identity: invoking) }
     let fixturePath = URL(fileURLWithPath: source).deletingLastPathComponent().appendingPathComponent("ZeoVPNPrivilegedGatewayFixture").path
     var driver: LaneChild?
     var connection: RootDriverConnection?
@@ -92,7 +93,7 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
                 && if_nametoindex("utun\($0.interfaceUnit)") == 0
         }
     }
-    func cleanup() throws {
+    func cleanUpOnce() throws {
         // The record goes first: a helper still up then revokes its
         // publication. A refused withdrawal is reported; the process, engine,
         // route and interface cleanup below still runs, and the run's files
@@ -104,6 +105,7 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
             let deadline = ContinuousClock.now.advanced(by: .seconds(15))
             while !(try orphanGone(value)) && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
             if !(try orphanGone(value)) {
+                owner.history.withhold()
                 reportDepartureFailure(value)
                 let processes = POSIXEngineProcesses()
                 guard let current = processes.inspect(value.p), current.identity == value.identity,
@@ -127,6 +129,7 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
             return EngineSupervisor(environment: environment).sweep(uid: uid, gid: uid)
         })
     }
+    func cleanup() throws { try owner.history.attempt(cleanUpOnce) }
     owner.retainJourneyCleanup(cleanup)
     do {
         let (gateway, gatewayFD) = try spawn(0)
