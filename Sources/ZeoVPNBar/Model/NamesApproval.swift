@@ -125,6 +125,8 @@ struct NamesApprovalUnavailable: Error, Equatable, Sendable {}
 enum NamesApprovalAnswer: Equatable, Sendable {
     /// Kept. Names that are not in use yet come with the next connection.
     case approved
+    /// Kept, and the helper puts the names in place in this connection now.
+    case starting
     /// The proposal is no longer the one that waits. Nothing was approved.
     case notCurrent
     /// The helper could not keep it. Nothing was approved.
@@ -173,14 +175,18 @@ struct NamesApprovalState: Equatable, Sendable {
     var isUnreadable = false
     /// The last try to take the approval back, unless it was done.
     var takeBackProblem: NamesTakeBackAnswer?
-    /// The connection that was up when the user approved names it does not
-    /// have. They come with the next one.
+    /// The connection that was up when the user approved names it did not
+    /// have. They start in it, or come with the next one.
     var reconnect: Reconnect?
 
     struct Reconnect: Equatable, Sendable {
         let attempt: AttemptID
         /// The approval it is about; the page says it beside no other.
         let names: ApprovedNames
+        /// The proposal that the user said yes to.
+        let token: DNSProposalDigest
+        /// The helper said that it puts the names in place now.
+        var isStarting = false
     }
 
     var isEmpty: Bool { waiting == nil && kept.isEmpty && !isUnreadable && takeBackProblem == nil }
@@ -192,6 +198,33 @@ struct NamesApprovalState: Equatable, Sendable {
     /// Said only beside the approval it is about. It is kept through a failed
     /// reading, but not said then.
     var saysReconnect: Bool { reconnect.map { hint in kept.contains { $0.names == hint.names } } ?? false }
+}
+
+/// How the names of one yes go on, by the helper's report.
+enum NamesStart: Equatable, Sendable {
+    case starting
+    case ended(EngineNetworkReport.DNSLastStart.End)
+    /// The helper said nothing of a start in this connection.
+    case nextConnection
+    /// A later start took its place, so its own end is not known.
+    case superseded
+
+    /// `answer`: the latest yes that the report is newer than.
+    init(_ hint: NamesApprovalState.Reconnect, report: EngineNetworkReport?, answer: DNSProposalDigest?) {
+        if report?.dnsStarting == hint.token {
+            self = .starting
+        } else if let last = report?.dnsLastStart, last.digest == hint.token {
+            self = .ended(last.end)
+        } else if hint.isStarting {
+            // An older report cannot know of this start yet.
+            self = answer == hint.token ? .superseded : .starting
+        } else {
+            self = .nextConnection
+        }
+    }
+
+    /// Nothing is left to say about it.
+    var isSettled: Bool { self == .superseded || self == .ended(.configured) }
 }
 
 extension AppModel {
@@ -217,7 +250,7 @@ extension AppModel {
         // left, the names by the latest report.
         let settled = last?.takeBackProblem == .cleaningUp ? namesAreGone(profileID) : state.kept.isEmpty && !state.isUnreadable && isSupported
         if !settled { state.takeBackProblem = last?.takeBackProblem }
-        if let hint = last?.reconnect, hint.attempt == runtimeStates[profileID]?.attemptID, state.isUnreadable || state.kept.contains(where: { $0.names == hint.names }) {
+        if let hint = last?.reconnect, hint.attempt == runtimeStates[profileID]?.attemptID, !namesStart(hint, for: profileID).isSettled, state.isUnreadable || state.kept.contains(where: { $0.names == hint.names }) {
             state.reconnect = hint
         }
         namesApprovals[profileID] = state

@@ -38,6 +38,9 @@ actor OpenConnectSession: EngineSession {
     #if ZEOVPN_ROUTE_SLICE
     private nonisolated let network = NetworkSnapshotBox()
     private var lastEmittedNetwork: EngineNetworkReport?
+    /// The latest answered yes, counted: the same proposal can be answered twice.
+    private var namesAnswer: (digest: DNSProposalDigest, count: Int)?
+    private var reportedNamesAnswers = 0
     nonisolated var networkSnapshot: EngineNetworkSnapshot { network.snapshot }
     #endif
 
@@ -298,7 +301,12 @@ actor OpenConnectSession: EngineSession {
 
     func approveNames(_ digest: DNSProposalDigest) async -> EngineCallOutcome<DNSApproveResult> {
         guard engineStarted, !stopping else { return .leaseReleased }
-        return await lease.approveNames(digest)
+        let answer = await lease.approveNames(digest)
+        #if ZEOVPN_ROUTE_SLICE
+        // Also after a lost answer: the helper can have taken the yes.
+        namesAnswer = (digest, (namesAnswer?.count ?? 0) + 1)
+        #endif
+        return answer
     }
 
     private func stopEngine() async {
@@ -340,6 +348,11 @@ actor OpenConnectSession: EngineSession {
         var wasUp = false
         defer { output.finish() }
         while !stopping {
+            #if ZEOVPN_ROUTE_SLICE
+            // Before the status is asked for: one already under way can be
+            // older than the answer.
+            let answered = namesAnswer
+            #endif
             switch await lease.status() {
             case .success(let status):
                 guard !stopping else { return }
@@ -354,6 +367,10 @@ actor OpenConnectSession: EngineSession {
                 if let report = status.network, report != lastEmittedNetwork {
                     lastEmittedNetwork = report
                     emit(.networkReported(report))
+                }
+                if let answered, answered.count > reportedNamesAnswers, status.network != nil {
+                    reportedNamesAnswers = answered.count
+                    emit(.namesAnswerReported(answered.digest))
                 }
                 #endif
                 switch status.engineState {

@@ -35,7 +35,7 @@ struct RouteReportDisplay: Equatable, Sendable {
         let servers = Int(report.dnsServersNotApplied), domains = Int(report.dnsDomainsNotApplied)
         dnsNotApplied = report.dns != nil || servers + domains == 0 ? nil
             : "DNS not applied: " + Self.plural(servers, "server") + ", " + Self.plural(domains, "domain")
-        dnsState = report.dns.map { Self.dnsState($0, plan: report.dnsPlan, hold: report.dnsHold, ended: ended) }
+        dnsState = report.dns.map { Self.dnsState($0, plan: report.dnsPlan, hold: report.dnsHold, isStarting: report.dnsStarting != nil, ended: ended) }
         dnsSkipped = (report.dnsPlan?.skippedServers ?? []).map { skip in
             let byUser = skip.reason == .excluded && userRanges.contains { $0.contains(skip.server) }
             return skip.server.rawValue + ": " + (byUser ? "in a route you left out" : Self.reason(skip.reason))
@@ -53,7 +53,9 @@ struct RouteReportDisplay: Equatable, Sendable {
     /// ended it is what was last seen. The failure and cleanup states show
     /// their plan as the last attempt.
     static func dnsState(_ state: EngineNetworkReport.DNSState, plan: EngineNetworkReport.DNSPlan? = nil,
-                         hold: EngineNetworkReport.DNSHold? = nil, ended: Bool = false) -> String {
+                         hold: EngineNetworkReport.DNSHold? = nil, isStarting: Bool = false, ended: Bool = false) -> String {
+        // The state is still the one from before the yes.
+        if isStarting, !ended { return "DNS starting: you approved the names" }
         let label = switch state {
         case .publicationHeld: "DNS held: " + (hold.map(Self.reason) ?? "pushed DNS is not published in this build")
         case .notApplied: "DNS not applied"
@@ -233,6 +235,11 @@ extension AppModel {
         }
     }
 
+    /// How the names of the user's yes go on in the current connection.
+    func namesStart(_ hint: NamesApprovalState.Reconnect, for profileID: ProfileID) -> NamesStart {
+        NamesStart(hint, report: connectedReport(of: profileID), answer: connectionDetails[profileID]?.namesAnswer)
+    }
+
     private static func lostApproval(_ report: EngineNetworkReport) -> Bool {
         report.dns == .failed && report.dnsDiagnosis?.failure == .activationRevoked
     }
@@ -257,6 +264,7 @@ extension AppModel {
     func namesWait(for profileID: ProfileID) -> Bool { false }
     func namesWork(for profileID: ProfileID) -> Bool { false }
     func namesNeedNewConnection(for profileID: ProfileID) -> Bool { false }
+    func namesStart(_ hint: NamesApprovalState.Reconnect, for profileID: ProfileID) -> NamesStart { NamesStart(hint, report: nil, answer: nil) }
     func localRanges(of profileID: ProfileID) -> Set<IPPrefix> { [] }
 }
 #endif

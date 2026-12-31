@@ -24,14 +24,16 @@ public enum PrivilegedIPCWireContract {
     /// could approve a VPN's names in the app (`dns.approval`, `dns.approve`,
     /// `dns.withdraw`, the report's `dns.proposal`), and from 0x7F0C when
     /// `engine.start` and the report gained `usesGatewayNames` and
-    /// `usesGatewayRoutes` (M4). 0x7F09 was M5 alone and
+    /// `usesGatewayRoutes` (M4), and from 0x7F0E when names could start
+    /// right after the user's yes (`starting` in the answer of `dns.approve`,
+    /// `starting` and `lastStart` in the report's `dns`). 0x7F09 was M5 alone and
     /// is in no installed build. Mismatched slice builds so
     /// refuse at negotiation instead of at a status decode. Only the current value is
     /// offered, so an app and helper from different slice builds negotiate
     /// v2. The helper then serves an ordinary v2 session (no `network`, a
     /// slice engine's status is a conflict, v2 stop still cleans up), and a
     /// slice app does not fall back: it starts no engine on that session.
-    public static let routeSliceProtocolVersion: UInt16 = 0x7F0D
+    public static let routeSliceProtocolVersion: UInt16 = 0x7F0E
     #if ZEOVPN_ROUTE_SLICE
     public static let supportedProtocolVersions: [UInt16] = [1, 2, routeSliceProtocolVersion]
     #else

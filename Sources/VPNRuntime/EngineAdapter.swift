@@ -87,6 +87,9 @@ public enum EngineEventKind: Equatable, Sendable {
     #if ZEOVPN_ROUTE_SLICE
     /// The helper's route report changed.
     case networkReported(EngineNetworkReport)
+    /// The latest report is from a status that was asked for after the answer
+    /// to the user's yes for this proposal.
+    case namesAnswerReported(DNSProposalDigest)
     #endif
     case failed(EngineFailureReason)
 }

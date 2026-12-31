@@ -25,6 +25,7 @@ struct HelperNamesApproval: NamesApprovalService {
         guard let attempt else { return .notCurrent }
         return switch await coordinator.approveNames(proposal.token, profileID: profileID, attemptID: attempt) {
         case .success(.nextConnection): .approved
+        case .success(.starting): .starting
         case .success(.full): .full
         case .success(.changed), .success(.notWaiting), .leaseReleased: .notCurrent
         // The answer was lost, or the helper cannot tell: the yes may count.

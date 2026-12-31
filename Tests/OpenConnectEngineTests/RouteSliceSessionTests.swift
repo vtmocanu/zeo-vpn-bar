@@ -58,6 +58,38 @@ struct RouteSliceSessionTests {
         }
     }
 
+    @Test("only a status that was asked for after the answer to a yes counts as newer than it, also when nothing in it changed")
+    func namesAnswer() async throws {
+        let fixture = try DriverFixture.shared.get()
+        let service = EngineRecorder()
+        let before = try report(installed: 2), digest = try #require(DNSProposalDigest(rawValue: String(repeating: "a", count: 64)))
+        await service.setStatus(try upStatus(before))
+        let world = try await SessionWorld.make(launcher: fixture.scripted, service: service)
+        await world.start()
+        do {
+            try #require(await eventually { world.recorder.kinds.contains { if case .tunnelUp = $0 { true } else { false } } })
+            await service.holdNextStatus()
+            try #require(await eventually { await service.isHoldingStatus })
+            #expect(await world.session.approveNames(digest) == .success(.starting))
+            let after = try report(installed: 3)
+            await service.setStatus(try upStatus(after))
+            await service.releaseStatus()
+            try #require(await eventually { world.recorder.kinds.contains(.namesAnswerReported(digest)) })
+            let events = world.recorder.kinds
+            let changed = try #require(index(events) { $0 == .networkReported(after) })
+            #expect(try #require(index(events) { $0 == .namesAnswerReported(digest) }) > changed)
+            // The same proposal once more, and the report stays as it is.
+            #expect(await world.session.approveNames(digest) == .success(.starting))
+            #expect(await eventually { world.recorder.kinds.filter { $0 == .namesAnswerReported(digest) }.count == 2 })
+            #expect(world.recorder.kinds.filter { $0 == .networkReported(after) }.count == 1)
+            try await world.close()
+        } catch {
+            await service.releaseStatus()
+            try await world.close()
+            throw error
+        }
+    }
+
     @Test("an exit reports its final facts before the failure, which names the route failure")
     func reportBeforeFailure() async throws {
         let fixture = try DriverFixture.shared.get()

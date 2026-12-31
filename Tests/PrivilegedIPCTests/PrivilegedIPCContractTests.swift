@@ -11,11 +11,11 @@ private let canonicalUUID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 func wireContractFreezesEnvelopeAndLimits() {
     #expect(PrivilegedIPCWireContract.wireEnvelopeVersion == 1)
     #expect(PrivilegedIPCWireContract.negotiationProtocolVersion == 0)
-    // A route-slice build also offers the provisional slice version (0x7F0D
+    // A route-slice build also offers the provisional slice version (0x7F0E
     // since the app can approve a VPN's names); a normal build offers exactly v1 and v2.
     #if ZEOVPN_ROUTE_SLICE
-    #expect(PrivilegedIPCWireContract.routeSliceProtocolVersion == 0x7F0D)
-    #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2, 0x7F0D])
+    #expect(PrivilegedIPCWireContract.routeSliceProtocolVersion == 0x7F0E)
+    #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2, 0x7F0E])
     #else
     #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2])
     #endif
