@@ -4,7 +4,7 @@ import PrivilegedIPC
 import ProfileStore
 import Testing
 import VPNCore
-import VPNRuntime
+@testable import VPNRuntime
 @testable import ZeoVPNBarUI
 
 /// PRD #4: the user's yes to a VPN's names and DNS servers.
