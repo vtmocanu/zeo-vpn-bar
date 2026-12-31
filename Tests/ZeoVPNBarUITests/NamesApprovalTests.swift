@@ -732,6 +732,92 @@ struct NamesApprovalTests {
         #expect(b.model.namesApprovals[b.profile.id]?.shownHint != nil && b.review.namesStart == .starting)
     }
 
+    @Test("after a save that changes routes, names or DNS servers, nothing is promised for the next connection; saved back, the hint is there again")
+    func hintAfterASave() async throws {
+        let shown = try Self.proposal(), attempt = AttemptID()
+        let b = try await Self.bench(shown)
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        b.model.runtimeStates[b.profile.id] = .connected(attempt)
+        Self.show(try Self.startReport(), answer: nil, in: b, attempt: attempt)
+        await b.review.start()
+        await b.review.approve()
+        // What the page and the window say now.
+        func texts() -> [String?] {
+            let changed = b.model.policyChangedSinceConnect(b.profile.id)
+            return [b.review.namesStart.flatMap { NamesApprovalText.start($0, changed: changed) },
+                    NamesApprovalText.approved(shown, work: b.review.namesWork, start: b.review.namesStart, changed: b.review.policyChanged)]
+        }
+        func save(_ change: (inout ProfileDraft) -> Void) async throws {
+            var draft = ProfileDraft(try #require(b.model.profiles.first))
+            change(&draft)
+            guard case .saved = await b.model.save(draft, mode: .edit(b.profile.id)) else { Issue.record("not saved"); return }
+            #expect(b.model.runtimeStates[b.profile.id] == .connected(attempt))
+        }
+        let hint: [String?] = [NamesApprovalText.reconnect, "Approved. " + NamesApprovalText.reconnect]
+        let changed: [String?] = [NamesApprovalText.settingsChanged, "Approved. " + NamesApprovalText.settingsChanged]
+        #expect(texts() == hint)
+
+        try await save { $0.displayName = "Lab VPN" }
+        #expect(texts() == hint, "a new name changes nothing for the names")
+        try await save { $0.usesGatewayNames = false }
+        #expect(texts() == changed, "names off")
+        try await save { $0.usesGatewayNames = true }
+        #expect(texts() == hint, "as at the connect")
+        let server = try #require(IPAddressLiteral(rawValue: "198.51.100.53"))
+        try await save { $0.dnsServers = [server] }
+        #expect(texts() == changed, "other servers")
+        try await save { ($0.dnsServers, $0.usesGatewayRoutes) = ([], false) }
+        #expect(RouteOverlap.leavesNoRoute(b.model.profiles.first?.networkPolicyExtension))
+        #expect(texts() == changed, "no route")
+
+        // The window before the yes, by the same rule.
+        #expect(b.review.policyChanged)
+        #expect(NamesApprovalText.whenTheyStart(changed: true).hasSuffix(". " + NamesApprovalText.settingsChanged))
+        #expect(!NamesApprovalText.whenTheyStart(changed: true).contains("next connection"))
+        #expect(NamesApprovalText.whenTheyStart(changed: false).contains("If not, they start with the next connection"))
+
+        // The end of a start stays told; only the next connection is not.
+        let yes = try #require(b.model.namesApprovals[b.profile.id]?.reconnect?.answer)
+        for end in [EngineNetworkReport.DNSLastStart.End.failed, .held(nil), .held(.namesHeld), .held(.ownServerUnusable)] {
+            Self.show(try Self.startReport(last: .init(digest: shown.token, end: end)), answer: yes, in: b, attempt: attempt)
+            for text in texts() {
+                #expect(text?.hasPrefix(NamesApprovalText.didNotStart) == true && text?.hasSuffix(NamesApprovalText.settingsChanged) == true, "\(end)")
+                #expect(text?.localizedCaseInsensitiveContains("reconnect") == false && text?.contains("next") == false, "\(end)")
+            }
+        }
+        // Another approval comes first, and the settings changed too.
+        for hold in [EngineNetworkReport.DNSHold.notApproved, .approvalExpired, .approvalChanged] {
+            #expect(NamesApprovalText.start(.ended(.held(hold)), changed: true) == NamesApprovalText.needsNewApproval + " " + NamesApprovalText.settingsChanged)
+        }
+        for start in [NamesStart.starting, .ended(.configured), .superseded, .unknown] {
+            #expect(NamesApprovalText.start(start, changed: true) == NamesApprovalText.start(start))
+        }
+    }
+
+    @Test("a report tells every part of the policy it was started with, and the order of the DNS servers does not count")
+    func startedPolicy() throws {
+        let left = try #require(IPPrefix(rawValue: "203.0.113.0/24")), added = try #require(IPPrefix(rawValue: "198.51.100.0/24"))
+        let name = try #require(DNSDomain(rawValue: "dev.example.com"))
+        let servers = try ["198.51.100.53", "198.51.100.54"].map { try #require(IPAddressLiteral(rawValue: $0)) }
+        let report = try EngineNetworkReport(
+            installedRouteCount: 1, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0, skipped: [], skippedOverflow: 0,
+            dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: nil, leftOutRoutes: [left], addedRoutes: [added], addedDomains: [name],
+            ownDNSServers: servers, usesGatewayNames: false, usesGatewayRoutes: false)
+        func policy(left: [IPPrefix], added: [IPPrefix], names: [DNSDomain], servers: [IPAddressLiteral], routes: Bool = false, gatewayNames: Bool = false) throws -> NetworkPolicy {
+            try NetworkPolicy(excludedRoutes: left, includedRoutes: added, extraDomains: names, dnsServers: servers, usesGatewayRoutes: routes, usesGatewayNames: gatewayNames)
+        }
+        #expect(report.wasStarted(with: try policy(left: [left], added: [added], names: [name], servers: servers)))
+        #expect(report.wasStarted(with: try policy(left: [left], added: [added], names: [name], servers: servers.reversed())))
+        let others = [
+            try policy(left: [], added: [added], names: [name], servers: servers), try policy(left: [left], added: [], names: [name], servers: servers),
+            try policy(left: [left], added: [added], names: [], servers: servers), try policy(left: [left], added: [added], names: [name], servers: [servers[0]]),
+            try policy(left: [left], added: [added], names: [name], servers: servers, routes: true),
+            try policy(left: [left], added: [added], names: [name], servers: servers, gatewayNames: true),
+        ]
+        #expect(others.allSatisfy { !report.wasStarted(with: $0) } && !report.wasStarted(with: nil))
+        #expect(try Self.startReport().wasStarted(with: nil))
+    }
+
     @Test("a yes in a connection that shows a later start says nothing about its own end, and its line goes")
     func supersededStart() async throws {
         let shown = try Self.proposal(), attempt = AttemptID()

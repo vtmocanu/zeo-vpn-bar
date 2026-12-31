@@ -17,7 +17,7 @@ struct NamesApprovalView: View {
             case .sending(let proposal):
                 question(proposal, note: nil)
                 progress("Saving the approval…")
-            case .approved(let proposal): Text(verbatim: NamesApprovalText.approved(proposal, work: review.namesWork, start: review.namesStart))
+            case .approved(let proposal): Text(verbatim: NamesApprovalText.approved(proposal, work: review.namesWork, start: review.namesStart, changed: review.policyChanged))
             case .nothingWaits: Text(verbatim: NamesApprovalText.nothingWaits)
             case .ended: Text(verbatim: NamesApprovalText.ended).foregroundStyle(StatusColor.warning)
             case .unavailable: Text(verbatim: NamesApprovalText.unavailable).foregroundStyle(StatusColor.bad)
@@ -90,7 +90,7 @@ struct NamesApprovalView: View {
         }
         .editorCard()
         if !review.ending.isEmpty { Text(verbatim: NamesApprovalText.ending).foregroundStyle(StatusColor.warning) }
-        if !proposal.isInUse { Text(verbatim: NamesApprovalText.nextConnection) }
+        if !proposal.isInUse { Text(verbatim: NamesApprovalText.whenTheyStart(changed: review.policyChanged)) }
         EditorNote(NamesApprovalText.howToConfirm)
     }
 
@@ -187,7 +187,7 @@ struct NamesApprovalCard: View {
                 Text(verbatim: NamesApprovalText.needsNewConnection).foregroundStyle(StatusColor.warning)
             }
             // Not beside a question: its answer comes first.
-            if state.waiting == nil, let start = state.shownHint.flatMap({ model.namesStart($0, for: profile.id) }), let text = NamesApprovalText.start(start) {
+            if state.waiting == nil, let start = state.shownHint.flatMap({ model.namesStart($0, for: profile.id) }), let text = NamesApprovalText.start(start, changed: model.policyChangedSinceConnect(profile.id)) {
                 Text(verbatim: text).foregroundStyle(start == .starting ? Color.primary : StatusColor.warning)
             }
             if let problem = state.takeBackProblem {

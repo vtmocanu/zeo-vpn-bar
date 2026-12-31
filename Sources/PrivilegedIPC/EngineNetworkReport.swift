@@ -110,8 +110,9 @@ public struct EngineNetworkReport: Equatable, Sendable {
     /// metadata; the others are the resolver lifecycle's labels. Neither DNS
     /// protection label exists on the wire.
     public enum DNSState: String, CaseIterable, Sendable {
-        /// The connect route apply succeeded, the gateway pushed a server and
-        /// at least one accepted domain, and publication is disabled. No
+        /// The connect route apply succeeded and there are a DNS server and at
+        /// least one accepted name, from the gateway or the profile, but the
+        /// names are not published; the hold says why when it is known. No
         /// claim that any server is eligible.
         case publicationHeld
         /// The connect route apply succeeded and the gateway pushed DNS, but
