@@ -1014,11 +1014,14 @@ struct RouteSliceScopedDNSTests {
         twoProfiles(rig)
         let (a, _) = try await startSlice(rig.fixture, metadata: try routedMetadata(includes: ["198.51.100.0/25"], split: ["corp.test"]))
         let first = try #require(rig.store.keys.first)
+        let firstEntry = rig.store.value(first)
         #expect(rig.store.keys.count == 1)
         let b = try await startOtherWithDNS(rig, launch: 1, domain: laterAdds ? "other.test" : "a.lab.test")
         #expect(await eventually { sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.engineState == .up })
         if laterAdds {
-            #expect(rig.store.keys.count == 2 && sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.network?.dnsHold == nil)
+            let report = try #require(sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.network)
+            #expect(report.dnsHold == nil)
+            #expect(rig.store.keys.count == 2 && rig.store.keys.contains(first))
             let second = try #require(rig.store.keys.first { $0 != first })
             let rest = try ResolverEntry(servers: [address("203.0.113.153")], matchDomains: [DNSDomain(rawValue: "other.test")!], interfaceName: nil)
             #expect(rig.store.value(second) == .entry(rest))
@@ -1026,7 +1029,7 @@ struct RouteSliceScopedDNSTests {
             #expect(sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.network?.dnsHold == .namesHeld)
             #expect(rig.store.keys == [first])
         }
-        #expect(rig.status(a)?.engineState == .up)
+        #expect(rig.store.value(first) == firstEntry && rig.status(a)?.engineState == .up)
     }
 
     @Test("a pilot partner route that goes missing withdraws DNS and its guard; the attempt stays up")
