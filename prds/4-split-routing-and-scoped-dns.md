@@ -1029,6 +1029,8 @@ stays open. Still to do:
   days of use, and a left-out route.
 - M4: routes and names the user adds, other DNS servers and search domains.
   Until the app's own approval is in, extra names need the administrator command.
+- Names that start while the VPN is connected, right after the approval in the
+  app (protocol 0x7F0E): written with unit tests, not on `main`, not run as root.
 - M5 to M7: being built, not on `main`, not run as root.
 - The rest of the M3 acceptance evidence. Measurement 1's offline half was
   closed on 2026-12-31 as not proven.

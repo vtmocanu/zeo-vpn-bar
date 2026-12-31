@@ -2729,6 +2729,92 @@ struct RouteSliceNamesWhileConnectedTests {
         #expect(await eventually { (try? rig.fixture.journalEngine(lease)) == .some(nil) })
     }
 
+    @Test("a local network took the server's route since the connect: nothing is put in place; with the route back, the names start on it", arguments: [false, true])
+    func routeChanged(isBack: Bool) async throws {
+        let rig = try DNSFixture(routeCheckInterval: .milliseconds(40))
+        let routes = rig.fixture.harness.routes, snapshot = rig.fixture.harness.snapshot, lan = prefix("198.51.100.0/24")
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        let vpnRow = RouteTableDouble.row(for: otherNet), lanRow = KernelRoute(prefix: lan, gateway: .link(index: 5), interfaceIndex: 5, flags: UInt32(RTF_UP))
+        #expect(routes.rows.contains(vpnRow))
+        routes.place(lanRow)
+        snapshot.lock.withLock { snapshot.lans = [lan] }
+        #expect(await eventually {
+            !routes.rows.contains(vpnRow) && rig.status(lease)?.network?.skipped.contains(.init(prefix: otherNet.prefix, reason: .localNetwork)) == true
+        })
+        if isBack {
+            routes.drop(lanRow)
+            snapshot.lock.withLock { snapshot.lans = [] }
+            #expect(await eventually { routes.rows.contains(vpnRow) && rig.status(lease)?.network?.installedRouteCount == 2 })
+        }
+        let digest = try waiting(rig, lease)
+        #expect(approve(rig, lease, digest) == .starting)
+        #expect(await eventually { rig.status(lease)?.network?.dnsLastStart?.digest == digest })
+        let after = try #require(rig.status(lease))
+        #expect(after.engineState == .up && after.network?.failure == nil)
+        if isBack {
+            #expect(after.network?.dnsLastStart?.end == .configured && after.network?.installedRouteCount == 3 && adds(rig) == 1)
+        } else {
+            guard case .held = after.network?.dnsLastStart?.end else { Issue.record("not held: \(String(describing: after.network?.dnsLastStart))"); return }
+            #expect(isClean(rig) && adds(rig) == 0 && rig.serverHostAdds == 0 && after.network?.installedRouteCount == 1)
+        }
+        _ = rig.fixture.stop(lease, profileA, attempt(1))
+        #expect(await eventually { (try? rig.fixture.journalEngine(lease)) == .some(nil) })
+        #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
+    }
+
+    @Test("another VPN got the name since the connect: it keeps it, and the start brings the other names or none", arguments: [false, true])
+    func nameOfAnotherVPN(hasOtherName: Bool) async throws {
+        let rig = try DNSFixture(alsoRendered: ["lab.test"])
+        // The grant is for the other VPN; its entry for this one is for another server.
+        try rig.grant(servers: ["198.51.100.54"], second: (["203.0.113.153"], ["corp.test"]))
+        twoProfiles(rig)
+        let split = hasOtherName ? ["corp.test", "lab.test"] : ["corp.test"]
+        let (a, _) = try await startSlice(rig.fixture, metadata: try routedMetadata(includes: ["198.51.100.0/25"], split: split))
+        #expect(rig.store.keys.isEmpty)
+        let b = try await startOther(rig, domain: "corp.test")
+        let first = try #require(rig.store.keys.first), kept = rig.store.value(first), digest = try waiting(rig, a)
+        #expect(rig.store.keys.count == 1)
+        #expect(approve(rig, a, digest) == .starting)
+        #expect(await eventually { rig.status(a)?.network?.dnsLastStart?.digest == digest })
+        #expect(rig.store.value(first) == kept && rig.status(a)?.engineState == .up)
+        #expect(sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.engineState == .up)
+        if hasOtherName {
+            #expect(rig.status(a)?.network?.dnsLastStart?.end == .configured && rig.store.keys.count == 2)
+            let own = try #require(rig.store.keys.first { $0 != first })
+            let rest = try ResolverEntry(servers: [address("198.51.100.53")], matchDomains: [DNSDomain(rawValue: "lab.test")!], interfaceName: nil)
+            #expect(rig.store.value(own) == .entry(rest))
+        } else {
+            #expect(rig.status(a)?.network?.dnsLastStart?.end == .held(.namesHeld) && rig.store.keys == [first])
+        }
+        _ = rig.fixture.stop(a, profileA, attempt(1))
+        #expect(await eventually { rig.status(a)?.engineState == .exited && rig.store.keys == [first] })
+    }
+
+    /// Distinct tunnel indices, and rows that go with their interface.
+    private func twoProfiles(_ rig: DNSFixture) {
+        let harness = rig.fixture.harness, interfaces = harness.interfaces, routes = harness.routes
+        harness.presence.useDistinctIndices()
+        harness.presence.answer { interfaces.isOpen($0) ? .present : .absent }
+        interfaces.onClose = { if let index = FakeInterfacePresence.distinctIndex($0) { routes.purge(interfaceIndex: index) } }
+    }
+
+    /// Profile B, connected second, with its own DNS server and `domain`.
+    private func startOther(_ rig: DNSFixture, domain: String) async throws -> CreatedLease {
+        let b = try rig.fixture.lease(profileB, 2), gateway = address("192.0.2.77")
+        guard case .success = rig.fixture.supervisor.start(try startRequest(b, profile: profileB, attempt: attempt(2), gateway: gateway),
+                                                           connection: rig.fixture.connection, routeSlice: true) else { throw LeaseTestError.unexpectedBody }
+        let runner = try #require(await rig.fixture.launchedRunner(1))
+        _ = await eventually { runner.sentCommands.contains("tunnelStart") }
+        runner.push(.tlsConnected)
+        runner.push(.up(try EngineNetworkMetadata(
+            ipv4: IPv4Assignment(address: address("198.51.100.201"), netmask: address("255.255.255.255")), ipv6: nil, mtu: 1_400,
+            dnsServers: [address("203.0.113.153")], defaultDomain: nil, splitDNSDomains: [DNSDomain(rawValue: domain)!],
+            ipv4SplitInclude: [prefix("203.0.113.128/25")], ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [],
+            gatewayAddress: gateway, overflow: [])))
+        #expect(await eventually { sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.engineState == .up && rig.store.keys.count == 1 })
+        return b
+    }
+
     @Test("a host route that is not proven gone ends the VPN")
     func routeLeft() async throws {
         let rig = try DNSFixture()
