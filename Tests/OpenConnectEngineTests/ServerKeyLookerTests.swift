@@ -129,6 +129,24 @@ struct ServerKeyLookerTests {
         let real = try #require(ServerKeyReport(endpoint: VPNEndpoint(host: "localhost", port: 443), sighting: seen,
                                                 anchors: [issuer]))
         #expect(real.opinion == .trusted && real.needsAddedTrust)
+
+        let end = SecCertificateCopyData(issuer) as Data
+        func needs(_ whole: ServerKeyReport.Evaluation?, builtIn: [SecCertificate]?,
+                   alone: ServerKeyReport.Evaluation?) -> Bool {
+            ServerKeyReport.needsAddedTrust(whole, builtIn: builtIn) { _ in alone }
+        }
+        let trusted = ServerKeyReport.Evaluation(isTrusted: true, end: end)
+        let refused = ServerKeyReport.Evaluation(isTrusted: false, end: end)
+        #expect(needs(trusted, builtIn: [], alone: refused))
+        // A check that could not be made proves nothing.
+        #expect(!needs(trusted, builtIn: [], alone: nil))
+        #expect(!needs(trusted, builtIn: nil, alone: refused))
+        #expect(!needs(nil, builtIn: [], alone: refused))
+        #expect(!needs(ServerKeyReport.Evaluation(isTrusted: true, end: nil), builtIn: [], alone: refused))
+        // Trusted without the added one, refused in both, or ending at a built-in one.
+        #expect(!needs(trusted, builtIn: [], alone: trusted))
+        #expect(!needs(refused, builtIn: [], alone: refused))
+        #expect(!needs(trusted, builtIn: [issuer], alone: refused))
     }
 
     /// What is shown must be what gets trusted, also for a trusted certificate.
