@@ -626,14 +626,14 @@ do {
             finishLane(0)
         }
         if role == .live {
+            // The first line, before anything is touched.
+            report("live-routes", "explained", "sets-the-routes-of-this-vpn-until-the-run-ends")
             var path = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
             guard proc_pidpath(getpid(), &path, UInt32(path.count)) > 0 else { throw GuardFailure.executableUnsafe }
             let source = String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
             let invocation = try RootLaneLock()
             defer { withExtendedLifetime(invocation) {} }
             _ = try installDevelopmentRunnerIdentity(at: runner)
-            // The first line, before anything is touched.
-            report("live-routes", "explained", "sets-the-routes-of-this-vpn-until-the-run-ends")
             guard let slots = LiveSlots.parse(CommandLine.arguments[3]) else { throw LiveConfigurationFailure.schema }
             try rootLiveCase(config: CommandLine.arguments[2], slots: slots, invoking: identity, source: source, runner: runner, cancellation: cancellation)
             finishLane(0)
