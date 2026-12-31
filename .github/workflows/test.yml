@@ -1,283 +1,124 @@
 name: test
 
-# Runs `task gate` split into jobs. The recipes live in Taskfile.yml, not here;
-# Scripts/check-ci-covers-gate.py fails when a gate step runs in no job.
-# The job `gate` is the one to require: it passes only when all others did.
-#
-# Every job is skipped while the repository is private, because its minutes
-# are billed; a manual workflow_dispatch runs them either way.
-#
-# Strangers' pull requests run this code: only `pull_request`, never
-# `pull_request_target`; a read-only token; no secret and no environment. A
-# cache saved by a pull request can be restored only by that pull request, and
-# a fork's run uses only the stack that it built itself, so that an earlier
-# commit cannot prepare the one a later commit is tested with. A release must
-# not restore any cache of this workflow.
-#
-# At most 5 macOS jobs of one account run at a time, so there are 5 of them
-# after openconnect-stack.
+# A trial, never for main: do tests that Xcode 27 built run on macOS 15?
+# Started by hand, once; the branch is deleted afterwards.
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# Only openconnect-stack saves a cache.
 cache-mode: read
 
-concurrency:
-  group: test-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 env:
-  # The Xcode of the local gate. The image can turn this path into a link to a
-  # newer patch release, so set-up-mac also checks the build.
-  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-  XCODE_BUILD: 27B52
+  BUILT: .build/arm64-apple-macosx/debug
 
 jobs:
-  # Builds the pinned OpenConnect stack once per cache key. The key hashes the
-  # script, the pins, the licence texts and the toolchain.
-  openconnect-stack:
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
+  build:
     runs-on: xcode-27
-    timeout-minutes: 60
-    cache-mode: write
-    outputs:
-      key: ${{ steps.key.outputs.key }}
-      entry: ${{ steps.key.outputs.entry }}
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      XCODE_BUILD: 27B52
     steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Set up
-        uses: ./.github/actions/set-up-mac
-      - name: Test the stack build lock
-        run: task test:openconnect-build-lock
-      - name: Compute the stack cache key
+      - uses: ./.github/actions/set-up-mac
+      - name: Compute the stack key
         id: key
-        env:
-          FORK: ${{ github.event.pull_request.head.repo.fork == true }}
+        run: echo "key=$(Scripts/build-openconnect.sh --print-key)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ steps.key.outputs.key }}
+          key: openconnect-stack-${{ steps.key.outputs.key }}
+      - name: Build the tests
+        run: |
+          task test:engine-driver
+          swift build --build-tests
+      # Only what this repository built; nothing of Xcode travels.
+      - name: Pack the tests
         run: |
           set -euo pipefail
-          key="$(Scripts/build-openconnect.sh --print-key)"
-          [[ "$key" =~ ^[0-9a-f]{32}$ ]]
-          entry="openconnect-stack-$key"
-          if [ "$FORK" = true ]; then entry="openconnect-stack-fork-$(uuidgen)-$key"; fi
-          printf 'key=%s\nentry=%s\n' "$key" "$entry" >> "$GITHUB_OUTPUT"
-      - name: Restore the OpenConnect stack
-        id: cache
-        if: github.event.pull_request.head.repo.fork != true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          tar --exclude '*.build' --exclude '*.dSYM' --exclude '*.swiftmodule' --exclude ModuleCache --exclude Modules \
+              --exclude index -czf built.tar.gz "$BUILT" .build/engine-test-driver
+          ls -lh built.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ steps.key.outputs.key }}
-          key: ${{ steps.key.outputs.entry }}
-      - name: Build the OpenConnect stack
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          Scripts/build-openconnect.sh --check-prerequisites
-          task deps:openconnect
-      - name: Save the OpenConnect stack
-        if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ steps.key.outputs.key }}
-          key: ${{ steps.key.outputs.entry }}
+          name: built
+          path: built.tar.gz
+          retention-days: 1
+          compression-level: 0
 
-  unit-tests:
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
-    needs: openconnect-stack
-    runs-on: xcode-27
-    timeout-minutes: 60
-    outputs:
-      tests: ${{ steps.tests.outputs.tests }}
-    # A test's time limit runs while it waits for a processor, and this Mac has 3.
+  run:
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 40
     env:
       SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 8
     steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Set up
-        uses: ./.github/actions/set-up-mac
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          stack-key: ${{ needs.openconnect-stack.outputs.key }}
-          stack-entry: ${{ needs.openconnect-stack.outputs.entry }}
-      - name: Build modules
-        run: task build
-      - name: Run unit tests
-        id: tests
-        run: Scripts/run-checked-tests.py test
-
-  route-slice-tests:
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
-    needs: openconnect-stack
-    runs-on: xcode-27
-    timeout-minutes: 60
-    # As in unit-tests.
-    env:
-      SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 8
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up
-        uses: ./.github/actions/set-up-mac
-        with:
-          stack-key: ${{ needs.openconnect-stack.outputs.key }}
-          stack-entry: ${{ needs.openconnect-stack.outputs.entry }}
-      - name: Run the route-slice suites with the opt-in slice compiled in
-        run: Scripts/run-checked-tests.py test:route-slice
-
-  thread-sanitizer:
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
-    needs: openconnect-stack
-    runs-on: xcode-27
-    timeout-minutes: 60
-    outputs:
-      tests: ${{ steps.tests.outputs.tests }}
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up
-        uses: ./.github/actions/set-up-mac
-        with:
-          stack-key: ${{ needs.openconnect-stack.outputs.key }}
-          stack-entry: ${{ needs.openconnect-stack.outputs.entry }}
-      # A red run with a ThreadSanitizer report is a data race: fix it, never retry it away.
-      # Without one, diagnose readiness timeouts or sanitizer/process stalls before any retry.
-      - name: Run unit tests under Thread Sanitizer
-        id: tests
-        run: Scripts/run-checked-tests.py test:tsan
-
-  # What must compile, and what must not.
-  compile-checks:
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
-    needs: openconnect-stack
-    runs-on: xcode-27
-    timeout-minutes: 60
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up
-        uses: ./.github/actions/set-up-mac
-        with:
-          stack-key: ${{ needs.openconnect-stack.outputs.key }}
-          stack-entry: ${{ needs.openconnect-stack.outputs.entry }}
-      - name: Check that CI runs every gate step
-        run: task check:ci-covers-gate
-      - name: Test publication scanner controls
-        run: task test:public-content-scanner
-      - name: Check public content
-        run: task check:public-content
-      # With fake literals: the real scan needs a local pattern file and never
-      # runs in CI. On a Mac, because its shell and tools are the ones it uses.
-      - name: Self-test the private-content scanner
-        run: task test:private-content-scanner
-      - name: Test the network measurement launcher
-        run: task privileged:network-spike:launcher-controls
-      - name: Build modules in the release configuration
-        run: task build:release
-      - name: Check move-only secret wrappers
-        run: task check:move-only-secrets
-      - name: Check the internal unregister and live seam are unreachable from another module
-        run: task check:forged-removal
-      - name: Build modules and tests with the live XPC lane compiled in
-        run: task build:live-xpc
-
-  app-and-lanes:
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
-    needs: openconnect-stack
-    runs-on: xcode-27
-    timeout-minutes: 60
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up
-        uses: ./.github/actions/set-up-mac
-        with:
-          stack-key: ${{ needs.openconnect-stack.outputs.key }}
-          stack-entry: ${{ needs.openconnect-stack.outputs.entry }}
-      - name: Verify Integration build settings
-        run: task check:integration-settings
-      - name: Test signed verifier entitlement controls
-        run: task check:signed-verifier-controls
-      - name: Self-test the privileged lanes
-        run: task privileged:self-test
-      - name: Build unsigned universal app
-        run: task app:build
-      - name: Check that the lanes refuse each other's roles
-        run: task privileged:route-slice:self-test
-      - name: Test bundle requirement controls
-        run: task app:verifier-controls
-      - name: Verify app bundle
-        run: task app:verify
-
-  # The gitleaks binary is pinned by version and by the sha256 from the
-  # release's checksums file, recorded here rather than fetched next to the
-  # tarball.
-  scans:
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      GITLEAKS_VERSION: 8.30.1
-      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Install pinned gitleaks
+          name: built
+      # Swift's own release of the version that is in Xcode 27.2.
+      - name: Get Swift's test library and its helper from swift.org
         run: |
           set -euo pipefail
-          test "$(uname -m)" = x86_64
-          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 \
-            --output "$RUNNER_TEMP/$archive" \
-            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$archive"
-          printf '%s  %s\n' "$GITLEAKS_SHA256" "$RUNNER_TEMP/$archive" | sha256sum -c -
-          mkdir "$RUNNER_TEMP/gitleaks"
-          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/gitleaks" gitleaks
-          test "$("$RUNNER_TEMP/gitleaks/gitleaks" version)" = "$GITLEAKS_VERSION"
-          printf '%s\n' "$RUNNER_TEMP/gitleaks" >> "$GITHUB_PATH"
-      - name: Install pinned task
-        run: Scripts/ci-install-task.sh
-      - name: Scan full history for secrets
-        run: task scan:secrets
-      - name: Self-test the dependency scan with a stub grype
-        run: task test:scan-deps
-
-  # The one check to require. A failed, cancelled or skipped job fails it.
-  gate:
-    if: always() && (github.event_name == 'workflow_dispatch' || !github.event.repository.private)
-    needs: [openconnect-stack, unit-tests, route-slice-tests, thread-sanitizer, compile-checks, app-and-lanes, scans]
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    env:
-      RESULTS: ${{ toJSON(needs) }}
-      TESTS: ${{ needs.unit-tests.outputs.tests }}
-      TSAN_TESTS: ${{ needs.thread-sanitizer.outputs.tests }}
-    steps:
-      - name: Require every job
+          sw_vers; sysctl -n hw.ncpu; df -h /
+          curl -fsSL --retry 3 -o swift.pkg https://download.swift.org/swift-6.4.2-release/xcode/swift-6.4.2-RELEASE/swift-6.4.2-RELEASE-osx.pkg
+          signed="$(pkgutil --check-signature swift.pkg)"; echo "$signed"
+          grep -q 'Developer ID Installer: Swift Open Source (V9AUD2URP3)' <<<"$signed"
+          pkgutil --expand-full swift.pkg swift-release
+          rm swift.pkg
+          mkdir tools
+          framework="$(find swift-release -type d -path '*macosx*' -name Testing.framework | head -1)"
+          interop="$(find swift-release -type f -path '*macosx*' -name lib_TestingInterop.dylib | head -1)"
+          helper="$(find swift-release -type f -name swiftpm-testing-helper | head -1)"
+          printf 'framework: %s\ninterop: %s\nhelper: %s\n' "$framework" "$interop" "$helper"
+          cp -R "$framework" tools/
+          if [ -n "$interop" ]; then cp "$interop" tools/; fi
+          cp "$helper" tools/
+          rm -rf swift-release
+      - name: Unpack, and write the command that runs the tests
         run: |
-          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
-          jq -e 'length > 0 and all(.[]; .result == "success")' <<<"$RESULTS" >/dev/null
-      # Both jobs run the whole suite, so a part that one of them lost shows here.
-      - name: Compare the test counts
+          set -euo pipefail
+          tar -xzf built.tar.gz
+          cat > run-tests.sh <<'RUN'
+          #!/bin/bash
+          bundle="$PWD/$BUILT/ZeoVPNBarPackageTests.xctest/Contents/MacOS/ZeoVPNBarPackageTests"
+          export DYLD_FRAMEWORK_PATH="$PWD/tools" DYLD_LIBRARY_PATH="$PWD/tools"
+          exec tools/swiftpm-testing-helper --test-bundle-path "$bundle" "$@" "$bundle" --testing-library swift-testing
+          RUN
+          # Passes only if the helper passes, its summary says so, and single tests
+          # ended as passed; skipped ones are counted apart.
+          cat > checked.sh <<'RUN'
+          #!/bin/bash
+          set -o pipefail
+          ./run-tests.sh "$@" 2>&1 | tee run.log || exit 1
+          grep -E 'Test run with [1-9][0-9]* tests? .*passed after' run.log || { echo "::error::no summary with passed tests"; exit 1; }
+          passed="$(grep -E ' Test .+ passed after ' run.log | grep -vc 'Test run with')"
+          skipped="$(grep -cE ' Test .+ skipped' run.log)"
+          echo "single tests passed: $passed, skipped: $skipped"
+          [ "$passed" -gt 0 ] || { echo "::error::no single test passed"; exit 1; }
+          RUN
+          chmod +x run-tests.sh checked.sh
+      - name: Does the test program load
         run: |
-          echo "unit tests: $TESTS, under Thread Sanitizer: $TSAN_TESTS"
-          [[ "$TESTS" =~ ^[1-9][0-9]*$ && "$TESTS" = "$TSAN_TESTS" ]]
+          set -euo pipefail
+          ./run-tests.sh --list-tests > list.txt
+          for part in ZeoVPNBarUITests ZeoVPNHelperCoreTests; do
+            count="$(grep -c "^$part" list.txt)" || { echo "::error::no $part in the list"; exit 1; }
+            echo "$part: $count"
+          done
+          echo "all: $(wc -l < list.txt)"
+      - name: Run all tests but those of the windows
+        if: ${{ !cancelled() }}
+        timeout-minutes: 12
+        run: ./checked.sh --skip ZeoVPNBarUITests
+      - name: Run the tests of the windows
+        if: ${{ !cancelled() }}
+        timeout-minutes: 12
+        run: ./checked.sh --filter ZeoVPNBarUITests
