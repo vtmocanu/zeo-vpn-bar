@@ -3,6 +3,7 @@
 #include <client/ovpncli.hpp>
 #include <openssl/crypto.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -165,37 +166,23 @@ class Session final : public ClientAPI::OpenVPNClient {
     }
 
     // The library waits up to seven days when the file or the server says so.
-    // Silence alone proves nothing: a server without pings sends nothing to a
-    // tunnel that nobody uses. So it counts from a packet that went in and got
-    // no sign of the server, and only while more go in.
     void reconnect_if_unanswered() {
         if (!connected_) return;
-        // In 1/1024 of a second, below 0 when unknown. Only packets from the
-        // server's address count, but not only those that pass its checks: the
-        // library shows no time for these. A tick looks five times a second.
+        // Only packets from the server's address have a time here, but not only
+        // those that pass its checks: the library shows no time for these.
         const auto age = transport_stats().lastPacketReceived;
         const auto tunnel = tun_stats();
-        const bool sent = tunnel.packetsOut != tunnel_sent_;
-        tunnel_sent_ = tunnel.packetsOut;
-        if (tunnel.packetsIn != tunnel_received_) {
-            tunnel_received_ = tunnel.packetsIn;
-            may_reconnect_ = true;
-        }
-        if (age >= 0 && age < 1024) {
-            is_unanswered_ = false;
-            return;
-        }
-        if (!sent) return;
-        const auto now = Clock::now();
-        if (!is_unanswered_) {
-            is_unanswered_ = true;
-            unanswered_since_ = now;
-        } else if (may_reconnect_ && now - unanswered_since_ >= silence_timeout_) {
-            is_unanswered_ = false;
-            may_reconnect_ = false;
-            reconnect(0);
-        }
+        copenvpn_look look{};
+        look.now = nanoseconds(Clock::now().time_since_epoch());
+        look.limit = nanoseconds(silence_timeout_);
+        look.last_wait = nanoseconds(std::min(silence_timeout_, std::chrono::seconds(10)));
+        look.heard_at = age < 0 ? 0 : static_cast<long long>(Time::now().raw()) - age;
+        look.sent = tunnel.packetsOut;
+        look.delivered = tunnel.packetsIn;
+        if (copenvpn_watch_look(&watch_, &look)) reconnect(0);
     }
+
+    static uint64_t nanoseconds(std::chrono::nanoseconds value) { return static_cast<uint64_t>(value.count()); }
 
     bool end_if_late() {
         // An answer that comes late, but before the next look, still counts:
@@ -224,7 +211,7 @@ class Session final : public ClientAPI::OpenVPNClient {
         } else if (event.name == "CONNECTED") {
             connected_ = true;
             is_first_ = false;
-            is_unanswered_ = false;
+            copenvpn_watch_connected(&watch_);
             callbacks_.state(callbacks_.context, COPENVPN_STATE_CONNECTED);
         } else if (event.name == "RECONNECTING") {
             // Also said for each further attempt, which gets no new time.
@@ -400,14 +387,7 @@ class Session final : public ClientAPI::OpenVPNClient {
     bool is_first_ = true;
     std::chrono::seconds reconnect_timeout_{0};
     std::chrono::seconds silence_timeout_{0};
-    // The library's counts at the last tick.
-    long long tunnel_sent_ = 0;
-    long long tunnel_received_ = 0;
-    bool is_unanswered_ = false;
-    Clock::time_point unanswered_since_;
-    // Once, and again only after something came out of the tunnel. A program
-    // that asks a machine that is off would otherwise cause one after another.
-    bool may_reconnect_ = true;
+    copenvpn_watch watch_{};
     // Since the start, or since the last connection was lost.
     bool answered_ = false;
     bool transport_failed_ = false;

@@ -500,7 +500,6 @@ final class ConnectionTests {
         try #require(client.waitForConnection() != nil)
         try #require(client.isStillInItsFirstConnection)
         server.freeze()
-        // The library alone would take 40 seconds at least.
         try client.use(seconds: 15) { !client.isStillInItsFirstConnection }
         #expect(!client.isStillInItsFirstConnection)
         server.thaw()
@@ -508,14 +507,15 @@ final class ConnectionTests {
         #expect(client.networkReports == 1)
     }
 
-    /// Its server sends no pings, so nothing at all arrives.
+    /// Its server sends no pings, so nothing at all arrives. The library's own
+    /// limit would be 40 seconds.
     @Test func aTunnelThatNobodyUsesStaysUp() throws {
         let server = try TestServer(keys, oneClient: true, pings: false)
         defer { server.stop() }
         let client = try Client(keys, server) { $0.silenceTimeoutSeconds = 3 }
         defer { client.finish() }
         try #require(client.waitForConnection() != nil)
-        usleep(8_000_000)
+        usleep(48_000_000)
         #expect(client.isStillInItsFirstConnection)
     }
 

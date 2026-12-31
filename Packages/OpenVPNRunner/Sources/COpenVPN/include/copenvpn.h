@@ -149,6 +149,40 @@ uint64_t copenvpn_clock_nanoseconds(void);
 
 const char *copenvpn_library_version(void);
 
+/* Finds a server that is used in vain. Silence alone proves nothing: a server
+ * without pings sends nothing to a tunnel that nobody uses. */
+struct copenvpn_watch {
+    long long heard_at;
+    long long sent;
+    long long delivered;
+    /* Something was sent since the server was last heard. */
+    bool is_used;
+    uint64_t used_since;
+    /* Something was sent after the limit, too. Its answer is waited for. */
+    bool is_due;
+    uint64_t due_since;
+    /* Not again before something came out of the tunnel: a program that asks a
+     * machine that is off would otherwise cause one after another. */
+    bool has_reconnected;
+};
+
+/* The times are in nanoseconds of copenvpn_clock_nanoseconds. */
+struct copenvpn_look {
+    uint64_t now;
+    uint64_t limit;
+    uint64_t last_wait;
+    /* When the last packet came from the server, in 1/1024 of a second of any
+     * clock. 0 when it is not known. */
+    long long heard_at;
+    /* Counts of the packets that went into the tunnel and came out of it. */
+    long long sent;
+    long long delivered;
+};
+
+void copenvpn_watch_connected(struct copenvpn_watch *watch);
+/* True when the connection has to be made again. */
+bool copenvpn_watch_look(struct copenvpn_watch *watch, const struct copenvpn_look *look);
+
 /* What one negotiation agreed on, read from the library's log because it says
  * so nowhere else. A record is good for one tunnel only: `take` empties it, so
  * a later negotiation without a readable record of its own gets no tunnel. */

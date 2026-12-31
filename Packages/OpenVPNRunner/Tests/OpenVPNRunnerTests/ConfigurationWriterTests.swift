@@ -25,7 +25,7 @@ private func text(_ value: borrowing SecretBytes) -> String {
         let lines = try ConfigurationWriter.publicLines(start()).filter { !$0.hasPrefix("pull-filter") }
         #expect(lines == [
             "client", "dev tun", "nobind", "remote 192.0.2.1 1194 udp", "cipher AES-256-GCM", "auth SHA1",
-            "tls-version-min 1.2", "<ca>\n\(certificate)</ca>", "remote-cert-tls server",
+            "tls-version-min 1.2", "<ca>\n\(certificate)</ca>", "remote-cert-tls server", "ping-restart 0",
         ])
     }
 
