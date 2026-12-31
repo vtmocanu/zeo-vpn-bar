@@ -253,6 +253,7 @@ struct NamesApprovalTests {
         await b.helper.set { $0.takeBackAnswer = .failed }
         await b.model.deleteProfile(b.profile.id)
         #expect(b.model.pendingDeletions.map(\.id) == [b.profile.id])
+        #expect(b.model.pendingDeletions.first?.rest != nil)
         #expect(await b.helper.record != nil)
 
         // The next start asks again by itself.
