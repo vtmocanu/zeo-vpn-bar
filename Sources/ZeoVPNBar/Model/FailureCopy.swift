@@ -143,7 +143,7 @@ struct FailureCopy: Equatable, Sendable {
             )
         case .serverEnded:
             self.init(
-                "The server ended the connection.",
+                "The server ended the connection, or it was unused for too long.",
                 "Try again. If it happens again, ask your VPN administrator."
             )
         case .networkApplyFailed:

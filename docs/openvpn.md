@@ -12,7 +12,7 @@ You need the `.ovpn` file from your VPN administrator, sometimes with a few more
 4. Give the VPN a name, enter the username if Zeo asks for one, and choose Save.
 5. Zeo keeps the keys in your Keychain. The file still contains them, so delete it if you do not need it.
 
-If Zeo cannot use the file, it saves nothing and lists what is wrong, with the line. Do not simply delete a line that Zeo refuses, because some of them make the connection safer. Send the list to your administrator instead.
+If Zeo cannot use the file, it saves nothing and lists what is wrong, with the line or the setting, for example "Line 12, up: Zeo does not allow this option, because it could start a program or change this Mac." Do not simply delete a line that Zeo refuses, because some of them make the connection safer. Send the list to your administrator instead.
 
 A small file that Zeo can read looks like this. It names one more file, `ca.crt`:
 
@@ -98,22 +98,83 @@ Many servers want to carry all traffic. Zeo then uses only the narrower routes, 
 
 Zeo uses the VPN's DNS servers for its names, such as `intranet.example.com`, only after you approve them once. The approval lets Zeo try; it does not promise that a name works. See "Your own routes, names and DNS servers" under [Connecting with OpenVPN](usage.md#connecting-with-openvpn).
 
+## When the connection drops
+
+This is how it is written; it has not been tried with the app.
+
+- **A short drop.** The VPN shows "Reconnecting…", and Zeo connects again by itself, to the same server at the same address. You need not do anything.
+- **The server wants a new password or code.** Zeo never sends a code twice. The connection ends with "The gateway rejected the VPN session." Choose Connect and sign in again.
+- **It does not come back in time.** The connection ends, and the VPN's page says why. If you want Zeo to start a new connection then, turn on "Start a new connection automatically if this one ends" in the VPN's editor. It is off at first. See [Automatic reconnect](usage.md#automatic-reconnect) for when it tries and when it stops. A VPN that asks for a code still needs you.
+- **The server ended it, it was unused for too long, or the VPN's network settings changed.** Zeo ends the connection and says so. After changed settings, the automatic reconnect tries again if it is on; in the other two cases it does not.
+
 ## If it does not work
+
+While you import:
+
+| What you see | What to do |
+|---|---|
+| "Zeo cannot use this file. Nothing was saved." | Send the lines below it to your administrator |
+| "The profile could not be saved." | Choose the file again. If the text says that a part may still be on this Mac, Zeo tries to remove it later |
+| "Zeo cannot tell whether the profile was saved." | Quit and reopen Zeo, then look for the VPN in the list |
+
+On the VPN's page, before it connects:
 
 | What you see | What to do |
 |---|---|
 | "OpenVPN engine not installed" | This build has the import, but not the engine. The VPN cannot connect in it |
-| A list of refused lines | Send the lines to your administrator |
-| "The server is too old for a safe connection." | Ask your administrator to update the server |
-| "The server did not answer." | Check your network first. A wrong TLS key looks the same, so ask whether you have the newest file |
+| "The settings of this profile are missing", or they are damaged | Import a new file |
+| "The key of this profile is not in the Keychain, or it belongs to other settings." | Import a new file. This can happen after you restored a deleted VPN from the backup |
+| "The servers of this profile are not the ones of the imported file." | Use the imported servers, or import a new file |
+| "A newer Zeo saved this profile." | Update Zeo |
+
+After Connect:
+
+| What you see | What to do |
+|---|---|
+| "Sign-in rejected" | Check the username on the VPN's page, and the password or code |
+| "The passphrase does not open the private key of this profile." | Enter it again. If it was saved, replace the saved one |
+| "The client certificate of this profile was not accepted." | Ask your administrator for a new file. The certificate may have expired |
 | "The server's certificate is not one that this profile accepts" | Do not work around it. Ask your administrator whether the server has changed, and for a new file |
+| "The server did not answer." | Check your network first. A wrong TLS key looks the same, so ask whether you have the newest file |
+| "The gateway could not be reached." | Check your network, and the servers on the VPN's page |
+| "Zeo could not use the imported settings or keys of this profile." | Try again. If it happens again, import the file again |
+| "The server answered, but no connection came about." | Try again, then ask your administrator |
+| "The connection was not ready in time." | Try again. With many servers in the file, the limit of 60 seconds can end the attempt before the last one was tried |
+| "The server is too old for a safe connection." | Ask your administrator to update the server |
+| "The server and this profile have no common encryption.", or the server demands compression | Ask your administrator for a new file |
+| "The installed helper cannot run this kind of VPN." | [Remove the helper](build-it-yourself.md#remove-the-helper) and install it again with this version of Zeo |
+| "A key of this profile could not be read, because the Keychain is locked." | Unlock this Mac, then try again |
+
+While it is connected:
+
+| What you see | What to do |
+|---|---|
+| "This server wants to carry all your traffic. Zeo does not do that yet." | See [What goes through the VPN](#what-goes-through-the-vpn) |
+| "A route of the server could not be read." | One of the VPN's networks may not work. Tell your administrator |
+| "This server asks to block IPv4, IPv6 or DNS outside the VPN. Zeo does not do that." | Do not use Zeo for this VPN if you must keep that rule. Ask your administrator |
 | Connected, but a name does not open | Look at the VPN's page: its names may still wait for your approval |
 
-A new file from your administrator goes into the same VPN with "Import New File…" on its page.
+A new file from your administrator goes into the same VPN with "Import New File…" on its page. It keeps the VPN's name and username.
+
+## Remove the VPN
+
+Choose Delete… on the VPN's page. Zeo ends the connection and deletes the profile, its checks, and its keys and saved passwords in your Keychain.
+
+- The servers, the certificates and the username, but no key and no password, can stay in a file on this Mac. Zeo removes it when the backup of the profiles no longer has this VPN and Zeo has started again.
+- The `.ovpn` file that you imported stays where it is, with its keys. Delete it yourself if you do not need it.
+
+## Go back to an older version of Zeo
+
+This follows from the code and has not been tried with an installed app. The general steps are in [Going back to an older version](build-it-yourself.md#going-back-to-an-older-version); disconnect and remove the helper with the newer version first.
+
+- An older version without OpenVPN lists the VPN, but cannot connect it: "OpenVPN engine not installed". The settings and keys stay, so the VPN works again after an update. Your other VPNs are not affected.
+- Do not change the servers of the VPN there. The newer version would then say that they are not the ones of the file, and offer to use the imported ones.
+- If you delete the VPN there, its keys are deleted too. The file with its servers, certificates and username stays until a newer version starts.
 
 ## What is not proven
 
 - No real OpenVPN server has been tried, and the app itself has never connected with OpenVPN.
-- Parts ran against a test server on the same Mac. The last of these runs still had failing tests; they were corrected, but have not run again.
-- These parts have not run at all: the password, codes, a question after the password, several servers, reconnects, the renewal of keys and the VPN's names.
-- Not tried either: sleep, a change of network, a long session, another VPN beside it, and the clean-up after a crash.
+- The first version of Zeo's OpenVPN program passed its own 55 tests, many of them with a test server on the same Mac: connecting with a certificate, refusing a wrong server, and old encryption. The program was changed since, and has not run again.
+- These parts were written later, and their tests have not all passed yet: the password, codes, a question after the password, several servers, reconnects, the renewal of keys and the VPN's names.
+- The messages on this page were compared with the source of the app, not seen on a screen.
+- Not tried either: sleep, a change of network, a long session, another VPN beside it, the clean-up after a crash, and going back to an older version.
