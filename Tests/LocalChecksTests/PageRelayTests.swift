@@ -177,14 +177,18 @@ struct PageRelayTests {
         return descriptor
     }
 
-    private static func readAll(_ descriptor: Int32) -> [UInt8] {
+    private static func readAll(_ descriptor: Int32) -> [UInt8]? {
         var all: [UInt8] = [], buffer = [UInt8](repeating: 0, count: 5000)
         while true {
             let count = recv(descriptor, &buffer, buffer.count, 0)
-            guard count > 0 else { return all }
+            // Only the end counts, not the limit of the wait.
+            guard count > 0 else { return count == 0 ? all : nil }
             all += buffer.prefix(count)
         }
     }
+
+    /// `FIONREAD`, which Swift does not import.
+    private static let howMuchToRead: UInt = 0x4004_667F
 
     private static func isAdmitted(_ relay: PageRelay) async -> Bool {
         await withCheckedContinuation { continuation in relay.whenAdmitted { continuation.resume(returning: $0) } }
@@ -196,6 +200,8 @@ struct PageRelayTests {
         #expect(text.utf8.count > 6 * PageRelay.Block.size && text.utf8.count < PageRelay.maximumFromServer)
         let server = try LocalServer([text]), place = try Place()
         let relay = try Self.relay(to: server.port, place)
+        // Also if the test ends early: its thread would wait forever.
+        defer { relay.stop() }
         let app = try Self.connect(to: relay.path)
         defer { close(app) }
         #expect(await Self.isAdmitted(relay))
@@ -203,8 +209,15 @@ struct PageRelayTests {
         #expect(try place.names.isEmpty)
         let request = "question\r\n\r\n"
         #expect(send(app, request, request.utf8.count, 0) == request.utf8.count)
-        // Nothing is read for a while, so the relay has to wait.
-        try await Task.sleep(for: .milliseconds(300))
+        // Nothing is read until what has come no longer grows: the relay cannot
+        // write the rest.
+        var arrived: Int32 = 0, before: Int32 = -1
+        while arrived == 0 || arrived != before {
+            before = arrived
+            try await Task.sleep(for: .milliseconds(200))
+            try #require(ioctl(app, Self.howMuchToRead, &arrived) == 0)
+        }
+        #expect(arrived < text.utf8.count)
         #expect(Self.readAll(app) == Array(text.utf8))
         #expect(await relay.finish() == .serverEnded)
         #expect(server.received == [request])
@@ -214,17 +227,36 @@ struct PageRelayTests {
     func tooMuch() async throws {
         let server = try LocalServer([String(repeating: "a", count: PageRelay.maximumFromServer + 1)]), place = try Place()
         let relay = try Self.relay(to: server.port, place)
+        // Also if the test ends early: its thread would wait forever.
+        defer { relay.stop() }
         let app = try Self.connect(to: relay.path)
         defer { close(app) }
         #expect(send(app, "\r\n\r\n", 4, 0) == 4)
-        #expect(Self.readAll(app).count <= PageRelay.maximumFromServer)
+        let received = try #require(Self.readAll(app))
+        #expect(received.count <= PageRelay.maximumFromServer)
         #expect(await relay.finish() == .tooMuch)
+    }
+
+    @Test("an answer that comes after the period is not handed on")
+    func lateAnswer() async throws {
+        // It answers as soon as it is asked. The one use is the question.
+        let server = try LocalServer(["late"]), place = try Place()
+        let relay = try Self.relay(to: server.port, place, Period(uses: 1))
+        defer { relay.stop() }
+        let app = try Self.connect(to: relay.path)
+        defer { close(app) }
+        #expect(send(app, "\r\n\r\n", 4, 0) == 4)
+        #expect(Self.readAll(app) == [])
+        #expect(await relay.finish() == .periodOver)
+        #expect(server.received == ["\r\n\r\n"])
     }
 
     @Test("another process that comes first gets nothing, and nobody comes after it")
     func otherProcess() async throws {
         let server = try LocalServer(), place = try Place()
         let relay = try Self.relay(to: server.port, place)
+        // Also if the test ends early: its thread would wait forever.
+        defer { relay.stop() }
         let process = Process(), input = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
         process.arguments = ["-U", relay.path]
@@ -244,10 +276,18 @@ struct PageRelayTests {
     func nobody() async throws {
         let server = try LocalServer(), place = try Place()
         let relay = try Self.relay(to: server.port, place)
+        // Also if the test ends early: its thread would wait forever.
+        defer { relay.stop() }
         #expect(try place.names.count == 1)
-        async let admitted = Self.isAdmitted(relay)
-        #expect(await relay.finish() == .stopped)
-        #expect(await admitted == false)
+        // Everybody who asks before the end is answered.
+        let answers = AsyncStream.makeStream(of: Bool.self)
+        for _ in 0..<2 { relay.whenAdmitted { answers.continuation.yield($0) } }
+        async let first = relay.finish()
+        async let second = relay.finish()
+        #expect(await [first, second] == [.stopped, .stopped])
+        var heard: [Bool] = []
+        for await answer in answers.stream.prefix(2) { heard.append(answer) }
+        #expect(heard == [false, false])
         // Told again, and asked again, it says the same.
         relay.stop()
         #expect(await relay.finish() == .stopped)
@@ -295,14 +335,19 @@ struct PageRelayTests {
         try make("other.abcdef")
         try make("zeo-p.filled")
         #expect(files.createFile(atPath: place.path + "/zeo-p.filled/s", contents: Data()))
+        // A real socket, but not alone.
+        let shared = try #require(RelayFolder(in: place.path))
+        close(shared.listen())
+        #expect(files.createFile(atPath: (shared.socketPath as NSString).deletingLastPathComponent + "/more", contents: Data()))
+        let sharedName = ((shared.socketPath as NSString).deletingLastPathComponent as NSString).lastPathComponent
         try files.createSymbolicLink(atPath: place.path + "/zeo-p.linked", withDestinationPath: place.path + "/other.abcdef")
-        let kept: Set = ["zeo-p.open12", "zeo-p.longer1", "other.abcdef", "zeo-p.filled", "zeo-p.linked"]
+        let kept: Set = ["zeo-p.open12", "zeo-p.longer1", "other.abcdef", "zeo-p.filled", "zeo-p.linked", sharedName]
 
         // Too young: it can belong to a check that runs.
         RelayFolder.removeOld(in: place.path)
         #expect(try Set(place.names) == kept.union([own, "zeo-p.empty1"]))
         RelayFolder.removeOld(in: place.path, now: time(nil) + RelayFolder.oldAge + 1)
         #expect(try Set(place.names) == kept)
-        #expect(files.fileExists(atPath: place.path + "/zeo-p.filled/s"))
+        #expect(files.fileExists(atPath: place.path + "/zeo-p.filled/s") && files.fileExists(atPath: shared.socketPath))
     }
 }

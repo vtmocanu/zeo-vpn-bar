@@ -10,9 +10,11 @@ import VPNCore
 /// copies what comes, both ways. It reads and changes nothing in it: the server's
 /// certificate is checked at the far end of it, against the typed name.
 ///
-/// It takes one connection, only from this process, and opens no port. Nothing is
-/// written to the tunnel after its period ended. All its sockets belong to one
-/// thread, which closes them before anybody hears that the relay ended.
+/// It takes one connection, only from this process, and opens no port. After the
+/// end of the tunnel's period nothing is written, to either side. A relay that only
+/// waits does not notice that end by itself: whoever ends the period also cancels
+/// the check, and that calls ``stop()``. All its sockets belong to one thread, which
+/// closes them before anybody hears that the relay ended.
 final class PageRelay: @unchecked Sendable {
     /// Why it ended.
     enum End: Equatable, Sendable {
@@ -39,14 +41,16 @@ final class PageRelay: @unchecked Sendable {
     private let server: Int32
     /// Closed by the thread once the app's connection is there.
     private var listener: Int32
-    /// A byte written to the second one wakes the thread. Both under the lock.
-    private var wake: [Int32]
+    /// The thread waits at the first end of a pipe. It wakes when the second one is
+    /// closed, once, under the lock. A byte is written before, in case a child
+    /// process that was started in the wrong moment holds that end open too.
+    private let wake: Int32
+    private var waker: Int32
     private let lock = NSLock()
-    private var isStopping = false
     private var admission: Bool?
-    private var whenDecided: (@Sendable (Bool) -> Void)?
+    private var whenDecided: [@Sendable (Bool) -> Void] = []
     private var ended: End?
-    private var whenEnded: CheckedContinuation<End, Never>?
+    private var whenEnded: [CheckedContinuation<End, Never>] = []
 
     /// Takes over `server`, a connected socket that is bound to `tunnel`. Nil when
     /// this Mac does not let it listen; nothing is left behind then. Whoever gets
@@ -55,7 +59,7 @@ final class PageRelay: @unchecked Sendable {
         let descriptor = server.give()
         guard descriptor >= 0 else { return nil }
         guard let relay = PageRelay(descriptor, tunnel: tunnel, in: parent) else {
-            closeAtOnce(descriptor)
+            close(descriptor)
             return nil
         }
         // It waits in `poll`, so it takes none of the threads that tasks share.
@@ -66,13 +70,14 @@ final class PageRelay: @unchecked Sendable {
     private init?(_ server: Int32, tunnel: TunnelBinding, in parent: String) {
         guard let folder = RelayFolder(in: parent) else { return nil }
         let listener = folder.listen()
-        var wake: [Int32] = [-1, -1]
-        guard listener >= 0, pipe(&wake) == 0, ([listener, server] + wake).allSatisfy(Self.prepare) else {
-            for descriptor in [listener] + wake where descriptor >= 0 { close(descriptor) }
+        var ends: [Int32] = [-1, -1]
+        guard listener >= 0, pipe(&ends) == 0, ([listener, server] + ends).allSatisfy(Self.prepare), Self.dropAtClose(server) else {
+            for descriptor in [listener] + ends where descriptor >= 0 { close(descriptor) }
             folder.remove()
             return nil
         }
-        (self.folder, self.tunnel, self.server, self.listener, self.wake) = (folder, tunnel, server, listener, wake)
+        (self.folder, self.tunnel, self.server, self.listener) = (folder, tunnel, server, listener)
+        (wake, waker) = (ends[0], ends[1])
         path = folder.socketPath
     }
 
@@ -87,11 +92,11 @@ final class PageRelay: @unchecked Sendable {
         return setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0
     }
 
-    /// What was not sent yet is dropped.
-    private static func closeAtOnce(_ descriptor: Int32) {
+    /// What was not sent when the socket is closed is dropped. Asked for before
+    /// anything is sent, so that a relay without it never begins.
+    private static func dropAtClose(_ descriptor: Int32) -> Bool {
         var now = linger(l_onoff: 1, l_linger: 0)
-        setsockopt(descriptor, SOL_SOCKET, SO_LINGER, &now, socklen_t(MemoryLayout<linger>.size))
-        close(descriptor)
+        return setsockopt(descriptor, SOL_SOCKET, SO_LINGER, &now, socklen_t(MemoryLayout<linger>.size)) == 0
     }
 
     // MARK: From other threads
@@ -101,7 +106,7 @@ final class PageRelay: @unchecked Sendable {
     /// accepts nothing, and the answer comes only at its end.
     func whenAdmitted(_ answer: @escaping @Sendable (Bool) -> Void) {
         let known = lock.withLock {
-            if admission == nil { whenDecided = answer }
+            if admission == nil { whenDecided.append(answer) }
             return admission
         }
         if let known { answer(known) }
@@ -110,10 +115,11 @@ final class PageRelay: @unchecked Sendable {
     /// Ends it without waiting.
     func stop() {
         lock.withLock {
-            guard ended == nil, !isStopping else { return }
-            isStopping = true
+            guard waker >= 0 else { return }
             var byte: UInt8 = 0
-            write(wake[1], &byte, 1)
+            write(waker, &byte, 1)
+            close(waker)
+            waker = -1
         }
     }
 
@@ -122,7 +128,7 @@ final class PageRelay: @unchecked Sendable {
         stop()
         return await withCheckedContinuation { continuation in
             let known = lock.withLock {
-                if ended == nil { whenEnded = continuation }
+                if ended == nil { whenEnded.append(continuation) }
                 return ended
             }
             if let known { continuation.resume(returning: known) }
@@ -135,20 +141,20 @@ final class PageRelay: @unchecked Sendable {
         var app: Int32 = -1
         let end = accept(&app) ?? carry(app)
         // The way into the tunnel first.
-        Self.closeAtOnce(server)
+        close(server)
         if app >= 0 { close(app) }
         stopListening()
-        let (decided, finished) = lock.withLock {
+        stop()
+        close(wake)
+        // Nobody is left in the first list once the answer was yes.
+        let (undecided, waiting) = lock.withLock {
             ended = end
-            for descriptor in wake { close(descriptor) }
-            wake = []
-            defer { (whenDecided, whenEnded) = (nil, nil) }
-            guard admission == nil else { return (nil as (@Sendable (Bool) -> Void)?, whenEnded) }
-            admission = false
+            if admission == nil { admission = false }
+            defer { (whenDecided, whenEnded) = ([], []) }
             return (whenDecided, whenEnded)
         }
-        decided?(false)
-        finished?.resume(returning: end)
+        for answer in undecided { answer(false) }
+        for continuation in waiting { continuation.resume(returning: end) }
     }
 
     private func stopListening() {
@@ -160,7 +166,6 @@ final class PageRelay: @unchecked Sendable {
 
     /// Waits for the one connection. Nil when it is there.
     private func accept(_ app: inout Int32) -> End? {
-        let wake = wake[0]
         while true {
             var entries = [pollfd(fd: wake, events: Int16(POLLIN), revents: 0), pollfd(fd: listener, events: Int16(POLLIN), revents: 0)]
             guard poll(&entries, 2, -1) > 0 else {
@@ -181,17 +186,17 @@ final class PageRelay: @unchecked Sendable {
         else { return .failed }
         let decided = lock.withLock {
             admission = true
-            defer { whenDecided = nil }
+            defer { whenDecided = [] }
             return whenDecided
         }
-        decided?(true)
+        for answer in decided { answer(true) }
         return nil
     }
 
     /// Copies one block at a time in each direction: the next one is read only
-    /// when the last was written.
+    /// when the last was written. Apple's part never closes only one direction, so
+    /// the end of its side is the end of the check, whatever is still on its way.
     private func carry(_ app: Int32) -> End {
-        let wake = wake[0]
         var toServer = Block(limit: Self.maximumToServer), toApp = Block(limit: Self.maximumFromServer)
         var hasServerEnded = false
         while true {
@@ -233,7 +238,11 @@ final class PageRelay: @unchecked Sendable {
                 case .tooMuch: return .tooMuch
                 }
             }
-            if !toApp.isEmpty, toApp.write(to: app) == .over { return .stopped }
+            if !toApp.isEmpty {
+                var step = Block.Step.later
+                guard tunnel.whileCurrent({ step = toApp.write(to: app) }) else { return .periodOver }
+                if step == .over { return .stopped }
+            }
         }
     }
 
@@ -316,8 +325,9 @@ extension TunnelSockets {
         // First: the end of the relay can reach Apple's part before the
         // cancellation does, and then looks like a server that went away.
         if Task.isCancelled { return .interrupted }
-        // Whatever was seen, the period was over before all was sent.
+        // Whatever was seen then came from this Mac and not from the server.
         if end == .periodOver { return .notSent }
+        if end == .failed { return .failed }
         if case .observed = answer { return answer }
         // The server had taken the connection, so it is the one that ended it.
         return end == .serverEnded || end == .tooMuch ? .observed(.noResponse) : .failed

@@ -63,20 +63,37 @@ struct RelayFolder {
     /// Removes the folders that an app left when it ended in the middle of a
     /// check: only a folder of this user with such a name, closed to others and
     /// old enough, and nothing in it but the socket. No link is followed.
+    ///
+    /// Another app that was stopped for longer than that, just between opening its
+    /// socket and its own connection to it, loses the folder. Its check then ends as
+    /// "not connected"; nothing goes another way.
     static func removeOld(in parent: String, now: Int = time(nil)) {
         let folder = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard folder >= 0 else { return }
-        guard let listing = fdopendir(folder) else {
-            close(folder)
-            return
+        defer { close(folder) }
+        for name in names(in: folder) ?? [] where name.hasPrefix(prefix) && name.utf8.count == prefix.utf8.count + 6 {
+            removeOld(name, in: folder, now: now)
+        }
+    }
+
+    /// Nil when they cannot all be read.
+    private static func names(in folder: Int32) -> [String]? {
+        // The listing closes the descriptor it reads, so it gets one of its own.
+        let copy = openat(folder, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard copy >= 0 else { return nil }
+        guard let listing = fdopendir(copy) else {
+            close(copy)
+            return nil
         }
         defer { closedir(listing) }
         var names: [String] = []
+        errno = 0
         while let entry = readdir(listing) {
             let name = withUnsafeBytes(of: &entry.pointee.d_name) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-            if name.hasPrefix(prefix), name.utf8.count == prefix.utf8.count + 6 { names.append(name) }
+            if name != ".", name != ".." { names.append(name) }
+            errno = 0
         }
-        for name in names { removeOld(name, in: folder, now: now) }
+        return errno == 0 ? names : nil
     }
 
     private static func removeOld(_ name: String, in parent: Int32, now: Int) {
@@ -87,8 +104,12 @@ struct RelayFolder {
         guard fstat(old, &status) == 0, status.st_uid == getuid(), status.st_mode & 0o7777 == 0o700,
               status.st_mtimespec.tv_sec <= now - oldAge
         else { return }
-        if fstatat(old, file, &status, AT_SYMLINK_NOFOLLOW) == 0, status.st_mode & S_IFMT == S_IFSOCK { unlinkat(old, file, 0) }
-        // Fails, and changes nothing, when anything else is in it.
+        // Looked at before anything is removed.
+        guard let names = names(in: old), names.isEmpty || names == [file] else { return }
+        if !names.isEmpty {
+            guard fstatat(old, file, &status, AT_SYMLINK_NOFOLLOW) == 0, status.st_mode & S_IFMT == S_IFSOCK else { return }
+            unlinkat(old, file, 0)
+        }
         unlinkat(parent, name, AT_REMOVEDIR)
     }
 }

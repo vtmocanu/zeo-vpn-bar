@@ -124,7 +124,8 @@ final class WebsiteRequest: @unchecked Sendable {
             guard let report, !report.usedProxy else { return self.end(.failed) }
             guard let relay = self.relay else { return self.send() }
             relay.whenAdmitted { [weak self] isOwn in
-                self?.queue.async { self?.admitted(isOwn) }
+                guard let self else { return }
+                self.queue.async { self.admitted(isOwn) }
             }
         }
     }
