@@ -214,8 +214,9 @@ public protocol EngineAdapter: Sendable {
     func credentialSlots(for profile: VPNProfile) -> [CredentialSlotDescriptor]
 
     /// What an attempt for `profile` signs in with. It may read files, but no
-    /// credential.
-    func signIn(for profile: VPNProfile) async -> EngineSignIn
+    /// credential. Nil when settings that the engine keeps for itself are
+    /// missing or do not belong to the profile: then there is no attempt.
+    func signIn(for profile: VPNProfile) async -> EngineSignIn?
 
     /// Whether `profile` is complete enough to connect. Connect refuses an
     /// incomplete profile before any credential or helper call. It may read
@@ -230,7 +231,7 @@ public protocol EngineAdapter: Sendable {
 
 extension EngineAdapter {
     /// For engines whose settings are all in the profile.
-    public func signIn(for profile: VPNProfile) async -> EngineSignIn {
+    public func signIn(for profile: VPNProfile) async -> EngineSignIn? {
         EngineSignIn(slots: credentialSlots(for: profile), binding: CredentialBinding(profile: profile))
     }
 }

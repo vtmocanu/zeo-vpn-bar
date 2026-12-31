@@ -128,7 +128,7 @@ private struct World {
     /// `binding` is the one of the profile's import unless the test says so.
     func start(_ binding: CredentialBinding? = nil) async {
         let adapter = OpenVPNAdapter(profiles: store, credentials: CredentialStore(backend: keychain))
-        let expected = await adapter.signIn(for: profile).binding
+        let expected = await adapter.signIn(for: profile)?.binding ?? CredentialBinding(profile: profile)
         await session.start(credentials: AttemptCredentials(box: AttemptSecrets(), binding: binding ?? expected))
     }
 
@@ -250,6 +250,12 @@ struct OpenVPNSessionTests {
         #expect(await adapter.readiness(for: world.profile) == .ready)
         let other = try VPNProfile(displayName: "Other VPN", backend: .openVPN, endpoints: world.profile.endpoints)
         #expect(await adapter.readiness(for: other) == .incomplete)
+        #expect(await adapter.signIn(for: world.profile) != nil)
+        #expect(await adapter.signIn(for: other) == nil)
+        let moved = try VPNProfile(
+            id: world.profile.id, displayName: "Work VPN", backend: .openVPN,
+            endpoints: [VPNEndpoint(host: "c.example.com", port: 1_194)])
+        #expect(await adapter.signIn(for: moved) == nil)
         await world.finish()
     }
 

@@ -25,6 +25,7 @@ final class FakeEngineAdapter: EngineAdapter, @unchecked Sendable {
     private var readinessHook: (@Sendable () -> Void)?
     private var readinessGate: AsyncGate?
     private var readinessAnswer = EngineProfileReadiness.ready
+    private var hasSignIn = true
 
     init(backend: VPNBackend = .openConnect, slots: [CredentialSlotID]? = nil) {
         self.backend = backend
@@ -49,6 +50,17 @@ final class FakeEngineAdapter: EngineAdapter, @unchecked Sendable {
     /// this answer.
     func gateReadiness(_ gate: AsyncGate?, answer: EngineProfileReadiness = .ready) {
         lock.withLock { (readinessGate, readinessAnswer) = (gate, answer) }
+    }
+
+    /// The engine's own settings are gone when it is asked for the sign-in.
+    func loseSignIn() { lock.withLock { hasSignIn = false } }
+
+    func plainSignIn(_ profile: VPNProfile) -> EngineSignIn {
+        EngineSignIn(slots: credentialSlots(for: profile), binding: CredentialBinding(profile: profile))
+    }
+
+    func signIn(for profile: VPNProfile) async -> EngineSignIn? {
+        lock.withLock { hasSignIn } ? plainSignIn(profile) : nil
     }
 
     /// Future sessions park in `stop()` until the gate opens.

@@ -71,9 +71,13 @@ extension AppModel {
     }
 
     func refreshCredentialStates(_ profileID: ProfileID) async {
-        guard let profile = profiles.first(where: { $0.id == profileID }) else { return }
-        let binding = (try? await coordinator.signIn(profileID: profileID))?.binding ?? CredentialBinding(profile: profile)
-        for slot in credentialSlots[profileID] ?? [] {
+        let signIn = try? await coordinator.signIn(profileID: profileID)
+        guard profiles.contains(where: { $0.id == profileID }) else { return }
+        // The slots and what they are bound to come from the same answer.
+        let slots = signIn?.slots ?? []
+        if credentialSlots[profileID] != slots { credentialSlots[profileID] = slots }
+        guard let binding = signIn?.binding else { return }
+        for slot in slots {
             let key = CredentialKey(profileID: profileID, slotID: slot.id)
             do {
                 credentialStates[key] = try await credentialStore.currentState(

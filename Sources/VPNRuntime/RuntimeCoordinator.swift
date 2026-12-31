@@ -55,7 +55,8 @@ public actor RuntimeCoordinator {
         adapters.availability(for: try await liveProfile(profileID).backend)
     }
 
-    /// What the profile signs in with now; nil when no adapter is installed.
+    /// What the profile signs in with now; nil when no adapter is installed or
+    /// the profile is incomplete.
     public func signIn(profileID: ProfileID) async throws -> EngineSignIn? {
         let profile = try await liveProfile(profileID)
         return await adapters.adapter(for: profile.backend)?.signIn(for: profile)
@@ -248,7 +249,7 @@ public actor RuntimeCoordinator {
         // only for the profile that was checked.
         let profile = try await liveProfile(profileID)
         guard profile.hasSameSettings(as: checked) else { throw RuntimeError.settingsChanged }
-        guard readiness == .ready else { throw RuntimeError.profileIncomplete }
+        guard readiness == .ready, let signIn else { throw RuntimeError.profileIncomplete }
         return try await runtime(for: profileID).connect(
             profile: profile, adapter: adapter, signIn: signIn, promptingFor: promptingFor, attemptID: attemptID,
             refusingOwedCleanup: refusingOwedCleanup, stillWanted: stillWanted

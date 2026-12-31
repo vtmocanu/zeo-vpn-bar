@@ -18,9 +18,13 @@ public struct OpenVPNAdapter: EngineAdapter {
     /// Whether the settings of the import are there and belong to the profile.
     /// The session reads the keys, before anything is started.
     public func readiness(for profile: VPNProfile) async -> EngineProfileReadiness {
+        await record(for: profile) == nil ? .incomplete : .ready
+    }
+
+    private func record(for profile: VPNProfile) async -> OpenVPNRecord? {
         guard profile.backend == backend, case .ready(let record)? = try? await profiles.openVPNRecord(for: profile.id),
-              record.settings.endpoints == profile.endpoints else { return .incomplete }
-        return .ready
+              record.settings.endpoints == profile.endpoints else { return nil }
+        return record
     }
 
     /// The profile alone does not tell; ``signIn(for:)`` does.
@@ -28,12 +32,8 @@ public struct OpenVPNAdapter: EngineAdapter {
 
     /// The keys of the import are not among the slots, because nobody is asked
     /// for them: the session reads them.
-    public func signIn(for profile: VPNProfile) async -> EngineSignIn {
-        // Without its import the profile cannot connect, and nothing is saved
-        // under this binding.
-        guard case .ready(let record)? = try? await profiles.openVPNRecord(for: profile.id) else {
-            return EngineSignIn(slots: [], binding: CredentialBinding(profile: profile))
-        }
+    public func signIn(for profile: VPNProfile) async -> EngineSignIn? {
+        guard let record = await record(for: profile) else { return nil }
         return EngineSignIn(slots: [], binding: CredentialBinding(openVPNSignIn: record.settings))
     }
 

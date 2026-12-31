@@ -14,9 +14,11 @@ struct OpenVPNSignInBindingTests {
     }
 
     private static func settings() -> OpenVPNSettings {
-        OpenVPNSettings(
+        var settings = OpenVPNSettings(
             servers: [server("a.example.com"), server("b.example.com")],
             trust: .authority(authority, mark: .extendedKeyUsage, name: .name("vpn.example.com")))
+        settings.controlKeyKind = .tlsAuth(direction: 1)
+        return settings
     }
 
     private static func binding(_ change: (inout OpenVPNSettings) -> Void) -> CredentialBinding {
@@ -27,7 +29,7 @@ struct OpenVPNSignInBindingTests {
 
     enum Other: CaseIterable {
         case host, port, transport, oneServerMore, authority, mark, name, noName, kindOfName, fingerprints
-        case cipher, cbc, digest, tls, compression
+        case cipher, cbc, digest, tls, compression, noControlKey, controlKeyKind, controlKeyDirection
     }
 
     @Test(arguments: Other.allCases)
@@ -50,6 +52,9 @@ struct OpenVPNSignInBindingTests {
             case .digest: settings.digest = .sha256
             case .tls: settings.requiresTLS13 = true
             case .compression: settings.compression = .lzo
+            case .noControlKey: settings.controlKeyKind = nil
+            case .controlKeyKind: settings.controlKeyKind = .tlsCrypt
+            case .controlKeyDirection: settings.controlKeyKind = .tlsAuth(direction: nil)
             }
         }
         #expect(changed != Self.binding { _ in })
