@@ -231,6 +231,10 @@ struct EngineClientTests {
         private let lock = NSLock()
         private var requests: [Data] = []
         private var channels: [FileHandle] = []
+        private var interruptions: UInt64 = 0
+
+        var helperConnection: HelperConnectionNumber { lock.withLock { HelperConnectionNumber(interruptions: interruptions) } }
+        func interrupt() { lock.withLock { interruptions += 1 } }
 
         init(selected: UInt16) { plain = RetainingTransport(responder: fakeHelper(selected: selected)) }
 
@@ -238,8 +242,9 @@ struct EngineClientTests {
 
         func send(_ request: Data) async throws -> Data { try await plain.send(request) }
 
-        func send(_ request: Data, channel: FileHandle, over connection: UInt64) async throws -> Data {
-            guard case .decoded(let frame) = WireEnvelopeCodec.decodeRequestFrame(request) else { throw TransportDown.down }
+        func send(_ request: Data, channel: FileHandle, over connection: HelperConnectionNumber) async throws -> Data {
+            guard connection.interruptions == helperConnection.interruptions,
+                  case .decoded(let frame) = WireEnvelopeCodec.decodeRequestFrame(request) else { throw TransportDown.down }
             _ = try RequestPayloadDecoders.decodeEngineStartOpenVPN(frame.payload)
             lock.withLock {
                 requests.append(request)
@@ -288,7 +293,7 @@ struct EngineClientTests {
     /// The version was agreed on the first connection. An ordinary request
     /// opens the second one, to a helper that may not have the method.
     @Test
-    func anOpenVPNStartDoesNotGoOverALaterConnection() async throws {
+    func anOpenVPNStartGoesOnlyToTheHelperThatAgreedOnIt() async throws {
         let openVPN = PrivilegedIPCWireContract.openVPNProtocolVersion
         let first = ChannelTransport(selected: openVPN), second = ChannelTransport(selected: openVPN)
         let opened = OpenedConnections([first, second])
@@ -305,6 +310,15 @@ struct EngineClientTests {
         try await client.negotiate()
         _ = try await client.startOpenVPNEngine(openVPNRequest(), channel: .nullDevice)
         #expect(first.carried.requests.isEmpty && second.carried.requests.count == 1)
+        // The helper ends and is started again on the same connection.
+        second.interrupt()
+        await #expect(throws: PrivilegedHelperClientError.helperUnavailableOrUntrusted) {
+            _ = try await client.startOpenVPNEngine(openVPNRequest(), channel: .nullDevice)
+        }
+        #expect(second.carried.requests.count == 1)
+        try await client.negotiate()
+        _ = try await client.startOpenVPNEngine(openVPNRequest(), channel: .nullDevice)
+        #expect(second.carried.requests.count == 2)
     }
 
     private final class OpenedConnections: @unchecked Sendable {

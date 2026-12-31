@@ -10,6 +10,7 @@ private final class Connections: @unchecked Sendable {
     private var dead: Set<Int> = []
     private var sends = 0
     private var channels: [Int32] = []
+    private var interruptions: UInt64 = 0
     private var unavailable = false
 
     var opened: Int { lock.withLock { reports.count } }
@@ -26,6 +27,8 @@ private final class Connections: @unchecked Sendable {
         }
     }
 
+    func interrupt() { lock.withLock { interruptions += 1 } }
+    fileprivate var interrupted: UInt64 { lock.withLock { interruptions } }
     func kill(_ number: Int) { _ = lock.withLock { dead.insert(number) } }
     func report(_ number: Int) { lock.withLock { reports[number - 1] }() }
 
@@ -41,8 +44,10 @@ private final class Connections: @unchecked Sendable {
     private struct Connection: PrivilegedIPCTransport {
         let number: Int
         let owner: Connections
+        var helperConnection: HelperConnectionNumber { HelperConnectionNumber(interruptions: owner.interrupted) }
         func send(_ request: Data) async throws -> Data { try owner.answer(number) }
-        func send(_ request: Data, channel: FileHandle, over connection: UInt64) async throws -> Data {
+        func send(_ request: Data, channel: FileHandle, over connection: HelperConnectionNumber) async throws -> Data {
+            guard connection.interruptions == owner.interrupted else { throw CocoaError(.xpcConnectionInterrupted) }
             owner.take(channel.fileDescriptor)
             return try owner.answer(number)
         }
@@ -96,7 +101,7 @@ private final class Connections: @unchecked Sendable {
         let transport = transport
         _ = try await transport.send(Data())
         let channel = FileHandle.nullDevice
-        #expect(try await transport.send(Data(), channel: channel, over: 1) == Data([1]))
+        #expect(try await transport.send(Data(), channel: channel, over: HelperConnectionNumber(opened: 1)) == Data([1]))
         #expect(connections.received == [channel.fileDescriptor])
         #expect(connections.opened == 1)
     }
@@ -106,16 +111,16 @@ private final class Connections: @unchecked Sendable {
         let transport = transport
         func sendDescriptor() async {
             await #expect(throws: PrivilegedHelperClientError.helperUnavailableOrUntrusted) {
-                try await transport.send(Data(), channel: .nullDevice, over: 1)
+                try await transport.send(Data(), channel: .nullDevice, over: HelperConnectionNumber(opened: 1))
             }
         }
-        #expect(transport.connectionNumber == 1)
+        #expect(transport.helperConnection == HelperConnectionNumber(opened: 1))
         await sendDescriptor()
         #expect(connections.opened == 0)
         _ = try await transport.send(Data())
-        #expect(transport.connectionNumber == 1)
+        #expect(transport.helperConnection == HelperConnectionNumber(opened: 1))
         connections.report(1)
-        #expect(transport.connectionNumber == 2)
+        #expect(transport.helperConnection == HelperConnectionNumber(opened: 2))
         await sendDescriptor()
         #expect(connections.opened == 1)
         #expect(connections.received.isEmpty)
@@ -129,11 +134,26 @@ private final class Connections: @unchecked Sendable {
         connections.report(1)
         #expect(try await transport.send(Data()) == Data([2]))
         await #expect(throws: PrivilegedHelperClientError.helperUnavailableOrUntrusted) {
-            try await transport.send(Data(), channel: .nullDevice, over: 1)
+            try await transport.send(Data(), channel: .nullDevice, over: HelperConnectionNumber(opened: 1))
         }
         #expect(connections.received.isEmpty)
-        #expect(try await transport.send(Data(), channel: .nullDevice, over: 2) == Data([2]))
+        #expect(try await transport.send(Data(), channel: .nullDevice, over: HelperConnectionNumber(opened: 2)) == Data([2]))
         #expect(connections.received.count == 1)
+    }
+
+    /// The system starts the helper again on the same connection, and it may be
+    /// another one by then.
+    @Test func aDescriptorDoesNotGoToALaterRunOfTheHelper() async throws {
+        let transport = transport
+        _ = try await transport.send(Data())
+        let agreed = transport.helperConnection
+        connections.interrupt()
+        #expect(try await transport.send(Data()) == Data([1]))
+        #expect(transport.helperConnection != agreed)
+        await #expect(throws: CocoaError.self) { try await transport.send(Data(), channel: .nullDevice, over: agreed) }
+        #expect(connections.received.isEmpty)
+        #expect(try await transport.send(Data(), channel: .nullDevice, over: transport.helperConnection) == Data([1]))
+        #expect(connections.opened == 1)
     }
 
     @Test func aConnectionThatCannotOpenIsTriedAgain() async throws {
