@@ -14,13 +14,15 @@ final class RunnerChannel: @unchecked Sendable {
     /// The last user is gone, also the thread that sends the start.
     deinit { close(descriptor) }
 
-    /// This end, and the one for the runner. Nil when the system has no more
-    /// descriptors.
+    /// This end, and the one for the runner. Nil when the system refuses.
     static func pair() -> (app: RunnerChannel, runner: FileHandle)? {
         var ends: [Int32] = [-1, -1]
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0 else { return nil }
         // No program that the app starts may hold the channel open.
-        for end in ends { _ = fcntl(end, F_SETFD, FD_CLOEXEC) }
+        guard ends.allSatisfy({ fcntl($0, F_SETFD, FD_CLOEXEC) == 0 }) else {
+            for end in ends { close(end) }
+            return nil
+        }
         return (RunnerChannel(ends[0]), FileHandle(fileDescriptor: ends[1], closeOnDealloc: true))
     }
 

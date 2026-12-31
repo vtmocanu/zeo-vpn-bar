@@ -29,7 +29,12 @@ actor OpenVPNSession: EngineSession {
     private var startWaiters: [CheckedContinuation<Void, Never>] = []
     private var lookup: Task<[IPAddressLiteral], Never>?
     private var channel: RunnerChannel?
-    private var engineStarted = false
+    /// With the keys, until a runner has been started for it. A stop drops it,
+    /// however long the helper takes to answer.
+    private var unsent: StartHolder?
+    /// The helper has an engine for this attempt, or may have one because its
+    /// answer was lost.
+    private var mayHaveEngine = false
     private var engineStop: Task<Void, Never>?
     private var polling: Task<Void, Never>?
     private var lastDiagnostics = EngineDiagnostics.empty
@@ -78,8 +83,8 @@ actor OpenVPNSession: EngineSession {
         guard !isStopping else { return }
         guard let address else { throw Failure(reason: .gatewayUnreachable) }
 
-        let start = try await startHolder(record, server)
-        guard !isStopping else { return }
+        unsent = try await startHolder(record, server)
+        guard !isStopping else { return unsent = nil }
         guard let (channel, runnerEnd) = RunnerChannel.pair() else { throw Failure(reason: .launchFailed) }
         self.channel = channel
         // Only a helper with routes applies them, so only it is told which
@@ -91,6 +96,7 @@ actor OpenVPNSession: EngineSession {
         #else
         let excludedRoutes: [IPPrefix] = []
         #endif
+        mayHaveEngine = true
         let answer = await lease.startOpenVPN(
             OpenVPNStartParameters(
                 server: server.endpoint, transport: server.transport, gatewayAddress: address, trustDigest: trust,
@@ -102,24 +108,24 @@ actor OpenVPNSession: EngineSession {
         let number: [UInt8]
         switch answer {
         case .success(let result): number = result.number
-        case .failed(.protocolError(.unknownOperation)): throw Failure(reason: .helperTooOld)
-        case .failed(let failure): throw Failure(reason: EngineFailureReason(failure, starting: true))
-        case .leaseReleased: throw Failure(reason: .helperStopped)
+        case .failed(let failure):
+            // Only a refusal says that there is no engine.
+            if case .protocolError = failure { mayHaveEngine = false }
+            throw Failure(reason: failure == .protocolError(.unknownOperation) ? .helperTooOld : EngineFailureReason(failure, starting: true))
+        case .leaseReleased:
+            mayHaveEngine = false
+            throw Failure(reason: .helperStopped)
         }
-        engineStarted = true
-        guard !isStopping else { return }
+        guard !isStopping, let start = unsent else { return }
+        unsent = nil
         polling = Task { await self.poll() }
         guard let greeting = OpenVPNGreeting(lease: lease.leaseID, attempt: attemptID, number: number) else {
             throw Failure(reason: .engineCrashed)
         }
         switch await channel.send(start, expecting: greeting, within: Self.startLimit) {
         case nil: break
-        case .wrongGreeting?:
-            channel.hangUp()
-            throw Failure(reason: .runnerUntrusted)
-        case .notSendable?:
-            channel.hangUp()
-            throw Failure(reason: .importUnusable)
+        case .wrongGreeting?: throw Failure(reason: .runnerUntrusted)
+        case .notSendable?: throw Failure(reason: .importUnusable)
         case .closed?, .cut?, .timedOut?, .notCurrent?, .otherVersion?, .tooLarge?, .malformed?, .ioFailure?:
             // The runner ends with its channel, and the helper knows why.
             channel.hangUp()
@@ -139,6 +145,8 @@ actor OpenVPNSession: EngineSession {
 
     private func startHolder(_ record: OpenVPNRecord, _ server: OpenVPNSettings.Server) async throws -> StartHolder {
         let clientKey = try await key(.client, of: record)
+        // Said to nobody: a stopped attempt has no failure.
+        guard !isStopping else { throw Failure(reason: .helperStopped) }
         let controlKey = try await key(.control, of: record)
         do {
             return StartHolder(try OpenVPNStartMessage(record, server: server, clientKey: clientKey, controlKey: controlKey))
@@ -170,6 +178,7 @@ actor OpenVPNSession: EngineSession {
     func stop() async {
         isStopping = true
         lookup?.cancel()
+        unsent = nil
         // The runner begins to stop at once, before the helper is asked.
         channel?.hangUp()
         polling?.cancel()
@@ -179,7 +188,7 @@ actor OpenVPNSession: EngineSession {
     }
 
     private func stopEngine() async {
-        guard engineStarted else { return }
+        guard mayHaveEngine else { return }
         let task = engineStop ?? Task { await self.stopAndWait() }
         engineStop = task
         await task.value
@@ -227,7 +236,8 @@ actor OpenVPNSession: EngineSession {
                 }
             case .reconnecting:
                 if last?.engineState != .reconnecting { emit(.reconnecting) }
-            case .stopping: return fail(.helperStopped)
+            // The helper is ending it. Why, it says with "exited".
+            case .stopping: break
             case .exited: return fail(EngineFailureReason(status.exitReason))
             }
             last = status
@@ -250,8 +260,12 @@ actor OpenVPNSession: EngineSession {
         #endif
     }
 
-    /// The first failure ends the stream, so a second one is not heard.
+    /// The first failure ends the stream, so a second one is not heard. From
+    /// here on no greeting gets the keys any more.
     private func fail(_ reason: EngineFailureReason) {
+        unsent = nil
+        channel?.hangUp()
+        polling?.cancel()
         guard !isStopping else { return }
         emit(.failed(reason))
         output.finish()

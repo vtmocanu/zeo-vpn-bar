@@ -205,6 +205,24 @@ struct OpenVPNSessionTests {
         await started
     }
 
+    /// The helper ends a late start by itself: first "stopping", then why.
+    @Test func theReasonIsTheOneAtTheEndOfTheStopping() async throws {
+        let world = try await World()
+        world.helper.say(TestHelper.status(.stopping))
+        async let started: Void = world.start()
+        #expect(await eventually { world.helper.starts.count == 1 })
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(world.heard.kinds.isEmpty)
+        world.helper.say(TestHelper.status(.exited, reason: .gatewayUnreachable))
+        #expect(await eventually { world.heard.kinds == [.failed(.gatewayUnreachable)] })
+        await started
+
+        // A greeting that comes after the end gets nothing.
+        #expect(throws: OpenVPNChannelError.closed) { _ = try world.greet() }
+        try OpenVPNChannel.waitForEnd(of: #require(world.helper.starts.first).channel)
+        await world.finish()
+    }
+
     // MARK: Nothing is started
 
     enum Fault: CaseIterable {
@@ -250,13 +268,15 @@ struct OpenVPNSessionTests {
 
     @Test(arguments: [
         (HelperFailure.protocolError(.unknownOperation), EngineFailureReason.helperTooOld),
-        (.protocolError(.conflict), .launchFailed), (.unavailable, .helperStopped),
+        (.protocolError(.conflict), .launchFailed), (.unavailable, .helperStopped), (.malformedResponse, .engineCrashed),
     ] as [(HelperFailure, EngineFailureReason)])
     func aRefusedStartSaysWhyAndSendsNothing(failure: HelperFailure, expected: EngineFailureReason) async throws {
         let world = try await World()
         world.helper.refuse(failure)
         #expect(await world.reason() == expected)
         await world.finish()
+        // After a lost answer there may be an engine, so it is stopped.
+        if case .protocolError = failure { #expect(world.helper.stops == 0) } else { #expect(world.helper.stops == 1) }
         try OpenVPNChannel.waitForEnd(of: #require(world.helper.starts.first).channel)
     }
 
