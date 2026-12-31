@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <ctime>
 #include <initializer_list>
 #include <memory>
 #include <string>
@@ -15,6 +16,17 @@
 namespace {
 
 using namespace openvpn;
+
+// Stands still while the Mac sleeps, so that a sleep in the middle of a
+// reconnect does not use up its time. The standard library's steady clock goes on.
+struct AwakeClock {
+    using duration = std::chrono::nanoseconds;
+    using rep = duration::rep;
+    using period = duration::period;
+    using time_point = std::chrono::time_point<AwakeClock>;
+    static constexpr bool is_steady = true;
+    static time_point now() { return time_point(duration(static_cast<rep>(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)))); }
+};
 
 std::string text(const copenvpn_bytes &value) {
     return value.count == 0 ? std::string() : std::string(value.bytes, value.count);
@@ -63,6 +75,9 @@ constexpr FatalEvent fatal_events[] = {
 
 class Session final : public ClientAPI::OpenVPNClient {
   public:
+    // Of all time limits.
+    using Clock = AwakeClock;
+
     explicit Session(const copenvpn_callbacks &callbacks) : callbacks_(callbacks) {}
 
     copenvpn_end run(const copenvpn_options &options) {
@@ -131,8 +146,6 @@ class Session final : public ClientAPI::OpenVPNClient {
     }
 
   private:
-    using Clock = std::chrono::steady_clock;
-
     // A stop explains whatever comes after it.
     copenvpn_end stopped_or(copenvpn_end end) const { return stop_requested_ ? COPENVPN_END_STOPPED : end; }
 
@@ -156,7 +169,9 @@ class Session final : public ClientAPI::OpenVPNClient {
         const auto now = Clock::now();
         const bool unanswered = is_first_ && !answered_ && now >= answer_deadline_;
         if (connected_ || (now < deadline_ && !unanswered)) return false;
-        end_with(answered_ ? COPENVPN_END_HANDSHAKE
+        // In a reconnect the server is known to work, so an unfinished
+        // handshake is a lost server, too.
+        end_with(answered_ && is_first_ ? COPENVPN_END_HANDSHAKE
                            : transport_failed_ ? COPENVPN_END_UNREACHABLE : COPENVPN_END_NO_ANSWER);
         return true;
     }
@@ -391,6 +406,10 @@ void copenvpn_free(copenvpn_session *session) {
         delete session;
     } catch (...) {
     }
+}
+
+uint64_t copenvpn_clock_nanoseconds(void) {
+    return static_cast<uint64_t>(Session::Clock::now().time_since_epoch().count());
 }
 
 const char *copenvpn_library_version(void) {

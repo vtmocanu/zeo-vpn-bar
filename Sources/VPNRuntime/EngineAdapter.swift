@@ -194,6 +194,9 @@ public protocol EngineSession: AnyObject, Sendable {
     /// Whether it was told; what follows comes as events.
     func reconnect() async -> Bool
 
+    /// Hands on the user's yes to the names that `digest` stands for.
+    func approveNames(_ digest: DNSProposalDigest) async -> EngineCallOutcome<DNSApproveResult>
+
     #if ZEOVPN_ROUTE_SLICE
     /// The latest route facts, without waiting.
     var networkSnapshot: EngineNetworkSnapshot { get }
@@ -203,6 +206,7 @@ public protocol EngineSession: AnyObject, Sendable {
 extension EngineSession {
     /// Sessions without an engine that can do it.
     public func reconnect() async -> Bool { false }
+    public func approveNames(_ digest: DNSProposalDigest) async -> EngineCallOutcome<DNSApproveResult> { .failed(.unavailable) }
 }
 
 #if ZEOVPN_ROUTE_SLICE

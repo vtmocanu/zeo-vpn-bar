@@ -23,7 +23,8 @@ enum copenvpn_end {
     /* The address refused the connection or cannot be reached. */
     COPENVPN_END_UNREACHABLE = 2,
     /* Nothing came back. A server with another TLS key looks the same, because
-     * it drops what it cannot check and never says so. */
+     * it drops what it cannot check and never says so. Also a reconnect that
+     * was answered and not finished in its time. */
     COPENVPN_END_NO_ANSWER = 3,
     COPENVPN_END_SERVER_CERTIFICATE = 4,
     COPENVPN_END_CLIENT_CERTIFICATE = 5,
@@ -112,7 +113,8 @@ struct copenvpn_options {
     bool allow_cbc;
     /* Unpacks what the server compressed. Nothing is ever compressed here. */
     bool allow_compression;
-    /* From the start to the first connection. */
+    /* None of these limits counts the time that the Mac sleeps.
+     * From the start to the first connection. */
     int connect_timeout_seconds;
     /* From the start to the first answer of the server. */
     int answer_timeout_seconds;
@@ -135,6 +137,9 @@ void copenvpn_stop(copenvpn_session *session);
 
 /* After copenvpn_run has returned, and when no copenvpn_stop can follow. */
 void copenvpn_free(copenvpn_session *session);
+
+/* The clock of the time limits, for the tests. */
+uint64_t copenvpn_clock_nanoseconds(void);
 
 const char *copenvpn_library_version(void);
 

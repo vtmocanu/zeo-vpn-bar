@@ -114,7 +114,7 @@ final class TestServer {
     static let address = String(cString: inet_ntoa(in_addr(s_addr: INADDR_LOOPBACK.bigEndian)))
     static let program: String? = ProcessInfo.processInfo.environment["ZEO_OPENVPN_TEST_SERVER"]
 
-    init(_ keys: TestKeys, certificate: String = "server", tcp: Bool = false, options: [String] = [],
+    init(_ keys: TestKeys, certificate: String = "server", tcp: Bool = false, oneClient: Bool = false, options: [String] = [],
          signIn: ((SignInDesk.Request) -> SignInDesk.Answer)? = nil) throws {
         let program = try #require(Self.program, "set ZEO_OPENVPN_TEST_SERVER to the output of TestServer/build.sh")
         port = try Self.freePort(tcp: tcp)
@@ -122,10 +122,10 @@ final class TestServer {
         configuration = keys.folder.appending(path: "server-\(port).conf")
         let lines = [
             "local \(Self.address)", "port \(port)", "proto \(tcp ? "tcp-server" : "udp")", "dev tun", "topology subnet",
-            "server 198.51.100.0 255.255.255.0", "client-to-client", "duplicate-cn",
+            "server 198.51.100.0 255.255.255.0", "client-to-client",
             "ifconfig-noexec", "route-noexec", "dh none", "verb 4", "keepalive 1 20",
             "ca ca.crt", "cert \(certificate).crt", "key \(certificate).key",
-        ] + options + (signIn == nil ? [] : ["management \(SignInDesk.name) unix", "management-client-auth"])
+        ] + (oneClient ? [] : ["duplicate-cn"]) + options + (signIn == nil ? [] : ["management \(SignInDesk.name) unix", "management-client-auth"])
         try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: configuration)
         process.executableURL = URL(filePath: program)
         process.arguments = ["--cd", keys.folder.path, "--config", configuration.path, "--log", log.path]
@@ -154,17 +154,23 @@ final class TestServer {
     var logText: String { (try? String(contentsOf: log, encoding: .utf8)) ?? "" }
 
     /// The server starts over inside its process and tells its clients.
-    func restart() { kill(process.processIdentifier, SIGUSR1) }
+    func restart() { #expect(kill(process.processIdentifier, SIGUSR1) == 0) }
+
+    /// The server says and hears nothing, as when the network is gone.
+    func freeze() { #expect(kill(process.processIdentifier, SIGSTOP) == 0) }
+    func thaw() { #expect(kill(process.processIdentifier, SIGCONT) == 0) }
 
     /// The server reads its configuration again, with one more line.
     func reload(adding line: String) throws {
         let text = try String(contentsOf: configuration, encoding: .utf8)
         try Data((text + line + "\n").utf8).write(to: configuration)
-        kill(process.processIdentifier, SIGHUP)
+        #expect(kill(process.processIdentifier, SIGHUP) == 0)
     }
 
     func stop() {
         guard process.isRunning else { return }
+        // A frozen one would not end. It can be gone by now, too.
+        kill(process.processIdentifier, SIGCONT)
         process.terminate()
         process.waitUntilExit()
     }

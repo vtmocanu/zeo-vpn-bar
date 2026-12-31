@@ -1,3 +1,4 @@
+import PrivilegedIPC
 import SwiftUI
 import VPNCore
 import VPNRuntime
@@ -11,6 +12,7 @@ struct ProfileDetailView: View {
     var onImport: () -> Void = {}
     @State private var confirmingDelete = false
     @State private var keyReview: ServerKeyReview?
+    @State private var namesReview: NamesApprovalReview?
 
     private var state: ProfileRuntimeState { model.runtimeStates[profile.id] ?? .disconnected }
     private var details: RuntimeConnectionDetails? {
@@ -54,6 +56,14 @@ struct ProfileDetailView: View {
             if profile.backend == .openVPN {
                 OpenVPNProfileSection(model: model, profileID: profile.id, importAgain: onImport)
             }
+            #if ZEOVPN_ROUTE_SLICE
+            if let approval = model.namesApprovals[profile.id], !approval.isEmpty || approval.asksForNewConnection(model.namesNeedNewConnection(for: profile.id)) {
+                NamesApprovalCard(model: model, profile: profile, state: approval) {
+                    namesReview = NamesApprovalReview(model: model, profile: profile)
+                }
+                .id(profile.id)
+            }
+            #endif
             PopupSwitch(model: model, profileID: profile.id).id(profile.id)
             if let details {
                 let display = display(of: details)
@@ -85,6 +95,16 @@ struct ProfileDetailView: View {
                 .padding(.top, 8)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        #if ZEOVPN_ROUTE_SLICE
+        .task(id: NamesApprovalMoment(profileID: profile.id, state: state, dns: details?.network?.dns, hold: details?.network?.dnsHold, proposal: details?.network?.dnsProposal,
+                                        isCleanedUp: model.connectionDetails[profile.id]?.endedNetwork?.cleanupConfirmed)) {
+            await model.reloadNamesApproval(profile.id)
+        }
+        #endif
+        .sheet(item: $namesReview) { review in
+            NamesApprovalView(review: review)
+                .modifier(QuitQuestionSheet(model: model))
+        }
         .sheet(item: $keyReview) { review in
             ServerKeyReviewView(review: review, editProfile: onEdit)
                 .modifier(QuitQuestionSheet(model: model))
@@ -148,6 +168,18 @@ struct ProfileDetailView: View {
         }
     }
 }
+
+#if ZEOVPN_ROUTE_SLICE
+/// A change of any part can change what waits for an approval.
+private struct NamesApprovalMoment: Equatable {
+    let profileID: ProfileID
+    let state: ProfileRuntimeState
+    let dns: EngineNetworkReport.DNSState?
+    let hold: EngineNetworkReport.DNSHold?
+    let proposal: DNSProposalDigest?
+    let isCleanedUp: Bool?
+}
+#endif
 
 /// Whether the menu bar popup lists the profile while it is idle. Saved at once.
 struct PopupSwitch: View {

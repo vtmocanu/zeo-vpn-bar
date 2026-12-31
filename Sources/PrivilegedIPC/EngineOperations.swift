@@ -91,6 +91,7 @@ public enum EngineRequestError: Error, Equatable, Sendable {
     case invalidIncludedRoutes
     case invalidExtraDomains
     case invalidDNSServers
+    case invalidGateways
     /// Not an IPv4 address.
     case unsupportedGateway
 }
@@ -155,6 +156,12 @@ public struct EngineStartRequest: ~Copyable, Sendable {
     /// The DNS servers the user sets in place of the gateway's, in their
     /// order; empty for the gateway's. They need the same approval.
     public let dnsServers: [IPAddressLiteral]
+    /// What the profile lists at this moment. The user's approval of names
+    /// is for all of them. This connection is one of them, or on another port
+    /// of a listed host, with a listed key. Nil when the list was not given,
+    /// also because it is over the bounds: an approval is then for this
+    /// connection's server and key alone.
+    public let gateways: ProfileGateways?
     private let capability: LeaseCapability
     private let cookie: SecretBytes
     private let clientIdentity: EngineClientIdentity?
@@ -173,13 +180,15 @@ public struct EngineStartRequest: ~Copyable, Sendable {
         excludedRoutes: [IPPrefix] = [],
         includedRoutes: [IPPrefix] = [],
         extraDomains: [DNSDomain] = [],
-        dnsServers: [IPAddressLiteral] = []
+        dnsServers: [IPAddressLiteral] = [],
+        gateways: ProfileGateways? = nil
     ) throws {
         try Self.validateCookie(cookie)
         let excludedRoutes = try Self.validateExcludedRoutes(excludedRoutes)
         let includedRoutes = try Self.validateIncludedRoutes(includedRoutes, excludedRoutes: excludedRoutes)
         let extraDomains = try Self.validateExtraDomains(extraDomains)
         let dnsServers = try Self.validateDNSServers(dnsServers)
+        let gateways = try Self.validateGateways(gateways, connectURL: connectURL, serverPin: serverPin)
         if clientIdentity != nil, engineProtocol != .anyConnect {
             throw EngineRequestError.clientIdentityNotAllowed
         }
@@ -195,6 +204,7 @@ public struct EngineStartRequest: ~Copyable, Sendable {
         self.includedRoutes = includedRoutes
         self.extraDomains = extraDomains
         self.dnsServers = dnsServers
+        self.gateways = gateways
         self.cookie = cookie
         self.clientIdentity = clientIdentity
     }
@@ -239,6 +249,15 @@ public struct EngineStartRequest: ~Copyable, Sendable {
         do { return try NetworkPolicy.validatedServers(servers) } catch { throw EngineRequestError.invalidDNSServers }
     }
 
+    /// Nil stays nil: the profile's list is not known, which is not a list of
+    /// this connection alone. A given one must admit the connection. Throws
+    /// ``EngineRequestError/invalidGateways``.
+    package static func validateGateways(_ gateways: ProfileGateways?, connectURL: EngineConnectURL, serverPin: ServerPin) throws -> ProfileGateways? {
+        guard let gateways else { return nil }
+        guard let endpoint = connectURL.endpoint, gateways.admits(endpoint, .pin(serverPin)) else { throw EngineRequestError.invalidGateways }
+        return gateways
+    }
+
     public borrowing func withCookieBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
         try cookie.withUnsafeBytes(body)
     }
@@ -273,6 +292,9 @@ public struct EngineStartOpenVPNRequest: ~Copyable, Sendable {
     public let includedRoutes: [IPPrefix]
     public let extraDomains: [DNSDomain]
     public let dnsServers: [IPAddressLiteral]
+    /// All servers of the profile, with its rules. Nil when they do not fit in
+    /// one list. An approval of names is for these.
+    public let gateways: ProfileGateways?
     private let capability: LeaseCapability
 
     public init(
@@ -287,9 +309,12 @@ public struct EngineStartOpenVPNRequest: ~Copyable, Sendable {
         excludedRoutes: [IPPrefix],
         includedRoutes: [IPPrefix] = [],
         extraDomains: [DNSDomain] = [],
-        dnsServers: [IPAddressLiteral] = []
+        dnsServers: [IPAddressLiteral] = [],
+        gateways: ProfileGateways? = nil
     ) throws {
         guard gatewayAddress.family == .ipv4 else { throw EngineRequestError.unsupportedGateway }
+        // No server sends this client on to another one.
+        guard gateways?.covers(server, .openVPNTrust(trustDigest)) != false else { throw EngineRequestError.invalidGateways }
         let excludedRoutes = try EngineStartRequest.validateExcludedRoutes(excludedRoutes)
         self.includedRoutes = try EngineStartRequest.validateIncludedRoutes(includedRoutes, excludedRoutes: excludedRoutes)
         self.extraDomains = try EngineStartRequest.validateExtraDomains(extraDomains)
@@ -303,6 +328,7 @@ public struct EngineStartOpenVPNRequest: ~Copyable, Sendable {
         self.gatewayAddress = gatewayAddress
         self.trustDigest = trustDigest
         self.excludedRoutes = excludedRoutes
+        self.gateways = gateways
     }
 
     public borrowing func withCapabilityBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {

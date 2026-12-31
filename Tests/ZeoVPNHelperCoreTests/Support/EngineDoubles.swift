@@ -705,26 +705,32 @@ func startRequest(
     leftOut: [String] = [],
     added: [String] = [],
     names: [String] = [],
-    servers: [String] = []
+    servers: [String] = [],
+    host: String = "vpn.example.com",
+    allHosts: [String]? = nil
 ) throws -> EngineStartRequest {
     let identity: EngineClientIdentity? = withIdentity
         ? try EngineClientIdentity(passphrase: SecretBytes(copying: fixturePassphrase), pkcs12: SecretBytes(copying: fixturePKCS12))
         : nil
+    let pin = ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!
+    // The connection's own server when none are named; an empty list is not sent.
+    let gateways = ProfileGateways(endpoints: try (allHosts ?? [host]).map { try VPNEndpoint(host: $0, port: 443) }, keys: [pin])
     return try EngineStartRequest(
         profileID: profile,
         leaseID: lease.leaseID,
         capability: try LeaseCapability(copying: capabilityBytes ?? lease.capabilityBytes),
         attemptID: attemptID,
         engineProtocol: withIdentity ? .anyConnect : .globalProtect,
-        connectURL: EngineConnectURL(rawValue: "https://vpn.example.com")!,
+        connectURL: EngineConnectURL(rawValue: "https://" + host)!,
         gatewayAddress: gateway,
-        serverPin: ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!,
+        serverPin: pin,
         cookie: SecretBytes(copying: fixtureCookie),
         clientIdentity: identity,
         excludedRoutes: leftOut.map { IPPrefix(rawValue: $0)! },
         includedRoutes: added.map { IPPrefix(rawValue: $0)! },
         extraDomains: names.map { DNSDomain(rawValue: $0)! },
-        dnsServers: servers.map { IPAddressLiteral(rawValue: $0)! }
+        dnsServers: servers.map { IPAddressLiteral(rawValue: $0)! },
+        gateways: gateways
     )
 }
 

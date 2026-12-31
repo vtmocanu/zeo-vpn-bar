@@ -48,6 +48,11 @@ struct AppDependencies: Sendable {
     var openVPN: OpenVPNProfiles?
     /// Injected graphs default to none, so no test opens a dialog.
     var systemActions: any SystemActions = NoSystemActions()
+    /// Keeps the user's approvals of names and DNS servers. Injected graphs
+    /// default to none.
+    var namesApproval: any NamesApprovalService = NamesApprovalNotIncluded()
+    /// Injected graphs default to none, so no test opens the system's dialog.
+    var ownerConfirmation: any OwnerConfirmation = NoOwnerConfirmation()
     /// Whether the Mac has a network. Injected graphs default to yes.
     var isOnline: @MainActor @Sendable () -> Bool = { true }
 }
@@ -59,6 +64,7 @@ enum AppComposition {
         var dependencies = make(profileStorePaths: .production)
         dependencies.notifications = { SystemNotificationDelivery() }
         dependencies.systemActions = LiveSystemActions()
+        dependencies.ownerConfirmation = SystemOwnerConfirmation()
         let network = NetworkPresence()
         dependencies.isOnline = { network.isPresent }
         #if ZEOVPN_OPENVPN
@@ -103,7 +109,8 @@ enum AppComposition {
                 NSApplication.shared.terminate(nil)
             },
             lookAtServerKey: { await looker.look(at: $0) },
-            checks: { ChecksModel(store: CheckStore(paths: profileStorePaths), runner: CheckRunner()) }
+            checks: { ChecksModel(store: CheckStore(paths: profileStorePaths), runner: CheckRunner()) },
+            namesApproval: client.map { HelperNamesApproval(helper: $0) } ?? NamesApprovalNotIncluded()
         )
     }
 

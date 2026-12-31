@@ -21,6 +21,7 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
         let attempt: AttemptID
         let server: VPNEndpoint, transport: OpenVPN.Transport, address: IPAddressLiteral, trust: OpenVPNTrustDigest
         let policy: NetworkPolicy?
+        let gateways: ProfileGateways?
         let channel: Int32
     }
 
@@ -47,7 +48,7 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
             policy: try? NetworkPolicy(
                 excludedRoutes: request.excludedRoutes, includedRoutes: request.includedRoutes, extraDomains: request.extraDomains,
                 dnsServers: request.dnsServers),
-            channel: dup(channel.fileDescriptor))
+            gateways: request.gateways, channel: dup(channel.fileDescriptor))
         let failure = lock.withLock {
             _starts.append(start)
             return _failure
@@ -354,9 +355,13 @@ struct OpenVPNSessionTests {
         #expect(await eventually { world.helper.starts.count == 2 })
         #if ZEOVPN_ROUTE_SLICE
         #expect(world.helper.starts.prefix(2).allSatisfy { $0.policy == policy })
+        // One yes to the names is for all servers of the profile, by its rules.
+        let digest = try #require(world.helper.starts.first?.trust)
+        let gateways = ProfileGateways(endpoints: world.profile.endpoints, checks: [.openVPNTrust(digest)])
+        #expect(gateways != nil && world.helper.starts.prefix(2).allSatisfy { $0.gateways == gateways })
         #else
         // That helper applies no routes.
-        #expect(world.helper.starts.allSatisfy { $0.policy == nil })
+        #expect(world.helper.starts.allSatisfy { $0.policy == nil && $0.gateways == nil })
         #endif
         await world.finish()
         await started

@@ -154,7 +154,7 @@ struct ModelStopTests {
         func deleteAll(forProfile profileID: ProfileID) throws -> Int { try backend.deleteAll(forProfile: profileID) }
     }
 
-    @Test("a password that is being forgotten is waited for, and a later request does nothing")
+    @Test("a password that is being forgotten is waited for, and a later request does nothing", .offCooperativePool)
     func forgetting() async throws {
         let a = try UIFixtures.profile(UIFixtures.nameA), backend = SlowBackend()
         let base = try await UIHarness.make(profiles: [a], start: false).model.dependencies

@@ -10,7 +10,7 @@ import VPNCore
 /// frozen key set, so unknown or missing members are rejected before any field
 /// is read.
 public enum RequestPayloadDecoders {
-    private static func requireExactKeys(
+    static func requireExactKeys(
         _ payload: JSONValue,
         _ operation: PrivilegedIPCOperation
     ) throws {
@@ -146,6 +146,13 @@ public enum RequestPayloadDecoders {
             }
         }
         guard case .number? = payload.member("port") else { throw CodecSemanticError(.invalidRequest) }
+        // Null: the profile's list is not known.
+        let gatewaysValue: JSONValue?
+        switch payload.member("gateways") {
+        case .null?: gatewaysValue = nil
+        case .object(let members)?: gatewaysValue = .object(members)
+        default: throw CodecSemanticError(.invalidRequest)
+        }
         let excludedTexts = try texts("excludedRoutes"), includedTexts = try texts("includedRoutes")
         let nameTexts = try texts("extraDomains"), serverTexts = try texts("dnsServers")
 
@@ -161,17 +168,19 @@ public enum RequestPayloadDecoders {
         else { throw CodecSemanticError(.invalidArgument) }
         let excluded = try all(excludedTexts, IPPrefix.init(rawValue:)), included = try all(includedTexts, IPPrefix.init(rawValue:))
         let names = try all(nameTexts, DNSDomain.init(rawValue:)), servers = try all(serverTexts, IPAddressLiteral.init(rawValue:))
+        let gateways = gatewaysValue.flatMap(ProfileGatewaysCodec.decode)
+        guard gatewaysValue == nil || gateways != nil else { throw CodecSemanticError(.invalidArgument) }
         do {
             return try EngineStartOpenVPNRequest(
                 profileID: profileID, leaseID: leaseID, capability: capability, attemptID: attemptID, server: server,
                 transport: transport, gatewayAddress: gateway, trustDigest: digest, excludedRoutes: excluded,
-                includedRoutes: included, extraDomains: names, dnsServers: servers)
+                includedRoutes: included, extraDomains: names, dnsServers: servers, gateways: gateways)
         } catch { throw CodecSemanticError(.invalidArgument) }
     }
 
     // MARK: Field helpers
 
-    private static func requireProfileID(_ payload: JSONValue) throws -> ProfileID {
+    static func requireProfileID(_ payload: JSONValue) throws -> ProfileID {
         guard let value = payload.member("profileID") else {
             throw CodecSemanticError(.invalidRequest)
         }
@@ -191,7 +200,7 @@ public enum RequestPayloadDecoders {
         return operationID
     }
 
-    private static func requireLeaseID(_ payload: JSONValue) throws -> LeaseID {
+    static func requireLeaseID(_ payload: JSONValue) throws -> LeaseID {
         guard let value = payload.member("leaseID") else {
             throw CodecSemanticError(.invalidRequest)
         }
@@ -201,7 +210,7 @@ public enum RequestPayloadDecoders {
         return leaseID
     }
 
-    private static func requireAttemptID(_ payload: JSONValue) throws -> AttemptID {
+    static func requireAttemptID(_ payload: JSONValue) throws -> AttemptID {
         guard let value = payload.member("attemptID") else {
             throw CodecSemanticError(.invalidRequest)
         }
@@ -211,7 +220,7 @@ public enum RequestPayloadDecoders {
         return attemptID
     }
 
-    private static func requireCapability(_ payload: JSONValue) throws -> LeaseCapability {
+    static func requireCapability(_ payload: JSONValue) throws -> LeaseCapability {
         guard let value = payload.member("capability") else {
             throw CodecSemanticError(.invalidRequest)
         }

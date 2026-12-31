@@ -209,16 +209,17 @@ actor OpenVPNSession: EngineSession {
         // user wants to have different.
         #if ZEOVPN_ROUTE_SLICE
         let policy = profile.networkPolicyExtension
+        let gateways = ProfileGateways(endpoints: record.settings.endpoints, checks: [.openVPNTrust(trust)])
         // Before sending: a lost reply can still leave routes applied.
         network.markStartSent()
         #else
-        let policy: NetworkPolicy? = nil
+        let policy: NetworkPolicy? = nil, gateways: ProfileGateways? = nil
         #endif
         mayHaveEngine = true
         let answer = await lease.startOpenVPN(
             OpenVPNStartParameters(
                 server: server.endpoint, transport: server.transport, gatewayAddress: address, trustDigest: trust,
-                policy: policy),
+                policy: policy, gateways: gateways),
             channel: runnerEnd)
         // The helper has its own copy. With this one open, the app would not
         // see the end of the runner.
@@ -407,6 +408,11 @@ actor OpenVPNSession: EngineSession {
     }
 
     // MARK: Stop
+
+    func approveNames(_ digest: DNSProposalDigest) async -> EngineCallOutcome<DNSApproveResult> {
+        guard mayHaveEngine, !isStopping else { return .leaseReleased }
+        return await lease.approveNames(digest)
+    }
 
     func stop() async {
         isStopping = true

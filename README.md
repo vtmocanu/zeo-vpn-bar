@@ -59,11 +59,11 @@ Routes, DNS policy and credentials are intentionally absent from this model; set
 
 ## Development
 
-SwiftPM builds and tests the reusable modules. The committed Xcode project is the canonical app and helper assembler. The tests link the OpenConnect stack, and one module needs its headers, so `task deps:openconnect` builds or reuses it before `swift build`.
+SwiftPM builds and tests the reusable modules. The committed Xcode project is the canonical app and helper assembler. The tests link the OpenConnect stack, and one module needs its headers, so `task deps:openconnect` builds or reuses it before `swift build`. With Xcode 27.2, plain `swift build` and `swift test` do not work with that stack yet ([#7](https://github.com/vtmocanu/zeo-vpn-bar/issues/7)); [Scripts/native-swift](Scripts/native-swift) first on `PATH`, as below, selects the build system that does.
 
 ```bash
 devbox install
-export PATH="$PWD/.devbox/nix/profile/default/bin:$PATH"
+export PATH="$PWD/Scripts/native-swift:$PWD/.devbox/nix/profile/default/bin:$PATH"
 task deps:openconnect
 swift build
 swift test

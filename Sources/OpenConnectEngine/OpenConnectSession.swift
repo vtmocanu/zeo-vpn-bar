@@ -56,6 +56,7 @@ actor OpenConnectSession: EngineSession {
     private static let invalidIncludedRoutesLine = rejectionLine("invalidIncludedRoutes")
     private static let invalidExtraDomainsLine = rejectionLine("invalidExtraDomains")
     private static let invalidDNSServersLine = rejectionLine("invalidDNSServers")
+    private static let invalidGatewaysLine = rejectionLine("invalidGateways")
 
     private static func rejectionLine(_ caseName: String) -> EngineDiagnosticLine? {
         EngineDiagnosticLine(rawValue: "auth result rejected: " + caseName)
@@ -71,6 +72,7 @@ actor OpenConnectSession: EngineSession {
         case .invalidIncludedRoutes: invalidIncludedRoutesLine
         case .invalidExtraDomains: invalidExtraDomainsLine
         case .invalidDNSServers: invalidDNSServersLine
+        case .invalidGateways: invalidGatewaysLine
         // Only an OpenVPN start is refused for it.
         case .unsupportedGateway: nil
         }
@@ -186,14 +188,15 @@ actor OpenConnectSession: EngineSession {
                     let includedRoutes = profile.networkPolicyExtension?.includedRoutes ?? []
                     let extraDomains = profile.networkPolicyExtension?.extraDomains ?? []
                     let dnsServers = profile.networkPolicyExtension?.dnsServers ?? []
+                    let gateways = ProfileGateways(endpoints: profile.endpoints, keys: settings.serverPins)
                     #else
                     let excludedRoutes: [IPPrefix] = [], includedRoutes: [IPPrefix] = [], extraDomains: [DNSDomain] = []
-                    let dnsServers: [IPAddressLiteral] = []
+                    let dnsServers: [IPAddressLiteral] = [], gateways: ProfileGateways? = nil
                     #endif
                     let parameters = try EngineStartParameters(
                         engineProtocol: settings.engineProtocol, connectURL: connectURL, gatewayAddress: gateway,
                         serverPin: pin, cookie: cookie, clientIdentity: identity, excludedRoutes: excludedRoutes,
-                        includedRoutes: includedRoutes, extraDomains: extraDomains, dnsServers: dnsServers
+                        includedRoutes: includedRoutes, extraDomains: extraDomains, dnsServers: dnsServers, gateways: gateways
                     )
                     guard !stopping else { return }
                     #if ZEOVPN_ROUTE_SLICE
@@ -289,6 +292,11 @@ actor OpenConnectSession: EngineSession {
     func reconnect() async -> Bool {
         guard engineStarted, !stopping, case .success(.requested) = await lease.reconnect() else { return false }
         return true
+    }
+
+    func approveNames(_ digest: DNSProposalDigest) async -> EngineCallOutcome<DNSApproveResult> {
+        guard engineStarted, !stopping else { return .leaseReleased }
+        return await lease.approveNames(digest)
     }
 
     private func stopEngine() async {

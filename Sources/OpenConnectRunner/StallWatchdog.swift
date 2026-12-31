@@ -30,6 +30,9 @@ final class StallWatchdog: @unchecked Sendable {
     /// was started for is still the unconfirmed one.
     typealias Rescue = @Sendable (_ stillDue: () -> Bool) -> Void
     private let rescue: Rescue?
+    /// Runs the work when a limit is over; nil means on `queue`.
+    typealias Timer = @Sendable (_ limit: DispatchTimeInterval, _ work: @escaping @Sendable () -> Void) -> Void
+    private let timer: Timer?
     private let interrupt: @Sendable () -> Void
     private let abandon: @Sendable () -> Void
     /// Bumped at each arm, disarm and finish: an older timer then does nothing.
@@ -39,11 +42,12 @@ final class StallWatchdog: @unchecked Sendable {
     private var expiredValue = false
     private var finished = false
 
-    init(limit: DispatchTimeInterval, grace: DispatchTimeInterval = .seconds(5), rescue: Rescue? = nil,
+    init(limit: DispatchTimeInterval, grace: DispatchTimeInterval = .seconds(5), rescue: Rescue? = nil, timer: Timer? = nil,
          interrupt: @escaping @Sendable () -> Void, abandon: @escaping @Sendable () -> Void) {
         self.limit = limit
         self.grace = grace
         self.rescue = rescue
+        self.timer = timer
         self.interrupt = interrupt
         self.abandon = abandon
     }
@@ -73,7 +77,8 @@ final class StallWatchdog: @unchecked Sendable {
     }
 
     private func startLimit(_ current: UInt64) {
-        queue.asyncAfter(deadline: .now() + limit) { [weak self] in self?.limitReached(current) }
+        let work: @Sendable () -> Void = { [weak self] in self?.limitReached(current) }
+        if let timer { timer(limit, work) } else { queue.asyncAfter(deadline: .now() + limit, execute: work) }
     }
 
     func disarm() {

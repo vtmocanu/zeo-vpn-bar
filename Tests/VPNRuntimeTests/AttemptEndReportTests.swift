@@ -280,7 +280,7 @@ struct AttemptEndReportTests {
         await h.coordinator.disconnect(profileID: a)
     }
 
-    @Test("cleanup that becomes owed while an automatic start is on its way refuses it")
+    @Test("cleanup that becomes owed while an automatic start is on its way refuses it", .offCooperativePool)
     func cleanupOwedOnTheWay() async throws {
         let (h, a) = try await Self.harness()
         try await h.saveCredential(RuntimeFixtures.secretA, profileID: a, slot: login)

@@ -105,6 +105,37 @@ final class SignInTests {
         #expect(server.desk?.requests == [Self.withCode])
     }
 
+    /// A long session: the token stands for the code at each renewal, inside the
+    /// same connection.
+    @Test func aTokenRenewsTheKeysWithoutTheCode() throws {
+        let server = try TestServer(keys, options: ["reneg-sec 5", "auth-gen-token 0 external-auth"], signIn: { _ in .accept })
+        defer { server.stop() }
+        let client = try client(server, code: "123456")
+        defer { client.finish() }
+        try #require(client.waitForConnection() != nil)
+        let deadline = ContinuousClock.now + .seconds(40)
+        while let desk = server.desk, desk.requests.count < 4, ContinuousClock.now < deadline { usleep(50_000) }
+        let requests = try #require(server.desk?.requests)
+        #expect(requests.first == Self.withCode)
+        #expect(requests.count >= 4 && requests.dropFirst().allSatisfy { $0.password.hasPrefix("SESS_ID") })
+        #expect(client.isStillInItsFirstConnection)
+    }
+
+    /// The server starts over: the token is the sign-in of the new connection.
+    @Test func aTokenReconnectsWithoutTheCode() throws {
+        let server = try TestServer(
+            keys, options: ["explicit-exit-notify 1", "persist-key", "auth-gen-token 0 external-auth"], signIn: { _ in .accept })
+        defer { server.stop() }
+        let client = try client(server, code: "123456")
+        defer { client.finish() }
+        try #require(client.waitForConnection() != nil)
+        server.restart()
+        #expect(client.waitForSecondConnection())
+        let requests = try #require(server.desk?.requests)
+        #expect(requests.first == Self.withCode)
+        #expect(requests.count == 2 && requests.dropFirst().allSatisfy { $0.password.hasPrefix("SESS_ID") })
+    }
+
     /// The server gives a token, takes it at one renewal of the keys and refuses
     /// it at the next. Neither the code nor the password goes out again.
     @Test func aRefusedTokenDoesNotBringTheCodeOrThePasswordBack() throws {
@@ -142,6 +173,21 @@ final class SignInTests {
         let end = client.waitForEnd()
         #expect(end == .signInNeeded || end == .handshake)
         #expect(server.desk?.requests == [Self.withCode])
+    }
+
+    /// The server answers the reconnect and then leaves it unfinished. That is a
+    /// lost server, not a fault of the settings.
+    @Test func aReconnectThatIsNotFinishedInTimeIsALostServer() throws {
+        let signIns = Counter()
+        let server = try TestServer(keys, options: ["explicit-exit-notify 1"], signIn: { _ in signIns.next() == 1 ? .accept : .wait })
+        defer { server.stop() }
+        let client = try client(server) { $0.reconnectTimeoutSeconds = 8 }
+        defer { client.finish() }
+        try #require(client.waitForConnection() != nil)
+        server.restart()
+        #expect(client.waitForEnd() == .noAnswer)
+        // It got as far as the sign-in.
+        #expect(server.desk?.requests == [Self.password, Self.password])
     }
 
     /// Without a code, the same password is the sign-in of a reconnect, unless

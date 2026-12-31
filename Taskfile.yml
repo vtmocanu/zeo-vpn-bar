@@ -76,6 +76,8 @@ tasks:
       - task: check:signed-verifier-controls
       - task: test:private-content-scanner
       - task: test:scan-deps
+      - task: test:find-tested-run
+      - task: test:checked-tests
       - task: test:openconnect-build-lock
       - task: privileged:network-spike:launcher-controls
       - task: build
@@ -427,6 +429,16 @@ tasks:
     desc: Self-test the dependency scan's verdicts offline with a stub grype (no database; a few seconds)
     cmds:
       - Scripts/test-scan-deps.sh
+
+  test:find-tested-run:
+    desc: Self-test the search for a run that has already tested main's files, with a stub gh (a few seconds)
+    cmds:
+      - Scripts/test-find-tested-run.sh
+
+  test:checked-tests:
+    desc: Self-test the end of a test run that is frozen (a few seconds)
+    cmds:
+      - python3 -I -B Scripts/test-run-checked-tests.py
 
   test:private-content-scanner:
     desc: Self-test the private-content scanner with fake literals (no pattern file needed)

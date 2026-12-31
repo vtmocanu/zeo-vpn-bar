@@ -83,8 +83,15 @@ protocol EngineLeaseLedger: AnyObject, Sendable {
     #if ZEOVPN_ROUTE_SLICE
     /// M3 D2c-2: the fixture DNS activation, read beside the journal.
     func fixtureActivation(now: Int64, probe: any FixtureOwnerProbe) -> FixtureActivationRead
-    /// The DNS pilot grant, read beside the journal.
-    func pilotGrant(now: Int64) -> PilotGrantRead
+    /// The user's approvals for one profile, read beside the journal: the one
+    /// given in the app, and the administrator's grant. Nil has only the latter.
+    func dnsApprovals(uid: UInt32?, profileID: ProfileID, now: Int64) -> DNSApprovals
+    func saveDNSApproval(_ approval: DNSApproval) -> LeaseStore.ApprovalWrite
+    func narrowDNSApproval(uid: UInt32, profileID: ProfileID, to gateways: ProfileGateways) -> Bool
+    func takeBackDNSApproval(uid: UInt32, profileID: ProfileID, now: Int64) -> LeaseStore.TakingBack
+    /// Whether a lease of the profile still has a resolver record: its entry
+    /// is published, about to be, or not yet proven gone.
+    func hasDNSResolver(profileID: ProfileID) -> Bool
     /// Leaves what an attempt would publish for the user to approve.
     func proposePilot(_ proposal: DNSPilotProposal) -> Bool
     /// Every guard prefix journaled under any lease but `leaseID`.

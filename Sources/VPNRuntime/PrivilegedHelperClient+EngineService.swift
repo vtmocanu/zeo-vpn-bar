@@ -32,7 +32,12 @@ extension PrivilegedHelperClient: HelperEngineService {
         catch { return .failed(Self.engineFailure(error)) }
     }
 
-    private static func engineFailure(_ error: any Error) -> HelperFailure {
+    public func dnsApprove(_ request: consuming DNSApproveRequest) async -> EngineCallOutcome<DNSApproveResult> {
+        do { return .success(try await approveDNS(request)) }
+        catch { return .failed(Self.engineFailure(error)) }
+    }
+
+    static func engineFailure(_ error: any Error) -> HelperFailure {
         guard let error = error as? PrivilegedHelperClientError else { return .unavailable }
         return switch error {
         case .helperUnavailableOrUntrusted: .unavailable

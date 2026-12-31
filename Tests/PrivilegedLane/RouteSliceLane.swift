@@ -839,8 +839,8 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
                 }
                 try rootRouteSliceMultiJourney(invoking: invoking, source: source, owner: resources, fixture: fixture, runner: runner,
                     identity: identity, cancellation: cancellation, members: RootRouteSliceMultiCases.twoProfiles) { lane in
-                    try rootRouteSliceBoundCheck(lane, invoking: invoking, source: source, isUnchanged: {
-                        RouteSliceQuiescence.held(before: before, after: RouteSliceQuiescence.check(policy))
+                    try rootRouteSliceBoundCheck(lane, invoking: invoking, source: source, difference: {
+                        RouteSliceQuiescence.difference(before: before, policy: policy)
                     })
                 }
             }

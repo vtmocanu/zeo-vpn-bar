@@ -74,12 +74,24 @@ final class SupervisedEngine: @unchecked Sendable {
     private var diagnosticsAppended: UInt64 = 0
     /// Fixed at creation from the starting session's negotiated mode.
     let routeSlice: Bool
-    /// The start request's endpoint and the one pin the runner accepts:
-    /// what a fixture DNS activation must match (M3 D2c-2). Kept apart from
-    /// the handoff, which is wiped once the runner starts.
+    /// The start request's endpoint and what the runner accepts the server
+    /// by: an approval of its DNS must match both. Kept apart from the handoff, which is wiped once the runner starts.
     struct DNSSubject: Equatable, Sendable {
         let endpoint: VPNEndpoint
-        let pin: ServerPin
+        let serverCheck: ServerCheck
+        /// What an approval in the app is for: all that the profile lists, or
+        /// this connection alone when it is on a port that is not listed.
+        let gateways: ProfileGateways
+        let isUnlisted: Bool
+
+        /// `profile` is what the start request says of the profile. Nil
+        /// when an approval cannot name the server.
+        init?(_ endpoint: VPNEndpoint, _ serverCheck: ServerCheck, of profile: ProfileGateways?) {
+            guard let alone = ProfileGateways(endpoints: [endpoint], checks: [serverCheck]) else { return nil }
+            let listed = profile.flatMap { $0.covers(endpoint, serverCheck) ? $0 : nil }
+            self.endpoint = endpoint; self.serverCheck = serverCheck
+            gateways = listed ?? alone; isUnlisted = listed == nil
+        }
     }
     let dnsSubject: DNSSubject?
     /// The ranges the start request leaves out, for the attempt's whole life:
@@ -212,6 +224,54 @@ final class SupervisedEngine: @unchecked Sendable {
     func recordDNSHold(_ hold: EngineNetworkReport.DNSHold?) { lock.withLock { dnsHoldValue = hold } }
     var dnsHold: EngineNetworkReport.DNSHold? { lock.withLock { dnsHoldValue } }
     private var dnsHoldValue: EngineNetworkReport.DNSHold?
+
+    #if ZEOVPN_ROUTE_SLICE
+    private var dnsProposalValue: WaitingDNSProposal?
+
+    /// What the connect apply found to be approvable, in place of an earlier one.
+    func recordDNSProposal(_ proposal: WaitingDNSProposal?) { lock.withLock { dnsProposalValue = proposal } }
+
+    /// What the connection asks for, answered or not.
+    var wantedDNS: DNSPilotSubject? { lock.withLock { stage == .up && !stopRequested ? dnsProposalValue?.subject : nil } }
+
+    /// Kept approvals hold for no server or key that the profile no longer
+    /// lists. Without that proof none counts.
+    var approvalsAreNarrowed: Bool { lock.withLock { approvalsAreNarrowedValue } }
+    func recordApprovals(areNarrowed: Bool) { lock.withLock { approvalsAreNarrowedValue = areNarrowed } }
+    private var approvalsAreNarrowedValue = false
+
+    /// Since a reconnect, and until the attempt ends.
+    var dnsChangedSinceConnect: Bool { lock.withLock { dnsChangedValue } }
+    private var dnsChangedValue = false
+
+    /// What waits for the user, while the attempt is up: during a reconnect
+    /// the gateway may just be sending something else.
+    var dnsProposal: WaitingDNSProposal? {
+        lock.withLock { stage != .up || stopRequested || dnsProposalValue?.isAnswered == true ? nil : dnsProposalValue }
+    }
+
+    /// The same, for the app to show.
+    func readDNSProposal(at now: ContinuousClock.Instant) -> WaitingDNSProposal? {
+        lock.withLock {
+            guard stage == .up, !stopRequested, dnsProposalValue?.isAnswered == false else { return nil }
+            dnsProposalValue?.read(at: now)
+            return dnsProposalValue
+        }
+    }
+
+    /// The user took their decision back: it waits again.
+    func reopenDNSProposal() {
+        lock.withLock {
+            dnsProposalValue?.isAnswered = false
+            dnsProposalValue?.renew()
+        }
+    }
+
+    /// One yes answers it.
+    func answerDNSProposal(_ digest: DNSProposalDigest) {
+        lock.withLock { if dnsProposalValue?.digest == digest { dnsProposalValue?.isAnswered = true } }
+    }
+    #endif
 
     func recordNetworkMetadata(_ metadata: EngineNetworkMetadata) {
         lock.withLock { networkMetadataValue = metadata }
@@ -463,6 +523,7 @@ final class SupervisedEngine: @unchecked Sendable {
     /// nil report (a reconnect) keeps the current one, which a takeover may
     /// have refreshed: it is never written back from an older read.
     func markRoutedUp(metadata: EngineNetworkMetadata, sent: EngineNetworkMetadata? = nil, report: RouteSliceApplier.Report?,
+                      dnsChanged: Bool = false,
                       deadline: ContinuousClock.Instant? = nil, now: () -> ContinuousClock.Instant = { ContinuousClock.now }) -> Bool {
         lock.withLock {
             guard !stopRequested, decided == nil, stage != .exited else { return false }
@@ -472,6 +533,10 @@ final class SupervisedEngine: @unchecked Sendable {
             sentMetadata = sent ?? metadata
             applied = (metadata.ipv4?.address, metadata.ipv6?.address)
             if let report { networkReportValue = report }
+            #if ZEOVPN_ROUTE_SLICE
+            // What waits for the user names the old servers or names.
+            if dnsChanged { dnsProposalValue = nil; dnsChangedValue = true }
+            #endif
             stage = .up
             return true
         }

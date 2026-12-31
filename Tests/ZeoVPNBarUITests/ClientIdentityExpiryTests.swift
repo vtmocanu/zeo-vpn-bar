@@ -652,6 +652,19 @@ struct ClientCertificateDetailsTests {
         #expect(try Data(contentsOf: w.paths.identityFile(w.identity)) == Data([1, 2, 3]))
     }
 
+    @Test("the passphrase entry of Show details takes the cursor")
+    func showDetailsCursor() async throws {
+        guard #available(macOS 15, *) else { return }
+        let w = try await Self.world(stored: nil, validator: Validator(result: .failure(.wrongPassphrase)))
+        defer { w.cleanUp() }
+        let editor = w.editor()
+        let view = CursorWindow(CertificateDetailsPrompt(editor: editor))
+        defer { view.window.close() }
+        #expect(view.startsElsewhere())
+        editor.requestCertificateDetails()
+        #expect(await view.movesToFirst(of: 1))
+    }
+
     @Test("a wrong passphrase keeps the entry open; an unreadable file is not asked for again")
     func showDetailsRefused() async throws {
         let wrong = try await Self.world(stored: nil, validator: Validator(result: .failure(.wrongPassphrase)))
