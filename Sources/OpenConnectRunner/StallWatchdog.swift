@@ -49,6 +49,8 @@ final class StallWatchdog: @unchecked Sendable {
     }
 
     var expired: Bool { lock.withLock { expiredValue } }
+    /// Names the running limit; another one has another number.
+    var limitNumber: UInt64 { lock.withLock { generation } }
 
     /// Starts the limit; does nothing while it already runs.
     func arm() {

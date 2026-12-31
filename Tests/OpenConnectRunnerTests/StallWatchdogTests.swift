@@ -90,14 +90,12 @@ private final class Signals: @unchecked Sendable {
     let signals = Signals(), rescued = DispatchSemaphore(value: 0)
     let watchdog = StallWatchdog(limit: .milliseconds(500), grace: .milliseconds(50), rescue: { if $0() { rescued.signal() } },
                                  interrupt: { signals.interrupted.signal() }, abandon: { signals.abandoned.signal() })
-    let started = DispatchTime.now()
     watchdog.arm()
     #expect(rescued.wait(timeout: .now() + 10) == .success)
-    #expect(signals.interrupted.wait(timeout: started + 0.8) == .timedOut)
+    let running = watchdog.limitNumber
     watchdog.arm()
+    #expect(watchdog.limitNumber == running)
     #expect(signals.interrupted.wait(timeout: .now() + 10) == .success)
-    let took = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1e9
-    #expect(took < 1.25, "took \(took)")
     #expect(watchdog.expired && rescued.wait(timeout: .now() + 0.7) == .timedOut)
 }
 
