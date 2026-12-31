@@ -47,7 +47,7 @@ struct RouteReportDisplay: Equatable, Sendable {
 
     static let maximumProfileNameCharacters = 64
 
-    static let partlyLocal = "Part of this VPN may go outside it, because of a local network with the same addresses"
+    static let partlyLocal = "Part of this VPN may go outside it: a local network has the same addresses"
 
     /// Only a live `configured` calls its plan configured; once the attempt
     /// ended it is what was last seen. The failure and cleanup states show

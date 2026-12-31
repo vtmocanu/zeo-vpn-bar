@@ -40,7 +40,7 @@ struct SettingsDisplay: Equatable {
                 "Quitting disconnects every VPN."),
         ]
         #if ZEOVPN_ROUTE_SLICE
-        let endedNote: String? = "Also when a part of a VPN may go outside it, because of a local network with the same addresses."
+        let endedNote: String? = "Also when part of a VPN may go outside it, because of a local network with the same addresses."
         #else
         let endedNote: String? = nil
         #endif
