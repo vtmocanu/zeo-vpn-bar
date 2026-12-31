@@ -338,7 +338,7 @@ final class ProfileEditor {
     var addedNames: [DNSDomain] { draft.addedNames.sorted { $0.rawValue < $1.rawValue } }
 
     /// As `typedRoute`, for one more name.
-    var typedName: String {
+    var typedDomain: String {
         get { draft.newName }
         set {
             draft.newName = newValue
@@ -347,7 +347,7 @@ final class ProfileEditor {
     }
 
     /// Adds the typed name to the draft, or marks what is wrong with it.
-    func addTypedName() {
+    func addTypedDomain() {
         let typed = DNSDomain.typed(draft.newName)
         let error: ProfileFieldError? = if let typed {
             if !NetworkPolicy.canAnswer(typed) { .unsupportedName }
