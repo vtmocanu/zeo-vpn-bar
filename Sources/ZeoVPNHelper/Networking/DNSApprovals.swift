@@ -68,7 +68,7 @@ struct DNSApprovals: Equatable, Sendable {
             }
         case .none:
             guard case .active(let grant) = grant, grant.uid == uid, let entry = grant.entries.first(where: { $0.profileID == profileID }),
-                  let names = entry.wireNames, let gateways = ProfileGateways(endpoints: [entry.endpoint], keys: [entry.serverPin]),
+                  let names = entry.wireNames, let gateways = ProfileGateways(endpoints: [entry.endpoint], checks: [entry.serverCheck]),
                   let approval = try? DNSApprovalResult.Approval(names: names, gateways: gateways, isCurrent: wanted.map { grant.extraDomains(for: $0, uid: uid) != nil } == true,
                                                                  approvedAt: nil, expiresAt: UInt64(exactly: grant.expiresAt))
             else { return [] }

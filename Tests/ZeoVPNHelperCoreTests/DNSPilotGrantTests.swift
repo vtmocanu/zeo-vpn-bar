@@ -83,6 +83,22 @@ struct DNSPilotGrantTests {
         } catch { #expect(error == .tooLarge) }
     }
 
+    @Test("the administrator's grant and its proposal know only pins")
+    func onlyPins() throws {
+        let one = try subject(), digest = try #require(OpenVPNTrustDigest(rawValue: OpenVPNTrustDigest.prefix + String(repeating: "0a", count: 32)))
+        let byRules = try #require(DNSPilotSubject(profileID: one.profileID, endpoint: one.endpoint, serverCheck: .openVPNTrust(digest),
+                                                   servers: one.servers, domains: one.domains))
+        #expect(DNSPilotGrant(id: grantID, uid: 501, issuedAt: now, expiresAt: now + 600, entries: [byRules]) == nil)
+        #expect(DNSPilotProposal(uid: 501, proposedAt: now, subject: byRules) == nil && DNSPilotProposal(uid: 501, proposedAt: now, subject: one) != nil)
+        #expect(try grant().decision(for: byRules, uid: 501) == .changed)
+        // Written by hand, it is refused as a whole.
+        #expect(try refusal { root in
+            var entries = root["entries"] as? [[String: Any]] ?? []
+            entries[0]["serverPin"] = digest.rawValue
+            root["entries"] = entries
+        } == .invalidEntry)
+    }
+
     @Test("only the granting user's exact connection is authorized; order does not matter")
     func decisions() throws {
         let grant = try grant()
@@ -128,7 +144,7 @@ struct DNSPilotGrantTests {
     func profileNames() throws {
         func asking(_ names: [String], domains: [String] = ["corp.example", "lab.example"]) throws -> DNSPilotSubject {
             let base = try subject(domains: domains)
-            return try #require(DNSPilotSubject(profileID: base.profileID, endpoint: base.endpoint, serverPin: base.serverPin, servers: base.servers,
+            return try #require(DNSPilotSubject(profileID: base.profileID, endpoint: base.endpoint, serverCheck: base.serverCheck, servers: base.servers,
                                                 domains: base.domains, profileDomains: names.map(domain)))
         }
         func names(_ grant: DNSPilotGrant, _ asked: DNSPilotSubject) -> [String]? { grant.extraDomains(for: asked, uid: 501)?.map(\.rawValue) }
@@ -154,7 +170,7 @@ struct DNSPilotGrantTests {
         #expect(try names(both, asking(["one.example", "two.example"])) == ["one.example", "two.example"] && names(both, asking([])) == ["one.example"])
         // Names of the approval alone are nothing that a connection asks for.
         let base = try subject()
-        #expect(DNSPilotSubject(profileID: base.profileID, endpoint: base.endpoint, serverPin: base.serverPin, servers: base.servers,
+        #expect(DNSPilotSubject(profileID: base.profileID, endpoint: base.endpoint, serverCheck: base.serverCheck, servers: base.servers,
                                 domains: [], extraDomains: [domain("one.example")]) == nil)
         // A gateway that names nothing itself.
         #expect(try names(grant(entries: [asking(["one.example"], domains: [])]), asking(["one.example"], domains: [])) == ["one.example"])
@@ -183,7 +199,7 @@ struct DNSPilotGrantTests {
     @Test("a bound authorization holds only for the same grant, on both clocks, and never from a fixture read")
     func authorization() throws {
         let base = try subject()
-        let wanted = DNSAuthorization.Subject(profileID: base.profileID, endpoint: base.endpoint, pin: base.serverPin,
+        let wanted = DNSAuthorization.Subject(profileID: base.profileID, endpoint: base.endpoint, serverCheck: base.serverCheck,
                                               servers: base.servers, domains: base.domains)
         let grant = try grant()
         #expect(DNSAuthorization.bind(.init(grant: .active(grant)), uid: nil, subject: wanted, now: now, at: instant) == nil)
@@ -209,14 +225,14 @@ struct DNSPilotGrantTests {
     func userDecision() throws {
         let base = try subject(), other = domain("added.example")
         func wanted(_ own: [DNSDomain]) -> DNSAuthorization.Subject {
-            .init(profileID: base.profileID, endpoint: base.endpoint, pin: base.serverPin, servers: base.servers, domains: base.domains, profileDomains: own)
+            .init(profileID: base.profileID, endpoint: base.endpoint, serverCheck: base.serverCheck, servers: base.servers, domains: base.domains, profileDomains: own)
         }
         func approvals(_ decision: DNSApproval.Decision, grant: PilotGrantRead) throws -> DNSApprovals {
             .init(user: .decided(try #require(DNSApproval(uid: 501, profileID: base.profileID, decidedAt: now, decision: decision))), grant: grant)
         }
         func approved(_ own: [DNSDomain]) throws -> DNSApproval.Decision {
             let subject = try #require(wanted(own).pilotSubject)
-            return .approved([try #require(DNSApproval.Yes(subject, gateways: #require(ProfileGateways(endpoints: [subject.endpoint], keys: [subject.serverPin])), approvedAt: now))])
+            return .approved([try #require(DNSApproval.Yes(subject, gateways: #require(ProfileGateways(endpoints: [subject.endpoint], checks: [subject.serverCheck])), approvedAt: now))])
         }
         let grant = PilotGrantRead.active(try grant())
         // Without an end, and only for the user it is for.

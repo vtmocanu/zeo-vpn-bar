@@ -100,12 +100,7 @@ final class EngineSupervisor: @unchecked Sendable {
         }
         if let refusal = Self.refusal(of: check) { return .failure(refusal) }
         // Read before the handoff consumes the request.
-        var dnsSubject: SupervisedEngine.DNSSubject?
-        if let endpoint = request.connectURL.endpoint,
-           let alone = ProfileGateways(endpoints: [endpoint], keys: [request.serverPin]) {
-            let listed = request.gateways.flatMap { $0.covers(endpoint, request.serverPin) ? $0 : nil }
-            dnsSubject = .init(endpoint: endpoint, pin: request.serverPin, gateways: listed ?? alone, isUnlisted: listed == nil)
-        }
+        let dnsSubject = request.connectURL.endpoint.flatMap { SupervisedEngine.DNSSubject($0, .pin(request.serverPin), of: request.gateways) }
         let listed = routeSlice ? request.gateways : nil
         let leftOutRoutes = request.excludedRoutes, addedRoutes = request.includedRoutes, addedDomains = request.extraDomains
         let ownDNSServers = request.dnsServers
@@ -156,8 +151,8 @@ final class EngineSupervisor: @unchecked Sendable {
         // The system's generator is a cryptographic one.
         var generator = SystemRandomNumberGenerator()
         let number = (0..<EngineWireLimits.openVPNNumberBytes).map { _ in UInt8.random(in: .min ... .max, using: &generator) }
-        // No DNS subject: this VPN's DNS is not published before the user
-        // has approved it.
+        // Read before the engine takes the request.
+        let listed = request.gateways
         let engine = SupervisedEngine(
             leaseID: leaseID,
             profileID: profileID,
@@ -166,6 +161,7 @@ final class EngineSupervisor: @unchecked Sendable {
             gatewayAddress: request.gatewayAddress,
             handoff: EngineStartHandoff(),
             routeSlice: true,
+            dnsSubject: SupervisedEngine.DNSSubject(request.server, .openVPNTrust(request.trustDigest), of: listed),
             leftOutRoutes: request.excludedRoutes,
             addedRoutes: request.includedRoutes,
             addedDomains: request.extraDomains,
@@ -174,7 +170,7 @@ final class EngineSupervisor: @unchecked Sendable {
                 server: request.server, transport: request.transport, trustDigest: request.trustDigest, number: number,
                 deadline: environment.now().advanced(by: environment.openVPNStartLimit), channel: channel)
         )
-        if let refusal = admit(engine, ledger: ledger, listed: nil, before: deadline) { return .failure(refusal) }
+        if let refusal = admit(engine, ledger: ledger, listed: listed, before: deadline) { return .failure(refusal) }
         watchStartLimit(of: engine, after: environment.openVPNStartLimit)
         guard let result = try? EngineStartOpenVPNResult(engineState: .starting, number: number) else { return .failure(.internalFailure) }
         return .success(result)
@@ -1890,7 +1886,7 @@ final class EngineSupervisor: @unchecked Sendable {
         // the default route is not installed in this slice.
         guard pushedPlan.publishes, pushedPlan.serverRoutes.isEmpty
         else { return .skipped(nil) }
-        let authorizationSubject = DNSAuthorization.Subject(profileID: engine.profileID, endpoint: subject.endpoint, pin: subject.pin,
+        let authorizationSubject = DNSAuthorization.Subject(profileID: engine.profileID, endpoint: subject.endpoint, serverCheck: subject.serverCheck,
                                                             servers: pushedPlan.servers, domains: pushedPlan.matchDomains,
                                                             profileDomains: pushedPlan.profileDomains)
         let approvals = readApprovals()

@@ -32,7 +32,7 @@ private func activationRead(run: String = runA, pid: Int = 4242, expiresAt: Int6
 
 private let subject = DNSAuthorization.Subject(
     profileID: ProfileID(rawValue: profileText)!, endpoint: try! VPNEndpoint(host: "gateway-a.test", port: 8443),
-    pin: ServerPin(rawValue: pinText)!, servers: serverTexts.map { IPAddressLiteral(rawValue: $0)! },
+    serverCheck: .pin(ServerPin(rawValue: pinText)!), servers: serverTexts.map { IPAddressLiteral(rawValue: $0)! },
     domains: [DNSDomain(rawValue: "a.test")!])
 
 @Suite("DNS authorization binding")
@@ -46,7 +46,7 @@ struct DNSAuthorizationTests {
         #expect(bound.expiresAt == wallNow + 600 && bound.subject.servers.count == 2 && bound.unusedPartners.count == 2 && !bound.isPilot)
         // A fixture has one list, so it cannot say whose name one is: the same names with one from the profile never bind.
         for (domains, own) in [([], ["a.test"]), (["a.test"], ["b.test"])] {
-            var mixed = DNSAuthorization.Subject(profileID: subject.profileID, endpoint: subject.endpoint, pin: subject.pin, servers: subject.servers,
+            var mixed = DNSAuthorization.Subject(profileID: subject.profileID, endpoint: subject.endpoint, serverCheck: subject.serverCheck, servers: subject.servers,
                                                  domains: domains.map { DNSDomain(rawValue: $0)! })
             mixed.profileDomains = own.map { DNSDomain(rawValue: $0)! }
             #expect(DNSAuthorization.bind(activationRead(domains: domains + own), subject: mixed, now: wallNow, at: base) == nil)
@@ -388,7 +388,7 @@ struct DNSDriverTests {
         let rig = try Rig(grant: grant)
         rig.start()
         #expect(rig.await { rig.driver.label == .dnsConfigured })
-        rig.decision.set(try decided(.approved([#require(DNSApproval.Yes(entry, gateways: #require(ProfileGateways(endpoints: [entry.endpoint], keys: [entry.serverPin])), approvedAt: wallNow))])))
+        rig.decision.set(try decided(.approved([#require(DNSApproval.Yes(entry, gateways: #require(ProfileGateways(endpoints: [entry.endpoint], checks: [entry.serverCheck])), approvedAt: wallNow))])))
         rig.driver.control.approvalChanged()
         #expect(rig.await { rig.driver.authorization.expiresAt == nil })
         // Past the grant's end nothing goes, and the driver does not spin.

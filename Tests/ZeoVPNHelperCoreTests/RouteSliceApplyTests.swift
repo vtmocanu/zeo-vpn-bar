@@ -2059,6 +2059,65 @@ struct RouteSliceDNSApprovalTests {
         #expect(approval(rig)?.approvals.map(\.isCurrent) == [false, true])
     }
 
+    /// Starts an OpenVPN attempt and brings its runner up with `pushed`.
+    private func connectOpenVPN(_ rig: DNSFixture, _ lease: CreatedLease, attempt n: Int, launch: Int, host: String = "vpn.example.com", rules: String = "0a") async throws {
+        if n > 1 {
+            _ = lease.capabilityBytes.withUnsafeBytes {
+                rig.fixture.supervisor.stop(profileID: profileA, leaseID: lease.leaseID, attemptID: attempt(n - 1), capability: $0)
+            }
+            #expect(await eventually { sliceStatus(rig.fixture, lease, attempt: n - 1)?.engineState == .exited })
+        }
+        let digest = try #require(OpenVPNTrustDigest(rawValue: OpenVPNTrustDigest.prefix + String(repeating: rules, count: 32)))
+        let gateways = try #require(ProfileGateways(endpoints: try both.map { try VPNEndpoint(host: $0, port: 1_194) }, checks: [.openVPNTrust(digest)]))
+        let request = try EngineStartOpenVPNRequest(
+            profileID: profileA, leaseID: lease.leaseID, capability: LeaseCapability(copying: lease.capabilityBytes), attemptID: attempt(n),
+            server: VPNEndpoint(host: host, port: 1_194), transport: .udp, gatewayAddress: fixtureGateway, trustDigest: digest,
+            excludedRoutes: [], gateways: gateways)
+        var ends: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
+        defer { close(ends[0]) }
+        let channel = try #require(RunnerChannelEnd(taking: FileHandle(fileDescriptor: ends[1], closeOnDealloc: true)))
+        guard case .success = rig.fixture.supervisor.startOpenVPN(request, channel: channel, connection: rig.fixture.connection,
+                                                                  before: .now + .seconds(60)) else { throw LeaseTestError.unexpectedBody }
+        let runner = try #require(await rig.fixture.launchedRunner(launch))
+        #expect(await eventually { runner.receivedOpenVPNStart != nil })
+        runner.push(.tlsConnected)
+        runner.push(.up(pushed))
+        #expect(await eventually { sliceStatus(rig.fixture, lease, attempt: n)?.engineState == .up })
+    }
+
+    @Test("an OpenVPN profile's names wait for a yes in the app, which holds at each of its servers until its certificate rules change")
+    func openVPN() async throws {
+        let rig = try DNSFixture()
+        // The administrator's folder is there: no proposal for it is written.
+        try rig.grant(uid: nil)
+        let lease = try rig.fixture.lease(profileA, 1)
+        try await connectOpenVPN(rig, lease, attempt: 1, launch: 0)
+        #expect(sliceStatus(rig.fixture, lease)?.network?.dnsHold == .notApproved && rig.store.keys.isEmpty && rig.table.installs == 0)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: rig.fixture.sandbox.root + "/dns-pilot").isEmpty)
+        let first = try #require(approval(rig)?.proposal)
+        #expect(first.reason == .first && first.gateways.endpoints.map(\.host) == both)
+        #expect(first.gateways.keys.map(\.rawValue) == [OpenVPNTrustDigest.prefix + String(repeating: "0a", count: 32)])
+        #expect(approve(rig, lease, first.digest) == .nextConnection)
+        try await connectOpenVPN(rig, lease, attempt: 2, launch: 1, host: "backup.example.com")
+        #expect(await eventually { sliceStatus(rig.fixture, lease, attempt: 2)?.network?.dns == .configured } && approval(rig)?.proposal == nil)
+        // A new file with other rules: the yes is gone, and the names wait.
+        try await connectOpenVPN(rig, lease, attempt: 3, launch: 2, rules: "0b")
+        let again = try #require(approval(rig)?.proposal)
+        #expect(again.gateways.keys != first.gateways.keys && approval(rig)?.approvals.isEmpty == true)
+        #expect(sliceStatus(rig.fixture, lease, attempt: 3)?.network?.dns != .configured && rig.store.keys.isEmpty)
+    }
+
+    @Test("a yes for an OpenConnect connection says nothing about an OpenVPN one of the same profile and server name")
+    func otherKindOfProfile() async throws {
+        let rig = try DNSFixture()
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        #expect(approve(rig, lease, try #require(rig.status(lease)?.network?.dnsProposal)) == .nextConnection)
+        try await connectOpenVPN(rig, lease, attempt: 2, launch: 1)
+        #expect(sliceStatus(rig.fixture, lease, attempt: 2)?.network?.dns != .configured && rig.store.keys.isEmpty)
+        #expect(approval(rig)?.proposal?.gateways.keys.allSatisfy { !$0.isPin } == true)
+    }
+
     @Test("a connection on a port that the profile does not list is asked for alone, with the key it showed")
     func unlistedPort() async throws {
         let rig = try DNSFixture()

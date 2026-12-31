@@ -254,7 +254,7 @@ public struct EngineStartRequest: ~Copyable, Sendable {
     /// ``EngineRequestError/invalidGateways``.
     package static func validateGateways(_ gateways: ProfileGateways?, connectURL: EngineConnectURL, serverPin: ServerPin) throws -> ProfileGateways? {
         guard let gateways else { return nil }
-        guard let endpoint = connectURL.endpoint, gateways.admits(endpoint, serverPin) else { throw EngineRequestError.invalidGateways }
+        guard let endpoint = connectURL.endpoint, gateways.admits(endpoint, .pin(serverPin)) else { throw EngineRequestError.invalidGateways }
         return gateways
     }
 
@@ -292,6 +292,9 @@ public struct EngineStartOpenVPNRequest: ~Copyable, Sendable {
     public let includedRoutes: [IPPrefix]
     public let extraDomains: [DNSDomain]
     public let dnsServers: [IPAddressLiteral]
+    /// All servers of the profile, with its rules. Nil when they do not fit in
+    /// one list. An approval of names is for these.
+    public let gateways: ProfileGateways?
     private let capability: LeaseCapability
 
     public init(
@@ -306,9 +309,12 @@ public struct EngineStartOpenVPNRequest: ~Copyable, Sendable {
         excludedRoutes: [IPPrefix],
         includedRoutes: [IPPrefix] = [],
         extraDomains: [DNSDomain] = [],
-        dnsServers: [IPAddressLiteral] = []
+        dnsServers: [IPAddressLiteral] = [],
+        gateways: ProfileGateways? = nil
     ) throws {
         guard gatewayAddress.family == .ipv4 else { throw EngineRequestError.unsupportedGateway }
+        // No server sends this client on to another one.
+        guard gateways?.covers(server, .openVPNTrust(trustDigest)) != false else { throw EngineRequestError.invalidGateways }
         let excludedRoutes = try EngineStartRequest.validateExcludedRoutes(excludedRoutes)
         self.includedRoutes = try EngineStartRequest.validateIncludedRoutes(includedRoutes, excludedRoutes: excludedRoutes)
         self.extraDomains = try EngineStartRequest.validateExtraDomains(extraDomains)
@@ -322,6 +328,7 @@ public struct EngineStartOpenVPNRequest: ~Copyable, Sendable {
         self.gatewayAddress = gatewayAddress
         self.trustDigest = trustDigest
         self.excludedRoutes = excludedRoutes
+        self.gateways = gateways
     }
 
     public borrowing func withCapabilityBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {

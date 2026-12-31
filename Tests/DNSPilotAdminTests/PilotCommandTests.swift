@@ -592,7 +592,7 @@ struct PilotCommandTests {
         let first = try #require(box.grant), standing = try store.grant(now: now).bytes, kept = first.entries[0]
         try box.propose(profileB, domains: ["lab.example"])
         let reviewed = try store.proposals(uid: 501), new = reviewed[0].proposal.subject
-        let altered = try #require(DNSPilotSubject(profileID: kept.profileID, endpoint: kept.endpoint, serverPin: kept.serverPin,
+        let altered = try #require(DNSPilotSubject(profileID: kept.profileID, endpoint: kept.endpoint, serverCheck: kept.serverCheck,
                                                    servers: kept.servers, domains: [DNSDomain(rawValue: "other.example")!]))
         let scope = PilotScope.only(new.profileID, beside: kept.profileID)
         for (uid, entries, failure) in [(UInt32(501), [new, altered], PilotStoreFailure.otherProfile), (501, [new], .otherProfile), (502, [new, kept], .otherUser)] {
@@ -601,7 +601,7 @@ struct PilotCommandTests {
             #expect(box.grant == first && box.files.count == 2)
         }
         // Other values than the ones proposed, though the proposal itself is the reviewed one.
-        let invented = try #require(DNSPilotSubject(profileID: new.profileID, endpoint: new.endpoint, serverPin: new.serverPin,
+        let invented = try #require(DNSPilotSubject(profileID: new.profileID, endpoint: new.endpoint, serverCheck: new.serverCheck,
                                                     servers: [IPAddressLiteral(rawValue: "203.0.113.53")!], domains: new.domains))
         let files = box.files, proposalName = reviewed[0].name
         for only in [scope, .only(new.profileID)] {

@@ -74,16 +74,24 @@ final class SupervisedEngine: @unchecked Sendable {
     private var diagnosticsAppended: UInt64 = 0
     /// Fixed at creation from the starting session's negotiated mode.
     let routeSlice: Bool
-    /// The start request's endpoint and the one pin the runner accepts:
-    /// what a fixture DNS activation must match (M3 D2c-2). Kept apart from
-    /// the handoff, which is wiped once the runner starts.
+    /// The start request's endpoint and what the runner accepts the server
+    /// by: an approval of its DNS must match both. Kept apart from the handoff, which is wiped once the runner starts.
     struct DNSSubject: Equatable, Sendable {
         let endpoint: VPNEndpoint
-        let pin: ServerPin
+        let serverCheck: ServerCheck
         /// What an approval in the app is for: all that the profile lists, or
         /// this connection alone when it is on a port that is not listed.
         let gateways: ProfileGateways
         let isUnlisted: Bool
+
+        /// `profile` is what the start request says of the profile. Nil
+        /// when an approval cannot name the server.
+        init?(_ endpoint: VPNEndpoint, _ serverCheck: ServerCheck, of profile: ProfileGateways?) {
+            guard let alone = ProfileGateways(endpoints: [endpoint], checks: [serverCheck]) else { return nil }
+            let listed = profile.flatMap { $0.covers(endpoint, serverCheck) ? $0 : nil }
+            self.endpoint = endpoint; self.serverCheck = serverCheck
+            gateways = listed ?? alone; isUnlisted = listed == nil
+        }
     }
     let dnsSubject: DNSSubject?
     /// The ranges the start request leaves out, for the attempt's whole life:

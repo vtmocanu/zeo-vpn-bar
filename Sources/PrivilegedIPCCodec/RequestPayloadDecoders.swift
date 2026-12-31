@@ -146,6 +146,13 @@ public enum RequestPayloadDecoders {
             }
         }
         guard case .number? = payload.member("port") else { throw CodecSemanticError(.invalidRequest) }
+        // Null: the profile's list is not known.
+        let gatewaysValue: JSONValue?
+        switch payload.member("gateways") {
+        case .null?: gatewaysValue = nil
+        case .object(let members)?: gatewaysValue = .object(members)
+        default: throw CodecSemanticError(.invalidRequest)
+        }
         let excludedTexts = try texts("excludedRoutes"), includedTexts = try texts("includedRoutes")
         let nameTexts = try texts("extraDomains"), serverTexts = try texts("dnsServers")
 
@@ -161,11 +168,13 @@ public enum RequestPayloadDecoders {
         else { throw CodecSemanticError(.invalidArgument) }
         let excluded = try all(excludedTexts, IPPrefix.init(rawValue:)), included = try all(includedTexts, IPPrefix.init(rawValue:))
         let names = try all(nameTexts, DNSDomain.init(rawValue:)), servers = try all(serverTexts, IPAddressLiteral.init(rawValue:))
+        let gateways = gatewaysValue.flatMap(ProfileGatewaysCodec.decode)
+        guard gatewaysValue == nil || gateways != nil else { throw CodecSemanticError(.invalidArgument) }
         do {
             return try EngineStartOpenVPNRequest(
                 profileID: profileID, leaseID: leaseID, capability: capability, attemptID: attemptID, server: server,
                 transport: transport, gatewayAddress: gateway, trustDigest: digest, excludedRoutes: excluded,
-                includedRoutes: included, extraDomains: names, dnsServers: servers)
+                includedRoutes: included, extraDomains: names, dnsServers: servers, gateways: gateways)
         } catch { throw CodecSemanticError(.invalidArgument) }
     }
 

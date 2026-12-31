@@ -65,6 +65,7 @@ extension WireEnvelopeCodec {
         let (profileID, leaseID, attemptID) = (request.profileID, request.leaseID, request.attemptID)
         let (server, transport, gateway) = (request.server, request.transport, request.gatewayAddress)
         let digest = request.trustDigest
+        let gateways = request.gateways.map(ProfileGatewaysCodec.payload) ?? .null
         func texts(_ values: [String]) -> JSONValue { .array(values.map { .string($0) }) }
         let excluded = texts(request.excludedRoutes.map(\.rawValue)), included = texts(request.includedRoutes.map(\.rawValue))
         let names = texts(request.extraDomains.map(\.rawValue)), servers = texts(request.dnsServers.map(\.rawValue))
@@ -76,6 +77,7 @@ extension WireEnvelopeCodec {
                 ("excludedRoutes", .json(excluded)),
                 ("extraDomains", .json(names)),
                 ("gatewayAddress", .json(.string(gateway.rawValue))),
+                ("gateways", .json(gateways)),
                 ("host", .json(.string(server.host))),
                 ("includedRoutes", .json(included)),
                 ("leaseID", .json(.string(leaseID.rawValue))),

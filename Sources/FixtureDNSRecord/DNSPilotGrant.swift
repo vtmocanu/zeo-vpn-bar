@@ -3,19 +3,20 @@ import StrictJSON
 import VPNCore
 
 /// What one real profile's connection may publish as scoped DNS, exactly:
-/// the profile, the endpoint it reached, the server pin that connection
-/// matched, the resolver servers and the match domains.
+/// the profile, the endpoint it reached, what that connection accepted the
+/// server by, the resolver servers and the match domains.
 ///
 /// The helper writes one as a proposal when only an approval is missing; the
 /// administrative writer shows it to the user and puts the same subject into
-/// a `DNSPilotGrant`.
+/// a `DNSPilotGrant`. A grant and its proposal know only pins: an OpenVPN
+/// profile is approved in the app alone.
 public struct DNSPilotSubject: Equatable, Sendable {
     public static let maximumServers = 3
     public static let maximumDomains = 64
 
     public let profileID: ProfileID
     public let endpoint: VPNEndpoint
-    public let serverPin: ServerPin
+    public let serverCheck: ServerCheck
     public let servers: [IPAddressLiteral]
     /// The match domains the gateway asked for.
     public let domains: [DNSDomain]
@@ -35,7 +36,7 @@ public struct DNSPilotSubject: Equatable, Sendable {
     /// is repeated in one list or is both the gateway's and the user's, no
     /// domain that a connection asks for, or a name of the user's that no
     /// profile may ask for.
-    public init?(profileID: ProfileID, endpoint: VPNEndpoint, serverPin: ServerPin, servers: [IPAddressLiteral], domains: [DNSDomain],
+    public init?(profileID: ProfileID, endpoint: VPNEndpoint, serverCheck: ServerCheck, servers: [IPAddressLiteral], domains: [DNSDomain],
                  profileDomains: [DNSDomain] = [], extraDomains: [DNSDomain] = []) {
         let asked = domains + profileDomains
         guard (1...Self.maximumServers).contains(servers.count), Set(servers).count == servers.count,
@@ -44,14 +45,20 @@ public struct DNSPilotSubject: Equatable, Sendable {
               Set(asked + extraDomains).count <= Self.maximumDomains,
               (profileDomains + extraDomains).allSatisfy(NetworkPolicy.canAnswer)
         else { return nil }
-        self.profileID = profileID; self.endpoint = endpoint; self.serverPin = serverPin
+        self.profileID = profileID; self.endpoint = endpoint; self.serverCheck = serverCheck
         self.servers = servers; self.domains = domains
         self.profileDomains = profileDomains; self.extraDomains = extraDomains
     }
 
+    public init?(profileID: ProfileID, endpoint: VPNEndpoint, serverPin: ServerPin, servers: [IPAddressLiteral], domains: [DNSDomain],
+                 profileDomains: [DNSDomain] = [], extraDomains: [DNSDomain] = []) {
+        self.init(profileID: profileID, endpoint: endpoint, serverCheck: .pin(serverPin), servers: servers, domains: domains,
+                  profileDomains: profileDomains, extraDomains: extraDomains)
+    }
+
     /// The same request with these added names in place of any it has.
     public func adding(_ extra: [DNSDomain]) -> DNSPilotSubject? {
-        DNSPilotSubject(profileID: profileID, endpoint: endpoint, serverPin: serverPin, servers: servers, domains: domains,
+        DNSPilotSubject(profileID: profileID, endpoint: endpoint, serverCheck: serverCheck, servers: servers, domains: domains,
                         profileDomains: profileDomains, extraDomains: extra)
     }
 
@@ -66,7 +73,7 @@ public struct DNSPilotSubject: Equatable, Sendable {
     /// The same without the user's names. Servers and the gateway's domains
     /// compare as sets; everything else exactly.
     func matches(_ other: DNSPilotSubject) -> Bool {
-        profileID == other.profileID && endpoint == other.endpoint && serverPin == other.serverPin
+        profileID == other.profileID && endpoint == other.endpoint && serverCheck == other.serverCheck
             && Set(servers) == Set(other.servers) && Set(domains) == Set(other.domains)
     }
 
@@ -113,7 +120,7 @@ public struct DNSPilotSubject: Equatable, Sendable {
     var fields: [String: Any] {
         var fields: [String: Any] = [
             "profileID": profileID.rawValue, "endpoint": ["host": endpoint.host, "port": endpoint.port] as [String: Any],
-            "serverPin": serverPin.rawValue, "servers": servers.map(\.rawValue), "domains": domains.map(\.rawValue),
+            "serverPin": serverCheck.rawValue, "servers": servers.map(\.rawValue), "domains": domains.map(\.rawValue),
         ]
         if !profileDomains.isEmpty { fields["profileDomains"] = profileDomains.map(\.rawValue) }
         if !extraDomains.isEmpty { fields["extraDomains"] = extraDomains.map(\.rawValue) }
@@ -160,11 +167,12 @@ public struct DNSPilotGrant: Equatable, Sendable {
     public let entries: [DNSPilotSubject]
 
     /// Nil for root, a lifetime outside the bounds, or entries that are none,
-    /// too many or repeat a profile.
+    /// too many, repeat a profile or have no pin.
     public init?(id: UUID, uid: UInt32, issuedAt: Int64, expiresAt: Int64, entries: [DNSPilotSubject]) {
         let (lifetime, overflow) = expiresAt.subtractingReportingOverflow(issuedAt)
         guard uid != 0, issuedAt > 0, !overflow, (1...Self.maximumLifetimeSeconds).contains(lifetime),
-              (1...Self.maximumEntries).contains(entries.count), Set(entries.map(\.profileID)).count == entries.count
+              (1...Self.maximumEntries).contains(entries.count), Set(entries.map(\.profileID)).count == entries.count,
+              entries.allSatisfy(\.serverCheck.isPin)
         else { return nil }
         self.id = id; self.uid = uid; self.issuedAt = issuedAt; self.expiresAt = expiresAt; self.entries = entries
     }

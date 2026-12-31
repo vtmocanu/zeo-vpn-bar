@@ -156,6 +156,7 @@ final class NamesApprovalReview: Identifiable {
         let policy = profile?.networkPolicyExtension
         var listed = NewInProposal.Listed(servers: policy?.dnsServers ?? [], names: policy?.extraDomains ?? [], gateways: profile?.endpoints ?? [])
         if case .openConnect(let settings)? = profile?.backendExtension { listed.keys = settings.serverPins }
+        if let record = model.openVPNRecord(profileID), let digest = OpenVPNTrustDigest(record.settings.trust) { listed.rules = [digest] }
         return NewInProposal(proposal.names, since: keptBefore.map(\.names), profile: listed)
     }
 
@@ -223,6 +224,8 @@ enum NamesApprovalText {
     static let otherServer = "You approved these names and DNS servers before. This connection asks for them again."
     static let gateways = "The approval counts for all servers of this VPN in this list, with any of the keys in it."
     static let oneGateway = "The approval counts only for the server in this list, with any of the keys in it."
+    static let gatewaysByRules = "The approval counts for all servers of this VPN in this list, as long as the certificate rules of its imported file stay the same."
+    static let oneGatewayByRules = "The approval counts only for the server in this list, as long as the certificate rules of the VPN's imported file stay the same."
     static let unlisted = "The server and port in this list are not in this VPN's profile now. The approval counts for no other server. If you did not expect this, choose Cancel and ask your VPN administrator."
     static let newMark = "New"
     static let notTogether = "Everything in this list is in earlier approvals of yours. This connection asks for it again."
@@ -254,6 +257,17 @@ enum NamesApprovalText {
             lines.append("This connection \(lines.isEmpty ? "" : "also ")asks for \(list(new.elsewhere)) that you did not approve before and that are not in the profile now, marked “New”. If you did not expect this, ask your VPN administrator first.")
         }
         return lines
+    }
+
+    /// Nil when the helper named no servers.
+    static func scope(_ names: ApprovedNames) -> String? {
+        switch (names.gateways.count, names.rules.isEmpty) {
+        case (0, _): nil
+        case (1, true): oneGateway
+        case (1, false): oneGatewayByRules
+        case (_, true): gateways
+        case (_, false): gatewaysByRules
+        }
     }
 
     static func title(_ vpnName: String) -> String { "Use these names with \(vpnName)?" }

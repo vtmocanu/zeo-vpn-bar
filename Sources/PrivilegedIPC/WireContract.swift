@@ -161,7 +161,7 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
             ]
         case .engineStartOpenVPN:
             [
-                "attemptID", "capability", "dnsServers", "excludedRoutes", "extraDomains", "gatewayAddress", "host",
+                "attemptID", "capability", "dnsServers", "excludedRoutes", "extraDomains", "gatewayAddress", "gateways", "host",
                 "includedRoutes", "leaseID", "port", "profileID", "transport", "trustDigest",
             ]
         case .engineStatus, .engineStop, .engineReconnect:

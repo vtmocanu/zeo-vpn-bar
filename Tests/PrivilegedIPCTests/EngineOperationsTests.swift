@@ -58,7 +58,7 @@ func engineOperationKeyListsAreExact() {
     #expect(PrivilegedIPCOperation.dnsApproval.successResultKeys == ["approvals", "proposal"])
     #expect(PrivilegedIPCOperation.dnsApprove.successResultKeys == ["outcome"] && PrivilegedIPCOperation.dnsWithdraw.successResultKeys == ["outcome"])
     #expect(PrivilegedIPCOperation.engineStartOpenVPN.requestPayloadKeys == [
-        "attemptID", "capability", "dnsServers", "excludedRoutes", "extraDomains", "gatewayAddress", "host", "includedRoutes",
+        "attemptID", "capability", "dnsServers", "excludedRoutes", "extraDomains", "gatewayAddress", "gateways", "host", "includedRoutes",
         "leaseID", "port", "profileID", "transport", "trustDigest",
     ])
     #expect(PrivilegedIPCOperation.engineStartOpenVPN.successResultKeys == ["engineState", "number"])
@@ -142,6 +142,45 @@ func extraDomains() throws {
     #expect(try startRequest(dnsServers: servers(["198.51.100.54", "198.51.100.53"])).dnsServers == servers(["198.51.100.54", "198.51.100.53"]))
     for bad in [["2001:db8::53"], ["198.51.100.53", "198.51.100.53"], (1...4).map { "198.51.100.\($0)" }] {
         #expect(throws: EngineRequestError.invalidDNSServers) { _ = try startRequest(dnsServers: servers(bad)) }
+    }
+}
+
+@Test("a server is known by its key or by an OpenVPN profile's rules, and one list never has both")
+func serverChecks() throws {
+    let pin = try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "="))
+    let digest = try #require(OpenVPNTrustDigest(rawValue: OpenVPNTrustDigest.prefix + String(repeating: "0a", count: 32)))
+    let other = try #require(OpenVPNTrustDigest(rawValue: OpenVPNTrustDigest.prefix + String(repeating: "0b", count: 32)))
+    for check in [ServerCheck.pin(pin), .openVPNTrust(digest)] { #expect(ServerCheck(rawValue: check.rawValue) == check) }
+    for bad in ["", "openvpn-trust-1:", "openvpn-trust-2:" + String(repeating: "0a", count: 32), pin.rawValue + " ", digest.rawValue.uppercased()] {
+        #expect(ServerCheck(rawValue: bad) == nil, "\(bad)")
+    }
+    let server = try VPNEndpoint(host: "vpn.example.com", port: 443)
+    let byRules = try #require(ProfileGateways(endpoints: [server], checks: [.openVPNTrust(digest)]))
+    #expect(byRules.covers(server, .openVPNTrust(digest)) && !byRules.covers(server, .pin(pin)) && !byRules.covers(server, .openVPNTrust(other)))
+    let byKey = try #require(ProfileGateways(endpoints: [server], keys: [pin]))
+    #expect(byKey.covers(server, .pin(pin)) && !byKey.covers(server, .openVPNTrust(digest)) && !byKey.admits(server, .openVPNTrust(digest)))
+    #expect(ProfileGateways(endpoints: [server], checks: [.pin(pin), .openVPNTrust(digest)]) == nil)
+    #expect(ProfileGateways(endpoints: [server], checks: [.openVPNTrust(digest), .openVPNTrust(other)]) == nil)
+    #expect(byKey.narrowed(to: byRules) == nil && byRules.narrowed(to: byKey) == nil)
+}
+
+@Test("an OpenVPN start names all servers of the profile with the rules it gives, its own among them")
+func openVPNGateways() throws {
+    func digest(_ pair: String) throws -> OpenVPNTrustDigest { try #require(OpenVPNTrustDigest(rawValue: OpenVPNTrustDigest.prefix + String(repeating: pair, count: 32))) }
+    let own = try VPNEndpoint(host: "vpn.example.com", port: 1_194), backup = try VPNEndpoint(host: "backup.example.com", port: 1_194)
+    func start(_ gateways: ProfileGateways?) throws -> ProfileGateways? {
+        try EngineStartOpenVPNRequest(
+            profileID: ProfileID(), leaseID: LeaseID(), capability: LeaseCapability(copying: [UInt8](repeating: 1, count: 32)),
+            attemptID: AttemptID(), server: own, transport: .udp, gatewayAddress: #require(IPAddressLiteral(rawValue: "203.0.113.1")),
+            trustDigest: digest("0a"), excludedRoutes: [], gateways: gateways).gateways
+    }
+    let all = try #require(ProfileGateways(endpoints: [backup, own], checks: [.openVPNTrust(digest("0a"))]))
+    #expect(try start(all) == all && start(nil) == nil)
+    let pin = try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "="))
+    // Another port of a listed host is no server of the profile: nothing sends this client on.
+    for bad in [ProfileGateways(endpoints: [backup], checks: [.openVPNTrust(try digest("0a"))]), ProfileGateways(endpoints: [own], checks: [.openVPNTrust(try digest("0b"))]),
+                ProfileGateways(endpoints: [own], keys: [pin]), ProfileGateways(endpoints: [try VPNEndpoint(host: own.host, port: 443)], checks: [.openVPNTrust(try digest("0a"))])] {
+        #expect(throws: EngineRequestError.invalidGateways) { _ = try start(#require(bad)) }
     }
 }
 
