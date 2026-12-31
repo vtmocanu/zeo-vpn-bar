@@ -259,6 +259,16 @@ struct VoiceTests {
         }
     }
 
+    @Test func anAnswerCountsAlsoWhileTheRunIsStopped() {
+        let brake = Brake(channel: -1, watchers: DispatchGroup())
+        let voice = Voice(socket: -1, brake: brake)
+        voice.say(.waiting)
+        #expect(!voice.hadAnswer)
+        brake.pull()
+        voice.say(.answered)
+        #expect(voice.hadAnswer && !brake.wasFault)
+    }
+
     /// The helper keeps the last 16 lines.
     @Test func reconnectsDoNotPushOutTheFirstNotes() throws {
         var ends: [Int32] = [-1, -1]

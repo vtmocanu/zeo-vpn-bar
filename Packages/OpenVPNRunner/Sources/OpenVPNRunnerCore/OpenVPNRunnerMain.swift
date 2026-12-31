@@ -205,6 +205,9 @@ final class Voice {
     }
 
     func say(_ event: OpenVPNConnectionEvent) {
+        // Also while the run is being stopped: the app sends the sign-in to
+        // another server only when this one never answered.
+        if case .answered = event { hadAnswer = true }
         guard !brake.isOn else { return }
         // The helper is gone or does not read. Half a frame may be out, so
         // nothing may follow it.
@@ -213,8 +216,7 @@ final class Voice {
 
     private func tell(_ event: OpenVPNConnectionEvent) throws {
         switch event {
-        case .waiting: break
-        case .answered: hadAnswer = true
+        case .waiting, .answered: break
         case .network(let report, let protection):
             metadata = report.metadata
             if report.wantsAllTraffic {

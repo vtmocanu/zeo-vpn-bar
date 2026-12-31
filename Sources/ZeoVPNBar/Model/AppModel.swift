@@ -251,6 +251,9 @@ final class AppModel {
     // MARK: Credentials
 
     var credentialSlots: [ProfileID: [CredentialSlotDescriptor]] = [:]
+    /// Slots with a saved entry that the profile does not ask for now, or
+    /// whose settings cannot be read. They can only be forgotten.
+    var unaskedSlots: [ProfileID: [CredentialSlotDescriptor]] = [:]
     var credentialStates: [CredentialKey: CredentialState] = [:]
     var credentialReadFailures: [CredentialKey: UIMessage] = [:]
     var forgetting: Set<CredentialKey> = []

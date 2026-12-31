@@ -246,7 +246,7 @@ struct CredentialsSection: View {
     let profileID: ProfileID
 
     var body: some View {
-        let slots = model.credentialSlots[profileID] ?? []
+        let slots = model.credentialSlots[profileID, default: []] + model.unaskedSlots[profileID, default: []]
         let undeclared = model.forgottenSlotsWithoutDescriptor(profileID)
         if !slots.isEmpty || !undeclared.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
