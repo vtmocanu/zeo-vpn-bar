@@ -107,6 +107,9 @@ public struct DNSPilotSubject: Equatable, Sendable {
                   profileDomains: own, extraDomains: extra)
     }
 
+    /// The same bytes for the same subject.
+    public var canonicalBytes: Data? { try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys, .withoutEscapingSlashes]) }
+
     var fields: [String: Any] {
         var fields: [String: Any] = [
             "profileID": profileID.rawValue, "endpoint": ["host": endpoint.host, "port": endpoint.port] as [String: Any],

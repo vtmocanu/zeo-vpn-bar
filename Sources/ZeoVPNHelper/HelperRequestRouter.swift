@@ -233,6 +233,8 @@ public final class HelperRequestRouter: @unchecked Sendable {
             return engineStop(frame, payload)
         case .engineReconnect:
             return engineReconnect(frame, payload)
+        case .dnsApproval, .dnsApprove, .dnsWithdraw:
+            return dnsRequest(frame, operation: operation, payload)
         default:
             break
         }
@@ -377,6 +379,45 @@ public final class HelperRequestRouter: @unchecked Sendable {
         case .failure(let code):
             return failure(frame, operation: .engineReconnect, version: negotiatedVersion, code: code)
         }
+    }
+
+    /// The three requests about the user's approval of names. Which user is
+    /// the connection's own fact, never the request's.
+    private func dnsRequest(_ frame: FrameHeader, operation: PrivilegedIPCOperation, _ payload: JSONValue) -> Data {
+        #if ZEOVPN_ROUTE_SLICE
+        guard !invalidated, let engineSupervisor else {
+            return failure(frame, operation: operation, version: negotiatedVersion, code: .internalFailure)
+        }
+        let answer: EngineServiceAnswer<JSONValue>
+        do {
+            switch operation {
+            case .dnsApprove:
+                let request = try RequestPayloadDecoders.decodeDNSApprove(payload)
+                let (profileID, leaseID, attemptID, digest) = (request.profileID, request.leaseID, request.attemptID, request.digest)
+                answer = request.withCapabilityBytes {
+                    engineSupervisor.approveDNS(profileID: profileID, leaseID: leaseID, attemptID: attemptID, digest: digest,
+                                                capability: $0, connection: connection)
+                }.map(PayloadEncoders.dnsApproveResultPayload)
+            case .dnsApproval:
+                answer = engineSupervisor.dnsApproval(profileID: try RequestPayloadDecoders.decodeDNSApproval(payload).profileID, connection: connection)
+                    .map(PayloadEncoders.dnsApprovalResultPayload)
+            default:
+                answer = engineSupervisor.withdrawDNS(profileID: try RequestPayloadDecoders.decodeDNSWithdraw(payload).profileID, connection: connection)
+                    .map(PayloadEncoders.dnsWithdrawResultPayload)
+            }
+        } catch let error as CodecSemanticError {
+            return failure(frame, operation: operation, version: negotiatedVersion, code: error.code)
+        } catch {
+            return failure(frame, operation: operation, version: negotiatedVersion, code: .invalidRequest)
+        }
+        switch answer {
+        case .success(let result): return success(frame, operation: operation, version: negotiatedVersion, result: result)
+        case .failure(let code): return failure(frame, operation: operation, version: negotiatedVersion, code: code)
+        }
+        #else
+        // Never negotiated without split routing, so the gate refused it.
+        return failure(frame, operation: operation, version: negotiatedVersion, code: .internalFailure)
+        #endif
     }
 
     /// The payload to decode, or the code decode already decided.
