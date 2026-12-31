@@ -69,6 +69,10 @@ public struct AttemptCredentials: ~Copyable, @unchecked Sendable {
         self.binding = binding
     }
 
+    /// Drops every value, for an engine that has taken its own copies and still
+    /// waits for something else before its start returns.
+    public func release() { box.wipe() }
+
     /// The slots that hold a value for this attempt.
     public var slots: Set<CredentialSlotID> { box.slots }
 

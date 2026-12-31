@@ -84,6 +84,8 @@ actor OpenVPNSession: EngineSession {
         guard let address else { throw Failure(reason: .gatewayUnreachable) }
 
         unsent = try await startHolder(record, server, credentials)
+        // The helper can take long to answer, and a stop drops only `unsent`.
+        credentials.release()
         guard !isStopping else { return unsent = nil }
         guard let (channel, runnerEnd) = RunnerChannel.pair() else { throw Failure(reason: .launchFailed) }
         self.channel = channel
@@ -262,7 +264,9 @@ actor OpenVPNSession: EngineSession {
                 if last?.engineState != .reconnecting { emit(.reconnecting) }
             // The helper is ending it. Why, it says with "exited".
             case .stopping: break
-            case .exited: return fail(Self.end(status))
+            // A connection that was up has its sign-in behind it: what the
+            // server refuses now is the session.
+            case .exited: return fail(wasUp ? .failed(Self.reason(status)) : Self.end(status))
             }
             last = status
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
@@ -273,7 +277,7 @@ actor OpenVPNSession: EngineSession {
     /// repeated, and the page offers to replace what was saved.
     static func end(_ status: EngineStatusResult) -> EngineEventKind {
         switch (status.exitReason, note(status)) {
-        case (.sessionRejected, .signInRejected?), (.engineExited, .keyPassphrase?): .authenticationRejected
+        case (.sessionRejected, .signInRejected?): .authenticationRejected
         default: .failed(reason(status))
         }
     }
@@ -291,6 +295,7 @@ actor OpenVPNSession: EngineSession {
         case (.sessionRejected, .clientCertificate?): .clientCertificate
         // Until the questions of a server, later in PRD #125 M4.
         case (.sessionRejected, .challenge?): .unsupportedForm
+        case (.engineExited, .keyPassphrase?): .keyPassphrase
         case (.engineExited, .noCommonCipher?): .noCommonCipher
         case (.engineExited, .serverTooOld?): .serverTooOld
         case (.engineExited, .serverCompression?): .serverCompression

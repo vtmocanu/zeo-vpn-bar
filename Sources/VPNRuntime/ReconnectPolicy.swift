@@ -68,7 +68,7 @@ public enum ReconnectPolicy {
              .credentialStoreFailure, .pinMismatch, .samlRequired, .unsupportedForm, .runnerUntrusted,
              .interfaceUnavailable, .identityUnavailable, .identityFileFailed, .launchFailed, .engineCrashed,
              .engineExited, .helperStopped, .invalidMetadata, .sessionRejected, .invalidAuthResult,
-             .importUnusable, .keychainLocked, .helperTooOld, .serverCertificate, .clientCertificate, .noCommonCipher,
+             .importUnusable, .keychainLocked, .keyPassphrase, .helperTooOld, .serverCertificate, .clientCertificate, .noCommonCipher,
              .serverTooOld, .serverCompression:
             return false
         #if ZEOVPN_ROUTE_SLICE

@@ -29,7 +29,7 @@ struct OpenVPNSignInBindingTests {
 
     enum Other: CaseIterable {
         case host, port, transport, oneServerMore, authority, mark, name, noName, kindOfName, fingerprints
-        case cipher, cbc, digest, tls, compression, noControlKey, controlKeyKind, controlKeyDirection
+        case cipher, cbc, digest, tls, compression, noControlKey, controlKeyKind, controlKeyDirection, username
     }
 
     @Test(arguments: Other.allCases)
@@ -54,6 +54,7 @@ struct OpenVPNSignInBindingTests {
             case .compression: settings.compression = .lzo
             case .noControlKey: settings.controlKeyKind = nil
             case .controlKeyKind: settings.controlKeyKind = .tlsCrypt
+            case .username: settings.username = VPNUsername(rawValue: "user.b")
             case .controlKeyDirection: settings.controlKeyKind = .tlsAuth(direction: nil)
             }
         }

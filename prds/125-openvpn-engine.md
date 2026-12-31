@@ -259,7 +259,7 @@ Every milestone is safe to merge alone, with the switch off.
 - [ ] The fixture server records what it receives: after a challenge, a retry and a reconnect it never sees an earlier code again, nor the password that went with it. A password without a code may come again at a reconnect.
 - [ ] A rejected sign-in forgets nothing by itself, tries no other server and does not repeat.
 - [ ] No secret is in arguments, environment, files, logs, crash reports or anything that the helper receives, shown by a test that searches for marker values.
-- [ ] A remembered password and key passphrase are bound to the servers, the way the server is recognised, and the same encryption settings as the keys, with a label of their own and without the import ID. A changed file that weakens the encryption gives no saved password, also for a profile without a key. The same server with another authority gives no saved password; a new import of the same file keeps it.
+- [ ] A remembered password and key passphrase are bound to the user name, the servers, the way the server is recognised, and the same encryption settings as the keys, with a label of their own and without the import ID. A changed file that weakens the encryption gives no saved password, also for a profile without a key. The same server with another authority gives no saved password; a new import of the same file keeps it.
 
 ### M5: Staying connected
 

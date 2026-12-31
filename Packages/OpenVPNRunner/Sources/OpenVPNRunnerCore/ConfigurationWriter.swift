@@ -42,7 +42,9 @@ enum ConfigurationWriter {
     static func publicLines(_ start: borrowing OpenVPNStart) throws -> [String] {
         guard start.address.family == .ipv4, start.port != 0 else { throw OpenVPNConfigurationError.serverAddress }
         guard start.allowsCBC || !start.cipher.isCBC else { throw OpenVPNConfigurationError.cipherNotAllowed }
-        guard start.code == nil || (start.username != nil && start.password != nil) else { throw OpenVPNConfigurationError.signIn }
+        // The library sends a code only once if it had a password to forget.
+        guard start.code == nil || start.username != nil, start.code == nil || start.password.withOptionalBytes({ !$0.isEmpty })
+        else { throw OpenVPNConfigurationError.signIn }
         var lines = [
             "client", "dev tun", "nobind",
             "remote \(start.address.rawValue) \(start.port) \(start.transport.rawValue)",

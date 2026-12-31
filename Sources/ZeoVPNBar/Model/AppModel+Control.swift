@@ -341,6 +341,7 @@ extension AppModel {
         case .invalidAuthResult: return "invalidAuthResult"
         case .importUnusable: return "importUnusable"
         case .keychainLocked: return "keychainLocked"
+        case .keyPassphrase: return "keyPassphrase"
         case .helperTooOld: return "helperTooOld"
         case .serverCertificate: return "serverCertificate"
         case .clientCertificate: return "clientCertificate"

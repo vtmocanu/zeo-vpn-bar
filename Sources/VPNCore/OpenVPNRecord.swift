@@ -99,8 +99,8 @@ extension CredentialBinding {
         self.init(label: "openvpn-key-binding-1", lists: [[record.importID.rawValue]] + Self.lists(record.settings))
     }
 
-    /// A remembered password or passphrase is used only for the same servers,
-    /// recognised in the same way and with the same encryption, also of the
+    /// A remembered password or passphrase is used only for the same user name
+    /// and the same servers, recognised in the same way and with the same encryption, also of the
     /// control channel, which carries the password. A new import of
     /// the same file keeps it, so the import has no part in it.
     public init(openVPNSignIn settings: OpenVPNSettings) {
@@ -110,7 +110,7 @@ extension CredentialBinding {
         case .tlsCryptV2?: ["tls-crypt-v2"]
         case nil: []
         }
-        self.init(label: "openvpn-sign-in-binding-1", lists: Self.lists(settings) + [control])
+        self.init(label: "openvpn-sign-in-binding-1", lists: Self.lists(settings) + [control, [settings.username?.rawValue ?? ""]])
     }
 
     private static func lists(_ settings: OpenVPNSettings) -> [[String]] {

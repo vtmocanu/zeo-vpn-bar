@@ -39,6 +39,7 @@ enum LaneFailureCause {
         case .invalidAuthResult: "invalidAuthResult"
         case .importUnusable: "importUnusable"
         case .keychainLocked: "keychainLocked"
+        case .keyPassphrase: "keyPassphrase"
         case .helperTooOld: "helperTooOld"
         case .serverCertificate: "serverCertificate"
         case .clientCertificate: "clientCertificate"
@@ -67,7 +68,7 @@ enum LaneFailureCause {
         "pinMismatch", "samlRequired", "unsupportedForm", "gatewayUnreachable", "gatewayRouteUnusable",
         "stoppedPassingData", "runnerUntrusted", "interfaceUnavailable", "identityUnavailable", "identityFileFailed", "launchFailed",
         "engineCrashed", "engineExited", "helperStopped", "invalidMetadata", "ipChangedOnReconnect",
-        "sessionRejected", "invalidAuthResult", "importUnusable", "keychainLocked", "helperTooOld",
+        "sessionRejected", "invalidAuthResult", "importUnusable", "keychainLocked", "keyPassphrase", "helperTooOld",
         "serverCertificate", "clientCertificate", "serverNotAnswering", "noCommonCipher", "serverTooOld", "serverCompression",
     ]
 

@@ -28,6 +28,8 @@ public enum EngineFailureReason: String, CaseIterable, Sendable {
     /// By the app only: the Keychain is locked, so a key of an import cannot
     /// be read now.
     case keychainLocked
+    /// The passphrase does not open the private key. No server has seen it.
+    case keyPassphrase
     /// By the app only: the installed helper does not know this engine.
     case helperTooOld
 

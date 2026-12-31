@@ -211,10 +211,17 @@ extension AppModel {
 
     // MARK: Replacement
 
-    /// The saved slots a replacement would prompt for, after a rejection.
+    /// The saved slots a replacement would prompt for, after a rejection. When
+    /// a key did not open, no server has judged the password.
     func replaceableSlots(_ profileID: ProfileID) -> Set<CredentialSlotID> {
-        guard case .failed(.authenticationRejected)? = runtimeStates[profileID] else { return [] }
+        let kinds: [CredentialSlotKind]
+        switch runtimeStates[profileID] {
+        case .failed(.authenticationRejected)?: kinds = CredentialSlotKind.allCases
+        case .failed(.keyPassphrase)?: kinds = [.passphrase]
+        default: return []
+        }
         let saved = (credentialSlots[profileID] ?? []).filter {
+            guard kinds.contains($0.kind) else { return false }
             let state = credentialStates[CredentialKey(profileID: profileID, slotID: $0.id)]
             return state == .saved || state == .deletionPending
         }

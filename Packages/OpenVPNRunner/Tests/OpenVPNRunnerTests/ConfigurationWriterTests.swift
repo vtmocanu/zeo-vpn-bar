@@ -39,10 +39,12 @@ private func text(_ value: borrowing SecretBytes) -> String {
         start.code = SecretBytes(copying: Array("123456".utf8))
         lines = try ConfigurationWriter.publicLines(start)
         #expect(lines.contains("auth-nocache"))
+        var refusals = 0
         start.password = nil
-        var refused = false
-        do { _ = try ConfigurationWriter.publicLines(start) } catch { refused = true }
-        #expect(refused)
+        do { _ = try ConfigurationWriter.publicLines(start) } catch { refusals += 1 }
+        start.password = SecretBytes(copying: [])
+        do { _ = try ConfigurationWriter.publicLines(start) } catch { refusals += 1 }
+        #expect(refusals == 2)
     }
 
     /// The settings file is no proof that the import has checked them.
