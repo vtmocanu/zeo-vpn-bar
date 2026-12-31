@@ -186,7 +186,7 @@ struct EditorChecks {
     // MARK: Parts
 
     /// A new AnyConnect draft on the General tab.
-    private func openDraft() throws -> LiveEditor {
+    func openDraft() throws -> LiveEditor {
         guard let window = try c.mainWindow() else { throw LiveStop.blocked("main-window-missing") }
         guard try c.editor() == nil else { throw LiveStop.blocked("an-editor-is-already-open") }
         // The toolbar button may be in the overflow menu; the popover has one too.
