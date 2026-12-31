@@ -324,6 +324,72 @@ extension ClientIdentityValidationIsolationTests {
     }
 }
 
+/// Holds every call until it is released, and counts them.
+private final class HoldingValidator: ClientIdentityValidating, @unchecked Sendable {
+    private let condition = NSCondition()
+    private var calls = 0
+    private var isReleased = false
+
+    var count: Int { condition.withLock { calls } }
+
+    func release() {
+        condition.withLock {
+            isReleased = true
+            condition.broadcast()
+        }
+    }
+
+    private func hold() {
+        condition.withLock {
+            calls += 1
+            let deadline = Date().addingTimeInterval(40)
+            while !isReleased, condition.wait(until: deadline) {}
+        }
+    }
+
+    func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails? {
+        hold()
+        return nil
+    }
+
+    func unpack(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> SecretBytes {
+        hold()
+        return SecretBytes(copying: [1])
+    }
+}
+
+extension ClientIdentityValidationIsolationTests {
+    enum Check: CaseIterable { case beforeASignIn, atAnImport, ofAnOpenVPNFile }
+
+    /// The tasks of an app share one thread for each core. More checks than
+    /// that can wait at the same time only if none of them holds such a
+    /// thread. They start in plain tasks, which do not take over this test's
+    /// own thread.
+    @Test(.offCooperativePool, .timeLimit(.minutes(1)), arguments: Check.allCases)
+    func checksThatHangHoldNoSharedThread(check: Check) async throws {
+        let base = Fixtures.makeBase()
+        let validator = HoldingValidator()
+        let store = try await loadedStore(StoreFiles(base: base), validator: validator)
+        let source = try writeSource(Data([1, 2, 3]), in: base)
+        let number = ProcessInfo.processInfo.processorCount + 1
+        let checks = (0..<number).map { _ in
+            Task {
+                switch check {
+                case .beforeASignIn: _ = await store.isWrongPassphrase(fixturePassphrase(), for: SecretBytes(copying: [1]))
+                case .atAnImport: _ = try await store.importClientIdentity(from: source, passphrase: fixturePassphrase())
+                case .ofAnOpenVPNFile: _ = try await store.unpackClientIdentity(from: source, passphrase: fixturePassphrase())
+                }
+            }
+        }
+        defer { validator.release() }
+        let deadline = ContinuousClock.now + .seconds(30)
+        while validator.count < number, ContinuousClock.now < deadline { await pauseOffPool(milliseconds: 10) }
+        #expect(validator.count == number)
+        validator.release()
+        for check in checks { try await check.value }
+    }
+}
+
 @Suite("ProfileStore: client identity removal and the unreferenced sweep")
 struct ClientIdentityRemovalTests {
     @Test
