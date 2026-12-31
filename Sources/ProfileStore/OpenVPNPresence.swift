@@ -29,6 +29,8 @@ public final class OpenVPNPresence: @unchecked Sendable {
     private var isHeld = false
     private var wasLost = false
     private var importFile: Int32 = -1
+    /// An import, and a deletion that began during it. The last one lets go.
+    private var importHolders = 0
 
     public init(paths: ProfileStorePaths) { self.paths = paths }
 
@@ -63,6 +65,7 @@ public final class OpenVPNPresence: @unchecked Sendable {
                 return false
             }
             importFile = found
+            importHolders = 1
             return true
         }
     }
@@ -70,6 +73,8 @@ public final class OpenVPNPresence: @unchecked Sendable {
     public func endImport() {
         lock.withLock {
             guard importFile >= 0 else { return }
+            importHolders -= 1
+            guard importHolders == 0 else { return }
             close(importFile)
             importFile = -1
         }
@@ -79,8 +84,12 @@ public final class OpenVPNPresence: @unchecked Sendable {
     /// imports: that one would write the profile back, without its keys. This
     /// copy's own import notices a deletion by itself. Nil when it did not run.
     func whileNoOtherCopyImports<Value>(_ body: () throws -> Value) rethrows -> Value? {
-        if lock.withLock({ importFile >= 0 }) { return try body() }
-        guard beginImport() else { return nil }
+        let isJoined = lock.withLock {
+            guard importFile >= 0 else { return false }
+            importHolders += 1
+            return true
+        }
+        guard isJoined || beginImport() else { return nil }
         defer { endImport() }
         return try body()
     }

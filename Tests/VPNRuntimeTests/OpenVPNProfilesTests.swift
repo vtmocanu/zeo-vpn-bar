@@ -650,6 +650,20 @@ import VPNCore
         #expect(try Data(contentsOf: rig.paths.profilesFile) == file)
     }
 
+    /// This copy's import ends while its deletion still writes: the lock stays
+    /// until the deletion is over too.
+    @Test func theLastOfAnImportAndADeletionLetsGo() throws {
+        let rig = try Rig()
+        let mine = OpenVPNPresence(paths: rig.paths), other = OpenVPNPresence(paths: rig.paths)
+        try #require(mine.beginImport())
+        let ran: Void? = mine.whileNoOtherCopyImports {
+            mine.endImport()
+            #expect(!other.beginImport())
+        }
+        #expect(ran != nil)
+        #expect(other.beginImport())
+    }
+
     /// A crash left the record of a deletion. A copy that read the profiles
     /// without the lock does not finish it over a newer list, and says so before
     /// any credential goes.
