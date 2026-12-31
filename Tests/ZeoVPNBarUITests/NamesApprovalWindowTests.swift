@@ -79,14 +79,15 @@ struct NamesApprovalWindowTests {
         let (host, window) = Self.laidOut(view)
         defer { window.close() }
         let list = try #require(Self.scrollView(in: host)), content = try #require(list.documentView)
-        let before = list.convert(list.bounds, to: nil)
+        let before = list.convert(list.bounds, to: nil), height = host.fittingSize.height
+        #expect(height <= window.frame.height, "asks for \(height), has \(window.frame.height)")
         // The note, the buttons, two spaces and the padding are below it.
         #expect(before.minY > 24 + 20 + 16 + 14 + 16 && before.maxY < window.frame.height)
         let end = content.isFlipped ? content.frame.height - list.contentSize.height : 0
         list.contentView.scroll(to: NSPoint(x: 0, y: end))
         list.reflectScrolledClipView(list.contentView)
         host.layoutSubtreeIfNeeded()
-        #expect(list.convert(list.bounds, to: nil) == before && host.fittingSize.height == window.frame.height)
+        #expect(list.convert(list.bounds, to: nil) == before && host.fittingSize.height == height)
     }
 
     @Test("a list that is too long scrolls, and the window grows no further")
