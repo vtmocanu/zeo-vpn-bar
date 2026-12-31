@@ -151,7 +151,7 @@ tasks:
 
   test:
     desc: Run the unit tests
-    # At most 32 at once, here and in test:route-slice. Unbounded, thousands of
+    # At most 32 at once, here, in test:route-slice and in test:openvpn. Unbounded, thousands of
     # tests in one process open more than 1024 descriptors for a moment, and
     # OpenConnect, which waits with select(), then loses its connection.
     cmds:
@@ -190,7 +190,7 @@ tasks:
     desc: Build with the OpenVPN switch and the route slice it needs, and run the suites that the switch changes
     cmds:
       - task: deps:openconnect
-      - Scripts/check-test-folders.py Scripts/native-swift/swift test --scratch-path .build/openvpn -Xswiftc -DZEOVPN_ROUTE_SLICE -Xswiftc -DZEOVPN_OPENVPN --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenVPNEngineTests|OpenVPNImportTests|OpenVPNChannelTests|ZeoVPNBarUITests|AppControlTests'
+      - SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-32}" Scripts/check-test-folders.py Scripts/native-swift/swift test --scratch-path .build/openvpn -Xswiftc -DZEOVPN_ROUTE_SLICE -Xswiftc -DZEOVPN_OPENVPN --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenVPNEngineTests|OpenVPNImportTests|OpenVPNChannelTests|ZeoVPNBarUITests|AppControlTests'
 
   build:live-xpc:
     desc: Build modules and tests with the live XPC lane compiled in, in the scratch path check:forged-removal uses
