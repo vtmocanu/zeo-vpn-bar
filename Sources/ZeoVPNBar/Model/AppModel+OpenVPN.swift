@@ -10,6 +10,7 @@ extension AppModel {
 
     func reloadOpenVPN() async {
         guard let openVPN = dependencies.openVPN else { return }
+        await openVPN.announce()
         var found: [ProfileID: OpenVPNProfiles.Status] = [:]
         for profile in profiles where profile.backend == .openVPN {
             found[profile.id] = try? await openVPN.status(of: profile.id)

@@ -4,7 +4,8 @@ import Foundation
 /// Tells copies of the app that run at the same time about each other, for the
 /// one step that cannot be taken back: removing keys that seem to be left over.
 ///
-/// Every copy holds a shared lock on one file for as long as it runs. Keys are
+/// Every copy holds a shared lock on one file from the moment it has read its
+/// profiles for as long as it runs. Keys are
 /// removed only under an exclusive one, so never while another copy can still
 /// save an import or a list of profiles that it read earlier. The system lets go
 /// of a lock when its program ends, however it ends. A version of Zeo without
@@ -15,20 +16,17 @@ public final class OpenVPNPresence: @unchecked Sendable {
     private var file: Int32 = -1
     private var isAnnounced = false
 
-    public init(paths: ProfileStorePaths) {
-        self.paths = paths
-        // Without the folder there is nothing to protect yet.
-        lock.withLock { _ = hold(LOCK_SH) }
-    }
+    public init(paths: ProfileStorePaths) { self.paths = paths }
 
     deinit { if file >= 0 { close(file) } }
 
-    /// Before an import. False while another copy removes keys, or when the lock
-    /// cannot be had.
-    public func announce() -> Bool {
+    /// False while another copy removes keys, or when the lock cannot be had.
+    /// Before an import it makes the folder; otherwise a missing one has nothing
+    /// to protect.
+    public func announce(makingFolder: Bool = false) -> Bool {
         lock.withLock {
             guard !isAnnounced else { return true }
-            guard (try? POSIXFile.ensureDirectory(paths.storeDirectory)) != nil else { return false }
+            if makingFolder, (try? POSIXFile.ensureDirectory(paths.storeDirectory)) == nil { return false }
             return hold(LOCK_SH)
         }
     }
