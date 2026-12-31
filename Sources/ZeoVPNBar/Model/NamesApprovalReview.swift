@@ -248,7 +248,7 @@ enum NamesApprovalText {
     static let reconnect = "Reconnect this VPN to use the names."
     static let starting = "Your approval is saved. The names are starting now."
     static let couldNotStart = "The names could not start in this connection. They start with the next one."
-    static let heldElsewhere = "The names did not start: another VPN uses them, or the DNS entry of an earlier connection is not gone yet. If another VPN is on, disconnect it. Then reconnect this one."
+    static let heldElsewhere = "The names did not start: another VPN uses them, or the DNS entry of an earlier connection is not gone yet. Disconnect the VPN that uses these names, if there is one. Then reconnect this one."
     static let needsNewApproval = "The names did not start, because this VPN needs another approval now. Choose Review… on its page when it asks."
     static let cleaningUp = "The approval is gone. The helper has not confirmed yet that the names are gone too."
     static let takeBackFailed = "The helper did not confirm that the approval is gone."
