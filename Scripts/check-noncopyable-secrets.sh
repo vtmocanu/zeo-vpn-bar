@@ -138,6 +138,12 @@ secret_containers=(
     # Private, move-only: one certificate file and its passphrase in the
     # check process, from standard input until the check ends.
     ProfileStore:ClientIdentityCheckProcess.Request
+    # Move-only: the keys of an OpenVPN file from its import until they are in
+    # the Keychain. Beside them only public settings and certificates.
+    VPNCore:ImportedOpenVPN
+    OpenVPNImport:OpenVPNFile.Parts
+    # Private: takes one key out of a closure that returns copyable values only.
+    OpenVPNImport:OpenVPNFile.Box
 )
 
 # Listed containers that store no root, each with the root member that stores
@@ -166,6 +172,9 @@ permitted_types=(
     ServerPin EngineConnectURL IPAddressLiteral OpenConnectProtocol GlobalProtectEntry
     # A left-out route: only a checked address and its length, no free text.
     IPPrefix
+    # The settings of an OpenVPN file without its keys, and what is public in
+    # its certificates.
+    OpenVPNSettings ImportedCertificate ImportedCertificateSummary
     OpenConnectAuthGroup VPNUsername VPNEndpoint RunnerFilePath GatewayAuthForm GatewayAuthFieldName
     EngineDiagnosticLine AuthFailureCode PrivilegedIPCTransportErrorCode PrivilegedIPCErrorCode
     FrameOperation HelperFailure
@@ -219,6 +228,7 @@ production_modules=(
     HelperClient
     OpenConnectEngine
     OpenConnectRunnerCore
+    OpenVPNImport
     PrivilegedIPC
     PrivilegedIPCCodec
     ProfileStore

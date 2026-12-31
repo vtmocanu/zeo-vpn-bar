@@ -232,7 +232,7 @@ public struct OpenVPNFile: ~Copyable {
             throw OpenVPNRefusals([OpenVPNRefusal(.keyDoesNotMatch, option: "key", line: sources[.key]?.line)])
         }
         return ImportedOpenVPN(
-            settings: settings, certificateName: parts.certificate?.name, certificateExpires: parts.certificate?.expires,
+            settings: settings, certificate: parts.certificate.map { ImportedCertificateSummary(name: $0.name, expires: $0.expires) },
             clientKey: parts.clientKey, clientKeyNeedsPassphrase: parts.needsPassphrase, controlKey: parts.controlKey)
     }
 

@@ -120,7 +120,7 @@ final class OpenVPNImportModel: Identifiable {
             let result = try whole.finish()
             stage = .review(OpenVPNImportDisplay(
                 result.settings,
-                certificate: ClientIdentityDetails(name: result.certificateName, expires: result.certificateExpires),
+                certificate: ClientIdentityDetails(name: result.certificate?.name, expires: result.certificate?.expires),
                 needsPassphrase: result.clientKeyNeedsPassphrase, now: app.certificateDate(), calendar: app.certificateCalendar()))
             if result.settings.clientCertificate != nil || result.settings.controlKeyKind != nil { endNote = Self.keyNote }
             imported = consume result

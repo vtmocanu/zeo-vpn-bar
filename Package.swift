@@ -15,6 +15,7 @@ let package = Package(
         .library(name: "RunnerTrust", targets: ["RunnerTrust"]),
         .library(name: "OpenConnectRunnerCore", targets: ["OpenConnectRunnerCore"]),
         .library(name: "ProfileStore", targets: ["ProfileStore"]),
+        .library(name: "OpenVPNImport", targets: ["OpenVPNImport"]),
         .library(name: "CredentialStore", targets: ["CredentialStore"]),
         .library(name: "HelperClient", targets: ["HelperClient"]),
         .library(name: "ZeoVPNHelperCore", targets: ["ZeoVPNHelperCore"]),

@@ -57,25 +57,34 @@ public struct OpenVPNRecord: Equatable, Sendable {
     }
 }
 
+/// What the user's certificate says about itself, from its public part. The
+/// name is untrusted text, to be cleaned before it is shown.
+public struct ImportedCertificateSummary: Equatable, Sendable {
+    public let name: String?
+    public let expires: Date?
+
+    public init(name: String?, expires: Date?) {
+        self.name = name
+        self.expires = expires
+    }
+}
+
 /// The result of an import: public settings, and the secrets apart from them.
 public struct ImportedOpenVPN: ~Copyable, Sendable {
     public let settings: OpenVPNSettings
-    /// What the user's certificate says about itself. The name is untrusted
-    /// text, to be cleaned before it is shown.
-    public let certificateName: String?
-    public let certificateExpires: Date?
+    /// Nil without a certificate of the user.
+    public let certificate: ImportedCertificateSummary?
     public let clientKey: SecretBytes?
     /// The private key is encrypted, so its passphrase is asked for.
     public let clientKeyNeedsPassphrase: Bool
     public let controlKey: SecretBytes?
 
     public init(
-        settings: OpenVPNSettings, certificateName: String?, certificateExpires: Date?, clientKey: consuming SecretBytes?,
+        settings: OpenVPNSettings, certificate: ImportedCertificateSummary?, clientKey: consuming SecretBytes?,
         clientKeyNeedsPassphrase: Bool, controlKey: consuming SecretBytes?
     ) {
         self.settings = settings
-        self.certificateName = certificateName
-        self.certificateExpires = certificateExpires
+        self.certificate = certificate
         self.clientKey = clientKey
         self.clientKeyNeedsPassphrase = clientKeyNeedsPassphrase
         self.controlKey = controlKey

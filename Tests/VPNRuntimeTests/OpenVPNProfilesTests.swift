@@ -69,7 +69,7 @@ import VPNCore
         settings.controlKeyKind = .tlsCrypt
         settings.digest = .sha256
         return ImportedOpenVPN(
-            settings: settings, certificateName: nil, certificateExpires: nil, clientKey: SecretBytes(copying: Array(key.utf8)),
+            settings: settings, certificate: nil, clientKey: SecretBytes(copying: Array(key.utf8)),
             clientKeyNeedsPassphrase: false, controlKey: SecretBytes(copying: Array("control".utf8)))
     }
 

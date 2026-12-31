@@ -12,7 +12,7 @@ import VPNCore
     @Test func aWholeFileGivesSettingsAndTheKeyApart() throws {
         let keys = try ImportKeys.shared.get()
         let result = try OpenVPNFile(SecretBytes(copying: Array(parts().utf8))).finish()
-        let (name, expires, isLocked) = (result.certificateName, result.certificateExpires, result.clientKeyNeedsPassphrase)
+        let (name, expires, isLocked) = (result.certificate?.name, result.certificate?.expires, result.clientKeyNeedsPassphrase)
         #expect(name == "Example client")
         #expect(try #require(expires) > .now)
         #expect(!isLocked)
