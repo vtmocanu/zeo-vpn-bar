@@ -213,7 +213,7 @@ Acceptance examples (documentation prefixes and `.test` domains):
 As built (2026-12-31); the first design had listeners for routing-socket and dynamic-store events instead.
 
 - The helper listens to no such events. While a VPN is connected, it reads that VPN's split routes and the Mac's local networks every 5 s, inside the network section, so that no takeover, release or reconnect overlaps a read. The checks pause during a transport reconnect.
-- A route whose range a new local network holds is taken out and comes back when that network is gone. Any other route that is gone or replaced ends the VPN, and so do two unreadable reads in a row. Nothing is repaired.
+- A route whose range a new local network holds is taken out and comes back when that network is gone. Any other split route of the VPN that is gone or replaced ends it, and so do two unreadable reads in a row. Nothing is repaired. The host route of a DNS server is not a split route: losing only that withdraws DNS, see the next point.
 - A VPN with DNS in place has its approval, resolver entry, guards and host routes checked again every 15 s. A failed check withdraws its DNS and keeps the VPN up.
 - The helper has no sleep or wake hook. The app has one, and it also watches whether there is a network.
 - Open: whether a change of the main network by itself re-points a protection route, as M5's acceptance asks, was not checked.
@@ -374,7 +374,7 @@ If a measurement contradicts a decision above, the lead and buddy amend the deci
 | M2 | [ ] **Several profiles at once.** Cross-lease ownership with takeover on release; protection routes for every live gateway covered by any lease, shared by reference count, with `RTM_CHANGE`; pushed excludes by subtraction; foreign-route skips | M1b | Acceptance examples 3 (routes), 4 and 5; `network-two-profiles`, `network-takeover`, `network-protection-routes` |
 | M3 | [ ] **Scoped DNS.** Resolver store, temporary values, prefix sweep, and nothing re-added after a configd restart (decision of 2026-12-28); match domains, special-domain skips, domain ownership and takeover; DNS server usability and host routes; resolver shown in details | M2 | Acceptance examples 1, 2 and 3 (domains: a name goes to the other profile at its next connect, decision of 2026-12-31); `scutil --dns` returns to baseline after disconnect and helper kill; after the production readiness criterion is met, no query for a matched name leaves the physical interface while the resolver is installed; before it, the disclosed initial-publication interval (decision log, 2026-11-25) applies. The fixed 10 s starts failure handling when readiness is missed; it neither bounds physical exposure nor guarantees a confirmed withdrawal by then, so withdrawal stays verified and guards stay installed until it is confirmed |
 | M4 | [ ] **Editable network policy.** Persistence, validation, editor section; downgrade refusal for unknown extension versions. First slice: the user can leave out reported routes, per VPN. The app has no export or import of profiles; one that comes must carry the policy, and never an approval | M3 | Include, exclude, extra domains, server override and search domains each change the applied plan as specified; round trip and bounds tests |
-| M5 | [ ] **Stays correct across change.** Network monitor; reconcile on roam, LAN renumbering, a LAN appearing under an installed route (LAN prefixes derived from assigned addresses and masks), route deletion by others and transport reconnect metadata changes; protection route re-pointing | M3 | Simulated primary change re-points protection routes and re-evaluates LAN precedence; a changed list of pushed routes on reconnect ends the attempt (decision of 2026-12-31), a change of the DNS part alone does not; a route deleted by another process ends the attempt as `routesLost`, and nothing is put back (decision of 2026-12-28); when a new LAN prefix contains an installed, more specific tunnel prefix, reconcile withdraws that tunnel route and verifies LAN route selection for an address the tunnel route captured beforehand (on the IPv4 fixture; real-interface validation stays open); when a new LAN prefix equals an installed tunnel prefix, reconcile withdraws the verified owned tunnel route, does not reinstall it while that LAN assignment stays active, and verifies the connected route and LAN selection return; if they do not, the profile shows **LAN recovery incomplete** with a suggestion to reconnect the interface, and the helper never reassigns addresses or adds interface routes (on the IPv4 fixture; real-interface validation and the reconnect suggestion's effectiveness stay open); a prefix equal to a LAN present at install time is skipped before install; manual roam and sleep results recorded |
+| M5 | [ ] **Stays correct across change.** Network monitor; reconcile on roam, LAN renumbering, a LAN appearing under an installed route (LAN prefixes derived from assigned addresses and masks), route deletion by others and transport reconnect metadata changes; protection route re-pointing | M3 | Simulated primary change re-points protection routes and re-evaluates LAN precedence; a changed list of pushed routes on reconnect ends the attempt (decision of 2026-12-31), a change of the DNS part alone does not; a complete read that proves one of the attempt's own split routes gone or replaced ends the attempt as `routesLost`, and nothing is put back, except for a route given up to a new local network; losing only the host route of a DNS server withdraws DNS and keeps the tunnel (decision of 2026-12-28); when a new LAN prefix contains an installed, more specific tunnel prefix, reconcile withdraws that tunnel route and verifies LAN route selection for an address the tunnel route captured beforehand (on the IPv4 fixture; real-interface validation stays open); when a new LAN prefix equals an installed tunnel prefix, reconcile withdraws the verified owned tunnel route, does not reinstall it while that LAN assignment stays active, and verifies the connected route and LAN selection return; if they do not, the profile shows **LAN recovery incomplete** with a suggestion to reconnect the interface, and the helper never reassigns addresses or adds interface routes (on the IPv4 fixture; real-interface validation and the reconnect suggestion's effectiveness stay open); a prefix equal to a LAN present at install time is skipped before install; manual roam and sleep results recorded |
 | M6 | [ ] **Health.** App probe and Degraded detail; rescue of a frozen VPN | M3 | Acceptance example 6 with the lane DNS harness; probe paused while connecting, reconnecting and after wake; one rescue per freeze, none while data arrives, and an end with a clear message when it does not help |
 | M7 | [ ] **Replacing an external DNS setup.** Diagnostics report foreign resolver entries, routes and a global DNS override pointing at a local forwarder that overlap a profile; a migration and rollback guide in `docs/` with neutral examples; troubleshooting entry for unprovable protection routes; the `acceptance` issue filed | M3 | A foreign supplemental resolver for a profile's domain is reported, not modified; the guide covers stopping a forwarder and resolver-rewriting scripts, verifying with `scutil --dns` and `netstat -rn`, and rolling back |
 
@@ -1034,9 +1034,18 @@ routes (M4), a local network that takes a route (M5) and a silent gateway (M6);
 see [the results](../docs/live-helper-verification.md#local-network-silent-gateway-left-out-route-and-bound-check-cases-2026-12-31).
 The two scoped-DNS fault cases (M3) passed on 2026-12-28.
 
-Built with automated tests, without a root case that has passed: the user's own
-routes, names and DNS servers, the switches for what the gateway reports (M4),
-the approval in the app, and names that start while the VPN is connected (M3).
+Passed with two real gateways, on one host, on 2026-12-29 and 2026-12-30 (see
+the pilot's results for the builds and limits): both VPNs side by side, separate
+disconnects, a name added by the user under the earlier administrator approval,
+and quitting the app while connected. The network was changed with both VPNs
+connected: Ethernet off and on, with Wi-Fi available. Both stayed up in one run
+on 2026-12-29; in another, one VPN ended by itself and left nothing behind. The
+network change in the session of 2026-12-30 passed.
+
+Built with automated tests, without a root case or a run with a real gateway
+that has passed: the user's own routes and DNS servers, the switches for what the
+gateway reports (M4), the approval in the app, and names that start while the VPN
+is connected (M3).
 
 Still to do:
 
@@ -1044,8 +1053,8 @@ Still to do:
 - M4: search domains. First a measurement: macOS may use a match domain as a
   search domain by itself.
 - With real gateways: sleep and wake, a restart of the Mac, a helper crash,
-  days of use, a left-out route, a change between two networks, and a server
-  that goes silent.
+  days of use, a left-out route, network changes other than the one above, and a
+  server that goes silent.
 - The rest of the M3 acceptance evidence.
 - M7: the guide read by a second person.
 
