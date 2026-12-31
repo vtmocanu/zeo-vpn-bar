@@ -71,10 +71,9 @@ private func parameters() throws -> EngineStartParameters {
 }
 
 private func openVPNParameters(address: String = "203.0.113.1") throws -> OpenVPNStartParameters {
-    let trust = OpenVPN.ServerTrust.authority("authority", mark: .extendedKeyUsage, name: nil)
     return try OpenVPNStartParameters(
         server: VPNEndpoint(host: "vpn.example.com", port: 1_194), transport: .udp,
-        gatewayAddress: #require(IPAddressLiteral(rawValue: address)), trustDigest: #require(OpenVPNTrustDigest(trust)))
+        gatewayAddress: #require(IPAddressLiteral(rawValue: address)), trustDigest: #require(OpenVPNTrustDigest(rawValue: OpenVPNTrustDigest.prefix + String(repeating: "0a", count: 32))))
 }
 
 @Suite("Runtime: engine lease handle", .timeLimit(.minutes(1)))

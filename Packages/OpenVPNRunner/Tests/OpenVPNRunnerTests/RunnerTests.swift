@@ -79,10 +79,13 @@ private final class Program: @unchecked Sendable {
 
     /// After this, nothing that the runner says to the helper gets through.
     func fillTheHelper() throws {
-        let bytes = [UInt8](repeating: 0, count: 1_024)
-        while send(runnerEnd, bytes, bytes.count, MSG_DONTWAIT) > 0 {}
-        while send(runnerEnd, bytes, 1, MSG_DONTWAIT) > 0 {}
+        let bytes = [UInt8](repeating: 0, count: 1_024), flags = fcntl(runnerEnd, F_GETFL)
+        // MSG_DONTWAIT does not work for sending.
+        try #require(fcntl(runnerEnd, F_SETFL, flags | O_NONBLOCK) == 0)
+        while send(runnerEnd, bytes, bytes.count, 0) > 0 {}
+        while send(runnerEnd, bytes, 1, 0) > 0 {}
         try #require(errno == EAGAIN || errno == ENOBUFS)
+        try #require(fcntl(runnerEnd, F_SETFL, flags) == 0)
     }
 
     /// The app sees the end of the channel.

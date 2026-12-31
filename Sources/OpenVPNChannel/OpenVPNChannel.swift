@@ -105,6 +105,14 @@ public enum OpenVPNChannel {
         guard count == 0 else { throw .malformed }
     }
 
+    /// Ends both directions, and every wait on this end. The system refuses to
+    /// end both at once when the other side has ended its own first, and that
+    /// side would then wait for ever.
+    public static func hangUp(_ descriptor: Int32) {
+        shutdown(descriptor, SHUT_WR)
+        shutdown(descriptor, SHUT_RD)
+    }
+
     // MARK: Bytes
 
     /// When a call gives up. Nil waits without end.
@@ -215,24 +223,41 @@ public enum OpenVPNChannel {
         guard setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
             throw errno == EINVAL ? .closed : .ioFailure(errno: errno)
         }
+        // The system heeds MSG_DONTWAIT only for receiving.
+        let flags = fcntl(descriptor, F_GETFL)
+        guard flags >= 0, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0 else { throw .ioFailure(errno: errno) }
         var done = 0
         while done < bytes.count {
-            try wait(for: POLLOUT, on: descriptor, within: limit)
+            _ = try limit.milliseconds()
             let rest = UnsafeRawBufferPointer(rebasing: bytes[done...])
-            let count = Darwin.send(descriptor, rest.baseAddress, rest.count, MSG_DONTWAIT)
+            let count = Darwin.send(descriptor, rest.baseAddress, rest.count, 0)
             if count >= 0 {
                 done += count
                 continue
             }
             let error = errno
-            if error == EINTR || error == EAGAIN || error == ENOBUFS { continue }
+            if error == EINTR { continue }
+            if error == EAGAIN || error == ENOBUFS {
+                try waitForRoom(on: descriptor, within: limit)
+                continue
+            }
             throw error == EPIPE || error == ECONNRESET ? .closed : .ioFailure(errno: error)
         }
     }
 
+    /// There is never room for a side that does not read any more, and only the
+    /// other direction tells that it has gone. Nothing may come on it here.
+    private static func waitForRoom(on descriptor: Int32, within limit: Limit) throws(OpenVPNChannelError) {
+        let found = try wait(for: POLLOUT | POLLIN, on: descriptor, within: limit)
+        if found & POLLOUT != 0 { return }
+        throw found & (POLLHUP | POLLERR) != 0 ? .closed : .malformed
+    }
+
+    /// What `poll` found.
+    @discardableResult
     private static func wait(
         for event: Int32, on descriptor: Int32, within limit: Limit
-    ) throws(OpenVPNChannelError) {
+    ) throws(OpenVPNChannelError) -> Int32 {
         while true {
             let left = try limit.milliseconds()
             var entry = pollfd(fd: descriptor, events: Int16(event), revents: 0)
@@ -241,7 +266,7 @@ public enum OpenVPNChannel {
                 guard entry.revents & Int16(POLLNVAL) == 0 else { throw .ioFailure(errno: EBADF) }
                 // The thread may have slept past the limit since then.
                 _ = try limit.milliseconds()
-                return
+                return Int32(entry.revents)
             }
             guard count == 0 || errno == EINTR else { throw .ioFailure(errno: errno) }
         }

@@ -39,7 +39,8 @@ public enum OpenVPNRunnerMain {
             case .stop:
                 try HelperLine.write(.exited(.engineExited), to: socket)
                 return 0
-            case .tunnelStart, .reconnect: return fault
+            case .tunnelStart: return fault
+            case .reconnect: return fault
             }
             let brake = Brake(channel: channel, watchers: watchers)
             brake.watchHelper(on: socket, budget: budget)
@@ -128,7 +129,7 @@ final class Brake: @unchecked Sendable {
             guard !isPulled else { return }
             isPulled = true
             // Ends a wait for the start, and the app sees the end at once.
-            shutdown(channel, SHUT_RDWR)
+            OpenVPNChannel.hangUp(channel)
             connection?.stop()
         }
     }
@@ -151,7 +152,9 @@ final class Brake: @unchecked Sendable {
                 let command = try HelperLine.read(from: socket, budget: &budget)
                 switch consume command {
                 case .stop: pull()
-                case .openVPNStart, .tunnelStart, .reconnect: pull(fault: true)
+                case .openVPNStart: pull(fault: true)
+                case .tunnelStart: pull(fault: true)
+                case .reconnect: pull(fault: true)
                 }
             } catch RunnerProtocolError.endOfStream { pull() } catch { pull(fault: true) }
         }

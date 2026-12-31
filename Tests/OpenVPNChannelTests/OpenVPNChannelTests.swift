@@ -201,6 +201,34 @@ import VPNCore
         #expect(gone == .closed)
     }
 
+    /// The start is larger than what the system holds for a side that does not
+    /// read.
+    @Test func aRunnerThatStopsReadingCannotHoldTheStart() async throws {
+        let record = try record(authority: String(repeating: Self.certificate, count: 480))
+        for leaves in [false, true] {
+            let pair = try Pair()
+            try OpenVPNChannel.greet(greeting(), on: pair.runner, until: soon)
+            async let outcome = failure {
+                try OpenVPNChannel.start(
+                    message(record), on: pair.app, expecting: greeting(), until: .now + .milliseconds(leaves ? 20_000 : 300),
+                    isCurrent: { true })
+            }
+            if leaves {
+                for _ in 0..<1_000 where pair.waiting(at: pair.runner) < 4_096 { usleep(10_000) }
+                pair.hangUp(pair.runner)
+            }
+            #expect(await outcome == (leaves ? .closed : .timedOut))
+        }
+    }
+
+    @Test func bothSidesSeeTheEndWhoeverEndsFirst() async throws {
+        let pair = try Pair()
+        shutdown(pair.app, SHUT_WR)
+        #expect(await failure { try OpenVPNChannel.waitForEnd(of: pair.runner) } == nil)
+        OpenVPNChannel.hangUp(pair.runner)
+        #expect(await failure { try OpenVPNChannel.waitForEnd(of: pair.app) } == nil)
+    }
+
     @Test func aStartThatNeedsASignInIsNotSendable() throws {
         func refused(_ record: OpenVPNRecord, client: String? = "key", control: String? = "key") -> Bool {
             do {

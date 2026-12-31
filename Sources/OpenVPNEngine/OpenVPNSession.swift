@@ -164,7 +164,9 @@ actor OpenVPNSession: EngineSession {
         switch consume outcome {
         case .found(let secret): return secret
         case .waitingForCredentialAccess: throw Failure(reason: .keychainLocked)
-        case .absent, .savedForOtherServer, .savedWithoutServer: throw Failure(reason: .importUnusable)
+        case .absent: throw Failure(reason: .importUnusable)
+        case .savedForOtherServer: throw Failure(reason: .importUnusable)
+        case .savedWithoutServer: throw Failure(reason: .importUnusable)
         }
     }
 

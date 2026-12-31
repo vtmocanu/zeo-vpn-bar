@@ -31,7 +31,7 @@ final class RunnerChannel: @unchecked Sendable {
         lock.withLock {
             guard !isOver else { return }
             isOver = true
-            shutdown(descriptor, SHUT_RDWR)
+            OpenVPNChannel.hangUp(descriptor)
         }
     }
 
