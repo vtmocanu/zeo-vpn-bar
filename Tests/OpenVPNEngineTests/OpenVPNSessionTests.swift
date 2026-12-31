@@ -407,7 +407,8 @@ struct OpenVPNSessionTests {
 
         // Neither the profile's files nor what the page can show has any of it.
         var places = String(describing: world.heard.kinds)
-        for case let file as URL in try #require(FileManager.default.enumerator(at: world.folder, includingPropertiesForKeys: nil)) {
+        let files = try #require(FileManager.default.enumerator(at: world.folder, includingPropertiesForKeys: nil)?.allObjects as? [URL])
+        for file in files {
             places += (try? String(contentsOf: file, encoding: .utf8)) ?? ""
         }
         #expect(places.contains("user.a") && places.contains("Which colour?"))

@@ -85,7 +85,7 @@ struct PromptCursorTests {
         }
         let showing = Showing()
         let view = CursorWindow(Switched(showing: showing) {
-            PopoverPromptView(name: "Profile A", slots: slots, explanations: [:], serverChanged: false, remembered: [],
+            PopoverPromptView(name: "Profile A", slots: slots, explanations: [:], changeWarning: nil, remembered: [],
                               session: session, promptKey: key, submit: { _, _ in }, cancel: {}, back: {})
                 .frame(width: PopoverContentView.width)
         })

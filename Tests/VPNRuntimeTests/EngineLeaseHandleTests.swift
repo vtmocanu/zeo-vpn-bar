@@ -168,7 +168,7 @@ struct EngineLeaseHandleTests {
         _ = await next.stop()
         #expect(first != second && next.leaseID == handle.leaseID && next.profileID == handle.profileID)
         #expect(service.calls.map(\.attemptID) == [first, second, first, first, second])
-        #expect(service.calls.allSatisfy(\.capabilityMatches))
+        #expect(service.calls.allSatisfy { $0.capabilityMatches })
         // The runtime holds the first handle, and releases the lease with it.
         _ = handle.revoke()
         guard case .leaseReleased = await next.status() else { Issue.record("the next handle outlived the lease"); return }

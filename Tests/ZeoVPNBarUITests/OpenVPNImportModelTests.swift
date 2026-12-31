@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import OpenVPNImport
+import PrivilegedIPC
 @testable import ProfileStore
 import SwiftUI
 import Testing
@@ -12,7 +13,7 @@ import VPNRuntime
 @Suite("OpenVPN import window", .timeLimit(.minutes(1)))
 @MainActor
 struct OpenVPNImportModelTests {
-    private static let fingerprint = Array(repeating: "AB", count: 32).joined(separator: ":")
+    private nonisolated static let fingerprint = Array(repeating: "AB", count: 32).joined(separator: ":")
 
     private static let staticKey: String = {
         let label = "OpenVPN Static key V1"
@@ -430,7 +431,7 @@ struct OpenVPNImportModelTests {
         #expect(delivery.questions == 0 && delivery.presented == 0)
     }
 
-    private static let authority = "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n"
+    private nonisolated static let authority = "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n"
 
     @Test("the approval of names says when the rules accept any server of an authority, and when they are not those of the file now", arguments: [
         (OpenVPN.ServerTrust.authority(authority, mark: .extendedKeyUsage, name: nil), NamesApprovalReview.RulesNote?.some(.anyServer)),
@@ -465,7 +466,7 @@ struct OpenVPNImportModelTests {
     private struct OneProposal: NamesApprovalService {
         let proposal: NamesProposal
         func read(for profileID: ProfileID) async throws(NamesApprovalUnavailable) -> NamesApprovalReading { .init(waiting: proposal) }
-        func approve(_ proposal: NamesProposal, for profileID: ProfileID, attempt: AttemptID?, through coordinator: RuntimeCoordinator) async -> NamesApprovalAnswer { .notCurrent }
+        func approve(_ proposal: NamesProposal, for profileID: ProfileID, attempt: AttemptID?, answer: NamesAnswerID, through coordinator: RuntimeCoordinator) async -> NamesApprovalAnswer { .notCurrent }
         func takeBack(for profileID: ProfileID) async -> NamesTakeBackAnswer { .done }
     }
 

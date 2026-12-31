@@ -328,10 +328,14 @@ public struct EngineStartOpenVPNRequest: ~Copyable, Sendable {
         guard gatewayAddress.family == .ipv4 else { throw EngineRequestError.unsupportedGateway }
         // No server sends this client on to another one.
         guard gateways?.covers(server, .openVPNTrust(trustDigest)) != false else { throw EngineRequestError.invalidGateways }
+        // All that can throw comes before the first member is set.
         let excludedRoutes = try EngineStartRequest.validateExcludedRoutes(excludedRoutes)
-        self.includedRoutes = try EngineStartRequest.validateIncludedRoutes(includedRoutes, excludedRoutes: excludedRoutes)
-        self.extraDomains = try EngineStartRequest.validateExtraDomains(extraDomains)
-        self.dnsServers = try EngineStartRequest.validateDNSServers(dnsServers)
+        let includedRoutes = try EngineStartRequest.validateIncludedRoutes(includedRoutes, excludedRoutes: excludedRoutes)
+        let extraDomains = try EngineStartRequest.validateExtraDomains(extraDomains)
+        let dnsServers = try EngineStartRequest.validateDNSServers(dnsServers)
+        self.includedRoutes = includedRoutes
+        self.extraDomains = extraDomains
+        self.dnsServers = dnsServers
         self.profileID = profileID
         self.leaseID = leaseID
         self.capability = capability

@@ -69,7 +69,7 @@ struct DNSApprovalTests {
         #expect(forKey.extraDomains(for: byKey) == [] && forKey.extraDomains(for: byRules) == nil)
         #expect(forRules.extraDomains(for: byRules) == [] && forRules.extraDomains(for: byKey) == nil && forRules.extraDomains(for: others) == nil)
         #expect(DNSApproval.parse(try forRules.encoded(), uid: 501, profileID: profile) == forRules)
-        #expect(DNSApproval.Yes(byRules, gateways: try listed(.pin(pin)), approvedAt: now) == nil && DNSApproval.Yes(byKey, gateways: try listed(rules("0a")), approvedAt: now) == nil)
+        #expect(try DNSApproval.Yes(byRules, gateways: listed(.pin(pin)), approvedAt: now) == nil && DNSApproval.Yes(byKey, gateways: listed(rules("0a")), approvedAt: now) == nil)
         // A new file with other rules: the earlier yes ends at the next start.
         #expect(try forRules.narrowed(to: listed(rules("0b"))).yeses.isEmpty && forRules.narrowed(to: listed(rules("0a"))) == forRules)
         #expect(byKey.canonicalBytes != byRules.canonicalBytes && byRules.canonicalBytes != others.canonicalBytes)
