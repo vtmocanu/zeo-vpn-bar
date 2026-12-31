@@ -94,9 +94,9 @@ actor OpenVPNProof {
     private var latest: ProfileID
     /// The helper connection that the other VPN came up on.
     private var connectionOfOther: HelperConnectionNumber?
-    /// The start with a socket has worked, so one with a pipe differs from it
-    /// only in the descriptor.
-    private var hasConnected = false
+    /// The helper connection on which the start with a socket has worked. One
+    /// with a pipe on the same connection differs only in the descriptor.
+    private var connectionOfSocket: HelperConnectionNumber?
 
     init(folder: URL) async throws {
         let base = folder.appending(path: "store-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -200,7 +200,7 @@ actor OpenVPNProof {
         latest = openVPN
         service.reset()
         let answer = await connect(openVPN)
-        if answer.result == "connected" { hasConnected = true }
+        connectionOfSocket = answer.result == "connected" ? client.helperConnection : nil
         guard case .failed(.helperTooOld) = await coordinator.state(of: openVPN) else { return answer }
         let version = await client.selectedProtocolVersion
         return Answer(
@@ -212,11 +212,14 @@ actor OpenVPNProof {
     /// gives no reason of its own for a wrong descriptor, so the start that
     /// worked before is what shows it.
     private func connectWithPipe() async -> Answer {
-        guard hasConnected else { return .blocked("no start with a socket has worked before") }
+        guard let connectionOfSocket, client.helperConnection == connectionOfSocket else {
+            return .blocked("no start with a socket has worked on this connection")
+        }
         latest = openVPN
         service.reset(sendingPipe: true)
         let answer = await connect(openVPN)
         guard case .failed = await coordinator.state(of: openVPN), case .refused(let failure) = service.lastStart else { return answer }
+        guard client.helperConnection == connectionOfSocket else { return .blocked("the helper connection changed meanwhile") }
         return Answer(result: "refused", by: failure == .protocolError(.invalidArgument) ? "descriptor" : "\(failure)")
     }
 
@@ -252,7 +255,7 @@ actor OpenVPNProof {
     }
 
     /// Until `isDone`, or the limit is over.
-    private func wait<Value>(until isDone: (Value) -> Bool, of value: () async -> Value) async {
+    private func wait<Value: Sendable>(until isDone: (Value) -> Bool, of value: () async -> Value) async {
         let end = ContinuousClock.now + Self.limit
         while !isDone(await value()), ContinuousClock.now < end { try? await Task.sleep(for: .milliseconds(100)) }
     }
