@@ -126,7 +126,15 @@ final class PageRelay: @unchecked Sendable {
     /// Ends it, and returns when its sockets are closed and its folder is gone.
     func finish() async -> End {
         stop()
-        return await withCheckedContinuation { continuation in
+        return await whenOver()
+    }
+
+    /// How many wait in ``whenOver()``, for tests.
+    var waiting: Int { lock.withLock { whenEnded.count } }
+
+    /// Returns when it has ended by itself or was told to.
+    func whenOver() async -> End {
+        await withCheckedContinuation { continuation in
             let known = lock.withLock {
                 if ended == nil { whenEnded.append(continuation) }
                 return ended
@@ -184,11 +192,14 @@ final class PageRelay: @unchecked Sendable {
         guard app >= 0, getsockopt(app, SOL_LOCAL, LOCAL_PEERPID, &peer, &length) == 0, peer == getpid(),
               Self.prepare(app), Self.ignoreBrokenPipe(app), Self.ignoreBrokenPipe(server)
         else { return .failed }
-        let decided = lock.withLock {
+        let decided = lock.withLock { () -> [@Sendable (Bool) -> Void]? in
+            // Told to end in the meantime: nobody may hear a yes after that.
+            guard waker >= 0 else { return nil }
             admission = true
             defer { whenDecided = [] }
             return whenDecided
         }
+        guard let decided else { return .stopped }
         for answer in decided { answer(true) }
         return nil
     }

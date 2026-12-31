@@ -27,6 +27,13 @@ struct PageRelayTests {
         }
     }
 
+    final class Count: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        var value: Int { lock.withLock { count } }
+        func add() { lock.withLock { count += 1 } }
+    }
+
     /// A folder for the relay's own. Its name has two characters, because the path
     /// of a socket has room for 103.
     struct Place {
@@ -280,11 +287,29 @@ struct PageRelayTests {
         defer { relay.stop() }
         #expect(try place.names.count == 1)
         // Everybody who asks before the end is answered.
-        let answers = AsyncStream.makeStream(of: Bool.self)
-        for _ in 0..<2 { relay.whenAdmitted { answers.continuation.yield($0) } }
-        async let first = relay.finish()
-        async let second = relay.finish()
-        #expect(await [first, second] == [.stopped, .stopped])
+        let answers = AsyncStream.makeStream(of: Bool.self), answered = Count()
+        for _ in 0..<2 {
+            relay.whenAdmitted {
+                answers.continuation.yield($0)
+                answered.add()
+            }
+        }
+        let ends = AsyncStream.makeStream(of: PageRelay.End.self), count = Count()
+        for _ in 0..<2 {
+            Task {
+                ends.continuation.yield(await relay.whenOver())
+                count.add()
+            }
+        }
+        // Both wait before it is told to end. The limits keep a lost one from
+        // holding up the test.
+        try #require(try await Self.wait { relay.waiting == 2 })
+        relay.stop()
+        try #require(try await Self.wait { count.value == 2 })
+        var seen: [PageRelay.End] = []
+        for await end in ends.stream.prefix(2) { seen.append(end) }
+        #expect(seen == [.stopped, .stopped])
+        try #require(try await Self.wait { answered.value == 2 })
         var heard: [Bool] = []
         for await answer in answers.stream.prefix(2) { heard.append(answer) }
         #expect(heard == [false, false])
