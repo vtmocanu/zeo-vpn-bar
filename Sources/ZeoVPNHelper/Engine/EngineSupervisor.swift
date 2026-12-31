@@ -616,6 +616,10 @@ final class EngineSupervisor: @unchecked Sendable {
     /// Whether the helper could end without losing work of an engine: none
     /// runs, is torn down or waits for its cleanup. An engine that has exited
     /// stays in `engines` until its lease is removed, and does not count.
+    ///
+    /// An engine of an earlier helper that is never cleared keeps this at
+    /// false for good. That is intended: an old helper that runs on is safer
+    /// than one that ends with something left over.
     var isIdle: Bool {
         lock.withLock {
             guard recovering.isEmpty, engines.values.allSatisfy(\.isExited), routeSliceEngines.isEmpty,

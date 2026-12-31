@@ -299,6 +299,9 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
     /// one does not read from the journal. For a caller that lets no request in
     /// meanwhile.
     ///
+    /// A lease without owner and engine does not count: it is in the journal,
+    /// the next helper reads it from there, and nobody loses a connection.
+    ///
     /// The supervisor is asked first: once every engine has exited, none can
     /// still get a journal record.
     func hasNothingToLose() -> Bool {

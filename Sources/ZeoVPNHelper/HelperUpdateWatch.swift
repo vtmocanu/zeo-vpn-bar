@@ -27,10 +27,15 @@ struct HelperUpdateWatch: Sendable {
 
     /// Every connection that `coordinator` serves must count its requests in
     /// ``gate``.
+    ///
+    /// The end is `_exit`, not `exit`: that would first run the exit handlers
+    /// of all libraries while other threads still run and the gate is locked.
+    /// If one of them blocked, every request would wait for good. macOS sees
+    /// the same status 0.
     func makeExit(
         check: ReplacementBundleCheck, coordinator: LeaseCoordinator,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
-        end: @escaping @Sendable () -> Void = { exit(0) }
+        end: @escaping @Sendable () -> Void = { _exit(0) }
     ) -> ReplacedHelperExit {
         ReplacedHelperExit(executable: executable, gate: gate, environment: .init(
             now: now, isComplete: { check.isComplete() }, hasNothingToLose: { coordinator.hasNothingToLose() }, end: end
