@@ -188,7 +188,8 @@ final class EngineSupervisor: @unchecked Sendable {
                                                       requestedReconnects: engine.requestedReconnects),
                       let withReport = try? EngineStatusResult(engineState: status.engineState, interfaceName: status.interfaceName,
                                                                metadata: status.metadata, exitReason: status.exitReason,
-                                                               diagnostics: status.diagnostics, network: report)
+                                                               diagnostics: status.diagnostics,
+                                                               diagnosticsAppended: status.diagnosticsAppended, network: report)
                 else { return .success(status) }
                 return .success(withReport)
             }

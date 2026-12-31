@@ -52,6 +52,8 @@ final class SupervisedEngine: @unchecked Sendable {
     private var metadata: EngineNetworkMetadata?
     private var applied: (ipv4: IPAddressLiteral?, ipv6: IPAddressLiteral?)?
     private var diagnostics: [EngineDiagnosticLine] = []
+    /// Every line of this attempt, up to the wire's highest count.
+    private var diagnosticsAppended: UInt64 = 0
     /// Fixed at creation from the starting session's negotiated mode.
     let routeSlice: Bool
     /// The start request's endpoint and the one pin the runner accepts:
@@ -255,7 +257,8 @@ final class SupervisedEngine: @unchecked Sendable {
                 interfaceName: interface?.name,
                 metadata: state == .starting ? nil : metadata,
                 exitReason: reason,
-                diagnostics: diagnostics
+                diagnostics: diagnostics,
+                diagnosticsAppended: diagnosticsAppended
             )
         }
     }
@@ -481,6 +484,7 @@ final class SupervisedEngine: @unchecked Sendable {
     func appendDiagnostic(_ line: EngineDiagnosticLine) {
         lock.withLock {
             diagnostics.append(line)
+            diagnosticsAppended = min(diagnosticsAppended + 1, EngineWireLimits.diagnosticsMaximumCount)
             if diagnostics.count > EngineRunnerProtocolContract.diagnosticRetainedLines {
                 diagnostics.removeFirst(diagnostics.count - EngineRunnerProtocolContract.diagnosticRetainedLines)
             }

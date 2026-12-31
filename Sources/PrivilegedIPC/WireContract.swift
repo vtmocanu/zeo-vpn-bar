@@ -17,7 +17,8 @@ public enum PrivilegedIPCWireContract {
     /// `leftOutRoutes` (M4), and from 0x7F08 when it gained the skips of a
     /// local network that came later (M5), `engine.reconnect` (M6) and the
     /// routes the user adds (`includedRoutes`, `addedRoutes`; M4). 0x7F09
-    /// was M5 alone and is in no installed build. Mismatched slice builds so
+    /// was M5 alone and is in no installed build. The next number also covers
+    /// `diagnosticsAppended` in `engine.status`. Mismatched slice builds so
     /// refuse at negotiation instead of at a status decode. Only the current value is
     /// offered, so an app and helper from different slice builds negotiate
     /// v2. The helper then serves an ordinary v2 session (no `network`, a
@@ -142,12 +143,13 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
     }
 
     /// The success keys on a session negotiated at `protocolVersion`: a
-    /// route-slice session's `engine.status` adds `network`.
+    /// route-slice session's `engine.status` adds `network` and
+    /// `diagnosticsAppended`.
     public func successResultKeys(protocolVersion: UInt16) -> [String]? {
         guard self == .engineStatus, PrivilegedIPCWireContract.isRouteSlice(protocolVersion), let keys = successResultKeys else {
             return successResultKeys
         }
-        return (keys + ["network"]).sorted()
+        return (keys + ["diagnosticsAppended", "network"]).sorted()
     }
 
     public var successResultKeys: [String]? {

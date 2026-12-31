@@ -145,6 +145,16 @@ struct TunnelStatusTests {
         await service.setStatus(try EngineStatusResult(engineState: .up, interfaceName: .init(rawValue: "utun256"), metadata: metadata, exitReason: nil, diagnostics: lines))
         #expect(await eventually { world.recorder.kinds.contains { if case .diagnosticsUpdated(let d) = $0 { d.lines == lines && d.helperWindow == lines } else { false } } })
         #expect(world.recorder.kinds.allSatisfy { if case .diagnosticsUpdated(let d) = $0 { d.lines.count <= 16 } else { true } })
+        // The count alone is news; at its highest value it is no count.
+        for (sent, seen) in [(20, 20), (21, 21), (EngineWireLimits.diagnosticsMaximumCount, nil)] as [(UInt64, UInt64?)] {
+            await service.setStatus(try EngineStatusResult(engineState: .up, interfaceName: .init(rawValue: "utun256"), metadata: metadata,
+                                                           exitReason: nil, diagnostics: lines, diagnosticsAppended: sent))
+            #expect(await eventually {
+                if case .diagnosticsUpdated(let d)? = world.recorder.kinds.last(where: { if case .diagnosticsUpdated = $0 { true } else { false } }) {
+                    d.helperAppended == seen && d.helperWindow == lines
+                } else { false }
+            })
+        }
         try await world.close()
     }
 }

@@ -69,6 +69,31 @@ private func outcome(_ answer: EngineServiceAnswer<EngineReconnectResult>) -> En
     if case .success(let result) = answer { result } else { nil }
 }
 
+@Suite("Route slice: the count of diagnostic lines")
+struct RouteSliceDiagnosticsCountTests {
+    @Test("the count goes on where the window stops, stays after the exit, and is there whenever a status is")
+    func counted() async throws {
+        let clock = TestClock()
+        let fixture = try EngineFixture(configure: { $0.now = { clock.now } })
+        try fixture.harness.routes.add(defaultRoute)
+        let (lease, runner) = try await startSlice(fixture, metadata: try routedMetadata())
+        let before = try #require(sliceStatus(fixture, lease))
+        #expect(before.network != nil)
+        let start = try #require(before.diagnosticsAppended)
+        for line in 1...20 {
+            clock.advance(by: .seconds(1))
+            // The same text each time: only the count tells the lines apart.
+            runner.push(.diagnostic(EngineDiagnosticLine(rawValue: "again")!))
+            #expect(await eventually { sliceStatus(fixture, lease)?.diagnosticsAppended == start + UInt64(line) })
+        }
+        #expect(sliceStatus(fixture, lease)?.diagnostics.count == 16)
+        _ = fixture.stop(lease, profileA, attempt(1))
+        #expect(await eventually { sliceStatus(fixture, lease)?.engineState == .exited })
+        let after = try #require(sliceStatus(fixture, lease))
+        #expect(try #require(after.diagnosticsAppended) >= start + 20)
+    }
+}
+
 @Suite("Route slice: a new connection for a frozen tunnel")
 struct RouteSliceReconnectRequestTests {
     @Test("an engine that is up is told once; again only after a while, and only with its own attempt and capability")
