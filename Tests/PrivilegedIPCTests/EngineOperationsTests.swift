@@ -104,7 +104,7 @@ func excludedRoutes() throws {
 func gateways() throws {
     let alone = try startRequest()
     let own = try #require(alone.connectURL.endpoint), key = alone.serverPin
-    #expect(alone.gateways == ProfileGateways(endpoints: [own], keys: [key]))
+    #expect(alone.gateways == nil)
     let backup = try VPNEndpoint(host: "backup.example.com", port: 8443), otherKey = try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "B", count: 42) + "A="))
     let all = try #require(ProfileGateways(endpoints: [backup, own], keys: [otherKey, key]))
     #expect(try startRequest(gateways: all).gateways == all)

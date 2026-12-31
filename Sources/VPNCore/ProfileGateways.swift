@@ -4,7 +4,8 @@ public struct ProfileGateways: Equatable, Sendable {
     public static let maximumEndpoints = 16
     public static let maximumKeys = 4
     /// Of all host names together, so that the largest start request still
-    /// fits its frame. A profile above it is asked for each server alone.
+    /// fits its frame. A profile above it has no list: each server is asked
+    /// for alone, and no approval is shortened.
     public static let maximumHostBytes = 1_280
 
     public let endpoints: [VPNEndpoint]

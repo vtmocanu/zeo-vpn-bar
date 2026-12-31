@@ -153,7 +153,9 @@ public struct EngineStartRequest: ~Copyable, Sendable {
     public let dnsServers: [IPAddressLiteral]
     /// What the profile lists at this moment. The user's approval of names
     /// is for all of them. This connection is one of them, or on another port
-    /// of a listed host, with a listed key. Nil only when the connect URL names no server that a profile could have.
+    /// of a listed host, with a listed key. Nil when the list was not given,
+    /// also because it is over the bounds: an approval is then for this
+    /// connection's server and key alone.
     public let gateways: ProfileGateways?
     private let capability: LeaseCapability
     private let cookie: SecretBytes
@@ -242,13 +244,12 @@ public struct EngineStartRequest: ~Copyable, Sendable {
         do { return try NetworkPolicy.validatedServers(servers) } catch { throw EngineRequestError.invalidDNSServers }
     }
 
-    /// The connection's own server and key alone when the profile's are not
-    /// given; otherwise the profile's must admit them. Throws
+    /// Nil stays nil: the profile's list is not known, which is not a list of
+    /// this connection alone. A given one must admit the connection. Throws
     /// ``EngineRequestError/invalidGateways``.
     package static func validateGateways(_ gateways: ProfileGateways?, connectURL: EngineConnectURL, serverPin: ServerPin) throws -> ProfileGateways? {
-        let endpoint = connectURL.endpoint
-        guard let gateways else { return endpoint.flatMap { ProfileGateways(endpoints: [$0], keys: [serverPin]) } }
-        guard let endpoint, gateways.admits(endpoint, serverPin) else { throw EngineRequestError.invalidGateways }
+        guard let gateways else { return nil }
+        guard let endpoint = connectURL.endpoint, gateways.admits(endpoint, serverPin) else { throw EngineRequestError.invalidGateways }
         return gateways
     }
 

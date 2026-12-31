@@ -215,12 +215,9 @@ struct EngineRequestEncodeTests {
                                   dnsServers: servers)))
     }
 
-    /// The connection's own server and key: what a request without a profile's list says.
-    private static let ownGateway = #"{"endpoints":[{"host":"vpn.example.com","port":443}],"keys":[""# + pinString + #""]}"#
-
     @Test("the servers and keys of the profile arrive as sent; a list without this connection's own is refused")
     func gateways() throws {
-        let frame = try sliceFrame([]), own = "\"gateways\":" + Self.ownGateway
+        let frame = try sliceFrame([]), own = "\"gateways\":null"
         func read(_ value: String) -> Result<Ranges, CodecSemanticError> { decodedStart(frame.replacingOccurrences(of: own, with: "\"gateways\":" + value)) }
         let second = #"{"host":"backup.example.com","port":8443}"#, first = #"{"host":"vpn.example.com","port":443}"#
         let key = "\"\(pinString)\""
@@ -256,7 +253,7 @@ struct EngineRequestEncodeTests {
         for (routes, list) in [([], ""), (["198.51.100.0/24", "192.0.2.0/24"], #""192.0.2.0/24","198.51.100.0/24""#)] {
             let frame = try sliceFrame(routes)
             #expect(frame == """
-            {"operation":"engine.start","payload":{"attemptID":"\(attemptString)","capability":"\(capabilityText)","certificatePassphrase":null,"connectURL":"https://vpn.example.com/gateway","cookie":"sentinel-cookie-7f3a","dnsServers":[],"excludedRoutes":[\(list)],"extraDomains":[],"gatewayAddress":"203.0.113.1","gateways":\(Self.ownGateway),"includedRoutes":[],"leaseID":"\(leaseString)","pkcs12Chunks":null,"profileID":"\(profileString)","protocol":"globalProtect","serverPin":"\(pinString)"},"protocolVersion":\(Self.slice),"requestID":"\(requestIDString)","wireEnvelopeVersion":1}
+            {"operation":"engine.start","payload":{"attemptID":"\(attemptString)","capability":"\(capabilityText)","certificatePassphrase":null,"connectURL":"https://vpn.example.com/gateway","cookie":"sentinel-cookie-7f3a","dnsServers":[],"excludedRoutes":[\(list)],"extraDomains":[],"gatewayAddress":"203.0.113.1","gateways":null,"includedRoutes":[],"leaseID":"\(leaseString)","pkcs12Chunks":null,"profileID":"\(profileString)","protocol":"globalProtect","serverPin":"\(pinString)"},"protocolVersion":\(Self.slice),"requestID":"\(requestIDString)","wireEnvelopeVersion":1}
             """)
             #expect(decoded(frame) == .success(routes.sorted()))
         }

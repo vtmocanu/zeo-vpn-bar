@@ -106,10 +106,10 @@ final class EngineSupervisor: @unchecked Sendable {
         }
         // Read before the handoff consumes the request.
         var dnsSubject: SupervisedEngine.DNSSubject?
-        if let endpoint = request.connectURL.endpoint, let gateways = request.gateways,
+        if let endpoint = request.connectURL.endpoint,
            let alone = ProfileGateways(endpoints: [endpoint], keys: [request.serverPin]) {
-            let isListed = gateways.covers(endpoint, request.serverPin)
-            dnsSubject = .init(endpoint: endpoint, pin: request.serverPin, gateways: isListed ? gateways : alone, isUnlisted: !isListed)
+            let listed = request.gateways.flatMap { $0.covers(endpoint, request.serverPin) ? $0 : nil }
+            dnsSubject = .init(endpoint: endpoint, pin: request.serverPin, gateways: listed ?? alone, isUnlisted: listed == nil)
         }
         #if ZEOVPN_ROUTE_SLICE
         let listed = routeSlice ? request.gateways : nil
@@ -175,8 +175,13 @@ final class EngineSupervisor: @unchecked Sendable {
         #if ZEOVPN_ROUTE_SLICE
         // Only an admitted start says what the profile lists now, and before
         // the engine runs: no DNS starts on an approval that is not shortened.
-        if let listed, let uid = connection.uid {
-            engine.recordApprovals(areNarrowed: decisions.withLock { ledger.narrowDNSApproval(uid: uid, profileID: profileID, to: listed) })
+        // Without its list nothing is known to be gone from the profile.
+        if let listed {
+            if let uid = connection.uid {
+                engine.recordApprovals(areNarrowed: decisions.withLock { ledger.narrowDNSApproval(uid: uid, profileID: profileID, to: listed) })
+            }
+        } else {
+            engine.recordApprovals(areNarrowed: true)
         }
         #endif
         environment.scheduler.run { [self] in run(engine) }
