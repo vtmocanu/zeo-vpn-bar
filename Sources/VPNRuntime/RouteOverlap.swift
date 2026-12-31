@@ -146,14 +146,15 @@ public struct RouteOverlap: Equatable, Sendable {
 
     /// The routes the helper installs for these includes, in its own order of
     /// steps. When its list of skips was cut, some of them may not be there.
-    static func routes(_ metadata: EngineNetworkMetadata, excludes: [IPPrefix], skipped: [EngineNetworkReport.Skipped]) -> [AddressBlock] {
+    static func routes(_ metadata: EngineNetworkMetadata, added: [IPPrefix] = [], excludes: [IPPrefix],
+                       skipped: [EngineNetworkReport.Skipped]) -> [AddressBlock] {
         let skips = Set(skipped.map { AddressBlock($0.prefix) })
         // `0.0.0.0/32`, which the helper ignores as an exclude, lies in a
         // special range anyway.
         let removed = AddressRange.joined((specialPrefixes + excludes).map { AddressBlock($0).range })
         var seen: Set<AddressBlock> = []
         var routes: [AddressBlock] = []
-        for include in (metadata.ipv4SplitInclude + metadata.ipv6SplitInclude).map(AddressBlock.init) where !skips.contains(include) {
+        for include in (metadata.ipv4SplitInclude + metadata.ipv6SplitInclude + added).map(AddressBlock.init) where !skips.contains(include) {
             for piece in include.range.subtracting(removed).flatMap(\.blocks) where !skips.contains(piece) && seen.insert(piece).inserted {
                 routes.append(piece)
             }
@@ -181,7 +182,7 @@ public struct RouteOverlap: Equatable, Sendable {
             // What the user leaves out of this VPN, the helper cuts out like the
             // gateway's excludes, so it is not asked for either.
             let excludes = vpn.metadata.ipv4SplitExclude + vpn.metadata.ipv6SplitExclude + report.leftOutRoutes
-            routes = RouteOverlap.routes(vpn.metadata, excludes: excludes, skipped: report.skipped)
+            routes = RouteOverlap.routes(vpn.metadata, added: report.addedRoutes, excludes: excludes, skipped: report.skipped)
             skips = report.skipped.filter { $0.reason == .ownedByOtherProfile }
             asked = AddressRange.joined((routes + skips.map { AddressBlock($0.prefix) }).map(\.range))
             isComplete = report.skippedOverflow == 0

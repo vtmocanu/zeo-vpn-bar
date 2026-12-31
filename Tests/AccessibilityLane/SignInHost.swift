@@ -37,8 +37,10 @@ func endWithParent(owning folder: RehearsalFolder) throws -> any DispatchSourceP
 }
 
 /// Asks for two secrets, says how long the ones it gets are, and then fails: it
-/// reaches no network.
+/// reaches no network. With `asksItself` they are a server's question, which
+/// also has a list to choose from.
 private struct SignInEngine: EngineAdapter {
+    let asksItself: Bool
     static let slots: [CredentialSlotDescriptor] = {
         do {
             guard let first = CredentialSlotID(rawValue: "check.first"), let second = CredentialSlotID(rawValue: "check.second") else { return [] }
@@ -46,20 +48,35 @@ private struct SignInEngine: EngineAdapter {
                     try CredentialSlotDescriptor(id: second, kind: .passphrase, persistencePolicy: .forbidden, label: SignInCheck.fields[1])]
         } catch { return [] }
     }()
+    static let answers = ["first", "second"].compactMap(GatewayAuthFieldName.init(rawValue:))
     let backend = VPNBackend.openConnect
-    func credentialSlots(for profile: VPNProfile) -> [CredentialSlotDescriptor] { Self.slots }
+    func credentialSlots(for profile: VPNProfile) -> [CredentialSlotDescriptor] { asksItself ? [] : Self.slots }
     func readiness(for profile: VPNProfile) -> EngineProfileReadiness { .ready }
-    func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession { Session(attemptID) }
+    func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession { Session(attemptID, asksItself) }
 
     private final class Session: EngineSession, Sendable {
         let events: AsyncStream<EngineEvent>
         private let continuation: AsyncStream<EngineEvent>.Continuation
         private let attemptID: AttemptID
-        init(_ attemptID: AttemptID) {
+        private let asksItself: Bool
+        init(_ attemptID: AttemptID, _ asksItself: Bool) {
+            self.asksItself = asksItself
             self.attemptID = attemptID
             (events, continuation) = AsyncStream.makeStream()
         }
+        private static func question() throws -> GatewayAuthForm? {
+            guard let prompt = ChallengePromptID(rawValue: 1), let id = GatewayFormID(rawValue: GatewayAuthForm.challengeFormID),
+                  let list = GatewayAuthFieldName(rawValue: "method") else { return nil }
+            let secrets = try zip(SignInEngine.answers, SignInCheck.fields).map { try GatewayAuthForm.Field(name: $0, label: $1, kind: .password) }
+            let options = try SignInCheck.methods.enumerated().map { try GatewayAuthForm.Option(index: UInt8($0), label: $1) }
+            return try GatewayAuthForm(promptID: prompt, formID: id, message: "Enter both answers", banner: nil, errorText: nil,
+                                       fields: [GatewayAuthForm.Field(name: list, label: SignInCheck.list, kind: .select(options))] + secrets)
+        }
         func start(credentials: borrowing AttemptCredentials) async {
+            if asksItself {
+                if let form = try? Self.question() { continuation.yield(EngineEvent(attemptID: attemptID, kind: .authenticationChallenge(form))) }
+                return
+            }
             for (index, slot) in SignInEngine.slots.enumerated() {
                 signInEvent(index == 0 ? "engine-first-length" : "engine-second-length", credentials.withSecret(slot.id) { $0.count } ?? -1)
             }
@@ -67,8 +84,12 @@ private struct SignInEngine: EngineAdapter {
             continuation.yield(EngineEvent(attemptID: attemptID, kind: .failed(.gatewayUnreachable)))
         }
         func submitChallengeResponse(_ response: consuming ChallengeResponse) async -> ChallengeDelivery {
-            _ = consume response
-            return .stalePrompt
+            for (index, name) in SignInEngine.answers.enumerated() {
+                signInEvent(index == 0 ? "engine-first-length" : "engine-second-length", response.withText(for: name) { $0.count } ?? -1)
+            }
+            signInEvent("engine-started")
+            continuation.yield(EngineEvent(attemptID: attemptID, kind: .failed(.gatewayUnreachable)))
+            return .accepted
         }
         func cancelChallenge(promptID: ChallengePromptID) async {}
         func stop() async { continuation.finish() }
@@ -184,7 +205,7 @@ private final class SignInObserver {
         Task {
             // Long enough for a wrongly accepted answer to reach the engine.
             try? await Task.sleep(for: .milliseconds(400))
-            let asked = session.identity == nil || model.promptIdentity(profileID) != session.identity ? 0 : model.promptedSlots(profileID).count
+            let asked = session.identity == nil || model.promptIdentity(profileID) != session.identity ? 0 : SignInCheck.fields.count
             signInEvent("still-asked", asked)
         }
     }
@@ -209,14 +230,14 @@ private struct SignInApp: App {
 }
 
 /// The production popover and window over one invented profile that waits for its
-/// two secrets. The only program that switches sign-in in the popover on.
+/// two secrets, asked by the app or, with `asksItself`, by its server. The only program that switches sign-in in the popover on.
 @MainActor
-func runSignInHost(_ folder: RehearsalFolder) throws {
+func runSignInHost(_ folder: RehearsalFolder, asksItself: Bool) throws {
     let gone = try endWithParent(owning: folder)
     final class Prepared { var result: Result<SignInObserver, any Error>? }
     let prepared = Prepared()
     Task { @MainActor in
-        do { prepared.result = .success(try await prepareSignIn(folder)) } catch { prepared.result = .failure(error) }
+        do { prepared.result = .success(try await prepareSignIn(folder, asksItself)) } catch { prepared.result = .failure(error) }
     }
     while prepared.result == nil { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05)) }
     guard let observer = try prepared.result?.get() else { throw AXObservationFailure.unavailable }
@@ -234,7 +255,7 @@ func runSignInHost(_ folder: RehearsalFolder) throws {
 }
 
 @MainActor
-private func prepareSignIn(_ folder: RehearsalFolder) async throws -> SignInObserver {
+private func prepareSignIn(_ folder: RehearsalFolder, _ asksItself: Bool) async throws -> SignInObserver {
     guard SignInEngine.slots.count == 2, let pin = ServerPin(rawValue: RehearsalApp.pin) else { throw AXObservationFailure.unavailable }
     let paths = ProfileStorePaths(baseDirectory: folder.store), store = ProfileStore(paths: paths)
     try await store.load()
@@ -246,13 +267,17 @@ private func prepareSignIn(_ folder: RehearsalFolder) async throws -> SignInObse
     let helper = RehearsalHelper()
     let model = AppModel(dependencies: AppDependencies(
         profileStore: ProfileStore(paths: paths), credentialStore: CredentialStore(backend: InMemoryCredentialBackend()),
-        helperLeaseService: helper, helperStatusSource: helper, adapters: EngineAdapterRegistry(adapters: [SignInEngine()]),
+        helperLeaseService: helper, helperStatusSource: helper, adapters: EngineAdapterRegistry(adapters: [SignInEngine(asksItself: asksItself)]),
         clock: ContinuousClock(), timeouts: .default
     ))
     await model.start()
     await model.connect(profile.id)
     let end = Date().addingTimeInterval(10)
-    while model.promptedSlots(profile.id).count != 2 {
+    func asks() -> Bool {
+        if asksItself, case .challenge? = model.promptIdentity(profile.id) { return true }
+        return !asksItself && model.promptedSlots(profile.id).count == SignInCheck.fields.count
+    }
+    while !asks() {
         guard Date() < end else { throw AXObservationFailure.unavailable }
         try await Task.sleep(for: .milliseconds(50))
     }

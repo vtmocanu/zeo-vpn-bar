@@ -2,7 +2,7 @@
 
 - **Issue:** [#17](https://github.com/vtmocanu/zeo-vpn-bar/issues/17)
 - **Priority:** Medium
-- **Status:** M1 and M2 implemented together in one commit, gated once (they were written while another worktree's gate held the build slot); live checks and re-approval measurements pending in the next batched session.
+- **Status:** Implementation complete: M1 and M2 are on `main`. The live checks and the re-approval measurement are open on [#28](https://github.com/vtmocanu/zeo-vpn-bar/issues/28).
 - **Depends on:** PRD #8 (done) and PRD #14 (done). Nothing unfinished.
 
 ## Problem

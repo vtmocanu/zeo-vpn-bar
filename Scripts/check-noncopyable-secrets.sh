@@ -81,6 +81,7 @@ secret_types=(
     PrivilegedIPC:EngineStartRequest
     PrivilegedIPC:EngineStatusRequest
     PrivilegedIPC:EngineStopRequest
+    PrivilegedIPC:EngineReconnectRequest
     PrivilegedIPCCodec:RequestFrameDecodeResult
     PrivilegedIPCCodec:EngineStartFrame
     CredentialStore:CredentialReadOutcome
@@ -164,6 +165,8 @@ permitted_types=(
     # the pin of its key. A look sends no secret and gets none.
     ServerKeySighting
     ServerPin EngineConnectURL IPAddressLiteral OpenConnectProtocol GlobalProtectEntry
+    # A single number: the deadline of a requested reconnect.
+    UInt64
     # A left-out route: only a checked address and its length, no free text.
     IPPrefix
     OpenConnectAuthGroup VPNUsername VPNEndpoint RunnerFilePath GatewayAuthForm GatewayAuthFieldName

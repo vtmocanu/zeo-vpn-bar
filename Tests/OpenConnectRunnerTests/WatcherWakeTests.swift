@@ -101,3 +101,53 @@ func wakePipesReturnDescriptorCountToBaseline() throws {
     }
     #expect(try count() == baseline)
 }
+
+/// The limit of a stalled reconnect and the helper can ask at the same time.
+@Test func twoPausesBeforeTheLoopReturnsAreOne() throws {
+    let fixture = try WatcherFixture()
+    defer { withExtendedLifetime(fixture) {} }
+    var pipes: [Int32] = [-1, -1]
+    try #require(pipe(&pipes) == 0)
+    defer { pipes.forEach { close($0) } }
+    try #require(fcntl(pipes[0], F_SETFL, O_NONBLOCK) == 0)
+    var buffer = [UInt8](repeating: 0, count: 8)
+    #expect(fixture.control.takePause() == nil)
+    fixture.control.attachCommandPipe(pipes[1])
+    fixture.control.pause { false }
+    #expect(read(pipes[0], &buffer, buffer.count) == -1)
+    fixture.control.pause { true }
+    fixture.control.pause { true }
+    #expect(read(pipes[0], &buffer, buffer.count) == 1)
+    #expect(fixture.control.takePause() == .stalled)
+    #expect(fixture.control.takePause() == nil)
+    fixture.control.pause { true }
+    #expect(read(pipes[0], &buffer, buffer.count) == 1)
+    #expect(fixture.control.takePause() == .stalled)
+    fixture.control.detachCommandPipe()
+    fixture.control.pause { true }
+    #expect(fixture.control.takePause() == nil)
+    fixture.control.finish()
+}
+
+/// Only a connection that stands is broken on the helper's word.
+@Test func theHelpersPauseLeavesARunningRepairAlone() throws {
+    let fixture = try WatcherFixture()
+    defer { withExtendedLifetime(fixture) {} }
+    var pipes: [Int32] = [-1, -1]
+    try #require(pipe(&pipes) == 0)
+    defer { pipes.forEach { close($0) } }
+    fixture.control.attachCommandPipe(pipes[1])
+    fixture.control.pauseStanding(until: .max)
+    #expect(fixture.control.takePause() == nil)
+    fixture.control.setStanding(true)
+    // Too late: what it was made for may be over.
+    fixture.control.pauseStanding(until: RunnerClock.nanoseconds)
+    #expect(fixture.control.takePause() == nil)
+    fixture.control.pauseStanding(until: .max)
+    #expect(fixture.control.takePause() == .requested(deadline: .max))
+    fixture.control.setStanding(false)
+    fixture.control.pauseStanding(until: .max)
+    #expect(fixture.control.takePause() == nil)
+    fixture.control.detachCommandPipe()
+    fixture.control.finish()
+}

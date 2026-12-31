@@ -260,6 +260,7 @@ after Task's `--` separator are rejected before printer execution.
 | truncation | udpTruncation | 9 min |
 | resolver-options | implicitSearch, emptySearch, dnsInterfaceScope | 16 min |
 | match-domains-nosearch | matchDomainsNoSearch (lane only) | 8 min |
+| explicit-search | explicitSearch (without `bindBypass`, lane only) | 5 min |
 | resolver-selection | nestedDomains, equalDomainOrder | 12 min |
 | negative-cache | cachedNegative | 12 min |
 | store-lifetime | sameSessionReplacement, otherSessionReplacement | No API lookups |
@@ -3276,6 +3277,31 @@ expanded through the match domain. A final absolute-name lookup under the
 same match domain (`matchControl`) shows whether the resolver itself
 answers, so a failed short lookup is not read as suppression on its own.
 All names are under `.test`; the server is a documentation address.
+
+The `explicit-search` batch runs `explicitSearch`: the product's own entry,
+first as it is and then with one addition, `SearchDomains` with a single
+domain below its match domain. A second resolver answers for that lower
+domain from another server. Full names prove that each server answers for its
+own domain, before and after the change; a control that fails makes every
+later answer of that method inconclusive. A short name then shows which
+search domain macOS used: an answer of the second server means the explicit
+one, an answer of the first one the match domain. A name outside both
+domains, with and without the final dot, shows whether macOS also tries it
+with a search domain added: neither resolver is for that name as it is, but
+the fixture answers it with either domain added. The lookup's outcome and the
+fixture's own count (`fixtureReceiptCount`, questions with the lookup's nonce)
+are read separately: a count without an answer means that a question
+arrived and the lookup still failed. The fixture also takes the name as it is,
+and does not record which form arrived. So a question for the relative name,
+with none for the absolute one asked right after it in the same state, is
+consistent with a search; it does not prove it. A count of zero means only that none
+reached the fixture, not that none was sent elsewhere.
+
+`bindBypass` does not run, because it never added a search domain in
+measurement 3. A control is asked again, at most twice, only when its window
+was invalid; a valid window with another answer is a failed control. Every
+lookup uses a fresh name. This decides how a user's own search domains can be
+written. It has not run yet.
 
 As with every DNS case, the host must have no other VPN, no encrypted DNS
 and no port-53 proxy active. The user-operated launcher refuses a running

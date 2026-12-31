@@ -50,7 +50,7 @@ struct RouteCardsDisplay: Equatable, Sendable {
             + routes.notes + ["The helper removes what it installed when the connection ends."]
         self.routes = routes
 
-        var names = Self.names(texts, title: "Names resolved by this VPN")
+        var names = Self.names(report, texts, title: "Names resolved by this VPN")
         names.summary = report.dns == .configured ? report.dnsPlan.map { RouteReportDisplay.plural($0.matchDomainCount, "name") } : nil
         if let metadata {
             let split = metadata.splitDNSDomains.map(\.rawValue)
@@ -68,7 +68,7 @@ struct RouteCardsDisplay: Equatable, Sendable {
     init(ended report: EngineNetworkReport, profileNames: [ProfileID: String]) {
         let texts = RouteReportDisplay(report, ended: true, profileNames: profileNames)
         routes = Self.routes(report, texts, title: "Routes of the last attempt", summary: "\(report.installedRouteCount) were applied")
-        names = Self.names(texts, title: "Names of the last attempt")
+        names = Self.names(report, texts, title: "Names of the last attempt")
     }
 
     private static func routes(_ report: EngineNetworkReport, _ texts: RouteReportDisplay, title: String, summary: String) -> Card {
@@ -78,19 +78,23 @@ struct RouteCardsDisplay: Equatable, Sendable {
         let byUser = report.leftOutRoutes.isEmpty ? [] : [
             Part(title: report.failure == nil ? "Left out by you" : "You asked to leave out", lines: report.leftOutRoutes.map(\.rawValue)),
         ]
+        let added = report.addedRoutes.isEmpty ? [] : [Part(title: "Added by you", lines: report.addedRoutes.map(\.rawValue))]
         // Its lines also name routes skipped for the user's ranges, so not "by the helper" then.
         let skippedTitle = byUser.isEmpty ? "Left out by the helper" : "Skipped routes"
         return Card(
             title: title, summary: summary, problem: texts.failure,
-            parts: byUser + (texts.skipped.isEmpty ? [] : [Part(title: skippedTitle, lines: texts.skipped)]),
+            parts: added + byUser + (texts.skipped.isEmpty ? [] : [Part(title: skippedTitle, lines: texts.skipped)]),
             notes: others.isEmpty ? [] : ["Beside them: " + others.joined(separator: ", ") + "."]
         )
     }
 
-    private static func names(_ texts: RouteReportDisplay, title: String) -> Card {
-        Card(
+    private static func names(_ report: EngineNetworkReport, _ texts: RouteReportDisplay, title: String) -> Card {
+        let added = (report.addedDomains.isEmpty ? [] : [Part(title: "Added by you", lines: report.addedDomains.map(\.rawValue))])
+            + (report.ownDNSServers.isEmpty ? [] : [Part(title: "DNS servers set by you", lines: report.ownDNSServers.map(\.rawValue),
+                                                         notes: ["Used in place of the gateway's."])])
+        return Card(
             title: title, state: texts.dnsState ?? texts.dnsNotApplied ?? "No DNS state reported",
-            parts: texts.dnsSkipped.isEmpty ? [] : [Part(title: "Left out by the helper", lines: texts.dnsSkipped)]
+            parts: added + (texts.dnsSkipped.isEmpty ? [] : [Part(title: "Left out by the helper", lines: texts.dnsSkipped)])
         )
     }
 }

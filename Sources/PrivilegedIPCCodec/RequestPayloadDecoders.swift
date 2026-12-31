@@ -10,7 +10,7 @@ import VPNCore
 /// frozen key set, so unknown or missing members are rejected before any field
 /// is read.
 public enum RequestPayloadDecoders {
-    private static func requireExactKeys(
+    static func requireExactKeys(
         _ payload: JSONValue,
         _ operation: PrivilegedIPCOperation
     ) throws {
@@ -109,9 +109,20 @@ public enum RequestPayloadDecoders {
         return EngineStopRequest(profileID: profileID, leaseID: leaseID, capability: capability, attemptID: attemptID)
     }
 
+    /// Decodes the lease tuple and attempt of an `engine.reconnect`, with the
+    /// same field rules as the lease operations.
+    public static func decodeEngineReconnect(_ payload: JSONValue) throws -> EngineReconnectRequest {
+        try requireExactKeys(payload, .engineReconnect)
+        let profileID = try requireProfileID(payload)
+        let leaseID = try requireLeaseID(payload)
+        let attemptID = try requireAttemptID(payload)
+        let capability = try requireCapability(payload)
+        return EngineReconnectRequest(profileID: profileID, leaseID: leaseID, capability: capability, attemptID: attemptID)
+    }
+
     // MARK: Field helpers
 
-    private static func requireProfileID(_ payload: JSONValue) throws -> ProfileID {
+    static func requireProfileID(_ payload: JSONValue) throws -> ProfileID {
         guard let value = payload.member("profileID") else {
             throw CodecSemanticError(.invalidRequest)
         }
@@ -131,7 +142,7 @@ public enum RequestPayloadDecoders {
         return operationID
     }
 
-    private static func requireLeaseID(_ payload: JSONValue) throws -> LeaseID {
+    static func requireLeaseID(_ payload: JSONValue) throws -> LeaseID {
         guard let value = payload.member("leaseID") else {
             throw CodecSemanticError(.invalidRequest)
         }
@@ -141,7 +152,7 @@ public enum RequestPayloadDecoders {
         return leaseID
     }
 
-    private static func requireAttemptID(_ payload: JSONValue) throws -> AttemptID {
+    static func requireAttemptID(_ payload: JSONValue) throws -> AttemptID {
         guard let value = payload.member("attemptID") else {
             throw CodecSemanticError(.invalidRequest)
         }
@@ -151,7 +162,7 @@ public enum RequestPayloadDecoders {
         return attemptID
     }
 
-    private static func requireCapability(_ payload: JSONValue) throws -> LeaseCapability {
+    static func requireCapability(_ payload: JSONValue) throws -> LeaseCapability {
         guard let value = payload.member("capability") else {
             throw CodecSemanticError(.invalidRequest)
         }

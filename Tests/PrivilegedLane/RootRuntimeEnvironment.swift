@@ -116,7 +116,9 @@ struct RootRuntimeInterfaces: TunnelInterfaceProvider {
 struct LaneResolverSnapshot: NetworkSnapshotReader {
     let extra: [IPAddressLiteral]
     private let system = SystemNetworkSnapshotReader()
-    func localNetworks() -> [IPPrefix]? { system.localNetworks() }
+    func attachedSubnets() -> [IPPrefix]? { system.attachedSubnets() }
+    func yields(_ network: IPPrefix) -> Bool { LaterLocalNetwork.yields(network) }
+    func attachedNetworks() -> [LocalNetwork]? { system.attachedNetworks() }
     func systemResolvers() -> [IPAddressLiteral]? { system.systemResolvers().map { extra + $0.filter { !extra.contains($0) } } }
 }
 #endif

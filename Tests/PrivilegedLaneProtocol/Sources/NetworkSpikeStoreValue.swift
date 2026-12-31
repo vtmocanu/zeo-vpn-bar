@@ -3,7 +3,8 @@ import Foundation
 public enum NetworkSpikeDNSMatch: Sendable { case base, nested, emptyDefault, omitted }
 /// `noSearch`: `SearchDomains` omitted, with the undocumented
 /// `SupplementalMatchDomainsNoSearch` key set to 1 (lane only, never the product shape).
-public enum NetworkSpikeSearch: Sendable { case omitted, empty, noSearch }
+/// `nested`: `SearchDomains` with the nested domain, as a user's own setting would be written.
+public enum NetworkSpikeSearch: Sendable { case omitted, empty, noSearch, nested }
 public enum NetworkSpikeDNSFamily: Sendable { case ipv4, ipv6 }
 public enum NetworkSpikeHost: Sendable {
     case first, second
@@ -33,7 +34,7 @@ public struct NetworkSpikeDNSConfiguration: Sendable {
                 confirmedService: Bool = false) throws {
         let matchOrder = productShape ? 100_000 : matchOrder ?? order
         guard matchOrder > 0, matchOrder <= 1_000_000, order > 0, order <= 1_000_000, interface == nil || (interface?.kind == .tunnel && interface?.index != 0),
-              !productShape || (match == .base && search == .omitted), search != .noSearch || match == .base,
+              !productShape || (match == .base && [.omitted, .nested].contains(search)), search != .nested || productShape, search != .noSearch || match == .base,
               !confirmedService || (productShape && interface != nil) else {
             throw NetworkSpikeOwnershipError.bounds
         }
@@ -44,6 +45,8 @@ public struct NetworkSpikeDNSConfiguration: Sendable {
     public func domain(nonce: NetworkSpikeNonce) -> String {
         (match == .nested ? "lab." : "") + nonce.label + ".a.test"
     }
+    /// The explicit search domain, when there is one.
+    public func searchDomain(nonce: NetworkSpikeNonce) -> String? { search == .nested ? "lab." + nonce.label + ".a.test" : nil }
 
     public func dictionary(nonce: NetworkSpikeNonce) -> [String: Any] {
         let address = family == .ipv4 ? server.ipv4.map(String.init).joined(separator: ".")
@@ -51,6 +54,7 @@ public struct NetworkSpikeDNSConfiguration: Sendable {
         if productShape {
             var value: [String: Any] = ["ServerAddresses": [address], "SupplementalMatchDomains": [domain(nonce: nonce)], "SupplementalMatchOrders": [matchOrder]]
             if let interface { value["InterfaceName"] = interface.name }
+            if let search = searchDomain(nonce: nonce) { value["SearchDomains"] = [search] }
             return value
         }
         var value: [String: Any] = ["ServerAddresses": [address], "SearchOrder": order]
@@ -62,6 +66,7 @@ public struct NetworkSpikeDNSConfiguration: Sendable {
         case .omitted: break
         case .empty: value["SearchDomains"] = [String]()
         case .noSearch: value["SupplementalMatchDomainsNoSearch"] = 1
+        case .nested: break // Only in the product shape, above.
         }
         if let interface { value["InterfaceName"] = interface.name }
         return value

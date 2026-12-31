@@ -46,6 +46,14 @@ final class LaneChild: @unchecked Sendable {
         }
     }
 
+    /// Only for an agent that was told to listen for it: asks for one new
+    /// connection, as the app does when a VPN passes nothing any more.
+    func requestReconnect() throws {
+        try lock.withLock {
+            guard try pollLocked() == nil, Darwin.kill(pid, SIGUSR1) == 0 else { throw LaneChildError.signalFailed }
+        }
+    }
+
     /// The caller must continue serving helper RPCs during this grace period,
     /// allowing the agent's real disconnect to finish before a forced kill.
     func stop(grace: Duration = .seconds(20)) throws -> LaneChildOutcome {

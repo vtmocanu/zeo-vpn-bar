@@ -82,6 +82,7 @@ The Apple Development fixture and live daemon lanes have separate acceptance con
 - [Credential storage](docs/credentials.md)
 - [Usage](docs/usage.md)
 - [Troubleshooting](docs/troubleshooting.md)
+- [Replacing your own DNS setup](docs/replacing-other-dns.md)
 - [Signed verification](docs/signed-verification.md)
 - [Changelog](CHANGELOG.md)
 

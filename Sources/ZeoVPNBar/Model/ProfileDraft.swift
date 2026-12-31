@@ -20,6 +20,18 @@ struct ProfileDraft: Equatable, Sendable {
     var openConnect: OpenConnectDraft?
     /// The routes switched off for this profile.
     var leftOutRoutes: Set<IPPrefix> = []
+    /// The routes added to what this profile's VPN reports.
+    var addedRoutes: Set<IPPrefix> = []
+    /// What is typed in the field for one more route, until it is added.
+    var newRoute = ""
+    /// The names added to what this profile's VPN reports.
+    var addedNames: Set<DNSDomain> = []
+    /// What is typed in the field for one more name, until it is added.
+    var newName = ""
+    /// The DNS servers used in place of the gateway's, in the user's order.
+    var dnsServers: [IPAddressLiteral] = []
+    /// What is typed in the field for one more server, until it is added.
+    var newServer = ""
 
     init(displayName: String = "", backend: VPNBackend = .openConnect, endpoints: [Endpoint] = [Endpoint()]) {
         self.displayName = displayName
@@ -37,6 +49,9 @@ struct ProfileDraft: Equatable, Sendable {
         case nil: openConnect = nil
         }
         leftOutRoutes = Set(profile.networkPolicyExtension?.excludedRoutes ?? [])
+        addedRoutes = Set(profile.networkPolicyExtension?.includedRoutes ?? [])
+        addedNames = Set(profile.networkPolicyExtension?.extraDomains ?? [])
+        dnsServers = profile.networkPolicyExtension?.dnsServers ?? []
     }
 }
 
@@ -57,6 +72,9 @@ enum ProfileField: Hashable, Sendable {
     case serverPin(Int)
     case clientIdentity
     case leftOutRoutes
+    case newRoute
+    case newName
+    case newServer
 
     /// The server row this field belongs to, if any.
     var endpointRow: Int? {
@@ -106,6 +124,25 @@ enum ProfileFieldError: Equatable, Sendable {
     case invalidServerPin
     case duplicateServerPin
     case tooManyLeftOutRoutes
+    case tooManyAddedRoutes
+    case invalidRoute
+    /// The range around what was typed.
+    case routeHasHostBits(IPPrefix)
+    case unsupportedRoute
+    case routeAlreadyAdded
+    case routeIsOff
+    /// Saving must not drop what is typed there in silence.
+    case routeNotAdded
+    case tooManyAddedNames
+    case invalidName
+    case unsupportedName
+    case nameAlreadyAdded
+    case nameNotAdded
+    case tooManyServers
+    case invalidServer
+    case unsupportedServer
+    case serverAlreadyAdded
+    case serverNotAdded
 
     var text: String {
         switch self {
@@ -134,6 +171,25 @@ enum ProfileFieldError: Equatable, Sendable {
             return "Enter a full pin-sha256: pin followed by the canonical base64 encoding of a 32-byte SHA-256 digest. Prefixes and truncated pins are refused."
         case .duplicateServerPin: return "This pin repeats an earlier one."
         case .tooManyLeftOutRoutes: return "Switch off at most \(NetworkPolicy.maximumExcludedRoutes) routes."
+        case .tooManyAddedRoutes: return "Add at most \(NetworkPolicy.maximumIncludedRoutes) routes."
+        case .invalidRoute: return "Enter an address or a range, such as 198.51.100.0/24."
+        case .routeHasHostBits(let range): return "This is an address inside a range. The range is \(range.rawValue)."
+        case .unsupportedRoute:
+            return "Enter a smaller range: at least /8 for IPv4 or /16 for IPv6, and no link-local, multicast or broadcast addresses."
+        case .routeAlreadyAdded: return "This route is already added."
+        case .routeIsOff: return "This route is switched off above. Switch it on instead."
+        case .routeNotAdded: return "Press Add to add this route, or clear the field."
+        case .tooManyAddedNames: return "Add at most \(NetworkPolicy.maximumExtraDomains) names."
+        case .invalidName: return "Enter a name, such as corp.example.com, without a scheme, port, or path."
+        case .unsupportedName:
+            return "A VPN cannot answer this name. Enter one with a dot in it, and none that belongs to this Mac or the local network, such as printer.local."
+        case .nameAlreadyAdded: return "This name is already added."
+        case .nameNotAdded: return "Press Add to add this name, or clear the field."
+        case .tooManyServers: return "Add at most \(NetworkPolicy.maximumDNSServers) DNS servers."
+        case .invalidServer: return "Enter an IPv4 address, such as 198.51.100.53."
+        case .unsupportedServer: return "Zeo cannot use this address as a DNS server. Enter an ordinary IPv4 address, not one of this Mac."
+        case .serverAlreadyAdded: return "This DNS server is already added."
+        case .serverNotAdded: return "Press Add to add this DNS server, or clear the field."
         }
     }
 }
@@ -199,6 +255,9 @@ enum ProfileDraftValidator {
         }
 
         if draft.leftOutRoutes.count > NetworkPolicy.maximumExcludedRoutes { errors[.leftOutRoutes] = .tooManyLeftOutRoutes }
+        if !draft.newRoute.allSatisfy(\.isWhitespace) { errors[.newRoute] = .routeNotAdded }
+        if !draft.newName.allSatisfy(\.isWhitespace) { errors[.newName] = .nameNotAdded }
+        if !draft.newServer.allSatisfy(\.isWhitespace) { errors[.newServer] = .serverNotAdded }
 
         var backendExtension: BackendExtension?
         if draft.backend == .openConnect, let settingsDraft = draft.openConnect {

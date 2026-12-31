@@ -93,11 +93,19 @@ An incomplete OpenConnect profile needs its marked settings saved first.
 The status card on a failed profile's page gives the cause and a next step:
 
 - **Connection failed.** The connection could not be made, or one that was up ended. The card names the cause, for example a gateway that could not be reached.
+- **This VPN stopped passing data.** The connection stood, but nothing arrived for some minutes, also after the app had reconnected it once. Try again; if it happens again, ask your VPN administrator. See [A VPN that stops passing data](usage.md#a-vpn-that-stops-passing-data).
 - **The server's public key failed this profile's pin check.** Zeo VPN Bar never accepts a different key on its own. For a profile with one server, one pin and no portal mode, choose Review Server Key…: the app looks at the server again and shows the saved and the new pin. If macOS trusts the new certificate for that host, you can approve it with Trust and Connect. Otherwise, and for every other profile, get the full pin from your VPN administrator and enter it in the profile.
 - **The editor could not look at the server's key.** Nothing was saved and the editor keeps what you typed. The message names the cause, for example a server that could not be reached. Try again, or enter the full pin from your VPN administrator.
 - **Sign-in rejected.** The sign-in was not accepted. If a saved credential was used, Replace Saved Credential… asks for a new one and saves it only if the sign-in succeeds.
 - **Waiting for the Keychain.** Unlock this Mac and choose Try again. It does not mean that the saved credential is wrong.
 - **Can't connect yet**, or an engine that is not installed: the card gives the reason instead of a Connect button.
+
+In a build with routes, the VPN's page also says why a route or name is not in use:
+
+- **would capture the gateway, a resolver or this Mac's router.** Traffic to the VPN's own server, to a DNS server of this Mac or to its router would have gone into the VPN, and the helper found no route that keeps it outside. It left that range out; the other ranges work. See which route leads there now with `route -n get` and the address. The usual causes are another VPN or a script that added routes: disconnect or stop it, then connect again.
+- **the local networks, the routing table or the system resolvers could not be read**, or **the network changed** while the routes were set: no routes were applied. Connect again once the network is stable.
+- **another route already holds it.** Another program added exactly this range. Zeo never replaces it. `netstat -rn -f inet` shows the interface it uses.
+- **Other DNS settings on this Mac** lists settings of other programs for the same names. See [Replacing your own DNS setup](replacing-other-dns.md).
 
 In the verification lane, terminal failures distinguish a wrong pin, rejected
 authentication, unreachable gateway, unusable gateway route, unsupported SAML
@@ -140,7 +148,7 @@ The profile's row, its page and `zeovpn status` give the reason:
 - **Gave up after 5 tries.** The gateway stayed unreachable. Connect when the network is back.
 - **An hourly limit.** A profile gets at most 10 automatic tries and 2 automatic sign-in attempts in an hour, so that a connection that keeps dropping does not send request after request to your phone. Connecting by hand still works.
 - **Cleanup is not confirmed.** The app could not confirm that the helper released the last connection. If the profile shows Retry (Retry Cleanup on its page), use it, then connect.
-- **Not reconnecting after this failure.** Only three causes are retried: the gateway could not be reached, the route to it was unusable, or the tunnel's address changed when the engine reconnected.
+- **Not reconnecting after this failure.** Only four causes are retried: the gateway could not be reached, the route to it was unusable, the VPN stopped passing data, or the tunnel's address changed when the engine reconnected.
 - **The sign-in needs you.** Answer the prompt; the attempt goes on.
 - **Connect was not available or was refused**, for example because the helper is not ready.
 

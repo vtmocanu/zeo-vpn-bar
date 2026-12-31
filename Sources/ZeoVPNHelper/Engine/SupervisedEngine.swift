@@ -52,6 +52,8 @@ final class SupervisedEngine: @unchecked Sendable {
     private var metadata: EngineNetworkMetadata?
     private var applied: (ipv4: IPAddressLiteral?, ipv6: IPAddressLiteral?)?
     private var diagnostics: [EngineDiagnosticLine] = []
+    /// Every line of this attempt, up to the wire's highest count.
+    private var diagnosticsAppended: UInt64 = 0
     /// Fixed at creation from the starting session's negotiated mode.
     let routeSlice: Bool
     /// The start request's endpoint and the one pin the runner accepts:
@@ -60,11 +62,24 @@ final class SupervisedEngine: @unchecked Sendable {
     struct DNSSubject: Equatable, Sendable {
         let endpoint: VPNEndpoint
         let pin: ServerPin
+        /// What an approval in the app is for: all that the profile lists, or
+        /// this connection alone when it is on a port that is not listed.
+        let gateways: ProfileGateways
+        let isUnlisted: Bool
     }
     let dnsSubject: DNSSubject?
     /// The ranges the start request leaves out, for the attempt's whole life:
     /// an edit of the profile takes effect at the next connect.
     let leftOutRoutes: [IPPrefix]
+    let addedRoutes: [IPPrefix]
+    /// The names it adds, by the same rule.
+    let addedDomains: [DNSDomain]
+    /// The DNS servers it sets in place of the gateway's, by the same rule.
+    let ownDNSServers: [IPAddressLiteral]
+    /// What the gateway sent, of the same moment as `metadata`: the status
+    /// shows this, everything else uses the other. They differ only when
+    /// `ownDNSServers` took the place of the gateway's.
+    private var sentMetadata: EngineNetworkMetadata?
     private var networkReportValue: RouteSliceApplier.Report?
     /// What the route plan installed in this attempt, refreshed by every
     /// takeover. Kept once applying succeeded, even if publication or a
@@ -82,6 +97,28 @@ final class SupervisedEngine: @unchecked Sendable {
     /// released, whose takeover failed or did not run: reported as
     /// `takeoverFailed`, never as still used by that profile.
     private var takeoverFailedPrefixesValue: Set<IPPrefix> = []
+
+    /// The ranges a local network concerns (`LocalNetworkSettlement.ranges`).
+    private var localRangesValue: [IPPrefix: LocalRange] = [:]
+    var localRanges: [IPPrefix: LocalRange] { lock.withLock { localRangesValue } }
+
+    /// Ranges whose routes came back: nothing to say about them any more.
+    func recordRestored(_ prefixes: Set<IPPrefix>) {
+        lock.withLock { for prefix in prefixes { localRangesValue[prefix] = nil } }
+    }
+
+    /// One look at the local networks: routes it took out are no longer
+    /// installed. Inside the network section, as every takeover's refresh.
+    func recordLocalNetworks(_ settlement: LocalNetworkSettlement) {
+        lock.withLock {
+            guard stage != .exited else { return }
+            localRangesValue = settlement.ranges
+            guard !settlement.withdrawn.isEmpty, let current = networkReportValue else { return }
+            networkReportValue = .init(plan: current.plan, installed: current.installed.filter { !settlement.withdrawn.contains($0) },
+                                       foreignRoutes: current.foreignRoutes, installedProtectionCount: current.installedProtectionCount)
+            networkReportValue?.dnsServerRoutes = current.dnsServerRoutes.filter { !settlement.withdrawn.contains($0) }
+        }
+    }
 
     /// The report facts, read together: the current report, the first
     /// network failure, the latest metadata pushed to the plan, the owners'
@@ -162,6 +199,54 @@ final class SupervisedEngine: @unchecked Sendable {
     var dnsHold: EngineNetworkReport.DNSHold? { lock.withLock { dnsHoldValue } }
     private var dnsHoldValue: EngineNetworkReport.DNSHold?
 
+    #if ZEOVPN_ROUTE_SLICE
+    private var dnsProposalValue: WaitingDNSProposal?
+
+    /// What the connect apply found to be approvable, in place of an earlier one.
+    func recordDNSProposal(_ proposal: WaitingDNSProposal?) { lock.withLock { dnsProposalValue = proposal } }
+
+    /// What the connection asks for, answered or not.
+    var wantedDNS: DNSPilotSubject? { lock.withLock { stage == .up && !stopRequested ? dnsProposalValue?.subject : nil } }
+
+    /// Kept approvals hold for no server or key that the profile no longer
+    /// lists. Without that proof none counts.
+    var approvalsAreNarrowed: Bool { lock.withLock { approvalsAreNarrowedValue } }
+    func recordApprovals(areNarrowed: Bool) { lock.withLock { approvalsAreNarrowedValue = areNarrowed } }
+    private var approvalsAreNarrowedValue = false
+
+    /// Since a reconnect, and until the attempt ends.
+    var dnsChangedSinceConnect: Bool { lock.withLock { dnsChangedValue } }
+    private var dnsChangedValue = false
+
+    /// What waits for the user, while the attempt is up: during a reconnect
+    /// the gateway may just be sending something else.
+    var dnsProposal: WaitingDNSProposal? {
+        lock.withLock { stage != .up || stopRequested || dnsProposalValue?.isAnswered == true ? nil : dnsProposalValue }
+    }
+
+    /// The same, for the app to show.
+    func readDNSProposal(at now: ContinuousClock.Instant) -> WaitingDNSProposal? {
+        lock.withLock {
+            guard stage == .up, !stopRequested, dnsProposalValue?.isAnswered == false else { return nil }
+            dnsProposalValue?.read(at: now)
+            return dnsProposalValue
+        }
+    }
+
+    /// The user took their decision back: it waits again.
+    func reopenDNSProposal() {
+        lock.withLock {
+            dnsProposalValue?.isAnswered = false
+            dnsProposalValue?.renew()
+        }
+    }
+
+    /// One yes answers it.
+    func answerDNSProposal(_ digest: DNSProposalDigest) {
+        lock.withLock { if dnsProposalValue?.digest == digest { dnsProposalValue?.isAnswered = true } }
+    }
+    #endif
+
     func recordNetworkMetadata(_ metadata: EngineNetworkMetadata) {
         lock.withLock { networkMetadataValue = metadata }
     }
@@ -184,11 +269,17 @@ final class SupervisedEngine: @unchecked Sendable {
         handoff: EngineStartHandoff,
         routeSlice: Bool = false,
         dnsSubject: DNSSubject? = nil,
-        leftOutRoutes: [IPPrefix] = []
+        leftOutRoutes: [IPPrefix] = [],
+        addedRoutes: [IPPrefix] = [],
+        addedDomains: [DNSDomain] = [],
+        ownDNSServers: [IPAddressLiteral] = []
     ) {
         self.routeSlice = routeSlice
         self.dnsSubject = dnsSubject
         self.leftOutRoutes = leftOutRoutes
+        self.addedRoutes = addedRoutes
+        self.addedDomains = addedDomains
+        self.ownDNSServers = ownDNSServers
         self.leaseID = leaseID
         self.profileID = profileID
         self.attemptID = attemptID
@@ -213,6 +304,12 @@ final class SupervisedEngine: @unchecked Sendable {
 
     var currentMetadata: EngineNetworkMetadata? { lock.withLock { metadata } }
 
+    /// The settings this attempt uses, from what the gateway sent. Never the
+    /// gateway's DNS servers when the user set others: nil then ends it.
+    func used(_ sent: EngineNetworkMetadata) -> EngineNetworkMetadata? {
+        try? sent.using(dnsServersOf: ownDNSServers)
+    }
+
     /// The wire status. Never waits.
     func status() -> EngineStatusResult? {
         lock.withLock {
@@ -228,9 +325,10 @@ final class SupervisedEngine: @unchecked Sendable {
             return try? EngineStatusResult(
                 engineState: state,
                 interfaceName: interface?.name,
-                metadata: state == .starting ? nil : metadata,
+                metadata: state == .starting ? nil : sentMetadata,
                 exitReason: reason,
-                diagnostics: diagnostics
+                diagnostics: diagnostics,
+                diagnosticsAppended: diagnosticsAppended
             )
         }
     }
@@ -257,6 +355,64 @@ final class SupervisedEngine: @unchecked Sendable {
             guard !stopRequested else { return nil }
             stopRequested = true
             return (reaped ? nil : processID, channel, startSent)
+        }
+    }
+
+    /// The shortest time between two reconnects that the app asks for. The
+    /// app waits for three minutes of silence; this holds for any caller.
+    static let reconnectSpacing = Duration.seconds(150)
+    /// After this time the runner drops the command, wherever it waited.
+    static let reconnectDelivery = UInt64(5_000_000_000)
+    private var lastReconnectRequest: ContinuousClock.Instant?
+    /// How many reconnects of any kind the runner has reported.
+    private var reconnectsSeen: UInt64 = 0
+    /// The commands that the runner may still say it carried out, oldest
+    /// first, by their deadlines. One that was dropped stays until a later one
+    /// is carried out: at most one in each `reconnectSpacing`.
+    private var reconnectsOutstanding: [UInt64] = []
+    /// How many of the commands sent the runner has carried out.
+    private var reconnectsRun = 0
+
+    var requestedReconnects: Int { lock.withLock { reconnectsRun } }
+
+    /// False when the runner names a command that it did not get, or one that
+    /// it has named before. It carries them out in order, so none before this
+    /// one can follow.
+    func requestedReconnectRan(deadline: UInt64) -> Bool {
+        lock.withLock {
+            guard let place = reconnectsOutstanding.firstIndex(of: deadline) else { return false }
+            reconnectsOutstanding.removeSubrange(...place)
+            reconnectsRun += 1
+            return true
+        }
+    }
+
+    /// Allows one reconnect command for the connection that stood when it was
+    /// made, and for no later one.
+    struct ReconnectClaim: Sendable {
+        fileprivate let connection: UInt64
+        let deadline: UInt64
+    }
+
+    /// Nil when the engine is not up, is about to end, or was asked a short
+    /// time ago.
+    func claimReconnect(at now: ContinuousClock.Instant) -> ReconnectClaim? {
+        lock.withLock {
+            guard stage == .up, !stopRequested, decided == nil, channel != nil else { return nil }
+            if let last = lastReconnectRequest, last.duration(to: now) < Self.reconnectSpacing { return nil }
+            lastReconnectRequest = now
+            return ReconnectClaim(connection: reconnectsSeen, deadline: RunnerClock.nanoseconds + Self.reconnectDelivery)
+        }
+    }
+
+    /// The channel right before the send; nil when the claimed connection no
+    /// longer stands undisturbed. The runner checks once more, because its
+    /// own repair can begin before this helper hears of it.
+    func channel(for claim: ReconnectClaim) -> (any TunnelChannel)? {
+        lock.withLock {
+            guard stage == .up, !stopRequested, decided == nil, claim.connection == reconnectsSeen, let channel else { return nil }
+            reconnectsOutstanding.append(claim.deadline)
+            return channel
         }
     }
 
@@ -301,9 +457,11 @@ final class SupervisedEngine: @unchecked Sendable {
         }
     }
 
-    func markUp(metadata: EngineNetworkMetadata) {
+    /// `sent` is what the gateway sent, when `metadata` is not exactly that.
+    func markUp(metadata: EngineNetworkMetadata, sent: EngineNetworkMetadata? = nil) {
         lock.withLock {
             self.metadata = metadata
+            sentMetadata = sent ?? metadata
             applied = (metadata.ipv4?.address, metadata.ipv6?.address)
             if stage != .exited { stage = .up }
         }
@@ -314,15 +472,21 @@ final class SupervisedEngine: @unchecked Sendable {
     /// requested, an outcome decided, or `deadline` (when given) passed. A
     /// nil report (a reconnect) keeps the current one, which a takeover may
     /// have refreshed: it is never written back from an older read.
-    func markRoutedUp(metadata: EngineNetworkMetadata, report: RouteSliceApplier.Report?,
+    func markRoutedUp(metadata: EngineNetworkMetadata, sent: EngineNetworkMetadata? = nil, report: RouteSliceApplier.Report?,
+                      dnsChanged: Bool = false,
                       deadline: ContinuousClock.Instant? = nil, now: () -> ContinuousClock.Instant = { ContinuousClock.now }) -> Bool {
         lock.withLock {
             guard !stopRequested, decided == nil, stage != .exited else { return false }
             guard report != nil || networkReportValue != nil else { return false }
             if let deadline, now() >= deadline { return false }
             self.metadata = metadata
+            sentMetadata = sent ?? metadata
             applied = (metadata.ipv4?.address, metadata.ipv6?.address)
             if let report { networkReportValue = report }
+            #if ZEOVPN_ROUTE_SLICE
+            // What waits for the user names the old servers or names.
+            if dnsChanged { dnsProposalValue = nil; dnsChangedValue = true }
+            #endif
             stage = .up
             return true
         }
@@ -331,6 +495,7 @@ final class SupervisedEngine: @unchecked Sendable {
     func markReconnecting() {
         lock.withLock {
             if stage != .exited { stage = .reconnecting }
+            reconnectsSeen += 1
             unreadableRouteChecks = 0
         }
     }
@@ -397,6 +562,7 @@ final class SupervisedEngine: @unchecked Sendable {
     func appendDiagnostic(_ line: EngineDiagnosticLine) {
         lock.withLock {
             diagnostics.append(line)
+            diagnosticsAppended = min(diagnosticsAppended + 1, EngineWireLimits.diagnosticsMaximumCount)
             if diagnostics.count > EngineRunnerProtocolContract.diagnosticRetainedLines {
                 diagnostics.removeFirst(diagnostics.count - EngineRunnerProtocolContract.diagnosticRetainedLines)
             }

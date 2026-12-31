@@ -25,7 +25,7 @@ struct PopoverDisplayTests {
         .authenticationRejected, .helperDenied(.helper(.unavailable)), .helperDenied(.leaseIntentNotRecorded),
         .timedOut(.connecting), .timedOut(.disconnecting), .processExited(status: nil), .processExited(status: 7),
         .cleanupFailed, .credentialStoreFailure(status: -25_308), .pinMismatch, .samlRequired, .unsupportedForm,
-        .gatewayUnreachable, .gatewayRouteUnusable, .runnerUntrusted, .interfaceUnavailable, .identityUnavailable,
+        .gatewayUnreachable, .gatewayRouteUnusable, .stoppedPassingData, .runnerUntrusted, .interfaceUnavailable, .identityUnavailable,
         .identityFileFailed, .launchFailed, .engineCrashed, .engineExited, .helperStopped, .invalidMetadata,
         .ipChangedOnReconnect, .sessionRejected, .invalidAuthResult,
     ]
@@ -48,10 +48,10 @@ struct PopoverDisplayTests {
     static func row(
         _ state: ProfileRuntimeState, _ control: ConnectControl, details: RuntimeConnectionDetails? = nil,
         name: String = "Profile A", canRetryCleanup: Bool = true, warning: String? = nil,
-        reconnect: ReconnectStatus? = nil, id: ProfileID = ProfileID()
+        reconnect: ReconnectStatus? = nil, id: ProfileID = ProfileID(), namesWait: Bool = false
     ) -> Row {
         Row(id: id, name: name, state: state, details: details, control: control,
-            canRetryCleanup: canRetryCleanup, warning: warning, reconnect: reconnect)
+            canRetryCleanup: canRetryCleanup, warning: warning, reconnect: reconnect, namesWait: namesWait)
     }
 
     // MARK: Status
@@ -185,6 +185,8 @@ struct PopoverDisplayTests {
         for state in [ProfileRuntimeState.disconnected, .failed(.userCancelled), .connected(Self.attempt)] {
             #expect(Self.row(state, .connect, warning: "Example warning").warning == "Example warning")
             #expect(Self.row(state, .connect).warning == nil)
+            #expect(Self.row(state, .connect).warnings.isEmpty)
+            #expect(Self.row(state, .connect, warning: "First\nSecond").warnings == ["First", "Second"])
         }
     }
 

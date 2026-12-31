@@ -17,7 +17,11 @@ private func startRequest(
     engineProtocol: OpenConnectProtocol = .anyConnect,
     cookie: [UInt8] = Array("sentinel-cookie".utf8),
     identity: consuming EngineClientIdentity? = nil,
-    excludedRoutes: [IPPrefix] = []
+    excludedRoutes: [IPPrefix] = [],
+    includedRoutes: [IPPrefix] = [],
+    extraDomains: [DNSDomain] = [],
+    dnsServers: [IPAddressLiteral] = [],
+    gateways: ProfileGateways? = nil
 ) throws -> EngineStartRequest {
     try EngineStartRequest(
         profileID: ProfileID(),
@@ -30,7 +34,11 @@ private func startRequest(
         serverPin: pin,
         cookie: SecretBytes(copying: cookie),
         clientIdentity: identity,
-        excludedRoutes: excludedRoutes
+        excludedRoutes: excludedRoutes,
+        includedRoutes: includedRoutes,
+        extraDomains: extraDomains,
+        dnsServers: dnsServers,
+        gateways: gateways
     )
 }
 
@@ -42,6 +50,13 @@ func engineOperationKeyListsAreExact() {
     ])
     #expect(PrivilegedIPCOperation.engineStatus.requestPayloadKeys == ["attemptID", "capability", "leaseID", "profileID"])
     #expect(PrivilegedIPCOperation.engineStop.requestPayloadKeys == ["attemptID", "capability", "leaseID", "profileID"])
+    #expect(PrivilegedIPCOperation.engineReconnect.requestPayloadKeys == ["attemptID", "capability", "leaseID", "profileID"])
+    #expect(PrivilegedIPCOperation.engineReconnect.successResultKeys == ["outcome"])
+    #expect(PrivilegedIPCOperation.dnsApprove.requestPayloadKeys == ["attemptID", "capability", "digest", "leaseID", "profileID", "questionVersion"])
+    #expect(PrivilegedIPCOperation.dnsApproval.requestPayloadKeys == ["profileID"])
+    #expect(PrivilegedIPCOperation.dnsWithdraw.requestPayloadKeys == ["profileID"])
+    #expect(PrivilegedIPCOperation.dnsApproval.successResultKeys == ["approvals", "proposal"])
+    #expect(PrivilegedIPCOperation.dnsApprove.successResultKeys == ["outcome"] && PrivilegedIPCOperation.dnsWithdraw.successResultKeys == ["outcome"])
     #expect(PrivilegedIPCOperation.engineStart.successResultKeys == ["engineState"])
     #expect(PrivilegedIPCOperation.engineStop.successResultKeys == ["engineState"])
     #expect(PrivilegedIPCOperation.engineStatus.successResultKeys == [
@@ -49,13 +64,24 @@ func engineOperationKeyListsAreExact() {
     ])
 }
 
-@Test("only engine.start on a route-slice session has excludedRoutes")
+@Test("engine.reconnect and the approval of names exist only in a route-slice session; every other operation is as its version says")
+func routeSliceOnlyOperations() {
+    let only: Set<PrivilegedIPCOperation> = [.engineReconnect, .dnsApproval, .dnsApprove, .dnsWithdraw]
+    let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion
+    for operation in PrivilegedIPCOperation.allCases {
+        #expect(operation.isAvailable(in: slice))
+        #expect(operation.isAvailable(in: 2) == !only.contains(operation))
+        #expect(operation.isAvailable(in: 1) == (operation.introducedInProtocolVersion == 1))
+    }
+}
+
+@Test("only engine.start on a route-slice session has the user's routes, names and DNS servers")
 func routeSliceRequestKeys() {
     let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion
     for operation in PrivilegedIPCOperation.allCases {
         #expect(operation.requestPayloadKeys(protocolVersion: 2) == operation.requestPayloadKeys)
         let added = Set(operation.requestPayloadKeys(protocolVersion: slice) ?? []).subtracting(operation.requestPayloadKeys ?? [])
-        #expect(added == (operation == .engineStart ? ["excludedRoutes"] : []))
+        #expect(added == (operation == .engineStart ? ["dnsServers", "excludedRoutes", "extraDomains", "gateways", "includedRoutes"] : []))
     }
 }
 
@@ -66,13 +92,51 @@ func excludedRoutes() throws {
     #expect(try request.excludedRoutes == routes(["192.0.2.0/24", "198.51.100.0/24"]))
     for bad in [["192.0.2.0/24", "192.0.2.0/24"], (0..<65).map { "198.51.100.\($0)/32" }, ["0.0.0.0/0"]] {
         #expect(throws: EngineRequestError.invalidExcludedRoutes) { _ = try startRequest(excludedRoutes: routes(bad)) }
+        #expect(throws: EngineRequestError.invalidIncludedRoutes) { _ = try startRequest(includedRoutes: routes(bad)) }
+    }
+    #expect(try startRequest(includedRoutes: routes(["198.51.100.0/24", "192.0.2.0/24"])).includedRoutes == routes(["192.0.2.0/24", "198.51.100.0/24"]))
+    #expect(throws: EngineRequestError.invalidIncludedRoutes) {
+        _ = try startRequest(excludedRoutes: routes(["192.0.2.0/24"]), includedRoutes: routes(["192.0.2.0/24"]))
+    }
+}
+
+@Test("a start request names all servers and keys of the profile, its own among them")
+func gateways() throws {
+    let alone = try startRequest()
+    let own = try #require(alone.connectURL.endpoint), key = alone.serverPin
+    #expect(alone.gateways == nil)
+    let backup = try VPNEndpoint(host: "backup.example.com", port: 8443), otherKey = try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "B", count: 42) + "A="))
+    let all = try #require(ProfileGateways(endpoints: [backup, own], keys: [otherKey, key]))
+    #expect(try startRequest(gateways: all).gateways == all)
+    // Another port of a listed host is the profile's too; another host or key is not.
+    let port = try #require(ProfileGateways(endpoints: [VPNEndpoint(host: own.host, port: 4443)], keys: [key]))
+    #expect(try startRequest(gateways: port).gateways == port)
+    for bad in [ProfileGateways(endpoints: [backup], keys: [key]), ProfileGateways(endpoints: [own], keys: [otherKey])] {
+        #expect(throws: EngineRequestError.invalidGateways) { _ = try startRequest(gateways: #require(bad)) }
+    }
+    let long = try (0..<6).map { try VPNEndpoint(host: "\(Array(repeating: String(repeating: "a", count: 60), count: 4).joined(separator: ".")).x\($0)", port: 443) }
+    #expect(ProfileGateways(endpoints: Array(long.dropLast()), keys: [key]) != nil && ProfileGateways(endpoints: long, keys: [key]) == nil)
+    #expect(ProfileGateways(endpoints: [], keys: [key]) == nil && ProfileGateways(endpoints: [own, own], keys: [key]) == nil && ProfileGateways(endpoints: [own], keys: []) == nil)
+}
+
+@Test("a start request orders the added names, keeps the order of the DNS servers, and refuses a list no profile can hold")
+func extraDomains() throws {
+    func names(_ texts: [String]) throws -> [DNSDomain] { try texts.map { try #require(DNSDomain(rawValue: $0)) } }
+    #expect(try startRequest(extraDomains: names(["b.example", "a.example"])).extraDomains == names(["a.example", "b.example"]))
+    for bad in [["a.example", "a.example"], ["corp"], ["printer.local"], (0...NetworkPolicy.maximumExtraDomains).map { "d\($0).example" }] {
+        #expect(throws: EngineRequestError.invalidExtraDomains) { _ = try startRequest(extraDomains: names(bad)) }
+    }
+    func servers(_ texts: [String]) throws -> [IPAddressLiteral] { try texts.map { try #require(IPAddressLiteral(rawValue: $0)) } }
+    #expect(try startRequest(dnsServers: servers(["198.51.100.54", "198.51.100.53"])).dnsServers == servers(["198.51.100.54", "198.51.100.53"]))
+    for bad in [["2001:db8::53"], ["198.51.100.53", "198.51.100.53"], (1...4).map { "198.51.100.\($0)" }] {
+        #expect(throws: EngineRequestError.invalidDNSServers) { _ = try startRequest(dnsServers: servers(bad)) }
     }
 }
 
 @Test
 func eachOperationRecordsItsIntroducingVersion() {
     for operation in PrivilegedIPCOperation.allCases {
-        let expected: UInt16 = [.engineStart, .engineStatus, .engineStop].contains(operation) ? 2 : 1
+        let expected: UInt16 = [.engineStart, .engineStatus, .engineStop, .engineReconnect, .dnsApproval, .dnsApprove, .dnsWithdraw].contains(operation) ? 2 : 1
         #expect(operation.introducedInProtocolVersion == expected, "\(operation.rawValue)")
     }
     #expect(PrivilegedIPCOperation.allCases.allSatisfy {
@@ -186,6 +250,17 @@ func engineResultGrammar() throws {
     let lines = (0..<17).map { EngineDiagnosticLine(rawValue: "line \($0)")! }
     #expect(throws: EngineResultError.tooManyDiagnostics) {
         try EngineStatusResult(engineState: .up, interfaceName: nil, metadata: nil, exitReason: nil, diagnostics: lines)
+    }
+    // The lines are the last ones of the count, which has a highest value.
+    func counted(_ kept: Int, of count: UInt64) throws -> UInt64? {
+        try EngineStatusResult(engineState: .up, interfaceName: nil, metadata: nil, exitReason: nil,
+                               diagnostics: Array(lines.prefix(kept)), diagnosticsAppended: count).diagnosticsAppended
+    }
+    for (kept, count) in [(0, 0), (3, 3), (16, 16), (16, 17), (16, EngineWireLimits.diagnosticsMaximumCount)] as [(Int, UInt64)] {
+        #expect(try counted(kept, of: count) == count)
+    }
+    for (kept, count) in [(0, 1), (3, 2), (3, 4), (15, 17), (16, 15), (16, EngineWireLimits.diagnosticsMaximumCount + 1)] as [(Int, UInt64)] {
+        #expect(throws: EngineResultError.inconsistentDiagnosticsCount) { try counted(kept, of: count) }
     }
     let exited = try EngineStatusResult(
         engineState: .exited,

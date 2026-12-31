@@ -16,6 +16,19 @@ public protocol HelperEngineService: Sendable {
     func engineStart(_ request: consuming EngineStartRequest) async -> EngineCallOutcome<EngineStartResult>
     func engineStatus(_ request: consuming EngineStatusRequest) async -> EngineCallOutcome<EngineStatusResult>
     func engineStop(_ request: consuming EngineStopRequest) async -> EngineCallOutcome<EngineStopResult>
+    func engineReconnect(_ request: consuming EngineReconnectRequest) async -> EngineCallOutcome<EngineReconnectResult>
+    func dnsApprove(_ request: consuming DNSApproveRequest) async -> EngineCallOutcome<DNSApproveResult>
+}
+
+extension HelperEngineService {
+    /// For services without engines of their own.
+    public func engineReconnect(_ request: consuming EngineReconnectRequest) async -> EngineCallOutcome<EngineReconnectResult> {
+        .failed(.unavailable)
+    }
+
+    public func dnsApprove(_ request: consuming DNSApproveRequest) async -> EngineCallOutcome<DNSApproveResult> {
+        .failed(.unavailable)
+    }
 }
 
 /// No engine service: every call fails as unavailable. Used when a helper
@@ -44,6 +57,10 @@ public struct EngineStartParameters: ~Copyable, Sendable {
     private let gatewayAddress: IPAddressLiteral
     private let serverPin: ServerPin
     private let excludedRoutes: [IPPrefix]
+    private let includedRoutes: [IPPrefix]
+    private let extraDomains: [DNSDomain]
+    private let dnsServers: [IPAddressLiteral]
+    private let gateways: ProfileGateways?
     private let cookie: SecretBytes
     private let clientIdentity: EngineClientIdentity?
 
@@ -55,10 +72,18 @@ public struct EngineStartParameters: ~Copyable, Sendable {
         serverPin: ServerPin,
         cookie: consuming SecretBytes,
         clientIdentity: consuming EngineClientIdentity?,
-        excludedRoutes: [IPPrefix] = []
+        excludedRoutes: [IPPrefix] = [],
+        includedRoutes: [IPPrefix] = [],
+        extraDomains: [DNSDomain] = [],
+        dnsServers: [IPAddressLiteral] = [],
+        gateways: ProfileGateways? = nil
     ) throws {
         try EngineStartRequest.validateCookie(cookie)
         let excludedRoutes = try EngineStartRequest.validateExcludedRoutes(excludedRoutes)
+        let includedRoutes = try EngineStartRequest.validateIncludedRoutes(includedRoutes, excludedRoutes: excludedRoutes)
+        let extraDomains = try EngineStartRequest.validateExtraDomains(extraDomains)
+        let dnsServers = try EngineStartRequest.validateDNSServers(dnsServers)
+        let gateways = try EngineStartRequest.validateGateways(gateways, connectURL: connectURL, serverPin: serverPin)
         if clientIdentity != nil, engineProtocol != .anyConnect {
             throw EngineRequestError.clientIdentityNotAllowed
         }
@@ -67,6 +92,10 @@ public struct EngineStartParameters: ~Copyable, Sendable {
         self.gatewayAddress = gatewayAddress
         self.serverPin = serverPin
         self.excludedRoutes = excludedRoutes
+        self.includedRoutes = includedRoutes
+        self.extraDomains = extraDomains
+        self.dnsServers = dnsServers
+        self.gateways = gateways
         self.cookie = cookie
         self.clientIdentity = clientIdentity
     }
@@ -85,6 +114,10 @@ public struct EngineStartParameters: ~Copyable, Sendable {
         let gatewayAddress = self.gatewayAddress
         let serverPin = self.serverPin
         let excludedRoutes = self.excludedRoutes
+        let includedRoutes = self.includedRoutes
+        let extraDomains = self.extraDomains
+        let dnsServers = self.dnsServers
+        let gateways = self.gateways
         let cookie = self.cookie
         let clientIdentity = self.clientIdentity
         return try EngineStartRequest(
@@ -98,7 +131,11 @@ public struct EngineStartParameters: ~Copyable, Sendable {
             serverPin: serverPin,
             cookie: cookie,
             clientIdentity: clientIdentity,
-            excludedRoutes: excludedRoutes
+            excludedRoutes: excludedRoutes,
+            includedRoutes: includedRoutes,
+            extraDomains: extraDomains,
+            dnsServers: dnsServers,
+            gateways: gateways
         )
     }
 }
@@ -158,6 +195,21 @@ public final class EngineLeaseHandle: @unchecked Sendable {
         guard let copy = duplicateCapability() else { return .leaseReleased }
         return await service.engineStop(
             EngineStopRequest(profileID: profileID, leaseID: leaseID, capability: copy, attemptID: attemptID)
+        )
+    }
+
+    public func reconnect() async -> EngineCallOutcome<EngineReconnectResult> {
+        guard let copy = duplicateCapability() else { return .leaseReleased }
+        return await service.engineReconnect(
+            EngineReconnectRequest(profileID: profileID, leaseID: leaseID, capability: copy, attemptID: attemptID)
+        )
+    }
+
+    /// Hands on the user's yes to exactly the proposal that `digest` names.
+    public func approveNames(_ digest: DNSProposalDigest) async -> EngineCallOutcome<DNSApproveResult> {
+        guard let copy = duplicateCapability() else { return .leaseReleased }
+        return await service.dnsApprove(
+            DNSApproveRequest(profileID: profileID, leaseID: leaseID, capability: copy, attemptID: attemptID, digest: digest)
         )
     }
 

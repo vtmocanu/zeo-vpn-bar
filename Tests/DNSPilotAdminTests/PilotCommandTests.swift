@@ -37,16 +37,30 @@ private final class Sandbox {
         }).run(arguments)
     }
 
-    func propose(_ profile: String = profileA, uid: UInt32 = 501, domains: [String] = ["corp.example"], servers: [String] = ["198.51.100.53"],
-                 mode: mode_t = 0o600) throws {
+    func propose(_ profile: String = profileA, uid: UInt32 = 501, domains: [String] = ["corp.example"], own: [String] = [],
+                 servers: [String] = ["198.51.100.53"], mode: mode_t = 0o600) throws {
         let subject = try #require(DNSPilotSubject(
             profileID: ProfileID(rawValue: profile)!, endpoint: try VPNEndpoint(host: "vpn.example.com", port: 443),
             serverPin: ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!,
-            servers: servers.map { IPAddressLiteral(rawValue: $0)! }, domains: domains.map { DNSDomain(rawValue: $0)! }))
+            servers: servers.map { IPAddressLiteral(rawValue: $0)! }, domains: domains.map { DNSDomain(rawValue: $0)! },
+            profileDomains: own.map { DNSDomain(rawValue: $0)! }))
         let path = pilot + "/" + DNSPilotProposal.fileName(for: profile)
         try? FileManager.default.removeItem(atPath: path)
         let bytes = try #require(DNSPilotProposal(uid: uid, proposedAt: now, subject: subject)).encoded()
         try #require(FileManager.default.createFile(atPath: path, contents: bytes) && chmod(path, mode) == 0)
+    }
+
+    /// What the helper writes for a decision in the app.
+    func decide(_ profile: String = profileA, uid: UInt32 = 501, yes: Bool, contents: String? = nil) throws {
+        let id = try #require(ProfileID(rawValue: profile)), endpoint = try VPNEndpoint(host: "vpn.example.com", port: 443)
+        let pin = try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "="))
+        let subject = try #require(DNSPilotSubject(profileID: id, endpoint: endpoint, serverPin: pin, servers: [IPAddressLiteral(rawValue: "198.51.100.53")!],
+                                                   domains: [DNSDomain(rawValue: "corp.example")!]))
+        let one = try #require(DNSApproval.Yes(subject, gateways: #require(ProfileGateways(endpoints: [endpoint], keys: [pin])), approvedAt: now))
+        let record = try #require(DNSApproval(uid: uid, profileID: id, decidedAt: now, decision: yes ? .approved([one]) : .takenBack))
+        _ = mkdir(root + "/dns-approvals", 0o700)
+        let path = root + "/dns-approvals/" + DNSApproval.fileName(uid: uid, profileID: id)
+        try #require(FileManager.default.createFile(atPath: path, contents: contents.map { Data($0.utf8) } ?? record.encoded()) && chmod(path, 0o600) == 0)
     }
 
     var grant: DNSPilotGrant? {
@@ -64,6 +78,63 @@ private final class Sandbox {
 
 @Suite("DNS pilot approval command")
 struct PilotCommandTests {
+    @Test("a decision in the app stands above this command: it says so, changes nothing, and ends with an error", arguments: [true, false])
+    func decidedInTheApp(yes: Bool) throws {
+        let box = try Sandbox()
+        try box.propose()
+        box.answers = ["yes"]
+        #expect(box.run("approve") == 0)
+        let before = box.grant
+        // Another user's decision, or one about another VPN, changes nothing here.
+        try box.decide(uid: 502, yes: yes)
+        try box.decide(profileB, yes: false)
+        #expect(box.run("renew", profileA) == 0)
+        try box.decide(yes: yes)
+        let standing = box.grant
+        #expect(before != nil && standing != nil)
+        box.output = []; box.answers = ["yes", "yes"]
+        try box.propose()
+        #expect(box.run("renew", profileA) == 1 && box.run("approve") == 1 && box.run("remember") == 1)
+        #expect(box.grant == standing && box.answers.count == 2)
+        #expect(box.output.count { $0.contains("only the app can approve") } == 3 && !box.output.contains { $0.contains("Approved") })
+        #expect(box.run("status") == 0 && box.output.contains { $0.contains("Not in use for \(profileA)") })
+        box.output = []
+        #expect(box.run("revoke") == (yes ? 1 : 0) && box.grant == nil)
+        #expect(box.output.contains { $0.contains("still approved in the app for VPN profile \(profileA)") } == yes)
+        #expect(box.output.contains { $0.hasPrefix("Approval withdrawn") } == !yes)
+    }
+
+    @Test("an approval that would only be kept counts too, and so does a decision made while the user reads")
+    func decidedForAnother() throws {
+        let box = try Sandbox()
+        try box.propose(profileB, domains: ["lab.example"])
+        box.answers = ["yes"]
+        #expect(box.run("approve") == 0)
+        let standing = box.grant
+        try box.decide(profileB, yes: false)
+        try box.propose()
+        box.answers = ["yes"]
+        #expect(box.run("approve") == 1 && box.grant == standing && box.answers.count == 1)
+        #expect(box.output.last?.contains(profileB) == true)
+
+        let late = try Sandbox()
+        try late.propose()
+        late.answers = ["yes", "yes"]
+        late.onAsk = { try? late.decide(yes: false) }
+        #expect(late.run("approve") == 1 && late.grant == nil && late.answers.count == 1)
+    }
+
+    @Test("a decision that cannot be read counts as one")
+    func unreadableDecision() throws {
+        let box = try Sandbox()
+        try box.propose()
+        try box.decide(yes: true, contents: "{")
+        box.answers = ["yes"]
+        #expect(box.run("approve") == 1 && box.grant == nil && box.run("revoke") == 1)
+        #expect(chmod(box.root + "/dns-approvals", 0o755) == 0)
+        #expect(box.run("approve") == 1 && box.grant == nil)
+    }
+
     @Test("arm creates only a private, empty directory; before it nothing else works")
     func arm() throws {
         let box = try Sandbox(armed: false)
@@ -265,6 +336,28 @@ struct PilotCommandTests {
         #expect(box.run("approve", "--only", profileB, "--beside", profileA, "--also", "more.example") == 0)
         let both = try #require(box.grant)
         #expect(both.entries.contains(first.entries[0]) && both.entries.first { $0.profileID.rawValue == profileB }?.extraDomains.map(\.rawValue) == ["more.example"])
+    }
+
+    @Test("names entered in the profile: shown apart, approved as such, reused by renew also when fewer are asked for, never for a new one")
+    func profileNames() throws {
+        let box = try Sandbox()
+        try box.propose(own: ["one.example", "two.example"])
+        box.answers = ["yes"]
+        #expect(box.run("approve", "--days", "7", "--only", profileA, "--also", "one.example") == 0)
+        #expect(box.output.contains("    names    corp.example"))
+        #expect(box.output.contains("    yours    one.example, two.example   (entered in the profile)") && box.output.contains("    added    one.example"))
+        let entry = try #require(box.grant?.entries.first)
+        #expect(entry.profileDomains.map(\.rawValue) == ["one.example", "two.example"] && entry.extraDomains.map(\.rawValue) == ["one.example"])
+        // Asked for by the connection: fewer names than approved, then a new one.
+        try box.propose(own: ["two.example"])
+        #expect(box.run("renew", profileA) == 0 && box.grant?.entries.first == entry)
+        try box.propose(own: ["two.example", "new.example"])
+        #expect(box.run("renew", profileA) == 1 && box.grant?.entries.first == entry)
+        // They compete with another VPN's names like any other.
+        box.answers = ["yes"]
+        unlink(box.pilot + "/" + DNSPilotProposal.fileName(for: profileA))
+        try box.propose(profileB, domains: ["lab.example"], own: ["a.two.example"])
+        #expect(box.run("approve", "--only", profileB, "--beside", profileA) == 1 && box.answers.count == 1)
     }
 
     /// Both profiles approved by typing yes, one beside the other, at `now`.

@@ -33,6 +33,8 @@ struct ConnectionDetailsDisplay: Equatable, Sendable {
     let receivedRows: [ConnectionDisplayRow]
     let overflow: Bool
     let diagnostics: [GatewayDisplayText]
+    /// That the app does not watch this connection.
+    let healthNote: String?
     #if ZEOVPN_ROUTE_SLICE
     /// Set by the profile page. Nil until the helper has reported.
     var cards: RouteCardsDisplay?
@@ -45,6 +47,7 @@ struct ConnectionDetailsDisplay: Equatable, Sendable {
         interface = details.interfaceName.map { GatewayDisplayText($0.rawValue, maximumCharacters: 32) }
         isReconnecting = details.isReconnecting
         hostsApplied = details.interfaceName != nil
+        healthNote = AppModel.healthNote(details)
         diagnostics = details.diagnostics.suffix(16).map {
             GatewayDisplayText($0.rawValue, maximumCharacters: EngineDiagnosticLine.maximumBytes)
         }

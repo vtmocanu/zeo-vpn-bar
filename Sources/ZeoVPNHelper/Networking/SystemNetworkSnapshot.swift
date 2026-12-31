@@ -12,6 +12,12 @@ struct InterfaceAddressRecord: Equatable, Sendable {
     let netmask: [UInt8]?
 }
 
+/// A connected subnet and the interface that has an address in it.
+struct LocalNetwork: Hashable, Sendable {
+    let prefix: IPPrefix
+    let interfaceIndex: UInt32
+}
+
 enum LocalNetworks {
     enum Failure: Error, Equatable { case unreadable, unclassifiable }
 
@@ -37,6 +43,18 @@ enum LocalNetworks {
             result.insert(prefix)
         }
         return result.sorted { $0.rawValue < $1.rawValue }
+    }
+
+    /// `subnets`, record by record, with each interface's index. An interface
+    /// that is gone meanwhile makes the read incomplete.
+    static func attached(_ records: [InterfaceAddressRecord], index: (String) -> UInt32) throws -> [LocalNetwork] {
+        try records.flatMap { record in
+            try subnets([record]).map { prefix in
+                let interfaceIndex = index(record.name)
+                guard interfaceIndex != 0 else { throw Failure.unreadable }
+                return LocalNetwork(prefix: prefix, interfaceIndex: interfaceIndex)
+            }
+        }
     }
 
     static func isLinkLocal(_ address: IPAddressLiteral) -> Bool {

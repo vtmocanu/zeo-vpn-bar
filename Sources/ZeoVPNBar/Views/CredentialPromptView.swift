@@ -63,7 +63,14 @@ struct CredentialPromptView: View {
         .onAppear {
             session.show(.credentials(profileID, attemptID))
             model.watch(session)
-            focus = shownSlots.first
+        }
+        // Not in onAppear: this view is not in its window yet then, and SwiftUI
+        // sometimes drops the request, so the cursor stays where it was. The yield
+        // lets other work of the main actor go first. Swift does not promise that
+        // the window is there afterwards; in 64 test runs on a busy Mac it was.
+        .task {
+            await Task.yield()
+            if !Task.isCancelled, focus == nil { focus = shownSlots.first }
         }
         .onChange(of: focus) { _, now in
             if now != nil || typingIn.map(shownSlots.contains) == true { typingIn = now }
@@ -146,7 +153,7 @@ final class PromptWindow {
     }
 }
 
-private struct PromptWindowReader: NSViewRepresentable {
+struct PromptWindowReader: NSViewRepresentable {
     let window: PromptWindow
 
     final class Reader: NSView {

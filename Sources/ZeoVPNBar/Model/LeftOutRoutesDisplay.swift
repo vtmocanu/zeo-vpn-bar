@@ -19,7 +19,7 @@ struct ReportedNetwork: Equatable, Sendable {
     /// The reported routes with a switch: no default or nearly default
     /// route, which a split-routing profile never carries.
     var switchable: [IPPrefix] {
-        routes.filter { $0.length >= ($0.address.family == .ipv4 ? 8 : 16) && NetworkPolicy.canLeaveOut($0) }
+        routes.filter { NetworkPolicy.isSplitRoute($0) && NetworkPolicy.canLeaveOut($0) }
     }
 }
 
@@ -33,7 +33,15 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
         var id: String { route.rawValue }
     }
 
+    /// A route the user added; it can only be removed.
+    struct AddedRow: Equatable, Sendable, Identifiable {
+        let route: IPPrefix
+        let note: String?
+        var id: String { route.rawValue }
+    }
+
     let rows: [Row]
+    let added: [AddedRow]
     /// Where the list comes from, or why it is short or empty.
     let source: String
     let warnings: [String]
@@ -50,9 +58,27 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
     static let meaning = "On: this VPN may carry the route. Off: its addresses are left out of this VPN, also from its wider routes. "
         + "They may then use another VPN, or your normal network outside any VPN, or have no route at all."
 
+    static let addedMeaning = "Added routes are asked for beside the ones the VPN reports. A route that is off, or that the VPN excludes, still wins. "
+        + "The VPN's server decides what it lets through. A route to one of the VPN's DNS servers can make names work that you already approved."
+
+    /// Says where the traffic goes, not that local devices can be reached.
+    static let localNetworks = "A private local network of ordinary size with the same addresses can take a route from this VPN, also while it is connected. "
+        + "That traffic may then go outside the VPN. Zeo tries to put the route back when the network is gone."
+
+    static let everything = "Everything through this VPN"
+    static let everythingPlanned = "Planned, not available yet."
+
+    /// When a change counts. Nil in a build where routes have no effect.
+    static func applies(whileConnected: Bool, isAvailable: Bool = Self.isAvailable) -> String? {
+        guard isAvailable else { return nil }
+        return whileConnected ? "Changes apply the next time this VPN connects. To apply them now, save, then disconnect and connect again."
+            : "Changes apply the next time this VPN connects."
+    }
+
     /// `shown` are routes that keep their row whatever was reported: the ones
     /// saved as left out when the editor opened.
-    init(reported: ReportedNetwork?, shown: Set<IPPrefix>, leftOut: Set<IPPrefix>, isAvailable: Bool = Self.isAvailable) {
+    init(reported: ReportedNetwork?, shown: Set<IPPrefix>, leftOut: Set<IPPrefix>, added: Set<IPPrefix> = [],
+         isAvailable: Bool = Self.isAvailable) {
         let known = Set(reported?.switchable ?? [])
         let off = NetworkPolicy.inAddressOrder(Array(leftOut))
         rows = NetworkPolicy.inAddressOrder(Array(known.union(shown).union(leftOut))).map { route in
@@ -69,8 +95,18 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
             }
             return Row(route: route, isOn: isOn, note: note)
         }
+        self.added = NetworkPolicy.inAddressOrder(Array(added)).map { route in
+            let note: String? = if let wider = off.first(where: { $0.contains(route) }) {
+                "Left out: it lies inside \(wider.rawValue), which is off"
+            } else if off.contains(where: { route.contains($0) }) {
+                "Asked for without the smaller routes inside it that are off"
+            } else if reported?.routes.contains(route) == true {
+                "The VPN reports this route too"
+            } else { nil }
+            return AddedRow(route: route, note: note)
+        }
         source = if !isAvailable {
-            "This version of the app cannot leave routes out. The routes switched off here are kept, and have no effect."
+            "This version of the app cannot change routes. What is set here is kept, and has no effect."
         } else if reported == nil {
             "Connect once to see the routes this VPN reports. The list is empty again each time the app starts; routes you switched off stay."
         } else if known.isEmpty {
@@ -80,7 +116,7 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
         }
         var warnings: [String] = []
         if isAvailable, let reported, !leftOut.isEmpty {
-            if !known.isEmpty, known.allSatisfy({ route in leftOut.contains { $0.contains(route) } }) {
+            if !known.isEmpty, added.isEmpty, known.allSatisfy({ route in leftOut.contains { $0.contains(route) } }) {
                 warnings.append("All routes shown here are excluded.")
             }
             for server in reported.dnsServers where leftOut.contains(where: { Self.isNeeded($0, by: server) }) {

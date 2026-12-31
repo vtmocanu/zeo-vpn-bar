@@ -273,7 +273,8 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
             case .lifecycleCancelUnregister:
                 _ = try RequestPayloadDecoders.decodeCancelUnregister(payload)
                 return cancelUnregister(connection: connection)
-            case .negotiate, .health, .engineStart, .engineStatus, .engineStop, .error:
+            case .negotiate, .health, .engineStart, .engineStatus, .engineStop, .engineReconnect,
+                 .dnsApproval, .dnsApprove, .dnsWithdraw, .error:
                 // Unreachable through the router: native and engine operations
                 // are never routed here.
                 return failure(.invalidRequest)
@@ -608,13 +609,52 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         return FixtureActivationRead.evaluate(file, now: now, probe: probe)
     }
 
-    /// The DNS pilot grant as it stands now, under the same rules.
-    func pilotGrant(now: Int64) -> PilotGrantRead {
-        let file: FixtureActivationFile?
+    /// The user's approvals as they stand now, under the same rules.
+    func dnsApprovals(uid: UInt32?, profileID: ProfileID, now: Int64) -> DNSApprovals {
+        let grant: FixtureActivationFile?, own: FixtureActivationFile
         lock.lock()
-        if isOperational, let store { file = store.readPilotGrant() } else { file = .refused(.degraded) }
+        if isOperational, let store {
+            grant = store.readPilotGrant()
+            own = uid.map { store.readApproval(uid: $0, profileID: profileID) } ?? .absent
+        } else {
+            (grant, own) = (.refused(.degraded), .refused(.degraded))
+        }
         lock.unlock()
-        return PilotGrantRead.evaluate(file, now: now)
+        return DNSApprovals(user: UserApprovalRead.evaluate(own, uid: uid ?? 0, profileID: profileID), grant: PilotGrantRead.evaluate(grant, now: now))
+    }
+
+    func saveDNSApproval(_ approval: DNSApproval) -> LeaseStore.ApprovalWrite {
+        lock.lock()
+        defer { lock.unlock() }
+        guard isOperational, let store else { return .unchanged }
+        return store.writeApproval(approval)
+    }
+
+    /// Takes from the user's approvals the servers and keys that the profile
+    /// no longer lists. False when an old one could still count.
+    func narrowDNSApproval(uid: UInt32, profileID: ProfileID, to gateways: ProfileGateways) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard isOperational, let store else { return false }
+        switch UserApprovalRead.evaluate(store.readApproval(uid: uid, profileID: profileID), uid: uid, profileID: profileID) {
+        case .none: return true
+        case .unreadable: return false
+        case .decided(let approval):
+            let narrowed = approval.narrowed(to: gateways)
+            return narrowed == approval || store.writeApproval(narrowed) == .saved
+        }
+    }
+
+    func takeBackDNSApproval(uid: UInt32, profileID: ProfileID, now: Int64) -> LeaseStore.TakingBack {
+        lock.lock()
+        defer { lock.unlock() }
+        guard isOperational, let store else { return .notSaved }
+        let grant: LeaseStore.GrantConcern = switch PilotGrantRead.evaluate(store.readPilotGrant(), now: now) {
+        case .notArmed, .absent: .none
+        case .active(let grant): grant.uid == uid && grant.entries.contains { $0.profileID == profileID } ? .named : .none
+        case .refused, .invalid: .unknown
+        }
+        return store.takeBackApproval(uid: uid, profileID: profileID, now: now, grant: grant)
     }
 
     func proposePilot(_ proposal: DNSPilotProposal) -> Bool {
@@ -909,6 +949,12 @@ extension LeaseCoordinator: EngineLeaseLedger {
         defer { lock.unlock() }
         return leases.filter { $0.leaseID != leaseID }
             .flatMap { $0.engine?.network?.guards ?? [] }.compactMap { IPPrefix(rawValue: $0.prefix) }
+    }
+
+    func hasDNSResolver(profileID: ProfileID) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return leases.contains { $0.profileID == profileID && !($0.engine?.network?.resolvers ?? []).isEmpty }
     }
 
     func dnsResolverLeases(excludingLease leaseID: LeaseID) -> [LeaseID: AttemptID] {

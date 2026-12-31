@@ -72,6 +72,12 @@ struct PendingDeletion: Identifiable, Equatable, Sendable {
 
     var hasPermanentFailure: Bool { steps.contains(where: \.isPermanentFailure) }
 
+    /// With every step done, only what no step records can be left.
+    var rest: String? {
+        steps.allSatisfy { $0.outcome == .done }
+            ? "These steps are done. What is left is to take back the approval of its names, or to record the result. Retry Cleanup tries again." : nil
+    }
+
     var title: String {
         if let name { return DisplayText.sanitize(name) + " (" + shortID + ")" }
         return "Profile " + shortID
@@ -318,7 +324,8 @@ extension AppModel {
                     backend: existing.backend,
                     endpoints: endpoints,
                     backendExtension: validation.backendExtension,
-                    networkPolicyExtension: NetworkPolicy.leavingOut(Array(draft.leftOutRoutes))
+                    networkPolicyExtension: NetworkPolicy.leavingOut(Array(draft.leftOutRoutes), adding: Array(draft.addedRoutes),
+                                                                     names: Array(draft.addedNames), servers: draft.dnsServers)
                 )
             }
             readinessGeneration &+= 1
@@ -475,6 +482,7 @@ extension AppModel {
         applyNotificationCertificates()
         if isConfirmedGone(id) {
             reconnect.remove(id)
+            forgetNamesApproval(id)
             notice = .profileDeleted(name: name)
         }
     }

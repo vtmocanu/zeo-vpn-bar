@@ -91,6 +91,9 @@ extension AppModel {
         case .serverPin(let index): return ControlFieldError(field: "serverPin", index: index, message: message)
         case .clientIdentity: return ControlFieldError(field: "clientIdentity", message: message)
         case .leftOutRoutes: return ControlFieldError(field: "leftOutRoutes", message: message)
+        case .newRoute: return ControlFieldError(field: "newRoute", message: message)
+        case .newName: return ControlFieldError(field: "newName", message: message)
+        case .newServer: return ControlFieldError(field: "newServer", message: message)
         }
     }
 }

@@ -97,11 +97,13 @@ struct EngineRequestPayloadTests {
         #expect(stop.withCapabilityBytes { Array($0) } == (0..<32).map { UInt8($0) })
     }
 
-    @Test(arguments: [PrivilegedIPCOperation.engineStatus, .engineStop])
+    @Test(arguments: [PrivilegedIPCOperation.engineStatus, .engineStop, .engineReconnect])
     func keySetAndTypeErrorsAreInvalidRequest(_ operation: PrivilegedIPCOperation) {
         let decode: (JSONValue) throws -> Void = { payload in
             if operation == .engineStatus {
                 _ = try RequestPayloadDecoders.decodeEngineStatus(payload)
+            } else if operation == .engineReconnect {
+                _ = try RequestPayloadDecoders.decodeEngineReconnect(payload)
             } else {
                 _ = try RequestPayloadDecoders.decodeEngineStop(payload)
             }
@@ -114,11 +116,13 @@ struct EngineRequestPayloadTests {
         #expect(throws: CodecSemanticError(.invalidRequest)) { try decode(tuplePayload(["cookie": .string("x")])) }
     }
 
-    @Test(arguments: [PrivilegedIPCOperation.engineStatus, .engineStop])
+    @Test(arguments: [PrivilegedIPCOperation.engineStatus, .engineStop, .engineReconnect])
     func valueErrorsAreInvalidArgument(_ operation: PrivilegedIPCOperation) {
         let decode: (JSONValue) throws -> Void = { payload in
             if operation == .engineStatus {
                 _ = try RequestPayloadDecoders.decodeEngineStatus(payload)
+            } else if operation == .engineReconnect {
+                _ = try RequestPayloadDecoders.decodeEngineReconnect(payload)
             } else {
                 _ = try RequestPayloadDecoders.decodeEngineStop(payload)
             }
@@ -156,6 +160,19 @@ struct EngineResultPayloadTests {
         {"operation":"engine.stop","payload":{"error":null,"result":{"engineState":"\(state.rawValue)"},"status":"ok"},"protocolVersion":2,"requestID":"\(requestIDString)","wireEnvelopeVersion":1}
         """)
         #expect(try ResultPayloadDecoders.decodeEngineStop(try clientResult(data)) == EngineStopResult(engineState: state))
+    }
+
+    @Test
+    func reconnectResultsRoundTripAndNothingElseDecodes() throws {
+        for result in EngineReconnectResult.allCases {
+            let payload = PayloadEncoders.engineReconnectResultPayload(result)
+            #expect(payload == .object(["outcome": .string(result.rawValue)]))
+            #expect(try ResultPayloadDecoders.decodeEngineReconnect(payload) == result)
+        }
+        for bad: JSONValue in [.object([:]), .object(["outcome": .string("done")]), .object(["outcome": .null]),
+                               .object(["outcome": .string("requested"), "extra": .null]), .array([])] {
+            #expect(throws: ResponseDecodeError.malformed) { _ = try ResultPayloadDecoders.decodeEngineReconnect(bad) }
+        }
     }
 
     @Test

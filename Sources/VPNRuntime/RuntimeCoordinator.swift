@@ -1,4 +1,5 @@
 import CredentialStore
+import PrivilegedIPC
 import ProfileStore
 import VPNCore
 
@@ -22,6 +23,7 @@ public actor RuntimeCoordinator {
         adapters: EngineAdapterRegistry = .none,
         clock: any Clock<Duration> = ContinuousClock(),
         timeouts: RuntimeTimeouts = .default,
+        takeBackApproval: @escaping @Sendable (ProfileID) async -> Bool = { _ in true },
         observer: RuntimeStateObserver? = nil,
         detailsObserver: RuntimeDetailsObserver? = nil,
         attemptEndObserver: RuntimeAttemptEndObserver? = nil
@@ -34,6 +36,7 @@ public actor RuntimeCoordinator {
                 engineService: engineService,
                 clock: clock,
                 timeouts: timeouts,
+                takeBackApproval: takeBackApproval,
                 observer: observer,
                 detailsObserver: detailsObserver,
                 attemptEndObserver: attemptEndObserver
@@ -354,6 +357,26 @@ public actor RuntimeCoordinator {
     public func disconnect(profileID: ProfileID, expectedAttempt: AttemptID) async throws {
         guard let runtime = runtimes[profileID] else { throw RuntimeError.staleAttempt }
         try await runtime.disconnect(expectedAttempt: expectedAttempt)
+    }
+
+    /// Asks for a new connection with the sign-in the attempt has, because its
+    /// tunnel receives nothing any more. Whether the engine was told; false,
+    /// too, when another attempt (or none) is current.
+    @discardableResult
+    public func reconnectFrozen(profileID: ProfileID, attemptID: AttemptID) async -> Bool {
+        await runtimes[profileID]?.reconnectFrozen(attemptID) ?? false
+    }
+
+    /// Hands on the user's yes to the names that a connected attempt waits to
+    /// use. `leaseReleased` when another attempt (or none) is current.
+    public func approveNames(_ digest: DNSProposalDigest, profileID: ProfileID, attemptID: AttemptID) async -> EngineCallOutcome<DNSApproveResult> {
+        await runtimes[profileID]?.approveNames(digest, attemptID: attemptID) ?? .leaseReleased
+    }
+
+    /// Ends a connection that receives nothing any more, as a lost one. Does
+    /// nothing when another attempt (or none) is current.
+    public func endFrozen(profileID: ProfileID, attemptID: AttemptID) async {
+        await runtimes[profileID]?.endFrozen(attemptID)
     }
 
     // MARK: Cleanup

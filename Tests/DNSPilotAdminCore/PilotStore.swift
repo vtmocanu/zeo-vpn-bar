@@ -115,6 +115,48 @@ public final class PilotStore {
         return PilotStore(directory: directory, owner: owner)
     }
 
+    /// What a user decided about a profile in the app: the helper's own
+    /// record, which this tool only reads.
+    public enum AppDecision: Equatable, Sendable { case none, approved, takenBack, unreadable }
+
+    public static func appDecision(rootPath: String, owner: uid_t, uid: UInt32, profileID: ProfileID) throws(PilotStoreFailure) -> AppDecision {
+        guard let folder = try openDecisions(rootPath: rootPath, owner: owner) else { return .none }
+        return folder.decision(uid: uid, profileID: profileID)
+    }
+
+    public static func appDecisions(rootPath: String, owner: uid_t, uid: UInt32) throws(PilotStoreFailure) -> [(ProfileID, AppDecision)] {
+        guard let folder = try openDecisions(rootPath: rootPath, owner: owner) else { return [] }
+        let prefix = "approval-\(uid)-", suffix = ".json"
+        return try folder.names().compactMap { name in
+            guard name.hasPrefix(prefix), name.hasSuffix(suffix), let profile = ProfileID(rawValue: String(name.dropFirst(prefix.count).dropLast(suffix.count))),
+                  name == DNSApproval.fileName(uid: uid, profileID: profile) else { return nil }
+            return (profile, folder.decision(uid: uid, profileID: profile))
+        }
+    }
+
+    /// Nil when no user decided anything in the app yet.
+    private static func openDecisions(rootPath: String, owner: uid_t) throws(PilotStoreFailure) -> PilotStore? {
+        let folder = Darwin.open(rootPath + "/" + decisionsName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard folder >= 0 else {
+            if errno == ENOENT { return nil }
+            throw .refused(decisionsName)
+        }
+        guard isPrivate(folder, owner: owner) else {
+            close(folder)
+            throw .refused(decisionsName)
+        }
+        return PilotStore(directory: folder, owner: owner)
+    }
+    static let decisionsName = "dns-approvals"
+
+    private func decision(uid: UInt32, profileID: ProfileID) -> AppDecision {
+        let bytes: Data?
+        do { bytes = try read(DNSApproval.fileName(uid: uid, profileID: profileID), limit: DNSApproval.maximumBytes) } catch { return .unreadable }
+        guard let bytes else { return .none }
+        guard let approval = DNSApproval.parse(bytes, uid: uid, profileID: profileID) else { return .unreadable }
+        return approval.yeses.isEmpty ? .takenBack : .approved
+    }
+
     /// Runs `body` under the directory's lock. The helper holds it only for
     /// one small write, so waiting is bounded at two seconds.
     private func locked<T>(_ body: () throws(PilotStoreFailure) -> T) throws(PilotStoreFailure) -> T {

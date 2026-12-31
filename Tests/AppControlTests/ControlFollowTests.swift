@@ -49,12 +49,13 @@ struct ControlFollowQueueTests {
     }
 }
 
-@Suite("Control diagnostics follower: exact app deltas, best-effort helper alignment", .timeLimit(.minutes(1)))
+@Suite("Control diagnostics follower: exact with a count, best-effort helper alignment without one", .timeLimit(.minutes(1)))
 struct ControlDiagnosticsFollowerTests {
     private func snapshot(
-        _ attempt: String? = "a", appended: UInt64 = 0, local: [String] = [], helper: [String] = []
+        _ attempt: String? = "a", appended: UInt64 = 0, local: [String] = [], helperAppended: UInt64? = nil, helper: [String] = []
     ) -> ControlDiagnosticsSnapshot {
-        ControlDiagnosticsSnapshot(attempt: attempt, localAppended: appended, localWindow: local, helperWindow: helper)
+        ControlDiagnosticsSnapshot(attempt: attempt, localAppended: appended, localWindow: local,
+                                   helperAppended: helperAppended, helperWindow: helper)
     }
 
     private func advance(from shown: ControlDiagnosticsSnapshot, to next: ControlDiagnosticsSnapshot) -> ControlLogEvent? {
@@ -108,13 +109,44 @@ struct ControlDiagnosticsFollowerTests {
         #expect(!event.helperLinesMayBeMissing)
     }
 
-    @Test("documented limitation: an unchanged full 16-line helper window reports nothing, even if identical lines arrived")
+    @Test("counted helper lines: repeated text that leaves the window unchanged is sent, and what left the window is counted")
+    func countedHelperLines() throws {
+        let full = Array(repeating: "tick", count: 16)
+        let repeated = try #require(advance(from: snapshot(helperAppended: 20, helper: full), to: snapshot(helperAppended: 22, helper: full)))
+        #expect(repeated.lines == ["tick", "tick"])
+        #expect(repeated.skippedLines == 0 && !repeated.helperLinesMayBeMissing)
+
+        let jump = try #require(advance(
+            from: snapshot(appended: 1, local: ["l1"], helperAppended: 3, helper: lines("h", 1...3)),
+            to: snapshot(appended: 4, local: lines("l", 3...4), helperAppended: 30, helper: lines("h", 15...30))
+        ))
+        #expect(jump.lines == lines("l", 3...4) + lines("h", 15...30))
+        #expect(jump.skippedLines == 1 + 11)
+        #expect(!jump.helperLinesMayBeMissing)
+
+        #expect(advance(from: snapshot(helperAppended: 20, helper: full), to: snapshot(helperAppended: 20, helper: full)) == nil)
+    }
+
+    @Test("counted helper lines: the first poll after none is exact; a window shown without a count, or a count that falls, is aligned")
+    func countedHelperTransitions() throws {
+        let first = try #require(advance(from: snapshot(), to: snapshot(helperAppended: 18, helper: lines("h", 3...18))))
+        #expect(first.lines == lines("h", 3...18))
+        #expect(first.skippedLines == 2)
+
+        let known = try #require(advance(from: snapshot(helper: lines("h", 1...3)), to: snapshot(helperAppended: 5, helper: lines("h", 1...5))))
+        #expect(known.lines == ["h4", "h5"])
+        let fallen = try #require(advance(from: snapshot(helperAppended: 9, helper: ["h9"]), to: snapshot(helperAppended: 1, helper: ["z1"])))
+        #expect(fallen.lines == ["z1"])
+        #expect(fallen.helperLinesMayBeMissing)
+    }
+
+    @Test("documented limitation without a count: an unchanged full 16-line helper window reports nothing, even if identical lines arrived")
     func documentedLimitationUnchangedHelperWindow() {
         let full = Array(repeating: "tick", count: 16)
         #expect(advance(from: snapshot(helper: full), to: snapshot(helper: full)) == nil)
     }
 
-    @Test("documented limitation: repeated text makes the overlap look longer, so a changed full window undercounts")
+    @Test("documented limitation without a count: repeated text makes the overlap look longer, so a changed full window undercounts")
     func documentedLimitationMisleadingOverlap() throws {
         // Previous window: a then fifteen x. Truly arrived: x, x, x, x, b.
         // The real new window is the last 16 of all 21 lines: fifteen x then b.

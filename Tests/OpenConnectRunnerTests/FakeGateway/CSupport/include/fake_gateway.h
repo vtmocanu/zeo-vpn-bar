@@ -15,6 +15,7 @@ const char *fake_gateway_pin(const fake_gateway *gateway);
 int fake_gateway_read_request(fake_gateway *gateway);
 int fake_gateway_request_contains(const fake_gateway *gateway, const char *text);
 unsigned int fake_gateway_request_bytes(const fake_gateway *gateway);
+int fake_gateway_wait_client_gone(fake_gateway *g);
 void fake_gateway_close_connection(fake_gateway *gateway);
 int fake_gateway_ca_trusted(const fake_gateway *gateway);
 /* Generates an encrypted PKCS#12 fixture and enables required client TLS. */

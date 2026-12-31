@@ -47,6 +47,8 @@ struct RouteReportDisplay: Equatable, Sendable {
 
     static let maximumProfileNameCharacters = 64
 
+    static let partlyLocal = "Part of this VPN may go outside it (local network with the same addresses)"
+
     /// Only a live `configured` calls its plan configured; once the attempt
     /// ended it is what was last seen. The failure and cleanup states show
     /// their plan as the last attempt.
@@ -67,12 +69,13 @@ struct RouteReportDisplay: Equatable, Sendable {
 
     static func reason(_ hold: EngineNetworkReport.DNSHold) -> String {
         switch hold {
-        case .notApproved: "not approved for this VPN"
+        case .notApproved: "not approved when this VPN connected"
         case .approvalExpired: "the approval expired"
         case .approvalChanged: "the VPN now asks for something else than was approved"
         case .approvalUnreadable: "the approval cannot be read"
         case .namesHeld: "another VPN uses these names"
         case .neighbourNotRouted: "an address next to a DNS server is not routed through this VPN"
+        case .ownServerUnusable: "a DNS server you set cannot be used through this VPN"
         }
     }
 
@@ -104,6 +107,8 @@ struct RouteReportDisplay: Equatable, Sendable {
         case .requiresVPNWideDNS: "needs VPN-wide DNS"
         case .tooMany: "over the domain limit"
         case .serversUnreachable: "no usable server"
+        case .notApproved: "not approved as a name of its own"
+        case .heldByOtherVPN: "another VPN had this name when this one connected; reconnect after the other VPN releases this name"
         }
     }
 
@@ -124,11 +129,14 @@ struct RouteReportDisplay: Equatable, Sendable {
         case .excluded: "excluded by the gateway"
         case .localNetwork: "overlaps a local network"
         case .familyUnavailable: "no tunnel address of this family"
-        case .unprotectable: "would capture the gateway or a resolver"
+        case .unprotectable: "would capture the gateway, a resolver or this Mac's router"
         case .overCap: "over the route limit"
         case .foreignRoute: "another route already holds it"
         case .ownedByOtherProfile: "used by another profile"
         case .takeoverFailed: "could not take over"
+        case .localNetworkKept: "also your local network: the VPN keeps this range, so local devices in it cannot be reached until you disconnect"
+        case .localNetworkGone: "was your local network and is not back in the VPN yet: Zeo keeps trying, or disconnect and connect again"
+        case .localNetworkUnreachable: "also your local network, which may not be reachable: turn Wi-Fi off and on or reconnect the cable, and if that does not help, disconnect this VPN"
         }
     }
 
@@ -178,10 +186,67 @@ struct EndedRouteDisplay: Equatable, Sendable {
 }
 
 extension AppModel {
-    /// Cleanup the ended attempt may still owe, for the profile's popover row.
+    /// For the profile's popover row: cleanup the ended attempt may still owe,
+    /// or that a part of the connected VPN may go outside it.
     func popoverWarning(for profileID: ProfileID) -> String? {
-        guard let details = connectionDetails[profileID], details.attemptID == nil, let ended = details.endedNetwork else { return nil }
+        guard let details = connectionDetails[profileID], details.attemptID == nil, let ended = details.endedNetwork else {
+            return localRanges(of: profileID).isEmpty ? nil : RouteReportDisplay.partlyLocal
+        }
         return EndedRouteDisplay.cleanupWarning(ended)
+    }
+
+    /// Whether names of the current connection do not work because they wait
+    /// for the user's yes. From the helper's report alone, so it holds before
+    /// any page was opened.
+    func namesWait(for profileID: ProfileID) -> Bool {
+        guard let report = connectedReport(of: profileID), report.dnsProposal != nil else { return false }
+        // The user took the approval back in this connection: they know, and
+        // the page says it. The report alone does not tell that apart.
+        if let takenBack = namesTakenBack[profileID], takenBack == runtimeStates[profileID]?.attemptID { return false }
+        // An approval that ended while the names worked.
+        if Self.lostApproval(report) { return true }
+        return switch report.dnsHold {
+        case .notApproved, .approvalExpired, .approvalChanged: true
+        // Some of them work, or all: an earlier approval can still cover them.
+        default: report.dnsSkippedDomains.contains { $0.reason == .notApproved }
+        }
+    }
+
+    /// Whether the names of the current connection work, by the helper's
+    /// report: all that are approved, so none that another VPN has.
+    func namesWork(for profileID: ProfileID) -> Bool {
+        guard let report = connectedReport(of: profileID) else { return false }
+        return report.dns == .configured && !report.dnsSkippedDomains.contains { $0.reason == .heldByOtherVPN }
+    }
+
+    /// Whether only a new connection can ask for the names: the server sent
+    /// other names or DNS servers at some reconnect, perhaps not at the last
+    /// one. The helper says so. Not while
+    /// the names work: an approval that is kept can cover the new ones too.
+    /// Not during a repair either, or before the names are settled after it.
+    func namesNeedNewConnection(for profileID: ProfileID) -> Bool {
+        guard let report = connectedReport(of: profileID), report.dnsChangedSinceConnect, !namesWork(for: profileID),
+              connectionDetails[profileID]?.isReconnecting != true else { return false }
+        return switch report.dns {
+        case .configured, .failed, .publicationHeld, .notApplied: true
+        case .failedCleanupPending, .cleanupPending, nil: false
+        }
+    }
+
+    private static func lostApproval(_ report: EngineNetworkReport) -> Bool {
+        report.dns == .failed && report.dnsDiagnosis?.failure == .activationRevoked
+    }
+
+    private func connectedReport(of profileID: ProfileID) -> EngineNetworkReport? {
+        guard let state = runtimeStates[profileID], state.isConnected else { return nil }
+        return ProfileStatusDisplay.current(connectionDetails[profileID], for: state)?.network
+    }
+
+    /// The ranges of the profile's current connection that a local network has,
+    /// since the connect or later, and those that are not back in the VPN yet.
+    func localRanges(of profileID: ProfileID) -> Set<IPPrefix> {
+        guard let report = connectedReport(of: profileID) else { return [] }
+        return Set(report.skipped.filter { [.localNetwork, .localNetworkUnreachable, .localNetworkGone].contains($0.reason) }.map(\.prefix))
     }
 }
 #else
@@ -189,5 +254,9 @@ import VPNCore
 
 extension AppModel {
     func popoverWarning(for profileID: ProfileID) -> String? { nil }
+    func namesWait(for profileID: ProfileID) -> Bool { false }
+    func namesWork(for profileID: ProfileID) -> Bool { false }
+    func namesNeedNewConnection(for profileID: ProfileID) -> Bool { false }
+    func localRanges(of profileID: ProfileID) -> Set<IPPrefix> { [] }
 }
 #endif

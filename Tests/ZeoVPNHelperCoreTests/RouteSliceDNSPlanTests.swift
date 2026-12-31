@@ -36,8 +36,8 @@ private func input(_ metadata: EngineNetworkMetadata, tunnel: [RouteRequest] = [
                    protected: [String] = [], resolvers: [String] = [], lans: [String] = [],
                    kernel: [KernelRoute] = [defaultV4], capacity: Int = 10, tunnelIndex: UInt32 = 9,
                    hosts: [String] = ["198.51.100.200", "2001:db8:9::2"], helperTunnels: Set<UInt32> = [9],
-                   leftOut: [String] = []) -> RouteSliceDNSPlan.Input {
-    .init(metadata: metadata, leftOutRoutes: leftOut.map(prefix), tunnelIndex: tunnelIndex, tunnelRoutes: tunnel, protectedAddresses: protected.map(address),
+                   leftOut: [String] = [], names: [String] = []) -> RouteSliceDNSPlan.Input {
+    .init(metadata: metadata, addedDomains: names.map(domain), leftOutRoutes: leftOut.map(prefix), tunnelIndex: tunnelIndex, tunnelRoutes: tunnel, protectedAddresses: protected.map(address),
           helperTunnelHosts: hosts.map(address), systemResolvers: resolvers.map(address), localNetworks: lans.map(prefix),
           kernelRoutes: kernel, helperTunnelInterfaces: helperTunnels, remainingRouteCapacity: capacity)
 }
@@ -101,6 +101,22 @@ struct RouteSliceDNSPlanTests {
         #expect(plan.servers.isEmpty && plan.serverRoutes.isEmpty)
     }
 
+    @Test("the user's names: apart from the gateway's, once each, up to the limit, and enough to publish without any of the gateway's")
+    func addedNames() throws {
+        let both = try RouteSliceDNSPlan.make(input(try metadata(servers: ["198.51.100.53"], domains: ["b.test"]), names: ["a.test", "b.test"]))
+        #expect(both.matchDomains == [domain("b.test")] && both.profileDomains == [domain("a.test")] && both.skippedDomains.isEmpty)
+        let alone = try RouteSliceDNSPlan.make(input(try metadata(servers: ["198.51.100.53"], domains: ["corp"]), names: ["a.test"]))
+        #expect(alone.publishes && alone.matchDomains.isEmpty && alone.profileDomains == [domain("a.test")] && alone.servers == [address("198.51.100.53")])
+        let unreachable = try RouteSliceDNSPlan.make(input(try metadata(servers: ["192.0.2.53"], domains: []), resolvers: ["192.0.2.53"], names: ["a.test"]))
+        #expect(!unreachable.publishes && unreachable.profileDomains.isEmpty)
+        #expect(unreachable.skippedDomains == [.init(domain: domain("a.test"), reason: .serversUnreachable)])
+        // 33 of the gateway's leave room for 31 more.
+        let own = (10..<42).map { domain("u\($0).test") }
+        let full = RouteSliceDNSPlan.domains(try metadata(servers: [], domains: (0..<32).map { "d\($0).test" }, defaultDomain: "corp.test"), added: own)
+        #expect(full.pushed.count == 33 && full.added == Array(own.prefix(31)))
+        #expect(full.skipped == [.init(domain: domain("u41.test"), reason: .tooMany)])
+    }
+
     @Test("domains: split then default, deduplicated; special and single-label names are skipped; a cap applies")
     func domains() throws {
         let plan = try RouteSliceDNSPlan.make(input(try metadata(servers: ["198.51.100.53"], domains: ["b.test", "printer.local", "corp"],
@@ -142,6 +158,17 @@ struct RouteSliceDNSPlanTests {
         // A scoped row never selects.
         let scoped = KernelRoute(prefix: prefix("203.0.113.0/24"), gateway: .link(index: 12), interfaceIndex: 12, flags: UInt32(RTF_UP | RTF_STATIC | RTF_IFSCOPE))
         #expect(try RouteSliceDNSPlan.make(input(fallback, kernel: [defaultV4, scoped])).serverRoutes == [tunnelRoute("203.0.113.53/32")])
+    }
+
+    @Test("this Mac's router is never used as the VPN's DNS server, with or without a tunnel route around it")
+    func router() throws {
+        let server = try metadata(servers: ["192.0.2.1"]), wide = foreignRoute("192.0.0.0/8")
+        for (tunnel, kernel) in [([tunnelRoute("198.51.100.0/24")], [defaultV4]), ([tunnelRoute("198.51.100.0/24")], [defaultV4, wide]),
+                                 ([tunnelRoute("192.0.0.0/16")], [defaultV4, wide]), ([tunnelRoute("192.0.2.1/32")], [defaultV4])] {
+            let plan = try RouteSliceDNSPlan.make(input(server, tunnel: tunnel, kernel: kernel))
+            #expect(!plan.publishes && plan.serverRoutes.isEmpty && plan.pinnedRoutes.isEmpty)
+            #expect(plan.skippedServers == [.init(server: address("192.0.2.1"), reason: .routedElsewhere)])
+        }
     }
 
     @Test("a server in a range the user leaves out is not used, though a wider tunnel route is there")

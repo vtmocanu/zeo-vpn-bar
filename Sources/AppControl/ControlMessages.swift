@@ -647,11 +647,12 @@ public struct ControlLogEvent: Codable, Equatable, Sendable {
     /// Lines that arrived since the previous event for this profile, oldest
     /// first.
     public let lines: [String]
-    /// App-side lines that arrived but left the retained window before this
-    /// event could carry them. Exact.
+    /// Lines with an append count that arrived but left the retained window
+    /// before this event could carry them. Exact.
     public let skippedLines: Int
-    /// The helper's retained window moved past every line already sent, so
-    /// an unknown number of helper lines may be missing before `lines`.
+    /// Only for a helper that sends no count: its retained window moved past
+    /// every line already sent, so an unknown number of helper lines may be
+    /// missing before `lines`.
     public let helperLinesMayBeMissing: Bool
     /// Follow frames the app dropped for this connection because the reader
     /// fell behind, since the previous delivered frame.

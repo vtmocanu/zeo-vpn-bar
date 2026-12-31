@@ -7,7 +7,7 @@ import VPNCore
 @testable import VPNRuntime
 @testable import ZeoVPNBarUI
 
-// The editor's Routes tab. Documentation addresses only.
+// The editor's Routes and DNS tab. Documentation addresses only.
 
 private func prefix(_ text: String) -> IPPrefix { IPPrefix(rawValue: text)! }
 private func routes(_ texts: String...) -> Set<IPPrefix> { Set(texts.map(prefix)) }
@@ -88,7 +88,7 @@ struct LeftOutRoutesTests {
         #expect(h.model.profiles == [profile])
     }
 
-    @Test("65 routes off are refused on the Routes tab and the draft is kept")
+    @Test("65 routes off are refused on the Routes and DNS tab and the draft is kept")
     func tooMany() async throws {
         let profile = try UIFixtures.profile(UIFixtures.nameA)
         let h = try await UIHarness.make(profiles: [profile])
@@ -115,6 +115,160 @@ struct LeftOutRoutesTests {
         let host = NSHostingView(rootView: ProfileEditorView(editor: editor, tab: .routes))
         host.frame = NSRect(x: 0, y: 0, width: 720, height: 680)
         host.layoutSubtreeIfNeeded()
+    }
+
+    @Test("the tab always says when a change counts, except where routes have no effect")
+    func applies() {
+        let idle = LeftOutRoutesDisplay.applies(whileConnected: false, isAvailable: true)
+        let connected = LeftOutRoutesDisplay.applies(whileConnected: true, isAvailable: true)
+        #expect(idle == "Changes apply the next time this VPN connects.")
+        #expect(connected == "Changes apply the next time this VPN connects. To apply them now, save, then disconnect and connect again.")
+        #expect(LeftOutRoutesDisplay.applies(whileConnected: true, isAvailable: false) == nil)
+    }
+
+    @Test("a typed route is added, saved and removed again; the profile is then exactly as it was")
+    func adding() async throws {
+        let profile = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        editor.typedRoute = " 198.51.100.7 "
+        // Saving would lose it, so it is refused first.
+        #expect(editor.hasUnsavedChanges)
+        #expect(await editor.save() == false)
+        #expect(editor.fieldErrors == [.newRoute: .routeNotAdded])
+        editor.addTypedRoute()
+        #expect(editor.typedRoute.isEmpty && editor.fieldErrors.isEmpty && editor.draft.addedRoutes == routes("198.51.100.7/32"))
+        #expect(await editor.save())
+        #expect(h.model.profiles.first?.networkPolicyExtension?.includedRoutes == [prefix("198.51.100.7/32")])
+
+        let again = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        #expect(again.tabs.contains(.routes) && again.routesDisplay.added.map(\.id) == ["198.51.100.7/32"] && again.routesDisplay.rows.isEmpty)
+        let host = NSHostingView(rootView: ProfileEditorView(editor: again, tab: .routes))
+        host.frame = NSRect(x: 0, y: 0, width: 720, height: 680)
+        host.layoutSubtreeIfNeeded()
+        again.removeAddedRoute(prefix("198.51.100.7/32"))
+        #expect(await again.save())
+        #expect(h.model.profiles == [profile])
+    }
+
+    @Test("a route that cannot be added says why and stays in the field")
+    func notAdded() async throws {
+        let profile = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        editor.draft.addedRoutes = routes("192.0.2.0/24")
+        editor.setCarried(false, prefix("203.0.113.0/24"))
+        for (text, error) in [
+            ("vpn.example.com", ProfileFieldError.invalidRoute), ("", .invalidRoute), ("0.0.0.0/0", .unsupportedRoute), ("fe80::/64", .unsupportedRoute),
+            ("198.51.100.7/24", .routeHasHostBits(prefix("198.51.100.0/24"))), ("192.0.2.0/24", .routeAlreadyAdded), ("203.0.113.0/24", .routeIsOff),
+        ] {
+            editor.typedRoute = text
+            #expect(editor.fieldErrors.isEmpty)
+            editor.addTypedRoute()
+            #expect(editor.fieldErrors == [.newRoute: error] && editor.typedRoute == text)
+        }
+        editor.draft.addedRoutes = Set((0..<64).map { prefix("198.51.100.\($0)/32") })
+        editor.typedRoute = "192.0.2.0/24"
+        editor.addTypedRoute()
+        #expect(editor.fieldErrors == [.newRoute: .tooManyAddedRoutes] && editor.draft.addedRoutes.count == 64)
+        // Switching the same route off takes the added one away.
+        editor.setCarried(false, prefix("198.51.100.0/32"))
+        #expect(editor.draft.addedRoutes.count == 63)
+    }
+
+    @Test("a typed name is added in its plain form, saved and removed again; the profile is then exactly as it was")
+    func addingNames() async throws {
+        let profile = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        editor.typedDomain = " *.Lab.Example. "
+        #expect(editor.hasUnsavedChanges)
+        #expect(await editor.save() == false)
+        #expect(editor.fieldErrors == [.newName: .nameNotAdded] && ProfileEditorTab(showing: .newName) == .routes)
+        editor.addTypedDomain()
+        editor.typedDomain = "b.example"
+        editor.addTypedDomain()
+        #expect(editor.typedDomain.isEmpty && editor.fieldErrors.isEmpty && editor.addedNames.map(\.rawValue) == ["b.example", "lab.example"])
+        #expect(await editor.save())
+        #expect(h.model.profiles.first?.networkPolicyExtension?.extraDomains.map(\.rawValue) == ["b.example", "lab.example"])
+
+        let again = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        #expect(again.tabs.contains(.routes) && again.addedNames == editor.addedNames)
+        for name in again.addedNames { again.removeAddedName(name) }
+        #expect(await again.save())
+        #expect(h.model.profiles == [profile])
+    }
+
+    @Test("a name that cannot be added says why and stays in the field")
+    func namesNotAdded() async throws {
+        let profile = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        editor.draft.addedNames = [try #require(DNSDomain(rawValue: "corp.example"))]
+        for (text, error) in [
+            ("", ProfileFieldError.invalidName), ("https://corp.example", .invalidName), ("a b.example", .invalidName), ("a..example", .invalidName), ("\u{212A}.lab.example", .invalidName),
+            ("198.51.100.7", .invalidName), ("*.", .invalidName), ("corp", .unsupportedName), ("printer.local", .unsupportedName),
+            ("2.0.192.in-addr.arpa", .unsupportedName), ("CORP.example", .nameAlreadyAdded),
+        ] {
+            editor.typedDomain = text
+            #expect(editor.fieldErrors.isEmpty)
+            editor.addTypedDomain()
+            #expect(editor.fieldErrors == [.newName: error] && editor.typedDomain == text, "\(text)")
+        }
+        editor.draft.addedNames = Set((0..<NetworkPolicy.maximumExtraDomains).compactMap { DNSDomain(rawValue: "d\($0).example") })
+        editor.typedDomain = "one.more.example"
+        editor.addTypedDomain()
+        #expect(editor.fieldErrors == [.newName: .tooManyAddedNames] && editor.addedNames.count == NetworkPolicy.maximumExtraDomains)
+    }
+
+    @Test("DNS servers of the user's own keep their order, are saved, and one that cannot be used says why")
+    func ownServers() async throws {
+        let profile = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        editor.typedServer = " 198.51.100.54 "
+        #expect(await editor.save() == false)
+        #expect(editor.fieldErrors == [.newServer: .serverNotAdded] && ProfileEditorTab(showing: .newServer) == .routes)
+        editor.addTypedServer()
+        for (text, error) in [
+            ("", ProfileFieldError.invalidServer), ("dns.example", .invalidServer), ("198.51.100.53/32", .invalidServer), ("198.51.100.053", .invalidServer),
+            ("198.51.100.5 3", .invalidServer), ("2001:db8::53", .unsupportedServer), ("0.0.0.0", .unsupportedServer), ("198.51.100.54", .serverAlreadyAdded),
+        ] {
+            editor.typedServer = text
+            editor.addTypedServer()
+            #expect(editor.fieldErrors == [.newServer: error] && editor.typedServer == text, "\(text)")
+        }
+        for text in ["198.51.100.53", "198.51.100.52", "198.51.100.51"] {
+            editor.typedServer = text
+            editor.addTypedServer()
+        }
+        #expect(editor.fieldErrors == [.newServer: .tooManyServers])
+        #expect(editor.draft.dnsServers.map(\.rawValue) == ["198.51.100.54", "198.51.100.53", "198.51.100.52"])
+        editor.typedServer = ""
+        #expect(await editor.save())
+        #expect(h.model.profiles.first?.networkPolicyExtension?.dnsServers == editor.draft.dnsServers)
+
+        let again = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        #expect(again.tabs.contains(.routes))
+        for server in again.draft.dnsServers { again.removeServer(server) }
+        #expect(await again.save())
+        #expect(h.model.profiles == [profile])
+    }
+
+    @Test("an added route names what is off around it or inside it, and one the VPN reports too")
+    func addedNotes() {
+        let display = LeftOutRoutesDisplay(
+            reported: reported, shown: [], leftOut: routes("192.0.2.0/24", "198.51.100.64/26"),
+            added: routes("192.0.2.0/25", "198.51.100.0/24", "203.0.113.0/24", "2001:db8:5::/48"), isAvailable: true)
+        #expect(display.added.map(\.note) == [
+            "Left out: it lies inside 192.0.2.0/24, which is off", "Asked for without the smaller routes inside it that are off",
+            "The VPN reports this route too", nil,
+        ])
     }
 
     @Test("what a VPN reported is kept after it disconnects, and replaced by the next report")

@@ -144,7 +144,8 @@ public final class HelperRequestRouter: @unchecked Sendable {
                 return handleHealth(frame, disposition)
             case .leaseCreate, .leaseQuery, .leaseRemove, .leaseRecover,
                  .lifecycleBeginUnregister, .lifecycleCancelUnregister,
-                 .engineStart, .engineStatus, .engineStop:
+                 .engineStart, .engineStatus, .engineStop, .engineReconnect,
+                 .dnsApproval, .dnsApprove, .dnsWithdraw:
                 return handleGated(frame, operation: operation, disposition)
             case .error:
                 // `error` is response-only; it is filtered to `.unknown` on decode.
@@ -230,6 +231,10 @@ public final class HelperRequestRouter: @unchecked Sendable {
             return engineStatus(frame, payload)
         case .engineStop:
             return engineStop(frame, payload)
+        case .engineReconnect:
+            return engineReconnect(frame, payload)
+        case .dnsApproval, .dnsApprove, .dnsWithdraw:
+            return dnsRequest(frame, operation: operation, payload)
         default:
             break
         }
@@ -267,7 +272,7 @@ public final class HelperRequestRouter: @unchecked Sendable {
         guard frame.protocolVersion == negotiatedVersion else {
             return failure(frame, operation: operation, version: negotiatedVersion, code: .protocolVersionMismatch)
         }
-        guard PrivilegedIPCWireContract.operationProfile(of: negotiatedVersion) >= operation.introducedInProtocolVersion else {
+        guard operation.isAvailable(in: negotiatedVersion) else {
             // Byte-identical to an older helper's answer to an unknown token.
             return failure(frame, operation: .error, version: negotiatedVersion, code: .unknownOperation)
         }
@@ -349,6 +354,70 @@ public final class HelperRequestRouter: @unchecked Sendable {
         case .failure(let code):
             return failure(frame, operation: .engineStop, version: negotiatedVersion, code: code)
         }
+    }
+
+    private func engineReconnect(_ frame: FrameHeader, _ payload: JSONValue) -> Data {
+        let request: EngineReconnectRequest
+        do {
+            request = try RequestPayloadDecoders.decodeEngineReconnect(payload)
+        } catch let error as CodecSemanticError {
+            return failure(frame, operation: .engineReconnect, version: negotiatedVersion, code: error.code)
+        } catch {
+            return failure(frame, operation: .engineReconnect, version: negotiatedVersion, code: .invalidRequest)
+        }
+        guard let engineSupervisor else {
+            return failure(frame, operation: .engineReconnect, version: negotiatedVersion, code: .internalFailure)
+        }
+        let (profileID, leaseID, attemptID) = (request.profileID, request.leaseID, request.attemptID)
+        let answer = request.withCapabilityBytes {
+            engineSupervisor.reconnect(profileID: profileID, leaseID: leaseID, attemptID: attemptID, capability: $0)
+        }
+        switch answer {
+        case .success(let result):
+            return success(frame, operation: .engineReconnect, version: negotiatedVersion,
+                           result: PayloadEncoders.engineReconnectResultPayload(result))
+        case .failure(let code):
+            return failure(frame, operation: .engineReconnect, version: negotiatedVersion, code: code)
+        }
+    }
+
+    /// The three requests about the user's approval of names. Which user is
+    /// the connection's own fact, never the request's.
+    private func dnsRequest(_ frame: FrameHeader, operation: PrivilegedIPCOperation, _ payload: JSONValue) -> Data {
+        #if ZEOVPN_ROUTE_SLICE
+        guard !invalidated, let engineSupervisor else {
+            return failure(frame, operation: operation, version: negotiatedVersion, code: .internalFailure)
+        }
+        let answer: EngineServiceAnswer<JSONValue>
+        do {
+            switch operation {
+            case .dnsApprove:
+                let request = try RequestPayloadDecoders.decodeDNSApprove(payload)
+                let (profileID, leaseID, attemptID, digest) = (request.profileID, request.leaseID, request.attemptID, request.digest)
+                answer = request.withCapabilityBytes {
+                    engineSupervisor.approveDNS(profileID: profileID, leaseID: leaseID, attemptID: attemptID, digest: digest,
+                                                capability: $0, connection: connection)
+                }.map(PayloadEncoders.dnsApproveResultPayload)
+            case .dnsApproval:
+                answer = engineSupervisor.dnsApproval(profileID: try RequestPayloadDecoders.decodeDNSApproval(payload).profileID, connection: connection)
+                    .map(PayloadEncoders.dnsApprovalResultPayload)
+            default:
+                answer = engineSupervisor.withdrawDNS(profileID: try RequestPayloadDecoders.decodeDNSWithdraw(payload).profileID, connection: connection)
+                    .map(PayloadEncoders.dnsWithdrawResultPayload)
+            }
+        } catch let error as CodecSemanticError {
+            return failure(frame, operation: operation, version: negotiatedVersion, code: error.code)
+        } catch {
+            return failure(frame, operation: operation, version: negotiatedVersion, code: .invalidRequest)
+        }
+        switch answer {
+        case .success(let result): return success(frame, operation: operation, version: negotiatedVersion, result: result)
+        case .failure(let code): return failure(frame, operation: operation, version: negotiatedVersion, code: code)
+        }
+        #else
+        // Never negotiated without split routing, so the gate refused it.
+        return failure(frame, operation: operation, version: negotiatedVersion, code: .internalFailure)
+        #endif
     }
 
     /// The payload to decode, or the code decode already decided.

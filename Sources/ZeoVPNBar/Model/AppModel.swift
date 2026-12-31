@@ -193,6 +193,17 @@ final class AppModel {
     }
     @ObservationIgnored var certificateNotices: NotificationCenter = .default
 
+    // MARK: Approval of names
+
+    /// What waits and what is kept, for each profile whose page was opened.
+    var namesApprovals: [ProfileID: NamesApprovalState] = [:]
+    @ObservationIgnored var namesApprovalReads: [ProfileID: UInt64] = [:]
+    /// What the app knew when the helper said that names are not proven gone.
+    /// It proves nothing about them, whatever it says.
+    @ObservationIgnored var namesEvidenceAtTakeBack: [ProfileID: NamesEvidence] = [:]
+    /// The connection whose names the user took back: it asks for nothing in the popover.
+    var namesTakenBack: [ProfileID: AttemptID] = [:]
+
     // MARK: Automatic reconnect
 
     @ObservationIgnored private(set) lazy var reconnect = makeReconnectSupervisor()
@@ -207,6 +218,9 @@ final class AppModel {
     @ObservationIgnored var reconnectSleep: @Sendable (Duration) async throws -> Void = {
         try await Task.sleep(for: $0, clock: .continuous)
     }
+
+    /// Watches the connected VPNs for one that receives nothing any more.
+    @ObservationIgnored private(set) lazy var health = makeHealthMonitor()
 
     /// How long a restored connection has to hold before the user is told.
     /// Time asleep does not count. Tests replace it before the model starts.
@@ -362,6 +376,9 @@ final class AppModel {
             adapters: dependencies.adapters,
             clock: dependencies.clock,
             timeouts: dependencies.timeouts,
+            takeBackApproval: { [approvals = dependencies.namesApproval, status = dependencies.helperStatusSource] profileID in
+                await NamesApprovalCleanup.isGone(profileID, approvals: approvals, status: status)
+            },
             // Runs inside a profile runtime: it only enqueues.
             observer: { profileID, state in
                 continuation.yield(.state(profileID, state, breaks: noteTunnel(profileID, !Self.isConnected(state))))
@@ -428,6 +445,7 @@ final class AppModel {
     private func end() async {
         coordinator.markQuitting()
         reconnect.disarmAll()
+        health.stopAll()
         finishControlFollows()
         notifications.shutDown()
         for observer in certificateObservers { certificateNotices.removeObserver(observer) }
@@ -522,8 +540,10 @@ final class AppModel {
             tunnelBreaks[id] = breaks
             detailsGeneration[id, default: 0] &+= 1
             connectionDetails[id] = details
+            watchHealth(of: id)
             readRouteOverlaps()
             readTunnels()
+            notifyOfLocalRanges(id)
             notifyControlFollowers(id, details)
             return
         case .ended(let id, let report):
@@ -556,10 +576,12 @@ final class AppModel {
         let previous = runtimeStates[profileID]?.attemptID
         if runtimeStates[profileID] != state { runtimeStateRevisions[profileID, default: 0] &+= 1 }
         runtimeStates[profileID] = state
+        watchHealth(of: profileID)
         readRouteOverlaps()
         readTunnels()
         reconnect.stateChanged(profileID, state)
         notifyOfState(profileID, state)
+        notifyOfLocalRanges(profileID)
         let current = state.attemptID
         memoryOnly = memoryOnly.filter { $0.profileID != profileID || $0.attemptID == current }
         if let previous, previous != current { rememberPresets[previous] = nil }
@@ -585,6 +607,7 @@ final class AppModel {
             guard detailsGeneration[profile.id, default: 0] == generation,
                   profiles.contains(profile) else { continue }
             connectionDetails[profile.id] = details
+            watchHealth(of: profile.id)
         }
         readRouteOverlaps()
         readTunnels()

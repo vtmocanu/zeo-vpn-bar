@@ -3,7 +3,7 @@
 - **Issue:** [#83](https://github.com/vtmocanu/zeo-vpn-bar/issues/83)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Low
-- **Status:** In progress.
+- **Status:** Implementation complete: one pull request (#88).
 - **Depends on:** PRD #46 (the letters) and PRD #49 (the Settings page). Both are merged.
 - **Design mock:** the "Show a letter for each connected VPN in the menu bar" row of `prds/mockups/40-ux-redesign/window-settings.html`.
 

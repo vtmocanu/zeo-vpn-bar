@@ -45,15 +45,17 @@ extension AppModel {
                 control: connectControl(for: profile),
                 canRetryCleanup: profileEditingBlock == nil,
                 warning: rowWarning(for: profile),
-                reconnect: reconnect.statuses[profile.id]
+                reconnect: reconnect.statuses[profile.id],
+                namesWait: namesWait(for: profile.id)
             )
         }
     }
 
-    /// Everything the row warns about, one per line: cleanup an ended attempt
-    /// may still owe first, then the client certificate.
+    /// Everything the row warns about, one per line: first cleanup an ended
+    /// attempt may still owe or, while connected, a local network with the same
+    /// addresses, then silent DNS servers, then the client certificate.
     func rowWarning(for profile: VPNProfile) -> String? {
-        let warnings = [popoverWarning(for: profile.id), certificateWarning(for: profile)].compactMap { $0 }
+        let warnings = [popoverWarning(for: profile.id), healthWarning(for: profile.id), certificateWarning(for: profile)].compactMap { $0 }
         return warnings.isEmpty ? nil : warnings.joined(separator: "\n")
     }
 
