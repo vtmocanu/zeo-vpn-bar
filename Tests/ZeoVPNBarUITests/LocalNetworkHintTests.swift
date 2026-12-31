@@ -44,10 +44,10 @@ struct LocalNetworkHintTests {
     func several() {
         let route = network([10, 1, 2], 24)
         let same = route, wide = network([10], 8), inside = network([10, 1, 2, 128], 25)
-        for networks in [[same, same], [same, inside], [inside, same]] {
+        for networks in [[same, same], [same, inside], [inside, same], [same, wide, inside], [inside, wide, same]] {
             #expect(LocalNetworkHint(route: route, networks: networks) == .mayGoToNetwork)
         }
-        for networks in [[same, wide, inside], [inside, wide, same]] {
+        for networks in [[wide, inside], [inside, wide]] {
             #expect(LocalNetworkHint(route: route, networks: networks) == .mayHideNetwork)
         }
     }

@@ -7,14 +7,16 @@ import VPNCore
 enum LocalNetworkHint: Int, CaseIterable, Comparable {
     /// The route is wider than the network, whose own route normally wins.
     case includesNetwork
-    /// The helper leaves the route to the network, or takes it out later.
-    case mayGoToNetwork
     /// The network is not one the helper gives way to. Which of the two gets
     /// the traffic depends on the routes macOS has.
     case mayHideNetwork
+    /// The helper leaves the route to the network, or takes it out later. It
+    /// does so whatever other networks there are, so this one comes first.
+    case mayGoToNetwork
 
     /// The most serious one of all networks. Nil without an overlap, and for a
-    /// route that is switched off as a whole.
+    /// route that one entry switches off as a whole. Entries that only
+    /// together cover it do not count: the route is compared undivided.
     init?(route: IPPrefix, leftOut: Set<IPPrefix> = [], networks: [IPPrefix]) {
         guard !leftOut.contains(where: { $0.contains(route) }) else { return nil }
         let cases = networks.compactMap { network -> Self? in
