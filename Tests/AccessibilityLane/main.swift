@@ -27,7 +27,9 @@ enum AccessibilityRole: String {
     case liveReopen = "--live-reopen"
     /// Closes the popover in every known way while a password is typed in it, on
     /// a stand-in. With "person" only the cases that need one: Command-Tab, by which
-    /// another app comes to the front, and Mission Control.
+    /// another app comes to the front, and Mission Control. With "away" Command-Tab
+    /// without anybody there; with "question" the ways of the first run, and a list to
+    /// choose from, on a question of the server.
     case signInCheck = "--sign-in-check"
     case signInHost = "--sign-in-host"
     case signInOther = "--sign-in-other"
@@ -36,6 +38,10 @@ enum AccessibilityRole: String {
     /// The argument is a private folder for pictures.
     case examplesCheck = "--examples-check"
     case examplesHost = "--examples-host"
+    /// The questions about a server's key, new and changed, on a stand-in whose
+    /// server is invented. The argument is a private folder for pictures.
+    case keyApprovalCheck = "--key-approval-check"
+    case keyApprovalHost = "--key-approval-host"
     case rehearsalHost = "--rehearsal-host"
     case rehearsalTool = "--rehearsal-tool"
 }
@@ -107,13 +113,14 @@ do {
         setvbuf(stdout, nil, _IOLBF, 0)
         exit((installed ? LiveCheck.reopenInstalled(URL(fileURLWithPath: CommandLine.arguments[3])) : LiveCheck.reopen()).rawValue)
     case .signInCheck:
-        let person = CommandLine.arguments.dropFirst(2) == ["person"]
-        guard CommandLine.arguments.count == 2 || person else { exit(64) }
+        let words = Array(CommandLine.arguments.dropFirst(2))
+        guard words.count < 2, let way = words.first.map(SignInCheck.Way.init(rawValue:)) ?? .alone else { exit(64) }
         setvbuf(stdout, nil, _IOLBF, 0)
-        exit(LiveCheck.signIn(person: person).rawValue)
+        exit(LiveCheck.signIn(way).rawValue)
     case .signInHost:
-        guard CommandLine.arguments.count == 3, CommandLine.arguments[2].hasPrefix("/") else { exit(64) }
-        try runSignInHost(RehearsalFolder(url: URL(fileURLWithPath: CommandLine.arguments[2])))
+        let asksItself = CommandLine.arguments.dropFirst(3) == ["question"]
+        guard CommandLine.arguments.count == 3 || asksItself, CommandLine.arguments[2].hasPrefix("/") else { exit(64) }
+        try runSignInHost(RehearsalFolder(url: URL(fileURLWithPath: CommandLine.arguments[2])), asksItself: asksItself)
     case .signInOther:
         guard CommandLine.arguments.count == 2 else { exit(64) }
         try runSignInOther()
@@ -124,6 +131,13 @@ do {
     case .examplesHost:
         guard CommandLine.arguments.count == 4, CommandLine.arguments[2].hasPrefix("/"), ["empty", "examples"].contains(CommandLine.arguments[3]) else { exit(64) }
         try runExamplesHost(RehearsalFolder(url: URL(fileURLWithPath: CommandLine.arguments[2])), isEmpty: CommandLine.arguments[3] == "empty")
+    case .keyApprovalCheck:
+        guard CommandLine.arguments.count == 2 || CommandLine.arguments.count == 3 && CommandLine.arguments[2].hasPrefix("/") else { exit(64) }
+        setvbuf(stdout, nil, _IOLBF, 0)
+        exit(LiveCheck.keyApproval(evidence: CommandLine.arguments.count == 3 ? URL(fileURLWithPath: CommandLine.arguments[2]) : nil).rawValue)
+    case .keyApprovalHost:
+        guard CommandLine.arguments.count == 3, CommandLine.arguments[2].hasPrefix("/") else { exit(64) }
+        try runKeyApprovalHost(RehearsalFolder(url: URL(fileURLWithPath: CommandLine.arguments[2])))
     case .rehearsalHost:
         guard CommandLine.arguments.count == 3, CommandLine.arguments[2].hasPrefix("/") else { exit(64) }
         try runRehearsalHost(RehearsalFolder(url: URL(fileURLWithPath: CommandLine.arguments[2])))

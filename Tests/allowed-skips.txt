@@ -35,6 +35,7 @@ test,test:route-slice,test:tsan Test "the page with results, empty and damaged"
 test,test:route-slice,test:tsan Test "the password prompt, next to the mock; with a refusal, and with more fields than fit"
 test,test:route-slice,test:tsan Test "the popover below its icon, and the main window, with profiles in different states"
 test,test:route-slice,test:tsan Test "the popover over real models with temporary stores: profiles, none, and damaged storage"
+test,test:route-slice,test:tsan Test "the server's question, next to the mock; asked again after a wrong code, and the largest one"
 test,test:route-slice,test:tsan Test "window with a connected and a failed profile"
 test,test:route-slice,test:tsan Test noInterruptDuplicatesRemainAfterCandidateAndConnectionChurn()
 test,test:route-slice,test:tsan Test stressEligibleFailoverWithFixedTraces()

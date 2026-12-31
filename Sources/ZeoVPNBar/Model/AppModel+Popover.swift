@@ -26,8 +26,12 @@ struct PopoverDisplay: Equatable, Sendable {
     var hidden: String?
     /// The connected VPNs that have routes for the same addresses.
     var sameAddresses: SameAddressesDisplay?
+    /// The connected VPNs that take a large share of all public addresses.
+    var largeShares: [LargeShareDisplay] = []
     /// How many checks failed. It opens the Checks page.
     var failedChecks: String?
+    /// How many profiles only a newer version can use.
+    var newerProfiles: String?
     let pendingDeletions: String?
     let helper: String
     let version: String
@@ -45,17 +49,32 @@ extension AppModel {
                 control: connectControl(for: profile),
                 canRetryCleanup: profileEditingBlock == nil,
                 warning: rowWarning(for: profile),
-                reconnect: reconnect.statuses[profile.id]
+                reconnect: reconnect.statuses[profile.id],
+                namesWait: namesWait(for: profile.id)
             )
         }
     }
 
     /// Everything the row warns about, one per line: first cleanup an ended
     /// attempt may still owe or, while connected, a local network with the same
-    /// addresses, then silent DNS servers, then the client certificate.
+    /// addresses, then silent DNS servers, then the client certificate,
+    /// then a VPN that nothing goes through.
     func rowWarning(for profile: VPNProfile) -> String? {
-        let warnings = [popoverWarning(for: profile.id), healthWarning(for: profile.id), certificateWarning(for: profile)].compactMap { $0 }
+        let warnings = [popoverWarning(for: profile.id), healthWarning(for: profile.id), certificateWarning(for: profile),
+                        Self.noRouteWarning(for: profile)].compactMap { $0 }
         return warnings.isEmpty ? nil : warnings.joined(separator: "\n")
+    }
+
+    nonisolated static let noRoute = "With its present settings this VPN gets no route at its next connection, so nothing would go through it. Add one under Routes and DNS in its settings."
+
+    /// From the saved profile, so it speaks of the next connection: a running
+    /// one keeps what it was connected with. Nil in a build that applies no routes.
+    nonisolated static func noRouteWarning(for profile: VPNProfile) -> String? {
+        #if ZEOVPN_ROUTE_SLICE
+        profile.backend == .openConnect && RouteOverlap.leavesNoRoute(profile.networkPolicyExtension) ? noRoute : nil
+        #else
+        nil
+        #endif
     }
 
     /// The profiles the popup leaves out now: switched off there, and idle. A
@@ -91,12 +110,15 @@ extension AppModel {
         case .ready: content = rows.isEmpty ? .empty : shown.isEmpty ? .allHidden : .rows(shown)
         }
         let pending = storeStatus == .ready ? pendingDeletions.count : 0
+        let newer = storeStatus == .ready ? newerProfiles.count : 0
         return PopoverDisplay(
             header: MenuBarIconDisplay(storeStatus: storeStatus, rows: rows, hidden: hidden).header,
             content: content,
             hidden: storeStatus == .ready && !hidden.isEmpty && !shown.isEmpty ? "\(hidden.count) hidden" : nil,
             sameAddresses: storeStatus == .ready ? sameAddresses : nil,
+            largeShares: storeStatus == .ready ? largeShares : [],
             failedChecks: MenuBarIconDisplay.failedChecks(checks?.failedChecks.count ?? 0),
+            newerProfiles: newer == 0 ? nil : newer == 1 ? "1 VPN needs a newer version of Zeo" : "\(newer) VPNs need a newer version of Zeo",
             pendingDeletions: pending == 0 ? nil : pending == 1 ? "1 deletion pending" : "\(pending) deletions pending",
             helper: helperStatus.title,
             version: AppVersion.current,

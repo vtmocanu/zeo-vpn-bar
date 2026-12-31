@@ -243,6 +243,21 @@ extension WireEnvelopeCodec {
         }
         let excludedTexts = try texts("excludedRoutes"), includedTexts = try texts("includedRoutes"), extraTexts = try texts("extraDomains")
         let serverTexts = try texts("dnsServers")
+        /// On when the session has no such member.
+        func flag(_ key: String) throws -> Bool {
+            guard let value = members[key] else { return true }
+            guard case .bool(let flag) = value else { throw CodecSemanticError(.invalidRequest) }
+            return flag
+        }
+        let usesGatewayNames = try flag("usesGatewayNames"), usesGatewayRoutes = try flag("usesGatewayRoutes")
+        // Null, as absent, when the app names none.
+        let gateways: ProfileGateways?
+        switch members["gateways"] {
+        case nil, .null?: gateways = nil
+        case let value?:
+            guard let decoded = ProfileGatewaysCodec.decode(value) else { throw CodecSemanticError(.invalidArgument) }
+            gateways = decoded
+        }
         guard secrets.cookiePresence == .string,
               secrets.passphrasePresence == .string || secrets.passphrasePresence == .null,
               secrets.pkcs12Presence == .array || secrets.pkcs12Presence == .null,
@@ -309,7 +324,10 @@ extension WireEnvelopeCodec {
                 excludedRoutes: excludedRoutes,
                 includedRoutes: includedRoutes,
                 extraDomains: extraDomains,
-                dnsServers: dnsServers
+                dnsServers: dnsServers,
+                gateways: gateways,
+                usesGatewayNames: usesGatewayNames,
+                usesGatewayRoutes: usesGatewayRoutes
             )
         } catch {
             throw CodecSemanticError(.invalidArgument)

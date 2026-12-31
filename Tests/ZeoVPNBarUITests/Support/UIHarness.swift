@@ -4,7 +4,7 @@ import Foundation
 @testable import LocalChecks
 import OpenConnectEngine
 import PrivilegedIPC
-import ProfileStore
+@testable import ProfileStore
 import TestFolders
 import Testing
 import VPNCore
@@ -156,7 +156,10 @@ struct UIHarness {
         policy: CredentialPersistencePolicy = .allowed,
         helperObservation: HelperObservation = FixedHelperStatusSource.ready,
         beforeLoad: ((URL) async throws -> Void)? = nil,
+        openVPN: Bool = false,
         lookAtServerKey: (@Sendable (VPNEndpoint) async -> Result<ServerKeyReport, ServerKeyLookFailure>)? = nil,
+        makeStore: ((ProfileStorePaths) -> ProfileStore)? = nil,
+        identityValidator: any ClientIdentityValidating = SystemClientIdentityValidator(),
         start: Bool = true
     ) async throws -> UIHarness {
         let base = UIFixtures.makeBase()
@@ -173,7 +176,10 @@ struct UIHarness {
             helper: ScriptedHelperLeaseService(),
             engine: FakeEngineAdapter(policy: policy),
             status: FixedHelperStatusSource(helperObservation),
-            lookAtServerKey: lookAtServerKey
+            openVPN: openVPN,
+            lookAtServerKey: lookAtServerKey,
+            makeStore: makeStore,
+            identityValidator: identityValidator
         )
         if start { await harness.model.start() }
         return harness
@@ -187,7 +193,8 @@ struct UIHarness {
             backend: backend,
             helper: helper,
             engine: engine,
-            status: status
+            status: status,
+            openVPN: model.importsOpenVPN
         )
         await next.model.start()
         return next
@@ -199,20 +206,28 @@ struct UIHarness {
         helper: ScriptedHelperLeaseService,
         engine: FakeEngineAdapter,
         status: FixedHelperStatusSource,
-        lookAtServerKey: (@Sendable (VPNEndpoint) async -> Result<ServerKeyReport, ServerKeyLookFailure>)? = nil
+        openVPN: Bool,
+        lookAtServerKey: (@Sendable (VPNEndpoint) async -> Result<ServerKeyReport, ServerKeyLookFailure>)? = nil,
+        makeStore: ((ProfileStorePaths) -> ProfileStore)? = nil,
+        identityValidator: any ClientIdentityValidating = SystemClientIdentityValidator()
     ) -> UIHarness {
         let paths = ProfileStorePaths(baseDirectory: base)
         let credentialStore = CredentialStore(backend: backend)
+        let profileStore = makeStore?(paths)
+            ?? ProfileStore(paths: paths, migrators: [], writer: AtomicFileWriter(), identityValidator: identityValidator)
         var dependencies = AppDependencies(
-            profileStore: ProfileStore(paths: paths),
+            profileStore: profileStore,
             credentialStore: credentialStore,
             helperLeaseService: helper,
             helperStatusSource: status,
             adapters: EngineAdapterRegistry(adapters: [engine]),
             clock: ContinuousClock(),
             timeouts: .default,
-            checks: { ChecksModel(store: CheckStore(paths: paths), runner: CheckRunner(transport: SampleTransport(), clock: ContinuousClock())) }
+            checks: { ChecksModel(store: CheckStore(paths: paths), runner: CheckRunner(
+                transport: SampleTransport(), tunnelSockets: { _ in SampleTunnel() }, clock: ContinuousClock()
+            )) }
         )
+        if openVPN { dependencies.openVPN = OpenVPNProfiles(profiles: profileStore, credentials: credentialStore, presence: OpenVPNPresence(paths: paths)) }
         if let lookAtServerKey { dependencies.lookAtServerKey = lookAtServerKey }
         return UIHarness(
             base: base,

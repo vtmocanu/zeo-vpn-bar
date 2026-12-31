@@ -20,7 +20,7 @@ private func skip(_ prefix: String, _ reason: Report.SkipReason) -> Report.Skipp
 private func vpn(
     _ id: ProfileID, _ includes: [String], excludes: [String] = [], skipped: [Report.Skipped] = [], overflow: Int = 0,
     installed: Int? = nil, failure: Report.Failure? = nil, dns: Report.DNSState? = nil, servers: [String] = [],
-    truncated: EngineNetworkOverflow = [], leftOut: [String] = []
+    truncated: EngineNetworkOverflow = [], leftOut: [String] = [], usesRoutes: Bool = true
 ) throws -> RouteOverlap.VPN {
     func family(_ list: [String], v6: Bool) -> [IPPrefix] { list.map(net).filter { ($0.address.family == .ipv6) == v6 } }
     let metadata = try EngineNetworkMetadata(
@@ -35,7 +35,7 @@ private func vpn(
     return .init(id: id, metadata: metadata, report: try Report(
         installedRouteCount: count, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0, skipped: skipped,
         skippedOverflow: overflow, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: failure, dns: dns, dnsPlan: plan,
-        leftOutRoutes: leftOut.map(net)))
+        leftOutRoutes: leftOut.map(net), usesGatewayRoutes: usesRoutes))
 }
 
 private func text(_ overlap: RouteOverlap?) -> [String] {
@@ -46,6 +46,36 @@ private func text(_ overlap: RouteOverlap?) -> [String] {
 
 @Suite("Route overlap")
 struct RouteOverlapTests {
+    @Test("the share of all public addresses is that of the routes in use, without what the user added")
+    func publicShare() throws {
+        // Built from numbers, so that no text here is an address of someone.
+        let wide = (11..<23).map { "\($0).0.0.0/8" }
+        #expect(try #require(try vpn(a, wide).publicShare) == (5, true))
+        #expect(try #require(try vpn(a, wide, excludes: [wide[0]]).publicShare).percent == 4)
+        #expect(try #require(try vpn(a, wide, leftOut: [wide[0]]).publicShare).percent == 4)
+        // The user does not use what the gateway sends.
+        #expect(try #require(try vpn(a, wide, installed: 0, usesRoutes: false).publicShare) == (0, true))
+        // Another VPN has one.
+        #expect(try #require(try vpn(a, wide, skipped: [.owned(net(wide[0]), by: b)]).publicShare).percent == 4)
+        // More was skipped than listed.
+        let full = (0..<Report.maximumSkipped).map { skip("192.0.2.\($0)/32", .overCap) }
+        #expect(try #require(try vpn(a, wide, skipped: full, overflow: 3).publicShare) == (5, false))
+        // No route is applied.
+        #expect(try vpn(a, wide, failure: .deadline).publicShare == nil)
+        #expect(try vpn(a, wide, truncated: .routePrefixes).publicShare == nil)
+
+        // The user added the last one; it counts once the gateway sends it too.
+        func added(to sent: [String]) throws -> Int? {
+            let vpn = try vpn(a, sent), report = vpn.report
+            return RouteOverlap.VPN(id: a, metadata: vpn.metadata, report: try Report(
+                installedRouteCount: 12, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0, skipped: report.skipped,
+                skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: nil, addedRoutes: [net(wide[11])]
+            )).publicShare?.percent
+        }
+        #expect(try added(to: Array(wide.dropLast())) == 4)
+        #expect(try added(to: wide) == 5)
+    }
+
     @Test("the same route in both: the VPN that has it is used")
     func sameRoute() throws {
         let overlaps = RouteOverlap.find([
@@ -55,6 +85,21 @@ struct RouteOverlapTests {
         #expect(overlaps.count == 1 && overlaps.first?.first == a && overlaps.first?.second == b)
         #expect(text(overlaps.first) == ["192.0.2.0/24 a"])
         #expect(overlaps.first?.isComplete == true)
+    }
+
+    @Test("routes of the gateway that a VPN does not use are shared with nobody")
+    func notUsed() throws {
+        #expect(RouteOverlap.find([try vpn(a, ["192.0.2.0/24"], installed: 0, usesRoutes: false), try vpn(b, ["192.0.2.0/24"])]).isEmpty)
+    }
+
+    @Test("a VPN has no route only when it does not use the gateway's and none of the user's is left", arguments: [
+        ([String](), [String](), true), (["198.51.100.0/24"], [], false), (["198.51.100.0/24"], ["198.51.0.0/16"], true),
+        (["198.51.100.0/24"], ["198.51.100.0/25", "198.51.100.128/25"], true), (["198.51.100.0/24"], ["198.51.100.0/25"], false),
+    ])
+    func noRoute(added: [String], leftOut: [String], isNone: Bool) throws {
+        #expect(try RouteOverlap.leavesNoRoute(NetworkPolicy(excludedRoutes: leftOut.map(net), includedRoutes: added.map(net), usesGatewayRoutes: false)) == isNone)
+        #expect(!RouteOverlap.leavesNoRoute(nil))
+        #expect(try !RouteOverlap.leavesNoRoute(NetworkPolicy(excludedRoutes: [net("192.0.2.0/24")])))
     }
 
     @Test("one route inside the other: the smaller one is used, in either order and in both families", arguments: [

@@ -46,14 +46,14 @@ Product UX and resilience may begin once networking plus at least one production
 
 ### 1. Secure application foundation
 
-- **Status:** In progress; CI and documentation scope complete through M9, with partial signed/live helper evidence. Remaining live cases and macOS 14 verification are listed in the PRD.
+- **Status:** In progress; CI and documentation scope complete through M9, with partial signed/live helper evidence. Remaining live cases and macOS 15 verification are listed in the PRD.
 - **Issue:** [#1](https://github.com/vtmocanu/zeo-vpn-bar/issues/1)
 - **PRD:** [prds/1-secure-application-foundation.md](../prds/1-secure-application-foundation.md)
 - **Scope:** Canonical app and helper build, stable profile envelope, versioned persistence, Keychain lifecycle, authenticated and bounded XPC, profile-scoped helper leases, test-only fake engine, independent runtime state.
 
 ### 2. OpenConnect engine
 
-- **Status:** Implementation milestones M1-M9 complete and merged; macOS 14 verification and the PRD's recorded residuals remain open.
+- **Status:** Implementation milestones M1-M9 complete and merged; macOS 15 verification and the PRD's recorded residuals remain open.
 - **Issue:** [#3](https://github.com/vtmocanu/zeo-vpn-bar/issues/3)
 - **PRD:** [prds/3-openconnect-engine.md](../prds/3-openconnect-engine.md)
 - **Dependencies:** Foundation M2 profile, M3 credential, M4 helper transport, M5 leases, and M6 runtime interfaces; networking contract before pushed network metadata integration
@@ -73,7 +73,9 @@ Product UX and resilience may begin once networking plus at least one production
 
 ### 3. OpenVPN engine
 
-- **Status:** PRD may be authored after #1 M1; implementation begins after #1 M6
+- **Status:** Draft PRD; implementation not started
+- **Issue:** [#125](https://github.com/vtmocanu/zeo-vpn-bar/issues/125)
+- **PRD:** [prds/125-openvpn-engine.md](../prds/125-openvpn-engine.md)
 - **Dependencies:** Foundation M2 profile, M3 credential, M4 helper transport, M5 leases, and M6 runtime interfaces; networking contract before pushed network metadata integration
 - **Scope:**
   - Import and validation of `.ovpn` profiles

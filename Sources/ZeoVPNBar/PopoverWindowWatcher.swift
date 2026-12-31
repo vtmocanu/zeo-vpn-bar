@@ -53,18 +53,19 @@ final class PopoverWindowWatcher {
         attached(next != nil)
     }
 
-    /// Empties the password fields that are in the window now, and the text
+    /// Empties the text fields that are in the window now, and the text
     /// editor that one of them uses: SwiftUI may replace them only when they are
     /// shown again. The popover's only such fields are those of the prompt.
     func emptyFields() {
         guard let window else { return }
-        if let editor = window.firstResponder as? NSTextView, editor.isFieldEditor, editor.delegate is NSSecureTextField {
+        if let editor = window.firstResponder as? NSTextView, editor.isFieldEditor, editor.delegate is NSTextField {
             if !window.makeFirstResponder(nil) { window.endEditing(for: nil) }
             // After it let go, so that the field does not take this for typing.
             editor.string = ""
         }
         func empty(_ view: NSView) {
-            (view as? NSSecureTextField)?.stringValue = ""
+            // Not only secure ones: a server may ask for a code in a plain field.
+            if let field = view as? NSTextField, field.isEditable { field.stringValue = "" }
             view.subviews.forEach(empty)
         }
         window.contentView.map(empty)

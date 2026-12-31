@@ -1,10 +1,12 @@
 # Configuration
 
-Profile persistence uses atomic, versioned JSON and a separate cleanup manifest. The app loads profiles under `~/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar/ProfileStore/`. The editor supports OpenConnect settings and AnyConnect client-certificate import. Route and DNS policy application remains unavailable.
+Profile persistence uses atomic, versioned JSON and a separate cleanup manifest. The app loads profiles under `~/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar/ProfileStore/`. The editor supports OpenConnect settings and AnyConnect client-certificate import. Only a [route build](build-it-yourself.md#4-build) applies a VPN's routes, and its DNS once you [approved its names and servers](approve-names.md); other builds show what the VPN sent and apply none of it.
 
 Automatic reconnect is set for each profile, but it is not part of the profile: it is kept on this Mac only, in `local-preferences.json` in the same folder. A menu bar letter you chose for a profile is kept in the same file, as `menuBarLabel`. Without that file the option is off for every profile, and every profile has its default letter. A damaged file also counts as off and is kept aside at the next change. A file with a newer schema version than the app knows is left untouched: the option counts as off, and changing it or restoring profiles from a backup is refused until the app is updated. The same holds for the letters.
 
 A letter read from the file is reduced to at most two uppercase letters or digits and 16 bytes, and one with nothing left counts as not set. If two profiles have the same letter in the file, the first one in the profile list keeps it and the other gets its default.
+
+The file with all profiles can be up to 2 MiB. A save that would make it larger is refused, and nothing is written. Only very many profiles with long lists of routes and names get there.
 
 Each profile contains:
 
@@ -13,7 +15,7 @@ Each profile contains:
 - An `openConnect` or `openVPN` backend discriminator
 - One to sixteen ordered, normalized endpoint candidates
 - A versioned OpenConnect backend extension when configured
-- A versioned network policy when the user leaves out reported routes, otherwise null. Version 1 holds only `routes.exclude`: 1 to 64 different canonical prefixes. Version 2 has `routes.include` too, up to 64 prefixes that the user added. Version 3 has both route lists and `dns`: `extraDomains`, up to 32 names that the user added, and `servers`, up to 3 IPv4 addresses that are used in place of the gateway's DNS servers. The app writes the oldest version that can hold the policy. An app that does not know a policy or its version refuses the whole file and never rewrites it
+- A versioned network policy when the user leaves out reported routes, otherwise null. Version 1 holds only `routes.exclude`: 1 to 64 different canonical prefixes. Version 2 has `routes.include` too, up to 64 prefixes that the user added. Version 3 has both route lists and `dns`: `extraDomains`, up to 32 names that the user added, and `servers`, up to 3 IPv4 addresses that are used in place of the gateway's DNS servers. Version 4 adds `routes.usePushed` and `dns.usePushedDomains`, at least one of them false: this VPN then asks for none of the routes, or answers none of the names, that its gateway reports. The app writes the oldest version that can hold the policy. A profile whose policy has a newer version than the app knows is kept as it is, and is neither connected nor changed. A version of the app from before that rule refuses the whole file, and never rewrites it
 
 Each endpoint owns its host and port. DNS names use ASCII LDH syntax and normalize to lowercase without one trailing root dot. IPv6 literals normalize to their standard textual form. An IPv4 address is accepted only in its canonical dotted-decimal form (no leading zeros). A host name whose last label is all digits, or with any label starting with `0x`, is rejected: the system resolver reads numeric forms such as `2130706433`, `127.1` and `0x7f000001` as IPv4 addresses, and any `0x` label is refused to stay clear of hex forms, including names the resolver would not read as addresses. Schemes, paths, user information, embedded ports, zone identifiers, and bracketed IPv6 are rejected.
 
@@ -40,14 +42,17 @@ A returned gateway whose host is absent is refused with `invalidAuthResult`.
 
 AnyConnect profiles can refer to an imported encrypted client identity by
 opaque ID. Certificate bytes and passphrases are not stored in profile JSON.
-Import and replacement require macOS 15 or newer; see
-[Credential storage](credentials.md). Changing or removing the selected
+See [Credential storage](credentials.md). Changing or removing the selected
 certificate requires an idle profile with no outstanding lease or cleanup.
 
 Received gateway routes, DNS servers and domains are validated metadata.
-They appear under **Received, not applied** in connection details; this
-milestone does not install those routes or change DNS. The helper applies
-only host addresses (/32 IPv4 and /128 IPv6) and MTU. SAML/browser login,
+In a build without routes they appear under **Received, not applied** in
+connection details, and the helper applies only host addresses (/32 IPv4 and
+/128 IPv6) and MTU. In a route build the helper also installs the routes that
+its checks allow, and applies the VPN's DNS settings once you have
+[approved them](approve-names.md). The helper reports how many routes and names are in use, not
+which ones, so the lists on the profile's page show what was asked for and what
+was left out. See [Usage](usage.md#profiles). SAML/browser login,
 HIP/CSD, other OpenConnect protocols and arbitrary engine directives are
 unsupported. OpenVPN has no adapter yet.
 

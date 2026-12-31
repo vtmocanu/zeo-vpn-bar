@@ -85,6 +85,16 @@ final class FakeTransport: CheckTransport, @unchecked Sendable {
         .addresses([resolver])
     }
 
+    /// As a connection to the address, with this answer once it is made.
+    func ask(for site: WebsiteAddress, at address: IPAddressLiteral) async -> AttemptOutcome {
+        switch await connect(to: address, port: site.endpoint.port) {
+        case .connected: .observed(.answered(status: 200, redirect: nil))
+        case .refused: .refused
+        case .failed, .notSent: .failed
+        case .interrupted: .interrupted
+        }
+    }
+
     func lookUp(_ name: String) -> any HostLookup { lookup }
 }
 

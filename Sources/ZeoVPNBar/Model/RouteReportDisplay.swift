@@ -35,7 +35,7 @@ struct RouteReportDisplay: Equatable, Sendable {
         let servers = Int(report.dnsServersNotApplied), domains = Int(report.dnsDomainsNotApplied)
         dnsNotApplied = report.dns != nil || servers + domains == 0 ? nil
             : "DNS not applied: " + Self.plural(servers, "server") + ", " + Self.plural(domains, "domain")
-        dnsState = report.dns.map { Self.dnsState($0, plan: report.dnsPlan, hold: report.dnsHold, ended: ended) }
+        dnsState = report.dns.map { Self.dnsState($0, plan: report.dnsPlan, hold: report.dnsHold, isStarting: report.dnsStarting != nil, ended: ended) }
         dnsSkipped = (report.dnsPlan?.skippedServers ?? []).map { skip in
             let byUser = skip.reason == .excluded && userRanges.contains { $0.contains(skip.server) }
             return skip.server.rawValue + ": " + (byUser ? "in a route you left out" : Self.reason(skip.reason))
@@ -53,9 +53,13 @@ struct RouteReportDisplay: Equatable, Sendable {
     /// ended it is what was last seen. The failure and cleanup states show
     /// their plan as the last attempt.
     static func dnsState(_ state: EngineNetworkReport.DNSState, plan: EngineNetworkReport.DNSPlan? = nil,
-                         hold: EngineNetworkReport.DNSHold? = nil, ended: Bool = false) -> String {
+                         hold: EngineNetworkReport.DNSHold? = nil, isStarting: Bool = false, ended: Bool = false) -> String {
+        // The state is still the one from before the yes.
+        if isStarting, !ended { return "DNS starting: you approved the names" }
         let label = switch state {
-        case .publicationHeld: "DNS held: " + (hold.map(Self.reason) ?? "pushed DNS is not published in this build")
+        // Without a reason from the helper. A build that publishes no names
+        // reports no DNS state, so it never gets here.
+        case .publicationHeld: "DNS held: " + (hold.map(Self.reason) ?? "the names could not be put in place")
         case .notApplied: "DNS not applied"
         case .configured: ended ? "DNS last seen configured" : "DNS configured"
         case .failed: "DNS failed"
@@ -69,7 +73,7 @@ struct RouteReportDisplay: Equatable, Sendable {
 
     static func reason(_ hold: EngineNetworkReport.DNSHold) -> String {
         switch hold {
-        case .notApproved: "not approved for this VPN"
+        case .notApproved: "not approved when this VPN connected"
         case .approvalExpired: "the approval expired"
         case .approvalChanged: "the VPN now asks for something else than was approved"
         case .approvalUnreadable: "the approval cannot be read"
@@ -195,12 +199,82 @@ extension AppModel {
         return EndedRouteDisplay.cleanupWarning(ended)
     }
 
+    /// Whether names of the current connection do not work because they wait
+    /// for the user's yes. From the helper's report alone, so it holds before
+    /// any page was opened.
+    func namesWait(for profileID: ProfileID) -> Bool {
+        guard let report = connectedReport(of: profileID), report.dnsProposal != nil else { return false }
+        // The user took the approval back in this connection: they know, and
+        // the page says it. The report alone does not tell that apart.
+        if let takenBack = namesTakenBack[profileID], takenBack == runtimeStates[profileID]?.attemptID { return false }
+        // An approval that ended while the names worked.
+        if Self.lostApproval(report) { return true }
+        return switch report.dnsHold {
+        case .notApproved, .approvalExpired, .approvalChanged: true
+        // Some of them work, or all: an earlier approval can still cover them.
+        default: report.dnsSkippedDomains.contains { $0.reason == .notApproved }
+        }
+    }
+
+    /// Whether the names of the current connection work, by the helper's
+    /// report: all that are approved, so none that another VPN has.
+    func namesWork(for profileID: ProfileID) -> Bool {
+        guard let report = connectedReport(of: profileID) else { return false }
+        return report.dns == .configured && !report.dnsSkippedDomains.contains { $0.reason == .heldByOtherVPN }
+    }
+
+    /// Whether only a new connection can ask for the names: the server sent
+    /// other names or DNS servers at some reconnect, perhaps not at the last
+    /// one. The helper says so. Not while
+    /// the names work: an approval that is kept can cover the new ones too.
+    /// Not during a repair either, or before the names are settled after it.
+    func namesNeedNewConnection(for profileID: ProfileID) -> Bool {
+        guard let report = connectedReport(of: profileID), report.dnsChangedSinceConnect, !namesWork(for: profileID),
+              connectionDetails[profileID]?.isReconnecting != true else { return false }
+        return switch report.dns {
+        case .configured, .failed, .publicationHeld, .notApplied: true
+        case .failedCleanupPending, .cleanupPending, nil: false
+        }
+    }
+
+    /// How the names of the user's yes go on. Nil when its connection is over.
+    func namesStart(_ hint: NamesApprovalState.Reconnect, for profileID: ProfileID) -> NamesStart? {
+        guard hint.attempt == runtimeStates[profileID]?.attemptID else { return nil }
+        return NamesStart(hint, report: connectedReport(of: profileID), answer: connectionDetails[profileID]?.namesAnswer)
+    }
+
+    /// Whether the user saved other routes, names or DNS servers for this VPN
+    /// than its connection was started with. The next one uses those, so
+    /// nothing is known then about its names. False without a report.
+    func policyChangedSinceConnect(_ profileID: ProfileID) -> Bool {
+        guard let report = connectedReport(of: profileID), let profile = profiles.first(where: { $0.id == profileID }) else { return false }
+        return !report.wasStarted(with: profile.networkPolicyExtension)
+    }
+
+    private static func lostApproval(_ report: EngineNetworkReport) -> Bool {
+        report.dns == .failed && report.dnsDiagnosis?.failure == .activationRevoked
+    }
+
+    private func connectedReport(of profileID: ProfileID) -> EngineNetworkReport? {
+        guard let state = runtimeStates[profileID], state.isConnected else { return nil }
+        return ProfileStatusDisplay.current(connectionDetails[profileID], for: state)?.network
+    }
+
     /// The ranges of the profile's current connection that a local network has,
     /// since the connect or later, and those that are not back in the VPN yet.
     func localRanges(of profileID: ProfileID) -> Set<IPPrefix> {
-        guard let state = runtimeStates[profileID], state.isConnected,
-              let report = ProfileStatusDisplay.current(connectionDetails[profileID], for: state)?.network else { return [] }
+        guard let report = connectedReport(of: profileID) else { return [] }
         return Set(report.skipped.filter { [.localNetwork, .localNetworkUnreachable, .localNetworkGone].contains($0.reason) }.map(\.prefix))
+    }
+}
+
+extension EngineNetworkReport {
+    /// Whether its attempt was started with exactly this policy. The order of
+    /// the DNS servers does not count: an approval does not look at it either.
+    func wasStarted(with policy: NetworkPolicy?) -> Bool {
+        leftOutRoutes == policy?.excludedRoutes ?? [] && addedRoutes == policy?.includedRoutes ?? []
+            && addedDomains == policy?.extraDomains ?? [] && Set(ownDNSServers) == Set(policy?.dnsServers ?? [])
+            && usesGatewayRoutes == policy?.usesGatewayRoutes ?? true && usesGatewayNames == policy?.usesGatewayNames ?? true
     }
 }
 #else
@@ -208,6 +282,13 @@ import VPNCore
 
 extension AppModel {
     func popoverWarning(for profileID: ProfileID) -> String? { nil }
+    func namesWait(for profileID: ProfileID) -> Bool { false }
+    func namesWork(for profileID: ProfileID) -> Bool { false }
+    func namesNeedNewConnection(for profileID: ProfileID) -> Bool { false }
+    func namesStart(_ hint: NamesApprovalState.Reconnect, for profileID: ProfileID) -> NamesStart? {
+        hint.attempt == runtimeStates[profileID]?.attemptID ? NamesStart(hint, report: nil, answer: nil) : nil
+    }
+    func policyChangedSinceConnect(_ profileID: ProfileID) -> Bool { false }
     func localRanges(of profileID: ProfileID) -> Set<IPPrefix> { [] }
 }
 #endif

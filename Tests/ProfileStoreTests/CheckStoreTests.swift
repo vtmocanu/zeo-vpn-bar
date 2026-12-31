@@ -102,6 +102,58 @@ struct CheckStoreTests {
         #expect(await CheckStore(paths: paths).load() == .unreadable)
     }
 
+    @Test("the file is version 4 only while a check runs every minute, and an older version cannot have one")
+    func everyMinute() async throws {
+        let store = CheckStore(paths: paths)
+        let checks = [try Self.profileCheck(ProfileID(), schedule: .one), try Self.profileCheck(ProfileID(), schedule: .five)]
+        try await store.save(checks)
+        let text = String(decoding: try #require(contents), as: UTF8.self)
+        #expect(text.contains(#""schemaVersion" : 4"#))
+        #expect(await CheckStore(paths: paths).load() == .ready(checks))
+        try write(text.replacingOccurrences(of: #""schemaVersion" : 4"#, with: #""schemaVersion" : 3"#))
+        #expect(await CheckStore(paths: paths).load() == .unreadable)
+        // A file that cannot be read is not replaced.
+        try write(text)
+        try await store.save([checks[1]])
+        #expect(String(decoding: try #require(contents), as: UTF8.self).contains(#""schemaVersion" : 3"#))
+    }
+
+    @Test("the file is version 5 only while a website is checked, and an older version cannot have one")
+    func website() async throws {
+        let store = CheckStore(paths: paths)
+        let sites = [("example.org", CheckDefinition.WebsiteExpectation.successOrRedirect), ("http://192.0.2.7:8080/status", .success), ("example.org/a", nil)]
+        let checks = try sites.map { try CheckDefinition(kind: .website(WebsiteAddress($0.0), expect: $0.1), schedule: .one) }
+        try await store.save(checks)
+        let text = String(decoding: try #require(contents), as: UTF8.self)
+        #expect(text.contains(#""schemaVersion" : 5"#) && text.contains(#""address" : "https://example.org/""#))
+        #expect(await CheckStore(paths: paths).load() == .ready(checks))
+        for (old, new) in [(#""schemaVersion" : 5"#, #""schemaVersion" : 4"#), ("https://example.org/a", "https://EXAMPLE.org/a"),
+                           ("https://example.org/a", "https://example.org/a?b"), (#""expect" : "success""#, #""expect" : "connects""#)] {
+            #expect(text.contains(old))
+            try write(text.replacingOccurrences(of: old, with: new))
+            #expect(await CheckStore(paths: paths).load() == .unreadable, "\(new)")
+        }
+        // A file that cannot be read is not replaced.
+        try write(text)
+        try await store.save([try CheckDefinition(kind: .systemLookup(name: try CheckDefinition.name("example.org"), expect: nil), schedule: .one)])
+        #expect(String(decoding: try #require(contents), as: UTF8.self).contains(#""schemaVersion" : 4"#))
+    }
+
+    @Test("sixteen of the longest website addresses fit beside the longest checks of all VPNs")
+    func websiteLimits() async throws {
+        let host = Array(repeating: String(repeating: "a", count: 62), count: 4).joined(separator: ".")
+        let start = "https://" + host + "/"
+        let address = start + String(repeating: "b", count: WebsiteAddress.maximumBytes - start.utf8.count)
+        let own = try (1...16).map { _ in try CheckDefinition(kind: .website(WebsiteAddress(String(address.dropFirst("https://".count))), expect: .successOrRedirect), schedule: .one, notifiesWhenFailing: true) }
+        let vpns = try (1...3).flatMap { _ in
+            let profile = ProfileID()
+            return try (1...16).map { _ in try Self.profileCheck(profile, host: host, schedule: .one) }
+        }
+        try await CheckStore(paths: paths).save(own + vpns)
+        #expect(try #require(contents).count < CheckStore.maximumFileBytes)
+        #expect(await CheckStore(paths: paths).load() == .ready(own + vpns))
+    }
+
     @Test("the largest full file fits: sixteen checks for a VPN, 48 for all VPNs, and this Mac's sixteen beside them")
     func profileLimits() async throws {
         let store = CheckStore(paths: paths)
@@ -165,7 +217,7 @@ struct CheckStoreTests {
 
     @Test("a hand-written file of the right form is read")
     func handWritten() throws {
-        guard case .ready(let checks) = CheckFile.decode(Data(Self.file(Self.good).utf8)) else {
+        guard case .ready(let checks, _) = CheckFile.decode(Data(Self.file(Self.good).utf8)) else {
             Issue.record("not read")
             return
         }
@@ -250,7 +302,7 @@ struct CheckStoreTests {
     func newerVersion() async throws {
         let store = CheckStore(paths: paths)
         await store.load()
-        let text = #"{"schemaVersion":4,"checks":{}}"#
+        let text = #"{"schemaVersion":6,"checks":{}}"#
         try write(text)
         await #expect(throws: CheckStoreError.unavailable) { try await store.save([]) }
         #expect(await store.state == .newerVersion)
@@ -296,7 +348,7 @@ struct CheckStoreTests {
     @Test("a file that changed meanwhile is not replaced, by a save or a reset", arguments: [true, false])
     func changedMeanwhile(isReset: Bool) async throws {
         try write(isReset ? "broken" : Self.file(Self.good))
-        let newer = Data(#"{"schemaVersion":4}"#.utf8)
+        let newer = Data(#"{"schemaVersion":6}"#.utf8)
         let file = paths.checksFile
         let store = CheckStore(paths: paths, writer: AtomicFileWriter(failureHook: { if $0 == .afterTempWrite { try newer.write(to: file) } }))
         await #expect(throws: ProfileStoreError.writeVerificationFailed) {

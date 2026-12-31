@@ -230,7 +230,7 @@ A native fixed-role launcher runs the fixture with an empty environment and
 the root groups/GID/UID drop passed as root on macOS 26.7. The printed sudo command
 does not execute sudo. Do not treat a build or a self-test as a root-case pass.
 
-- macOS 14: blocked, no host.
+- macOS 15, the oldest supported version: not run yet, no host.
 - Current macOS local root cases 1-8: passed as root on macOS 26.7.0, including
   the rerun at `aa3ea30`, exit 0, with the explained and measured results below.
 - Live GlobalProtect slot alone: passed on macOS 26.7 (real runner, reserved UID,
@@ -401,7 +401,7 @@ they do not require the user to supply root or private credentials.
    password/certificate/reconnect/wrong-passphrase, runner SIGKILL and helper
    kill/restart. A preflight refusal is a finding to resolve with the lead,
    not permission to bypass the check or unregister another helper.
-2. **Real certificate in the app:** on macOS 15 or newer, import the real
+2. **Real certificate in the app:** import the real
    encrypted identity into an idle AnyConnect profile as described in
    [Credentials](credentials.md#client-certificate-import), save, and record
    pass/fail plus the fixed UI error category. If decoding refuses a valid
@@ -448,7 +448,7 @@ they do not require the user to supply root or private credentials.
 | Portal endpoint explanation | Documented; returned unlisted gateway is refused |
 | Partial PID-match record visibility | Follow-up: no existing helper-to-app wire channel |
 | Signed verifier/Keychain/launchd process-group lanes | Still blocked with PRD #1's signed/live daemon work |
-| macOS 14 root lane | Blocked: no macOS 14 host available |
+| Root lane on the oldest supported version (macOS 15; macOS 14 until 2026-12-31) | Not run: no such host available |
 
 Prepared assertions and successful controls do not close a pending hardware
 result. Independent whole-milestone review/audit and G3 remain lead-owned.
@@ -456,7 +456,7 @@ result. Independent whole-milestone review/audit and G3 remain lead-owned.
 ## User-session results, 2026-10-06
 
 These are user-run measurements on macOS 26.7.0. Build and self-test results
-are separate evidence. No macOS 14 host was available.
+are separate evidence. No host with macOS 14, then the oldest supported version, was available.
 
 | Check | Build revision | Measured result |
 |---|---|---|
@@ -493,7 +493,7 @@ Follow-up findings, recorded without fixes:
 
 The hosted AX pass has limited scope: it does not establish Development app
 reachability or coverage of undocumented attributes. Signed helper/live daemon
-lanes and the macOS 14 root lane remain blocked by their existing prerequisites.
+lanes and the root lane on the oldest supported version remain blocked by their existing prerequisites.
 
 ## Final unattended verification, 2026-10-06
 
@@ -798,7 +798,11 @@ prompt at once, empty and with the cursor. At the end Return must send both answ
 once. `--sign-in-check person` checks another app coming to the front, by Command-Tab,
 which a person presses when the terminal asks for it, and Mission Control. Somebody must be there for that one: if
 the check does not recognise it on this macOS, it does not touch it again, says so,
-and ends with `2`. Both need Accessibility, an untouched Mac and a visible menu
+and ends with `2`. `--sign-in-check away` runs Command-Tab while nobody is there: it sends
+the keys itself, after its own other app was used last, and ends if macOS goes to
+another app instead. Mission Control always needs somebody. `--sign-in-check question` runs the ways of the first command on a question
+of the server, where also opening, leaving and using a list of choices must keep the
+prompt and what is typed, and Return must send nothing. All need Accessibility, an untouched Mac and a visible menu
 bar icon, and use the exit statuses above. Neither touches the installed app, the
 Keychain, the helper or a network.
 
@@ -812,6 +816,20 @@ addresses to the page and turns the line off, and follows the line about a faile
 deletes that check, and expects the icon's text to change with it. Whether the badge
 itself can be seen on the icon is for a person to judge from the two pictures in FOLDER,
 which must be private and need Screen Recording. It ends with the exit statuses above.
+
+`--key-approval-check [FOLDER]` is for the two questions about a server's key (PRD #118).
+Its stand-in has one invented profile and an invented server, whose certificate the check
+changes while it runs; nothing opens a connection. It never uses the pointer: the stand-in
+opens its window itself, and keys and presses go to that program only. For a new profile without a pin it
+expects the warning about a certificate that macOS does not trust, and an approval that
+stays switched off until the box is ticked. Return and Escape must close the question and
+store nothing, also with the box ticked, and leave the editor with its text. An approval
+stores the profile. For a changed key it lets the profile's sign-in be refused, opens the
+review, and expects no approval for a key that macOS does not trust. With a trusted one
+Return and Escape must keep the saved pin, and the approval must replace it and ask for the
+saved password again. FOLDER is for three pictures, as above. That a real server's
+certificate leads to these answers is for the unit and integration tests, which use a local
+gateway. It ends with the exit statuses above.
 
 Not covered on the installed app: importing a certificate, dragging a server, ⌘Q, ⌘O, tab order, many
 profiles, Enter, reconnecting, a credential that could not be saved, which letter the icon shows

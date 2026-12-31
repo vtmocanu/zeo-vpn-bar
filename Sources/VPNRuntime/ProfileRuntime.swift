@@ -14,6 +14,8 @@ struct RuntimeDependencies: Sendable {
     var engineService: any HelperEngineService = UnavailableHelperEngineService()
     let clock: any Clock<Duration>
     let timeouts: RuntimeTimeouts
+    /// See ``ProfileCleanupDriver/takeBackApproval``.
+    var takeBackApproval: @Sendable (ProfileID) async -> Bool = { _ in true }
     let observer: RuntimeStateObserver?
     var detailsObserver: RuntimeDetailsObserver? = nil
     var attemptEndObserver: RuntimeAttemptEndObserver? = nil
@@ -232,7 +234,8 @@ actor ProfileRuntime {
         cleanupDriver = ProfileCleanupDriver(
             profileStore: dependencies.profileStore,
             credentialStore: dependencies.credentialStore,
-            helper: dependencies.helper
+            helper: dependencies.helper,
+            takeBackApproval: dependencies.takeBackApproval
         )
     }
 
@@ -532,6 +535,11 @@ actor ProfileRuntime {
         return await attempt.session?.reconnect() ?? false
     }
 
+    func approveNames(_ digest: DNSProposalDigest, answer: NamesAnswerID, attemptID: AttemptID) async -> EngineCallOutcome<DNSApproveResult> {
+        guard let attempt = connected(attemptID) else { return .leaseReleased }
+        return await attempt.session?.approveNames(digest, answer: answer) ?? .leaseReleased
+    }
+
     func endFrozen(_ attemptID: AttemptID) async {
         guard let attempt = connected(attemptID), !connectionDetails.isReconnecting else { return }
         await end(attempt, .failure(.stoppedPassingData))
@@ -718,6 +726,10 @@ actor ProfileRuntime {
         #if ZEOVPN_ROUTE_SLICE
         case .networkReported(let report):
             connectionDetails.network = report
+            publishDetails()
+
+        case .namesAnswerReported(let answer):
+            connectionDetails.namesAnswer = answer
             publishDetails()
         #endif
 

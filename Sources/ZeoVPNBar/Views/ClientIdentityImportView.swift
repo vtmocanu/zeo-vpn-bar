@@ -74,12 +74,8 @@ struct ClientIdentityImportView<PassphraseField: View>: View {
             CertificateCardText(display: editor.certificateCard)
             Spacer()
             VStack(alignment: .trailing, spacing: 6) {
-                if #available(macOS 15, *) {
-                    Button(hasCertificate ? "Replace…" : "Import…") { pick() }
-                        .accessibilityLabel(Text(verbatim: hasCertificate ? "Replace client certificate" : "Import client certificate"))
-                } else {
-                    Text(verbatim: UIText.clientIdentity(.importRequiresMacOS15))
-                }
+                Button(hasCertificate ? "Replace…" : "Import…") { pick() }
+                    .accessibilityLabel(Text(verbatim: hasCertificate ? "Replace client certificate" : "Import client certificate"))
                 if hasCertificate {
                     Button("Remove", role: .destructive) { Task { await editor.removeDraftIdentity() } }
                         .accessibilityLabel(Text("Remove client certificate"))

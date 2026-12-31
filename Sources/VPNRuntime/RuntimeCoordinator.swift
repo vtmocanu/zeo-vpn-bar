@@ -1,4 +1,5 @@
 import CredentialStore
+import PrivilegedIPC
 import ProfileStore
 import VPNCore
 
@@ -22,6 +23,7 @@ public actor RuntimeCoordinator {
         adapters: EngineAdapterRegistry = .none,
         clock: any Clock<Duration> = ContinuousClock(),
         timeouts: RuntimeTimeouts = .default,
+        takeBackApproval: @escaping @Sendable (ProfileID) async -> Bool = { _ in true },
         observer: RuntimeStateObserver? = nil,
         detailsObserver: RuntimeDetailsObserver? = nil,
         attemptEndObserver: RuntimeAttemptEndObserver? = nil
@@ -34,6 +36,7 @@ public actor RuntimeCoordinator {
                 engineService: engineService,
                 clock: clock,
                 timeouts: timeouts,
+                takeBackApproval: takeBackApproval,
                 observer: observer,
                 detailsObserver: detailsObserver,
                 attemptEndObserver: attemptEndObserver
@@ -364,6 +367,12 @@ public actor RuntimeCoordinator {
         await runtimes[profileID]?.reconnectFrozen(attemptID) ?? false
     }
 
+    /// Hands on the user's yes to the names that a connected attempt waits to
+    /// use. `leaseReleased` when another attempt (or none) is current.
+    public func approveNames(_ digest: DNSProposalDigest, answer: NamesAnswerID, profileID: ProfileID, attemptID: AttemptID) async -> EngineCallOutcome<DNSApproveResult> {
+        await runtimes[profileID]?.approveNames(digest, answer: answer, attemptID: attemptID) ?? .leaseReleased
+    }
+
     /// Ends a connection that receives nothing any more, as a lost one. Does
     /// nothing when another attempt (or none) is current.
     public func endFrozen(profileID: ProfileID, attemptID: AttemptID) async {
@@ -381,7 +390,11 @@ public actor RuntimeCoordinator {
         try await requireManifestReady()
         let existing = try await cleanupEntry(for: id)
         if existing == nil {
-            _ = try await liveProfile(id)
+            // Also one that only a newer version can use: it can be deleted,
+            // though nothing else here can be done with it.
+            do {
+                guard try await profileStore.existingProfileIDs().contains(id) else { throw RuntimeError.profileNotFound }
+            } catch { throw Self.mapStore(error) }
         }
 
         let runtime = runtime(for: id)
@@ -400,6 +413,11 @@ public actor RuntimeCoordinator {
                 if let identity { steps.append(.removeClientIdentity(identity: identity, status: .pending)) }
                 try await profileStore.deleteProfile(id: id, cleanupSteps: steps)
                 entry = try await cleanupEntry(for: id)
+            } catch let error as ProfileStoreError where error == .profilesFileChanged || error == .deletionNotTakenBack {
+                // The profile stays in the file, so nothing of it may go now,
+                // even if a record could not be taken back.
+                await runtime.abandonDeletion()
+                throw RuntimeError.profileStore(error)
             } catch {
                 // The manifest is written before the catalog, so a later failure
                 // may still have recorded the entry: proceed from it if present.
@@ -506,7 +524,7 @@ public actor RuntimeCoordinator {
         runtime: ProfileRuntime,
         includingPermanentFailures: Bool = false
     ) async throws {
-        do { try await profileStore.syncCleanupRecords() } catch { throw Self.mapStore(error) }
+        do { try await profileStore.prepareCleanup() } catch { throw Self.mapStore(error) }
         if await runtime.driveDeletion(entry, includingPermanentFailures: includingPermanentFailures) {
             runtimes[entry.profileID] = nil
         }
@@ -591,9 +609,9 @@ public actor RuntimeCoordinator {
             return .profileDeletionInProgress
         case .profileChanged:
             return .settingsChanged
-        case .notInRecovery, .backupUnavailable, .corruptOriginalUnretainable, .profileLimitExceeded,
+        case .notInRecovery, .backupUnavailable, .corruptOriginalUnretainable, .profileLimitExceeded, .profilesTooLarge, .cleanupRecordsFull,
              .duplicateProfileID, .ioFailure, .writeVerificationFailed, .writeOutcomeUnknown, .savedNotSynced, .leaseIntentLimitExceeded,
-             .leaseIntentConflict:
+             .leaseIntentConflict, .madeWithNewerVersion, .profilesFileChanged, .deletionNotTakenBack:
             return .profileStore(storeError)
         }
     }

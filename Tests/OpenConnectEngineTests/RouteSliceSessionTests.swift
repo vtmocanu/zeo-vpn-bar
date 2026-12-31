@@ -24,6 +24,8 @@ private func upStatus(_ network: EngineNetworkReport?) throws -> EngineStatusRes
                                   exitReason: nil, diagnostics: [], network: network)
 }
 
+private func saysStarting(_ outcome: EngineCallOutcome<DNSApproveResult>) -> Bool { if case .success(.starting) = outcome { true } else { false } }
+
 private func index(_ events: [EngineEventKind], _ match: (EngineEventKind) -> Bool) -> Int? { events.firstIndex(where: match) }
 
 @Suite("Route slice: session route report", .serialized, .timeLimit(.minutes(1)))
@@ -53,6 +55,74 @@ struct RouteSliceSessionTests {
             #expect(world.session.networkSnapshot == EngineNetworkSnapshot(engineStartSent: true, report: changed))
             try await world.close()
         } catch {
+            try await world.close()
+            throw error
+        }
+    }
+
+    @Test("a status that was asked for between two yeses to the same proposal counts for the first one only")
+    func lateStatusOfTheFirstYes() async throws {
+        let fixture = try DriverFixture.shared.get()
+        let service = EngineRecorder()
+        let one = NamesAnswerID(), two = NamesAnswerID(), digest = try #require(DNSProposalDigest(rawValue: String(repeating: "a", count: 64)))
+        await service.setStatus(try upStatus(try report(installed: 2)))
+        let world = try await SessionWorld.make(launcher: fixture.scripted, service: service)
+        await world.start()
+        do {
+            try #require(await eventually { world.recorder.kinds.contains { if case .tunnelUp = $0 { true } else { false } } })
+            // One status from before the first yes, then one from after it.
+            await service.holdNextStatus()
+            try #require(await eventually { await service.isHoldingStatus })
+            #expect(saysStarting(await world.session.approveNames(digest, answer: one)))
+            await service.holdNextStatus()
+            await service.releaseStatus()
+            try #require(await eventually { await service.isHoldingStatus })
+            #expect(!world.recorder.kinds.contains(.namesAnswerReported(one)))
+            #expect(saysStarting(await world.session.approveNames(digest, answer: two)))
+            await service.holdNextStatus()
+            await service.releaseStatus()
+            // The third one is held, so nothing newer can be told meanwhile.
+            try #require(await eventually { await service.isHoldingStatus })
+            try #require(await eventually { world.recorder.kinds.contains(.namesAnswerReported(one)) })
+            #expect(!world.recorder.kinds.contains(.namesAnswerReported(two)))
+            await service.releaseStatus()
+            #expect(await eventually { world.recorder.kinds.contains(.namesAnswerReported(two)) })
+            try await world.close()
+        } catch {
+            await service.releaseStatus()
+            try await world.close()
+            throw error
+        }
+    }
+
+    @Test("only a status that was asked for after the answer to a yes counts as newer than it, also when nothing in it changed")
+    func namesAnswer() async throws {
+        let fixture = try DriverFixture.shared.get()
+        let service = EngineRecorder()
+        let before = try report(installed: 2), one = NamesAnswerID(), two = NamesAnswerID(), digest = try #require(DNSProposalDigest(rawValue: String(repeating: "a", count: 64)))
+        await service.setStatus(try upStatus(before))
+        let world = try await SessionWorld.make(launcher: fixture.scripted, service: service)
+        await world.start()
+        do {
+            try #require(await eventually { world.recorder.kinds.contains { if case .tunnelUp = $0 { true } else { false } } })
+            await service.holdNextStatus()
+            try #require(await eventually { await service.isHoldingStatus })
+            #expect(saysStarting(await world.session.approveNames(digest, answer: one)))
+            let after = try report(installed: 3)
+            await service.setStatus(try upStatus(after))
+            await service.releaseStatus()
+            try #require(await eventually { world.recorder.kinds.contains(.namesAnswerReported(one)) })
+            let events = world.recorder.kinds
+            let changed = try #require(index(events) { $0 == .networkReported(after) })
+            #expect(try #require(index(events) { $0 == .namesAnswerReported(one) }) > changed)
+            // The same proposal once more, and the report stays as it is.
+            #expect(saysStarting(await world.session.approveNames(digest, answer: two)))
+            #expect(await eventually { world.recorder.kinds.contains(.namesAnswerReported(two)) })
+            #expect(world.recorder.kinds.filter { $0 == .namesAnswerReported(one) }.count == 1)
+            #expect(world.recorder.kinds.filter { $0 == .networkReported(after) }.count == 1)
+            try await world.close()
+        } catch {
+            await service.releaseStatus()
             try await world.close()
             throw error
         }

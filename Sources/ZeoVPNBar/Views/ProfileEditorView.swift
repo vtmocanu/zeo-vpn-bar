@@ -11,12 +11,14 @@ enum ProfileEditorTab: CaseIterable, Hashable {
     case general
     case signInAndTrust
     case routes
+    case checks
 
     var title: String {
         switch self {
         case .general: "General"
         case .signInAndTrust: "Sign-in and trust"
         case .routes: "Routes and DNS"
+        case .checks: "Checks"
         }
     }
 
@@ -200,6 +202,7 @@ struct ProfileEditorView: View {
                 OwnServersSection(editor: editor)
                 if let note = LeftOutRoutesDisplay.applies(whileConnected: editor.routesNeedNewConnection) { EditorNote(note) }
             }
+        case .checks: EditorChecksTab(editor: editor)
         }
     }
 
@@ -222,7 +225,8 @@ struct ProfileEditorView: View {
             }
             if editor.mode == .create {
                 Picker("Engine", selection: $editor.draft.backend) {
-                    ForEach(VPNBackend.allCases, id: \.self) { backend in
+                    // With the import, an OpenVPN profile comes only from a file.
+                    ForEach(VPNBackend.allCases.filter { $0 != .openVPN || !editor.importsOpenVPN }, id: \.self) { backend in
                         Text(verbatim: UIText.backend(backend)).tag(backend)
                     }
                 }
@@ -233,7 +237,11 @@ struct ProfileEditorView: View {
             case .openConnect: OpenConnectSettingsSection(editor: editor)
             case .openVPN: EmptyView()
             }
-            ServerListSection(editor: editor)
+            if editor.draft.backend == .openVPN, editor.importsOpenVPN {
+                OpenVPNServersNote(editor: editor)
+            } else {
+                ServerListSection(editor: editor)
+            }
             if editor.draft.backend == .openConnect { OpenConnectUsernameSection(editor: editor) }
             EditorGroup(title: "If the connection drops") {
                 Toggle("Start a new connection automatically if this one ends", isOn: $editor.reconnectAutomatically)
@@ -357,6 +365,20 @@ struct ProfileEditorView: View {
         if editor.fieldErrors.isEmpty, editor.pendingCertificateFile != nil { tab = .signInAndTrust }
         guard !hasErrors(tab), let marked = editor.tabs.first(where: hasErrors) else { return }
         tab = marked
+    }
+}
+
+/// The servers of an imported profile change only with its file.
+struct OpenVPNServersNote: View {
+    let editor: ProfileEditor
+
+    var body: some View {
+        EditorGroup(title: "Servers") {
+            ForEach(editor.draft.endpoints.indices, id: \.self) { index in
+                Text(verbatim: "\(editor.draft.endpoints[index].host), port \(editor.draft.endpoints[index].port)")
+            }
+            EditorNote("They come from the imported file. To change them, use Import New File on the profile's page.")
+        }
     }
 }
 

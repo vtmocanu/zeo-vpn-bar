@@ -370,6 +370,40 @@ cmp -s "$repository_root/ThirdParty/LICENSES.md" "$bundled_licenses/LICENSES.md"
 diff -r "$repository_root/ThirdParty/licenses" "$bundled_licenses/licenses" >/dev/null \
     || fail 'bundled licence texts are missing or differ from ThirdParty/licenses'
 
+# The OpenVPN engine (PRD #125) is not finished, so the app may not contain its
+# library or the OpenSSL that only its runner links. First, nothing the app is
+# built from may name them: the root package, the project and its settings.
+stack_names='\.deps/openvpn|zeo-vpn-bar/openvpn|OpenVPNRunner|COpenVPN|openvpn3client'
+openssl_names='lib(ssl|crypto)([.0-9]*)\.(a|dylib|tbd)|-l ?"?(ssl|crypto)([^a-z]|$)|linkedLibrary\("(ssl|crypto)"'
+grep -qE "$stack_names" "$repository_root/Packages/OpenVPNRunner/Package.swift" \
+    || fail 'the search for the OpenVPN stack does not find it in its own package'
+status=0
+grep -nE "$stack_names|$openssl_names" "$repository_root/Package.swift" "$repository_root/ZeoVPNBar.xcodeproj/project.pbxproj" \
+    "$repository_root"/Configurations/*.xcconfig >&2 || status=$?
+[[ "$status" -eq 1 ]] || fail 'the app is built with a part of the unfinished OpenVPN engine, or its settings cannot be read'
+for binary in "$app_executable" "$helper" "$runner" "$cli"; do
+    for arch in arm64 x86_64; do
+        # Only the indented lines are libraries; the first line is the program's path.
+        libraries="$(otool -arch "$arch" -L "$binary" | sed -n 's/^[[:space:]]\{1,\}//p')" || fail "the libraries of $binary cannot be read"
+        grep -qF '/usr/lib/libSystem' <<<"$libraries" || fail "the $arch libraries of $binary cannot be read"
+        ! grep -iE 'libssl|libcrypto|openvpn' <<<"$libraries" >&2 || fail "$binary loads a library of the OpenVPN engine"
+    done
+done
+# Second, two texts that name the library and its OpenSSL. This finds a whole
+# copy, not every part of one: Scripts/build-openvpn.sh proves on every build of
+# the library only that a program which uses it as the runner does has both.
+openvpn_search() {
+    local status=0
+    LC_ALL=C grep -r -a -l -F -- "$1" "$app" || status=$?
+    [[ "$status" -le 1 ]] || fail "the search for \"$1\" in the app failed"
+}
+[[ "$(openvpn_search PrivilegedHelperClient)" == *"$app_executable"* ]] \
+    || fail 'the search for the OpenVPN library cannot read the app'
+for text in 'OpenVPN core' 'OpenSSL 3.'; do
+    found="$(openvpn_search "$text")"
+    [[ -z "$found" ]] || fail "the app contains a part of the unfinished OpenVPN engine: $found"
+done
+
 # The in-memory Keychain double lives in a test-only target; neither product
 # may carry it. Both carry the runner's CDHashes, compiled in from the
 # generated identity, in every slice. The ad hoc verifier's marker is the

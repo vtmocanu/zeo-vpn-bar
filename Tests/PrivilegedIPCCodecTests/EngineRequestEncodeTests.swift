@@ -28,7 +28,11 @@ private func startRequest(
     excludedRoutes: [String] = [],
     includedRoutes: [String] = [],
     extraDomains: [String] = [],
-    dnsServers: [String] = []
+    dnsServers: [String] = [],
+    connectURL: String = "https://vpn.example.com/gateway",
+    gateways: ProfileGateways? = nil,
+    usesGatewayNames: Bool = true,
+    usesGatewayRoutes: Bool = true
 ) throws -> EngineStartRequest {
     let clientIdentity: EngineClientIdentity? = try identity.map {
         try EngineClientIdentity(passphrase: SecretBytes(copying: $0.passphrase), pkcs12: SecretBytes(copying: $0.pkcs12))
@@ -39,7 +43,7 @@ private func startRequest(
         capability: LeaseCapability(copying: capabilityBytes),
         attemptID: #require(AttemptID(rawValue: attemptString)),
         engineProtocol: identity == nil ? .globalProtect : .anyConnect,
-        connectURL: #require(EngineConnectURL(rawValue: "https://vpn.example.com/gateway")),
+        connectURL: #require(EngineConnectURL(rawValue: connectURL)),
         gatewayAddress: #require(IPAddressLiteral(rawValue: "203.0.113.1")),
         serverPin: #require(ServerPin(rawValue: pinString)),
         cookie: SecretBytes(copying: Array(cookie.utf8)),
@@ -47,7 +51,10 @@ private func startRequest(
         excludedRoutes: excludedRoutes.map { try #require(IPPrefix(rawValue: $0)) },
         includedRoutes: includedRoutes.map { try #require(IPPrefix(rawValue: $0)) },
         extraDomains: extraDomains.map { try #require(DNSDomain(rawValue: $0)) },
-        dnsServers: dnsServers.map { try #require(IPAddressLiteral(rawValue: $0)) }
+        dnsServers: dnsServers.map { try #require(IPAddressLiteral(rawValue: $0)) },
+        gateways: gateways,
+        usesGatewayNames: usesGatewayNames,
+        usesGatewayRoutes: usesGatewayRoutes
     )
 }
 
@@ -212,6 +219,20 @@ struct EngineRequestEncodeTests {
                                   dnsServers: servers)))
     }
 
+    @Test("the servers and keys of the profile arrive as sent; a list without this connection's own is refused")
+    func gateways() throws {
+        let frame = try sliceFrame([]), own = "\"gateways\":null"
+        func read(_ value: String) -> Result<Ranges, CodecSemanticError> { decodedStart(frame.replacingOccurrences(of: own, with: "\"gateways\":" + value)) }
+        let second = #"{"host":"backup.example.com","port":8443}"#, first = #"{"host":"vpn.example.com","port":443}"#
+        let key = "\"\(pinString)\""
+        #expect(read("{\"endpoints\":[\(second),\(first)],\"keys\":[\(key)]}") == .success(Ranges()) && read("null") == .success(Ranges()))
+        for bad in ["{\"endpoints\":[\(second)],\"keys\":[\(key)]}", "{\"endpoints\":[],\"keys\":[\(key)]}", "{\"endpoints\":[\(first)],\"keys\":[]}",
+                    "{\"endpoints\":[\(first),\(first)],\"keys\":[\(key)]}", "{\"endpoints\":[\(first)]}", "[]", "\"vpn.example.com\""] {
+            #expect(read(bad) == .failure(CodecSemanticError(.invalidArgument)), "\(bad)")
+        }
+        #expect(decodedStart(frame.replacingOccurrences(of: own + ",", with: "")) == .failure(CodecSemanticError(.invalidRequest)))
+    }
+
     /// The ranges the helper reads from a frame, or the code it refuses with.
     private func decoded(_ frame: String) -> Result<[String], CodecSemanticError> { decodedStart(frame).map(\.off) }
 
@@ -236,7 +257,7 @@ struct EngineRequestEncodeTests {
         for (routes, list) in [([], ""), (["198.51.100.0/24", "192.0.2.0/24"], #""192.0.2.0/24","198.51.100.0/24""#)] {
             let frame = try sliceFrame(routes)
             #expect(frame == """
-            {"operation":"engine.start","payload":{"attemptID":"\(attemptString)","capability":"\(capabilityText)","certificatePassphrase":null,"connectURL":"https://vpn.example.com/gateway","cookie":"sentinel-cookie-7f3a","dnsServers":[],"excludedRoutes":[\(list)],"extraDomains":[],"gatewayAddress":"203.0.113.1","includedRoutes":[],"leaseID":"\(leaseString)","pkcs12Chunks":null,"profileID":"\(profileString)","protocol":"globalProtect","serverPin":"\(pinString)"},"protocolVersion":\(Self.slice),"requestID":"\(requestIDString)","wireEnvelopeVersion":1}
+            {"operation":"engine.start","payload":{"attemptID":"\(attemptString)","capability":"\(capabilityText)","certificatePassphrase":null,"connectURL":"https://vpn.example.com/gateway","cookie":"sentinel-cookie-7f3a","dnsServers":[],"excludedRoutes":[\(list)],"extraDomains":[],"gatewayAddress":"203.0.113.1","gateways":null,"includedRoutes":[],"leaseID":"\(leaseString)","pkcs12Chunks":null,"profileID":"\(profileString)","protocol":"globalProtect","serverPin":"\(pinString)","usesGatewayNames":true,"usesGatewayRoutes":true},"protocolVersion":\(Self.slice),"requestID":"\(requestIDString)","wireEnvelopeVersion":1}
             """)
             #expect(decoded(frame) == .success(routes.sorted()))
         }
@@ -298,6 +319,25 @@ struct EngineRequestEncodeTests {
         }
     }
 
+    @Test("whether the gateway's names and routes are used travels as two truth values, and needs a route-slice session too", arguments: [(false, true), (true, false)])
+    func gatewaySwitches(names: Bool, routes: Bool) throws {
+        let frame = text(try WireEnvelopeCodec.encodeEngineStartRequest(
+            requestID: requestID(), protocolVersion: Self.slice, request: startRequest(usesGatewayNames: names, usesGatewayRoutes: routes)))
+        #expect(frame.contains("\"usesGatewayNames\":\(names),\"usesGatewayRoutes\":\(routes)"))
+        guard case .engineStart(let start) = WireEnvelopeCodec.decodeRequest(Data(frame.utf8)) else { Issue.record("expected engine.start"); return }
+        let request = start.takeRequest()
+        #expect(request.usesGatewayNames == names && request.usesGatewayRoutes == routes)
+        for bad in ["null", "0", "\"true\""] {
+            #expect(decodedStart(frame.replacingOccurrences(of: "\"usesGatewayRoutes\":\(routes)", with: "\"usesGatewayRoutes\":\(bad)"))
+                == .failure(CodecSemanticError(.invalidRequest)), "\(bad)")
+        }
+        #expect(decodedStart(frame.replacingOccurrences(of: "\"usesGatewayNames\":\(names),", with: "")) == .failure(CodecSemanticError(.invalidRequest)))
+        #expect(throws: CodecSemanticError(.invalidArgument)) {
+            _ = try WireEnvelopeCodec.encodeEngineStartRequest(
+                requestID: requestID(), protocolVersion: 2, request: startRequest(usesGatewayNames: names, usesGatewayRoutes: routes))
+        }
+    }
+
     @Test("own DNS servers travel in the user's order, are checked again, and need a route-slice session too")
     func dnsServers() throws {
         let frame = try sliceFrame([], servers: ["198.51.100.54", "198.51.100.53"]), list = #""dnsServers":["198.51.100.54","198.51.100.53"]"#
@@ -313,16 +353,24 @@ struct EngineRequestEncodeTests {
         }
     }
 
-    @Test("64 of the longest ranges and 32 of the longest names beside maximal secrets fit the frame, and come back whole")
+    @Test("64 of the longest ranges and 32 of the longest names beside maximal secrets, servers and address fit the frame, and come back whole")
     func aMaximalRouteSliceStartFits() throws {
         let routes = (0..<64).map { "2001:db8:ffff:ffff:ffff:ffff:ffff:\(String(0xff00 + $0, radix: 16))/128" }
         let added = (0..<64).map { "2001:db8:ffff:ffff:ffff:ffff:fffe:\(String(0xff00 + $0, radix: 16))/128" }
         let label = String(repeating: "a", count: 63)
         let names = (10..<42).map { "n\($0)\(String(repeating: "c", count: 60)).\(label).\(label).\(String(repeating: "e", count: 54)).test" }
-        let frame = try sliceFrame(routes, added: added, names: names, identity: ([UInt8](repeating: 0x5A, count: 1_024), [UInt8](repeating: 0xA5, count: 30_720)),
-                                   cookie: String(repeating: "c", count: 4_096))
+        let endpoints = try (10..<26).map { try VPNEndpoint(host: "d\($0)\(String(repeating: "c", count: 60)).\(String(repeating: "e", count: 11)).test", port: 65_000) }
+        let keys = try [pinString] + ["B", "C", "D"].map { "pin-sha256:" + String(repeating: $0, count: 42) + "A=" }
+        let pins = try keys.map { try #require(ServerPin(rawValue: $0)) }
+        let gateways = try #require(ProfileGateways(endpoints: endpoints, keys: pins))
+        #expect(endpoints.reduce(0) { $0 + $1.host.utf8.count } == ProfileGateways.maximumHostBytes)
+        let start = "https://\(endpoints[0].host):65000/", url = start + String(repeating: "p", count: EngineConnectURL.maximumBytes - start.utf8.count)
+        let servers = ["198.51.100.201", "198.51.100.202", "198.51.100.203"]
+        let frame = text(try WireEnvelopeCodec.encodeEngineStartRequest(requestID: requestID(), protocolVersion: Self.slice, request: startRequest(
+            cookie: String(repeating: "c", count: 4_096), identity: ([UInt8](repeating: 0x5A, count: 1_024), [UInt8](repeating: 0xA5, count: 30_720)),
+            excludedRoutes: routes, includedRoutes: added, extraDomains: names, dnsServers: servers, connectURL: url, gateways: gateways)))
         #expect(frame.utf8.count <= PrivilegedIPCWireContract.maximumFrameBytes)
-        #expect(decodedStart(frame) == .success(Ranges(off: routes, added: added, names: names)))
+        #expect(decodedStart(frame) == .success(Ranges(off: routes, added: added, names: names, servers: servers)))
     }
 
     /// The plain-writer path carries the same bytes whatever the secrets are,

@@ -42,7 +42,7 @@ private func isGone(_ processID: pid_t) -> Bool {
     kill(processID, 0) == -1 && errno == ESRCH
 }
 
-@Suite("ProfileStore: certificate check in its own process", .enabled(if: PKCS12Validation.isAvailable))
+@Suite("ProfileStore: certificate check in its own process")
 struct ClientIdentityCheckProcessTests {
     private func launcher() throws -> ClientIdentityCheckLauncher {
         ClientIdentityCheckLauncher(executable: try #require(fixtureExecutable))
@@ -101,6 +101,81 @@ struct ClientIdentityCheckProcessTests {
         }
     }
 
+    /// OpenSSL reads the text, as the VPN library does later.
+    @Test
+    func unpackingGivesACertificateAndItsKey() throws {
+        for file in [ClientIdentityFixtures.rsaIdentity, ClientIdentityFixtures.ecIdentity, ClientIdentityFixtures.chainIdentity] {
+            let passphrase = secret(ClientIdentityFixtures.fixturePassphrase)
+            let text = try launcher().unpack(SecretBytes(copying: Array(file)), passphrase: passphrase).withUnsafeBytes { Data($0) }
+            let certificateKey = try Self.openssl(["x509", "-noout", "-pubkey"], text)
+            let key = try Self.openssl(["pkey", "-pubout"], text)
+            #expect(!key.isEmpty && key == certificateKey)
+        }
+        let chain = try launcher().unpack(SecretBytes(copying: Array(ClientIdentityFixtures.chainIdentity)),
+                                          passphrase: secret(ClientIdentityFixtures.fixturePassphrase))
+        let blocks = chain.withUnsafeBytes { String(decoding: $0, as: UTF8.self) }.components(separatedBy: "BEGIN CERTIFICATE").count - 1
+        #expect(blocks >= 2)
+    }
+
+    private static func openssl(_ arguments: [String], _ input: Data) throws -> Data {
+        let process = Process()
+        process.executableURL = URL(filePath: "/usr/bin/openssl")
+        process.arguments = arguments
+        let (source, result) = (Pipe(), Pipe())
+        (process.standardInput, process.standardOutput, process.standardError) = (source, result, FileHandle.nullDevice)
+        try process.run()
+        try source.fileHandleForWriting.write(contentsOf: input)
+        try source.fileHandleForWriting.close()
+        let output = try result.fileHandleForReading.readToEnd() ?? Data()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+        return output
+    }
+
+    @Test
+    func unpackingKeepsEveryRefusal() throws {
+        func unpack(_ file: Data, _ passphrase: String = ClientIdentityFixtures.fixturePassphrase) throws {
+            _ = try launcher().unpack(SecretBytes(copying: Array(file)), passphrase: secret(passphrase))
+        }
+        #expect(throws: ClientIdentityError.wrongPassphrase) { try unpack(ClientIdentityFixtures.rsaIdentity, "not-the-pass") }
+        #expect(throws: ClientIdentityError.noIdentity) { try unpack(ClientIdentityFixtures.certificateOnly) }
+        #expect(throws: ClientIdentityError.severalIdentities) { try unpack(ClientIdentityFixtures.twoIdentities) }
+        #expect(throws: ClientIdentityError.notPKCS12) { try unpack(Data("not a certificate".utf8)) }
+        // The file that crashes the framework ends the child only.
+        #expect(throws: ClientIdentityError.checkDidNotFinish) { try unpack(ClientIdentityFixtures.explicitCurve) }
+    }
+
+    /// The key passes through memory that cannot be wiped, so this process
+    /// never does it.
+    @Test
+    func unpackingNeedsTheSeparateProcess() async throws {
+        let base = Fixtures.makeBase()
+        defer { try? FileManager.default.removeItem(at: base) }
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let source = base.appendingPathComponent("source.p12")
+        try ClientIdentityFixtures.rsaIdentity.write(to: source)
+        let store = ProfileStore(paths: StoreFiles(base: base).paths)
+        await #expect(throws: ClientIdentityError.checkDidNotFinish) {
+            _ = try await store.unpackClientIdentity(from: source, passphrase: secret(ClientIdentityFixtures.fixturePassphrase))
+        }
+    }
+
+    @Test
+    func anUnpackingHeaderComesBackOrIsRefused() throws {
+        for error in [ClientIdentityError.wrongPassphrase, .severalIdentities, .unsupportedProtection, .validationFailed(status: -50)] {
+            #expect(UnpackedIdentityHeader.decode(try #require(UnpackedIdentityHeader.refusal(error))) == .failure(error))
+        }
+        #expect(UnpackedIdentityHeader.decode(UnpackedIdentityHeader.good(length: 5)) == .success(5))
+        #expect(UnpackedIdentityHeader.refusal(.identityInUse) == nil)
+        func word(_ value: UInt8) -> [UInt8] { [0, 0, 0, value] }
+        for bytes in [
+            word(0) + word(0) + word(0), word(0) + word(1) + word(5), word(0) + word(0) + [0, 0, 0x80, 1],
+            word(2) + word(0) + word(1), word(2) + word(1) + word(0), word(9) + word(0) + word(0), word(0) + word(0),
+        ] {
+            #expect(UnpackedIdentityHeader.decode(Data(bytes)) == nil)
+        }
+    }
+
     @Test
     func withoutAnExecutableNothingIsChecked() {
         #expect(throws: ClientIdentityError.checkDidNotFinish) {
@@ -120,7 +195,9 @@ struct ClientIdentityCheckProcessTests {
         ([ClientIdentityCheckProcess.argument], Data([0, 0, 0, 1, 0, 0, 0, 0, 1, 2]), EX_DATAERR),
         ([ClientIdentityCheckProcess.argument, "more"], Data(), EX_USAGE),
         (["more", ClientIdentityCheckProcess.argument], Data(), EX_USAGE),
-    ])
+        ([ClientIdentityCheckProcess.unpackArgument], Data(), EX_DATAERR),
+        ([ClientIdentityCheckProcess.argument, ClientIdentityCheckProcess.unpackArgument], Data(), EX_USAGE),
+    ] as [([String], Data, Int32)])
     func aMalformedStartIsRefused(arguments: [String], input: Data, status: Int32) throws {
         let process = Process()
         process.executableURL = try #require(fixtureExecutable)
@@ -181,6 +258,30 @@ struct ClientIdentityCheckMisbehaviourTests {
         #expect(try run(Self.drain + answer) as? ClientIdentityError == .checkDidNotFinish)
     }
 
+    /// Runs a script as the child that unpacks: four zero bytes, four more,
+    /// and then a length of `length`, followed by `rest`.
+    private func unpack(length: Int, _ rest: String) throws -> Data {
+        let base = Fixtures.makeBase()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let header = String(repeating: #"\000"#, count: 11) + "\\" + String(length, radix: 8)
+        let script = Self.drain + "printf '\(header)' >&3\n" + rest
+        let launcher = ClientIdentityCheckLauncher(executable: try Self.write(script, in: base), timeout: .seconds(30))
+        return try launcher.unpack(SecretBytes(copying: [1]), passphrase: secret("example")).withUnsafeBytes { Data($0) }
+    }
+
+    @Test
+    func aProperUnpackingIsAccepted() throws {
+        #expect(try unpack(length: 5, "printf abcde >&3") == Data("abcde".utf8))
+    }
+
+    @Test("an unpacking is refused", arguments: [
+        (5, "printf abcd >&3"), (5, "printf abcdef >&3"), (5, "exit 0"), (0, "exit 0"), (0, "printf a >&3"),
+        (5, "printf abcde >&3; exit 3"), (5, "/usr/bin/head -c 100000 /dev/zero >&3"),
+    ] as [(Int, String)])
+    func aBadUnpackingIsRefused(length: Int, rest: String) {
+        #expect(throws: ClientIdentityError.checkDidNotFinish) { try unpack(length: length, rest) }
+    }
+
     /// The write to a gone child must not end the app with SIGPIPE.
     @Test
     func aChildThatEndsWithoutReadingIsAnError() throws {
@@ -205,8 +306,14 @@ struct ClientIdentityCheckMisbehaviourTests {
         let log = SpawnLog()
         let launcher = ClientIdentityCheckLauncher(executable: try Self.write("exec /bin/sleep 600", in: base),
                                                    timeout: .seconds(300)) { log.add($0) }
-        let running = Task.detached { _ = try check(launcher, Data([1])) }
-        while log.processIDs.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        let running = offPoolTask { _ = try check(launcher, Data([1])) }
+        defer { running.cancel() }
+        let limit = ContinuousClock.now + .seconds(60)
+        while log.processIDs.isEmpty, ContinuousClock.now < limit {
+            try Task.checkCancellation()
+            await pauseOffPool(milliseconds: 5)
+        }
+        try #require(!log.processIDs.isEmpty, "the child never started")
         running.cancel()
         await #expect(throws: CancellationError.self) { try await running.value }
         #expect(log.processIDs.allSatisfy(isGone))

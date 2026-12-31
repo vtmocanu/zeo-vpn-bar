@@ -31,7 +31,9 @@ struct AtomicFileWriter: Sendable {
     ///   - preserveExistingPrimaryAsBackup: when true (a just-migrated store),
     ///     copy the current on-disk primary to `backup` *before* overwriting it,
     ///     preserving the pre-migration file; the backup is not refreshed again.
-    ///   - readCap: byte cap applied when reading the existing primary.
+    ///   - readCap: byte cap applied when reading the existing primary. More
+    ///     `data` than that could not be read again, so it is refused before
+    ///     anything is written.
     ///   - verify: re-decode check run against the bytes written to the temp
     ///     file; a throw aborts the write with the temp removed.
     func writeAtomically(
@@ -43,6 +45,7 @@ struct AtomicFileWriter: Sendable {
         readCap: Int,
         verify: (Data) throws -> Void
     ) throws {
+        guard data.count <= readCap else { throw ProfileStoreError.writeVerificationFailed }
         try POSIXFile.ensureDirectory(directory)
 
         if preserveExistingPrimaryAsBackup, let backup {

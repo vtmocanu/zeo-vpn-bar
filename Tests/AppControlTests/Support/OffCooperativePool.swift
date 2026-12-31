@@ -3,7 +3,6 @@ import Testing
 
 /// Runs each job on a new thread of its own, outside Swift's cooperative
 /// pool, so a job that blocks holds only that thread.
-@available(macOS 15.0, *)
 final class DedicatedThreadExecutor: TaskExecutor {
     static let shared = DedicatedThreadExecutor()
 
@@ -33,19 +32,14 @@ final class DedicatedThreadExecutor: TaskExecutor {
 /// enough such tests at once leave no thread to do that work, and every
 /// waiting test runs to its deadline; unrelated async tests stall meanwhile.
 /// Under this trait the test body keeps its task (so issues stay attributed
-/// to the test and test case) but runs on a thread of its own. Before
-/// macOS 15 there is no task executor preference and tests run as usual.
+/// to the test and test case) but runs on a thread of its own.
 struct OffCooperativePool: SuiteTrait, TestTrait, TestScoping {
     var isRecursive: Bool { true }
 
     func provideScope(
         for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void
     ) async throws {
-        if #available(macOS 15.0, *) {
-            try await withTaskExecutorPreference(DedicatedThreadExecutor.shared) { try await function() }
-        } else {
-            try await function()
-        }
+        try await withTaskExecutorPreference(DedicatedThreadExecutor.shared) { try await function() }
     }
 }
 

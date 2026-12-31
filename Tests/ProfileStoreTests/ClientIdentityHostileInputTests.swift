@@ -10,7 +10,6 @@ private func passphrase() -> SecretBytes {
 
 /// Accepts every file, so store rules are tested apart from PKCS#12 parsing.
 private struct AcceptingValidator: ClientIdentityValidating {
-    var isAvailable: Bool { true }
     func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails? { nil }
 }
 
@@ -113,6 +112,7 @@ struct ClientIdentityHostileInputTests {
     func theSweepLeavesAFIFO() async throws {
         let files = StoreFiles(base: Fixtures.makeBase())
         let store = try await loadedStore(files)
+        try await store.upsert(identityProfile(id: Fixtures.idA, name: "Profile A", identity: nil))
         try FileManager.default.createDirectory(at: files.paths.identitiesDirectory, withIntermediateDirectories: true)
         let fifo = ClientIdentityID()
         #expect(mkfifo(files.paths.identityFile(fifo).path, 0o600) == 0)
@@ -189,19 +189,5 @@ struct PKCS12MemoryOnlySourceTests {
         let options = try #require(validation.range(of: "let options = [")).upperBound
         let end = try #require(validation.range(of: "] as CFDictionary", range: options..<validation.endIndex)).lowerBound
         #expect(validation[options..<end].contains("kSecImportToMemoryOnly: kCFBooleanTrue"))
-    }
-}
-
-/// The validation suite is enabled only where memory-only validation exists,
-/// so a wrong availability answer would silently skip it: pin the answer.
-@Suite("ProfileStore: PKCS#12 validation availability")
-struct PKCS12ValidationAvailabilityTests {
-    @Test
-    func memoryOnlyValidationIsAvailableFromMacOS15() {
-        let expected = ProcessInfo.processInfo.isOperatingSystemAtLeast(
-            OperatingSystemVersion(majorVersion: 15, minorVersion: 0, patchVersion: 0)
-        )
-        #expect(PKCS12Validation.isAvailable == expected)
-        #expect(SystemClientIdentityValidator().isAvailable == expected)
     }
 }

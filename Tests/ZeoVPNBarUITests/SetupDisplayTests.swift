@@ -60,9 +60,9 @@ struct SetupDisplayTests {
     @Test("two choices open the editor with their protocol; OpenVPN has none")
     func choices() {
         #expect(SetupChoice.allCases.map(\.preset) == [.globalProtect, .anyConnect, nil])
-        #expect(SetupChoice.openVPN.text(importsCertificates: true) == "Not available yet")
-        #expect(SetupChoice.anyConnect.text(importsCertificates: true).contains("certificate file"))
-        #expect(SetupChoice.anyConnect.text(importsCertificates: false).contains("macOS 15"))
+        #expect(SetupChoice.openVPN.text() == "Not available yet")
+        #expect(SetupChoice.openVPN.text(importsOpenVPN: true).contains(".ovpn"))
+        #expect(SetupChoice.anyConnect.text().contains("certificate file"))
     }
 
     // MARK: When it applies

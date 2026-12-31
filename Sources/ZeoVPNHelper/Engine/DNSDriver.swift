@@ -11,6 +11,9 @@ import FixtureDNSRecord
 /// publication, and nothing renews it. The expiry is also fixed on the
 /// monotonic clock at binding, so a wall-clock rollback at any later point
 /// (during prepare, the add, or a driver step) cannot extend it.
+///
+/// One thing can change: a yes in the app that covers what is in place takes
+/// over from an administrator's grant, and has no end (`current`).
 struct DNSAuthorization: Equatable, Sendable {
     struct Subject: Equatable, Sendable {
         let profileID: ProfileID
@@ -25,15 +28,18 @@ struct DNSAuthorization: Equatable, Sendable {
     /// What the authorization came from. The two never stand in for each other.
     enum Source: Equatable, Sendable {
         case fixture(owner: FixtureDNSActivation.Owner, entry: FixtureDNSActivation.Entry)
-        /// One approval of the user who started the attempt.
+        /// One administrator's grant for the user who started the attempt.
         case pilot(grantID: UUID, uid: UInt32)
+        /// That user's own yes in the app.
+        case user(uid: UInt32)
     }
 
     let source: Source
-    let expiresAt: Int64
+    /// Nil for a yes in the app: it has no end date.
+    let expiresAt: Int64?
     let subject: Subject
     /// `expiresAt` on the monotonic clock, as of binding.
-    let expiryInstant: ContinuousClock.Instant
+    let expiryInstant: ContinuousClock.Instant?
     /// The names beside the gateway's: the profile's, and those that the
     /// pilot grant adds itself. A fixture adds none.
     var extraDomains: [DNSDomain] = []
@@ -50,7 +56,14 @@ struct DNSAuthorization: Equatable, Sendable {
         if case .fixture(_, let entry) = source { entry.unusedPartners } else { [] }
     }
 
-    var isPilot: Bool { if case .pilot = source { true } else { false } }
+    /// Approved by the user, in the app or by an administrator: not a fixture.
+    var isPilot: Bool { if case .fixture = source { false } else { true } }
+
+    func isExpired(now: Int64, at instant: ContinuousClock.Instant) -> Bool {
+        expiresAt.map { now >= $0 } == true || hasEnded(at: instant)
+    }
+
+    func hasEnded(at instant: ContinuousClock.Instant) -> Bool { expiryInstant.map { instant >= $0 } == true }
 
     /// An activation has one list, which cannot tell a profile's name from the
     /// gateway's. So it never binds an attempt whose profile adds names.
@@ -63,9 +76,19 @@ struct DNSAuthorization: Equatable, Sendable {
                                 expiryInstant: instant.advanced(by: .seconds(max(activation.expiresAt - now, 0))))
     }
 
-    /// `uid` is the connecting client's, as the kernel reported it; nil never binds.
-    static func bind(_ read: PilotGrantRead, uid: UInt32?, subject: Subject, now: Int64, at instant: ContinuousClock.Instant) -> DNSAuthorization? {
-        guard case .active(let grant) = read, now < grant.expiresAt, let uid, let wanted = subject.pilotSubject,
+    /// `uid` is the connecting client's, as the kernel reported it; nil never
+    /// binds. Once the user decided in the app, only that decision counts,
+    /// also when it does not fit.
+    static func bind(_ read: DNSApprovals, uid: UInt32?, subject: Subject, now: Int64, at instant: ContinuousClock.Instant) -> DNSAuthorization? {
+        guard let uid, let wanted = subject.pilotSubject else { return nil }
+        switch read.user {
+        case .unreadable: return nil
+        case .decided(let approval):
+            guard let extra = approval.extraDomains(for: wanted) else { return nil }
+            return DNSAuthorization(source: .user(uid: uid), expiresAt: nil, subject: subject, expiryInstant: nil, extraDomains: extra)
+        case .none: break
+        }
+        guard case .active(let grant) = read.grant, now < grant.expiresAt,
               let extra = grant.extraDomains(for: wanted, uid: uid) else { return nil }
         return DNSAuthorization(source: .pilot(grantID: grant.id, uid: uid), expiresAt: grant.expiresAt, subject: subject,
                                 expiryInstant: instant.advanced(by: .seconds(max(grant.expiresAt - now, 0))), extraDomains: extra)
@@ -73,28 +96,43 @@ struct DNSAuthorization: Equatable, Sendable {
 
     /// Both clocks must be before the expiry; then a fresh read must match.
     func holds(_ read: FixtureActivationRead, now: Int64, at instant: ContinuousClock.Instant) -> Bool {
-        guard case .fixture(let owner, let entry) = source, instant < expiryInstant, now < expiresAt,
+        guard case .fixture(let owner, let entry) = source, !isExpired(now: now, at: instant),
               case .active(let activation) = read, activation.owner == owner, activation.expiresAt == expiresAt else { return false }
         return activation.authorizing(profileID: subject.profileID, endpoint: subject.endpoint, matchedPin: subject.pin,
                                       servers: subject.servers, domains: subject.domains, now: now) == entry
     }
 
-    func holds(_ read: PilotGrantRead, now: Int64, at instant: ContinuousClock.Instant) -> Bool {
-        guard case .pilot(let grantID, let uid) = source, instant < expiryInstant, now < expiresAt,
-              case .active(let grant) = read, grant.id == grantID, grant.expiresAt == expiresAt,
-              let wanted = subject.pilotSubject else { return false }
-        return grant.extraDomains(for: wanted, uid: uid) == extraDomains
+    /// The authorization that still stands after this read, or nil. A yes in
+    /// the app that covers every name in place takes over from a grant, so
+    /// they do not go when that one ends. One that covers less leaves them to
+    /// the grant until its end: a yes never takes a name from the running
+    /// connection. Taking back ends both at once.
+    func current(_ read: DNSApprovals, now: Int64, at instant: ContinuousClock.Instant) -> DNSAuthorization? {
+        guard let wanted = subject.pilotSubject else { return nil }
+        switch (source, read.user) {
+        case (.fixture, _), (_, .unreadable), (.user, .none): return nil
+        case (.user(let uid), .decided(let approval)), (.pilot(_, let uid), .decided(let approval)):
+            guard approval.uid == uid, approval.decision != .takenBack else { return nil }
+            if let names = approval.extraDomains(for: wanted), Set(extraDomains).isSubset(of: names) {
+                return DNSAuthorization(source: .user(uid: uid), expiresAt: nil, subject: subject, expiryInstant: nil, extraDomains: extraDomains)
+            }
+        case (.pilot, .none): break
+        }
+        guard case .pilot(let grantID, let uid) = source, !isExpired(now: now, at: instant),
+              case .active(let grant) = read.grant, grant.id == grantID, grant.expiresAt == expiresAt,
+              grant.extraDomains(for: wanted, uid: uid) == extraDomains else { return nil }
+        return self
     }
 
-    /// Reads only the source this authorization came from.
-    func holds(fixture: () -> FixtureActivationRead, pilot: () -> PilotGrantRead, now: () -> Int64,
-               at instant: () -> ContinuousClock.Instant) -> Bool {
+    /// Reads only the kind of source this authorization came from.
+    func current(fixture: () -> FixtureActivationRead, approvals: () -> DNSApprovals, now: () -> Int64,
+                 at instant: () -> ContinuousClock.Instant) -> DNSAuthorization? {
         if isPilot {
-            let read = pilot()
-            return holds(read, now: now(), at: instant())
+            let read = approvals()
+            return current(read, now: now(), at: instant())
         }
         let read = fixture()
-        return holds(read, now: now(), at: instant())
+        return holds(read, now: now(), at: instant()) ? self : nil
     }
 }
 
@@ -130,6 +168,9 @@ final class DNSDriverControl: @unchecked Sendable {
     private var reconnectingValue = false
     /// A finished reconnect not yet handled: whether its DNS metadata changed.
     private var pendingReconnect: Bool?
+    /// The approval changed and is to be read again now.
+    private var pendingCheck = false
+    private var takenBackValue = false
     /// The fenced driver finished its own cleanup attempt.
     private var driverDone = false
     /// A supervisor-side claim is in progress.
@@ -142,12 +183,12 @@ final class DNSDriverControl: @unchecked Sendable {
         return state == .running
     }
 
-    /// Sleeps until `deadline`, a finished reconnect or a stop request;
+    /// Sleeps until `deadline`, a finished reconnect, a changed approval or a stop request;
     /// false once stopped. Relative waits, re-armed from the monotonic
     /// clock: a wall-clock change never delays the wakeup.
     func wait(until deadline: ContinuousClock.Instant?, now: () -> ContinuousClock.Instant) -> Bool {
         condition.lock(); defer { condition.unlock() }
-        while state == .running, pendingReconnect == nil {
+        while state == .running, pendingReconnect == nil, !pendingCheck {
             guard let deadline else {
                 condition.wait()
                 continue
@@ -182,6 +223,33 @@ final class DNSDriverControl: @unchecked Sendable {
             reconnectingValue = false
             pendingReconnect = (pendingReconnect ?? false) || dnsChanged
             condition.broadcast()
+        }
+    }
+
+    /// The user approved or took back: wakes the driver to read it now.
+    func approvalChanged() {
+        condition.withLock {
+            pendingCheck = true
+            condition.broadcast()
+        }
+    }
+
+    /// The user took back what this driver publishes. That holds for good:
+    /// the same names approved again are for another driver.
+    func takeBack() {
+        condition.withLock {
+            takenBackValue = true
+            pendingCheck = true
+            condition.broadcast()
+        }
+    }
+
+    var isTakenBack: Bool { condition.withLock { takenBackValue } }
+
+    func takeApprovalCheck() -> Bool {
+        condition.withLock {
+            defer { pendingCheck = false }
+            return pendingCheck
         }
     }
 
@@ -268,7 +336,7 @@ final class DNSDriver: @unchecked Sendable {
         var now: @Sendable () -> ContinuousClock.Instant
         var wallNow: @Sendable () -> Int64
         var readActivation: @Sendable () -> FixtureActivationRead
-        var readPilotGrant: @Sendable () -> PilotGrantRead = { .notArmed }
+        var readApprovals: @Sendable () -> DNSApprovals = { .init(grant: .notArmed) }
         var routes: any RouteTable
         var guardTable: any ResolverGuardTable
         /// Runs a cleanup step inside the network section, bounded; false
@@ -292,7 +360,10 @@ final class DNSDriver: @unchecked Sendable {
     static let readerDrain: Duration = .seconds(1)
 
     let control = DNSDriverControl()
-    let authorization: DNSAuthorization
+    /// Changes only when a yes in the app takes over from a grant. Its
+    /// subject and names stay the same.
+    var authorization: DNSAuthorization { labelLock.withLock { authorizationValue } }
+    private var authorizationValue: DNSAuthorization
     let tunnelIndex: UInt32
     /// The guards planned at DNS start: what other leases' plans must avoid.
     let plannedGuards: [GuardRoute]
@@ -319,13 +390,15 @@ final class DNSDriver: @unchecked Sendable {
     private let labelLock = NSLock()
     private var labelValue: ResolverLifecycle.Label
     private var diagnosisValue: EngineNetworkReport.DNSDiagnosis?
+    private var phaseValue: Phase
     /// Polls whose evidence could not be collected; the driver's thread only.
     private var evidenceMisses = 0
     /// Polls whose collected evidence was not graded; the driver's thread only.
     private var ungradedPolls = 0
     private var nextPoll: ContinuousClock.Instant
     /// The authorization's expiry on the monotonic clock, fixed at binding.
-    var expiryInstant: ContinuousClock.Instant { authorization.expiryInstant }
+    /// Nil when it has no end.
+    var expiryInstant: ContinuousClock.Instant? { authorization.expiryInstant }
     private var nextRevalidation: ContinuousClock.Instant
     private var nextStoreLostCheck: ContinuousClock.Instant?
     private var nextRestart: ContinuousClock.Instant?
@@ -338,7 +411,7 @@ final class DNSDriver: @unchecked Sendable {
     private var routeLossPending = false
     /// Test seam: driver steps taken, to prove an idle driver does not spin.
     private(set) var steps = 0
-    /// Test seam: every label the driver publishes, on its thread.
+    /// Every label the driver publishes, on its thread. Set before it runs.
     var onLabel: (@Sendable (ResolverLifecycle.Label) -> Void)?
     /// Test seam: runs after a poll's evidence is collected, before the
     /// authorization is re-read for it.
@@ -347,11 +420,12 @@ final class DNSDriver: @unchecked Sendable {
     init(lifecycle: ResolverLifecycle, authorization: DNSAuthorization, tunnelIndex: UInt32, plannedGuards: [GuardRoute],
          requiredPaths: RequiredPaths = .init(), reportedPlan: EngineNetworkReport.DNSPlan? = nil,
          publishedDomains: [DNSDomain]? = nil, heldDomains: [DNSDomain] = [], reader: ResolverRenderingReader, dependencies: Dependencies) {
-        self.lifecycle = lifecycle; self.authorization = authorization; self.tunnelIndex = tunnelIndex
+        self.lifecycle = lifecycle; authorizationValue = authorization; self.tunnelIndex = tunnelIndex
         self.plannedGuards = plannedGuards; self.requiredPaths = requiredPaths; self.reportedPlan = reportedPlan
         self.publishedDomains = publishedDomains ?? authorization.approvedDomains; self.heldDomains = heldDomains
         self.reader = reader; self.dependencies = dependencies
         labelValue = lifecycle.label
+        phaseValue = Phase(lifecycle.state)
         let start = dependencies.now()
         nextPoll = start
         nextRevalidation = start.advanced(by: Self.revalidationInterval)
@@ -362,8 +436,21 @@ final class DNSDriver: @unchecked Sendable {
 
     /// The label and its diagnosis from the same completed step, so a status
     /// never mixes observations of different steps (M3 D3c).
-    var snapshot: (label: ResolverLifecycle.Label, diagnosis: EngineNetworkReport.DNSDiagnosis?) {
-        labelLock.withLock { (labelValue, diagnosisValue) }
+    var snapshot: (label: ResolverLifecycle.Label, phase: Phase, diagnosis: EngineNetworkReport.DNSDiagnosis?) {
+        labelLock.withLock { (labelValue, phaseValue, diagnosisValue) }
+    }
+
+    /// What a driver without a label is doing: both phases may have an entry.
+    enum Phase: Equatable, Sendable {
+        case proving, withdrawing, other
+
+        init(_ state: ResolverLifecycle.State) {
+            self = switch state {
+            case .published: .proving
+            case .withdrawing: .withdrawing
+            default: .other
+            }
+        }
     }
 
     /// The driver's thread body. `cleaned` runs only when the driver itself
@@ -420,7 +507,8 @@ final class DNSDriver: @unchecked Sendable {
     private func publishLabel() {
         let label = pendingFailure == nil ? lifecycle.label : .dnsFailedCleanupPending
         let diagnosis = label == .none ? nil : diagnosis()
-        labelLock.withLock { labelValue = label; diagnosisValue = diagnosis }
+        let phase = Phase(lifecycle.state)
+        labelLock.withLock { labelValue = label; phaseValue = phase; diagnosisValue = diagnosis }
         onLabel?(label)
     }
 
@@ -477,9 +565,9 @@ final class DNSDriver: @unchecked Sendable {
         if revokePending || routeLossPending { return dependencies.now() }
         switch lifecycle.state {
         case .published(let addedAt):
-            return min(nextPoll, addedAt.advanced(by: ResolverLifecycle.deadline), expiryInstant)
+            return [nextPoll, addedAt.advanced(by: ResolverLifecycle.deadline), expiryInstant].compactMap { $0 }.min()
         case .configured, .republishReady:
-            return min(nextRevalidation, expiryInstant)
+            return [nextRevalidation, expiryInstant].compactMap { $0 }.min()
         case .storeLost(.publication):
             return [nextStoreLostCheck, nextRestart, expiryInstant].compactMap { $0 }.min()
         case .storeLost(.withdrawal), .storeLost(.dnsCleanup):
@@ -512,9 +600,15 @@ final class DNSDriver: @unchecked Sendable {
         return ran
     }
 
-    /// The monotonic expiry first, then a fresh read of the activation.
+    /// A fresh read of what authorizes this publication, on both clocks. On
+    /// the driver's thread only, the one that can replace the authorization.
     private func authorized() -> Bool {
-        authorization.holds(fixture: dependencies.readActivation, pilot: dependencies.readPilotGrant, now: dependencies.wallNow, at: dependencies.now)
+        let bound = authorization
+        guard !(bound.isPilot && control.isTakenBack),
+              let standing = bound.current(fixture: dependencies.readActivation, approvals: dependencies.readApprovals,
+                                           now: dependencies.wallNow, at: dependencies.now) else { return false }
+        if standing != bound { labelLock.withLock { authorizationValue = standing } }
+        return true
     }
 
     /// Latched until it runs: a section acquisition that timed out retries.
@@ -547,6 +641,10 @@ final class DNSDriver: @unchecked Sendable {
         if routeLossPending {
             withdrawForRoutes()
             return
+        }
+        if control.takeApprovalCheck() {
+            nextRevalidation = now()
+            if nextStoreLostCheck != nil { nextStoreLostCheck = now() }
         }
         let start = now()
         switch lifecycle.state {
@@ -581,16 +679,16 @@ final class DNSDriver: @unchecked Sendable {
             // Timed inside the section, after the last authorization read and
             // any wait for the section: evidence that ends at or past the
             // deadline, or that a reconnect overtook, is never graded.
-            let expiry = expiryInstant
+            let bound = authorization
             let graded = lifecycle.acceptedPolls
             mutate(evidenceFrom: epoch.generation) {
                 let end = now()
-                guard end < readinessDeadline, end < expiry else { return }
+                guard end < readinessDeadline, !bound.hasEnded(at: end) else { return }
                 _ = lifecycle.poll(evidence, start: start, end: end)
             }
             if lifecycle.acceptedPolls == graded { ungradedPolls += 1 }
         case .configured:
-            guard start >= nextRevalidation || start >= expiryInstant else { return }
+            guard start >= nextRevalidation || authorization.hasEnded(at: start) else { return }
             nextRevalidation = start.advanced(by: Self.revalidationInterval)
             guard authorized() else { return revoke() }
             guard routesStand() else { return withdrawForRoutes() }
@@ -607,7 +705,7 @@ final class DNSDriver: @unchecked Sendable {
                 mutate(evidenceFrom: epoch.generation) { _ = lifecycle.readbackLost(now: now()) }
             }
         case .republishReady:
-            guard start >= nextRevalidation || start >= expiryInstant else { return }
+            guard start >= nextRevalidation || authorization.hasEnded(at: start) else { return }
             nextRevalidation = start.advanced(by: Self.revalidationInterval)
             if !authorized() { revoke() }
         case .storeLost(let origin):
@@ -649,7 +747,7 @@ final class DNSDriver: @unchecked Sendable {
     /// a fresh session, backing off while the store stays unavailable.
     private func restartStep(origin: ResolverLifecycle.Origin, at start: ContinuousClock.Instant) {
         let lifecycle = self.lifecycle, now = dependencies.now
-        if origin == .publication, start >= (nextStoreLostCheck ?? start) || start >= expiryInstant {
+        if origin == .publication, start >= (nextStoreLostCheck ?? start) || authorization.hasEnded(at: start) {
             nextStoreLostCheck = start.advanced(by: Self.storeLostCheckInterval)
             if !authorized() {
                 revoke()

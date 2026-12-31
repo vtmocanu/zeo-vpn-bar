@@ -38,6 +38,9 @@ actor OpenConnectSession: EngineSession {
     #if ZEOVPN_ROUTE_SLICE
     private nonisolated let network = NetworkSnapshotBox()
     private var lastEmittedNetwork: EngineNetworkReport?
+    /// The latest answered yes, and the one that a report was last newer than.
+    private var namesAnswer: NamesAnswerID?
+    private var reportedNamesAnswer: NamesAnswerID?
     nonisolated var networkSnapshot: EngineNetworkSnapshot { network.snapshot }
     #endif
 
@@ -56,6 +59,7 @@ actor OpenConnectSession: EngineSession {
     private static let invalidIncludedRoutesLine = rejectionLine("invalidIncludedRoutes")
     private static let invalidExtraDomainsLine = rejectionLine("invalidExtraDomains")
     private static let invalidDNSServersLine = rejectionLine("invalidDNSServers")
+    private static let invalidGatewaysLine = rejectionLine("invalidGateways")
 
     private static func rejectionLine(_ caseName: String) -> EngineDiagnosticLine? {
         EngineDiagnosticLine(rawValue: "auth result rejected: " + caseName)
@@ -71,6 +75,7 @@ actor OpenConnectSession: EngineSession {
         case .invalidIncludedRoutes: invalidIncludedRoutesLine
         case .invalidExtraDomains: invalidExtraDomainsLine
         case .invalidDNSServers: invalidDNSServersLine
+        case .invalidGateways: invalidGatewaysLine
         }
     }
 
@@ -184,14 +189,19 @@ actor OpenConnectSession: EngineSession {
                     let includedRoutes = profile.networkPolicyExtension?.includedRoutes ?? []
                     let extraDomains = profile.networkPolicyExtension?.extraDomains ?? []
                     let dnsServers = profile.networkPolicyExtension?.dnsServers ?? []
+                    let gateways = ProfileGateways(endpoints: profile.endpoints, keys: settings.serverPins)
+                    let usesGatewayNames = profile.networkPolicyExtension?.usesGatewayNames ?? true
+                    let usesGatewayRoutes = profile.networkPolicyExtension?.usesGatewayRoutes ?? true
                     #else
                     let excludedRoutes: [IPPrefix] = [], includedRoutes: [IPPrefix] = [], extraDomains: [DNSDomain] = []
-                    let dnsServers: [IPAddressLiteral] = []
+                    let dnsServers: [IPAddressLiteral] = [], gateways: ProfileGateways? = nil
+                    let usesGatewayNames = true, usesGatewayRoutes = true
                     #endif
                     let parameters = try EngineStartParameters(
                         engineProtocol: settings.engineProtocol, connectURL: connectURL, gatewayAddress: gateway,
                         serverPin: pin, cookie: cookie, clientIdentity: identity, excludedRoutes: excludedRoutes,
-                        includedRoutes: includedRoutes, extraDomains: extraDomains, dnsServers: dnsServers
+                        includedRoutes: includedRoutes, extraDomains: extraDomains, dnsServers: dnsServers, gateways: gateways,
+                        usesGatewayNames: usesGatewayNames, usesGatewayRoutes: usesGatewayRoutes
                     )
                     guard !stopping else { return }
                     #if ZEOVPN_ROUTE_SLICE
@@ -289,6 +299,16 @@ actor OpenConnectSession: EngineSession {
         return true
     }
 
+    func approveNames(_ digest: DNSProposalDigest, answer: NamesAnswerID) async -> EngineCallOutcome<DNSApproveResult> {
+        guard engineStarted, !stopping else { return .leaseReleased }
+        let outcome = await lease.approveNames(digest)
+        #if ZEOVPN_ROUTE_SLICE
+        // Also after a lost answer: the helper can have taken the yes.
+        namesAnswer = answer
+        #endif
+        return outcome
+    }
+
     private func stopEngine() async {
         guard engineStarted else { return }
         if let engineStop { await engineStop.value; return }
@@ -328,6 +348,11 @@ actor OpenConnectSession: EngineSession {
         var wasUp = false
         defer { output.finish() }
         while !stopping {
+            #if ZEOVPN_ROUTE_SLICE
+            // Before the status is asked for: one already under way can be
+            // older than the answer.
+            let answered = namesAnswer
+            #endif
             switch await lease.status() {
             case .success(let status):
                 guard !stopping else { return }
@@ -342,6 +367,10 @@ actor OpenConnectSession: EngineSession {
                 if let report = status.network, report != lastEmittedNetwork {
                     lastEmittedNetwork = report
                     emit(.networkReported(report))
+                }
+                if let answered, answered != reportedNamesAnswer, status.network != nil {
+                    reportedNamesAnswer = answered
+                    emit(.namesAnswerReported(answered))
                 }
                 #endif
                 switch status.engineState {

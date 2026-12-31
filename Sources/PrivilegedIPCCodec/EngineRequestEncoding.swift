@@ -8,7 +8,7 @@ extension WireEnvelopeCodec {
     /// written from the request's own storage; none becomes a `String` or
     /// passes through a growable buffer. Throws `internalFailure` if the
     /// frame would not fit the wire cap, which a valid request cannot reach,
-    /// and `invalidArgument` for ranges left out or added, added names or own DNS servers on a session that cannot
+    /// and `invalidArgument` for ranges left out or added, added names, own DNS servers or a gateway switch that is off on a session that cannot
     /// carry them: they are never dropped in silence.
     public static func encodeEngineStartRequest(
         requestID: RequestID,
@@ -16,7 +16,7 @@ extension WireEnvelopeCodec {
         request: borrowing EngineStartRequest
     ) throws -> SecretBytes {
         let fields = EngineStartPlainFields(request)
-        guard (fields.excludedRoutes + fields.includedRoutes).isEmpty && fields.extraDomains.isEmpty && fields.dnsServers.isEmpty
+        guard (fields.excludedRoutes + fields.includedRoutes).isEmpty && fields.extraDomains.isEmpty && fields.dnsServers.isEmpty && request.usesGatewayNames && request.usesGatewayRoutes
             || PrivilegedIPCWireContract.isRouteSlice(protocolVersion) else {
             throw CodecSemanticError(.invalidArgument)
         }
@@ -107,6 +107,28 @@ extension WireEnvelopeCodec {
         return frame
     }
 
+    /// Encodes a `dns.approve` request frame into wipeable storage.
+    public static func encodeDNSApproveRequest(
+        requestID: RequestID,
+        protocolVersion: UInt16,
+        request: borrowing DNSApproveRequest
+    ) throws -> SecretBytes {
+        var frame: SecretBytes?
+        let (profileID, leaseID, attemptID, digest) = (request.profileID, request.leaseID, request.attemptID, request.digest)
+        try request.withCapabilityBytes { capability in
+            frame = try encodeFrame(envelope(.dnsApprove, requestID: requestID, protocolVersion: protocolVersion, payload: [
+                ("attemptID", .json(.string(attemptID.rawValue))),
+                ("capability", .base64URL(capability)),
+                ("digest", .json(.string(digest.rawValue))),
+                ("leaseID", .json(.string(leaseID.rawValue))),
+                ("profileID", .json(.string(profileID.rawValue))),
+                ("questionVersion", .json(CodecScalars.numberToken(DNSApproveRequest.questionVersion))),
+            ]))
+        }
+        guard let frame = frame.take() else { throw CodecSemanticError(.internalFailure) }
+        return frame
+    }
+
     // MARK: Documents
 
     /// The copyable members of an `engine.start`.
@@ -122,6 +144,9 @@ extension WireEnvelopeCodec {
         let includedRoutes: [IPPrefix]
         let extraDomains: [DNSDomain]
         let dnsServers: [IPAddressLiteral]
+        let gateways: ProfileGateways?
+        let usesGatewayNames: Bool
+        let usesGatewayRoutes: Bool
 
         init(_ request: borrowing EngineStartRequest) {
             profileID = request.profileID
@@ -135,6 +160,9 @@ extension WireEnvelopeCodec {
             includedRoutes = request.includedRoutes
             extraDomains = request.extraDomains
             dnsServers = request.dnsServers
+            gateways = request.gateways
+            usesGatewayNames = request.usesGatewayNames
+            usesGatewayRoutes = request.usesGatewayRoutes
         }
     }
 
@@ -150,6 +178,8 @@ extension WireEnvelopeCodec {
         func member(_ key: String, _ texts: [String]) -> [(key: String, value: SecretJSON.Value)] {
             PrivilegedIPCWireContract.isRouteSlice(protocolVersion) ? [(key, .json(.array(texts.map { .string($0) })))] : []
         }
+        let flags: [(key: String, value: SecretJSON.Value)] = PrivilegedIPCWireContract.isRouteSlice(protocolVersion)
+            ? [("usesGatewayNames", .json(.bool(fields.usesGatewayNames))), ("usesGatewayRoutes", .json(.bool(fields.usesGatewayRoutes)))] : []
         let payload: [(key: String, value: SecretJSON.Value)] = [
             ("attemptID", .json(.string(fields.attemptID.rawValue))),
             ("capability", .base64URL(capability)),
@@ -159,13 +189,14 @@ extension WireEnvelopeCodec {
         ] + member("dnsServers", fields.dnsServers.map(\.rawValue)) + member("excludedRoutes", fields.excludedRoutes.map(\.rawValue))
             + member("extraDomains", fields.extraDomains.map(\.rawValue)) + [
             ("gatewayAddress", .json(.string(fields.gatewayAddress.rawValue))),
-        ] + member("includedRoutes", fields.includedRoutes.map(\.rawValue)) + [
+        ] + (PrivilegedIPCWireContract.isRouteSlice(protocolVersion) ? [("gateways", .json(fields.gateways.map(ProfileGatewaysCodec.payload) ?? .null))] : [])
+            + member("includedRoutes", fields.includedRoutes.map(\.rawValue)) + [
             ("leaseID", .json(.string(fields.leaseID.rawValue))),
             ("pkcs12Chunks", identity.map { .chunks($0.pkcs12) } ?? .json(.null)),
             ("profileID", .json(.string(fields.profileID.rawValue))),
             ("protocol", .json(.string(fields.engineProtocol.rawValue))),
             ("serverPin", .json(.string(fields.serverPin.rawValue))),
-        ]
+        ] + flags
         return envelope(.engineStart, requestID: requestID, protocolVersion: protocolVersion, payload: payload)
     }
 

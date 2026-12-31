@@ -15,6 +15,8 @@ import VPNCore
 struct ModelStopTests {
     /// Never answers unless its run is cancelled.
     private final class SilentTransport: CheckTransport, @unchecked Sendable {
+        func ask(for site: WebsiteAddress, at address: IPAddressLiteral) async -> AttemptOutcome { .failed }
+
         private let lock = NSLock()
         private var counts = (begun: 0, ended: 0)
         var begun: Int { lock.withLock { counts.begun } }
@@ -29,6 +31,13 @@ struct ModelStopTests {
 
         func query(_ question: DNSQuestion, resolver: IPAddressLiteral) async -> CheckObservation { .noAddress }
         func lookUp(_ name: String) -> any HostLookup { SystemHostLookup(name) }
+    }
+
+    /// Time does not pass, so that a run cannot reach its limit on a busy Mac.
+    private struct StoppedClock: Clock {
+        let now = ContinuousClock.now
+        let minimumResolution = Duration.nanoseconds(1)
+        func sleep(until deadline: ContinuousClock.Instant, tolerance: Duration?) async throws { try await Task.sleep(for: .seconds(3600)) }
     }
 
     @Test("an attempt that waits for the user ends, and no new one can start")
@@ -144,6 +153,7 @@ struct ModelStopTests {
         func update(_ key: CredentialItemKey, secret: borrowing SecretBytes, binding: CredentialBinding) throws {
             try backend.update(key, secret: secret, binding: binding)
         }
+        func slots(forProfile profileID: ProfileID) throws -> [CredentialSlotID] { try backend.slots(forProfile: profileID) }
         func delete(_ key: CredentialItemKey) throws -> Bool {
             lock.withLock { begun = true }
             // Also ends if the test failed before it opened this.
@@ -187,7 +197,7 @@ struct ModelStopTests {
     func checks() async throws {
         let transport = SilentTransport(), time = Timeline()
         let model = ChecksModel(store: CheckStore(paths: ProfileStorePaths(baseDirectory: UIFixtures.makeBase())),
-                                runner: CheckRunner(transport: transport, clock: ContinuousClock()))
+                                runner: CheckRunner(transport: transport, clock: StoppedClock()))
         model.now = { time.now }
         model.sleep = { try await time.wait(until: $0) }
         await model.start()

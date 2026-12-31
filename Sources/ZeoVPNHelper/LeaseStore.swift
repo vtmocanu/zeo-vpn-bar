@@ -1,7 +1,8 @@
 import Darwin
 import Foundation
-import PrivilegedIPC
 import FixtureDNSRecord
+import PrivilegedIPC
+import VPNCore
 
 /// The helper's on-disk lease state beneath one compiled-in root.
 ///
@@ -175,6 +176,105 @@ final class LeaseStore {
             return false
         }
         return true
+    }
+
+    /// Removes this user's proposal for the profile, and nothing that does
+    /// not read as one. Never waits, like the write; what stays is safe, it
+    /// only has to be answered.
+    func removePilotProposal(uid: UInt32, profileID: ProfileID) {
+        let name = DNSPilotProposal.fileName(for: profileID.rawValue)
+        guard let directory = try? fileSystem.openDirectory(in: rootFD, name: Self.pilotDirectoryName) else { return }
+        defer { fileSystem.close(directory) }
+        guard Self.isPrivateDirectory(try? fileSystem.status(of: directory), owner: expectedOwnerUID), fileSystem.tryLock(directory),
+              case .bytes(let data) = readPrivateRecord(directory: Self.pilotDirectoryName, name: name, limit: DNSPilotProposal.maximumBytes),
+              let proposal = DNSPilotProposal.parse(data), proposal.uid == uid, proposal.subject.profileID == profileID else { return }
+        try? fileSystem.removeFile(in: directory, name: name)
+    }
+
+    // MARK: Approvals of names in the app
+
+    static let approvalDirectoryName = "dns-approvals"
+    /// For each user, far above the VPNs one approves in a lifetime; a bound
+    /// on what an app can fill. None is ever dropped: a decision to take back
+    /// has to stand when an administrator's grant comes back.
+    static let maximumApprovals = 256
+
+    /// One user's decision about one profile, under the same checks. Only a
+    /// missing directory or file is `.absent`.
+    func readApproval(uid: UInt32, profileID: ProfileID) -> FixtureActivationFile {
+        readPrivateRecord(directory: Self.approvalDirectoryName, name: DNSApproval.fileName(uid: uid, profileID: profileID), limit: DNSApproval.maximumBytes)
+    }
+
+    enum ApprovalWrite: Equatable, Sendable {
+        /// On disk.
+        case saved
+        /// The earlier state stands.
+        case unchanged
+        /// The earlier state stands: the user has no room for one more VPN.
+        case full
+        /// It counts now, but a power loss could bring the earlier one back.
+        case uncertain
+    }
+
+    /// Replaces it atomically, making the directory if needed.
+    /// `always`: also when the user has no room left.
+    func writeApproval(_ approval: DNSApproval, always: Bool = false) -> ApprovalWrite {
+        let name = DNSApproval.fileName(uid: approval.uid, profileID: approval.profileID), temporary = "approval.new"
+        guard let data = try? approval.encoded(), data.count <= DNSApproval.maximumBytes, let directory = openApprovals() else { return .unchanged }
+        defer { fileSystem.close(directory) }
+        try? fileSystem.removeFile(in: directory, name: temporary)
+        guard let names = try? fileSystem.entries(in: directory) else { return .unchanged }
+        guard always || names.contains(name) || names.count(where: { $0.hasPrefix("approval-\(approval.uid)-") }) < Self.maximumApprovals else { return .full }
+        guard let fd = try? fileSystem.createFile(in: directory, name: temporary, mode: Self.fileMode) else { return .unchanged }
+        do {
+            defer { fileSystem.close(fd) }
+            try data.withUnsafeBytes { try fileSystem.write(fd, bytes: $0) }
+            try fileSystem.synchronize(fd)
+            try fileSystem.rename(in: directory, from: temporary, to: name)
+        } catch {
+            try? fileSystem.removeFile(in: directory, name: temporary)
+            return .unchanged
+        }
+        return (try? fileSystem.synchronize(directory)) != nil ? .saved : .uncertain
+    }
+
+    /// `uncertain`: it counts now, but may be gone after a power loss.
+    enum TakingBack: Equatable, Sendable { case takenBack, uncertain, absent, notSaved }
+
+    /// Whether an administrator's grant can count for the profile.
+    enum GrantConcern: Equatable, Sendable { case none, named, unknown }
+
+    /// The decision is written down, never only deleted: a grant that names
+    /// the profile, or comes back later, would count again without it.
+    /// Nothing is written for a profile that has neither a decision nor such
+    /// a grant, so asking for many of them fills nothing. For one that a
+    /// grant names there is always room.
+    func takeBackApproval(uid: UInt32, profileID: ProfileID, now: Int64, grant: GrantConcern) -> TakingBack {
+        if grant == .none, readApproval(uid: uid, profileID: profileID) == .absent { return .absent }
+        guard let record = DNSApproval(uid: uid, profileID: profileID, decidedAt: now, decision: .takenBack) else { return .notSaved }
+        return switch writeApproval(record, always: grant == .named) {
+        case .saved: .takenBack
+        case .uncertain: .uncertain
+        case .unchanged, .full: .notSaved
+        }
+    }
+
+    /// The private directory of the store's owner, made if missing, or nil.
+    private func openApprovals() -> Int32? {
+        let name = Self.approvalDirectoryName
+        do {
+            if try fileSystem.status(in: rootFD, name: name) == nil {
+                try fileSystem.makeDirectory(in: rootFD, name: name, mode: Self.directoryMode)
+                try fileSystem.setDirectoryMode(in: rootFD, name: name, mode: Self.directoryMode)
+                try fileSystem.synchronize(rootFD)
+            }
+            let directory = try fileSystem.openDirectory(in: rootFD, name: name)
+            guard Self.isPrivateDirectory(try? fileSystem.status(of: directory), owner: expectedOwnerUID) else {
+                fileSystem.close(directory)
+                return nil
+            }
+            return directory
+        } catch { return nil }
     }
 
     private func readPrivateRecord(directory directoryName: String, name: String, limit: Int) -> FixtureActivationFile {

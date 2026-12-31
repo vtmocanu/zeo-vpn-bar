@@ -35,11 +35,6 @@ private func bytes(of secret: borrowing SecretBytes) -> Data {
 private final class CountingValidator: ClientIdentityValidating, @unchecked Sendable {
     private let lock = NSLock()
     private var calls = 0
-    let isAvailable: Bool
-
-    init(available: Bool = true) {
-        isAvailable = available
-    }
 
     var count: Int { lock.withLock { calls } }
 
@@ -77,7 +72,7 @@ private func profile(
     )
 }
 
-@Suite("ProfileStore: PKCS#12 validation without a keychain", .enabled(if: PKCS12Validation.isAvailable))
+@Suite("ProfileStore: PKCS#12 validation without a keychain")
 struct PKCS12ValidationTests {
     @Test
     func importKeepsAnOwnerOnlyByteIdenticalCopy() async throws {
@@ -136,22 +131,6 @@ struct PKCS12ValidationTests {
 
 @Suite("ProfileStore: client identity import and read rules")
 struct ClientIdentityImportTests {
-    /// The macOS 14 branch: refused before the source is opened (a missing
-    /// source still answers the platform error) and before any validation.
-    @Test
-    func withoutMemoryOnlyValidationImportIsRefusedBeforeAnyRead() async throws {
-        let base = Fixtures.makeBase()
-        let files = StoreFiles(base: base)
-        let counter = CountingValidator(available: false)
-        let store = try await loadedStore(files, validator: counter)
-        let missing = base.appendingPathComponent("absent.p12")
-        await #expect(throws: ClientIdentityError.importRequiresMacOS15) {
-            _ = try await store.importClientIdentity(from: missing, passphrase: fixturePassphrase())
-        }
-        #expect(counter.count == 0)
-        #expect(identityFiles(files).isEmpty)
-    }
-
     @Test
     func thePassphraseIsCappedAt1024Bytes() async throws {
         let base = Fixtures.makeBase()
@@ -258,7 +237,6 @@ final class BlockingValidator: ClientIdentityValidating, @unchecked Sendable {
     private var entered = false
     private var released = false
     private let details: ClientIdentityDetails?
-    let isAvailable = true
 
     init(details: ClientIdentityDetails? = nil) { self.details = details }
 
@@ -499,6 +477,38 @@ struct ClientIdentityRemovalTests {
         #expect(try await store.removeUnreferencedClientIdentities() == [identity])
     }
 
+    @Test("without a profile file no certificate file goes; with it again they are used, and one of a deleted VPN still goes")
+    func theSweepWaitsForAMissingProfileFile() async throws {
+        let base = Fixtures.makeBase()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let files = StoreFiles(base: base)
+        let (kept, deleted) = (ClientIdentityID(), ClientIdentityID())
+        try FileManager.default.createDirectory(at: files.paths.identitiesDirectory, withIntermediateDirectories: true)
+        for identity in [kept, deleted] { try Data([1]).write(to: files.paths.identityFile(identity)) }
+        let first = try await loadedStore(files)
+        try await first.upsert(profile(id: Fixtures.idA, name: "Profile A", identity: kept))
+        try await first.upsert(profile(id: Fixtures.idB, name: "Profile B", identity: deleted))
+        let saved = try files.readProfiles()
+
+        try FileManager.default.removeItem(at: files.paths.profilesFile)
+        let without = try await loadedStore(files)
+        #expect(try await without.removeUnreferencedClientIdentities().isEmpty)
+        #expect(identityFiles(files) == [kept.rawValue, deleted.rawValue].sorted())
+
+        try files.writeProfiles(saved)
+        let back = try await loadedStore(files)
+        #expect(try await back.removeUnreferencedClientIdentities().isEmpty)
+        #expect(try await back.profiles().compactMap(\.clientIdentityID) == [kept, deleted])
+        for identity in [kept, deleted] {
+            let read = try await back.readClientIdentity(identity)
+            #expect(bytes(of: read) == Data([1]))
+        }
+        let second = try #require(ProfileID(rawValue: Fixtures.idB))
+        try await back.deleteProfile(id: second, cleanupSteps: [])
+        #expect(try await back.removeUnreferencedClientIdentities() == [deleted])
+        #expect(identityFiles(files) == [kept.rawValue])
+    }
+
     @Test
     func theSweepIsRefusedInProfileOrManifestRecovery() async throws {
         let base = Fixtures.makeBase()
@@ -536,6 +546,7 @@ struct ClientIdentityRemovalTests {
         try FileManager.default.createSymbolicLink(at: files.paths.identitiesDirectory, withDestinationURL: elsewhere)
 
         let store = try await loadedStore(files)
+        try await store.upsert(profile(id: Fixtures.idA, name: "Profile A", identity: nil))
         // `O_DIRECTORY | O_NOFOLLOW` on a symbolic link fails with ENOTDIR here.
         await #expect(throws: ProfileStoreError.ioFailure(code: ENOTDIR)) {
             try await store.removeUnreferencedClientIdentities()

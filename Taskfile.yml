@@ -21,7 +21,7 @@
 # - No sources, generates, or status on any target. A fingerprinted target
 #   prints "up to date" and runs nothing, which reads like a pass.
 #   deps:openconnect keeps its cache check in Scripts/build-openconnect.sh,
-#   which names the cached stack it reuses.
+#   which names the cached stack it reuses, and deps:openvpn does the same.
 # - No dotenv and no dynamic (sh) vars: nothing from a local env file reaches
 #   a gate, and listing targets runs no shell. User-supplied scalar arguments
 #   use shellQuote before command interpolation.
@@ -33,6 +33,9 @@
 #   .build/route-slice and .build/tsan. SwiftPM recompiles everything when the
 #   flags of a scratch path change, so variants that share one path make each
 #   gate rebuild what the last one had built.
+# - Swift is called as Scripts/native-swift/swift, by path. It picks the build
+#   system that works with every supported Xcode, so nothing has to be put on
+#   PATH for it. Scripts do the same.
 # - output: prefixed streams each target's output as it runs, labelled by
 #   target.
 # - task exits 201 when a target fails, not with the command's own status;
@@ -84,6 +87,7 @@ tasks:
       - task: build
       - task: build:release
       - task: test
+      - task: test:openvpn-runner
       - task: check:move-only-secrets
       - task: check:forged-removal
       - task: build:live-xpc
@@ -99,7 +103,7 @@ tasks:
     desc: Build the Swift package modules
     cmds:
       - task: deps:openconnect
-      - swift build
+      - Scripts/native-swift/swift build
 
   toolchain:version:
     desc: Print the Swift and Xcode versions in use (CI records them in every macOS job)
@@ -111,7 +115,7 @@ tasks:
     desc: Build the Swift package modules in the release configuration, then check they carry no ad hoc verifier
     cmds:
       - task: deps:openconnect
-      - swift build -c release
+      - Scripts/native-swift/swift build -c release
       - Scripts/verify-app-bundle.sh --release-package .build
 
   test:openconnect-build-lock:
@@ -124,12 +128,30 @@ tasks:
     cmds:
       - Scripts/build-openconnect.sh
 
+  deps:openvpn:
+    desc: Build or reuse the pinned OpenVPN stack (about 3 minutes uncached, about a second cached)
+    cmds:
+      - Scripts/build-openvpn.sh
+
+  test:openvpn-runner:
+    desc: Run the tests of the OpenVPN runner, which no app contains yet, against a server on this Mac
+    cmds:
+      - task: deps:openvpn
+      - |
+        set -eu
+        server="$(Packages/OpenVPNRunner/TestServer/build.sh)"
+        ZEO_OPENVPN_TEST_SERVER="$server" Scripts/native-swift/swift test --package-path Packages/OpenVPNRunner
+
   test:
     desc: Run the unit tests
+    # At most 32 at once by default, here and in test:route-slice. Unbounded,
+    # the test process was seen with descriptor 1046. OpenConnect waits with
+    # select(), which takes none from 1024 on: the suspected cause of tests that
+    # did not reach the local gateway now and then. No failing call was seen.
     cmds:
       - python3 -B Scripts/test-check-test-folders.py
       - task: test:engine-driver
-      - Scripts/check-test-folders.py swift test
+      - SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-32}" Scripts/check-test-folders.py Scripts/native-swift/swift test
       - task: test:live-session-runner
 
   test:tsan:
@@ -143,26 +165,26 @@ tasks:
     # run. A toolchain without this setting ignores it.
     cmds:
       - task: test:engine-driver
-      - Scripts/check-test-folders.py swift test --scratch-path .build/tsan --sanitize=thread --no-parallel --filter {{.TSAN_FORK_SELECTOR | shellQuote}}
-      - SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8 Scripts/check-test-folders.py swift test --scratch-path .build/tsan --skip-build --sanitize=thread --skip {{.TSAN_FORK_SELECTOR | shellQuote}}
+      - Scripts/check-test-folders.py Scripts/native-swift/swift test --scratch-path .build/tsan --sanitize=thread --no-parallel --filter {{.TSAN_FORK_SELECTOR | shellQuote}}
+      - SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8 Scripts/check-test-folders.py Scripts/native-swift/swift test --scratch-path .build/tsan --skip-build --sanitize=thread --skip {{.TSAN_FORK_SELECTOR | shellQuote}}
 
   test:engine-driver:
     desc: Build the unprivileged auth runner fixture for tests
     cmds:
       - task: deps:openconnect
-      - swift build --package-path Tests/OpenConnectEngineTests/Fixtures/Driver --scratch-path .build/engine-test-driver --product OpenConnectEngineTestDriver
+      - Scripts/native-swift/swift build --package-path Tests/OpenConnectEngineTests/Fixtures/Driver --scratch-path .build/engine-test-driver --product OpenConnectEngineTestDriver
 
   test:route-slice:
     desc: Build with the opt-in route slice compiled in and run its suites plus the journal and coordinator suites it changes
     cmds:
       - task: test:engine-driver
-      - Scripts/check-test-folders.py swift test --scratch-path .build/route-slice -Xswiftc -DZEOVPN_ROUTE_SLICE --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenConnectEngineTests|ZeoVPNBarUITests|AppControlTests|OpenConnectEndToEndTests|OpenConnectRunnerTests'
+      - SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-32}" Scripts/check-test-folders.py Scripts/native-swift/swift test --scratch-path .build/route-slice -Xswiftc -DZEOVPN_ROUTE_SLICE --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenConnectEngineTests|ZeoVPNBarUITests|AppControlTests|OpenConnectEndToEndTests|OpenConnectRunnerTests'
 
   build:live-xpc:
     desc: Build modules and tests with the live XPC lane compiled in, in the scratch path check:forged-removal uses
     cmds:
       - task: deps:openconnect
-      - swift build --build-tests --scratch-path .build/live-xpc -Xswiftc -DZEOVPN_LIVE_XPC
+      - Scripts/native-swift/swift build --build-tests --scratch-path .build/live-xpc -Xswiftc -DZEOVPN_LIVE_XPC
 
   check:move-only-secrets:
     desc: Prove the move-only secret wrappers stay unprintable and single-use
@@ -346,7 +368,7 @@ tasks:
     cmds:
       - task: privileged:network-spike:route-controls
       - task: deps:openconnect
-      - Scripts/check-test-folders.py swift test --filter NetworkSpike
+      - Scripts/check-test-folders.py Scripts/native-swift/swift test --filter NetworkSpike
 
   privileged:network-spike:route-controls:
     desc: Check native route echo delivery and ACK guards as desktop user without route mutations
@@ -401,7 +423,7 @@ tasks:
       - Scripts/scan-secrets.sh
 
   scan:deps:
-    desc: Scan the pinned OpenConnect stack for published CVEs with grype, with its own controls (CI only; not in gate)
+    desc: Scan the pinned OpenConnect and OpenVPN stacks for published CVEs with grype, with its own controls (CI only; not in gate)
     cmds:
       - Scripts/scan-deps.sh
 

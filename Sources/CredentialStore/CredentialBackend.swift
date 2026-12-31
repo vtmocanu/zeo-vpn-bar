@@ -51,6 +51,9 @@ public protocol CredentialBackend: Sendable {
     /// the exact slot set because slots are declared by engine adapters at
     /// runtime rather than persisted.
     func deleteAll(forProfile profileID: ProfileID) throws -> Int
+
+    /// The slots of `profileID` that hold an item. Reads no secret.
+    func slots(forProfile profileID: ProfileID) throws -> [CredentialSlotID]
 }
 
 /// How a stored item relates to the servers and pins it is wanted for.

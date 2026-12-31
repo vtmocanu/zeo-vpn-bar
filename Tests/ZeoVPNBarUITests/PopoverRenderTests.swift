@@ -36,15 +36,16 @@ struct PopoverRenderTests {
     private static func popover(
         _ content: PopoverDisplay.Content, rows: [PopoverRowDisplay] = [], question: String? = nil, keepsEditing: Bool = false,
         hidden: String? = nil, pending: String? = nil, helper: HelperStatus = .ready(activeLeaseCount: 0), refusal: String? = nil,
-        shared: SameAddressesDisplay? = nil, sharedFailure: String? = nil, failedChecks: String? = nil
+        shared: SameAddressesDisplay? = nil, sharedFailure: String? = nil, large: [LargeShareDisplay] = [], failedChecks: String? = nil
     ) -> some View {
         PopoverContentView(
             display: PopoverDisplay(
-                header: MenuBarIconDisplay(storeStatus: .ready, rows: rows).header, content: content, hidden: hidden, sameAddresses: shared, failedChecks: failedChecks, pendingDeletions: pending,
+                header: MenuBarIconDisplay(storeStatus: .ready, rows: rows).header, content: content, hidden: hidden, sameAddresses: shared, largeShares: large, failedChecks: failedChecks, pendingDeletions: pending,
                 helper: helper.title, version: AppVersion.current, canAddProfile: true
             ),
             refusal: { _ in refusal }, perform: { _, _ in }, open: { _ in }, quit: {}, quitQuestion: question, keepsEditing: keepsEditing,
-            sameAddressesFailure: sharedFailure
+            sameAddressesFailure: sharedFailure,
+            largeShareFailures: sharedFailure.map { failure in Dictionary(uniqueKeysWithValues: large.map { ($0.id, failure) }) } ?? [:]
         )
     }
 
@@ -112,6 +113,20 @@ struct PopoverRenderTests {
         }
     }
 
+    @Test("the server's question, next to the mock; asked again after a wrong code, and the largest one")
+    func serverQuestion() throws {
+        for (name, form) in [("popover-question", try GatewayChallengeUITests.form()),
+                             ("popover-question-again", try GatewayChallengeUITests.form(promptID: 2, error: "Wrong code, try again")),
+                             ("popover-question-largest", try PopoverQuestionTests.largest())] {
+            let session = PromptSession(surface: .popover) {}
+            session.show(.challenge(ProfileID(), AttemptID(), form.promptID))
+            let view = PopoverQuestionView(name: "Client Portal", form: GatewayChallengeDisplay(form), session: session,
+                                           submit: { _, _, _ in }, cancel: {}, back: {})
+                .frame(width: PopoverContentView.width)
+            for appearance in [NSAppearance.Name.aqua, .darkAqua] { try Self.write(view, name, appearance) }
+        }
+    }
+
     /// The longest text of every kind, to look for anything cut off.
     @Test("the longest texts at the popover's width")
     func longest() throws {
@@ -148,7 +163,7 @@ struct PopoverRenderTests {
         let all = [RouteReportDisplay.partlyLocal, AppModel.silentServers, try #require(warning)].joined(separator: "\n")
         let warned: [PopoverRowDisplay] = [
             T.row(.connected(T.attempt), .disconnect, details: address, name: "Work VPN", warning: all),
-            T.row(.connected(T.attempt), .disconnect, details: address, name: name, warning: all),
+            T.row(.connected(T.attempt), .disconnect, details: address, name: name, warning: all, namesWait: true),
             T.row(.disconnected, .connect, name: "Lab"),
         ]
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
@@ -169,6 +184,10 @@ struct PopoverRenderTests {
             try Self.write(Self.popover(.rows(connected), rows: connected, hidden: "3 hidden", shared: shared), "width-shared", appearance)
             try Self.write(Self.popover(.rows(connected), rows: connected, shared: shared, sharedFailure: "A newer app version wrote the settings."),
                            "width-shared-refused", appearance)
+            let large = [name, "Lab"].map { LargeShareDisplay(id: ProfileID(), name: $0, percent: 23, isComplete: $0 == "Lab") }
+            try Self.write(Self.popover(.rows(connected), rows: connected, shared: shared, large: large), "width-large-share", appearance)
+            try Self.write(Self.popover(.rows(connected), rows: connected, sharedFailure: "A newer app version wrote the settings.", large: large),
+                           "width-large-share-refused", appearance)
             try Self.write(Self.popover(.loading), "width-loading", appearance)
         }
     }
@@ -254,7 +273,7 @@ struct PopoverRenderTests {
         let cards = VStack(alignment: .leading, spacing: 12) {
             ForEach(states, id: \.0) { _, details, status in
                 CertificateCardText(display: CertificateCardDisplay(
-                    status: status, details: details, canReadDetails: true, now: now, calendar: calendar))
+                    status: status, details: details, now: now, calendar: calendar))
                     .padding(14).frame(width: 480, alignment: .leading).editorCard()
             }
         }.padding(16)

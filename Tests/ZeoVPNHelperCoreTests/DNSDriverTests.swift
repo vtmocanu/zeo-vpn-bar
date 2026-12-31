@@ -182,8 +182,22 @@ struct DNSDriverTests {
     final class Clock: @unchecked Sendable {
         private let lock = NSLock()
         private var offset: Duration = .zero
-        var now: ContinuousClock.Instant { ContinuousClock.now + lock.withLock { offset } }
-        func advance(_ by: Duration) { lock.withLock { offset += by } }
+        /// The time while the clock stands still; nil while it runs.
+        private var stopped: ContinuousClock.Instant?
+        var now: ContinuousClock.Instant { lock.withLock { stopped ?? ContinuousClock.now + offset } }
+        func advance(_ by: Duration) {
+            lock.withLock { if let at = stopped { stopped = at + by } else { offset += by } }
+        }
+        /// From now on only `advance` moves the time.
+        func stop() { lock.withLock { stopped = stopped ?? ContinuousClock.now + offset } }
+        /// The time runs on from where it stands.
+        func start() {
+            lock.withLock {
+                guard let at = stopped else { return }
+                offset = ContinuousClock.now.duration(to: at)
+                stopped = nil
+            }
+        }
     }
 
     final class Journal: @unchecked Sendable {
@@ -204,6 +218,8 @@ struct DNSDriverTests {
         /// The pilot grant as the driver reads it; the authorization is bound
         /// from it when the rig was made with one.
         let pilot: Locked<PilotGrantRead>
+        /// The user's own decision in the app, beside it.
+        let decision = Locked<UserApprovalRead>(.none)
         /// Section entries to refuse (as a timed-out acquisition), first come first refused.
         let sectionRefusals = Locked(0)
         private let reads = Locked<(@Sendable () -> FixtureActivationRead)?>(nil)
@@ -259,7 +275,7 @@ struct DNSDriverTests {
             let sections = self.sections, outsideWrites = self.outsideWrites, inside = Locked(false), onSection = self.onSection
             let wall = self.wall, attemptCurrent = self.attemptCurrent, restartSessions = self.restartSessions
             let onRestartSession = self.onRestartSession, store = self.store, refusals = self.sectionRefusals
-            let table = self.table, pilot = self.pilot
+            let table = self.table, pilot = self.pilot, decision = self.decision
             table.onWrite = { if !inside.value { outsideWrites.set(outsideWrites.value + 1) } }
             session = store.session()
             let lifecycle = ResolverLifecycle(attempt: DNSDriverTests.attempt, tunnelIndex: DNSDriverTests.tunnel, session: session,
@@ -270,7 +286,7 @@ struct DNSDriverTests {
                   case .advanced(.published) = lifecycle.publish(),
                   let authorization = grant == nil
                     ? DNSAuthorization.bind(activation.value, subject: subject, now: wallNow, at: clock.now)
-                    : DNSAuthorization.bind(pilot.value, uid: 501, subject: subject, now: wallNow, at: clock.now)
+                    : DNSAuthorization.bind(.init(grant: pilot.value), uid: 501, subject: subject, now: wallNow, at: clock.now)
             else { throw POSIXError(.EINVAL) }
             driver = DNSDriver(
                 lifecycle: lifecycle, authorization: authorization, tunnelIndex: DNSDriverTests.tunnel, plannedGuards: DNSDriverTests.guards,
@@ -279,7 +295,7 @@ struct DNSDriverTests {
                     ? ResolverRenderingReader(executable: scriptPath, now: { clock.now }, signal: { _, _ in 0 }, reapGrace: .milliseconds(50))
                     : ResolverRenderingReader(executable: scriptPath, now: { clock.now }),
                 dependencies: .init(now: { clock.now }, wallNow: { wall.value }, readActivation: { reads.value?() ?? activation.value },
-                                    readPilotGrant: { pilot.value },
+                                    readApprovals: { .init(user: decision.value, grant: pilot.value) },
                                     routes: routes, guardTable: table, inSection: { work in
                                         // One step: a test's reset must not be overwritten.
                                         if refusals.update({ count in
@@ -378,6 +394,50 @@ struct DNSDriverTests {
         #expect(rig.driver.snapshot.diagnosis?.failure == .activationRevoked)
         #expect(rig.table.rows == guards && !guards.isEmpty && rig.store.keys.count == 1)
         rig.sectionRefusals.set(0)
+        #expect(rig.await { rig.driver.label == .dnsFailed && rig.driver.lifecycle.state == .dnsFailed(.activationRevoked) })
+        #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
+    }
+
+    @Test("a yes in the app takes over from the grant at once and outlives it; taking it back withdraws without waiting for the next check")
+    func approvalTakesOver() throws {
+        let entry = try #require(subject.pilotSubject)
+        let grant = try #require(DNSPilotGrant(id: UUID(), uid: 501, issuedAt: wallNow - 1, expiresAt: wallNow + 600, entries: [entry]))
+        func decided(_ decision: DNSApproval.Decision) throws -> UserApprovalRead {
+            .decided(try #require(DNSApproval(uid: 501, profileID: subject.profileID, decidedAt: wallNow, decision: decision)))
+        }
+        let rig = try Rig(grant: grant)
+        rig.start()
+        #expect(rig.await { rig.driver.label == .dnsConfigured })
+        let gateways = try #require(ProfileGateways(endpoints: [entry.endpoint], keys: [entry.serverPin]))
+        let yes = try #require(DNSApproval.Yes(entry, gateways: gateways, approvedAt: wallNow))
+        rig.decision.set(try decided(.approved([yes])))
+        rig.driver.control.approvalChanged()
+        #expect(rig.await { rig.driver.authorization.expiresAt == nil })
+        // Past the grant's end nothing goes, and the driver does not spin.
+        rig.pilot.set(.invalid(.expired))
+        rig.wall.set(wallNow + 700)
+        rig.clock.advance(.seconds(700))
+        #expect(rig.await { rig.driver.steps > 0 && rig.driver.label == .dnsConfigured })
+        usleep(200_000)
+        let steps = rig.driver.steps
+        usleep(300_000)
+        #expect(rig.driver.steps == steps && rig.driver.label == .dnsConfigured && rig.store.keys.count == 1)
+        // No clock moves here: only the wake can bring this about.
+        rig.decision.set(try decided(.takenBack))
+        rig.driver.control.approvalChanged()
+        #expect(rig.await { rig.driver.label == .dnsFailed && rig.driver.lifecycle.state == .dnsFailed(.activationRevoked) })
+        #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
+    }
+
+    @Test("a taking back ends the driver's names for good, although the same names are approved again before it looks")
+    func takenBackForGood() throws {
+        let entry = try #require(subject.pilotSubject)
+        let rig = try Rig(grant: try #require(DNSPilotGrant(id: UUID(), uid: 501, issuedAt: wallNow - 1, expiresAt: wallNow + 600, entries: [entry])))
+        rig.start()
+        #expect(rig.await { rig.driver.label == .dnsConfigured })
+        // What it can read never changes: the new yes was faster.
+        rig.driver.control.takeBack()
+        rig.driver.control.approvalChanged()
         #expect(rig.await { rig.driver.label == .dnsFailed && rig.driver.lifecycle.state == .dnsFailed(.activationRevoked) })
         #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
     }
@@ -729,28 +789,42 @@ struct DNSDriverTests {
 
     @Test("an unavailable store backs off 1, 2, 4, 8 then 15 s; a stop ends the wait at once")
     func restartBackoff() throws {
-        let rig = try configuredRig()
-        rig.store.restartConfigd()
+        let rig = try Rig()
+        // A label is published after each step, when the next times are set.
+        let stepsWhileLost = Locked(0)
+        let driver = rig.driver
+        driver.onLabel = { [unowned driver] _ in
+            if case .storeLost = driver.lifecycle.state { stepsWhileLost.update { $0 += 1 } }
+        }
+        rig.start()
+        // Also when a check below ends the test: the driver's cleanup waits on
+        // the same clock, so that has to run again first.
+        defer {
+            rig.clock.start()
+            stop(rig)
+        }
+        #expect(rig.await { rig.driver.label == .dnsConfigured })
+        // The clock moves only when the test moves it, so a slow machine adds
+        // nothing to the times below.
         let clock = rig.clock, attemptsAt = Locked<[ContinuousClock.Instant]>([])
+        clock.stop()
+        rig.store.restartConfigd()
         rig.onRestartSession.set { session in
             session.failNext = .unavailable
             attemptsAt.set(attemptsAt.value + [clock.now])
         }
-        rig.clock.advance(.seconds(16))
-        #expect(rig.await { if case .storeLost = rig.driver.lifecycle.state { true } else { false } })
+        clock.advance(.seconds(16))
+        try #require(rig.await { stepsWhileLost.value == 1 })
         let lostAt = clock.now
-        // The test clock runs at real speed plus the advances: step 1 s at a time.
-        while attemptsAt.value.count < 6, lostAt.duration(to: clock.now) < .seconds(80) {
-            rig.clock.advance(.seconds(1))
-            usleep(60_000)
+        // While the store is lost, the driver checks its authorization every
+        // second and looks in the same step whether a restart is due.
+        for second in 1...45 {
+            clock.advance(.seconds(1))
+            try #require(rig.await { stepsWhileLost.value == second + 1 }, "no step after \(second) s")
         }
-        let times = [lostAt] + attemptsAt.value
-        try #require(times.count == 7)
-        let gaps = zip(times.dropFirst(), times).map { $0.duration(to: $1) * -1 }
-        for (gap, delay) in zip(gaps, [1, 2, 4, 8, 15, 15]) {
-            // Never early; late by at most one step plus scheduling.
-            #expect(gap >= .seconds(delay) - .milliseconds(200) && gap < .seconds(delay + 2), "\(gap) for \(delay) s")
-        }
+        let seconds = attemptsAt.value.map { lostAt.duration(to: $0) }
+        #expect(seconds == [1, 3, 7, 15, 30, 45].map { .seconds($0) })
+        clock.start()
         let began = ContinuousClock.now
         stop(rig)
         #expect(began.duration(to: .now) < .seconds(2))

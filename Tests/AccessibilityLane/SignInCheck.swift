@@ -59,11 +59,66 @@ final class SignInChild: @unchecked Sendable {
     }
 }
 
+/// Command and Tab as the keyboard sends them. What lets go of them is made
+/// before anything is pressed, and the hard stop of the run does it too.
+final class CommandTabKeys: @unchecked Sendable {
+    static let shared = CommandTabKeys()
+    private let lock = NSLock()
+    private var owed: [CGEvent] = []
+    private var stopped = false
+
+    static var areUp: Bool {
+        !CGEventSource.flagsState(.combinedSessionState).contains(.maskCommand)
+            && ![48, 54, 55].contains { CGEventSource.keyState(.combinedSessionState, key: $0) }
+    }
+
+    private static func event(_ code: CGKeyCode, _ down: Bool, _ flags: CGEventFlags) -> CGEvent? {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+        event?.flags = flags
+        return event
+    }
+
+    /// Nothing is pressed unless everything could be made and both keys are up.
+    func press() throws {
+        guard let commandDown = Self.event(55, true, .maskCommand), let commandUp = Self.event(55, false, []),
+              let tabDown = Self.event(48, true, .maskCommand), let tabUp = Self.event(48, false, .maskCommand) else {
+            throw LiveStop.blocked("key-event-unavailable")
+        }
+        defer { release() }
+        try post([commandDown], owing: [commandUp])
+        try post([tabDown], owing: [tabUp, commandUp])
+        Thread.sleep(forTimeInterval: 0.05)
+    }
+
+    private func post(_ events: [CGEvent], owing: [CGEvent]) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !stopped else { throw LiveStop.blocked("run-has-ended") }
+        owed = owing
+        for event in events { event.post(tap: .cghidEventTap) }
+    }
+
+    /// Lets go of what is held. After `forGood` nothing is pressed any more.
+    func release(forGood: Bool = false) {
+        lock.lock()
+        defer { lock.unlock() }
+        if forGood { stopped = true }
+        for event in owed { event.post(tap: .cghidEventTap) }
+        owed = []
+    }
+}
+
 /// Types into the popover's password prompt, closes the popover in one way, and
 /// looks at what is left (PRD #45). Only on the stand-in.
 final class SignInCheck {
+    /// Which part runs. `person` needs one, for Command-Tab. `away` presses it
+    /// itself, for a Mac that nobody uses; Mission Control is not in it, since
+    /// a failed step could leave that open. `question` is the server's question.
+    enum Way: String { case alone, person, away, question }
+
     static let profileName = "Work VPN"
     static let fields = ["Password", "Certificate passphrase"]
+    static let list = "Method", methods = ["App", "Phone"]
     static let otherWindow = "Sign-in check, other app"
     static let folderPrefix = "zs-"
     /// Names the process that made the folder; only its child may use it.
@@ -81,8 +136,13 @@ final class SignInCheck {
     /// A person was asked to close Mission Control: from then on this run sends
     /// no key and no click, and only ends its own two programs.
     private var handedOver = false
+    private var openedMissionControl = false
+    private let way: Way
+    /// The button in the row that opens the prompt.
+    private var enterButton: String { (way == .question ? "Answer, " : "Enter, ") + Self.profileName }
 
-    init(c: LiveContext, o: LiveContext, host: SignInChild, other: SignInChild) {
+    init(c: LiveContext, o: LiveContext, host: SignInChild, other: SignInChild, way: Way) {
+        self.way = way
         (self.c, self.o, self.host, self.other) = (c, o, host, other)
         popover = PopoverDriver(c: c)
     }
@@ -189,7 +249,7 @@ final class SignInCheck {
     private func whyNoPrompt() throws -> LiveStop {
         FileHandle.standardError.write(Data("after Enter: \(host.story); offered \(host.value("offered") ?? -1)\n".utf8))
         let shown = try window()
-        let isListed = try shown.flatMap { try c.find(kAXButtonRole, "Enter, " + Self.profileName, in: $0) } != nil
+        let isListed = try shown.flatMap { try c.find(kAXButtonRole, enterButton, in: $0) } != nil
         if !host.said("prompt-shown").isEmpty {
             // The app showed the prompt after this press and has the list again.
             if isListed { return .failed("prompt-did-not-stay-open") }
@@ -210,7 +270,7 @@ final class SignInCheck {
             }
             // Only the first time: later the prompt is still there.
             if try prompt() == nil {
-                let enter = try need(3, "enter-missing") { try window().flatMap { try c.find(kAXButtonRole, "Enter, " + Self.profileName, in: $0) } }
+                let enter = try need(3, "enter-missing") { try window().flatMap { try c.find(kAXButtonRole, enterButton, in: $0) } }
                 host.startLog()
                 try c.press(enter, "enter-not-pressable")
             }
@@ -333,10 +393,17 @@ final class SignInCheck {
     /// The control for the refused presses: the same prompt does send, once, when
     /// nothing emptied it. Last, because it ends the attempt.
     private var connects: LiveStep {
-        LiveStep(id: "sign-in-return-sends", seconds: 15) { [self] in
+        LiveStep(id: way == .question ? "sign-in-submit-sends" : "sign-in-return-sends", seconds: 15) { [self] in
             try fill()
             host.startLog()
             try c.key(36)
+            if way == .question {
+                // Return never answers a server.
+                Thread.sleep(forTimeInterval: 0.5)
+                guard host.said("engine-started").isEmpty else { throw LiveStop.failed("return-sent-the-answers") }
+                guard let button = try window().flatMap({ try c.find(kAXButtonRole, "Submit", in: $0) }) else { throw LiveStop.blocked("submit-missing") }
+                try c.press(button, "submit-not-pressable")
+            }
             _ = try c.clock.wait(5, "return-sent-nothing") { host.said("engine-started").isEmpty ? nil : true }
             Thread.sleep(forTimeInterval: 0.5)
             guard host.said("engine-started").count == 1, host.said("engine-first-length") == [Self.letters.first],
@@ -353,9 +420,48 @@ final class SignInCheck {
         _ = try c.clock.wait(5, "popover-did-not-close") { try window() == nil ? true : nil }
     }
 
-    /// Everything a program can do alone. Another app that comes to the front is
-    /// not here: a program cannot make macOS do that reliably, so it is the
-    /// Command-Tab step of the person.
+    /// A list of the server's to choose from is a menu of our own. Opening it,
+    /// leaving it and choosing in it must keep the prompt and what is typed.
+    private var choosing: LiveStep {
+        LiveStep(id: "list-keeps-the-prompt", seconds: 30) { [self] in
+            try fill()
+            host.startLog()
+            for wanted in [nil, Self.methods[1]] {
+                guard let list = try window().flatMap({ try c.find(kAXPopUpButtonRole, Self.list, in: $0) }) else { throw LiveStop.blocked("list-missing") }
+                func items() throws -> [AXUIElement] { try c.descendants(list).filter { c.string($0, kAXRoleAttribute) == kAXMenuItemRole } }
+                let back = c.cleanUp.add("list-left-open") { [self] in if try !items().isEmpty { try c.key(53) } }
+                try c.press(list, "list-not-pressable")
+                let open = try need(3, "list-did-not-open") { try items().count == Self.methods.count ? items() : nil }
+                Thread.sleep(forTimeInterval: 0.3)
+                if let wanted {
+                    guard let item = open.first(where: { c.string($0, kAXTitleAttribute) == wanted }) else { throw LiveStop.blocked("choice-missing") }
+                    try c.press(item, "choice-not-pressable")
+                } else {
+                    try c.key(53)
+                }
+                _ = try need(3, "list-did-not-close") { try items().isEmpty ? true : nil }
+                try back.run()
+                let expected = wanted ?? Self.methods[0]
+                _ = try c.clock.wait(3, "choice-not-shown") { c.string(list, kAXValueAttribute) == expected ? true : nil }
+                Thread.sleep(forTimeInterval: 0.3)
+                guard host.said("signal").isEmpty, host.value("typed") == Self.letters.first + Self.letters.second, try isOnScreen() else {
+                    throw LiveStop.failed("list-emptied-the-prompt")
+                }
+            }
+        }
+    }
+
+    /// The steps of this run.
+    var steps: [LiveStep] {
+        switch way {
+        case .alone: alone
+        case .person: withPerson
+        case .away: [ready, commandTab, connects]
+        case .question: [ready, choosing] + alone.dropFirst()
+        }
+    }
+
+    /// Everything a program can do alone on a Mac that somebody may be using.
     var alone: [LiveStep] {
         return [
             ready,
@@ -410,10 +516,65 @@ final class SignInCheck {
         ]
     }
 
-    /// Command-Tab, which only a person can press, and Mission Control: that the
+    private var missionControlStep: LiveStep {
+        closing("emptied-by-mission-control", mayStay: true, undo: { [self] in
+            guard openedMissionControl else { return }
+            guard !handedOver else { throw LiveStop.failed("mission-control-left-to-the-person") }
+            // The same command opens and closes it, so it is sent again only
+            // while Mission Control is seen open. Otherwise the person closes
+            // it, and from then on this run never touches it again.
+            guard (try? missionControlIsOpen()) == true else {
+                handedOver = true
+                say("YOU: if Mission Control is open, close it with Escape.")
+                throw LiveStop.failed("mission-control-left-to-the-person")
+            }
+            // Not twice, also if it stays open.
+            handedOver = true
+            try missionControl()
+            _ = try c.clock.wait(5, "mission-control-stayed-open") { try missionControlIsOpen() ? nil : true }
+            (openedMissionControl, handedOver) = (false, false)
+        }) { [self] in
+            guard try !missionControlIsOpen() else { throw LiveStop.blocked("mission-control-already-open") }
+            openedMissionControl = true
+            try missionControl()
+            try seen("mission-control-not-seen-open") { try missionControlIsOpen() }
+        }
+    }
+
+    /// Command-Tab from this program, as the keyboard would send it. The other
+    /// app was used last, so macOS goes to it. No key is meant for another app:
+    /// if macOS goes elsewhere, the run ends there.
+    private var commandTab: LiveStep {
+        closing("closed-by-command-tab", seconds: 40, prepare: { [self] in
+            guard let window = try o.windows().first(where: { try o.identity($0, kAXTitleAttribute) == Self.otherWindow }), let frame = o.frame(window) else {
+                throw LiveStop.blocked("other-window-missing")
+            }
+            let centre = CGPoint(x: frame.midX, y: frame.midY)
+            try o.click(at: centre) { o.isInside(at: centre, window) }
+            try seen("other-app-not-active") { appWithKeyboard() == o.pid }
+        }) { [self] in
+            guard appWithKeyboard() == c.pid, let field = try prompt()?.last, c.focused().map({ CFEqual($0, field) }) == true else {
+                throw LiveStop.blocked("prompt-without-the-keyboard")
+            }
+            try pressCommandTab()
+            try seen("command-tab-changed-nothing") { appWithKeyboard().map { $0 != c.pid } ?? false }
+            guard appWithKeyboard() == o.pid else { throw LiveStop.blocked("command-tab-went-elsewhere") }
+        }
+    }
+
+    private func pressCommandTab() throws {
+        try c.clock.check()
+        guard CommandTabKeys.areUp else { throw LiveStop.blocked("keys-already-held") }
+        let pressed = Result { try CommandTabKeys.shared.press() }
+        // Now, not after the wait below: input by somebody else then must count.
+        c.clock.sentInput()
+        try pressed.get()
+        try seen("keys-still-held") { CommandTabKeys.areUp }
+    }
+
+    /// Command-Tab pressed by a person, and Mission Control: that the
     /// check recognises it is not proven, so somebody must be there to close it.
     var withPerson: [LiveStep] {
-        var started = false
         return [
             ready,
             closing("closed-by-command-tab", seconds: 50) { [self] in
@@ -444,28 +605,7 @@ final class SignInCheck {
                     guard zip(Self.count(Self.keys), keysBefore).map({ $0 &- $1 }) == [1, 1, 2] else { throw LiveStop.blocked("other-keys-were-pressed") }
                 }
             },
-            closing("emptied-by-mission-control", mayStay: true, undo: { [self] in
-                guard started else { return }
-                guard !handedOver else { throw LiveStop.failed("mission-control-left-to-the-person") }
-                // The same command opens and closes it, so it is sent again only
-                // while Mission Control is seen open. Otherwise the person closes
-                // it, and from then on this run never touches it again.
-                guard (try? missionControlIsOpen()) == true else {
-                    handedOver = true
-                    say("YOU: if Mission Control is open, close it with Escape.")
-                    throw LiveStop.failed("mission-control-left-to-the-person")
-                }
-                // Not twice, also if it stays open.
-                handedOver = true
-                try missionControl()
-                _ = try c.clock.wait(5, "mission-control-stayed-open") { try missionControlIsOpen() ? nil : true }
-                (started, handedOver) = (false, false)
-            }) { [self] in
-                guard try !missionControlIsOpen() else { throw LiveStop.blocked("mission-control-already-open") }
-                started = true
-                try missionControl()
-                try seen("mission-control-not-seen-open") { try missionControlIsOpen() }
-            },
+            missionControlStep,
             connects,
         ]
     }
@@ -517,7 +657,11 @@ extension LiveCheck {
             }
         }
         let children = Children()
-        atHardStop = { _ = children.end(folder.url) }
+        atHardStop = {
+            // Before the wait for the programs: a held key would reach the user.
+            CommandTabKeys.shared.release(forGood: true)
+            _ = children.end(folder.url)
+        }
         let result = body(folder, clock) { arguments in children.start { try SignInChild(lane, arguments) } }
         let gone = children.end(folder.url)
         axReport("own-programs-ended", gone ? "pass" : "fail", gone ? "ok" : "left-over")
@@ -543,14 +687,14 @@ extension LiveCheck {
     }
 
     /// Runs the sign-in check against two programs of its own.
-    static func signIn(person: Bool) -> LiveExit {
+    static func signIn(_ way: SignInCheck.Way) -> LiveExit {
         withStandIns { folder, clock, start in
-            guard let host = start(["--sign-in-host", folder.url.path]), let other = start(["--sign-in-other"]), areReady([host, other]) else { return .notReady }
+            guard let host = start(["--sign-in-host", folder.url.path] + (way == .question ? ["question"] : [])), let other = start(["--sign-in-other"]), areReady([host, other]) else { return .notReady }
             let cleanUp = LiveCleanUp()
-            let check = SignInCheck(c: standIn(host, folder, clock, cleanUp), o: standIn(other, folder, clock, cleanUp), host: host, other: other)
+            let check = SignInCheck(c: standIn(host, folder, clock, cleanUp), o: standIn(other, folder, clock, cleanUp), host: host, other: other, way: way)
             cleanUp.add("popover-left-open") { try check.closePopover() }
             let report: LiveRunner.Report = { axReport("\($0)", $1, $2) }
-            return finish(LiveRunner.run(person ? check.withPerson : check.alone, clock: clock, cleanUp: cleanUp, secondsEach: cleanUpSecondsEach, report: report),
+            return finish(LiveRunner.run(check.steps, clock: clock, cleanUp: cleanUp, secondsEach: cleanUpSecondsEach, report: report),
                           clock, cleanUp, report)
         }
     }

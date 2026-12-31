@@ -28,6 +28,7 @@ enum RouteSlicePilotBatch: String, CaseIterable {
         try RootPilotEndWatch.selfTest()
         try RootPilotWakeWatch.selfTest()
         try RootConfigurationDaemon.selfTest()
+        try NamesCaseOutcome.selfTest()
     }
 }
 
@@ -326,7 +327,7 @@ struct RootPilotEndWatch {
 }
 
 /// What every pilot case starts from and must leave behind.
-private struct RootPilotBaseline {
+struct RootPilotBaseline {
     let evidence: RootDNSEvidence
     let protected: [String]
     let paths: [String]
@@ -483,6 +484,36 @@ func rootRouteSlicePilotApproval() throws -> RootRouteSliceJourney {
         try pilot.approve(reviewed: reviewed)
         guard (try? store.proposals(uid: pilot.uid))?.isEmpty == true else { throw rootDNSFailure(.proposal) }
     }
+}
+
+/// `names-while-connected`: connected without an approval, with DNS held and
+/// nothing in place. Then the agent gives the user's yes as the app does, and
+/// the names must come into place on the same connection: the same process,
+/// tunnel and include, the one key, the guard and both host routes. The time
+/// from the signal to the agent is measured. A disconnect leaves no key, guard,
+/// route or engine. The approval itself is meant to stay after a disconnect: it
+/// is in the run's own helper store, and goes with the run's files.
+///
+/// It shows the system's own state, not that a program's lookup was answered.
+func rootRouteSliceNamesWhileConnected(_ baseline: RootPilotBaseline) -> RootRouteSliceJourney {
+    let name = "names-while-connected"
+    let recorder = RouteSliceStatusRecorder(), approval = RootAgentApproval()
+    var journey = pilotJourney(name, "approved-names-in-place-on-the-same-connection-and-their-system-state-gone-after-it",
+                               approved: false, baseline: baseline, recorder: recorder) { _, interface, root, pid, uid in
+        let proposal = try baseline.requireHeld(recorder, interface: interface), index = if_nametoindex(interface)
+        guard index != 0, let before = POSIXEngineProcesses().inspect(pid), before.realUID == uid, let send = approval.send else {
+            throw rootDNSFailure(.tunnelLost)
+        }
+
+        let start = ContinuousClock.now
+        try send()
+        let (_, tunnel) = try baseline.requireConfigured(recorder, root: root, interface: interface, pid: pid, uid: uid)
+        report(name + "-timing", "measured", "signal-to-configured-ms-\(RouteSliceStatusRecorder.milliseconds(start.duration(to: .now)))")
+        guard tunnel == index, POSIXEngineProcesses().inspect(pid)?.identity == before.identity else { throw rootDNSFailure(.tunnelLost) }
+        try baseline.requireStarted(recorder, interface: interface, by: proposal)
+    }
+    journey.approval = approval
+    return journey
 }
 
 /// `dns-pilot-route-loss`: configured with the guard and both host routes;

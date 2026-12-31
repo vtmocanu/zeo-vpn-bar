@@ -8,21 +8,29 @@ public enum ClientIdentityContract {
     public static let maximumFileBytes = 30_720
     /// The longest certificate passphrase accepted (the `engine.start` limit).
     public static let maximumPassphraseBytes = 1_024
+    /// The most text that a file's certificates and key may make.
+    static let maximumUnpackedBytes = 32 * 1_024
 }
 
-/// Whether PKCS#12 validation is available, and the validation itself.
-/// Production uses ``SystemClientIdentityValidator``; tests inject a double to
-/// reach the refusal taken on macOS 14 and to count validation calls.
+/// Validates PKCS#12 files. Production uses ``ClientIdentityCheckLauncher``;
+/// tests inject a double, for example to count validation calls.
 protocol ClientIdentityValidating: Sendable {
-    var isAvailable: Bool { get }
     /// Returns what the certificate shows about itself, or nil when that
     /// cannot be read. Missing details are never an error.
     func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails?
+    /// The file's certificates and its private key as PEM text. Only the
+    /// separate process does this, because the key passes through memory that
+    /// cannot be wiped; every other validator refuses.
+    func unpack(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> SecretBytes
+}
+
+extension ClientIdentityValidating {
+    func unpack(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> SecretBytes {
+        throw ClientIdentityError.checkDidNotFinish
+    }
 }
 
 struct SystemClientIdentityValidator: ClientIdentityValidating {
-    var isAvailable: Bool { PKCS12Validation.isAvailable }
-
     func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails? {
         try PKCS12Validation.validate(contents, passphrase: passphrase)
     }
@@ -37,8 +45,7 @@ extension ProfileStore {
     /// Imports the PKCS#12 file at `source` as a new identity and returns its
     /// ID with the certificate's display details.
     ///
-    /// Refused on macOS 14 before the source is opened. The source is read
-    /// with ``ClientIdentityFileReader``'s rules, validated with
+    /// The source is read with ``ClientIdentityFileReader``'s rules, validated with
     /// `passphrase`, and written to a new file created `O_EXCL`, set to 0600
     /// with `fchmod`, and fsynced with its directory. No decrypted material is
     /// written. The identity counts as referenced for the unreferenced-identity
@@ -56,7 +63,6 @@ extension ProfileStore {
     ) async throws -> ImportedClientIdentity {
         try requireLoaded()
         try requireReady()
-        guard identityValidator.isAvailable else { throw ClientIdentityError.importRequiresMacOS15 }
         guard passphrase.count <= ClientIdentityContract.maximumPassphraseBytes else {
             throw ClientIdentityError.passphraseTooLong
         }
@@ -86,6 +92,20 @@ extension ProfileStore {
         unsavedImports.insert(identity)
         guard let details else { return ImportedClientIdentity(id: identity, details: .unreadable) }
         return ImportedClientIdentity(id: identity, details: stored ? .saved(details) : .notSaved(details))
+    }
+
+    /// Opens a PKCS#12 file that an OpenVPN file names, and returns its
+    /// certificates and its key as PEM text for the import. Nothing is stored.
+    /// The file is read by the same rules as for an identity.
+    @concurrent
+    public nonisolated func unpackClientIdentity(
+        from source: URL, passphrase: borrowing SecretBytes
+    ) async throws -> SecretBytes {
+        guard passphrase.count <= ClientIdentityContract.maximumPassphraseBytes else {
+            throw ClientIdentityError.passphraseTooLong
+        }
+        let contents = try ClientIdentityFileReader.read(at: source)
+        return try identityValidator.unpack(contents, passphrase: passphrase)
     }
 
     /// The stored details of every certificate a profile references. One
@@ -119,7 +139,6 @@ extension ProfileStore {
     ) async throws -> ClientIdentityDetailsResult {
         try requireLoaded()
         try requireReady()
-        guard identityValidator.isAvailable else { throw ClientIdentityError.importRequiresMacOS15 }
         guard passphrase.count <= ClientIdentityContract.maximumPassphraseBytes else {
             throw ClientIdentityError.passphraseTooLong
         }
@@ -169,7 +188,7 @@ extension ProfileStore {
     /// cleanup step, and discarding an import that will not be saved.
     ///
     /// Refused with `identityInUse` while a profile that is not pending
-    /// deletion references it. The file is unlinked relative to `identities/`
+    /// deletion references it, or one of a newer version may. The file is unlinked relative to `identities/`
     /// opened without following a symbolic link. A file or directory already
     /// gone counts as removed.
     public func removeClientIdentity(_ identity: ClientIdentityID) throws {
@@ -179,9 +198,11 @@ extension ProfileStore {
         // A deleted profile no longer holds its copy, once that is durable.
         // Records that need recovery name no deleted profile.
         if manifestState == .ready { try syncCleanupRecords() }
-        if let holder = catalog.profile(referencing: identity), !manifest.isTombstoned(holder.id) {
+        guard catalog.holders(of: identity).allSatisfy(manifest.isTombstoned) else {
             throw ClientIdentityError.identityInUse
         }
+        // One that is only in the file may use it, too.
+        try requireSameNewerProfiles()
         let directory: Int32
         do {
             directory = try ClientIdentityFileReader.openDirectory(
@@ -204,6 +225,11 @@ extension ProfileStore {
     /// Removes every identity file no profile references and returns the IDs
     /// removed, in directory order.
     ///
+    /// Removes nothing while the catalog has a profile of a newer version: which
+    /// files that one uses is not known here. The same when the profile file is
+    /// missing, because it may come back, and when it no longer holds this
+    /// catalog, because another copy of the app wrote it.
+    ///
     /// Runs only with a loaded, ready catalog and a readable manifest: in
     /// recovery the catalog is empty, so every file would look unreferenced.
     /// Identities imported in this session and not yet saved are kept. Only
@@ -217,6 +243,7 @@ extension ProfileStore {
         try requireReady()
         try requireManifestReady()
         try syncProfiles()
+        guard catalog.newer.isEmpty, isProfilesFileCurrent() else { return [] }
 
         let fd = paths.identitiesDirectory.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else {

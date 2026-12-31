@@ -67,6 +67,89 @@ struct LeftOutRoutesTests {
         #expect(warnings(routes("198.51.100.64/26"), available: false).isEmpty)
     }
 
+    @Test("without the VPN's routes only the ones that are off are listed, and a missing route is said")
+    func gatewayRoutesOff() {
+        func display(_ added: Set<IPPrefix>, off: Set<IPPrefix> = [], usesDNS: Bool = true) -> LeftOutRoutesDisplay {
+            LeftOutRoutesDisplay(reported: reported, shown: routes("192.0.2.0/24"), leftOut: off, added: added,
+                                 usesGatewayRoutes: false, usesDNS: usesDNS, isAvailable: true)
+        }
+        let none = display([], off: routes("203.0.113.0/24"))
+        #expect(none.rows.map(\.id) == ["192.0.2.0/24", "203.0.113.0/24"] && none.warnings == [LeftOutRoutesDisplay.noRoute])
+        #expect(none.rows.map(\.note) == ["Not asked for: the routes this VPN reports are not used", "Also left out of the routes you add"])
+        #expect(display(routes("203.0.113.0/24"), off: routes("203.0.113.0/24")).warnings == [LeftOutRoutesDisplay.noRoute])
+        let server = "No route you added leads to the DNS server 198.51.100.65 and the address beside it. Names of this VPN may then not be found."
+        #expect(display(routes("203.0.113.0/24")).warnings == [server] && display(routes("198.51.100.65/32")).warnings == [server])
+        #expect(display(routes("203.0.113.0/24"), usesDNS: false).warnings.isEmpty)
+        // The same where the VPN's routes are used and the server's own is off.
+        for usesDNS in [true, false] {
+            let off = LeftOutRoutesDisplay(reported: reported, shown: [], leftOut: routes("198.51.100.64/32"), usesDNS: usesDNS, isAvailable: true)
+            #expect(off.warnings.contains { $0.hasPrefix("The DNS server 198.51.100.65 needs a route") } == usesDNS)
+        }
+        let reaches = display(routes("198.51.100.64/26"))
+        #expect(reaches.warnings.isEmpty && reaches.added.map(\.note) == [nil])
+    }
+
+    @Test("the user's own DNS servers are known without a connection, and routes that are off count together")
+    func ownServersWithoutAReport() async throws {
+        let own = [IPAddressLiteral(rawValue: "192.0.2.53")!]
+        let server = "No route you added leads to the DNS server 192.0.2.53 and the address beside it. Names of this VPN may then not be found."
+        for reported in [nil, reported] {
+            let display = LeftOutRoutesDisplay(reported: reported, shown: [], leftOut: [], added: routes("203.0.113.0/24"), servers: own,
+                                               usesGatewayRoutes: false, isAvailable: true)
+            #expect(display.warnings == [server])
+            let off = LeftOutRoutesDisplay(reported: reported, shown: [], leftOut: routes("192.0.2.0/24"), servers: own, isAvailable: true)
+            #expect(off.warnings == ["The DNS server 192.0.2.53 needs a route that is off. Names of this VPN may then not be found."])
+            #expect(off.source.hasPrefix("Connect once") == (reported == nil))
+        }
+        // Two halves together are only counted in builds with routes.
+        #if ZEOVPN_ROUTE_SLICE
+        let halves = LeftOutRoutesDisplay(reported: nil, shown: [], leftOut: routes("198.51.100.0/25", "198.51.100.128/25"),
+                                          added: routes("198.51.100.0/24"), usesGatewayRoutes: false, isAvailable: true)
+        #expect(halves.warnings == [LeftOutRoutesDisplay.noRoute])
+        #endif
+
+        let profile = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        editor.usesGatewayRoutes = false
+        editor.typedRoute = "203.0.113.0/24"
+        editor.addTypedRoute()
+        editor.typedServer = "192.0.2.53"
+        editor.addTypedServer()
+        #expect(editor.fieldErrors.isEmpty && editor.routesDisplay.warnings == (LeftOutRoutesDisplay.isAvailable ? [server] : []))
+    }
+
+    @Test("both switches are saved, stay visible, and switching them on again restores the profile exactly as it was")
+    func gatewaySwitches() async throws {
+        let profile = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        #expect(editor.usesGatewayRoutes && editor.usesGatewayNames && editor.showsGatewaySwitch(isOn: true) == LeftOutRoutesDisplay.isAvailable)
+        editor.usesGatewayRoutes = false
+        editor.usesGatewayNames = false
+        #expect(editor.hasUnsavedChanges)
+        #expect(await editor.save())
+        let saved = try #require(h.model.profiles.first)
+        #expect(saved.networkPolicyExtension?.usesGatewayRoutes == false && saved.networkPolicyExtension?.usesGatewayNames == false)
+        // Said on the page and in the popover, and only of the next connection.
+        #expect(AppModel.noRoute.contains("at its next connection") && LeftOutRoutesDisplay.noRoute.contains("at its next connection"))
+        #expect((AppModel.noRouteWarning(for: saved) == AppModel.noRoute) == LeftOutRoutesDisplay.isAvailable)
+        #expect((h.model.rowWarning(for: saved)?.contains(AppModel.noRoute) == true) == LeftOutRoutesDisplay.isAvailable)
+
+        let again = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        #expect(again.tabs.contains(.routes) && again.showsGatewaySwitch(isOn: false))
+        let host = NSHostingView(rootView: ProfileEditorView(editor: again, tab: .routes))
+        host.frame = NSRect(x: 0, y: 0, width: 720, height: 680)
+        host.layoutSubtreeIfNeeded()
+        again.usesGatewayRoutes = true
+        again.usesGatewayNames = true
+        #expect(again.tabs.contains(.routes))
+        #expect(await again.save())
+        #expect(h.model.profiles == [profile] && AppModel.noRouteWarning(for: profile) == nil)
+    }
+
     @Test("switching a route off and on again saves it, then restores the profile exactly as it was")
     func saving() async throws {
         let profile = try UIFixtures.profile(UIFixtures.nameA)
