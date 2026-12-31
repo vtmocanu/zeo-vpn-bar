@@ -325,7 +325,7 @@ struct ClientIdentityUITests {
         try M8IdentityFixture.data.write(to: paths.identityFile(identity))
         adapter.arm()
         defer { adapter.gate.open() }
-        async let starting: Void = model.connect(profile.id)
+        async let starting = model.connect(profile.id)
         #expect(await eventually { adapter.gate.arrived })
         #expect(model.connectionStarts[profile.id] == 1)
         #expect(model.runtimeStates[profile.id]?.attemptID == nil)
@@ -335,7 +335,7 @@ struct ClientIdentityUITests {
         #expect(editor.formMessage == .certificateNeedsIdle)
         #expect(FileManager.default.fileExists(atPath: paths.identityFile(identity).path))
         adapter.gate.open()
-        await starting
+        _ = await starting
         #expect(await model.coordinator.state(of: profile.id).attemptID != nil)
         await model.disconnect(profile.id)
     }
