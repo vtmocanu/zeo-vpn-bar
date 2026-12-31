@@ -397,7 +397,7 @@ final class DNSDriver: @unchecked Sendable {
     private var routeLossPending = false
     /// Test seam: driver steps taken, to prove an idle driver does not spin.
     private(set) var steps = 0
-    /// Test seam: every label the driver publishes, on its thread.
+    /// Every label the driver publishes, on its thread. Set before it runs.
     var onLabel: (@Sendable (ResolverLifecycle.Label) -> Void)?
     /// Test seam: runs after a poll's evidence is collected, before the
     /// authorization is re-read for it.
