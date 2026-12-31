@@ -2357,6 +2357,8 @@ struct RouteSliceDNSApprovalTests {
         #expect(rig.store.keys.count == 1)
         let waiting = try #require(approval(rig)?.proposal)
         #expect(waiting.names.profileDomains.map(\.rawValue) == ["added.test"] && !waiting.inUse)
+        // The status names it once the approved ones are proven in place; until then it says nothing about DNS.
+        #expect(await eventually { sliceStatus(rig.fixture, lease, attempt: 2)?.network?.dns == .configured })
         #expect(sliceStatus(rig.fixture, lease, attempt: 2)?.network?.dnsSkippedDomains.map(\.reason) == [.notApproved])
         #expect(approve(rig, lease, waiting.digest, attempt: 2) == .nextConnection)
         try await connectAgain(rig, lease, attempt: 3, launch: 2, names: ["added.test"])
