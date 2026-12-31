@@ -555,6 +555,51 @@ struct VPNChecksTests {
         #expect(next.model.checks?.checks == [kept])
     }
 
+    /// `count` checks that only a newer version can run.
+    private static func newer(_ count: Int, of profile: ProfileID?) -> [String] {
+        (0..<count).map { _ in
+            #"{"id":"\#(UUID().uuidString)","needs":6"# + (profile.map { #","profile":"\#($0.rawValue)""# } ?? "") + "}"
+        }
+    }
+
+    private static func write(_ entries: [String], to file: URL) throws {
+        try Data(#"{"checks":[\#(entries.joined(separator: ","))],"schemaVersion":5}"#.utf8).write(to: file)
+    }
+
+    @Test("a check of a newer version never runs, the others do, and it is said and counted")
+    func newerCheck() async throws {
+        let profile = try UIFixtures.profile("Profile A")
+        let h = try await UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let file = h.paths.storeDirectory.appendingPathComponent("checks.json")
+        try Self.write(Self.newer(1, of: profile.id) + Self.newer(15, of: nil), to: file)
+        let next = await h.restarted()
+        let checks = try #require(next.model.checks)
+        #expect(checks.state != .newerVersion && checks.checks.isEmpty && checks.profiles == [profile.id])
+        #expect(checks.newerNote(of: .profile(profile.id))?.hasPrefix("1 check was made with a newer version") == true)
+        #expect(checks.newerNote(of: .thisMac)?.hasPrefix("15 checks were made with a newer version") == true)
+        #expect(ChecksSidebarDisplay(checks).text == "16 saved" && !ChecksSidebarDisplay(checks).showsMark)
+
+        #expect(checks.canAdd(to: .thisMac))
+        let own = try ChecksModelTests.check(1)
+        #expect(await checks.save(own) == nil && checks.checks == [own])
+        #expect(checks.limit(reachedBy: .thisMac) == "The list is full: at most 16 checks. That includes 15 that need a newer version of Zeo.")
+        await checks.runAll()
+        #expect(Set(checks.lastRuns.keys) == [own.id] && checks.running.isEmpty && checks.failing.isEmpty)
+
+        await next.model.deleteProfile(profile.id)
+        #expect(checks.profiles.isEmpty && checks.newerCount(of: .thisMac) == 15)
+    }
+
+    @Test("one of a VPN that does not exist goes when the app starts")
+    func newerOrphan() async throws {
+        let h = try await UIHarness.make(profiles: [try UIFixtures.profile("Profile A")])
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        try Self.write(Self.newer(1, of: Self.other) + Self.newer(1, of: nil), to: h.paths.storeDirectory.appendingPathComponent("checks.json"))
+        let checks = try #require(await h.restarted().model.checks)
+        #expect(checks.profiles.isEmpty && checks.newerCount(of: .thisMac) == 1)
+    }
+
 #if ZEOVPN_ROUTE_SLICE
     @Test("a tunnel is usable only when all of it holds, and every break begins a new period")
     func eligibility() async throws {

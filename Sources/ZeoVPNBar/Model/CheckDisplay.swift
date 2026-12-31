@@ -304,10 +304,11 @@ struct ChecksSidebarDisplay: Equatable, Sendable {
             (text, showsMark) = ("", false)
         case .unreadable?, .blocked?, .newerVersion?:
             (text, showsMark) = ("Not available", true)
-        case .ready(let checks)?:
+        case .ready(let checks, let newer)?:
+            let saved = checks.count + newer.count
             let passed = verdicts.count { $0 == .pass }, failed = verdicts.count { $0 == .failed }
             let counts = [passed > 0 ? "\(passed) passed" : nil, failed > 0 ? "\(failed) failed" : nil].compactMap(\.self)
-            text = !counts.isEmpty ? counts.joined(separator: ", ") : checks.isEmpty ? "None yet" : "\(checks.count) saved"
+            text = !counts.isEmpty ? counts.joined(separator: ", ") : saved == 0 ? "None yet" : "\(saved) saved"
             showsMark = failed > 0
         }
     }

@@ -116,9 +116,17 @@ final class ChecksModel {
 
     /// The checks of this Mac and of every VPN.
     var checks: [CheckDefinition] {
-        if case .ready(let checks)? = state { return checks }
+        if case .ready(let checks, _)? = state { return checks }
         return []
     }
+
+    /// Kept in the file as they are; only a newer version can run them.
+    private var newerChecks: [NewerCheck] {
+        if case .ready(_, let newer)? = state { return newer }
+        return []
+    }
+
+    func newerCount(of scope: CheckDefinition.Scope) -> Int { newerChecks.count { $0.scope == scope } }
 
     func checks(of scope: CheckDefinition.Scope) -> [CheckDefinition] { checks.filter { $0.scope == scope } }
 
@@ -154,9 +162,26 @@ final class ChecksModel {
 
     /// The limit that keeps another check out, in words.
     func limit(reachedBy scope: CheckDefinition.Scope) -> String? {
-        if checks(of: scope).count >= CheckStore.maximumChecks { return "The list is full: at most \(CheckStore.maximumChecks) checks." }
-        guard scope != .thisMac, checks.count(where: { $0.scope != .thisMac }) >= CheckStore.maximumProfileChecks else { return nil }
-        return "Your VPNs have \(CheckStore.maximumProfileChecks) checks together, which is the most."
+        let newer = newerCount(of: scope)
+        if checks(of: scope).count + newer >= CheckStore.maximumChecks {
+            return "The list is full: at most \(CheckStore.maximumChecks) checks." + Self.including(newer)
+        }
+        let allNewer = newerChecks.count { $0.scope != .thisMac }
+        guard scope != .thisMac, checks.count(where: { $0.scope != .thisMac }) + allNewer >= CheckStore.maximumProfileChecks else { return nil }
+        return "Your VPNs have \(CheckStore.maximumProfileChecks) checks together, which is the most." + Self.including(allNewer)
+    }
+
+    private static func including(_ newer: Int) -> String {
+        newer == 0 ? "" : " That includes \(newer) that \(newer == 1 ? "needs" : "need") a newer version of Zeo."
+    }
+
+    /// Nil without any.
+    func newerNote(of scope: CheckDefinition.Scope) -> String? {
+        switch newerCount(of: scope) {
+        case 0: nil
+        case 1: "1 check was made with a newer version of Zeo. This version does not run it, and keeps it as it is."
+        case let count: "\(count) checks were made with a newer version of Zeo. This version does not run them, and keeps them as they are."
+        }
     }
 
     // MARK: The list
@@ -199,12 +224,12 @@ final class ChecksModel {
     /// Removes the checks of VPNs that do not exist any more.
     func removeChecks(of profiles: Set<ProfileID>) async {
         guard !self.profiles.isDisjoint(with: profiles) else { return }
-        _ = await change { checks in checks.removeAll { $0.scope.profile.map(profiles.contains) == true } }
+        _ = await write { try await $0.removeChecks(of: profiles) }
     }
 
-    /// The VPNs that have checks.
+    /// The VPNs that have checks, also those with only a newer version's.
     var profiles: Set<ProfileID> {
-        Set(checks.compactMap(\.scope.profile))
+        Set((checks.map(\.scope) + newerChecks.map(\.scope)).compactMap(\.profile))
     }
 
     /// Puts an unreadable file aside and begins with no checks.
@@ -234,11 +259,15 @@ final class ChecksModel {
     }
 
     private func change(_ edit: @escaping @Sendable (inout [CheckDefinition]) throws -> Void) async -> Problem? {
+        await write { try await $0.update(edit) }
+    }
+
+    private func write(_ operation: @escaping @Sendable (CheckStore) async throws -> Void) async -> Problem? {
         guard !isStopped else { return .notSaved }
         return await serially {
             var problem: Problem?
             do {
-                try await self.store.update(edit)
+                try await operation(self.store)
             } catch {
                 problem = error as? Problem ?? .notSaved
             }

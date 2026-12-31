@@ -34,10 +34,11 @@ struct EditorChecksTab: View {
                 .foregroundStyle(StatusColor.bad)
         }
         if case .ready? = checks.state {
-            if !checks.checks(of: scope).isEmpty { CheckListView(model: checks, scope: scope) { form = CheckFormRequest(check: $0, vpn: name) } }
+            let hasList = !checks.checks(of: scope).isEmpty || checks.newerCount(of: scope) > 0
+            if hasList { CheckListView(model: checks, scope: scope) { form = CheckFormRequest(check: $0, vpn: name) } }
             Button { form = CheckFormRequest(scope: scope, vpn: name) } label: { Label("New Check…", systemImage: "plus") }
                 .disabled(!checks.canAdd(to: scope))
-            if checks.checks(of: scope).isEmpty, let limit = checks.limit(reachedBy: scope) { EditorNote(limit) }
+            if !hasList, let limit = checks.limit(reachedBy: scope) { EditorNote(limit) }
             EditorNote("A check is saved at once, also if you cancel this window.")
         } else {
             EditorNote("The saved checks cannot be used now. See the Checks page.")

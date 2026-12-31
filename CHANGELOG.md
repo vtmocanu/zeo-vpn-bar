@@ -7,6 +7,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 ### Added
 
 - In builds with routes: checks of a VPN, sent only through its tunnel. You add them in the profile's editor; they run after the VPN connects and on their schedule, show on the profile's page and on the Checks page, and are skipped while the VPN is down. In other builds they are always skipped, with that reason. See [Checks](docs/usage.md#checks).
+- A check that a newer version of Zeo made is kept as it is, and the other checks run. Before, one such check stopped all of them and refused Restore from Backup. See [Checks](docs/usage.md#checks).
 - Checks can run every minute, which is now what a new check starts with; checks you already have keep their schedule. The Checks page shows one result for each VPN and for this Mac. See [Checks](docs/usage.md#checks).
 - A check for this Mac that asks for a web page and shows the status of the answer: "Website answers". It follows no redirect, sends no request through a proxy, and sends no cookies or sign-in. See [Website answers](docs/usage.md#website-answers).
 - A new profile with one server no longer needs the server's pin typed in. Zeo looks at the server, shows its certificate and pin and whether macOS trusts it, and saves nothing until you approve. When the server of a profile with one server and one pin shows another key later, Review Server Key… compares the two. Neither is offered for a GlobalProtect portal. See [Usage](docs/usage.md).

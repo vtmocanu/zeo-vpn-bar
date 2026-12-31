@@ -65,7 +65,7 @@ struct ChecksPageView: View {
 
     @ViewBuilder
     private var lists: some View {
-        let groups = groups, own = model.checks(of: .thisMac)
+        let groups = groups, hasOwn = !model.checks(of: .thisMac).isEmpty || model.newerCount(of: .thisMac) > 0
         if let summary = ChecksSummary(model).text { Text(verbatim: summary).fontWeight(.medium) }
         ForEach(groups) { vpn in
             let scope = CheckDefinition.Scope.profile(vpn.id)
@@ -73,11 +73,11 @@ struct ChecksPageView: View {
                 openForm(CheckFormRequest(check: $0, vpn: vpn.name))
             }
         }
-        if !groups.isEmpty, !own.isEmpty {
+        if !groups.isEmpty, hasOwn {
             group("This Mac", scope: .thisMac) { openForm(CheckFormRequest(check: $0)) }
-        } else if groups.isEmpty, !own.isEmpty {
+        } else if groups.isEmpty, hasOwn {
             CheckListView(model: model, scope: .thisMac) { openForm(CheckFormRequest(check: $0)) }
-        } else if own.isEmpty {
+        } else if !hasOwn {
             CheckNote(CheckDisplay.noChecks(newCheckSchedule: model.newCheckSchedule))
         }
         if groups.isEmpty, !vpns.isEmpty {
@@ -153,24 +153,27 @@ struct CheckListView: View {
     var body: some View {
         let checks = model.checks(of: scope)
         VStack(alignment: .leading, spacing: 8) {
-            // Every minute, for "last run".
-            TimelineView(.periodic(from: .now, by: 60)) { context in
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(checks, id: \.id) { check in
-                        if check.id != checks.first?.id { Divider() }
-                        CheckRowView(row: CheckRowDisplay(check, in: model, now: max(context.date, .now))) {
-                            Button("Try It Now") { Task { await model.run(check) } }
-                                .disabled(model.isRunning(check))
-                            if let edit {
-                                Button("Edit…") { edit(check) }
-                                Button("Delete…", role: .destructive) { deleting = check }
+            if !checks.isEmpty {
+                // Every minute, for "last run".
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(checks, id: \.id) { check in
+                            if check.id != checks.first?.id { Divider() }
+                            CheckRowView(row: CheckRowDisplay(check, in: model, now: max(context.date, .now))) {
+                                Button("Try It Now") { Task { await model.run(check) } }
+                                    .disabled(model.isRunning(check))
+                                if let edit {
+                                    Button("Edit…") { edit(check) }
+                                    Button("Delete…", role: .destructive) { deleting = check }
+                                }
                             }
+                            .background(CheckRowProbe(model: model, run: model.running[check.id] == nil ? model.lastRuns[check.id] : nil))
                         }
-                        .background(CheckRowProbe(model: model, run: model.running[check.id] == nil ? model.lastRuns[check.id] : nil))
                     }
+                    .pageCard()
                 }
-                .pageCard()
             }
+            if let note = model.newerNote(of: scope) { CheckNote(note) }
             if edit != nil, let limit = model.limit(reachedBy: scope) { CheckNote(limit) }
         }
         .confirmationDialog("Delete this check?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { check in

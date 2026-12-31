@@ -30,7 +30,9 @@ public enum CheckClearingError: Error, Equatable, Sendable {
 /// changes a file it could not read, except to start over when asked.
 public actor CheckStore {
     public enum State: Equatable, Sendable {
-        case ready([CheckDefinition])
+        /// `newer` are the ones that only a newer version can run. They count for
+        /// the limits, never run, and are never changed.
+        case ready([CheckDefinition], newer: [NewerCheck] = [])
         /// Kept as it is. No check runs. The user can start over.
         case unreadable
         /// Too large, not a plain file, or not accessible, so not even its
@@ -114,9 +116,26 @@ public actor CheckStore {
         // The file as it is now: a newer one must not be replaced.
         let snapshot = snapshot()
         state = Self.state(of: snapshot)
-        guard case .ready(var checks) = state else { throw CheckStoreError.unavailable }
+        guard case .ready(let old, let newer) = state else { throw CheckStoreError.unavailable }
+        var checks = old
         try edit(&checks)
-        try write(checks, over: snapshot)
+        try write(checks, NewerCheck.placed(newer, from: old, among: checks), over: snapshot)
+    }
+
+    /// Removes the checks of these VPNs, also those that only a newer version
+    /// can run.
+    public func removeChecks(of profiles: Set<ProfileID>) throws {
+        try keepChecks { scope in
+            if case .profile(let profile) = scope { !profiles.contains(profile) } else { true }
+        }
+    }
+
+    private func keepChecks(where isKept: (CheckDefinition.Scope) -> Bool) throws {
+        let snapshot = snapshot()
+        state = Self.state(of: snapshot)
+        guard case .ready(let old, let newer) = state else { throw CheckStoreError.unavailable }
+        let checks = old.filter { isKept($0.scope) }
+        try write(checks, NewerCheck.placed(newer.filter { isKept($0.scope) }, from: old, among: checks), over: snapshot)
     }
 
     // MARK: Restoring profiles
@@ -130,19 +149,20 @@ public actor CheckStore {
         guard !isRestoring else { throw .alreadyRestoring }
         let snapshot = snapshot()
         state = Self.state(of: snapshot)
-        let checks: [CheckDefinition]
+        let (checks, newer): ([CheckDefinition], [NewerCheck])
         switch state {
-        case .ready(let all): checks = all
+        case .ready(let known, let others): (checks, newer) = (known, others)
         case .unreadable: throw .unreadable
         case .blocked: throw .blocked
         case .newerVersion: throw .newerVersion
         }
         let kept = checks.filter { $0.scope == .thisMac }
+        let keptNewer = NewerCheck.placed(newer.filter { $0.scope == .thisMac }, from: checks, among: kept)
         // Written also when no VPN has a check: an earlier clearing can have
         // failed before it was safe on disk.
         if snapshot != .missing {
-            do { try write(kept, over: snapshot) } catch { throw .notConfirmed }
-            guard state == .ready(kept) else { throw .notConfirmed }
+            do { try write(kept, keptNewer, over: snapshot) } catch { throw .notConfirmed }
+            guard state == .ready(kept, newer: keptNewer) else { throw .notConfirmed }
         }
         isRestoring = true
     }
@@ -161,28 +181,29 @@ public actor CheckStore {
             throw ProfileStoreError.writeVerificationFailed
         }
         try POSIXFile.fsyncDirectory(paths.storeDirectory)
-        try write([], over: snapshot)
+        try write([], [], over: snapshot)
     }
 
-    static func isAllowed(_ checks: [CheckDefinition]) -> Bool {
-        let scopes = Dictionary(grouping: checks, by: \.scope).mapValues(\.count)
+    static func isAllowed(_ checks: [CheckDefinition], _ newer: [NewerCheck]) -> Bool {
+        let all = checks.map(\.scope) + newer.map(\.scope)
+        let scopes = Dictionary(grouping: all) { $0 }.mapValues(\.count)
         return scopes.values.allSatisfy { $0 <= maximumChecks }
-            && checks.count - scopes[.thisMac, default: 0] <= maximumProfileChecks
-            && Set(checks.map(\.id)).count == checks.count
+            && all.count - scopes[.thisMac, default: 0] <= maximumProfileChecks
+            && Set(checks.map(\.id) + newer.map(\.id)).count == all.count
     }
 
     /// Fails if the file is no longer the one in `snapshot`, looked at just
     /// before it is replaced: another copy of the app may have written it.
-    private func write(_ checks: [CheckDefinition], over snapshot: Snapshot) throws {
-        guard Self.isAllowed(checks) else { throw CheckStoreError.invalidList }
-        guard !isRestoring || checks.allSatisfy({ $0.scope == .thisMac }) else { throw CheckStoreError.restoring }
-        let data = try CheckFile.encode(checks)
+    private func write(_ checks: [CheckDefinition], _ newer: [NewerCheck], over snapshot: Snapshot) throws {
+        guard Self.isAllowed(checks, newer) else { throw CheckStoreError.invalidList }
+        guard !isRestoring || (checks.map(\.scope) + newer.map(\.scope)).allSatisfy({ $0 == .thisMac }) else { throw CheckStoreError.restoring }
+        let data = try CheckFile.encode(checks, newer)
         defer { load() }
         try writer.writeAtomically(
             data, to: paths.checksFile, backup: nil, directory: paths.storeDirectory,
             preserveExistingPrimaryAsBackup: false, readCap: Self.maximumFileBytes,
             verify: { written in
-                guard written.count <= Self.maximumFileBytes, CheckFile.decode(written) == .ready(checks),
+                guard written.count <= Self.maximumFileBytes, CheckFile.decode(written) == .ready(checks, newer: newer),
                       self.snapshot() == snapshot
                 else {
                     throw ProfileStoreError.writeVerificationFailed
@@ -207,8 +228,18 @@ extension ProfileStorePaths {
 /// Version 2 added the option to notify, version 3 the checks of a VPN, version
 /// 4 the schedule of every minute, and version 5 the check of a website. A file is written in the lowest
 /// version that can hold it, which older versions of the app can use.
+///
+/// Whatever comes after version 5 is marked in the check and not in the file: a
+/// check that this version cannot run has "needs" with a higher number than
+/// ``newestNeeds``. It is kept as a ``NewerCheck``, and the others run. So whoever
+/// adds a kind of check or a field raises that number, and writes it into those
+/// checks only. A check without such a mark that is not understood is damage.
 enum CheckFile {
     private static let versions = 1...5
+    /// The highest "needs" that this version can run. 5 stands for everything up
+    /// to file version 5, which has no mark.
+    private static let newestNeeds = 5
+    private static let maximumDepth = 16
 
     private struct Entry: Encodable {
         var id: String
@@ -244,14 +275,24 @@ enum CheckFile {
         static let addressWithin = "addressWithin"
     }
 
-    static func encode(_ checks: [CheckDefinition]) throws -> Data {
+    static func encode(_ checks: [CheckDefinition], _ newer: [NewerCheck] = []) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes]
-        let version = if checks.contains(where: { if case .website = $0.kind { true } else { false } }) { 5 }
+        let version = if !newer.isEmpty { versions.upperBound }
+            else if checks.contains(where: { if case .website = $0.kind { true } else { false } }) { 5 }
             else if checks.contains(where: { $0.schedule == .one }) { 4 }
             else if checks.contains(where: { $0.scope != .thisMac }) { 3 }
             else if checks.contains(where: \.notifiesWhenFailing) { 2 } else { 1 }
-        return try encoder.encode(Root(schemaVersion: version, checks: checks.map(entry)))
+        let data = try encoder.encode(Root(schemaVersion: version, checks: checks.map(entry)))
+        guard !newer.isEmpty else { return data }
+        // Not through the encoder, which would write a kept check's numbers anew.
+        guard case .object(var root) = try JSONScanner.parse(data, maxDepth: maximumDepth), case .array(let known)? = root["checks"] else {
+            throw ProfileStoreError.writeVerificationFailed
+        }
+        var all = newer.filter { $0.after == nil }.map(\.json)
+        for (check, entry) in zip(checks, known) { all += [entry] + newer.filter { $0.after == check.id }.map(\.json) }
+        root["checks"] = .array(all)
+        return JSONValue.object(root).written
     }
 
     private static func entry(_ check: CheckDefinition) -> Entry {
@@ -295,16 +336,35 @@ enum CheckFile {
     }
 
     static func decode(_ data: Data) -> CheckStore.State {
-        guard case .object(let root)? = try? JSONScanner.parse(data, maxDepth: 4),
+        guard case .object(let root)? = try? JSONScanner.parse(data, maxDepth: maximumDepth),
               let version = integer(root["schemaVersion"]), version >= 1
         else { return .unreadable }
         guard versions.contains(version) else { return .newerVersion }
         guard Set(root.keys) == ["schemaVersion", "checks"], case .array(let entries)? = root["checks"],
               entries.count <= CheckStore.maximumChecks + CheckStore.maximumProfileChecks
         else { return .unreadable }
-        let checks = entries.compactMap { check($0, version: version) }
-        guard checks.count == entries.count, CheckStore.isAllowed(checks) else { return .unreadable }
-        return .ready(checks)
+        var checks: [CheckDefinition] = [], newer: [NewerCheck] = []
+        for entry in entries {
+            if let kept = newerCheck(entry, version: version, after: checks.last?.id) { newer.append(kept) }
+            else if let check = check(entry, version: version) { checks.append(check) }
+            else { return .unreadable }
+        }
+        return CheckStore.isAllowed(checks, newer) ? .ready(checks, newer: newer) : .unreadable
+    }
+
+    /// Its ID and its VPN have to be readable: a deleted VPN's checks go with it.
+    private static func newerCheck(_ value: JSONValue, version: Int, after: CheckID?) -> NewerCheck? {
+        guard version >= 5, case .object(var fields) = value, let needs = integer(fields["needs"]), needs > newestNeeds,
+              let id = take("id", &fields).flatMap(uuid), let scope = scope(&fields)
+        else { return nil }
+        return NewerCheck(id: CheckID(rawValue: id), scope: scope, json: value, after: after)
+    }
+
+    /// This Mac without a profile; nil for a broken one.
+    private static func scope(_ fields: inout [String: JSONValue]) -> CheckDefinition.Scope? {
+        guard fields["profile"] != nil else { return .thisMac }
+        guard let text = take("profile", &fields), let profile = ProfileID(rawValue: text), profile.rawValue == text else { return nil }
+        return .profile(profile)
     }
 
     private static func check(_ value: JSONValue, version: Int) -> CheckDefinition? {
@@ -323,9 +383,9 @@ enum CheckFile {
             notifies = true
         }
         var scope = CheckDefinition.Scope.thisMac
-        if version >= 3, fields["profile"] != nil {
-            guard let text = take("profile", &fields), let profile = ProfileID(rawValue: text), profile.rawValue == text else { return nil }
-            scope = .profile(profile)
+        if version >= 3 {
+            guard let known = Self.scope(&fields) else { return nil }
+            scope = known
         }
         // Whatever is left over is something this version does not understand.
         guard let kind = kind(&fields, version: version), fields.isEmpty else { return nil }

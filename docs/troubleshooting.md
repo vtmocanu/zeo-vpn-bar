@@ -139,7 +139,7 @@ The row says why. "This VPN's tunnel is not ready" passes when the VPN has recon
 
 ## The checks file is damaged
 
-The Checks page then shows no checks and runs none, and the file stays as it is. **Start Over** keeps a copy beside it, named `checks.corrupt-` and an ID, and begins with an empty list. It is not offered when the file was saved by a newer version, or when it is too large or not a plain file, because the app cannot know what is in it.
+The Checks page then shows no checks and runs none, and the file stays as it is. **Start Over** keeps a copy beside it, named `checks.corrupt-` and an ID, and begins with an empty list. One check that needs a newer version does not count as damage: it is kept, and the others run. Start Over is not offered when the whole file was saved by a newer version, or when it is too large or not a plain file, because the app cannot know what is in it.
 
 ## Automatic reconnect stopped
 
