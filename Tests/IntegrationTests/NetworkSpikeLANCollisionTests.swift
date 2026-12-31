@@ -328,6 +328,21 @@ struct NetworkSpikeLANCollisionTests {
         #expect(selection.online == [.matchDomainsNoSearch])
     }
 
+    @Test("the explicit search case publishes the product's value plus one search domain below its match domain, as a lane-only batch")
+    func explicitSearch() throws {
+        let searching = try NetworkSpikeSelectionPlan.searching(), nested = try NetworkSpikeSelectionPlan.nested()
+        var expected = try NetworkSpikeDNSConfiguration(productShape: true).dictionary(nonce: nonce)
+        #expect(expected["SearchDomains"] == nil)
+        expected["SearchDomains"] = ["lab." + nonce.label + ".a.test"]
+        #expect(NSDictionary(dictionary: searching.dictionary(nonce: nonce)).isEqual(to: expected))
+        #expect(searching.searchDomain(nonce: nonce) == nested.domain(nonce: nonce) && searching.server != nested.server)
+        #expect(throws: NetworkSpikeOwnershipError.bounds) { try NetworkSpikeDNSConfiguration(search: .nested) }
+        #expect(NetworkSpikeCase.explicitSearch.measurement == .resolverSelection)
+        #expect(NetworkSpikePlan.methods(for: .explicitSearch) == NetworkSpikePlan.APIs)
+        let selection = try NetworkSpikeBatchSelection(arguments: ["--batches", "explicit-search", "--online-preflight-confirmed"])
+        #expect(selection.online == [.explicitSearch])
+    }
+
     // MARK: Measurement 7c
 
     @Test("the split batch runs both controls first, then unsplit and split tunnel prefixes against an equal LAN")

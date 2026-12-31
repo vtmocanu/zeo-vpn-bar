@@ -77,7 +77,7 @@ public enum NetworkSpikePlan {
     }
     public static let online: [NetworkSpikeCase] = [.dnsOnlyOnline, .dnsWithIPv4Online,
         .serverPositive, .serverSilent, .serverFailure, .serverNegative, .serverUnreachable, .udpTruncation,
-        .implicitSearch, .emptySearch, .dnsInterfaceScope, .matchDomainsNoSearch, .nestedDomains, .equalDomainOrder, .cachedNegative,
+        .implicitSearch, .emptySearch, .dnsInterfaceScope, .matchDomainsNoSearch, .explicitSearch, .nestedDomains, .equalDomainOrder, .cachedNegative,
         .sameSessionReplacement, .otherSessionReplacement, .normalDetach, .helperKill, .equalLANPrefix,
         .lanEqualAssignFirst, .lanEqualTunnelFirst, .lanCoveringAssignFirst, .lanCoveringTunnelFirst,
         .lanSpecificAssignFirst, .lanSpecificTunnelFirst,
@@ -103,6 +103,8 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
     case resolverOptions = "resolver-options"
     /// Lane only: the undocumented no-search key beside the match domains.
     case matchDomainsNoSearch = "match-domains-nosearch"
+    /// Lane only: a search domain the user would set.
+    case explicitSearch = "explicit-search"
     case resolverSelection = "resolver-selection"
     case negativeCache = "negative-cache", storeLifetime = "store-lifetime"
     case detach, helperKill = "helper-kill", lanPrefix = "lan-prefix"
@@ -149,6 +151,7 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
         case .truncation: [.udpTruncation]
         case .resolverOptions: [.implicitSearch, .emptySearch, .dnsInterfaceScope]
         case .matchDomainsNoSearch: [.matchDomainsNoSearch]
+        case .explicitSearch: [.explicitSearch]
         case .resolverSelection: [.nestedDomains, .equalDomainOrder]
         case .negativeCache: [.cachedNegative]
         case .storeLifetime: [.sameSessionReplacement, .otherSessionReplacement]
@@ -276,6 +279,8 @@ public enum NetworkSpikeSelectionPlan {
     public static func nested() throws -> NetworkSpikeDNSConfiguration {
         try .init(server: .second, match: .nested, order: 30_000, matchOrder: 30_000)
     }
+    /// The product's entry for the base domain, which also searches the nested one.
+    public static func searching() throws -> NetworkSpikeDNSConfiguration { try .init(search: .nested, productShape: true) }
     /// SearchOrder stays worse and fixed; only SupplementalMatchOrders varies.
     public static func equal(reversed: Bool) throws -> NetworkSpikeDNSConfiguration {
         try .init(server: .second, order: 30_000, matchOrder: reversed ? 30_000 : 10_000)

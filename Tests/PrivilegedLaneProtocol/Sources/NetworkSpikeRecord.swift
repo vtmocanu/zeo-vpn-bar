@@ -58,12 +58,16 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
     /// Lane only: measurement 3's search-domain case with the undocumented
     /// `SupplementalMatchDomainsNoSearch` key. Not a product contract. Shares measurement value 3.
     case matchDomainsNoSearch
+    /// Lane only: the product's entry with one explicit search domain below its
+    /// match domain, beside a second resolver for that domain. Shares
+    /// measurement value 3.
+    case explicitSearch
 
     public var measurement: NetworkSpikeMeasurement {
         switch self {
         case .dnsOnlyOnline, .dnsWithIPv4Online, .dnsOnlyOffline, .dnsWithIPv4Offline: .resolverEntities
         case .serverPositive, .serverSilent, .serverFailure, .serverNegative, .serverUnreachable, .udpTruncation: .unreachableServers
-        case .implicitSearch, .emptySearch, .dnsInterfaceScope, .nestedDomains, .equalDomainOrder, .matchDomainsNoSearch: .resolverSelection
+        case .implicitSearch, .emptySearch, .dnsInterfaceScope, .nestedDomains, .equalDomainOrder, .matchDomainsNoSearch, .explicitSearch: .resolverSelection
         case .cachedNegative: .negativeCache
         case .sameSessionReplacement, .otherSessionReplacement: .temporaryStoreLifetime
         case .normalDetach, .helperKill: .interfaceRoutePurge

@@ -260,6 +260,7 @@ after Task's `--` separator are rejected before printer execution.
 | truncation | udpTruncation | 9 min |
 | resolver-options | implicitSearch, emptySearch, dnsInterfaceScope | 16 min |
 | match-domains-nosearch | matchDomainsNoSearch (lane only) | 8 min |
+| explicit-search | explicitSearch (lane only) | 5 min 40 s |
 | resolver-selection | nestedDomains, equalDomainOrder | 12 min |
 | negative-cache | cachedNegative | 12 min |
 | store-lifetime | sameSessionReplacement, otherSessionReplacement | No API lookups |
@@ -3276,6 +3277,16 @@ expanded through the match domain. A final absolute-name lookup under the
 same match domain (`matchControl`) shows whether the resolver itself
 answers, so a failed short lookup is not read as suppression on its own.
 All names are under `.test`; the server is a documentation address.
+
+The `explicit-search` batch runs `explicitSearch`: the product's own entry
+with one addition, `SearchDomains` with a single domain below its match
+domain. A second resolver answers for that lower domain from another server.
+Two full names first prove that each server answers for its own domain. Then
+a short name shows which search domain macOS used: an answer of the second
+server means the explicit one, an answer of the first one the match domain.
+Last, a full name outside both domains shows whether macOS also tries it with
+a search domain added. This decides how a user's own search domains can be
+written. It has not run yet.
 
 As with every DNS case, the host must have no other VPN, no encrypted DNS
 and no port-53 proxy active. The user-operated launcher refuses a running

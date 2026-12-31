@@ -202,6 +202,9 @@ final class RootNetworkSpikeCaseContext {
         if configuration.match == .base {
             try emit(snapshot.searches(domain) ? .searchDomainPresent : .searchDomainAbsent, method: .resolverConfiguration, variant: variant)
         }
+        if let search = configuration.searchDomain(nonce: channel.nonce) {
+            try emit(snapshot.searches(search) ? .searchDomainPresent : .searchDomainAbsent, method: .resolverConfiguration, variant: .moreSpecific)
+        }
         return count
     }
     /// `queryTimeline` also sends measurement 12i's descriptive question timeline after the record.
@@ -354,7 +357,7 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
         _ = try store.add(slot: 0, value: .ipv4(interface: interface, host: .first), channel: channel)
     }
     let match: NetworkSpikeDNSMatch = id == .emptyMatchDefault ? .emptyDefault : id == .unmatchedDefault ? .omitted : .base
-    let config = try NetworkSpikeDNSConfiguration(server: id == .serverUnreachable ? .second : .first,
+    let config = try id == .explicitSearch ? NetworkSpikeSelectionPlan.searching() : NetworkSpikeDNSConfiguration(server: id == .serverUnreachable ? .second : .first,
         match: match, order: match == .base ? 20_000 : 1,
         search: id == .emptySearch ? .empty : id == .matchDomainsNoSearch ? .noSearch : .omitted)
     var unreachableRoutes: [(UInt32, NetworkSpikeRouteIdentity)] = []
@@ -411,6 +414,21 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
                 _ = try c.lookup(variant: .reversed)
             }
         }
+    } else if id == .explicitSearch {
+        // The nested domain has a resolver of its own, so the answer to the
+        // short name says which search domain made the full name: the second
+        // server for the explicit one, the first for the match domain. The two
+        // full names prove that difference for this method.
+        _ = try c.tunnel(server: .second)
+        _ = try c.store().add(slot: 1, value: .dns(NetworkSpikeSelectionPlan.nested()), channel: channel)
+        Thread.sleep(forTimeInterval: 0.3)
+        let base = try c.lookup(variant: .seed, seconds: 10), baseValid = c.lastLookupValid
+        let nested = try c.lookup(.nested, variant: .matchControl, seconds: 10)
+        c.prerequisitesMet = baseValid && c.lastLookupValid && base.outcome == .firstAnswer && nested.outcome == .secondAnswer
+        _ = try c.lookup(.short)
+        // A name outside both domains: whether it reaches the fixture with a
+        // search domain added. The fixture counts such a question as refused.
+        _ = try c.lookup(.unmatched, variant: .physicalControl, seconds: 5)
     } else if id == .implicitSearch || id == .emptySearch {
         _ = try c.lookup(.short)
     } else if id == .matchDomainsNoSearch {
