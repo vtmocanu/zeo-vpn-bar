@@ -486,6 +486,7 @@ final class AppModel {
         // Read before the profiles: a check is only ever added to a profile that
         // exists, so one without a profile then is left over.
         let withChecks = checks?.profiles ?? []
+        await profileStore.waitForOtherCopies()
         do {
             try await profileStore.load()
         } catch let error as ProfileStoreError {

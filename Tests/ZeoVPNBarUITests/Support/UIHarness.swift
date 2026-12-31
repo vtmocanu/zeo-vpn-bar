@@ -227,7 +227,7 @@ struct UIHarness {
                 transport: SampleTransport(), tunnelSockets: { _ in SampleTunnel() }, clock: ContinuousClock()
             )) }
         )
-        if openVPN { dependencies.openVPN = OpenVPNProfiles(profiles: profileStore, credentials: credentialStore) }
+        if openVPN { dependencies.openVPN = OpenVPNProfiles(profiles: profileStore, credentials: credentialStore, presence: OpenVPNPresence(paths: paths)) }
         if let lookAtServerKey { dependencies.lookAtServerKey = lookAtServerKey }
         return UIHarness(
             base: base,

@@ -54,7 +54,7 @@ import VPNCore
                 keychain.setDeleteFailure(-1)
                 throw ProfileStoreError.ioFailure(code: EIO)
             }
-            let store = ProfileStore(paths: paths, migrators: [], writer: writer)
+            let store = ProfileStore(paths: paths, migrators: [], writer: writer, presence: presence)
             try await store.load()
             return (store, OpenVPNProfiles(profiles: store, credentials: CredentialStore(backend: keychain), presence: presence))
         }
@@ -541,7 +541,7 @@ import VPNCore
         try await store.removeCleanupEntry(profileID: id)
         let keys = rig.keychain.itemCount
         var other: OpenVPNPresence? = OpenVPNPresence(paths: rig.paths)
-        #expect(other?.announce() == true)
+        #expect(other?.announceForImport() == true)
         try await openVPN.removeLeftovers()
         #expect(rig.settingsFiles == [id.rawValue])
         #expect(keys > 0 && rig.keychain.itemCount == keys)
@@ -556,15 +556,45 @@ import VPNCore
     @Test func noImportStartsWhileAnotherCopyRemovesLeftovers() async throws {
         let rig = try Rig()
         let id = try await rig.start().openVPN.add(imported("a.example.com"), name: "Work VPN").id
-        let store = ProfileStore(paths: rig.paths)
-        try await store.load()
-        // The other copy came first, so this one has no lock yet.
-        let (cleaning, late) = (rig.presence, rig.presence.beginAlone() ? OpenVPNPresence(paths: rig.paths) : nil)
-        let openVPN = OpenVPNProfiles(profiles: store, credentials: CredentialStore(backend: rig.keychain), presence: try #require(late))
+        try #require(rig.presence.beginAlone())
+        let late = OpenVPNPresence(paths: rig.paths)
+        let store = ProfileStore(paths: rig.paths, presence: late)
+        let openVPN = OpenVPNProfiles(profiles: store, credentials: CredentialStore(backend: rig.keychain), presence: late)
+        // Nothing is read, so nothing old can be written later.
+        await #expect(throws: ProfileStoreError.ioFailure(code: EWOULDBLOCK)) { try await store.load() }
         await #expect(throws: OpenVPNProfiles.Failure.busy) { try await openVPN.add(imported("b.example.com"), name: "Other VPN") }
         await #expect(throws: OpenVPNProfiles.Failure.busy) { try await openVPN.replace(id, with: imported("b.example.com", key: "second")) }
-        cleaning.endAlone()
+        rig.presence.endAlone()
+        await store.waitForOtherCopies()
+        try await store.load()
         try await openVPN.replace(id, with: imported("b.example.com", key: "second"))
+    }
+
+    /// Another copy replaces the same import: its keys are stored, its settings
+    /// not yet.
+    @Test func aSecondImportKeepsTheKeysOfTheOneInAnotherCopy() async throws {
+        let rig = try Rig()
+        let (_, openVPN) = try await rig.start()
+        let id = try await openVPN.add(imported("a.example.com"), name: "Work VPN").id
+        let keys = rig.keychain.itemCount
+        var other: OpenVPNPresence? = OpenVPNPresence(paths: rig.paths)
+        #expect(other?.announceForImport() == true)
+        try await openVPN.replace(id, with: imported("b.example.com", key: "second"))
+        // Neither the old keys nor another copy's are taken away now.
+        #expect(rig.keychain.itemCount == keys * 2)
+        other = nil
+        try await openVPN.removeLeftovers()
+        #expect(rig.keychain.itemCount == keys)
+        guard case .complete = try await openVPN.status(of: id) else { Issue.record("not complete"); return }
+    }
+
+    /// macOS keeps the shared lock when it refuses the exclusive one.
+    @Test func aRefusedCleanUpKeepsTheLock() throws {
+        let rig = try Rig()
+        let second = OpenVPNPresence(paths: rig.paths)
+        #expect(rig.presence.announceForImport() && second.announceForImport())
+        #expect(!rig.presence.beginAlone())
+        #expect(!second.beginAlone())
     }
 
     /// A version that does not announce itself puts two deleted profiles back

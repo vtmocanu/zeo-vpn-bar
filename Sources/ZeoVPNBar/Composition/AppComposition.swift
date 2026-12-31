@@ -69,9 +69,9 @@ enum AppComposition {
         let network = NetworkPresence()
         dependencies.isOnline = { network.isPresent }
         dependencies.networkPeriod = { network.period }
-        #if ZEOVPN_OPENVPN
-        dependencies.openVPN = OpenVPNProfiles(profiles: dependencies.profileStore, credentials: dependencies.credentialStore)
-        #endif
+        if let presence = dependencies.profileStore.presence {
+            dependencies.openVPN = OpenVPNProfiles(profiles: dependencies.profileStore, credentials: dependencies.credentialStore, presence: presence)
+        }
         #if ZEOVPN_LIVE_XPC
         dependencies.loginItem = SystemLoginItem()
         #endif
@@ -82,9 +82,15 @@ enum AppComposition {
     static func make(profileStorePaths: ProfileStorePaths) -> AppDependencies {
         let client = try? PrivilegedHelperClient(transport: transport())
         let leaseService: any HelperLeaseService = client ?? UnavailableHelperLeaseService()
+        #if ZEOVPN_OPENVPN
+        let presence: OpenVPNPresence? = OpenVPNPresence(paths: profileStorePaths)
+        #else
+        let presence: OpenVPNPresence? = nil
+        #endif
         let store = ProfileStore(
             paths: profileStorePaths,
-            identityCheck: .separateProcess(executable: Bundle.main.executableURL)
+            identityCheck: .separateProcess(executable: Bundle.main.executableURL),
+            presence: presence
         )
         // One for the whole app, so only one look runs at a time.
         let looker = ServerKeyLooker()

@@ -39,6 +39,8 @@ public struct ProfileListing: Sendable {
 /// before it is considered durable.
 public actor ProfileStore {
     let paths: ProfileStorePaths
+    /// Only in a build that stores OpenVPN profiles.
+    public nonisolated let presence: OpenVPNPresence?
     private let migrators: [ProfileMigrator]
     let writer: AtomicFileWriter
 
@@ -83,9 +85,10 @@ public actor ProfileStore {
     public init(
         paths: ProfileStorePaths,
         migrators: [ProfileMigrator] = [],
-        identityCheck: ClientIdentityCheck = .inProcess
+        identityCheck: ClientIdentityCheck = .inProcess,
+        presence: OpenVPNPresence? = nil
     ) {
-        self.init(paths: paths, migrators: migrators, writer: AtomicFileWriter(), identityValidator: identityCheck.validator)
+        self.init(paths: paths, migrators: migrators, writer: AtomicFileWriter(), identityValidator: identityCheck.validator, presence: presence)
     }
 
     init(
@@ -93,9 +96,11 @@ public actor ProfileStore {
         migrators: [ProfileMigrator],
         writer: AtomicFileWriter,
         identityValidator: any ClientIdentityValidating = SystemClientIdentityValidator(),
-        detailsStorage: ClientIdentityDetailsStorage = ClientIdentityDetailsStorage()
+        detailsStorage: ClientIdentityDetailsStorage = ClientIdentityDetailsStorage(),
+        presence: OpenVPNPresence? = nil
     ) {
         self.paths = paths
+        self.presence = presence
         self.migrators = migrators
         self.writer = writer
         self.identityValidator = identityValidator
@@ -134,10 +139,13 @@ public actor ProfileStore {
     ///
     /// The manifest is loaded independently: a corrupt manifest sets the manifest
     /// into recovery without blocking access to healthy profiles. The local
-    /// preferences are read even when this throws.
+    /// preferences are read even when this throws. While another copy of the app
+    /// removes keys it throws, because what is read then could bring back a
+    /// profile without its keys; see ``waitForOtherCopies()``.
     public func load() throws {
         guard !closed else { throw ProfileStoreError.notLoaded }
         loadLocalPreferences()
+        guard presence?.announce() != .busy else { throw ProfileStoreError.ioFailure(code: EWOULDBLOCK) }
         try loadProfiles()
         loadManifest()
         loaded = true
@@ -982,6 +990,8 @@ public actor ProfileStore {
 
     func requireReady() throws {
         guard recovery == nil else { throw ProfileStoreError.recoveryRequired }
+        // Another copy may have removed keys since the profiles were read.
+        guard presence?.isLost != true else { throw ProfileStoreError.profilesFileChanged }
     }
 
     func requireManifestReady() throws {
