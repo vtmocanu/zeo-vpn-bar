@@ -81,7 +81,7 @@ If you have not approved anything yet:
 ## If something is not as described
 
 - **There is no Review… button.** The VPN is not connected, it asks for no names, or you approved them already. The page shows what you approved. If the page says that the names or DNS servers changed while the VPN reconnected, disconnect the VPN and connect it again; then the button is there.
-- **You approved, and the names do not work.** Disconnect the VPN and connect it again. If that does not help, look at **Names resolved by this VPN** on its page: it says what was left out and why.
+- **You approved, and the names do not work.** Look at the VPN's page first: under **Names and DNS servers** it says what to do, and **Names resolved by this VPN** says what was left out and why. If the page says nothing about it, disconnect the VPN and connect it again.
 - **Zeo asks again although the names are the same.** The VPN probably used a server or key that you have not approved yet, or its list became shorter. Look for "New" in the list. If nothing is marked, the window says that all of it is in earlier approvals of yours, and you can approve it once more.
 - **You see "Your Mac account has no password".** macOS cannot confirm that it is you without one. Set one in System Settings, then try again.
 - **You used your own DNS setup for these names until now.** See [Replacing your own DNS setup](replacing-other-dns.md).
