@@ -33,6 +33,10 @@ once whether to trust it. A key is never trusted without that approval. In
 every other case obtain the pins through a trusted channel. A public CA
 certificate does not override a wrong pin.
 
+GlobalProtect sends the VPN's data through HTTPS only, not through ESP. A
+broken connection then reconnects more reliably, but it can be slower; that
+was not measured. There is no setting for it.
+
 Endpoints are ordered candidates. The engine tries the next candidate only
 after a transport failure before a certificate decision; pin rejection,
 authentication rejection and unsupported forms are terminal for that attempt.

@@ -68,7 +68,7 @@ extension AppModel {
     nonisolated static let noRoute = "With its present settings this VPN gets no route at its next connection, so nothing would go through it. Add one under Routes and DNS in its settings."
 
     /// From the saved profile, so it speaks of the next connection: a running
-    /// one keeps what it was connected with. Nil in a build that applies no routes.
+    /// one keeps what it was connected with.
     nonisolated static func noRouteWarning(for profile: VPNProfile) -> String? {
         profile.backend == .openConnect && RouteOverlap.leavesNoRoute(profile.networkPolicyExtension) ? noRoute : nil
     }

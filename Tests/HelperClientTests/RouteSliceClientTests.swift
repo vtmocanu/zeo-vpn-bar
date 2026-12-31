@@ -37,11 +37,17 @@ private final class AnsweringTransport: PrivilegedIPCTransport, @unchecked Senda
             body = .success(PayloadEncoders.engineStatusResultPayload(try EngineStatusResult(
                 engineState: .exited, interfaceName: nil, metadata: nil, exitReason: .networkApplyFailed, diagnostics: []),
                 routeSlice: PrivilegedIPCWireContract.isRouteSlice(selected)))
+        case .health:
+            body = .success(PayloadEncoders.healthResultPayload(try activeHealth()))
         default: throw CancellationError()
         }
         return WireEnvelopeCodec.encodeResponseFrame(requestID: requestID, protocolVersion: operation == .negotiate ? 0 : selected,
                                                      operation: operation, body: body)
     }
+}
+
+private func activeHealth() throws -> HealthResult {
+    try HealthResult(mode: .active, buildVersion: #require(HelperBuildVersion(rawValue: "0.0.1")), activeLeaseCount: 0)
 }
 
 private func startRequest() throws -> EngineStartRequest {
@@ -87,5 +93,24 @@ struct RouteSliceClientTests {
             try await client.startEngine(startRequest())
         }
         #expect(transport.operations == [.negotiate])
+    }
+
+    @Test("a helper that cannot start VPNs is incompatible, not ready", arguments: [UInt16(1), 2])
+    func olderHelperIsNotReady(selected: UInt16) async throws {
+        let transport = AnsweringTransport(selected: selected)
+        let client = try PrivilegedHelperClient(transport: transport)
+        await #expect(throws: PrivilegedHelperClientError.protocolError(.init(code: .noCommonProtocolVersion, retryable: false))) {
+            _ = try await client.healthForStarting()
+        }
+        #expect(transport.operations == [.negotiate])
+    }
+
+    @Test("a helper that can start VPNs reports its health")
+    func currentHelperIsReady() async throws {
+        let transport = AnsweringTransport(selected: PrivilegedIPCWireContract.routeSliceProtocolVersion)
+        let client = try PrivilegedHelperClient(transport: transport)
+        let expected = try activeHealth()
+        #expect(try await client.healthForStarting() == expected)
+        #expect(transport.operations == [.negotiate, .health])
     }
 }

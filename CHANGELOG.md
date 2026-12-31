@@ -6,6 +6,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Added
 
+- GlobalProtect VPNs send their data through HTTPS only, without the faster ESP way, because a broken connection then reconnects more reliably. This can be slower; it was not measured. See [Configuration](docs/configuration.md).
 - The popover and a VPN's page say when the VPN has routes for 5% or more of all public IPv4 addresses. See [Usage](docs/usage.md).
 - Two switches in the Routes and DNS tab, so that a VPN uses only your own routes, or only your own names, and not what it reports. An earlier version of the app cannot read a profile with one of them off. See [Usage](docs/usage.md).
 - Checks of a VPN, sent only through its tunnel. You add them in the profile's editor; they run after the VPN connects and on their schedule, show on the profile's page and on the Checks page, and are skipped while the VPN is down. See [Checks](docs/usage.md#checks).

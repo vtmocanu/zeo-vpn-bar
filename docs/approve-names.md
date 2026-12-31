@@ -32,6 +32,8 @@ You can hardly tell from looking at them whether DNS servers and keys are right.
 - **This VPN only,** with the VPN servers and keys in the list. A key is how Zeo recognizes the right server.
 - **Until you take it back.** There is no end date, and you do not have to approve again at each connection.
 
+For a short moment while a VPN connects or drops, one of its names can still go to your normal DNS server. That server then sees the name you looked up.
+
 It does not cover any other name. Those are still looked up the way they were before. It also does not decide which traffic goes through the VPN; that is the job of the VPN's routes.
 
 ## When Zeo asks again, and what "New" means

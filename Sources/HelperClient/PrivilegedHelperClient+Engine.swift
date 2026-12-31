@@ -9,14 +9,26 @@ import VPNCore
 /// on a session negotiated below the operation's protocol version it throws
 /// `unknownOperation`, as the helper would answer; either way nothing is sent.
 extension PrivilegedHelperClient {
-    public func startEngine(_ request: consuming EngineStartRequest) async throws -> EngineStartResult {
-        try requireVersion(for: .engineStart)
-        // A route-slice app never falls back to an ordinary connection: an
-        // older or unflagged helper negotiated below the slice version gets
-        // no start, and so no credentials.
+    /// Negotiates and reads the health of a helper that can start VPNs. An
+    /// older helper answers, but on a version without routes: to call it ready
+    /// would offer a Connect that it can only refuse.
+    public func healthForStarting() async throws -> HealthResult {
+        try await negotiate()
+        try requireStartVersion()
+        return try await health()
+    }
+
+    /// The app never falls back to a connection without routes: a helper that
+    /// agreed on a lower version gets no start, and so no credentials.
+    private func requireStartVersion() throws {
         guard PrivilegedIPCWireContract.isRouteSlice(selectedProtocolVersion) else {
             throw PrivilegedHelperClientError.protocolError(CodecErrorCatalog.payload(for: .noCommonProtocolVersion))
         }
+    }
+
+    public func startEngine(_ request: consuming EngineStartRequest) async throws -> EngineStartResult {
+        try requireVersion(for: .engineStart)
+        try requireStartVersion()
         let requestID = RequestID()
         let frame = try Self.encoded {
             try WireEnvelopeCodec.encodeEngineStartRequest(

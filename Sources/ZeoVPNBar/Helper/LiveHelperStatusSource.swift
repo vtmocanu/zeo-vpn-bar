@@ -34,12 +34,11 @@ struct LiveHelperStatusSource: HelperStatusSource {
     }
 
     /// Registration being enabled is not enough: privileged actions need a
-    /// successful negotiate and health reply.
+    /// successful health reply on a version that can start VPNs.
     private func probe() async -> HelperProbeOutcome {
         guard let client else { return .unreachableOrUntrusted }
         do {
-            try await client.negotiate()
-            let health = try await client.health()
+            let health = try await client.healthForStarting()
             return .healthy(mode: health.mode, activeLeaseCount: health.activeLeaseCount)
         } catch let error as PrivilegedHelperClientError {
             switch error {
