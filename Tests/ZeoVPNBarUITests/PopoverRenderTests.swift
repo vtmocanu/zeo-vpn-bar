@@ -73,6 +73,8 @@ struct PopoverRenderTests {
             T.row(.failed(.userCancelled), .connect, name: "Cancelled"),
             T.row(.failed(.authenticationRejected), .connect, name: "Failed"),
             T.row(.disconnected, .unavailable(.helperNotReady), name: "Unavailable"),
+            T.row(.cleanupPending(T.lease), .unavailable(.ownCleanupOpen), name: "Work VPN"),
+            T.row(.disconnected, .unavailable(.waitsForCleanup(["Work VPN"])), name: "Waits"),
         ]
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             try Self.write(Self.popover(.rows(mock), rows: mock), "popover", appearance)

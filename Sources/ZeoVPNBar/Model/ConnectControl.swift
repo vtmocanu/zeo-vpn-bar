@@ -6,6 +6,10 @@ import VPNRuntime
 enum ConnectUnavailableReason: Equatable, Sendable {
     case storeUnavailable
     case helperNotReady
+    /// The helper is paused, probably for this VPN's own open cleanup.
+    case ownCleanupOpen
+    /// The same, for the open cleanup of the VPNs with these names.
+    case waitsForCleanup([String])
     case cleanupRecordsNeedRecovery
     case deletionPending
     case busy
@@ -18,6 +22,8 @@ enum ConnectUnavailableReason: Equatable, Sendable {
         switch self {
         case .storeUnavailable: return "Connecting waits until profile storage is recovered."
         case .helperNotReady: return "Connecting needs the privileged helper."
+        case .ownCleanupOpen: return CleanupHold.own
+        case .waitsForCleanup(let names): return CleanupHold.text(names)
         case .cleanupRecordsNeedRecovery: return "Connecting waits until the cleanup records are recovered."
         case .deletionPending: return "This profile is being deleted."
         case .busy: return "Disconnecting…"
@@ -86,7 +92,10 @@ extension AppModel {
         case .unavailable?: return .unavailable(.settingsUnavailable)
         case nil: return .unavailable(.checkingSettings)
         }
-        if !helperStatus.allowsPrivilegedActions { return .unavailable(.helperNotReady) }
+        if !helperStatus.allowsPrivilegedActions {
+            guard let hold = cleanupHold else { return .unavailable(.helperNotReady) }
+            return .unavailable(hold.ids.contains(profile.id) ? .ownCleanupOpen : .waitsForCleanup(hold.names))
+        }
         return .connect
     }
 

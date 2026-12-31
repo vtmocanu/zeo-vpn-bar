@@ -5,7 +5,8 @@ extension HelperPageDisplay {
     init(model: AppModel) {
         self.init(
             status: model.helperStatus, blockingRemoval: model.profilesBlockingHelperRemoval(),
-            leaseRecords: model.helperRemovalIncompleteNames() ?? [], message: model.helperMessage?.text
+            leaseRecords: model.helperRemovalIncompleteNames() ?? [], message: model.helperMessage?.text,
+            hold: model.cleanupHold
         )
     }
 }
