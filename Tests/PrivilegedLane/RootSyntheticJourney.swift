@@ -179,7 +179,8 @@ func rootSyntheticJourney(
         let setup = AuthAgentSetup(directory: files.desktopPath, runner: runner.path,
             arm64Hash: arm.hex, x86Hash: x86.hex, host: ready.host, port: ready.port,
             pin: ready.pin, identityFile: ready.identityFile, certificateMode: certificateMode,
-            statusSampling: routes?.statusSampling == true ? true : nil, longHold: routes?.longHold == true ? true : nil)
+            statusSampling: routes?.statusSampling == true ? true : nil, longHold: routes?.longHold == true ? true : nil,
+            approveOnSignal: routes?.approval == nil ? nil : true)
         let observeReply: @Sendable (Data) throws -> Void
         if let hook = routes?.observeReply { observeReply = hook } else { observeReply = { _ in } }
         let reader = RootAgentRelay(descriptor: agentFD, router: HelperServiceFactory.makeRouter(sharing: helper, clientUID: invoking.uid),
@@ -256,6 +257,7 @@ func rootSyntheticJourney(
         }
         try KernelInterfaceSnapshot.read(interfaceNames[0]).requireHostAddresses(
             routes?.hostAddresses ?? [IPAddressLiteral(rawValue: "192.0.2.10")!], mtu: 1400)
+        routes?.approval?.send = { try agent.requestApproval() }
         try routes?.afterUp(interfaceNames[0], files.path, launch.pid, launch.uid)
         if certificate {
             guard let file = launch.identityFile, file.uid == launch.uid, file.gid == launch.uid,

@@ -310,6 +310,17 @@ must reach the gateway, with the same process, tunnel and routes. It does not
 show that a real gateway still accepts the first sign-in, how the app decides
 that a VPN is frozen, or that data comes back.
 
+### Names while connected lane case (not yet run)
+
+`Scripts/print-privileged-lane-command.sh --route-slice-cases names-while-connected`
+runs one case alone (PRD #4). A VPN connects without an approval for its DNS,
+so nothing is in place. Then the agent gives the user's yes, as the app does.
+The names must come into place on the same connection: the same process,
+tunnel and route, the resolver entry, the guard and the host routes of the
+server and its neighbour. After the disconnect nothing of it remains. The
+case measures the time from the yes. It reads the system's state and does not
+show that a program's lookup was answered.
+
 ### Left-out routes lane case (not yet run)
 
 `Scripts/print-privileged-lane-command.sh --route-slice-cases network-leave-out`

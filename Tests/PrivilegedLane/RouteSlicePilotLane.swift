@@ -485,6 +485,47 @@ func rootRouteSlicePilotApproval() throws -> RootRouteSliceJourney {
     }
 }
 
+/// `names-while-connected`: connected without an approval, with DNS held and
+/// nothing in place. Then the agent gives the user's yes as the app does, and
+/// the names must come into place on the same connection: the same process,
+/// tunnel and include, the one key, the guard and both host routes. The time
+/// from the yes is measured. A disconnect leaves nothing.
+///
+/// It shows the system's own state, not that a program's lookup was answered.
+func rootRouteSliceNamesWhileConnected() throws -> RootRouteSliceJourney {
+    let name = "names-while-connected"
+    let baseline = try RootPilotBaseline(), recorder = RouteSliceStatusRecorder(), approval = RootAgentApproval()
+    var journey = pilotJourney(name, "approved-names-in-place-on-the-same-connection-and-nothing-left-after-it",
+                               approved: false, baseline: baseline, recorder: recorder) { _, interface, root, pid, uid in
+        guard let held = recorder.report(for: interface, until: .now.advanced(by: .seconds(30)), where: { $0.dnsProposal != nil }),
+              held.dns == .publicationHeld, held.dnsHold == .notApproved, let proposal = held.dnsProposal else {
+            report("dns-step", "observed", recorder.diagnosis(for: interface))
+            throw rootDNSFailure(.proposal)
+        }
+        let rows = try RootRouteSliceEvidence.routes(), index = if_nametoindex(interface)
+        guard try baseline.evidence.helperKeys().isEmpty, RootPilotEvidence.hostRows(rows).isEmpty,
+              !rows.contains(where: { $0.prefix == RootDNSEvidence.guardPrefix }) else { throw rootDNSFailure(.publication) }
+        try RootDNSEvidence.requireTunnelRoute(interface)
+        guard index != 0, let before = POSIXEngineProcesses().inspect(pid), before.realUID == uid, let send = approval.send else {
+            throw rootDNSFailure(.tunnelLost)
+        }
+
+        let start = ContinuousClock.now
+        try send()
+        let (_, tunnel) = try baseline.requireConfigured(recorder, root: root, interface: interface, pid: pid, uid: uid)
+        report(name + "-timing", "measured", "configured-within-ms-\(RouteSliceStatusRecorder.milliseconds(start.duration(to: .now)))")
+        guard tunnel == index, POSIXEngineProcesses().inspect(pid)?.identity == before.identity else { throw rootDNSFailure(.tunnelLost) }
+        guard recorder.report(for: interface, until: .now.advanced(by: .seconds(5)), where: {
+            $0.dnsLastStart == .init(digest: proposal, end: .configured) && $0.dnsProposal == nil && $0.dnsHold == nil && $0.dns == .configured
+        }) != nil else {
+            report("dns-step", "observed", recorder.diagnosis(for: interface))
+            throw rootDNSFailure(.wrongReason)
+        }
+    }
+    journey.approval = approval
+    return journey
+}
+
 /// `dns-pilot-route-loss`: configured with the guard and both host routes;
 /// then the lane removes only the partner's host route, after re-reading it.
 /// From there the partner is blocked by the guard until the helper notices,

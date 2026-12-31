@@ -2508,7 +2508,8 @@ struct RouteSliceNamesWhileConnectedTests {
         let after = try #require(rig.status(lease)?.network)
         #expect(after.dnsLastStart == .init(digest: digest, end: .configured) && after.dnsStarting == nil)
         #expect(after.dns == .configured && after.dnsHold == nil && after.dnsProposal == nil)
-        #expect(after.installedRouteCount == routes.map { $0 + 1 } && adds(rig) == 1 && rig.outsideWrites.value == 0)
+        // The host routes of the server and of its neighbour.
+        #expect(after.installedRouteCount == routes.map { $0 + 2 } && adds(rig) == 1 && rig.outsideWrites.value == 0)
         _ = rig.fixture.stop(lease, profileA, attempt(1))
         #expect(await eventually { rig.status(lease)?.engineState == .exited })
         #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
@@ -2752,7 +2753,7 @@ struct RouteSliceNamesWhileConnectedTests {
         let after = try #require(rig.status(lease))
         #expect(after.engineState == .up && after.network?.failure == nil)
         if isBack {
-            #expect(after.network?.dnsLastStart?.end == .configured && after.network?.installedRouteCount == 3 && adds(rig) == 1)
+            #expect(after.network?.dnsLastStart?.end == .configured && after.network?.installedRouteCount == 4 && adds(rig) == 1)
         } else {
             guard case .held = after.network?.dnsLastStart?.end else { Issue.record("not held: \(String(describing: after.network?.dnsLastStart))"); return }
             #expect(isClean(rig) && adds(rig) == 0 && rig.serverHostAdds == 0 && after.network?.installedRouteCount == 1)
