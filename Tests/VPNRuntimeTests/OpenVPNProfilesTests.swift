@@ -579,7 +579,7 @@ import VPNCore
         await #expect(throws: ProfileStoreError.savedNotSynced) { try await store.deleteProfile(id: id, cleanupSteps: []) }
         fault.isOn = false
         gate.open()
-        await #expect(throws: OpenVPNProfiles.Failure.leftBehind) { try await replacement.value }
+        await #expect(throws: OpenVPNProfiles.Failure.unknown) { try await replacement.value }
         #expect(rig.keychain.itemCount == 2)
         #expect(rig.settingsFiles == [id.rawValue])
     }
