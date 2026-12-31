@@ -30,11 +30,39 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
     private var _stops = 0
     private var _status: EngineStatusResult?
     private var _failure: HelperFailure?
+    private var _approvals: [DNSProposalDigest] = []
+    private var holdsNextStatus = false
+    private var heldStatus: CheckedContinuation<Void, Never>?
 
     var starts: [Start] { lock.withLock { _starts } }
     var stops: Int { lock.withLock { _stops } }
     func say(_ status: EngineStatusResult) { lock.withLock { _status = status } }
     func refuse(_ failure: HelperFailure) { lock.withLock { _failure = failure } }
+
+    /// The proposals that a yes came for.
+    var approvals: [DNSProposalDigest] { lock.withLock { _approvals } }
+    /// The next status keeps what it says at the time of the question until
+    /// it is let go.
+    var isHoldingStatus: Bool { lock.withLock { heldStatus != nil } }
+    func holdNextStatus() { lock.withLock { holdsNextStatus = true } }
+    func releaseStatus() {
+        let held = lock.withLock {
+            holdsNextStatus = false
+            defer { heldStatus = nil }
+            return heldStatus
+        }
+        held?.resume()
+    }
+
+    /// Lets the held status go and holds the one after it.
+    func holdTheOneAfter() {
+        let held = lock.withLock {
+            holdsNextStatus = true
+            defer { heldStatus = nil }
+            return heldStatus
+        }
+        held?.resume()
+    }
 
     deinit { for start in _starts { close(start.channel) } }
 
@@ -47,7 +75,7 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
             attempt: request.attemptID, server: request.server, transport: request.transport, address: request.gatewayAddress, trust: request.trustDigest,
             policy: try? NetworkPolicy(
                 excludedRoutes: request.excludedRoutes, includedRoutes: request.includedRoutes, extraDomains: request.extraDomains,
-                dnsServers: request.dnsServers),
+                dnsServers: request.dnsServers, usesGatewayRoutes: request.usesGatewayRoutes, usesGatewayNames: request.usesGatewayNames),
             gateways: request.gateways, channel: dup(channel.fileDescriptor))
         let failure = lock.withLock {
             _starts.append(start)
@@ -58,7 +86,18 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
     }
 
     func engineStatus(_ request: consuming EngineStatusRequest) async -> EngineCallOutcome<EngineStatusResult> {
-        .success(lock.withLock { _stops > 0 ? Self.status(.exited) : _status ?? Self.status(.starting) })
+        let (status, isHeld) = lock.withLock {
+            defer { holdsNextStatus = false }
+            return (_stops > 0 ? Self.status(.exited) : _status ?? Self.status(.starting), holdsNextStatus)
+        }
+        if isHeld { await withCheckedContinuation { held in lock.withLock { heldStatus = held } } }
+        return .success(status)
+    }
+
+    func dnsApprove(_ request: consuming DNSApproveRequest) async -> EngineCallOutcome<DNSApproveResult> {
+        let digest = request.digest
+        lock.withLock { _approvals.append(digest) }
+        return .success(.starting)
     }
 
     func engineStop(_ request: consuming EngineStopRequest) async -> EngineCallOutcome<EngineStopResult> {
@@ -68,12 +107,12 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
 
     static func status(
         _ state: EngineState, reason: EngineExitReason? = nil, metadata: EngineNetworkMetadata? = nil, note: OpenVPNNote? = nil,
-        cleanupComplete: Bool = false, appended: UInt64? = nil
+        cleanupComplete: Bool = false, appended: UInt64? = nil, network: EngineNetworkReport? = nil
     ) -> EngineStatusResult {
         try! EngineStatusResult(
             engineState: state, interfaceName: metadata == nil ? nil : TunnelInterfaceName(rawValue: "utun256"), metadata: metadata,
             exitReason: reason, diagnostics: note.flatMap { EngineDiagnosticLine(rawValue: $0.rawValue) }.map { [$0] } ?? [],
-            diagnosticsAppended: appended, cleanupComplete: cleanupComplete)
+            diagnosticsAppended: appended, network: network, cleanupComplete: cleanupComplete)
     }
 }
 
@@ -249,6 +288,45 @@ struct OpenVPNSessionTests {
         await world.finish()
     }
 
+    #if ZEOVPN_ROUTE_SLICE
+    /// Held as the runtime holds it: a method that only looks like the
+    /// protocol's would leave the yes to the default, which sends nothing.
+    @Test func aYesReachesTheHelperAndOnlyALaterStatusCountsAsNewer() async throws {
+        let world = try await World()
+        async let started: Void = world.start()
+        #expect(await eventually { world.helper.starts.count == 1 })
+        _ = try OpenVPNChannel.receiveStart(from: world.greet(), until: .now + .seconds(20))
+        await started
+        let report = try EngineNetworkReport(
+            installedRouteCount: 2, protectionRouteCount: 1, reusedHostRouteCount: 0, retainedProtectionCount: 1, skipped: [], skippedOverflow: 0,
+            dnsServersNotApplied: 1, dnsDomainsNotApplied: 0, failure: nil)
+        world.helper.say(TestHelper.status(.up, metadata: try metadata(), network: report))
+        #expect(await eventually { world.heard.kinds.contains { if case .tunnelUp = $0 { true } else { false } } })
+        let session: any EngineSession = world.session, one = NamesAnswerID(), two = NamesAnswerID()
+        let digest = try #require(DNSProposalDigest(rawValue: String(repeating: "a", count: 64)))
+        func isStarting(_ outcome: EngineCallOutcome<DNSApproveResult>) -> Bool { if case .success(.starting) = outcome { true } else { false } }
+        world.helper.holdNextStatus()
+        #expect(await eventually { world.helper.isHoldingStatus })
+        #expect(isStarting(await session.approveNames(digest, answer: one)))
+        #expect(world.helper.approvals == [digest])
+        // The held one was asked for before the first yes, the next one between the two.
+        world.helper.holdTheOneAfter()
+        #expect(await eventually { world.helper.isHoldingStatus })
+        #expect(!world.heard.kinds.contains(.namesAnswerReported(one)))
+        #expect(isStarting(await session.approveNames(digest, answer: two)))
+        world.helper.holdTheOneAfter()
+        #expect(await eventually { world.helper.isHoldingStatus && world.heard.kinds.contains(.namesAnswerReported(one)) })
+        #expect(!world.heard.kinds.contains(.namesAnswerReported(two)))
+        world.helper.releaseStatus()
+        // The report itself is the same one all the time.
+        #expect(await eventually { world.heard.kinds.contains(.namesAnswerReported(two)) })
+        #expect(world.heard.kinds.filter { $0 == .namesAnswerReported(one) }.count == 1)
+        #expect(world.heard.kinds.filter { $0 == .networkReported(report) }.count == 1)
+        await world.finish()
+        #expect(world.helper.approvals == [digest, digest])
+    }
+    #endif
+
     private static let cookie = "CRV1:R,E:c3RhdGU=:dXNlci5h:Which colour?"
 
     private static func text(_ secret: borrowing SecretBytes?) -> String {
@@ -353,7 +431,8 @@ struct OpenVPNSessionTests {
     @Test func theUsersRoutesNamesAndServersGoAlong() async throws {
         let policy = try NetworkPolicy(
             excludedRoutes: [#require(IPPrefix(rawValue: "192.0.2.0/24"))], includedRoutes: [#require(IPPrefix(rawValue: "198.51.100.0/24"))],
-            extraDomains: [#require(DNSDomain(rawValue: "a.example"))], dnsServers: [#require(IPAddressLiteral(rawValue: "198.51.100.53"))])
+            extraDomains: [#require(DNSDomain(rawValue: "a.example"))], dnsServers: [#require(IPAddressLiteral(rawValue: "198.51.100.53"))],
+            usesGatewayRoutes: false)
         let world = try await World(policy: policy)
         world.helper.say(TestHelper.status(.exited, reason: .gatewayUnreachable, note: .noAnswer, cleanupComplete: true))
         async let started: Void = world.start()
