@@ -1229,7 +1229,7 @@ final class EngineSupervisor: @unchecked Sendable {
                   let tunnels = helperTunnels(table, ownIndex: lease.tunnelIndex, ownUnit: engine.currentReservation?.interfaceUnit ?? -1,
                                               ledger: ledger) else { return }
             let facts = NetworkOwnership.ReleaseFacts(ledger: ledger, routes: routes, snapshot: snapshot, repointsEnabled: network.repointsEnabled)
-            let followed = table.follow(facts: facts, helperTunnels: tunnels)
+            let followed = table.follow(facts: facts, helperTunnels: tunnels, observer: engine.leaseID)
             if let holder = followed.unresolvedHolder { ledger.markCleanupPending(leaseID: holder.leaseID, attemptID: holder.attemptID) }
             guard !followed.unproven.isEmpty else { return }
             let affected = lock.withLock { engines.values.filter { followed.unproven.contains($0.leaseID) } }

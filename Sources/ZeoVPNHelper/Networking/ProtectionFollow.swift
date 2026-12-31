@@ -7,7 +7,8 @@ struct ProtectionFollow: Equatable, Sendable {
     var settled = 0
     /// Its record has a write whose result is not known.
     var unresolvedHolder: NetworkOwnership.Attempt?
-    /// The leases that need the protection of that write.
+    /// The leases that must end: they need the protection of that write, or
+    /// their route has a protected address in the tunnel.
     var unproven: Set<LeaseID> = []
 }
 
@@ -24,11 +25,49 @@ extension NetworkOwnership.Table {
     /// kind under a standing record is not made: that is not proven in place
     /// (`Repoint.executable`), and a delete first would leave the key empty.
     ///
-    /// Between the network's change and this look the address of an empty key
-    /// may be routed into a tunnel. Only the look's interval bounds that.
     /// The first write that is not proven stops the look.
-    mutating func follow(facts: NetworkOwnership.ReleaseFacts, helperTunnels: Set<UInt32>) -> ProtectionFollow {
+    ///
+    /// Whatever was written or not, the kernel's own choice counts at the
+    /// end: an address that it routes into a tunnel at two looks of
+    /// `observer`, while the Mac has another way to it, ends the leases that
+    /// cover it. Without any other way nothing of the VPN gets out either,
+    /// and the look waits for one.
+    mutating func follow(facts: NetworkOwnership.ReleaseFacts, helperTunnels: Set<UInt32>, observer: LeaseID) -> ProtectionFollow {
+        var result = settleProtections(facts: facts, helperTunnels: helperTunnels)
+        if result.unproven.isEmpty { result.unproven = exposedLeases(facts: facts, helperTunnels: helperTunnels, observer: observer) }
+        return result
+    }
+
+    private mutating func exposedLeases(facts: NetworkOwnership.ReleaseFacts, helperTunnels: Set<UInt32>, observer: LeaseID) -> Set<LeaseID> {
+        let before = exposed, gateways = live, leaseIDs = Set(live.map(\.leaseID))
+        exposed = [:]
+        var ending: Set<LeaseID> = []
+        for address in Set(gateways.map(\.gatewayAddress) + (facts.snapshot.systemResolvers() ?? [])) {
+            let covering = view.tunnelRoutes.filter { $0.route.prefix.contains(address) }
+            guard !covering.isEmpty, let host = IPPrefix(rawValue: "\(address.rawValue)/\(address.bitWidth)") else { continue }
+            let owners = gateways.filter { $0.gatewayAddress == address }.map(\.leaseID)
+            do {
+                guard let selected = try facts.routes.get(host, scope: nil), helperTunnels.contains(selected.interfaceIndex) else { continue }
+                // A VPN's own DNS server that the Mac asks too: its host
+                // route into the tunnel is meant.
+                if owners.isEmpty, selected.prefix == host, !view.protections.contains(where: { $0.record.destination == host.rawValue }) { continue }
+                // Read after the kernel's answer; unreadable counts as a way.
+                if let rows = try? facts.routes.routes(of: address.family),
+                   !rows.contains(where: { !$0.isScoped && $0.isUp && !helperTunnels.contains($0.interfaceIndex) && $0.prefix.contains(address) }) { continue }
+            } catch {}
+            if let first = before[address], first == observer {
+                ending.formUnion(covering.map(\.owner) + owners)
+            }
+            // Of a lease that has left, no second look comes.
+            exposed[address] = before[address].flatMap { leaseIDs.contains($0) ? $0 : nil } ?? observer
+        }
+        return ending
+    }
+
+    private mutating func settleProtections(facts: NetworkOwnership.ReleaseFacts, helperTunnels: Set<UInt32>) -> ProtectionFollow {
         var result = ProtectionFollow()
+        /// Every protection that is needed stands, so an old one may go.
+        var isComplete = true
         guard !view.tunnelRoutes.isEmpty, let resolvers = facts.snapshot.systemResolvers() else { return result }
         // Usually no VPN's route covers a server, and there is nothing to read.
         let targets = live.map(\.gatewayAddress) + resolvers
@@ -46,7 +85,7 @@ extension NetworkOwnership.Table {
         func proceed(_ outcome: NetworkOwnership.Placement, holder: NetworkOwnership.Attempt, references: [LeaseID]) -> Bool {
             switch outcome {
             case .placed: result.settled += 1
-            case .nothingWritten: break
+            case .nothingWritten: isComplete = false
             case .unresolved:
                 result.unresolvedHolder = holder
                 result.unproven = Set(references).union([holder.leaseID])
@@ -55,15 +94,16 @@ extension NetworkOwnership.Table {
             return true
         }
 
+        isComplete = plan.pending.isEmpty
         // A record without a next hop to choose stays as it is.
         let undecided = Set(plan.pending.map(\.retained.record.key))
         for kept in plan.retained where !undecided.contains(kept.record.key) {
-            guard let attempt = attempt(of: kept.holder), let request = kept.record.request else { continue }
+            guard let attempt = attempt(of: kept.holder), let request = kept.record.request else { isComplete = false; continue }
             let holder = NetworkOwnership.Attempt(leaseID: kept.holder, attemptID: attempt)
             let repoint = plan.repoints.first { $0.current == kept.record }
             let target: LeaseJournalSnapshot.ProtectionRoute, outcome: NetworkOwnership.Placement
             switch ProtectionRouteMatcher.observe(request, in: rows) {
-            case .foreign: continue
+            case .foreign: isComplete = false; continue
             case .matching:
                 guard let repoint, facts.repointsEnabled, repoint.executable else { continue }
                 target = repoint.applied
@@ -78,7 +118,7 @@ extension NetworkOwnership.Table {
             }
         }
         for planned in plan.installs {
-            guard let attempt = attempt(of: planned.holder) else { continue }
+            guard let attempt = attempt(of: planned.holder) else { isComplete = false; continue }
             let holder = NetworkOwnership.Attempt(leaseID: planned.holder, attemptID: attempt)
             let outcome = NetworkOwnership.place(planned.record.settled(.applied), instead: nil, holder: holder, facts: facts)
             guard proceed(outcome, holder: holder, references: planned.references) else { return result }
@@ -87,7 +127,7 @@ extension NetworkOwnership.Table {
         // Only what protected a resolver goes: a VPN's own server keeps its
         // route until its release. An empty list is a network in between.
         let gateways = Set(live.map { "\($0.gatewayAddress.rawValue)/\($0.gatewayAddress.bitWidth)" })
-        for deletion in resolvers.isEmpty ? [] : plan.deletions where !gateways.contains(deletion.record.destination) {
+        for deletion in resolvers.isEmpty || !isComplete ? [] : plan.deletions where !gateways.contains(deletion.record.destination) {
             guard let attempt = attempt(of: deletion.holder) else { continue }
             let holder = NetworkOwnership.Attempt(leaseID: deletion.holder, attemptID: attempt)
             let all = facts.ledger.protectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID)
@@ -136,7 +176,8 @@ extension NetworkOwnership {
     /// Adds `target` (as `applied`) at an empty key, in place of `current`'s
     /// record or as a new one. Unlike `install`, an add that is proven to
     /// have left the key empty takes the intent back: the network may not
-    /// carry the route yet.
+    /// carry the route yet. After a failed add a matching row proves no
+    /// owner, somebody else may have written the same one.
     static func place(_ target: LeaseJournalSnapshot.ProtectionRoute, instead current: LeaseJournalSnapshot.ProtectionRoute?,
                       holder: Attempt, facts: ReleaseFacts) -> Placement {
         func write(_ routes: [LeaseJournalSnapshot.ProtectionRoute]) -> Bool {
@@ -158,14 +199,15 @@ extension NetworkOwnership {
         guard write(committed) else {
             return facts.ledger.protectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID) == before ? .nothingWritten : .unresolved
         }
-        do { try facts.routes.add(request) } catch RouteTableError.exists {
+        var isAdded = false
+        do { try facts.routes.add(request); isAdded = true } catch RouteTableError.exists {
             // Somebody else's row came first; the kernel wrote nothing.
             return write(before) ? .nothingWritten : .unresolved
         } catch {}
-        // Judged by the read, not by the reply, which can be lost.
         guard let rows = try? facts.routes.routes(of: request.prefix.address.family) else { return .unresolved }
         switch ProtectionRouteMatcher.observe(request, in: rows) {
         case .matching:
+            guard isAdded else { return .unresolved }
             committed[index] = target
             return write(committed) ? .placed : .unresolved
         case .absent: return write(before) ? .nothingWritten : .unresolved
