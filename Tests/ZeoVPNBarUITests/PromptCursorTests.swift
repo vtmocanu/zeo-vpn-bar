@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+@testable import ProfileStore
 import SwiftUI
 import Testing
 import VPNCore
