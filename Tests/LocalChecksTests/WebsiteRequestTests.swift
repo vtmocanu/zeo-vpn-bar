@@ -226,7 +226,10 @@ struct WebsiteRequestTests {
         let silent = try LocalServer(then: .wait), clock = ManualClock()
         let check = try CheckDefinition(kind: .website(WebsiteAddress("http://192.0.2.1:\(silent.port)"), expect: .successOrRedirect), timeout: .three)
         async let result = CheckRun.result(of: check, transport: RealRequest(), clock: clock)
-        while silent.received.isEmpty || clock.pendingSleepers == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        // The server's own wait for a request ends after 10 seconds, so this one is longer.
+        let latest = ContinuousClock.now + .seconds(15)
+        while silent.happened.isEmpty || clock.pendingSleepers == 0, ContinuousClock.now < latest { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(silent.happened == [.request] && clock.pendingSleepers > 0)
         clock.advance(by: .seconds(3))
         #expect(await result.observation == .timedOut)
         #expect(await result.verdict == .failed)
