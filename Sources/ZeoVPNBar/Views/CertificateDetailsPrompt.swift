@@ -28,7 +28,8 @@ struct CertificateDetailsPrompt: View {
                     }
                     .accessibilityLabel(Text("Cancel showing details"))
                 }
-                .onAppear { focused = true }
+                // One turn later, as in a sign-in question.
+                .onAppear { Task { @MainActor in focused = true } }
             } else if editor.certificateCard.offersDetails {
                 Button("Show details") { editor.requestCertificateDetails() }
             }

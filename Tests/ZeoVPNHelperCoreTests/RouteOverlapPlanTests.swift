@@ -139,7 +139,7 @@ struct RouteOverlapPlanTests {
             helperTunnelInterfaces: [lease.tunnel], remainingRouteCapacity: 10))
         #expect(dnsPlan.servers == servers.map(F.address))
         let guards = ResolverGuardPlan.make(servers: dnsPlan.servers, loopbackIndex: 1, facts: .init(
-            declaredUnused: Set(declared.map(F.address)), localNetworks: [], localAddresses: [], gateway: metadata.gatewayAddress,
+            declaredUnused: Set(declared.map(F.address)), localNetworks: [], attachedSubnets: [], localAddresses: [], gateway: metadata.gatewayAddress,
             systemResolvers: [], protectedAddresses: [], helperTunnelHosts: [lease.hostV4], otherLeaseServers: [], otherLeaseGuards: [],
             kernelRoutes: network.kernelRoutes.filter { $0.prefix.address.family == .ipv4 },
             carrier: .init(tunnelIndex: lease.tunnel, tunnelRoutes: plan.tunnelRoutes, remainingCapacity: 10)))
