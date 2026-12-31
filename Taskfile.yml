@@ -144,10 +144,13 @@ tasks:
 
   test:
     desc: Run the unit tests
+    # At most 32 at once, here and in test:route-slice. Unbounded, thousands of
+    # tests in one process open more than 1024 descriptors for a moment, and
+    # OpenConnect, which waits with select(), then loses its connection.
     cmds:
       - python3 -B Scripts/test-check-test-folders.py
       - task: test:engine-driver
-      - Scripts/check-test-folders.py Scripts/native-swift/swift test
+      - SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-32}" Scripts/check-test-folders.py Scripts/native-swift/swift test
       - task: test:live-session-runner
 
   test:tsan:
@@ -174,7 +177,7 @@ tasks:
     desc: Build with the opt-in route slice compiled in and run its suites plus the journal and coordinator suites it changes
     cmds:
       - task: test:engine-driver
-      - Scripts/check-test-folders.py Scripts/native-swift/swift test --scratch-path .build/route-slice -Xswiftc -DZEOVPN_ROUTE_SLICE --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenConnectEngineTests|ZeoVPNBarUITests|AppControlTests|OpenConnectEndToEndTests|OpenConnectRunnerTests'
+      - SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-32}" Scripts/check-test-folders.py Scripts/native-swift/swift test --scratch-path .build/route-slice -Xswiftc -DZEOVPN_ROUTE_SLICE --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenConnectEngineTests|ZeoVPNBarUITests|AppControlTests|OpenConnectEndToEndTests|OpenConnectRunnerTests'
 
   build:live-xpc:
     desc: Build modules and tests with the live XPC lane compiled in, in the scratch path check:forged-removal uses
