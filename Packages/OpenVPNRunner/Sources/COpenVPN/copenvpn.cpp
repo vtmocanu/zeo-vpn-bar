@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <ctime>
 #include <initializer_list>
 #include <memory>
 #include <string>
@@ -15,6 +16,17 @@
 namespace {
 
 using namespace openvpn;
+
+// Stands still while the Mac sleeps, so that a sleep in the middle of a
+// reconnect does not use up its time. The standard library's steady clock goes on.
+struct AwakeClock {
+    using duration = std::chrono::nanoseconds;
+    using rep = duration::rep;
+    using period = duration::period;
+    using time_point = std::chrono::time_point<AwakeClock>;
+    static constexpr bool is_steady = true;
+    static time_point now() { return time_point(duration(static_cast<rep>(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)))); }
+};
 
 std::string text(const copenvpn_bytes &value) {
     return value.count == 0 ? std::string() : std::string(value.bytes, value.count);
@@ -131,7 +143,7 @@ class Session final : public ClientAPI::OpenVPNClient {
     }
 
   private:
-    using Clock = std::chrono::steady_clock;
+    using Clock = AwakeClock;
 
     // A stop explains whatever comes after it.
     copenvpn_end stopped_or(copenvpn_end end) const { return stop_requested_ ? COPENVPN_END_STOPPED : end; }
@@ -391,6 +403,10 @@ void copenvpn_free(copenvpn_session *session) {
         delete session;
     } catch (...) {
     }
+}
+
+uint64_t copenvpn_clock_nanoseconds(void) {
+    return static_cast<uint64_t>(AwakeClock::now().time_since_epoch().count());
 }
 
 const char *copenvpn_library_version(void) {

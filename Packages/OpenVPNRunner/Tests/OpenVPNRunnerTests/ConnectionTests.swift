@@ -97,6 +97,10 @@ final class Client: @unchecked Sendable {
         wait { events.count { $0 == .connected } > 1 ? true : end != nil ? false : nil } ?? false
     }
 
+    func waitForReconnecting() -> Bool {
+        wait { events.contains(.reconnecting) ? true : end != nil ? false : nil } ?? false
+    }
+
     /// What reconnects agreed on, where it was something else than before.
     var newProtections: [OpenVPNProtection] {
         condition.withLock { events.compactMap { if case .protection(let value) = $0 { value } else { nil } } }
@@ -104,6 +108,10 @@ final class Client: @unchecked Sendable {
 
     var networkReports: Int {
         condition.withLock { events.count { if case .network = $0 { true } else { false } } }
+    }
+
+    var isStillInItsFirstConnection: Bool {
+        condition.withLock { end == nil && !events.contains(.reconnecting) && events.count { $0 == .connected } == 1 }
     }
 
     func finish() {
@@ -431,15 +439,40 @@ final class ConnectionTests {
         #expect(client.waitForEnd() == .stopped)
     }
 
-    @Test func aReconnectNegotiatesAgainAndKeepsTheSettings() throws {
-        let server = try TestServer(keys, options: ["explicit-exit-notify 1"])
+    /// Over TCP the client sees the restart at the closed connection.
+    @Test(arguments: [false, true])
+    func aReconnectNegotiatesAgainAndKeepsTheSettings(tcp: Bool) throws {
+        let server = try TestServer(keys, tcp: tcp, options: tcp ? [] : ["explicit-exit-notify 1"])
         defer { server.stop() }
-        let client = try Client(keys, server)
+        let client = try Client(keys, server, tcp: tcp)
         defer { client.finish() }
         #expect(client.waitForConnection() != nil)
         server.restart()
         #expect(client.waitForSecondConnection())
         #expect(client.networkReports == 1)
+    }
+
+    /// Nobody tells the client. It notices the silence itself, tries until the
+    /// server is back, and gets the same address, because the server replaces
+    /// the earlier connection of the same certificate.
+    @Test func aSilenceLeadsBackToAConnection() throws {
+        let server = try TestServer(keys, oneClient: true, options: ["keepalive 1 3"])
+        defer { server.stop() }
+        let client = try Client(keys, server)
+        defer { client.finish() }
+        #expect(client.waitForConnection() != nil)
+        server.freeze()
+        #expect(client.waitForReconnecting())
+        server.thaw()
+        #expect(client.waitForSecondConnection())
+        #expect(client.networkReports == 1)
+    }
+
+    /// Where the Mac has slept since its start, the other clock is ahead.
+    @Test func theLimitsUseTheClockThatStopsDuringSleep() {
+        let before = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        let clock = copenvpn_clock_nanoseconds()
+        #expect((before...clock_gettime_nsec_np(CLOCK_UPTIME_RAW)).contains(clock))
     }
 
     @Test func aReconnectWithAnotherCipherIsReported() throws {

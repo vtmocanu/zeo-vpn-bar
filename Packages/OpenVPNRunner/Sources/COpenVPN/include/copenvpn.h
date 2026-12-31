@@ -112,7 +112,8 @@ struct copenvpn_options {
     bool allow_cbc;
     /* Unpacks what the server compressed. Nothing is ever compressed here. */
     bool allow_compression;
-    /* From the start to the first connection. */
+    /* None of these limits counts the time that the Mac sleeps.
+     * From the start to the first connection. */
     int connect_timeout_seconds;
     /* From the start to the first answer of the server. */
     int answer_timeout_seconds;
@@ -135,6 +136,9 @@ void copenvpn_stop(copenvpn_session *session);
 
 /* After copenvpn_run has returned, and when no copenvpn_stop can follow. */
 void copenvpn_free(copenvpn_session *session);
+
+/* The clock of the time limits, for the tests. */
+uint64_t copenvpn_clock_nanoseconds(void);
 
 const char *copenvpn_library_version(void);
 
