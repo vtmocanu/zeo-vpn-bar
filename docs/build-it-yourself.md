@@ -129,13 +129,13 @@ Build again as in step 4 and install as in step 5. Your VPN profiles stay. Saved
 
 This follows from the code and has not been tried. Do steps 1 to 4 while the **newer** version is still installed:
 
-1. In every VPN, remove what the older version cannot read: added routes, names and DNS servers, and a switch for the VPN's own routes or names that is off (switch it on again). See [Usage](usage.md#profiles). Otherwise the older version lists that VPN under ["Needs a newer version"](troubleshooting.md#a-vpn-is-listed-under-needs-a-newer-version) or, if it is from before that list, can read none of your VPNs.
+1. In every VPN, remove what the older version cannot read: added routes, names and DNS servers, and a switch for the VPN's own routes or names that is off (switch it on again). If the older version cannot leave out single routes either, switch all of them on too. See [Usage](usage.md#profiles). Otherwise the older version lists that VPN under ["Needs a newer version"](troubleshooting.md#a-vpn-is-listed-under-needs-a-newer-version) or, if it is from before that list, can read none of your VPNs.
 2. Know what happens to your checks: if one of them needs the newer version, an older one may run none of them. It keeps the file, so they are back after an update.
 3. If you approved a VPN's names, read [what an older version makes of that](approve-names.md#take-it-back).
 4. Disconnect every VPN and [remove the helper](#remove-the-helper). If the app says that a cleanup is not finished, finish it first: while records of a connection are left, an older helper can refuse all of its records.
 5. Build the older version as in step 4 above, and install it as in step 5.
 
-The same holds when you go from a route build to a normal one, except that a normal build of the same version can read all your VPNs.
+From a route build to a normal build of the same version, only steps 4 and 5 are needed. Your VPNs stay as they are; their settings for routes and names are kept and have no effect there.
 
 ## When you change the identifier or the team
 
