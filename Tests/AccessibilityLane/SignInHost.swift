@@ -111,8 +111,10 @@ private final class SignInObserver {
     /// about the newest: one more means that the menu bar made the popover anew.
     private var sessions: [PromptSession] = []
     private var state: [Int] = []
+    private var hasEnded = false
     private var timer: Timer?
     private var tokens: [any NSObjectProtocol] = []
+    private var keys: Any?
 
     init(model: AppModel, profileID: ProfileID) {
         self.model = model
@@ -135,6 +137,22 @@ private final class SignInObserver {
         timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.look() } }
         for (name, value) in [(NSApplication.didBecomeActiveNotification, 1), (NSApplication.didResignActiveNotification, 0)] {
             tokens.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in signInEvent("active", value) })
+        }
+        // Seen before the app handles the key; the block runs after it did. A
+        // press that sends begins its submission at once, which replaces the
+        // fields and with them the key they are shown with.
+        keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard event.keyCode == 36 else { return event }
+            MainActor.assumeIsolated {
+                // Only a Return that goes to a field of the open prompt. A key
+                // without a window goes to the one that has the keyboard.
+                guard let self, let session = sessions.last, let identity = session.identity, model.promptIdentity(profileID) == identity,
+                      let (window, fields) = popover(), window === event.window ?? NSApplication.shared.keyWindow,
+                      let editor = window.firstResponder as? NSTextView, fields.contains(where: { $0.currentEditor() === editor }) else { return }
+                let before = session.key
+                DispatchQueue.main.async { signInEvent("return-began", session.key == before && !session.isSubmitting ? 0 : 1) }
+            }
+            return event
         }
     }
 
@@ -168,6 +186,11 @@ private final class SignInObserver {
     /// Says how much is typed when that changed, and remembers where.
     private func look() {
         saySession()
+        // From here on this attempt takes no answer any more.
+        if !hasEnded, case .failed? = model.runtimeStates[profileID] {
+            hasEnded = true
+            signInEvent("attempt-ended")
+        }
         guard let (window, fields) = popover() else { return }
         let now = fields.map(Self.length).reduce(0, +)
         guard now != length else { return }
@@ -200,14 +223,13 @@ private final class SignInObserver {
         guard let connect, connect.key != session.key, connect.key.identity == session.identity, session.notice == nil else {
             return signInEvent("old-press-refused", -1)
         }
+        let before = session.key
         connect.press()
         signInEvent("old-press-refused", session.notice == .signInInterrupted(partlySent: false) ? 1 : 0)
-        Task {
-            // Long enough for a wrongly accepted answer to reach the engine.
-            try? await Task.sleep(for: .milliseconds(400))
-            let asked = session.identity == nil || model.promptIdentity(profileID) != session.identity ? 0 : SignInCheck.fields.count
-            signInEvent("still-asked", asked)
-        }
+        // No wait is needed: an accepted press begins its submission before it
+        // returns, and nothing reaches the engine without one.
+        let isAsked = session.identity != nil && model.promptIdentity(profileID) == session.identity && session.key == before && !session.isSubmitting
+        signInEvent("still-asked", isAsked ? SignInCheck.fields.count : 0)
     }
 }
 

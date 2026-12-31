@@ -29,7 +29,10 @@ struct ServerKeyReviewView: View {
                     .keyboardShortcut(.defaultAction)
                     .disabled(review.phase == .saving)
                 if review.canApprove {
-                    Button("Trust and Connect") { Task { if await review.approve() { onClose() } } }
+                    Button("Trust and Connect") {
+                        let saving = review.approve()
+                        Task { if await saving.value { onClose() } }
+                    }
                 } else if offersEdit {
                     Button("Edit Profile") { close(); editProfile() }
                 }

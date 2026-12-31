@@ -71,18 +71,23 @@ final class ServerKeyReview: Identifiable {
 
     func cancel() { look?.cancel() }
 
-    /// Replaces the saved pin by the shown one, once, and connects. Returns
-    /// true when the pin was saved.
-    func approve() async -> Bool {
-        guard canApprove, case .changed(let report) = phase else { return false }
+    /// Replaces the saved pin by the shown one, once, and connects. It counts
+    /// from the press itself. The result is true when the pin was saved.
+    func approve() -> Task<Bool, Never> {
+        guard canApprove, case .changed(let report) = phase else { return Task { false } }
         phase = .saving
-        switch await model.replaceServerPin(of: profile, with: report.pin) {
-        case .success(let saved):
-            Task { [model] in await model.connectOnceChecked(saved) }
-            return true
-        case .failure(let refusal):
-            phase = .refused(refusal.message)
-            return false
+        model.serverKeyApprovals += 1
+        return Task {
+            let result = await model.replaceServerPin(of: profile, with: report.pin)
+            model.serverKeyApprovals -= 1
+            switch result {
+            case .success(let saved):
+                Task { [model] in await model.connectOnceChecked(saved) }
+                return true
+            case .failure(let refusal):
+                phase = .refused(refusal.message)
+                return false
+            }
         }
     }
 }

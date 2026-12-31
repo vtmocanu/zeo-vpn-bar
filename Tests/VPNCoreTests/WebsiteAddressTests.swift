@@ -8,6 +8,7 @@ struct WebsiteAddressTests {
         ("example.org:8443/a/b", "https://example.org:8443/a/b"), ("HTTP://example.org", "http://example.org/"), ("http://example.org:80/", "http://example.org/"),
         ("http://example.org:443/", "http://example.org:443/"), ("192.0.2.7/x", "https://192.0.2.7/x"), ("https://[2001:DB8::1]:8443", "https://[2001:db8::1]:8443/"),
         ("[2001:db8::1]", "https://[2001:db8::1]/"), ("example.org/%2Fa%20b;c=1,(2)", "https://example.org/%2Fa%20b;c=1,(2)"), ("example.org/a@b:c", "https://example.org/a@b:c"),
+        ("example.org/to/http://example.com", "https://example.org/to/http://example.com"),
     ])
     func form(typed: String, text: String) throws {
         let site = try WebsiteAddress(typed)
@@ -22,6 +23,7 @@ struct WebsiteAddressTests {
         ("example.org:", .invalidWebsite), ("example.org:99999", .invalidWebsite), ("2001:db8::1", .invalidWebsite), ("[192.0.2.7]", .invalidWebsite),
         ("[2001:db8::1", .invalidWebsite), ("[2001:db8::1]x", .invalidWebsite), ("127.1", .invalidWebsite), ("me@example.org", .websiteHasSignIn),
         ("https://me:secret@example.org/", .websiteHasSignIn), ("example.org/?token=1", .websiteHasQuery), ("example.org?a", .websiteHasQuery), ("example.org/#a", .websiteHasQuery),
+        ("example.org?to=http://example.com", .websiteHasQuery), ("//http://example.org", .invalidWebsite),
     ])
     func refused(typed: String, error: CheckValidationError) {
         #expect(throws: error) { try WebsiteAddress(typed) }

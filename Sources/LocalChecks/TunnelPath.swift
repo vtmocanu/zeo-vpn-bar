@@ -45,6 +45,11 @@ public enum CheckSkip: Hashable, Sendable {
     case noRoute
     /// An address it needs is in a local network that the VPN leaves out.
     case localNetwork
+    /// Other programs' traffic to an address it needs would not go through this
+    /// tunnel. The other VPN is named only when the way is surely its tunnel.
+    case routedElsewhere(ProfileID?)
+    /// The system did not say which way other programs' traffic would take.
+    case routeUnknown
     /// Not yet known to stay inside the tunnel.
     case ipv6
 }
@@ -100,6 +105,17 @@ final class TunnelStates: @unchecked Sendable {
         return nil
     }
 
+    /// The only other VPN whose usable tunnel this interface is.
+    func owner(ofInterface index: UInt32, besides profile: ProfileID) -> ProfileID? {
+        let owners = queue.sync {
+            entries.filter { id, entry in
+                guard id != profile, case .usable(let path) = entry.state else { return false }
+                return path.interfaceIndex == index && path.isPresent
+            }
+        }
+        return owners.count == 1 ? owners.first?.key : nil
+    }
+
     /// Does `use` if the period of `path` still lasts. The period cannot end
     /// before `use` has returned, so `use` must not wait for anything.
     func whileCurrent(_ path: TunnelPath, of profile: ProfileID, _ use: () -> Void) -> Bool {
@@ -117,6 +133,9 @@ struct TunnelBinding: Sendable {
     /// Does what it is given while the period of `path` lasts and cannot end;
     /// false, and nothing done, when it is over.
     let whileCurrent: @Sendable (_ use: () -> Void) -> Bool
+    /// For tests: a socket that was bound has just been used for the first
+    /// time, whether the system sent anything or not. It is still open.
+    var didUse: (@Sendable (_ descriptor: Int32) -> Void)?
 
     /// Only inside ``whileCurrent``.
     func bind(_ descriptor: Int32, family: Int32) -> Bool {

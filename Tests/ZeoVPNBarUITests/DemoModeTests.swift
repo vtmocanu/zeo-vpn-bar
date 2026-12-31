@@ -315,7 +315,7 @@ struct DemoModeTests {
         let review = try #require(ServerKeyReview(model: model, profile: example))
         review.start()
         #expect(await eventually { review.canApprove })
-        #expect(await review.approve())
+        #expect(await review.approve().value)
         #expect(await eventually { model.promptedSlots(office).map(\.id) == [DemoEngine.loginPassword] })
         await model.answer(office, slot: DemoEngine.loginPassword, secret: SecretBytes(copying: [0x78]), remember: false)
         #expect(await eventually { model.runtimeStates[office]?.isConnected == true })

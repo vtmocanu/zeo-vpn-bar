@@ -28,8 +28,11 @@ final class LocalServer: @unchecked Sendable {
     private var requests: [String] = []
     private var steps: [Step] = []
     private var isOver = false
+    private var bytes = 0
 
     var port: UInt16 { socket.port }
+    /// How much has come so far, also of a request that is not complete.
+    var bytesReceived: Int { lock.withLock { bytes } }
     var connections: Int { lock.withLock { peers.count } }
     /// What happened, in order.
     var happened: [Step] { lock.withLock { steps } }
@@ -82,6 +85,7 @@ final class LocalServer: @unchecked Sendable {
                 step = count == 0 || errno == ECONNRESET ? .left : .noEnd
                 break
             }
+            lock.withLock { bytes += count }
             text += String(decoding: buffer.prefix(count), as: UTF8.self)
         }
         lock.withLock {

@@ -196,7 +196,7 @@ struct CheckFormView: View {
                 Text("Test run…")
             }
         case .skipped(let reason):
-            Text(verbatim: "Test run: " + reason.text)
+            Text(verbatim: "Test run: " + reason.text { model.vpnName($0) })
         case .ended(let result):
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: "Test run: " + CheckRowDisplay.verdict(result))

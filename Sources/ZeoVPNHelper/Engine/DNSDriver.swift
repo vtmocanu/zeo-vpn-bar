@@ -379,9 +379,13 @@ final class DNSDriver: @unchecked Sendable {
     let requiredPaths: RequiredPaths
     /// The plan this driver publishes, as the status reports it (M3 D5).
     let reportedPlan: EngineNetworkReport.DNSPlan?
-    /// The names of the entry, which other VPNs may not publish until it is
-    /// proven gone. Never the approved ones that `heldDomains` lists.
+    /// The names of the entry, which other VPNs may not publish while
+    /// `holdsNames`. Never the approved ones that `heldDomains` lists.
     let publishedDomains: [DNSDomain]
+    /// Until the entry and its guards are proven gone; then never again. The
+    /// connection can stay up long after that.
+    var holdsNames: Bool { labelLock.withLock { holdsNamesValue } }
+    private var holdsNamesValue = true
     /// Approved names left out because another VPN had them at the start.
     let heldDomains: [DNSDomain]
     /// Owned by the driver's thread while it runs, then by the claimant.
@@ -411,7 +415,8 @@ final class DNSDriver: @unchecked Sendable {
     /// erases it.
     private var routeLossPending = false
     /// Test seam: driver steps taken, to prove an idle driver does not spin.
-    private(set) var steps = 0
+    var steps: Int { labelLock.withLock { stepsValue } }
+    private var stepsValue = 0
     /// Every label the driver publishes, on its thread. Set before it runs.
     var onLabel: (@Sendable (ResolverLifecycle.Label) -> Void)?
     /// Test seam: runs after a poll's evidence is collected, before the
@@ -459,7 +464,7 @@ final class DNSDriver: @unchecked Sendable {
     func run(cleaned: @escaping (_ clear: Bool) -> Void) {
         while true {
             guard control.wait(until: nextDue(), now: dependencies.now) else { break }
-            steps += 1
+            labelLock.withLock { stepsValue += 1 }
             step()
             publishLabel()
         }
@@ -508,8 +513,11 @@ final class DNSDriver: @unchecked Sendable {
     private func publishLabel() {
         let label = pendingFailure == nil ? lifecycle.label : .dnsFailedCleanupPending
         let diagnosis = label == .none ? nil : diagnosis()
-        let phase = Phase(lifecycle.state)
-        labelLock.withLock { labelValue = label; phaseValue = phase; diagnosisValue = diagnosis }
+        let phase = Phase(lifecycle.state), isGone = lifecycle.isOverAndClean
+        labelLock.withLock {
+            labelValue = label; phaseValue = phase; diagnosisValue = diagnosis
+            if isGone { holdsNamesValue = false }
+        }
         onLabel?(label)
     }
 

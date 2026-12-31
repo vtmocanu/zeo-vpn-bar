@@ -158,6 +158,9 @@ final class AppModel {
     @ObservationIgnored var readinessGeneration: UInt64 = 0
     /// The newest generation whose query ended, and who waits for the next.
     @ObservationIgnored var settledReadinessGeneration: UInt64 = 0
+    /// Approvals of a changed server key, from the press until the profile was
+    /// written or refused.
+    @ObservationIgnored var serverKeyApprovals = 0
     @ObservationIgnored var readinessWaiters: [CheckedContinuation<Void, Never>] = []
     /// Covers a connect call before its runtime state reaches the mirror.
     var connectionStarts: [ProfileID: Int] = [:]
@@ -401,6 +404,7 @@ final class AppModel {
             }
         )
         endEvents = { continuation.finish() }
+        checks?.vpnName = { [weak self] id in self?.profiles.first { $0.id == id }.map { DisplayText.sanitize($0.displayName) } }
         drain = Task { [weak self] in
             for await event in events {
                 guard let self else { return }

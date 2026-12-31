@@ -65,7 +65,9 @@ final class SocketOperation<Value: Sendable>: @unchecked Sendable {
         var isOpen = false
         func use() {
             isOpen = open(address, type: type, tunnel: tunnel)
-            if isOpen { first(descriptor) }
+            guard isOpen else { return }
+            first(descriptor)
+            tunnel?.didUse?(descriptor)
         }
         guard let tunnel else {
             use()

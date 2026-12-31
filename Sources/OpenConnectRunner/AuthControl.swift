@@ -20,7 +20,17 @@ final class AuthControl: @unchecked Sendable {
     private let watcher = DispatchGroup()
     private var finished = false
     private var cancelled = false
-    private var violation = false
+    /// Its own lock, so that the watchdog can ask without `condition`, which a
+    /// rescue holds while it asks the watchdog.
+    private let violationLock = NSLock()
+    private var violationValue = false
+    private var violation: Bool {
+        get { violationLock.withLock { violationValue } }
+        set { violationLock.withLock { violationValue = newValue } }
+    }
+    var hasViolation: Bool { violation }
+    /// One frame at a time: its length and its body are two writes.
+    let tunnelFrames = NSLock()
     private var expectedPrompt: ChallengePromptID?
     private var responseReady = false
     private var commandPipe: Int32 = -1
@@ -202,7 +212,23 @@ final class AuthControl: @unchecked Sendable {
 
     func send(_ event: TunnelRunnerEvent) throws {
         let body = try RunnerFrameCodec.encode(event)
-        try RunnerFrameIO.writeFrame(body, to: descriptor, stream: .tunnelToHelper)
+        try tunnelFrames.withLock { try RunnerFrameIO.writeFrame(body, to: descriptor, stream: .tunnelToHelper) }
+    }
+
+    /// Tries to send the last frame of a session that did not end by itself:
+    /// not beside a frame that is being written, and without waiting for a
+    /// helper that does not read. A part of a frame counts as none there. The
+    /// reason is asked for right before the write. The process ends after it. The
+    /// thread that reads commands shares the socket and then sees no data
+    /// instead of waiting; that is harmless, because the session can no longer
+    /// get past the watchdog's `finish`.
+    func sendLast(_ claimReason: () -> TunnelExitCode?) {
+        guard tunnelFrames.try() else { return trace("lastFrame.busy") }
+        defer { tunnelFrames.unlock() }
+        let flags = fcntl(descriptor, F_GETFL)
+        guard flags >= 0, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0,
+              let reason = claimReason(), let body = try? RunnerFrameCodec.encode(TunnelRunnerEvent.exited(reason)) else { return }
+        do { try RunnerFrameIO.writeFrame(body, to: descriptor, stream: .tunnelToHelper) } catch { trace("lastFrame.failed") }
     }
 
     /// Lets the running loop return, to be run again once. `stillDue` is asked

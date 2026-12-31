@@ -19,7 +19,8 @@ extension AppModel {
         guard let checks else { return }
         let listed = Set(profiles.map(\.id))
         for id in listed { checks.use(tunnel(of: id), for: id, breaks: tunnelBreaks[id] ?? 0) }
-        for id in checks.profiles.subtracting(listed) {
+        // Also without a saved check: one that is tried out uses the tunnel, too.
+        for id in checks.profiles.union(usableTunnels.keys).subtracting(listed) {
             usableTunnels[id] = nil
             checks.use(.unavailable(.notConnected), for: id)
         }
