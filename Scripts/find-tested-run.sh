@@ -26,9 +26,10 @@ set -uo pipefail
 # The ruleset protect-main-integrity as the maintainer checked it: active, for the
 # default branch, the rules deletion and non_fast_forward, nobody may bypass it.
 # After any edit everything runs until somebody has checked it again and entered
-# the new time here. The bypass list is visible to the maintainer only.
+# the new time here, with its milliseconds. The bypass list is visible to the
+# maintainer only. This assumes that main stays the default branch.
 ruleset=30968240
-unchanged_since=2026-12-31T10:14:01Z
+unchanged_since=2026-12-31T10:14:01.107Z
 
 everything() {
     printf 'Everything runs: %s\n' "$1" >&2
@@ -57,16 +58,16 @@ for change in force_push branch_deletion; do
     jq -e '. == []' <<<"$record" >/dev/null || everything "main had a $change"
 done
 
-# A time with Z or an offset, in whole seconds.
-seconds='def seconds:
-    capture("^(?<time>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})([.][0-9]+)?(?<zone>Z|[+-][0-9]{2}:[0-9]{2})$")
-    | (.time + "Z" | fromdateiso8601)
+# A time with Z or an offset, in whole milliseconds.
+moment='def moment:
+    capture("^(?<time>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?<part>[.][0-9]{1,3})?(?<zone>Z|[+-][0-9]{2}:[0-9]{2})$")
+    | ((.time + "Z" | fromdateiso8601)
         - (if .zone == "Z" then 0
             else (.zone[0:1] + "1" | ltrimstr("+") | tonumber) * ((.zone[1:3] | tonumber) * 3600 + (.zone[4:6] | tonumber) * 60)
-            end);'
+            end)) * 1000 + (((.part // ".") + "000")[1:4] | tonumber);'
 record="$(ask "rulesets/$ruleset")" || everything 'GitHub did not show the ruleset'
-protected="$(jq -er --argjson ruleset "$ruleset" --arg since "$unchanged_since" "$seconds"' ($since | seconds) as $since
-    | select(.id == $ruleset and .enforcement == "active" and .target == "branch" and (.updated_at | seconds) == $since
+protected="$(jq -er --argjson ruleset "$ruleset" --arg since "$unchanged_since" "$moment"' ($since | moment) as $since
+    | select(.id == $ruleset and .enforcement == "active" and .target == "branch" and (.updated_at | moment) == $since
         and .conditions.ref_name == {"include": ["~DEFAULT_BRANCH"], "exclude": []}
         and ([.rules[].type] | sort) == ["deletion", "non_fast_forward"])
     | $since' <<<"$record")" && [[ "$protected" =~ ^[1-9][0-9]*$ ]] || everything 'the ruleset is not the one that was checked'
@@ -102,8 +103,8 @@ fit='.status == "completed" and .conclusion == "success" and'
 ours='.event == "pull_request" and .head_sha == $head and .head_branch == $branch and .path == $path
     and .repository.id == $id and .head_repository.id == $id and .actor.login == $owner and .triggering_actor.login == $owner'
 facts=(--arg head "$head" --arg branch "$branch" --arg path "$path" --argjson id "$id" --arg owner "$owner")
-candidates="$(jq -er "${facts[@]}" --argjson protected "$protected" "$seconds .workflow_runs[] | select($fit $ours)
-    | select((.created_at | seconds) > \$protected + 60) | select((.id | type) == \"number\"
+candidates="$(jq -er "${facts[@]}" --argjson protected "$protected" "$moment .workflow_runs[] | select($fit $ours)
+    | select((.created_at | moment) > \$protected + 60000) | select((.id | type) == \"number\"
     and (.run_attempt | type) == \"number\" and .run_attempt >= 1 and .run_attempt <= 9) | \"\(.id) \(.run_attempt)\"" <<<"$runs")" \
     || everything "no complete run of our own tested $head"
 

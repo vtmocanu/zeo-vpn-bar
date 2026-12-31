@@ -106,12 +106,12 @@ unfit activity '.[0].ref = "refs/heads/other"'
 unfit forced '[{activity_type: "force_push"}]'
 unfit forced '{}'
 unfit deleted '[{activity_type: "branch_deletion"}]'
-for time in 2026-12-31T10:14:01Z 2026-12-31T10:14:01.999Z 2026-12-31T05:14:01-05:00 2026-12-31T15:44:01+05:30; do
+for time in 2026-12-31T10:14:01.107Z 2026-12-31T05:14:01.107-05:00 2026-12-31T15:44:01.107+05:30; do
     good; edit ruleset ".updated_at = \"$time\""; check "the same time as $time" relies
 done
-unfit ruleset '.updated_at = "2026-12-31T10:14:02Z"'
-unfit ruleset '.updated_at = "2026-12-31T10:14:01+02:00"'
-unfit ruleset '.updated_at = "2026-12-31T12:14:01"'
+for time in 10:14:01.108Z 10:14:01.106Z 10:14:01.999Z 10:14:01Z 10:14:01.1Z 10:14:01.1070Z 10:14:02.107Z 10:14:01.107+02:00 10:14:01.107; do
+    unfit ruleset ".updated_at = \"2026-12-31T$time\""
+done
 unfit ruleset '.updated_at = null'
 unfit ruleset '.updated_at = "yesterday"'
 unfit ruleset '.enforcement = "disabled"'
