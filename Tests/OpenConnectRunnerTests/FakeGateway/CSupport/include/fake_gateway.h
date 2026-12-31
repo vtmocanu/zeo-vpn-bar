@@ -33,6 +33,8 @@ int fake_gateway_monitor_stop(fake_gateway *gateway);
 unsigned int fake_gateway_connections(const fake_gateway *gateway);
 int fake_gateway_accept_without_tls(fake_gateway *gateway);
 int fake_gateway_cstp_response(fake_gateway *gateway, int status, const char *headers);
+/* The same without the empty line at the end; then the connection closes. */
+int fake_gateway_cstp_cut_response(fake_gateway *gateway, const char *headers);
 int fake_gateway_cstp_packet(fake_gateway *gateway, const unsigned char *packet, unsigned int bytes);
 int fake_gateway_gp_tunnel_response(fake_gateway *gateway);
 int fake_gateway_stop_listening(fake_gateway *gateway);
