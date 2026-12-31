@@ -307,6 +307,14 @@ public actor ProfileStore {
         return catalog.ids.filter { !manifest.isTombstoned($0) }
     }
 
+    /// Those of `profiles` that were deleted. None while the profile file is
+    /// missing or is not the one that was loaded or saved last: the right one may
+    /// come back, and what belongs to its profiles would be gone.
+    public func deletedProfileIDs(among profiles: Set<ProfileID>) throws -> Set<ProfileID> {
+        let existing = try existingProfileIDs()
+        return isProfilesFileCurrent() ? profiles.subtracting(existing) : []
+    }
+
     /// What ``profiles()`` answers, or why that is not known to be what is
     /// stored, with the order of this answer among the others.
     public func listing() -> ProfileListing {
@@ -929,12 +937,6 @@ public actor ProfileStore {
         guard try CleanupManifestCodec.encode(manifest.atItsLargest).count <= ProfileStoreLimits.maximumManifestFileBytes else {
             throw ProfileStoreError.cleanupRecordsFull
         }
-    }
-
-    /// Whether the file still holds the catalog that is in memory.
-    func fileMatchesCatalog() throws -> Bool {
-        guard let data = try primaryBytes() else { return catalog.entries.isEmpty }
-        return try ProfilesCodec.decodeStrict(data).get() == catalog
     }
 
     /// The bytes of a profiles file. Throws `profilesTooLarge` for more than
