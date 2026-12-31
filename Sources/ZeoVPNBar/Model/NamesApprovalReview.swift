@@ -132,19 +132,18 @@ final class NamesApprovalReview: Identifiable {
 
     /// An earlier approval with an end date stops counting. One that was given
     /// in the app stays beside the new one, unless it is for the same DNS
-    /// servers and names of the gateway: the helper then replaces it.
+    /// servers and names of the gateway: the helper then replaces it, except
+    /// where one of the two is for a port that the profile did not list. The
+    /// helper does not say which are, so the text says only that names can stop.
     private func names(endedBy proposal: NamesProposal) -> [DNSDomain] {
         keptBefore.flatMap { kept in
-            if case .since = kept.term, !isReplaced(kept.names, by: proposal.names) { return [DNSDomain]() }
+            if case .since = kept.term, !isSameList(kept.names, proposal.names) { return [DNSDomain]() }
             return kept.names.missing(in: proposal.names)
         }
     }
 
-    /// As the helper does it: one for an unlisted port only by the same.
-    private func isReplaced(_ kept: ApprovedNames, by names: ApprovedNames) -> Bool {
-        let isAlone = isForUnlisted(kept)
-        return Set(kept.servers) == Set(names.servers) && Set(kept.gatewayNames) == Set(names.gatewayNames) && isAlone == isForUnlisted(names)
-            && (!isAlone || kept.gateways == names.gateways && kept.keys == names.keys)
+    private func isSameList(_ kept: ApprovedNames, _ names: ApprovedNames) -> Bool {
+        Set(kept.servers) == Set(names.servers) && Set(kept.gatewayNames) == Set(names.gatewayNames)
     }
 
     private func isForUnlisted(_ names: ApprovedNames) -> Bool {
@@ -154,8 +153,10 @@ final class NamesApprovalReview: Identifiable {
 
     private func marks(in proposal: NamesProposal) -> NewInProposal {
         let profile = model.profiles.first { $0.id == profileID }
-        return NewInProposal(proposal.names, since: keptBefore.map(\.names), ownServers: profile?.networkPolicyExtension?.dnsServers ?? [],
-                             endpoints: profile?.endpoints ?? [])
+        let policy = profile?.networkPolicyExtension
+        var listed = NewInProposal.Listed(servers: policy?.dnsServers ?? [], names: policy?.extraDomains ?? [], gateways: profile?.endpoints ?? [])
+        if case .openConnect(let settings)? = profile?.backendExtension { listed.keys = settings.serverPins }
+        return NewInProposal(proposal.names, since: keptBefore.map(\.names), profile: listed)
     }
 
     /// Whether the names work at this moment, by the helper's report.
@@ -213,21 +214,20 @@ enum NamesApprovalText {
     static let meaning = "A DNS server tells this Mac where to find a name, such as intranet.example.com. While this VPN is connected, this Mac asks the DNS servers below about these names and everything under them: intranet.example.com is under example.com. Other names are not affected."
     static let howToDecide = "Approve only names that belong to this VPN's organization, or that you added yourself. If you see any other name, choose Cancel and ask your VPN administrator."
     static let howToConfirm = "macOS then asks you to confirm: with Touch ID, your Mac password, or another way it offers, such as Apple Watch. The approval stays until you take it back. If the VPN asks for something else, Zeo asks you again."
-    static let ending = "Some names that are approved now are missing from what this VPN asks for; they are last in the list. After you approve, they stop at the latest with the next connection. "
+    static let ending = "Some names that are approved now are missing from what this VPN asks for; they are last in the list. After you approve, they can stop working, at the latest with the next connection. "
         + "To keep them, cancel and add them first: choose Edit…, then Names under Routes and DNS, and reconnect this VPN."
     static let nextConnection = "Names that do not work yet start with the next connection. Reconnect this VPN after you approve; it may ask you to sign in again."
     static let waiting = "This VPN's names do not work until you approve them."
     static let waitingWithKept = "This VPN's names or DNS servers are not the ones you approved."
     static let takenBack = "You took back the approval of this VPN, so its names do not work until you approve them again."
-    static let otherServer = "This VPN's server, or its key, is not one that you approved, so it needs your approval again."
+    static let otherServer = "You approved these names and DNS servers before. This connection asks for them again."
     static let gateways = "The approval counts for all servers of this VPN in this list, with any of the keys in it."
     static let oneGateway = "The approval counts only for the server in this list, with any of the keys in it."
     static let unlisted = "The server and port in this list are not in this VPN's profile now. The approval counts for no other server. If you did not expect this, choose Cancel and ask your VPN administrator."
     static let newMark = "New"
-    static let newElsewhere = "You did not approve everything in this list before. What is new is marked “New”."
-    static let notTogether = "You approved each entry of this list before, but not all of them together."
+    static let notTogether = "Everything in this list is in earlier approvals of yours. This connection asks for it again."
     static let covered = "An earlier approval with an end date covers these names. Approve them here once, so that they do not stop then."
-    static let needsNewConnection = "This VPN asks for other names or DNS servers since it reconnected, so its names do not work now. Disconnect it and connect it again to see and approve them."
+    static let needsNewConnection = "Since this VPN reconnected, it asks for other names or DNS servers, and not all of its names work now. To see and approve what it asks for, disconnect it and connect it again."
     static let inUse = "The names work now, with an earlier approval that has an end date. Approve them here once, so that they do not stop then."
     static let unreadable = "The helper did not say what is approved for this VPN. If this stays so, take the approval back, reconnect and approve again."
     static let reconnect = "Reconnect this VPN to use the names."
@@ -250,10 +250,10 @@ enum NamesApprovalText {
         if !new.inProfile.isEmpty {
             lines.append("The profile of this VPN has \(list(new.inProfile)) that you did not approve before, marked “New”. If you did not add or trust them, choose Cancel.")
         }
-        if !new.fromGateway.isEmpty {
-            lines.append("This VPN \(lines.isEmpty ? "" : "also ")sends \(list(new.fromGateway)) that you did not approve before, marked “New”. If you did not expect this, ask your VPN administrator first.")
+        if !new.elsewhere.isEmpty {
+            lines.append("This connection \(lines.isEmpty ? "" : "also ")asks for \(list(new.elsewhere)) that you did not approve before and that are not in the profile now, marked “New”. If you did not expect this, ask your VPN administrator first.")
         }
-        return lines.isEmpty ? [newElsewhere] : lines
+        return lines
     }
 
     static func title(_ vpnName: String) -> String { "Use these names with \(vpnName)?" }

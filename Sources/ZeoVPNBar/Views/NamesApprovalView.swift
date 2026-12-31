@@ -112,7 +112,7 @@ struct ApprovedNamesList: View {
         VStack(alignment: .leading, spacing: 10) {
             part("DNS servers", Self.lines(names.servers, new: new.servers, text: \.rawValue))
             part("Names the VPN asks for", Self.lines(names.gatewayNames, new: new.names, text: \.rawValue))
-            part("Names in the profile", Self.lines(names.addedNames, new: new.names, text: \.rawValue))
+            part("Added names", Self.lines(names.addedNames, new: new.names, text: \.rawValue))
             part("VPN servers", Self.lines(names.gateways, new: new.gateways) { "\($0.host):\($0.port)" })
             part("Keys that identify these VPN servers", Self.lines(names.keys, new: new.keys, text: \.rawValue))
             part("Approved now, but not in this list", Self.lines(ending, new: [], text: \.rawValue))

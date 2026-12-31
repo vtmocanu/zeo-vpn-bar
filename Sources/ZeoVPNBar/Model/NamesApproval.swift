@@ -65,7 +65,7 @@ struct KeptNamesApproval: Equatable, Sendable {
 /// it is new.
 struct NewInProposal: Equatable, Sendable {
     /// In words for the user, in the order of the window.
-    enum Kind: String, CaseIterable, Sendable {
+    enum Kind: String, Sendable {
         case dnsServers = "DNS servers", names, servers = "VPN servers", keys
     }
 
@@ -75,34 +75,35 @@ struct NewInProposal: Equatable, Sendable {
     private(set) var keys: Set<ServerPin> = []
     /// What of it stands in the profile at this moment.
     private(set) var inProfile: [Kind] = []
-    /// What of it the gateway sent.
-    private(set) var fromGateway: [Kind] = []
+    /// The rest. The gateway sent it, or the profile had it when the VPN was
+    /// connected: the helper does not say which.
+    private(set) var elsewhere: [Kind] = []
 
     init() {}
 
-    /// `ownServers` are the DNS servers that the profile sets, `endpoints` the
-    /// VPN servers that it lists.
-    init(_ proposal: ApprovedNames, since kept: [ApprovedNames], ownServers: [IPAddressLiteral], endpoints: [VPNEndpoint]) {
+    /// What a profile lists now. The user can have changed it since the
+    /// connect, so each entry is looked up in it.
+    struct Listed {
+        var servers: [IPAddressLiteral] = []
+        var names: [DNSDomain] = []
+        var gateways: [VPNEndpoint] = []
+        var keys: [ServerPin] = []
+    }
+
+    init(_ proposal: ApprovedNames, since kept: [ApprovedNames], profile: Listed) {
         guard !kept.isEmpty else { return }
         servers = Set(proposal.servers).subtracting(kept.flatMap(\.servers))
         names = Set(proposal.gatewayNames + proposal.addedNames).subtracting(kept.flatMap { $0.gatewayNames + $0.addedNames })
         gateways = Set(proposal.gateways).subtracting(kept.flatMap(\.gateways))
         keys = Set(proposal.keys).subtracting(kept.flatMap(\.keys))
-        inProfile = Kind.allCases.filter { kind in
-            switch kind {
-            case .dnsServers: !servers.isDisjoint(with: ownServers)
-            case .names: !names.isDisjoint(with: proposal.addedNames)
-            case .servers: !gateways.isDisjoint(with: endpoints)
-            case .keys: !keys.isEmpty
-            }
+        func sort<Entry: Hashable>(_ kind: Kind, _ new: Set<Entry>, _ listed: [Entry]) {
+            if !new.isDisjoint(with: listed) { inProfile.append(kind) }
+            if !new.isSubset(of: listed) { elsewhere.append(kind) }
         }
-        fromGateway = Kind.allCases.filter { kind in
-            switch kind {
-            case .dnsServers: !servers.isSubset(of: ownServers)
-            case .names: !names.isDisjoint(with: proposal.gatewayNames)
-            case .servers, .keys: false
-            }
-        }
+        sort(.dnsServers, servers, profile.servers)
+        sort(.names, names, profile.names)
+        sort(.servers, gateways, profile.gateways)
+        sort(.keys, keys, profile.keys)
     }
 
     var isEmpty: Bool { servers.isEmpty && names.isEmpty && gateways.isEmpty && keys.isEmpty }

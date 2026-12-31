@@ -140,8 +140,10 @@ struct NamesApprovalTests {
     func marksNew(reason: NamesProposal.Reason) throws {
         let first = try VPNEndpoint(host: "vpn.example.com", port: 443), second = try VPNEndpoint(host: "backup.example.com", port: 443)
         let kept = try Self.proposal(gateways: [first], keys: [Self.pin(1)]).names
-        func new(_ proposal: NamesProposal, own: [String] = []) throws -> NewInProposal {
-            NewInProposal(proposal.names, since: [kept], ownServers: try own.map { try #require(IPAddressLiteral(rawValue: $0)) }, endpoints: [first, second])
+        func new(_ proposal: NamesProposal, own: [String] = [], names: [String] = ["dev.example.com", "lab.example.com"], keys: [UInt8] = [1, 2]) throws -> NewInProposal {
+            NewInProposal(proposal.names, since: [kept], profile: .init(
+                servers: try own.map { try #require(IPAddressLiteral(rawValue: $0)) }, names: try names.map { try #require(DNSDomain(rawValue: $0)) },
+                gateways: [first, second], keys: try keys.map(Self.pin)))
         }
         // Names and a server together, and the new server is not the one in use.
         let both = try Self.proposal(added: ["dev.example.com", "lab.example.com"], reason: reason, gateways: [first, second], keys: [Self.pin(1)])
@@ -158,16 +160,19 @@ struct NamesApprovalTests {
         // What the gateway sends is not said to be in the profile; own DNS servers are.
         let sent = try Self.proposal(reason: reason, servers: ["192.0.2.54"], pushed: ["corp.example.com", "new.example.com"], gateways: [first], keys: [Self.pin(1)])
         #expect(try new(sent).inProfile.isEmpty && new(sent).servers.count == 1 && new(sent).names.count == 1)
-        #expect(try NamesApprovalText.new(new(sent), hasEarlier: true, isInUse: false) 
-            == ["This VPN sends DNS servers and names that you did not approve before, marked “New”. If you did not expect this, ask your VPN administrator first."])
+        #expect(try NamesApprovalText.new(new(sent), hasEarlier: true, isInUse: false)
+            == ["This connection asks for DNS servers and names that you did not approve before and that are not in the profile now, marked “New”. If you did not expect this, ask your VPN administrator first."])
         // A name of the user does not hide a DNS server of the gateway.
         let mixed = try new(Self.proposal(added: ["lab.example.com"], reason: reason, servers: ["192.0.2.54"], gateways: [first], keys: [Self.pin(1)]))
-        #expect(mixed.inProfile == [.names] && mixed.fromGateway == [.dnsServers])
+        #expect(mixed.inProfile == [.names] && mixed.elsewhere == [.dnsServers])
         let lines = NamesApprovalText.new(mixed, hasEarlier: true, isInUse: false)
-        #expect(lines.count == 2 && lines.last?.hasPrefix("This VPN also sends DNS servers that") == true)
+        #expect(lines.count == 2 && lines.last?.hasPrefix("This connection also asks for DNS servers that") == true)
         #expect(try new(sent, own: ["192.0.2.54"]).inProfile == [.dnsServers])
+        // Taken out of the profile after the connect: never said to be in it.
+        let edited = try new(Self.proposal(added: ["lab.example.com"], reason: reason, gateways: [first], keys: [Self.pin(1), Self.pin(2)]), names: [], keys: [1])
+        #expect(edited.inProfile.isEmpty && edited.elsewhere == [.names, .keys])
         // Without an earlier approval nothing is marked: all of it is new.
-        #expect(NewInProposal(both.names, since: [], ownServers: [], endpoints: [first, second]).isEmpty)
+        #expect(NewInProposal(both.names, since: [], profile: .init(gateways: [first, second])).isEmpty)
         #expect(NamesApprovalText.new(NewInProposal(), hasEarlier: false, isInUse: false).isEmpty)
         #expect(NamesApprovalText.new(NewInProposal(), hasEarlier: true, isInUse: false) == [NamesApprovalText.notTogether])
     }
@@ -192,7 +197,7 @@ struct NamesApprovalTests {
         #expect(b.review.phase == .asking(alone, .changed) && b.review.isUnlisted)
         // New, but never said to be in the profile.
         #expect(b.review.new.gateways == [other] && b.review.new.inProfile.isEmpty)
-        #expect(NamesApprovalText.new(b.review.new, hasEarlier: true, isInUse: false) == [NamesApprovalText.newElsewhere])
+        #expect(b.review.new.elsewhere.contains(.servers))
         // Only what is true now and in the helper's list, not how the connection began.
         #expect(NamesApprovalText.unlisted.hasPrefix("The server and port in this list are not in this VPN's profile now. The approval counts for no other server."))
     }
@@ -611,7 +616,8 @@ struct NamesApprovalTests {
         #expect(try waits(.failed, proposal: digest) && !b.model.namesWork(for: b.profile.id))
         await b.model.takeBackNamesApproval(b.profile.id)
         #expect(try !waits(.failed, proposal: digest))
-        #expect(try waits(.publicationHeld, .notApproved, proposal: digest))
+        #expect(try !waits(.publicationHeld, .notApproved, proposal: digest))
+        #expect(try !waits(.configured, proposal: digest, skipped: [.init(domain: name, reason: .notApproved)]))
         await b.helper.set { $0.takeBackAnswer = .failed }
         await b.model.takeBackNamesApproval(b.profile.id)
         #expect(try waits(.failed, proposal: digest))
@@ -625,7 +631,11 @@ struct NamesApprovalTests {
         hasChanged = true
         #expect(try !waits(.failed, proposal: nil) && b.model.namesNeedNewConnection(for: b.profile.id))
         #expect(try !waits(.publicationHeld, .notApproved, proposal: nil) && b.model.namesNeedNewConnection(for: b.profile.id))
+        // Not while a repair runs, or before its names are settled.
+        b.model.connectionDetails[b.profile.id]?.isReconnecting = true
+        #expect(!b.model.namesNeedNewConnection(for: b.profile.id))
         failure = nil
+        #expect(try !waits(nil, proposal: nil) && !b.model.namesNeedNewConnection(for: b.profile.id))
         #expect(try !waits(.configured, proposal: nil) && !b.model.namesNeedNewConnection(for: b.profile.id))
         #expect(try !waits(.publicationHeld, .notApproved, proposal: nil, state: .disconnected) && !b.model.namesNeedNewConnection(for: b.profile.id))
     }

@@ -200,9 +200,11 @@ extension AppModel {
     /// any page was opened.
     func namesWait(for profileID: ProfileID) -> Bool {
         guard let report = connectedReport(of: profileID), report.dnsProposal != nil else { return false }
-        // An approval that ended while the names worked. One that the user took
-        // back looks the same in the report.
-        if Self.lostApproval(report) { return namesTakenBack[profileID] != runtimeStates[profileID]?.attemptID }
+        // The user took the approval back in this connection: they know, and
+        // the page says it. The report alone does not tell that apart.
+        if let takenBack = namesTakenBack[profileID], takenBack == runtimeStates[profileID]?.attemptID { return false }
+        // An approval that ended while the names worked.
+        if Self.lostApproval(report) { return true }
         return switch report.dnsHold {
         case .notApproved, .approvalExpired, .approvalChanged: true
         // Some of them work, or all: an earlier approval can still cover them.
@@ -220,8 +222,14 @@ extension AppModel {
     /// Whether only a new connection can ask for the names: the server sent
     /// other names or DNS servers meanwhile. The helper says so. Not while
     /// the names work: an approval that is kept can cover the new ones too.
+    /// Not during a repair either, or before the names are settled after it.
     func namesNeedNewConnection(for profileID: ProfileID) -> Bool {
-        connectedReport(of: profileID)?.dnsChangedSinceConnect == true && !namesWork(for: profileID)
+        guard let report = connectedReport(of: profileID), report.dnsChangedSinceConnect, !namesWork(for: profileID),
+              connectionDetails[profileID]?.isReconnecting != true else { return false }
+        return switch report.dns {
+        case .configured, .failed, .publicationHeld, .notApplied: true
+        case .failedCleanupPending, .cleanupPending, nil: false
+        }
     }
 
     private static func lostApproval(_ report: EngineNetworkReport) -> Bool {
