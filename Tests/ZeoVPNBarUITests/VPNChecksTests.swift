@@ -235,6 +235,30 @@ struct VPNChecksTests {
         #expect(rig.tunnel.tried == [Self.host(1), Self.host(2)])
     }
 
+    @Test("a round that still waits for its turn when the Mac wakes waits for the network, too")
+    func queuedDuringSleep() async throws {
+        let first = try Self.check(1), second = try Self.check(2, of: Self.other), rig = await Rig([first, second])
+        var slept = false
+        rig.model.didSleep = {
+            defer { slept = false }
+            return slept
+        }
+        rig.tunnel.hold(true)
+        for profile in [Self.profile, Self.other] {
+            rig.model.use(.usable(try #require(TunnelPath(interfaceName: "lo0"))), for: profile)
+        }
+        #expect(await eventually { rig.tunnel.held.requested.count == 1 })
+        // The end of the first round is what notices the sleep.
+        slept = true
+        rig.tunnel.hold(false)
+        rig.tunnel.held.release()
+        #expect(await eventually { rig.time.next == rig.time.now.advanced(by: HealthMonitor.quietAfterWake) && rig.model.running.isEmpty })
+        #expect(!slept && rig.tunnel.tried == [Self.host(1)] && rig.model.lastRuns[second.id] == nil)
+        rig.time.advance(minutes: 1)
+        #expect(await eventually { rig.model.lastRuns[second.id] != nil })
+        #expect(rig.tunnel.tried == [Self.host(1), Self.host(2)])
+    }
+
     @Test("a check that runs every minute waits at most once while a slow round lasts")
     func slowRound() async throws {
         let check = try Self.check(1, every: .one), rig = await Rig([check])

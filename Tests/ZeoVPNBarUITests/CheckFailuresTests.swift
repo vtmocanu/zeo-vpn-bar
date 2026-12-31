@@ -47,6 +47,7 @@ struct CheckFailuresTests {
         let model: ChecksModel
         let time = Timeline()
         var isOnline = true
+        var networkLosses: UInt64 = 0
         /// The Mac slept since the model last asked.
         var slept = false
         private(set) var counted = 0
@@ -61,6 +62,7 @@ struct CheckFailuresTests {
             for check in checks { #expect(await model.save(check) == nil) }
             model.failuresWereCounted = { [weak self] in self?.counted += 1 }
             model.isOnline = { [weak self] in self?.isOnline ?? true }
+            model.networkLosses = { [weak self] in self?.networkLosses ?? 0 }
             model.didSleep = { [weak self] in
                 defer { self?.slept = false }
                 return self?.slept ?? false
@@ -146,6 +148,23 @@ struct CheckFailuresTests {
         rig.time.advance(minutes: 5)
         #expect(await eventually { rig.transport.tried == 2 && !rig.transport.held.requested.isEmpty })
         rig.slept = true
+        rig.transport.hold(false)
+        rig.transport.held.release()
+        #expect(await eventually { rig.counted == before + 1 })
+        #expect(rig.model.lastRuns[check.id]?.result.verdict == .failed && rig.model.failing.isEmpty)
+        await rig.round(refusing: hosts)
+        #expect(rig.model.failing.count == 1)
+    }
+
+    @Test("a network that went and came back during a run: the result does not count")
+    func shortLoss() async throws {
+        let check = try Self.check(1), rig = await Rig([check]), hosts: Set = [Self.host(1)]
+        await rig.round(refusing: hosts)
+        rig.transport.hold(true)
+        let before = rig.counted
+        rig.time.advance(minutes: 5)
+        #expect(await eventually { !rig.transport.held.requested.isEmpty })
+        rig.networkLosses += 1
         rig.transport.hold(false)
         rig.transport.held.release()
         #expect(await eventually { rig.counted == before + 1 })

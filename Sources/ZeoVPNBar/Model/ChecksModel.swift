@@ -75,7 +75,7 @@ final class ChecksModel {
     @ObservationIgnored private var tunnelRound: Task<Void, Never>?
     /// The scheduled rounds of this Mac are handed to the runner, and counted,
     /// one after the other.
-    @ObservationIgnored private var lastRequest: Task<AsyncStream<(check: CheckDefinition, outcome: CheckRunOutcome)>, Never>?
+    @ObservationIgnored private var lastRequest: Task<ScheduledRun?, Never>?
     @ObservationIgnored private var lastRound: Task<Void, Never>?
     /// The clock and the wait; tests replace them before ``start()``.
     @ObservationIgnored var now: @MainActor () -> ContinuousClock.Instant = { .now }
@@ -84,12 +84,25 @@ final class ChecksModel {
     }
     /// Without a network a failed check says nothing about what it checks.
     @ObservationIgnored var isOnline: @MainActor () -> Bool = { true }
+    /// How often the network went away.
+    @ObservationIgnored var networkLosses: @MainActor () -> UInt64 = { 0 }
     /// Whether the Mac slept since the last call; tests replace it.
     @ObservationIgnored var didSleep: @MainActor () -> Bool
     /// How often a sleep was noticed.
     @ObservationIgnored private var sleeps = 0
     /// Scheduled runs wait until then after a sleep.
     @ObservationIgnored private var quietUntil: ContinuousClock.Instant?
+
+    /// The same value before and after a run: nothing disturbed it.
+    private struct Calm: Equatable {
+        let sleeps: Int
+        let losses: UInt64
+    }
+
+    private struct ScheduledRun {
+        let before: Calm?
+        let outcomes: AsyncStream<(check: CheckDefinition, outcome: CheckRunOutcome)>
+    }
 
     private struct Skip {
         let reason: CheckSkip
@@ -402,16 +415,25 @@ final class ChecksModel {
 
     // MARK: Schedule
 
-    /// Notices a sleep. The value stays the same while nothing disturbs the
-    /// runs; nil shortly after a sleep and without a network. A result counts
-    /// only when the value is the same before and after its run.
-    private func undisturbed() -> Int? {
+    /// Notices a sleep. Nil shortly after one and without a network. A result
+    /// counts only when the value is the same before and after its run.
+    private func undisturbed() -> Calm? {
         if didSleep() {
             sleeps += 1
             quietUntil = now().advanced(by: HealthMonitor.quietAfterWake)
         }
         if let until = quietUntil, now() >= until { quietUntil = nil }
-        return quietUntil == nil && isOnline() ? sleeps : nil
+        return quietUntil == nil && isOnline() ? Calm(sleeps: sleeps, losses: networkLosses()) : nil
+    }
+
+    /// Whether the Mac woke only now: the checks then wait for their next run.
+    /// Call right before the runner gets them, since they can have waited.
+    private func postpone(_ checks: [CheckDefinition]) -> Bool {
+        _ = undisturbed()
+        guard !isStopped, let quietUntil else { return false }
+        for check in checks where due[check] != nil { due[check] = quietUntil }
+        setTimer()
+        return true
     }
 
     /// Waits for the check that is due next. After the Mac slept, a check that
@@ -454,19 +476,25 @@ final class ChecksModel {
     private func run(round checks: [CheckDefinition]) {
         for check in checks { running[check.id, default: 0] += 1 }
         let (earlierRequest, earlierRound) = (lastRequest, lastRound)
-        let request = Task { [runner] in
+        let request = Task { [runner] () -> ScheduledRun? in
             _ = await earlierRequest?.value
-            return await runner.runAll(checks)
+            guard !postpone(checks) else { return nil }
+            let before = undisturbed()
+            return ScheduledRun(before: before, outcomes: await runner.runAll(checks))
         }
         lastRequest = request
-        let before = undisturbed()
         lastRound = Task {
+            guard let run = await request.value else {
+                for check in checks { ended(check, .cancelled) }
+                await earlierRound?.value
+                return
+            }
             var results: [(check: CheckDefinition, result: CheckResult)] = []
-            for await (check, outcome) in await request.value {
+            for await (check, outcome) in run.outcomes {
                 ended(check, outcome)
                 if case .finished(let result) = outcome { results.append((check, result)) }
             }
-            let isUndisturbed = before != nil && undisturbed() == before
+            let isUndisturbed = run.before != nil && undisturbed() == run.before
             await earlierRound?.value
             count(isUndisturbed ? results : [])
         }
@@ -521,7 +549,7 @@ final class ChecksModel {
         guard !checks.isEmpty else { return }
         for check in checks { running[check.id, default: 0] += 1 }
         await lastTunnel?.value
-        guard !isStopped else {
+        guard !isStopped, !postpone(checks) else {
             for check in checks { ended(check, .cancelled) }
             return
         }
