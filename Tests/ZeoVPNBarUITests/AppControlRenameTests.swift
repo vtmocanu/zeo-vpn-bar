@@ -337,12 +337,12 @@ struct AppControlRenameTests {
             defer { _ = server.stop(timeout: 1, waitingFor: .followers) }
             let client = ControlSocketClient(location: location, answerTimeoutSeconds: 60)
             let selector = a.displayName
-            let renamed = try await Task.detached { try client.renameProfile(selector, to: "New") }.value
+            let renamed = try await offPoolTask { try client.renameProfile(selector, to: "New") }.value
             #expect(renamed == ControlProfileRenamed(id: a.id.rawValue, name: "New", nameShared: false))
             #expect(h.model.profiles.first?.displayName == "New")
-            let refused = await Task.detached { () -> ControlClientError? in
+            let refused = await onOwnThread { () -> ControlClientError? in
                 do throws(ControlClientError) { _ = try client.renameProfile("New", to: "a\nb"); return nil } catch { return error }
-            }.value
+            }
             guard case .refused(let refusal)? = refused else { Issue.record("expected a refusal, got \(String(describing: refused))"); return }
             #expect(refusal.code == .invalidProfile)
         }
