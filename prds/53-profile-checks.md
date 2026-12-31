@@ -3,7 +3,7 @@
 - **Issue:** [#53](https://github.com/vtmocanu/zeo-vpn-bar/issues/53)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Medium
-- **Status:** In progress. Every build has the routes of #4 now, so a profile check runs in every build. The engine is merged. The interface (M1 and M2) is built. The root test that proves the binding, its condition for the merge, passed on 2026-12-31 ([results](../docs/live-helper-verification.md#local-network-silent-gateway-left-out-route-and-bound-check-cases-2026-12-31)); the live checks on #52 have not run yet.
+- **Status:** In progress. Every build has the routes of #4 now, so no build skips the profile checks as such. A check still needs its VPN to be connected with a tunnel, which an unsigned build cannot do. The engine is merged. The interface (M1 and M2) is built. The root test that proves the binding, its condition for the merge, passed on 2026-12-31 ([results](../docs/live-helper-verification.md#local-network-silent-gateway-left-out-route-and-bound-check-cases-2026-12-31)); the live checks on #52 have not run yet.
 - **Depends on:** PRD #4 (routes, in every build), PRD #48 and PRD #43 (both merged).
 - **Design mock:** `prds/mockups/40-ux-redesign/editor-checks.html`, and the profile groups of `window-health.html` (static HTML; open in a browser, or start at `index.html`).
 
