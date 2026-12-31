@@ -62,6 +62,11 @@ def run(shell, look="real"):
     return result.returncode, result.stdout, time.monotonic() - began
 
 
+def state(pid):
+    """As `ps` names it: empty when there is no such process, Z when it has ended."""
+    return subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True).stdout.strip()
+
+
 def main():
     spec = importlib.util.spec_from_file_location("checked", SCRIPT)
     checked = importlib.util.module_from_spec(spec)
@@ -117,6 +122,8 @@ def main():
         # The shell goes only when the process has left the group, and is not silent until then.
         frozen(f'{sys.executable} -I -c "{own}" & until [ -s {note} ]; do echo waiting; sleep 0.2; done', "real")
         # It must still run; otherwise this has tested something else. Then it is ended here.
+        left = state(note.read_text())
+        assert left and not left.startswith("Z"), left
         os.kill(int(note.read_text()), signal.SIGKILL)
     # The test process has a group of its own, and must not outlive the run.
     with tempfile.TemporaryDirectory() as folder:
@@ -126,7 +133,7 @@ def main():
             status, output, _ = run(f'{sys.executable} -I -c "{own}"; echo late', look)
             assert status == 1 and "Failed: no output" in output, output
             assert "still there" not in output and "not known" not in output and "late" not in output, output
-            left = subprocess.run(["ps", "-o", "stat=", "-p", note.read_text()], capture_output=True, text=True).stdout.strip()
+            left = state(note.read_text())
             assert not left or left.startswith("Z"), (look, left)
     print("The end of a frozen run: all cases passed")
 
