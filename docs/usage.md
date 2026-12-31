@@ -143,7 +143,7 @@ This part is a draft. It describes a build that defines `ZEOVPN_OPENVPN` and con
 - bridged networks (`dev tap`), static-key mode, `fragment`, and HTTP or SOCKS proxies
 - options that start a program
 
-**What has been tried.** So far only parts of this were tried, and only with test servers on the same Mac, never with the app and a real VPN server. The question from the server and the change between servers have not been tried yet.
+**What has been tried.** So far only parts of this were tried, never with the app and a real VPN server. Zeo's OpenVPN program was tested with test servers on the same Mac, also with a question from the server, with reconnects and with the renewal of keys. The change between servers was tested only in the app's own code, without a server. Sleep and a change of network have not been tried.
 
 ## Signing in
 

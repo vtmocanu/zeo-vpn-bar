@@ -274,14 +274,14 @@ Every milestone is safe to merge alone, with the switch off.
 
 **Blocked by:** M3
 
-- [ ] Several servers in order, or shuffled when the file says so; UDP and TCP. Written, not yet run.
+- [ ] Several servers in order, or shuffled when the file says so; UDP and TCP. The app's part passed on 2027-01-01 with stand-ins for the helper and the servers, and the runner's over UDP and TCP with one test server. Not tried: a change between two real servers.
 - [ ] Sleep, wake, a change of network and a server restart lead back to a working connection or to a clear failure, within the time limits of today.
   - From the loss of a connection the runner has 60 seconds for all tries together. Time asleep does not count, so a Mac that wakes for a moment without a network does not use it up. After that the connection ends as "lost", also when the server answered and the handshake was not finished, and automatic reconnect takes over where it is on. A server that refuses the sign-in, its certificate or the settings ends it with that reason, and nothing is repeated.
   - The library is built without its own watch for sleep and network changes. It notices a loss when sending or receiving fails, when the server says that it starts over, or by the server's silence, after the time that the file or the server sets for it. When neither does, the library's own 40 seconds are switched off and only the runner's watch below applies.
-  - Written, not yet run: tests with a server that starts over (UDP and TCP), one that is silent for a while, one that stays away, and one that answers without finishing. Only a real Mac shows sleep and a change of network.
+  - Passed on 2027-01-01 with the test server: tests with a server that starts over (UDP and TCP), one that is silent for a while, one that stays away, and one that answers without finishing. Only a real Mac shows sleep and a change of network.
 - [ ] A long session renews its keys without a new code when the server gave a session token, and asks when it did not.
   - Without a token the connection ends and Zeo says to sign in again; the next Connect asks. Nothing is asked while the runner runs.
-  - Written, not yet run: tests with several renewals and a restart of the server with a token, and with a renewal and a restart without one.
+  - Passed on 2027-01-01 with the test server: several renewals and a lost connection with a token, and a renewal and a restart without one. When a server says that it starts over and that takes the token away, a sign-in with a code has to be made again. The kind of announcement that keeps the token was not tried.
 
 ### M6: Switched on
 
