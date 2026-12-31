@@ -184,6 +184,12 @@ final class AppModel {
     }
     @ObservationIgnored var certificateNotices: NotificationCenter = .default
 
+    // MARK: Approval of names
+
+    /// What waits and what is kept, for each profile whose page was opened.
+    var namesApprovals: [ProfileID: NamesApprovalState] = [:]
+    @ObservationIgnored var namesApprovalReads: [ProfileID: UInt64] = [:]
+
     // MARK: Automatic reconnect
 
     @ObservationIgnored private(set) lazy var reconnect = makeReconnectSupervisor()

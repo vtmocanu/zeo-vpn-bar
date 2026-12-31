@@ -1,0 +1,157 @@
+import Foundation
+import Observation
+import VPNCore
+
+/// One look at what a VPN asks for, up to the user's yes. The yes counts for
+/// the proposal that was shown and for no other.
+@MainActor @Observable
+final class NamesApprovalReview: Identifiable {
+    enum Phase: Equatable {
+        case reading
+        case asking(NamesProposal, Note?)
+        /// macOS's dialog is open.
+        case confirming(NamesProposal)
+        case sending(NamesProposal)
+        case approved(NamesProposal)
+        case nothingWaits
+        case unavailable
+        /// The yes was sent and the helper's answer did not arrive.
+        case unknown
+    }
+
+    /// Why the same window asks again. Nothing was approved in any of them.
+    enum Note: Equatable, CaseIterable {
+        case changed, cancelled, notConfirmed, noPassword, noDialog, notSaved
+    }
+
+    let profileID: ProfileID
+    let vpnName: String
+    private(set) var phase = Phase.reading
+    @ObservationIgnored private let model: AppModel
+    @ObservationIgnored private var isClosed = false
+    @ObservationIgnored private var hasStarted = false
+
+    init(model: AppModel, profile: VPNProfile) {
+        self.model = model
+        profileID = profile.id
+        vpnName = DisplayText.sanitize(profile.displayName)
+    }
+
+    private var service: any NamesApprovalService { model.dependencies.namesApproval }
+
+    func start() async {
+        guard !hasStarted else { return }
+        hasStarted = true
+        await show(note: nil)
+    }
+
+    /// Asks macOS to confirm, then sends the yes for the shown proposal.
+    func approve() async {
+        guard case .asking(let proposal, _) = phase, !isClosed else { return }
+        phase = .confirming(proposal)
+        // No dialog for something that is already out of date.
+        guard let current = await read() else { return }
+        guard current == proposal else { return settle(current, note: .changed) }
+        let result = await model.dependencies.ownerConfirmation.confirm(reason: NamesApprovalText.reason(vpnName))
+        guard !isClosed else { return }
+        switch result {
+        case .confirmed: break
+        case .cancelled: phase = .asking(proposal, .cancelled); return
+        case .notConfirmed: phase = .asking(proposal, .notConfirmed); return
+        case .noPassword: phase = .asking(proposal, .noPassword); return
+        case .unavailable: phase = .asking(proposal, .noDialog); return
+        }
+        phase = .sending(proposal)
+        let attempt = model.runtimeStates[profileID]?.attemptID
+        switch await service.approve(proposal, for: profileID) {
+        case .approved:
+            phase = .approved(proposal)
+            model.namesApprovals[profileID, default: NamesApprovalState()].takeBackProblem = nil
+            if !proposal.isInUse { model.namesApprovals[profileID]?.reconnectFor = attempt }
+        case .notCurrent: await show(note: .changed)
+        case .notSaved: phase = .asking(proposal, .notSaved)
+        case .unknown: phase = .unknown
+        }
+        await model.reloadNamesApproval(profileID)
+    }
+
+    /// The window closes. A confirmation after this sends nothing; a yes that
+    /// is already on its way is not called back.
+    func close() {
+        isClosed = true
+        if case .confirming = phase { model.dependencies.ownerConfirmation.cancel() }
+    }
+
+    private func show(note: Note?) async {
+        guard let current = await read() else { return }
+        settle(current, note: note)
+    }
+
+    private func settle(_ proposal: NamesProposal?, note: Note?) {
+        phase = proposal.map { .asking($0, note) } ?? .nothingWaits
+    }
+
+    /// Nil when the phase already says why there is nothing to go on with.
+    private func read() async -> NamesProposal?? {
+        do {
+            let proposal = try await service.waiting(for: profileID)
+            return isClosed ? nil : .some(proposal)
+        } catch {
+            phase = .unavailable
+            return nil
+        }
+    }
+}
+
+enum NamesApprovalText {
+    static let cardTitle = "Names and DNS servers"
+    static let review = "Review…"
+    static let takeBack = "Take Back…"
+    static let approve = "Approve…"
+    static let meaning = "While this VPN is connected, this Mac asks the DNS servers below about these names and everything below them. All other names stay with your normal DNS."
+    static let howToConfirm = "macOS then asks for Touch ID or your Mac password. The approval stays until the VPN asks for something else or you take it back."
+    static let waiting = "This VPN's names do not work until you approve them."
+    static let waitingWithKept = "This VPN's names or DNS servers are not the ones you approved."
+    static let inUse = "The names work now, with an earlier approval that has an end date. Approve them here once, so that they do not stop then."
+    static let unreadable = "The helper did not say what is approved for this VPN."
+    static let reconnect = "Reconnect this VPN to use the names."
+    static let cleaningUp = "The approval is gone. The helper has not confirmed yet that the names are gone too; disconnect this VPN to be sure."
+    static let takeBackFailed = "The helper did not confirm that the approval is gone. Try again."
+    static let takeBackMeaning = "This VPN's names stop working, also while it is connected. The VPN itself stays connected. To use the names again, approve them again."
+    static let nothingWaits = "This VPN does not ask for an approval now. Connect it, or close this window if its names already work."
+    static let unavailable = "The helper did not answer, so nothing was approved. Try again."
+    static let unknown = "The helper did not answer, so it is not known whether the approval counts. This VPN's page shows it once the helper answers."
+
+    static func title(_ vpnName: String) -> String { "Use these names with \(vpnName)?" }
+    /// Completes "Zeo is trying to …".
+    static func reason(_ vpnName: String) -> String { "approve the names and DNS servers of \(vpnName)" }
+    static func takeBackTitle(_ vpnName: String) -> String { "Take back the approval for \(vpnName)?" }
+
+    static func approved(_ proposal: NamesProposal) -> String {
+        proposal.isInUse ? "Approved. The names keep working." : "Approved. Reconnect this VPN to use the names."
+    }
+
+    static func note(_ note: NamesApprovalReview.Note) -> String {
+        switch note {
+        case .changed: "The VPN asks for something else now, so nothing was approved. This is the new list."
+        case .cancelled: "Not confirmed, so nothing was approved."
+        case .notConfirmed: "macOS did not accept the fingerprint or password, so nothing was approved."
+        case .noPassword: "Your Mac account has no password, so macOS cannot confirm that it is you. Set one in System Settings, then try again."
+        case .notSaved: "The helper could not save the approval, so nothing was approved. Try again."
+        case .noDialog: "macOS could not ask for Touch ID or your password, so nothing was approved. Try again."
+        }
+    }
+
+    static func waiting(_ state: NamesApprovalState) -> String? {
+        guard let waiting = state.waiting else { return nil }
+        if waiting.isInUse { return inUse }
+        return state.kept == nil ? Self.waiting : waitingWithKept
+    }
+
+    static func kept(_ approval: KeptNamesApproval, calendar: Calendar = .current, locale: Locale = .current) -> String {
+        var style = Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale, calendar: calendar)
+        style.timeZone = calendar.timeZone
+        if let end = approval.expiresAt { return "Approved until \(end.formatted(style))" }
+        return "Approved on \(approval.approvedAt.formatted(style))"
+    }
+}

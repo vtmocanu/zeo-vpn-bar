@@ -1,0 +1,262 @@
+import Foundation
+import LocalAuthentication
+import Testing
+import VPNCore
+import VPNRuntime
+@testable import ZeoVPNBarUI
+
+/// PRD #4: the user's yes to a VPN's names and DNS servers.
+@Suite("Approval of names", .timeLimit(.minutes(1)))
+@MainActor
+struct NamesApprovalTests {
+    private actor Helper: NamesApprovalService {
+        var proposal: NamesProposal?
+        var record: KeptNamesApproval?
+        var answer = NamesApprovalAnswer.approved
+        var takeBackAnswer = NamesTakeBackAnswer.done
+        var isSilent = false
+        private(set) var approvals: [NamesProposal] = []
+        private(set) var takenBack: [ProfileID] = []
+
+        init(_ proposal: NamesProposal?) { self.proposal = proposal }
+
+        func set(_ change: @Sendable (isolated Helper) -> Void) { change(self) }
+
+        func waiting(for profileID: ProfileID) async throws(NamesApprovalUnavailable) -> NamesProposal? {
+            if isSilent { throw NamesApprovalUnavailable() }
+            return proposal
+        }
+
+        func kept(for profileID: ProfileID) async throws(NamesApprovalUnavailable) -> KeptNamesApproval? {
+            if isSilent { throw NamesApprovalUnavailable() }
+            return record
+        }
+
+        func approve(_ proposal: NamesProposal, for profileID: ProfileID) async -> NamesApprovalAnswer {
+            approvals.append(proposal)
+            if answer == .approved {
+                record = KeptNamesApproval(names: proposal.names, approvedAt: Date(timeIntervalSince1970: 1_798_700_000))
+                self.proposal = nil
+            }
+            return answer
+        }
+
+        func takeBack(for profileID: ProfileID) async -> NamesTakeBackAnswer {
+            takenBack.append(profileID)
+            if takeBackAnswer != .failed { record = nil }
+            return takeBackAnswer
+        }
+    }
+
+    private final class Owner: OwnerConfirmation {
+        var result = OwnerConfirmationResult.confirmed
+        var reasons: [String] = []
+        var cancels = 0
+        /// Runs while the dialog is open.
+        var whileOpen: (@MainActor () async -> Void)?
+
+        func confirm(reason: String) async -> OwnerConfirmationResult {
+            reasons.append(reason)
+            await whileOpen?()
+            return result
+        }
+
+        func cancel() { cancels += 1 }
+    }
+
+    private static func proposal(_ token: String = "a", added: [String] = ["dev.example.com"], inUse: Bool = false) throws -> NamesProposal {
+        NamesProposal(token: token, names: ApprovedNames(
+            servers: [try #require(IPAddressLiteral(rawValue: "192.0.2.53"))],
+            gatewayNames: [try #require(DNSDomain(rawValue: "corp.example.com"))],
+            addedNames: try added.map { try #require(DNSDomain(rawValue: $0)) }
+        ), isInUse: inUse)
+    }
+
+    private struct Bench {
+        let model: AppModel
+        let profile: VPNProfile
+        let helper: Helper
+        let owner: Owner
+        let base: URL
+        let review: NamesApprovalReview
+    }
+
+    private static func bench(_ proposal: NamesProposal?) async throws -> Bench {
+        let h = try await UIHarness.make(profiles: [UIFixtures.profile("Work VPN")], start: false)
+        let helper = Helper(proposal), owner = Owner()
+        var dependencies = h.model.dependencies
+        dependencies.namesApproval = helper
+        dependencies.ownerConfirmation = owner
+        let model = AppModel(dependencies: dependencies).ignoringUnresponsiveHelper()
+        await model.start()
+        let profile = try #require(model.profiles.first)
+        return Bench(model: model, profile: profile, helper: helper, owner: owner, base: h.base,
+                     review: NamesApprovalReview(model: model, profile: profile))
+    }
+
+    @Test("a confirmed yes goes out once, for exactly what was shown")
+    func approves() async throws {
+        let shown = try Self.proposal()
+        let b = try await Self.bench(shown)
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        await b.review.start()
+        #expect(b.review.phase == .asking(shown, nil) && b.owner.reasons.isEmpty)
+        await b.review.approve()
+        #expect(b.review.phase == .approved(shown))
+        await b.review.approve()
+        #expect(await b.helper.approvals == [shown])
+        #expect(b.owner.reasons == ["approve the names and DNS servers of Work VPN"])
+        #expect(b.model.namesApprovals[b.profile.id]?.kept?.names == shown.names)
+        #expect(b.model.namesApprovals[b.profile.id]?.waiting == nil)
+    }
+
+    @Test("without a confirmation nothing is sent, and the window asks again", arguments: [
+        (OwnerConfirmationResult.cancelled, NamesApprovalReview.Note.cancelled), (.notConfirmed, .notConfirmed),
+        (.noPassword, .noPassword), (.unavailable, .noDialog),
+    ])
+    func notConfirmed(result: OwnerConfirmationResult, note: NamesApprovalReview.Note) async throws {
+        let shown = try Self.proposal()
+        let b = try await Self.bench(shown)
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        b.owner.result = result
+        await b.review.start()
+        await b.review.approve()
+        #expect(b.review.phase == .asking(shown, note))
+        #expect(await b.helper.approvals.isEmpty)
+    }
+
+    @Test("a change before the dialog shows the new list and opens no dialog")
+    func changedBefore() async throws {
+        let b = try await Self.bench(try Self.proposal("a"))
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        await b.review.start()
+        let newer = try Self.proposal("b", added: [])
+        await b.helper.set { $0.proposal = newer }
+        await b.review.approve()
+        #expect(b.review.phase == .asking(newer, .changed))
+        #expect(b.owner.reasons.isEmpty)
+        #expect(await b.helper.approvals.isEmpty)
+    }
+
+    @Test("a change that the helper finds after the dialog is asked again, never approved by itself")
+    func changedDuring() async throws {
+        let first = try Self.proposal("a"), newer = try Self.proposal("b", added: [])
+        let b = try await Self.bench(first)
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        await b.review.start()
+        b.owner.whileOpen = { await b.helper.set { $0.proposal = newer; $0.answer = .notCurrent } }
+        await b.review.approve()
+        #expect(b.review.phase == .asking(newer, .changed))
+        #expect(await b.helper.approvals == [first])
+        #expect(b.model.namesApprovals[b.profile.id]?.kept == nil)
+    }
+
+    @Test("closing the window ends the dialog, and a late confirmation sends nothing")
+    func closed() async throws {
+        let b = try await Self.bench(try Self.proposal())
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        await b.review.start()
+        b.owner.whileOpen = { b.review.close() }
+        await b.review.approve()
+        #expect(b.owner.cancels == 1)
+        #expect(await b.helper.approvals.isEmpty)
+    }
+
+    @Test("a proposal that ended leaves nothing to approve")
+    func ended() async throws {
+        let b = try await Self.bench(try Self.proposal())
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        await b.review.start()
+        await b.helper.set { $0.proposal = nil }
+        await b.review.approve()
+        #expect(b.review.phase == .nothingWaits && b.owner.reasons.isEmpty)
+    }
+
+    @Test("a helper that does not answer or cannot save never looks like an approval")
+    func helperTrouble() async throws {
+        let shown = try Self.proposal()
+        let b = try await Self.bench(shown)
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        await b.review.start()
+        await b.helper.set { $0.answer = .notSaved }
+        await b.review.approve()
+        #expect(b.review.phase == .asking(shown, .notSaved))
+        await b.helper.set { $0.answer = .unknown }
+        await b.review.approve()
+        #expect(b.review.phase == .unknown)
+        await b.helper.set { $0.isSilent = true }
+        let second = NamesApprovalReview(model: b.model, profile: b.profile)
+        await second.start()
+        #expect(second.phase == .unavailable)
+        await b.model.reloadNamesApproval(b.profile.id)
+        #expect(b.model.namesApprovals[b.profile.id] == NamesApprovalState(isUnreadable: true))
+    }
+
+    @Test("taking back asks for no confirmation, and says when it is not done", arguments: [
+        (NamesTakeBackAnswer.done, false), (.failed, true),
+    ])
+    func takesBack(answer: NamesTakeBackAnswer, isKept: Bool) async throws {
+        let b = try await Self.bench(try Self.proposal())
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        await b.review.start()
+        await b.review.approve()
+        let asked = b.owner.reasons.count
+        await b.helper.set { $0.takeBackAnswer = answer }
+        await b.model.takeBackNamesApproval(b.profile.id)
+        let state = try #require(b.model.namesApprovals[b.profile.id])
+        #expect((state.kept != nil) == isKept)
+        #expect(state.takeBackProblem == (isKept ? .failed : nil))
+        #expect(b.owner.reasons.count == asked)
+    }
+
+    @Test("deleting a profile takes its approval back")
+    func deletion() async throws {
+        let b = try await Self.bench(nil)
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        await b.model.deleteProfile(b.profile.id)
+        #expect(await b.helper.takenBack == [b.profile.id])
+        #expect(b.model.namesApprovals[b.profile.id] == nil)
+    }
+
+    @Test("the page tells an earlier approval, a change and a first question apart")
+    func texts() throws {
+        let kept = KeptNamesApproval(names: try Self.proposal().names, approvedAt: Date(timeIntervalSince1970: 1_798_700_000))
+        #expect(NamesApprovalText.waiting(NamesApprovalState()) == nil)
+        #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal())) == NamesApprovalText.waiting)
+        #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal(), kept: kept)) == NamesApprovalText.waitingWithKept)
+        #expect(NamesApprovalText.waiting(NamesApprovalState(waiting: try Self.proposal(inUse: true), kept: kept)) == NamesApprovalText.inUse)
+        var earlier = kept
+        earlier.expiresAt = Date(timeIntervalSince1970: 1_799_300_000)
+        #expect(NamesApprovalText.kept(kept).hasPrefix("Approved on "))
+        #expect(NamesApprovalText.kept(earlier).hasPrefix("Approved until "))
+        let all = NamesApprovalReview.Note.allCases.map(NamesApprovalText.note)
+        #expect(Set(all).count == all.count && !all.contains { $0.localizedCaseInsensitiveContains("protected") })
+    }
+
+    @Test("macOS's answers", arguments: [
+        (LAError.userCancel, OwnerConfirmationResult.cancelled), (.systemCancel, .cancelled), (.appCancel, .cancelled),
+        (.authenticationFailed, .notConfirmed), (.passcodeNotSet, .noPassword), (.notInteractive, .unavailable), (.invalidContext, .unavailable),
+    ])
+    func systemAnswers(code: LAError.Code, result: OwnerConfirmationResult) {
+        #expect(SystemOwnerConfirmation.result(of: LAError(code)) == result)
+        #expect(SystemOwnerConfirmation.result(of: nil) == .unavailable)
+    }
+
+    /// The command line tool, a reconnect and everything else have no way to a yes.
+    @Test("only the review can send a yes, and only the profile's page opens one")
+    func whoCanApprove() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let expected = [
+            "service.approve(": ["NamesApprovalReview.swift"], "ownerConfirmation.confirm(": ["NamesApprovalReview.swift"],
+            " NamesApprovalReview(": ["ProfileDetailView.swift"], "review.approve()": ["NamesApprovalView.swift", "ServerKeyReviewView.swift"],
+            "namesApproval.approve(": [], "SystemOwnerConfirmation()": ["AppComposition.swift"],
+        ] as [String: Set<String>]
+        var found: [String: Set<String>] = expected.mapValues { _ in [] }
+        let files = try #require(FileManager.default.enumerator(at: root.appendingPathComponent("Sources"), includingPropertiesForKeys: nil))
+        for case let file as URL in files where file.pathExtension == "swift" {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            for call in expected.keys where text.contains(call) { found[call, default: []].insert(file.lastPathComponent) }
+        }
+        #expect(found == expected)
+    }
+}

@@ -10,6 +10,7 @@ The examples use `office.example` for a VPN's name, `192.0.2.53` for its DNS ser
 
 - For each connected VPN it adds the VPN's routes, and an entry that sends only the VPN's own names to the VPN's DNS servers. Everything else uses your Mac's normal DNS.
 - When the VPN disconnects it removes what it added.
+- For a short moment while a VPN connects or drops, one of its names can still go to your normal DNS server. That server then sees the name you looked up.
 - It does not change the DNS servers of your Wi-Fi or Ethernet, and it does not touch files, entries or routes of other programs.
 - It does not replace a forwarder's other work, such as names of your home network, a list of blocked names or your own host names. Keep the forwarder if you need that, without its rules for the VPN's names.
 
@@ -64,7 +65,11 @@ The name must give an address. If you stopped the forwarder, `scutil --dns` must
 
 ## 3. Connect with Zeo and check
 
-Connect one VPN, then look at its page. It shows which routes and names are in place, and which ones Zeo left out and why.
+Connect one VPN, then look at its page. The first time, choose Review… under "Names and DNS servers". Zeo lists every DNS server and name of this VPN; choose Approve… if they are right, and confirm with Touch ID or your Mac password. Then reconnect the VPN once.
+
+The approval stays until the VPN asks for other names, servers or a different address or key. Zeo then asks again. Take Back… on the same page ends it: the names stop working, and the VPN stays connected.
+
+The page shows which routes and names are in place, and which ones Zeo left out and why.
 
 ```bash
 scutil --dns

@@ -1,0 +1,173 @@
+import SwiftUI
+import VPNCore
+
+/// Shows exactly what one approval covers. Return never approves.
+struct NamesApprovalView: View {
+    let review: NamesApprovalReview
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            switch review.phase {
+            case .reading: progress("Reading what this VPN asks for…")
+            case .asking(let proposal, let note): question(proposal, note: note)
+            case .confirming(let proposal):
+                question(proposal, note: nil)
+                progress("Waiting for Touch ID or your password…")
+            case .sending(let proposal):
+                question(proposal, note: nil)
+                progress("Saving the approval…")
+            case .approved(let proposal): Text(verbatim: NamesApprovalText.approved(proposal))
+            case .nothingWaits: Text(verbatim: NamesApprovalText.nothingWaits)
+            case .unavailable: Text(verbatim: NamesApprovalText.unavailable).foregroundStyle(StatusColor.bad)
+            case .unknown: Text(verbatim: NamesApprovalText.unknown).foregroundStyle(StatusColor.warning)
+            }
+            HStack {
+                Spacer()
+                Button(offersCancel ? "Cancel" : "Close", role: .cancel) { close() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(isSending)
+                if case .asking = review.phase {
+                    Button(NamesApprovalText.approve) { Task { await review.approve() } }
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(24)
+        .frame(width: 520, alignment: .leading)
+        .onExitCommand { if !isSending { close() } }
+        .interactiveDismissDisabled()
+        .task { await review.start() }
+        .onDisappear { review.close() }
+    }
+
+    private var isSending: Bool { if case .sending = review.phase { true } else { false } }
+
+    private var offersCancel: Bool {
+        switch review.phase {
+        case .reading, .asking, .confirming, .sending: true
+        case .approved, .nothingWaits, .unavailable, .unknown: false
+        }
+    }
+
+    private func close() {
+        review.close()
+        dismiss()
+    }
+
+    private func progress(_ text: String) -> some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text(verbatim: text)
+        }
+    }
+
+    @ViewBuilder
+    private func question(_ proposal: NamesProposal, note: NamesApprovalReview.Note?) -> some View {
+        Text(verbatim: NamesApprovalText.title(review.vpnName))
+            .font(.title2.bold())
+            .accessibilityAddTraits(.isHeader)
+        if let note { Text(verbatim: NamesApprovalText.note(note)).foregroundStyle(StatusColor.warning) }
+        Text(verbatim: NamesApprovalText.meaning)
+        // A long list scrolls, so that the buttons stay on a small screen.
+        ViewThatFits(in: .vertical) {
+            ApprovedNamesList(names: proposal.names)
+            ScrollView { ApprovedNamesList(names: proposal.names) }
+        }
+        .frame(maxHeight: 300)
+        .editorCard()
+        EditorNote(NamesApprovalText.howToConfirm)
+    }
+}
+
+/// Every server and name, each in full.
+struct ApprovedNamesList: View {
+    let names: ApprovedNames
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            part("DNS servers", names.servers.map(\.rawValue))
+            part("Names the VPN asks for", names.gatewayNames.map(\.rawValue))
+            part("Names you added", names.addedNames.map(\.rawValue))
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func part(_ title: String, _ lines: [String]) -> some View {
+        if !lines.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: "\(title) (\(lines.count))")
+                    .font(.caption)
+                    .foregroundStyle(StatusColor.quiet)
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    Text(verbatim: DisplayText.sanitize(line))
+                        .font(.body.monospaced())
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+}
+
+/// On the profile's page: what waits, what is approved, and the way back.
+struct NamesApprovalCard: View {
+    let model: AppModel
+    let profile: VPNProfile
+    let state: NamesApprovalState
+    let review: () -> Void
+    @State private var confirmsTakeBack = false
+    @State private var isTakingBack = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(verbatim: NamesApprovalText.cardTitle)
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            if let waiting = NamesApprovalText.waiting(state) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(verbatim: waiting)
+                        .foregroundStyle(state.waiting?.isInUse == true ? Color.primary : StatusColor.warning)
+                    Spacer(minLength: 0)
+                    Button(NamesApprovalText.review, action: review)
+                        .accessibilityLabel("Review the names and DNS servers")
+                }
+            }
+            if state.isUnreadable { Text(verbatim: NamesApprovalText.unreadable).foregroundStyle(StatusColor.warning) }
+            if state.reconnectFor != nil { Text(verbatim: NamesApprovalText.reconnect).foregroundStyle(StatusColor.warning) }
+            if let problem = state.takeBackProblem {
+                Text(verbatim: problem == .cleaningUp ? NamesApprovalText.cleaningUp : NamesApprovalText.takeBackFailed)
+                    .foregroundStyle(problem == .cleaningUp ? StatusColor.warning : StatusColor.bad)
+            }
+            if let kept = state.kept {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(verbatim: NamesApprovalText.kept(kept))
+                    Spacer(minLength: 0)
+                    Button(NamesApprovalText.takeBack) { confirmsTakeBack = true }
+                        .disabled(isTakingBack)
+                        .accessibilityLabel("Take back the approval")
+                }
+                DisclosureGroup("What you approved") { ApprovedNamesList(names: kept.names) }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .pageCard()
+        .confirmationDialog(
+            Text(verbatim: NamesApprovalText.takeBackTitle(DisplayText.sanitize(profile.displayName))), isPresented: $confirmsTakeBack
+        ) {
+            Button("Take Back", role: .destructive) {
+                isTakingBack = true
+                Task {
+                    await model.takeBackNamesApproval(profile.id)
+                    isTakingBack = false
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(verbatim: NamesApprovalText.takeBackMeaning)
+        }
+    }
+}

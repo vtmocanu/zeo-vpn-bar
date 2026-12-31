@@ -69,7 +69,7 @@ struct RouteReportDisplay: Equatable, Sendable {
 
     static func reason(_ hold: EngineNetworkReport.DNSHold) -> String {
         switch hold {
-        case .notApproved: "not approved for this VPN"
+        case .notApproved: "not approved when this VPN connected"
         case .approvalExpired: "the approval expired"
         case .approvalChanged: "the VPN now asks for something else than was approved"
         case .approvalUnreadable: "the approval cannot be read"
