@@ -948,9 +948,8 @@ with exit 9.
 `--dns-fixture` (or `ZEOVPN_LIVE_DNS_FIXTURE=1`, with `--phases all`, never
 with `--real-gateways`) runs the fixture checks against a fixture the broker
 starts as you, from its staged copy, and publishes the fixture's resolvers
-for the two fixture profiles only. The live app must be a route-slice build
-(`ZEOVPN_ROUTE_SLICE=1 task app:build-live`); the runner verifies the
-recorded build mode before the password. The fixture state directory and
+for the two fixture profiles only. The runner verifies the live app before the
+password. The fixture state directory and
 both profile IDs from `Scripts/setup-live-fixtures` are written into the
 manifest and shown with its digest before the password.
 

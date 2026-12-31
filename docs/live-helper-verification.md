@@ -622,6 +622,9 @@ distribution or any unexecuted acceptance item.
 
 ## Route-slice helper: replace and restore
 
+**For builds from before routes and names were in every build.** Use the scripts
+of the commit that was built: later ones have no build mode.
+
 PRD #4's route-only slice is tested with a signed route-slice run
 (`ZEOVPN_ROUTE_SLICE=1`; see [Signing configurations](../Configurations/README.md)).
 That helper replaces the normal one for the test and is replaced again
