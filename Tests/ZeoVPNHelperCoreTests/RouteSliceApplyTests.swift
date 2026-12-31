@@ -1018,12 +1018,10 @@ struct RouteSliceScopedDNSTests {
         let b = try await startOtherWithDNS(rig, launch: 1, domain: laterAdds ? "other.test" : "a.lab.test")
         #expect(await eventually { sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.engineState == .up })
         if laterAdds {
-            #expect(await eventually { sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.network?.dns == .configured })
-            #expect(rig.store.keys.count == 2)
-            for key in rig.store.keys where key != first {
-                guard case .entry(let entry) = rig.store.value(key) else { Issue.record("no entry"); continue }
-                #expect(entry.matchDomains.map(\.rawValue) == ["other.test"])
-            }
+            #expect(rig.store.keys.count == 2 && sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.network?.dnsHold == nil)
+            let second = try #require(rig.store.keys.first { $0 != first })
+            let rest = try ResolverEntry(servers: [address("203.0.113.153")], matchDomains: [DNSDomain(rawValue: "other.test")!], interfaceName: nil)
+            #expect(rig.store.value(second) == .entry(rest))
         } else {
             #expect(sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.network?.dnsHold == .namesHeld)
             #expect(rig.store.keys == [first])
