@@ -1335,7 +1335,11 @@ final class EngineSupervisor: @unchecked Sendable {
         leftNames += skippedDomains.map { .init(domain: $0.domain, reason: wireDomainReason($0.reason)) }
         leftNames += unapprovedDomains.map { .init(domain: $0, reason: .notApproved) }
         var listed = Set(publishedDomains)
-        leftNames = Array(leftNames.filter { listed.insert($0.domain).inserted }.prefix(EngineNetworkReport.maximumDNSDomains))
+        leftNames.removeAll { !listed.insert($0.domain).inserted }
+        // One that waits for the user comes first, before the held ones: the
+        // app asks while it sees one, so a full list must not hide them all.
+        if let waiting = leftNames.firstIndex(where: { $0.reason == .notApproved }) { leftNames.insert(leftNames.remove(at: waiting), at: 0) }
+        leftNames = Array(leftNames.prefix(EngineNetworkReport.maximumDNSDomains))
         let shown = Array((all.filter(isLocal) + all.filter { !isLocal($0) }).prefix(EngineNetworkReport.maximumSkipped))
         return try? EngineNetworkReport(
             installedRouteCount: report.map { $0.installed.count + $0.dnsServerRoutes.count } ?? 0,
