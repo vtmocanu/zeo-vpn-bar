@@ -327,14 +327,19 @@ afterwards. All use stand-in gateways and documentation addresses, over IPv4.
   VPN's program was reading, and 1 while it was stopped. At `ac999a3c`, earlier
   the same day, this case had failed; the runner was corrected in between.
 - **`network-bound-check`: pass.** The sockets of a VPN's checks stayed in their
-  own tunnel or sent nothing: with no VPN, with only another VPN, while the VPN
-  was leaving, after it had gone and after it came back. The stand-in server does
-  not answer, so the checks that were sent ended as timed out. macOS gave the
+  own tunnel or sent nothing. With two VPNs connected, checks of an address
+  behind their own VPN went into its tunnel; the stand-in server does not answer,
+  so they timed out. Checks of an address behind only the other VPN, or behind
+  neither, were skipped and sent nothing. Checks that were under way when the VPN
+  left were skipped as not ready. After the VPN had gone, and after it came back,
+  the old sockets and the old period sent nothing. macOS gave the
   returning tunnel a new interface number, so a number that is used again was
   not tested. At `c08e414a` the case had been inconclusive, through a fault of the
   case itself.
 - **The ordinary root cases: pass**, in the same session, with the lane's normal
-  build of `efa9f179`. The case for the oldest supported macOS had no host.
+  build of `efa9f179`. macOS 14, then still in the
+  lane's list, was not run for want of a host. macOS 15, the oldest supported
+  version now, was not run either.
 
 Not shown by any of them: a real gateway, sleep and wake, or a real change of
 network. What the first three do is described below.

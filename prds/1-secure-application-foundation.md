@@ -508,7 +508,7 @@ including the passing source gate and frozen/installed checks, profile expiry
 and renewal requirement. This supersedes the earlier pending save/Forget claim
 only for that journey, not certificate-passphrase saving, locked access,
 replacement/update or failure/retry recovery. It does not close this PRD.
-PRD #4 root measurement remains pending; production DNS/routes are not implemented.
+At the time of that run, PRD #4's root measurement was pending and production DNS and routes were not implemented; for later root results see [the December runs](../docs/live-helper-verification.md#local-network-silent-gateway-left-out-route-and-bound-check-cases-2026-12-31).
 
 Live daemon matrix, compared with the recorded runs on 2026-12-31. A line is ticked only where a run is recorded; all of them used Apple Development signing, without notarization and without a dedicated test account:
 
