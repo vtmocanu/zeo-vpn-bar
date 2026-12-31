@@ -17,10 +17,10 @@ struct NetworkPolicyTests {
     @Test("a policy that changes nothing does not exist")
     func empty() throws {
         #expect(throws: NetworkPolicy.ValidationError.nothingChanged) { try NetworkPolicy(excludedRoutes: []) }
-        #expect(try NetworkPolicy.leavingOut([]) == nil)
+        #expect(try NetworkPolicy.leavingOut([], adding: [], names: []) == nil)
         #expect(try NetworkPolicy.validated([]) == [])
         let route = try prefixes(["192.0.2.0/24"])
-        #expect(try NetworkPolicy.leavingOut(route)?.excludedRoutes == route)
+        #expect(try NetworkPolicy.leavingOut(route, adding: [], names: [])?.excludedRoutes == route)
     }
 
     @Test("64 routes are the most, and none may repeat")
@@ -47,7 +47,7 @@ struct NetworkPolicyTests {
     @Test("added routes are kept in address order; a policy may hold only them")
     func added() throws {
         let routes = try prefixes(["198.51.100.0/24", "192.0.2.0/24", "2001:db8::/32"])
-        let policy = try #require(try NetworkPolicy.leavingOut([], adding: routes))
+        let policy = try #require(try NetworkPolicy.leavingOut([], adding: routes, names: []))
         #expect(try policy.includedRoutes == prefixes(["192.0.2.0/24", "198.51.100.0/24", "2001:db8::/32"]))
         #expect(policy.excludedRoutes.isEmpty && policy.storedSchemaVersion == 2)
         // A smaller range may be left out of an added one, not the same one.
@@ -74,8 +74,8 @@ struct NetworkPolicyTests {
     @Test("added names: sorted, at most 32, none repeated, a single label or special; they alone make a policy")
     func addedNames() throws {
         func names(_ texts: [String]) throws -> [DNSDomain] { try texts.map { try #require(DNSDomain(rawValue: $0)) } }
-        let policy = try #require(try NetworkPolicy.leavingOut([], names: names(["lab.example", "corp.example", "a.corp.example"])))
-        #expect(policy.extraDomains.map(\.rawValue) == ["a.corp.example", "corp.example", "lab.example"])
+        let policy = try #require(try NetworkPolicy.leavingOut([], adding: [], names: names(["lab.example", "corp.example", "a.lab.example"])))
+        #expect(policy.extraDomains.map(\.rawValue) == ["a.lab.example", "corp.example", "lab.example"])
         #expect(policy.storedSchemaVersion == 3 && policy.excludedRoutes.isEmpty && policy.includedRoutes.isEmpty)
         let most = try names((0..<32).map { "n\($0).example" })
         #expect(try NetworkPolicy.validatedExtra(most).count == 32)

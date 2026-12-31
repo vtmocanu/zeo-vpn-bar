@@ -184,16 +184,16 @@ struct LeftOutRoutesTests {
         let h = try await UIHarness.make(profiles: [profile])
         defer { try? FileManager.default.removeItem(at: h.base) }
         let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
-        editor.typedName = " *.Corp.Example. "
+        editor.typedDomain = " *.Lab.Example. "
         #expect(editor.hasUnsavedChanges)
         #expect(await editor.save() == false)
         #expect(editor.fieldErrors == [.newName: .nameNotAdded] && ProfileEditorTab(showing: .newName) == .routes)
-        editor.addTypedName()
-        editor.typedName = "b.example"
-        editor.addTypedName()
-        #expect(editor.typedName.isEmpty && editor.fieldErrors.isEmpty && editor.addedNames.map(\.rawValue) == ["b.example", "corp.example"])
+        editor.addTypedDomain()
+        editor.typedDomain = "b.example"
+        editor.addTypedDomain()
+        #expect(editor.typedDomain.isEmpty && editor.fieldErrors.isEmpty && editor.addedNames.map(\.rawValue) == ["b.example", "lab.example"])
         #expect(await editor.save())
-        #expect(h.model.profiles.first?.networkPolicyExtension?.extraDomains.map(\.rawValue) == ["b.example", "corp.example"])
+        #expect(h.model.profiles.first?.networkPolicyExtension?.extraDomains.map(\.rawValue) == ["b.example", "lab.example"])
 
         let again = ProfileEditor(model: h.model, mode: .edit(profile.id))
         #expect(again.tabs.contains(.routes) && again.addedNames == editor.addedNames)
@@ -210,18 +210,18 @@ struct LeftOutRoutesTests {
         let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
         editor.draft.addedNames = [try #require(DNSDomain(rawValue: "corp.example"))]
         for (text, error) in [
-            ("", ProfileFieldError.invalidName), ("https://corp.example", .invalidName), ("a b.example", .invalidName), ("a..example", .invalidName),
+            ("", ProfileFieldError.invalidName), ("https://corp.example", .invalidName), ("a b.example", .invalidName), ("a..example", .invalidName), ("\u{212A}.lab.example", .invalidName),
             ("198.51.100.7", .invalidName), ("*.", .invalidName), ("corp", .unsupportedName), ("printer.local", .unsupportedName),
             ("2.0.192.in-addr.arpa", .unsupportedName), ("CORP.example", .nameAlreadyAdded),
         ] {
-            editor.typedName = text
+            editor.typedDomain = text
             #expect(editor.fieldErrors.isEmpty)
-            editor.addTypedName()
-            #expect(editor.fieldErrors == [.newName: error] && editor.typedName == text, "\(text)")
+            editor.addTypedDomain()
+            #expect(editor.fieldErrors == [.newName: error] && editor.typedDomain == text, "\(text)")
         }
         editor.draft.addedNames = Set((0..<NetworkPolicy.maximumExtraDomains).compactMap { DNSDomain(rawValue: "d\($0).example") })
-        editor.typedName = "one.more.example"
-        editor.addTypedName()
+        editor.typedDomain = "one.more.example"
+        editor.addTypedDomain()
         #expect(editor.fieldErrors == [.newName: .tooManyAddedNames] && editor.addedNames.count == NetworkPolicy.maximumExtraDomains)
     }
 

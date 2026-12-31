@@ -186,6 +186,7 @@ final class EngineSupervisor: @unchecked Sendable {
                                                       dnsPlan: driver?.reportedPlan, dnsDiagnosis: snapshot?.diagnosis,
                                                       dnsHold: engine.dnsHold, leftOutRoutes: engine.leftOutRoutes,
                                                       addedRoutes: engine.addedRoutes, addedDomains: engine.addedDomains,
+                                                      unapprovedDomains: driver?.authorization.unapprovedDomains ?? [],
                                                       localRanges: engine.localRanges,
                                                       requestedReconnects: engine.requestedReconnects),
                       let withReport = try? EngineStatusResult(engineState: status.engineState, interfaceName: status.interfaceName,
@@ -1182,7 +1183,8 @@ final class EngineSupervisor: @unchecked Sendable {
                               dnsLabel: ResolverLifecycle.Label? = nil, dnsPlan: EngineNetworkReport.DNSPlan? = nil,
                               dnsDiagnosis: EngineNetworkReport.DNSDiagnosis? = nil,
                               dnsHold: EngineNetworkReport.DNSHold? = nil, leftOutRoutes: [IPPrefix] = [],
-                              addedRoutes: [IPPrefix] = [], addedDomains: [DNSDomain] = [], localRanges: [IPPrefix: LocalRange] = [:],
+                              addedRoutes: [IPPrefix] = [], addedDomains: [DNSDomain] = [],
+                              unapprovedDomains: [DNSDomain] = [], localRanges: [IPPrefix: LocalRange] = [:],
                               requestedReconnects: Int = 0) -> EngineNetworkReport? {
         guard let metadata, report != nil || failure != nil else { return nil }
         let dns = RouteSlicePlan.dnsNotApplied(metadata)
@@ -1244,7 +1246,8 @@ final class EngineSupervisor: @unchecked Sendable {
             dnsServersNotApplied: dns.servers, dnsDomainsNotApplied: dns.domains,
             failure: failure.map(wireFailure) ?? (takeoverFailed ? .takeoverFailed : nil),
             dns: dnsState, dnsPlan: shownPlan,
-            dnsSkippedDomains: dnsState == nil ? [] : skippedDomains.map { .init(domain: $0.domain, reason: wireDomainReason($0.reason)) },
+            dnsSkippedDomains: dnsState == nil ? [] : skippedDomains.map { .init(domain: $0.domain, reason: wireDomainReason($0.reason)) }
+                + unapprovedDomains.map { .init(domain: $0, reason: .notApproved) },
             // Only beside a lifecycle state: the apply-derived states and a
             // driver still proving readiness carry none.
             dnsDiagnosis: dnsLabel.flatMap(Self.dnsState) == nil ? nil : dnsDiagnosis,
@@ -1658,11 +1661,13 @@ final class EngineSupervisor: @unchecked Sendable {
         guard partnerPins.allSatisfy({
             DNSServerRoutes.selectsTunnel($0.prefix.address, tunnelIndex: tunnelIndex, table: environment.routes)
         }) else { return .skipped(.neighbourNotRouted) }
-        guard let authorization = bound else {
-            // Everything but the approval is in place: publication is held,
-            // and the user can approve exactly this.
+        if bound?.unapprovedDomains.isEmpty != true {
+            // Everything but the approval is in place, of all names or of
+            // some of the profile's: the user can approve exactly this.
             if let uid = engine.connection.uid, let wanted = authorizationSubject.pilotSubject,
                let proposal = DNSPilotProposal(uid: uid, proposedAt: wall(), subject: wanted) { _ = ledger.proposePilot(proposal) }
+        }
+        guard let authorization = bound else {
             return .skipped(Self.approvalHold(pilot, wanted: authorizationSubject.pilotSubject, uid: engine.connection.uid))
         }
         struct CommitRefused: Error {}

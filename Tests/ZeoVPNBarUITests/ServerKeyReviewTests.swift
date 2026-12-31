@@ -25,7 +25,7 @@ struct ServerKeyReviewTests {
                 engineProtocol: portal ? .globalProtect : .anyConnect, gpEntry: portal ? .portal : nil, authGroup: nil,
                 username: VPNUsername(rawValue: user), serverPins: pins, clientIdentityID: nil
             )),
-            networkPolicyExtension: NetworkPolicy.leavingOut(routes)
+            networkPolicyExtension: NetworkPolicy.leavingOut(routes, adding: [], names: [])
         )
     }
 

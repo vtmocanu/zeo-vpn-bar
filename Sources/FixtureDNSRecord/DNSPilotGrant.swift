@@ -24,21 +24,24 @@ public struct DNSPilotSubject: Equatable, Sendable {
     /// approval lets it, but publishes none that is no longer asked for.
     public let profileDomains: [DNSDomain]
     /// Names the user added to an approval, answered by the same servers
-    /// whether the profile asks for them or not.
+    /// whether the profile asks for them or not, so one can be in both lists.
     /// Never part of what a connection asks for, so a proposal has none.
     public let extraDomains: [DNSDomain]
 
-    public var allDomains: [DNSDomain] { domains + profileDomains + extraDomains }
+    /// Every name once.
+    public var allDomains: [DNSDomain] { domains + profileDomains + extraDomains.filter { !profileDomains.contains($0) } }
 
     /// Nil outside the bounds, for a repeated or IPv6 server, a domain that
-    /// is repeated in one list or between them, no domain at all, or a name
-    /// of the user's that no profile may ask for.
+    /// is repeated in one list or is both the gateway's and the user's, no
+    /// domain that a connection asks for, or a name of the user's that no
+    /// profile may ask for.
     public init?(profileID: ProfileID, endpoint: VPNEndpoint, serverPin: ServerPin, servers: [IPAddressLiteral], domains: [DNSDomain],
                  profileDomains: [DNSDomain] = [], extraDomains: [DNSDomain] = []) {
-        let all = domains + profileDomains + extraDomains
+        let asked = domains + profileDomains
         guard (1...Self.maximumServers).contains(servers.count), Set(servers).count == servers.count,
               servers.allSatisfy({ $0.family == .ipv4 }),
-              !domains.isEmpty || !profileDomains.isEmpty || !extraDomains.isEmpty, all.count <= Self.maximumDomains, Set(all).count == all.count,
+              !asked.isEmpty, Set(asked).count == asked.count, Set(domains + extraDomains).count == domains.count + extraDomains.count,
+              Set(asked + extraDomains).count <= Self.maximumDomains,
               (profileDomains + extraDomains).allSatisfy(NetworkPolicy.canAnswer)
         else { return nil }
         self.profileID = profileID; self.endpoint = endpoint; self.serverPin = serverPin
@@ -46,22 +49,25 @@ public struct DNSPilotSubject: Equatable, Sendable {
         self.profileDomains = profileDomains; self.extraDomains = extraDomains
     }
 
-    /// The same request with these added names in place of any it has. One
-    /// that the profile asks for too is then the approval's own.
+    /// The same request with these added names in place of any it has.
     public func adding(_ extra: [DNSDomain]) -> DNSPilotSubject? {
         DNSPilotSubject(profileID: profileID, endpoint: endpoint, serverPin: serverPin, servers: servers, domains: domains,
-                        profileDomains: profileDomains.filter { !extra.contains($0) }, extraDomains: extra)
+                        profileDomains: profileDomains, extraDomains: extra)
     }
 
-    /// Whether this approves what `other`'s connection asks for. Servers and
-    /// the gateway's domains compare as sets; everything else exactly. The
-    /// profile's names must all be approved, as the profile's or as added
+    /// Whether this approves everything that `other`'s connection asks for.
+    /// The profile's names must all be approved, as the profile's or as added
     /// ones; a name approved and no longer asked for changes nothing. They
     /// are never taken for the gateway's, nor the other way round.
     public func covers(_ other: DNSPilotSubject) -> Bool {
+        matches(other) && Set(other.profileDomains).isSubset(of: profileDomains + extraDomains)
+    }
+
+    /// The same without the user's names. Servers and the gateway's domains
+    /// compare as sets; everything else exactly.
+    func matches(_ other: DNSPilotSubject) -> Bool {
         profileID == other.profileID && endpoint == other.endpoint && serverPin == other.serverPin
             && Set(servers) == Set(other.servers) && Set(domains) == Set(other.domains)
-            && Set(other.profileDomains).isSubset(of: profileDomains + extraDomains)
     }
 
     init?(_ raw: JSONValue) {
@@ -185,18 +191,22 @@ public struct DNSPilotGrant: Equatable, Sendable {
         case changed
     }
 
-    /// Whether this grant lets `uid`'s attempt publish exactly `subject`.
+    /// Whether this grant lets `uid`'s attempt publish all of `subject`.
     public func decision(for subject: DNSPilotSubject, uid: UInt32) -> Decision {
         guard uid == self.uid, let entry = entries.first(where: { $0.profileID == subject.profileID }) else { return .notGranted }
         return entry.covers(subject) ? .authorized : .changed
     }
 
-    /// The names beside the gateway's for exactly this attempt: those its
-    /// profile asks for, then the approval's own. Nil unless authorized.
+    /// The names beside the gateway's that this attempt may publish: the
+    /// approved ones of those its profile asks for, then the approval's own. A
+    /// name of the profile that is not approved is only left out, so that it
+    /// does not stop the DNS that works. Nil when anything else differs, or
+    /// when no name would be left at all.
     public func extraDomains(for subject: DNSPilotSubject, uid: UInt32) -> [DNSDomain]? {
-        guard decision(for: subject, uid: uid) == .authorized,
-              let entry = entries.first(where: { $0.profileID == subject.profileID }) else { return nil }
-        return subject.profileDomains + entry.extraDomains.filter { !subject.profileDomains.contains($0) }
+        guard uid == self.uid, let entry = entries.first(where: { $0.profileID == subject.profileID }), entry.matches(subject) else { return nil }
+        let own = subject.profileDomains.filter { (entry.profileDomains + entry.extraDomains).contains($0) }
+        let names = own + entry.extraDomains.filter { !own.contains($0) }
+        return subject.domains.isEmpty && names.isEmpty ? nil : names
     }
 }
 

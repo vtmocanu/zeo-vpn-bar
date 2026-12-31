@@ -275,9 +275,9 @@ struct PilotCommandTests {
         box.answers = ["yes"]
         #expect(box.run("approve", "--days", "7", "--only", profileA, "--also", "one.example") == 0)
         #expect(box.output.contains("    names    corp.example"))
-        #expect(box.output.contains("    yours    two.example   (entered in the profile)") && box.output.contains("    added    one.example"))
+        #expect(box.output.contains("    yours    one.example, two.example   (entered in the profile)") && box.output.contains("    added    one.example"))
         let entry = try #require(box.grant?.entries.first)
-        #expect(entry.profileDomains.map(\.rawValue) == ["two.example"] && entry.extraDomains.map(\.rawValue) == ["one.example"])
+        #expect(entry.profileDomains.map(\.rawValue) == ["one.example", "two.example"] && entry.extraDomains.map(\.rawValue) == ["one.example"])
         // Asked for by the connection: fewer names than approved, then a new one.
         try box.propose(own: ["two.example"])
         #expect(box.run("renew", profileA) == 0 && box.grant?.entries.first == entry)

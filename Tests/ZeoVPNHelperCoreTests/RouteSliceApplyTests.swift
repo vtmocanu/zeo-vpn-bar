@@ -562,7 +562,7 @@ struct RouteSliceApplyTests {
                                                                .noUsableRoute, .overCap]
         #expect(Set(serverReasons.map(EngineSupervisor.wireServerReason)).count == EngineNetworkReport.DNSServerSkipReason.allCases.count)
         let domainReasons: [RouteSliceDNSPlan.DomainReason] = [.specialPurpose, .requiresVPNWideDNS, .tooMany, .serversUnreachable]
-        #expect(Set(domainReasons.map(EngineSupervisor.wireDomainReason)).count == EngineNetworkReport.DNSDomainSkipReason.allCases.count)
+        #expect(Set(domainReasons.map(EngineSupervisor.wireDomainReason)) == Set(EngineNetworkReport.DNSDomainSkipReason.allCases).subtracting([.notApproved]))
         // Every metadata domain accepted, every server usable: within bounds.
         let domains = (0..<EngineNetworkMetadata.maximumSplitDNSDomains).map { DNSDomain(rawValue: "d\($0).corp.test")! }
             + [DNSDomain(rawValue: "corp.test")!]
@@ -887,13 +887,20 @@ struct RouteSliceScopedDNSTests {
         #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
     }
 
-    @Test("a name of the profile that is not approved holds all DNS of the VPN, and the proposal names it apart")
-    func profileNameNotApproved() async throws {
+    @Test("a name of the profile that is not approved is left out alone, and asked for; a changed name of the gateway still holds everything", arguments: [false, true])
+    func profileNameNotApproved(gatewayChanged: Bool) async throws {
         let rig = try DNSFixture()
-        try rig.grant()
+        try rig.grant(domains: [gatewayChanged ? "lab.test" : "corp.test"])
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed, names: ["extra.test"])
-        #expect(rig.status(lease)?.engineState == .up && rig.status(lease)?.network?.dns == .publicationHeld)
-        #expect(rig.store.keys.isEmpty && rig.table.installs == 0)
+        if gatewayChanged {
+            #expect(rig.status(lease)?.engineState == .up && rig.status(lease)?.network?.dns == .publicationHeld)
+            #expect(rig.store.keys.isEmpty && rig.table.installs == 0)
+        } else {
+            #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+            let expected = try ResolverEntry(servers: [address("198.51.100.53")], matchDomains: [DNSDomain(rawValue: "corp.test")!], interfaceName: nil)
+            #expect(try rig.store.value(#require(rig.store.keys.first)) == .entry(expected))
+            #expect(rig.status(lease)?.network?.dnsSkippedDomains == [.init(domain: DNSDomain(rawValue: "extra.test")!, reason: .notApproved)])
+        }
         let path = rig.fixture.sandbox.root + "/dns-pilot/" + DNSPilotProposal.fileName(for: profileA.rawValue)
         let proposal = try #require(DNSPilotProposal.parse(try Data(contentsOf: URL(fileURLWithPath: path))))
         #expect(proposal.subject.domains.map(\.rawValue) == ["corp.test"] && proposal.subject.profileDomains.map(\.rawValue) == ["extra.test"])

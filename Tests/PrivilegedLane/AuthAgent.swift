@@ -312,7 +312,7 @@ func runAuthAgent() async throws {
         username: VPNUsername(rawValue: "fixture-user"), serverPins: [pin], clientIdentityID: identity)
     let profile = try VPNProfile(id: id, displayName: setup.profile.name, backend: .openConnect,
         endpoints: [endpoint], backendExtension: .openConnect(settings),
-        networkPolicyExtension: NetworkPolicy.leavingOut((setup.leftOut ?? []).compactMap(IPPrefix.init(rawValue:))))
+        networkPolicyExtension: NetworkPolicy.leavingOut((setup.leftOut ?? []).compactMap(IPPrefix.init(rawValue:)), adding: [], names: []))
     try await store.upsert(profile)
     let credentials = CredentialStore(backend: InMemoryCredentialBackend())
     let adapter = OpenConnectAdapter(profileStore: store, paths: paths,
