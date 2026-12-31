@@ -156,19 +156,13 @@ enum InterfaceCounter {
     /// The system's 64-bit counts of an interface. For a tunnel, received are
     /// the packets the VPN's program handed over.
     static func packets(interfaceIndex: UInt32) -> TunnelPackets? {
-        var name: [Int32] = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, Int32(bitPattern: interfaceIndex)]
-        var size = 0
-        guard interfaceIndex != 0, sysctl(&name, UInt32(name.count), nil, &size, nil, 0) == 0 else { return nil }
-        // Addresses can be added between the two calls.
-        size += 1_024
-        var buffer = [UInt8](repeating: 0, count: size)
-        guard sysctl(&name, UInt32(name.count), &buffer, &size, nil, 0) == 0 else { return nil }
-        return buffer.withUnsafeBytes { raw in
-            guard size >= MemoryLayout<if_msghdr2>.size, size <= raw.count else { return nil }
-            // The interface's own record is the first one.
-            let record = raw.loadUnaligned(as: if_msghdr2.self)
-            guard Int32(record.ifm_type) == RTM_IFINFO2, UInt32(record.ifm_index) == interfaceIndex else { return nil }
-            return TunnelPackets(received: record.ifm_data.ifi_ipackets, sent: record.ifm_data.ifi_opackets &+ record.ifm_data.ifi_oerrors)
-        }
+        guard let row = Int32(exactly: interfaceIndex), row > 0 else { return nil }
+        // The interface table, not the routing table: only the helper reads that.
+        var name = [CTL_NET, PF_LINK, NETLINK_GENERIC, IFMIB_IFDATA, row, IFDATA_GENERAL]
+        var record = ifmibdata()
+        var size = MemoryLayout<ifmibdata>.size
+        guard sysctl(&name, UInt32(name.count), &record, &size, nil, 0) == 0, size == MemoryLayout<ifmibdata>.size else { return nil }
+        let data = record.ifmd_data
+        return TunnelPackets(received: data.ifi_ipackets, sent: data.ifi_opackets &+ data.ifi_oerrors)
     }
 }
