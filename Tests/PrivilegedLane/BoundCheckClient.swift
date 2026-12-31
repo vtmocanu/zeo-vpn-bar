@@ -20,6 +20,9 @@ enum BoundCheckOrder: Codable, Equatable {
     case startChecks(slot: Int, address: String)
     /// Whether every check and every connection of a plain socket still waits.
     case pending
+    /// Uses the product's sockets with the slot's current path for a second,
+    /// without asking the system for the way first, as its checks do.
+    case sockets(slot: Int, address: String)
     /// Uses the product's sockets with the slot's path of the period before.
     case stale(slot: Int, address: String)
     /// Tells the product that the slot's tunnel is gone and waits for the checks.
@@ -123,6 +126,8 @@ private actor BoundCheckClient {
             return BoundCheckReply()
         case .pending:
             return BoundCheckReply(isPending: !running.isEmpty && finished == 0 && open.allSatisfy(isPending))
+        case .sockets(let slot, let address):
+            return BoundCheckReply(ends: try await useSockets(slot, address))
         case .stale(let slot, let address):
             return BoundCheckReply(ends: try await useStale(slot, address))
         case .endChecks(let slot):
@@ -179,6 +184,22 @@ private actor BoundCheckClient {
                 return outcome
             }
         }
+    }
+
+    /// Whether the product's sockets sent something with the current path.
+    private func useSockets(_ slot: Int, _ address: String) async throws -> [String] {
+        let profile = try profile(slot)
+        guard let path = paths[slot], states[profile] == .usable(path), let resolver = IPAddressLiteral(rawValue: address),
+              let name = DNSDomain(rawValue: BoundCheckNames.label(BoundCheckNames.query, address) + ".example.test") else { throw LaneMessageError.malformedHeader }
+        let sockets = TunnelSockets(binding: TunnelBinding(path: path) { [states] in states.whileCurrent(path, of: profile, $0) })
+        let query = Task { await sockets.query(DNSQuestion(name: name, type: .a), resolver: resolver) }
+        let connection = Task { await sockets.connect(to: resolver, port: 443) }
+        // Nothing answers in this case, so what was sent would wait for ever.
+        try await Task.sleep(for: .seconds(1))
+        query.cancel()
+        connection.cancel()
+        return [await query.value == .notSent ? "query-not-sent" : "query-used",
+                await connection.value == .notSent ? "connection-not-sent" : "connection-used"]
     }
 
     /// The period of this path is over, whatever the number now belongs to.
