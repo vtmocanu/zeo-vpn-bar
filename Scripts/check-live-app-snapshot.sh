@@ -130,7 +130,12 @@ case "${1:-}" in
         ;;
     --seal)
         [[ "$#" -eq 6 ]] || fail 'seal requires app, signing copy, frozen profile, build mode and build log'
-        [[ "$5" == normal || "$5" == route-slice ]] || fail 'seal build mode is invalid'
+        roles=(app helper runner)
+        case "$5" in
+            normal | route-slice) ;;
+            openvpn | openvpn-proof) roles+=(openvpn-runner) ;;
+            *) fail 'seal build mode is invalid' ;;
+        esac
         [[ -f "$6" && ! -L "$6" ]] || fail 'build log is missing or unsafe'
         # The mode and the compiler log the verifier read are bound into the receipt.
         printf 'mode %s\n' "$5"
@@ -144,11 +149,12 @@ case "${1:-}" in
         cmp -s "$4" "$embedded" || fail 'embedded app profile differs from frozen selected profile'
         shasum -a 256 "$4" | awk '{print "profile " $1}'
         shasum -a 256 "$embedded" | awk '{print "embedded-profile " $1}'
-        for role in app helper runner; do
+        for role in "${roles[@]}"; do
             case "$role" in
                 app) binary="$app/Contents/MacOS/ZeoVPNBar" ;;
                 helper) binary="$app/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper" ;;
                 runner) binary="$app/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner" ;;
+                openvpn-runner) binary="$app/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openvpn-runner" ;;
             esac
             for arch in arm64 x86_64; do
                 details="$(codesign -d --verbose=4 --arch "$arch" "$binary" 2>&1)" || fail 'could not inspect artifact hash'

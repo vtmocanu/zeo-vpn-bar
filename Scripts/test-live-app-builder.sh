@@ -22,11 +22,12 @@ printf '// fixture\n' >"$fixture/Configurations/Integration.xcconfig"
 mkdir "$fixture/ZeoVPNBar.xcodeproj"
 printf '// fixture project\n' >"$fixture/ZeoVPNBar.xcodeproj/project.pbxproj"
 printf '#!/bin/bash\nexit 0\n' >"$fixture/Scripts/build-openconnect.sh"
+printf '#!/bin/bash\nprintf built >"$ZEO_TEST_OPENVPN_RUNNER"\n' >"$fixture/Scripts/build-openvpn-runner.sh"
 cat >"$fixture/Scripts/verify-signed-artifacts.sh" <<'STUB'
 #!/bin/bash
 set -euo pipefail
 [[ "$1" == --live && -d "$2" && -f "$3" && "$#" -eq 6 ]]
-[[ "$6" == normal || "$6" == route-slice ]]
+[[ "$6" == normal || "$6" == route-slice || "$6" == openvpn || "$6" == openvpn-proof ]]
 printf '%s\n' "$6" >"$ZEO_TEST_VERIFIER_MODE"
 [[ "$(cat "$(dirname "$0")/../snapshot-control")" == reviewed ]]
 printf '%s\n' "$(cd "$(dirname "$0")" && pwd -P)" >"$ZEO_TEST_VERIFIER_PATH"
@@ -34,9 +35,15 @@ STUB
 cat >"$temp_dir/tools/xcodebuild" <<'STUB'
 #!/bin/bash
 set -euo pipefail
-# The route-slice define is passed exactly when the run asks for it.
-if [[ "${ZEOVPN_ROUTE_SLICE:-0}" == 1 ]]; then
-    [[ " $* " == *' OTHER_SWIFT_FLAGS=$(inherited) -DZEOVPN_LIVE_XPC -DZEO_SIGNED_INTEGRATION -DZEOVPN_ROUTE_SLICE '* ]]
+# The defines, and the setting that puts the OpenVPN runner in, are passed
+# exactly when the run asks for them.
+flags='OTHER_SWIFT_FLAGS=$(inherited) -DZEOVPN_LIVE_XPC -DZEO_SIGNED_INTEGRATION -DZEOVPN_ROUTE_SLICE'
+if [[ "${ZEOVPN_OPENVPN:-0}" == proof ]]; then
+    [[ " $* " == *" $flags -DZEOVPN_OPENVPN -DZEOVPN_OPENVPN_PROOF ZEO_OPENVPN_ENGINE=YES "* ]]
+elif [[ "${ZEOVPN_OPENVPN:-0}" == 1 ]]; then
+    [[ " $* " == *" $flags -DZEOVPN_OPENVPN ZEO_OPENVPN_ENGINE=YES "* ]]
+elif [[ "${ZEOVPN_ROUTE_SLICE:-0}" == 1 ]]; then
+    [[ " $* " == *" $flags "* && " $* " != *OPENVPN_* ]]
 else
     [[ " $* " == *' OTHER_SWIFT_FLAGS=$(inherited) -DZEOVPN_LIVE_XPC -DZEO_SIGNED_INTEGRATION '* && " $* " != *ROUTE_SLICE* ]]
 fi
@@ -82,7 +89,7 @@ STUB
 chmod +x "$fixture/Scripts/"*.sh "$temp_dir/tools/xcodebuild" "$temp_dir/tools/codesign" "$temp_dir/tools/cp"
 git init -q "$fixture"
 git -C "$fixture" config core.fsmonitor false
-git -C "$fixture" add -- .gitignore snapshot-control format-control Configurations/Integration.xcconfig ZeoVPNBar.xcodeproj/project.pbxproj Scripts/build-live-app.sh Scripts/build-openconnect.sh Scripts/check-live-app-snapshot.sh Scripts/app-integration-provisioning.sh Scripts/verify-signed-artifacts.sh
+git -C "$fixture" add -- .gitignore snapshot-control format-control Configurations/Integration.xcconfig ZeoVPNBar.xcodeproj/project.pbxproj Scripts/build-live-app.sh Scripts/build-openconnect.sh Scripts/build-openvpn-runner.sh Scripts/check-live-app-snapshot.sh Scripts/app-integration-provisioning.sh Scripts/verify-signed-artifacts.sh
 git -C "$fixture" -c core.hooksPath=/dev/null -c user.name=Fixture -c user.email=fixture@example.invalid \
     commit -qm 'Reviewed builder fixture'
 ZEOVPN_LIVE_SHA="$(git -C "$fixture" rev-parse HEAD)"
@@ -91,6 +98,7 @@ export ZEOVPN_LIVE_RUN=frozen
 export PATH="$temp_dir/tools:$temp_dir/profile-tools:$PATH"
 export ZEO_TEST_VERIFIER_PATH="$temp_dir/verifier-path"
 export ZEO_TEST_VERIFIER_MODE="$temp_dir/verifier-mode"
+export ZEO_TEST_OPENVPN_RUNNER="$temp_dir/openvpn-runner"
 # The uncommitted source and local signing data must have different treatment.
 printf 'dirty\n' >"$fixture/snapshot-control"
 printf '// LOCAL_SIGNING_SENTINEL\nDEVELOPMENT_TEAM = ABCDE12345\nZEO_APP_PROVISIONING_PROFILE = 11111111-2222-3333-4444-555555555555\n' >"$fixture/Configurations/LocalSigning.xcconfig"
@@ -178,6 +186,25 @@ expect_failure 'requested normal mode, but this run was built in route-slice mod
 printf 'normal\n' >"$slice_output/build-mode"
 expect_failure 'differs from its receipt' env ZEOVPN_LIVE_RUN=slice "$builder" --verify
 printf 'route-slice\n' >"$slice_output/build-mode"
+
+# No run so far has built the OpenVPN runner; these two do, and seal it.
+[[ ! -e "$ZEO_TEST_OPENVPN_RUNNER" ]]
+[[ "$(grep -c openvpn "$slice_output/artifact-seal.txt" || true)" == 0 ]]
+expect_failure 'ZEOVPN_OPENVPN must be 0, 1 or proof' env ZEOVPN_LIVE_RUN=bad-openvpn ZEOVPN_ROUTE_SLICE=1 ZEOVPN_OPENVPN=yes "$builder"
+expect_failure 'ZEOVPN_OPENVPN needs ZEOVPN_ROUTE_SLICE=1' env ZEOVPN_LIVE_RUN=bad-openvpn ZEOVPN_OPENVPN=1 "$builder"
+for request in 1:openvpn proof:openvpn-proof; do
+    value="${request%%:*}"; name="${request#*:}"
+    env ZEOVPN_LIVE_RUN="$name" ZEOVPN_ROUTE_SLICE=1 ZEOVPN_OPENVPN="$value" "$builder" >"$temp_dir/$name.log" 2>&1
+    [[ "$(cat "$ZEO_TEST_OPENVPN_RUNNER")" == built ]]
+    rm "$ZEO_TEST_OPENVPN_RUNNER"
+    openvpn_output="$fixture/.build/live-app/$ZEOVPN_LIVE_SHA/$name"
+    [[ "$(cat "$openvpn_output/build-mode")" == "$name" && "$(cat "$ZEO_TEST_VERIFIER_MODE")" == "$name" ]]
+    grep -Fx "mode $name" "$openvpn_output/artifact-seal.txt" >/dev/null
+    [[ "$(grep -cE '^openvpn-runner (arm64|x86_64) [0-9a-f]{40}$' "$openvpn_output/artifact-seal.txt")" == 2 ]]
+    env ZEOVPN_LIVE_RUN="$name" "$builder" --verify >>"$temp_dir/output.log" 2>&1
+    expect_failure "requested route-slice mode, but this run was built in $name mode" \
+        env ZEOVPN_LIVE_RUN="$name" ZEOVPN_ROUTE_SLICE=1 "$builder" --verify
+done
 
 # Frozen verification remains independent of the mutable issuance cache.
 mv "$profile_cache" "$temp_dir/cache.saved"

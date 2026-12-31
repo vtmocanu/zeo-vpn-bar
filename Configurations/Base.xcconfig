@@ -17,3 +17,18 @@ ZEO_APP_BUNDLE_IDENTIFIER = io.github.vtmocanu.zeo-vpn-bar
 MARKETING_VERSION = 0.0.1
 CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO
 DEAD_CODE_STRIPPING = YES
+// The OpenVPN engine (PRD #125). NO in every build but the ones that
+// Scripts/build-live-app.sh makes for it: the app then has no OpenVPN runner,
+// none of its licence texts and no identity for it. YES needs the runner that
+// Scripts/build-openvpn-runner.sh writes, and the ZEOVPN_OPENVPN condition.
+ZEO_OPENVPN_ENGINE = NO
+ZEO_OPENVPN_RUNNER = $(ZEO_OPENVPN_RUNNER_$(ZEO_OPENVPN_ENGINE))
+ZEO_OPENVPN_RUNNER_NO =
+ZEO_OPENVPN_RUNNER_YES = $(SRCROOT)/.build/openvpn-runner/io.github.vtmocanu.zeo-vpn-bar.openvpn-runner
+ZEO_OPENVPN_SIGNED_RUNNER = $(ZEO_OPENVPN_SIGNED_RUNNER_$(ZEO_OPENVPN_ENGINE))
+ZEO_OPENVPN_SIGNED_RUNNER_NO =
+ZEO_OPENVPN_SIGNED_RUNNER_YES = $(BUILT_PRODUCTS_DIR)/SignedOpenVPNRunner/io.github.vtmocanu.zeo-vpn-bar.openvpn-runner
+// Leaves the runner and the folder of its licence texts out of the copy phases.
+EXCLUDED_SOURCE_FILE_NAMES = $(ZEO_OPENVPN_EXCLUDED_$(ZEO_OPENVPN_ENGINE))
+ZEO_OPENVPN_EXCLUDED_NO = io.github.vtmocanu.zeo-vpn-bar.openvpn-runner openvpn
+ZEO_OPENVPN_EXCLUDED_YES =

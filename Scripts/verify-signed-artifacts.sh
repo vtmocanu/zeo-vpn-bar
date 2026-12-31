@@ -72,7 +72,7 @@ verify_effective_entitlements() {
         elif [[ "$binary" == "$helper" && -n "$entitlements" ]]; then
             [[ "$(printf '%s' "$entitlements" | plutil -convert json -o - -)" == '{}' ]] \
                 || fail 'helper effective entitlements must remain empty'
-        elif [[ "$binary" == "$runner" ]]; then
+        elif [[ "$binary" == "$runner" || "$binary" == "$openvpn_runner" ]]; then
             [[ -z "$entitlements" ]] || fail 'runner must have no entitlement blob'
         fi
     done
@@ -82,9 +82,47 @@ verify_effective_entitlements() {
 # global define may reach it unused and is not checked there.
 route_slice_modules=(HelperClient ZeoVPNBarUI ZeoVPNHelperCore VPNRuntime OpenConnectEngine PrivilegedIPC OpenConnectRunnerCore)
 route_slice_marker='ZEOVPN-ROUTE-SLICE-BUILD-v1'
+# Modules that contain code for ZEOVPN_OPENVPN (PRD #125).
+openvpn_modules=(HelperClient ZeoVPNBarUI ZeoVPNHelperCore PrivilegedIPC)
 
+# Each mode has all of the one before it: openvpn also has the OpenVPN engine,
+# openvpn-proof also the mode for its root proof.
 require_live_mode() {
-    [[ "$1" == normal || "$1" == route-slice ]] || fail "unknown live build mode: $1"
+    case "$1" in
+        normal | route-slice | openvpn | openvpn-proof) ;;
+        *) fail "unknown live build mode: $1" ;;
+    esac
+}
+has_openvpn() { [[ "$1" == openvpn || "$1" == openvpn-proof ]]; }
+
+# Every compiler invocation of these modules, in both slices, has the condition.
+require_condition() {
+    local log="$1" condition="$2" module arch line normalized found
+    shift 2
+    for module in "$@"; do
+        for arch in arm64 x86_64; do
+            found=NO
+            while IFS= read -r line; do
+                [[ "$line" == *'swiftc '* && "$line" == *" -module-name $module "* \
+                    && "$line" == *" -target $arch-apple-macos"* ]] || continue
+                found=YES
+                normalized=" ${line//-D /-D} "
+                [[ "$normalized" == *" -D$condition "* ]] \
+                    || fail "$module $arch compiler invocation omits $condition"
+            done <"$log"
+            [[ "$found" == YES ]] || fail "$module $arch compiler invocation is missing"
+        done
+    done
+}
+
+# No compiler invocation of any module has the condition.
+refuse_condition() {
+    local log="$1" condition="$2" label="$3" line normalized
+    while IFS= read -r line; do
+        [[ "$line" == *'swiftc '* ]] || continue
+        normalized=" ${line//-D /-D} "
+        [[ "$normalized" != *" -D$condition "* ]] || fail "a $label live build compiler invocation enables $condition"
+    done <"$log"
 }
 
 # Read compiler invocations, rather than showBuildSettings: project settings
@@ -111,33 +149,24 @@ verify_live_build_log() {
             [[ "$found" == YES ]] || fail "$module $arch compiler invocation is missing"
         done
     done
-    if [[ "$mode" == route-slice ]]; then
-        for module in "${route_slice_modules[@]}"; do
-            for arch in arm64 x86_64; do
-                found=NO
-                while IFS= read -r line; do
-                    [[ "$line" == *'swiftc '* && "$line" == *" -module-name $module "* \
-                        && "$line" == *" -target $arch-apple-macos"* ]] || continue
-                    found=YES
-                    normalized=" ${line//-D /-D} "
-                    [[ "$normalized" == *' -DZEOVPN_ROUTE_SLICE '* ]] \
-                        || fail "$module $arch compiler invocation omits ZEOVPN_ROUTE_SLICE"
-                done <"$log"
-                [[ "$found" == YES ]] || fail "$module $arch compiler invocation is missing"
-            done
-        done
+    if [[ "$mode" == normal ]]; then
+        refuse_condition "$log" ZEOVPN_ROUTE_SLICE normal
     else
-        # Normal mode: no compiler invocation of any module may carry it.
-        while IFS= read -r line; do
-            [[ "$line" == *'swiftc '* ]] || continue
-            normalized=" ${line//-D /-D} "
-            [[ "$normalized" != *' -DZEOVPN_ROUTE_SLICE '* ]] \
-                || fail 'a normal live build compiler invocation enables ZEOVPN_ROUTE_SLICE'
-        done <"$log"
+        require_condition "$log" ZEOVPN_ROUTE_SLICE "${route_slice_modules[@]}"
+    fi
+    if has_openvpn "$mode"; then
+        require_condition "$log" ZEOVPN_OPENVPN "${openvpn_modules[@]}"
+    else
+        refuse_condition "$log" ZEOVPN_OPENVPN "$mode"
+    fi
+    if [[ "$mode" == openvpn-proof ]]; then
+        require_condition "$log" ZEOVPN_OPENVPN_PROOF ZeoVPNBarUI
+    else
+        refuse_condition "$log" ZEOVPN_OPENVPN_PROOF "$mode"
     fi
 }
 
-# The route-slice marker is required in both slices of a route-slice run's
+# The route-slice marker is required in both slices of a run with routes, in its
 # app and helper, and rejected in every other build.
 verify_route_slice_marker() {
     local executable="$1" label="$2" mode="$3" arch text
@@ -146,7 +175,7 @@ verify_route_slice_marker() {
     for arch in arm64 x86_64; do
         text="$(strings -a -arch "$arch" "$executable")" || fail "cannot read $label $arch slice"
         if grep -F "$route_slice_marker" <<<"$text" >/dev/null; then
-            [[ "$mode" == route-slice ]] || fail "$label $arch slice includes the route-slice marker"
+            [[ "$mode" != normal ]] || fail "$label $arch slice includes the route-slice marker"
         else
             [[ "$mode" == normal ]] || fail "route-slice $label $arch slice omits the route-slice marker"
         fi
@@ -251,16 +280,23 @@ if [[ -n "$signing_config" ]]; then
 fi
 helper="$app/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper"
 runner="$app/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"
+openvpn_runner="$app/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openvpn-runner"
 cli="$app/Contents/Helpers/zeovpn"
 
 [[ -d "$app" ]] || fail 'app bundle is missing'
 [[ -x "$helper" ]] || fail 'embedded helper is missing'
 [[ -x "$runner" ]] || fail 'embedded runner is missing'
 [[ -x "$cli" ]] || fail 'embedded command-line tool is missing'
+programs=("$app" "$helper" "$runner" "$cli")
+if has_openvpn "$live_mode"; then
+    [[ -x "$openvpn_runner" ]] || fail 'embedded OpenVPN runner is missing'
+    programs+=("$openvpn_runner")
+fi
 codesign --verify --strict --all-architectures "$app"
 codesign --verify --strict --all-architectures "$helper"
 require_signing_order "$app" "$runner"
 require_signing_order "$app" "$cli"
+! has_openvpn "$live_mode" || require_signing_order "$app" "$openvpn_runner"
 
 app_details="$(signature_details "$app")"
 helper_details="$(signature_details "$helper")"
@@ -280,7 +316,7 @@ helper_team="$(team_identifier "$helper_details")"
 [[ "$(team_identifier "$runner_details")" == "$app_team" ]] || fail 'app and runner Team IDs differ'
 [[ "$(team_identifier "$cli_details")" == "$app_team" ]] || fail 'app and command-line tool Team IDs differ'
 
-for binary in "$app" "$helper" "$runner" "$cli"; do
+for binary in "${programs[@]}"; do
     for arch in arm64 x86_64; do
         details="$(codesign -dv --verbose=4 --arch "$arch" "$binary" 2>&1)" \
             || fail 'per-architecture signature inspection failed'
@@ -290,11 +326,12 @@ for binary in "$app" "$helper" "$runner" "$cli"; do
             || fail 'per-architecture signature is not hardened Apple Development'
     done
 done
-if [[ "$live_mode" == route-slice ]]; then
-    "$script_dir/verify-app-bundle.sh" --route-slice --signed "$app_team" "$app_bundle_id" "$app"
-else
-    "$script_dir/verify-app-bundle.sh" --signed "$app_team" "$app_bundle_id" "$app"
-fi
+case "$live_mode" in
+    normal) bundle_mode=() ;;
+    route-slice) bundle_mode=(--route-slice) ;;
+    *) bundle_mode=(--route-slice "--$live_mode") ;;
+esac
+"$script_dir/verify-app-bundle.sh" ${bundle_mode[@]+"${bundle_mode[@]}"} --signed "$app_team" "$app_bundle_id" "$app"
 embedded_profile="$app/Contents/embedded.provisionprofile"
 if [[ -n "$selected_profile" ]]; then
     "$script_dir/check-live-app-snapshot.sh" --check-signing "$signing_config"
@@ -323,6 +360,7 @@ verify_effective_entitlements "$app"
 verify_effective_entitlements "$helper"
 verify_effective_entitlements "$runner"
 verify_effective_entitlements "$cli"
+! has_openvpn "$live_mode" || verify_effective_entitlements "$openvpn_runner"
 if [[ -n "$live_log" ]]; then
     verify_live_build_log "$live_log" "$live_mode"
     verify_live_code "$app/Contents/MacOS/ZeoVPNBar" app SystemKeychainBackend LiveXPCTransport ReopeningTransport LiveHelperStatusSource

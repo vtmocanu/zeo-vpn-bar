@@ -128,7 +128,7 @@ tasks:
       - Scripts/build-openvpn.sh
 
   test:openvpn-runner:
-    desc: Run the tests of the OpenVPN runner, which no app contains yet, against a server on this Mac
+    desc: Run the tests of the OpenVPN runner, which no normal build contains yet, against a server on this Mac
     cmds:
       - task: deps:openvpn
       - |
@@ -252,7 +252,7 @@ tasks:
       - Scripts/renew-app-profile.sh {{if eq (.UPDATE | default "0") "1"}}--update{{end}}
 
   app:build-live:
-    desc: Build and verify a frozen signed live app from ZEOVPN_LIVE_SHA (host only; ZEOVPN_ROUTE_SLICE=1 for a route-slice run)
+    desc: Build and verify a frozen signed live app from ZEOVPN_LIVE_SHA (host only; ZEOVPN_ROUTE_SLICE=1 for a route-slice run, with ZEOVPN_OPENVPN=1 or proof for a test build with the OpenVPN engine)
     cmds:
       - Scripts/build-live-app.sh
 

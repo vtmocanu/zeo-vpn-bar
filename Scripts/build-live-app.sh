@@ -22,11 +22,12 @@ temporary="$(mktemp -d "${TMPDIR:-/tmp}/zeo-live-verify.XXXXXX")"
 temporary="$(cd "$temporary" && pwd -P)"
 trap 'rm -rf "$temporary"' EXIT
 
-# The run's mode, recorded at build time: exactly "normal" or "route-slice".
+# The run's mode, recorded at build time: exactly one of these.
 read_mode() {
     [[ -f "$mode_record" && ! -L "$mode_record" ]] || fail 'build mode record is missing or not a regular file'
     mode="$(cat "$mode_record")"
-    [[ "$mode" == normal || "$mode" == route-slice ]] || fail 'build mode record is invalid'
+    [[ "$mode" == normal || "$mode" == route-slice || "$mode" == openvpn || "$mode" == openvpn-proof ]] \
+        || fail 'build mode record is invalid'
 }
 
 verify_run() {
@@ -49,6 +50,19 @@ case "${ZEOVPN_ROUTE_SLICE:-0}" in
     1) requested=route-slice ;;
     *) fail 'ZEOVPN_ROUTE_SLICE must be 0 or 1' ;;
 esac
+# PRD #125: ZEOVPN_OPENVPN=1 also builds the OpenVPN engine into this run only,
+# and ZEOVPN_OPENVPN=proof its mode for the root proof as well. Such a build is
+# for a test, not for an installation.
+case "${ZEOVPN_OPENVPN:-0}" in
+    0) ;;
+    1) openvpn_mode=openvpn ;;
+    proof) openvpn_mode=openvpn-proof ;;
+    *) fail 'ZEOVPN_OPENVPN must be 0, 1 or proof' ;;
+esac
+if [[ -n "${openvpn_mode:-}" ]]; then
+    [[ "$requested" == route-slice ]] || fail 'ZEOVPN_OPENVPN needs ZEOVPN_ROUTE_SLICE=1'
+    requested="$openvpn_mode"
+fi
 
 if [[ "${1:-}" == '--verify' ]]; then
     [[ "$#" -eq 1 ]] || fail 'verify mode accepts no arguments'
@@ -56,7 +70,7 @@ if [[ "${1:-}" == '--verify' ]]; then
         || fail 'build source SHA record is missing or different'
     read_mode
     # An explicit request must match the recorded mode; the record decides.
-    [[ -z "${ZEOVPN_ROUTE_SLICE:-}" || "$requested" == "$mode" ]] \
+    [[ -z "${ZEOVPN_ROUTE_SLICE:-}${ZEOVPN_OPENVPN:-}" || "$requested" == "$mode" ]] \
         || fail "requested $requested mode, but this run was built in $mode mode"
     printf 'Verifying live app at %s (run %s) in %s mode.\n' "$sha" "$run" "$mode"
     verify_run
@@ -88,9 +102,17 @@ printf '%s\n' "$sha" >"$output/source-sha"
 printf '%s\n' "$mode" >"$mode_record"
 swift_flags='$(inherited) -DZEOVPN_LIVE_XPC -DZEO_SIGNED_INTEGRATION'
 [[ "$mode" == normal ]] || swift_flags+=' -DZEOVPN_ROUTE_SLICE'
+openvpn=()
+case "$mode" in
+    openvpn) swift_flags+=' -DZEOVPN_OPENVPN'; openvpn=(ZEO_OPENVPN_ENGINE=YES) ;;
+    openvpn-proof) swift_flags+=' -DZEOVPN_OPENVPN -DZEOVPN_OPENVPN_PROOF'; openvpn=(ZEO_OPENVPN_ENGINE=YES) ;;
+esac
 
 if ! "$source/Scripts/build-openconnect.sh" >"$output/dependencies.log" 2>&1; then
     fail 'dependency preparation failed; inspect the private dependencies.log in this run'
+fi
+if [[ "${#openvpn[@]}" -gt 0 ]] && ! "$source/Scripts/build-openvpn-runner.sh" >>"$output/dependencies.log" 2>&1; then
+    fail 'the OpenVPN runner was not built; inspect the private dependencies.log in this run'
 fi
 printf 'Building frozen live app at %s (run %s) in %s mode. Build output stays in the private build.log.\n' "$sha" "$run" "$mode"
 if ! xcodebuild \
@@ -100,7 +122,7 @@ if ! xcodebuild \
     -destination 'generic/platform=macOS' \
     -derivedDataPath "$output/DerivedData" \
     ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO \
-    "OTHER_SWIFT_FLAGS=$swift_flags" \
+    "OTHER_SWIFT_FLAGS=$swift_flags" ${openvpn[@]+"${openvpn[@]}"} \
     build >"$log" 2>&1; then
     fail 'signed build failed; inspect the private build.log in this run'
 fi
