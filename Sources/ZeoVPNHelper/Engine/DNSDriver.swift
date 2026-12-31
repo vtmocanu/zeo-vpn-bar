@@ -413,7 +413,8 @@ final class DNSDriver: @unchecked Sendable {
     /// erases it.
     private var routeLossPending = false
     /// Test seam: driver steps taken, to prove an idle driver does not spin.
-    private(set) var steps = 0
+    var steps: Int { labelLock.withLock { stepsValue } }
+    private var stepsValue = 0
     /// Every label the driver publishes, on its thread. Set before it runs.
     var onLabel: (@Sendable (ResolverLifecycle.Label) -> Void)?
     /// Test seam: runs after a poll's evidence is collected, before the
@@ -461,7 +462,7 @@ final class DNSDriver: @unchecked Sendable {
     func run(cleaned: @escaping (_ clear: Bool) -> Void) {
         while true {
             guard control.wait(until: nextDue(), now: dependencies.now) else { break }
-            steps += 1
+            labelLock.withLock { stepsValue += 1 }
             step()
             publishLabel()
         }
