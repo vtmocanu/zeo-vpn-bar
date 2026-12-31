@@ -197,6 +197,7 @@ struct ProfileEditorView: View {
             VStack(alignment: .leading, spacing: 22) {
                 LeftOutRoutesSection(editor: editor)
                 AddedNamesSection(editor: editor)
+                OwnServersSection(editor: editor)
                 if let note = LeftOutRoutesDisplay.applies(whileConnected: editor.routesNeedNewConnection) { EditorNote(note) }
             }
         }
