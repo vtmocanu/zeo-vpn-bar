@@ -84,7 +84,7 @@ extension AppModel {
     /// certificate it has now.
     func certificateProfile(onPageOf drawn: CertificateWarningProbe.Content) -> ProfileID? {
         guard let profile = profiles.first(where: { $0.id == drawn.profileID }), !isReplacingOrDeleting(profile.id),
-              drawn.certificate == Self.clientIdentity(profile.backendExtension), certificateWarning(for: profile) == drawn.warning
+              drawn.certificate == clientCertificate(of: profile), certificateWarning(for: profile) == drawn.warning
         else { return nil }
         return profile.id
     }
@@ -105,7 +105,7 @@ extension AppModel {
         var told: Set<NotificationPlanner.ToldCertificate> = []
         for profile in profiles {
             if let notice = localPreferences.certificateNotice(of: profile.id) { told.insert(.init(profileID: profile.id, notice: notice)) }
-            guard let identity = Self.clientIdentity(profile.backendExtension), !isReplacingOrDeleting(profile.id) else { continue }
+            guard let identity = clientCertificate(of: profile), !isReplacingOrDeleting(profile.id) else { continue }
             let expiry = ClientIdentityExpiry(certificateDetails[identity], now: certificateNow, calendar: calendar)
             guard let stage = expiry.notice else { continue }
             due[profile.id] = .init(notice: .init(certificate: identity, stage: stage), isLastDay: expiry == .expiresToday)

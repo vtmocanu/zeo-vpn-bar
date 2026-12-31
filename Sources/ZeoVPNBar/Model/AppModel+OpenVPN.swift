@@ -16,6 +16,8 @@ extension AppModel {
             found[profile.id] = try? await openVPN.status(of: profile.id)
         }
         openVPNStates = found
+        // In one step, so that no view shows an import without its details.
+        certificateDetails.merge(openVPNCertificateDetails) { $1 }
     }
 
     func removeOpenVPNLeftovers() async { try? await dependencies.openVPN?.removeLeftovers() }
@@ -48,7 +50,7 @@ extension AppModel {
         return notices
     }
 
-    private func openVPNRecord(_ id: ProfileID) -> OpenVPNRecord? {
+    func openVPNRecord(_ id: ProfileID) -> OpenVPNRecord? {
         switch openVPNStates[id] {
         case .complete(let record)?, .serversDiffer(let record)?: record
         case .incomplete?, nil: nil
@@ -58,14 +60,22 @@ extension AppModel {
     /// What the profile's page and its editor show of the import. Nil in a
     /// build without the engine.
     func openVPNDisplay(_ id: ProfileID) -> OpenVPNProfileDisplay? {
-        openVPNStates[id].map { OpenVPNProfileDisplay($0, now: certificateNow, calendar: certificateCalendar()) }
+        openVPNStates[id].map {
+            OpenVPNProfileDisplay(
+                $0, details: openVPNRecord(id)?.clientCertificateID.flatMap { certificateDetails[$0] },
+                now: certificateNow, calendar: certificateCalendar())
+        }
     }
 
-    /// When the certificates of the imports expire, for the timer.
-    var openVPNCertificateExpiries: [Date] {
-        openVPNStates.keys.compactMap { id in
-            openVPNRecord(id)?.settings.clientCertificate.flatMap { OpenVPNFile.certificateDetails($0)?.expires }
+    /// What the certificates of the imports say about themselves.
+    var openVPNCertificateDetails: [ClientIdentityID: ClientIdentityDetails] {
+        var details: [ClientIdentityID: ClientIdentityDetails] = [:]
+        for id in openVPNStates.keys {
+            guard let record = openVPNRecord(id), let certificate = record.clientCertificateID,
+                  let text = record.settings.clientCertificate, let found = OpenVPNFile.certificateDetails(text) else { continue }
+            details[certificate] = ClientIdentityDetails(name: found.name, expires: found.expires)
         }
+        return details
     }
 
     func openVPNUsername(_ id: ProfileID) -> String? { openVPNRecord(id)?.settings.username?.rawValue }
@@ -106,7 +116,7 @@ struct OpenVPNProfileDisplay: Equatable, Sendable {
     let problem: String?
     let offersImportedServers: Bool
 
-    init(_ status: OpenVPNProfiles.Status, now: Date, calendar: Calendar) {
+    init(_ status: OpenVPNProfiles.Status, details: ClientIdentityDetails?, now: Date, calendar: Calendar) {
         let record: OpenVPNRecord?
         switch status {
         case .complete(let found): (record, problem, offersImportedServers) = (found, nil, false)
@@ -128,10 +138,8 @@ struct OpenVPNProfileDisplay: Equatable, Sendable {
         oldSettings = record.flatMap { OpenVPNImportDisplay.oldSettings($0.settings) }
         asksForUsername = record?.settings.asksForPassword == true
         username = record?.settings.username?.rawValue
-        certificate = record?.settings.clientCertificate.map { text in
-            let found = OpenVPNFile.certificateDetails(text)
-            let details = ClientIdentityDetails(name: found?.name, expires: found?.expires)
-            return CertificateCardDisplay(
+        certificate = record?.settings.clientCertificate.map { _ in
+            CertificateCardDisplay(
                 status: .saved, details: details.map { .known($0) } ?? .missing, canReadDetails: false, now: now, calendar: calendar)
         }
     }

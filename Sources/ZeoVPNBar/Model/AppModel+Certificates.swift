@@ -7,10 +7,17 @@ import VPNCore
 extension AppModel {
     /// The warning for the saved certificate of `profile`, if one is due.
     func certificateWarning(for profile: VPNProfile) -> String? {
-        guard let identity = Self.clientIdentity(profile.backendExtension) else { return nil }
+        guard let identity = clientCertificate(of: profile) else { return nil }
         let calendar = certificateCalendar()
         return ClientIdentityExpiry(certificateDetails[identity], now: certificateNow, calendar: calendar)
             .warning(in: calendar.timeZone)
+    }
+
+    /// The certificate that `profile` signs in with: a copy of its own, or the
+    /// one of its import. A build without OpenVPN reads no imports.
+    func clientCertificate(of profile: VPNProfile) -> ClientIdentityID? {
+        profile.backend == .openVPN
+            ? openVPNRecord(profile.id)?.clientCertificateID : Self.clientIdentity(profile.backendExtension)
     }
 
     /// Reads the stored details again. A slower, older read is dropped.
@@ -19,7 +26,7 @@ extension AppModel {
         let generation = certificateGeneration
         let found = storeStatus == .ready ? (try? await profileStore.clientIdentityDetails()) ?? [:] : [:]
         guard generation == certificateGeneration else { return }
-        certificateDetails = found
+        certificateDetails = found.merging(openVPNCertificateDetails) { $1 }
         refreshCertificateExpiry()
     }
 
@@ -37,7 +44,7 @@ extension AppModel {
         certificateTimer?.cancel()
         certificateTimer = nil
         guard !isStopped else { return }
-        let upcoming = (certificateDetails.values.compactMap(\.expires) + openVPNCertificateExpiries + [draftCertificateExpiry].compactMap(\.self))
+        let upcoming = (certificateDetails.values.compactMap(\.expires) + [draftCertificateExpiry].compactMap(\.self))
             .filter { $0 > now }
         guard let expiry = upcoming.min() else { return }
         let midnight = certificateCalendar().dateInterval(of: .day, for: now)?.end ?? expiry

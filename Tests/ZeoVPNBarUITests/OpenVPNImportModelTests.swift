@@ -263,6 +263,22 @@ struct OpenVPNImportModelTests {
         #expect(review(model)?.signIn.last == "A code: " + String(repeating: "a", count: 160))
     }
 
+    /// Also with a username and old settings.
+    private func importWithCertificate(_ harness: UIHarness, replacing: ProfileID? = nil) async throws -> (ProfileID, Date) {
+        let model = OpenVPNImportModel(app: harness.model, replacing: replacing)
+        await model.open(try write(Self.text("pkcs12 client.p12", "cipher AES-256-CBC", "comp-lzo"), in: harness))
+        guard case .parts(let parts) = model.stage else { throw CancellationError() }
+        let part = try #require(parts.first), source = harness.base.appending(path: "client.p12")
+        try M8IdentityFixture.data.write(to: source)
+        await model.add(source, for: part)
+        await model.unlock(SecretBytes(copying: Array(M8IdentityFixture.passphrase.utf8)))
+        model.username = "user.a"
+        await model.save()
+        let id = try #require(harness.model.profiles.first?.id)
+        let text = try #require(harness.model.openVPNRecord(id)?.settings.clientCertificate)
+        return (id, try #require(OpenVPNFile.certificateDetails(text)?.expires))
+    }
+
     private final class Moment {
         var now: Date
         init(_ now: Date) { self.now = now }
@@ -272,19 +288,7 @@ struct OpenVPNImportModelTests {
     func shown() async throws {
         let harness = try await UIHarness.make(openVPN: true, identityValidator: UnpackingValidator())
         defer { harness.model.certificateTimer?.cancel() }
-        let model = OpenVPNImportModel(app: harness.model)
-        await model.open(try write(Self.text("pkcs12 client.p12", "cipher AES-256-CBC", "comp-lzo"), in: harness))
-        guard case .parts(let parts) = model.stage, let part = parts.first else { Issue.record("no parts"); return }
-        let source = harness.base.appending(path: "client.p12")
-        try M8IdentityFixture.data.write(to: source)
-        await model.add(source, for: part)
-        await model.unlock(SecretBytes(copying: Array(M8IdentityFixture.passphrase.utf8)))
-        model.username = "user.a"
-        await model.save()
-        let id = try #require(harness.model.profiles.first?.id)
-        guard case .complete(let record)? = harness.model.openVPNStates[id] else { Issue.record("not complete"); return }
-        let text = try #require(record.settings.clientCertificate)
-        let expires = try #require(OpenVPNFile.certificateDetails(text)?.expires)
+        let (id, expires) = try await importWithCertificate(harness)
 
         // Ten days before, then at the expiry itself.
         let app = harness.model, sleeps = HeldDelays(), start = ContinuousClock.now
@@ -307,9 +311,17 @@ struct OpenVPNImportModelTests {
         #expect(display.certificate?.warns == true && display.certificate?.offersDetails == false)
         #expect(display.certificate?.expiry?.hasPrefix("Expires in 10 days, on ") == true)
         #expect(display.oldSettings?.contains("AES-CBC") == true && display.oldSettings?.contains("compression") == true)
+        // One second before, a new import sets the timer, and the timer alone
+        // brings the page over the expiry.
+        moment.now = expires.addingTimeInterval(-1)
+        _ = try await importWithCertificate(harness, replacing: id)
+        #expect(editor.openVPNImport?.certificate?.expiry == "Expires today")
+        #expect(await eventually { sleeps.requested.last == .seconds(1) })
         moment.now = expires
-        app.refreshCertificateExpiry()
-        #expect(editor.openVPNImport?.certificate?.expiry?.hasPrefix("Expired on ") == true)
+        #expect(await eventually {
+            sleeps.release()
+            return editor.openVPNImport?.certificate?.expiry?.hasPrefix("Expired on ") == true
+        })
 
         for tab in [ProfileEditorTab.general, .signInAndTrust] {
             let host = NSHostingView(rootView: ProfileEditorView(editor: editor, tab: tab))
@@ -317,6 +329,74 @@ struct OpenVPNImportModelTests {
             host.layoutSubtreeIfNeeded()
         }
         #expect(!editor.hasUnsavedChanges)
+    }
+
+    @Test("a certificate of an import that expires soon warns in the popup and on the page, and is notified once per import")
+    func expiryIsTold() async throws {
+        let delivery = FakeDelivery()
+        let harness = try await UIHarness.make(openVPN: true, identityValidator: UnpackingValidator(), notifications: delivery)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+        let moment = Moment(Date(timeIntervalSince1970: 0))
+        func setUp(_ model: AppModel) {
+            model.certificateNotices = NotificationCenter()
+            model.certificateDate = { moment.now }
+            model.certificateCalendar = { [calendar] in calendar }
+        }
+        harness.model.certificateTimer?.cancel()
+        setUp(harness.model)
+        defer { harness.model.certificateTimer?.cancel() }
+        let (id, expires) = try await importWithCertificate(harness)
+        let profile = try #require(harness.model.profiles.first)
+        #expect(harness.model.popoverRows.first?.warning == nil && delivery.presented == 0)
+
+        moment.now = expires.addingTimeInterval(-20 * 86_400)
+        harness.model.refreshCertificateExpiry()
+        let warning = try #require(harness.model.certificateWarning(for: profile))
+        #expect(warning.hasPrefix("Client certificate expires in 20 days, on "))
+        #expect(harness.model.popoverRows.first?.warning == warning)
+        #expect(await eventually { delivery.shown.values.map(\.title) == ["A VPN's client certificate expires soon"] })
+        let certificate = try #require(harness.model.clientCertificate(of: profile))
+        #expect(harness.model.certificateProfile(onPageOf: .init(profileID: id, certificate: certificate, warning: warning)) == id)
+        // The app writes it on its own. Another start reads it from the file.
+        var stored: CertificateNotice?
+        for _ in 0..<2000 where stored == nil {
+            let store = ProfileStore(paths: harness.paths, migrators: [])
+            try await store.load()
+            stored = await store.localPreferences.certificateNotice(of: id)
+            if stored == nil { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        #expect(stored == CertificateNotice(certificate: certificate, stage: .soon))
+
+        // The next start of the app does not say it again.
+        let later = FakeDelivery()
+        let next = await harness.restarted(identityValidator: UnpackingValidator(), notifications: later, before: setUp)
+        defer { next.model.certificateTimer?.cancel() }
+        #expect(next.model.certificateWarning(for: profile) == warning)
+        for _ in 0..<50 { await Task.yield() }
+        #expect(later.presented == 0)
+
+        // A new import counts as a new certificate.
+        _ = try await importWithCertificate(next, replacing: id)
+        #expect(next.model.clientCertificate(of: profile) != certificate)
+        #expect(await eventually { later.presented == 1 })
+    }
+
+    @Test("without the engine a stored import gives no warning and no notification")
+    func expiryIsNotToldWithoutTheEngine() async throws {
+        let harness = try await UIHarness.make(openVPN: true, identityValidator: UnpackingValidator())
+        let (id, expires) = try await importWithCertificate(harness)
+        harness.model.certificateTimer?.cancel()
+        let delivery = FakeDelivery()
+        let model = await harness.restarted(openVPN: false, notifications: delivery) {
+            $0.certificateNotices = NotificationCenter()
+            $0.certificateDate = { expires.addingTimeInterval(-3 * 86_400) }
+        }.model
+        defer { model.certificateTimer?.cancel() }
+        let profile = try #require(model.profiles.first { $0.id == id })
+        #expect(model.certificateWarning(for: profile) == nil && model.popoverRows.first?.warning == nil)
+        for _ in 0..<50 { await Task.yield() }
+        #expect(delivery.questions == 0 && delivery.presented == 0)
     }
 
     @Test("servers that an older version changed are shown as the profile has them, and a file without a certificate shows none")
@@ -330,12 +410,17 @@ struct OpenVPNImportModelTests {
         let editor = ProfileEditor(model: harness.model, mode: .edit(id))
         let display = try #require(editor.openVPNImport)
         #expect(display.certificate == nil && display.oldSettings == nil && display.asksForUsername && display.username == nil)
+        #expect(OpenVPNServersNote.note(editor).hasPrefix("They come from the imported file."))
         harness.model.openVPNStates[id] = .serversDiffer(record)
+        #expect(editor.openVPNImport?.problem != nil && !OpenVPNServersNote.note(editor).contains("imported file"))
         editor.draft.endpoints[0].host = "b.example.com"
         #expect(OpenVPNServersNote.lines(editor) == ["b.example.com, port 1194"])
         harness.model.openVPNStates[id] = .incomplete(.settingsMissing)
         #expect(editor.openVPNImport?.servers.isEmpty == true && editor.openVPNImport?.problem != nil)
         #expect(OpenVPNServersNote.lines(editor) == ["b.example.com, port 1194"])
+        #expect(!OpenVPNServersNote.note(editor).contains("imported file"))
+        harness.model.openVPNStates[id] = nil
+        #expect(editor.openVPNImport == nil && !OpenVPNServersNote.note(editor).contains("imported file"))
     }
 
     @Test("without the engine nothing offers an import or Connect, and Connect says what is missing")

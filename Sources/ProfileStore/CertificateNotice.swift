@@ -23,3 +23,11 @@ public struct CertificateNotice: Hashable, Sendable {
         certificate == other.certificate && stage >= other.stage
     }
 }
+
+extension OpenVPNRecord {
+    /// Names the client certificate of this import. Another import counts as
+    /// another certificate, as with one that is chosen for OpenConnect.
+    public var clientCertificateID: ClientIdentityID? {
+        settings.clientCertificate == nil ? nil : ClientIdentityID(rawValue: importID.rawValue)
+    }
+}

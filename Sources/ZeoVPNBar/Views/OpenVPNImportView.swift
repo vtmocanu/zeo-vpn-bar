@@ -231,9 +231,10 @@ struct OpenVPNProfileSection: View {
                     OpenVPNUsernameField(model: model, profileID: profileID, saved: display.username ?? "")
                         .id([profileID.rawValue.uuidString, display.username ?? ""])
                 }
-                if let certificate = display.certificate, let expiry = certificate.expiry {
+                // Once it is time to warn, the page's own warning says it.
+                if let certificate = display.certificate, !certificate.warns, let expiry = certificate.expiry {
                     Text(verbatim: "Client certificate: " + expiry)
-                        .foregroundStyle(certificate.warns ? AnyShapeStyle(StatusColor.warning) : AnyShapeStyle(.secondary))
+                        .foregroundStyle(StatusColor.quiet)
                 }
                 if let old = display.oldSettings { CertificateWarningView(warning: old) }
                 HStack {
