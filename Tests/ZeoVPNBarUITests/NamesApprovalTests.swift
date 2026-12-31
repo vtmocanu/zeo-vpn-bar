@@ -166,7 +166,7 @@ struct NamesApprovalTests {
         #expect(NamesApprovalText.new(NewInProposal(), hasEarlier: true, isInUse: false) == NamesApprovalText.notTogether)
     }
 
-    @Test("the window marks by the helper's list, and says when the connection's port is not in the profile")
+    @Test("the window marks by the helper's list, and says when its only server is not in the profile at this moment")
     func marksInTheWindow() async throws {
         let b = try await Self.bench(nil)
         defer { try? FileManager.default.removeItem(at: b.base) }
@@ -184,6 +184,8 @@ struct NamesApprovalTests {
         await b.helper.set { $0.proposal = alone }
         await b.review.approve()
         #expect(b.review.phase == .asking(alone, .changed) && b.review.isUnlisted)
+        // Only what is true now and in the helper's list, not how the connection began.
+        #expect(NamesApprovalText.unlisted == "The server and port in this list are not in this VPN's profile now. The approval counts for no other server.")
     }
 
     @Test("names that only the earlier approval has are named before the yes")

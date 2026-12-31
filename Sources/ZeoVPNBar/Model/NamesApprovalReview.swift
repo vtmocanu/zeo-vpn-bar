@@ -36,8 +36,9 @@ final class NamesApprovalReview: Identifiable {
     private(set) var new = NewInProposal()
     /// Whether the user approved anything for this VPN before.
     private(set) var hasEarlier = false
-    /// The shown connection uses a server or port that the profile does not
-    /// list; a yes then counts for that one alone.
+    /// The shown list has one server, and the profile does not list it at this
+    /// moment. It says nothing about the profile at the connect: the user can
+    /// have changed it since.
     private(set) var isUnlisted = false
     @ObservationIgnored private let model: AppModel
     @ObservationIgnored private var isClosed = false
@@ -217,7 +218,7 @@ enum NamesApprovalText {
     static let waitingWithKept = "This VPN's names or DNS servers are not the ones you approved."
     static let otherServer = "This VPN's server, or its key, is not one that you approved, so it needs your approval again."
     static let gateways = "The approval counts for all servers of this VPN in this list, with any of the keys in it."
-    static let unlisted = "This connection uses a server or port that is not in this VPN's profile. The approval counts for this one alone, with this key."
+    static let unlisted = "The server and port in this list are not in this VPN's profile now. The approval counts for no other server."
     static let newMark = "New"
     static let newFromGateway = "This VPN sends names or DNS servers that you did not approve before. They are marked “New”."
     static let notTogether = "You approved each entry of this list before, but not all of them together."
