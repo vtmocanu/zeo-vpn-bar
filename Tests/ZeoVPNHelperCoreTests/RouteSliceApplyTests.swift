@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import PrivilegedIPC
+import PrivilegedIPCCodec
 import TestFolders
 import Testing
 import VPNCore
@@ -2293,6 +2294,24 @@ struct RouteSliceDNSApprovalTests {
         #expect(await eventually { sliceStatus(rig.fixture, lease, attempt: n)?.engineState == .up })
     }
 
+    /// What the user has approved, as another app of the user is told that
+    /// offers these versions.
+    private func asked(_ rig: DNSFixture, by versions: [UInt16], selected: UInt16) throws -> DNSApprovalResult {
+        let router = HelperRequestRouter(
+            healthProvider: FoundationHealthProvider(), coordinator: rig.fixture.coordinator, engineSupervisor: rig.fixture.supervisor,
+            clientUID: fixtureConnection.uid,
+            protocolVersions: [1, 2, PrivilegedIPCWireContract.routeSliceProtocolVersion, PrivilegedIPCWireContract.openVPNProtocolVersion])
+        func reply(_ operation: String, _ payload: String, _ version: UInt16) throws -> JSONValue {
+            let frame = "{\"operation\":\"\(operation)\",\"payload\":\(payload),\"protocolVersion\":\(version),\"requestID\":\"\(RequestID().rawValue)\",\"wireEnvelopeVersion\":1}"
+            guard case .success(let value) = try WireEnvelopeCodec.decodeResponseFrame(#require(router.handle(Data(frame.utf8)).0)).body else { throw LeaseTestError.unexpectedBody }
+            return value
+        }
+        let list = versions.map(String.init).joined(separator: ",")
+        let negotiated = try ResultPayloadDecoders.decodeNegotiate(reply("negotiate", "{\"supportedProtocolVersions\":[\(list)]}", 0))
+        #expect(negotiated.selectedProtocolVersion == selected)
+        return try ResultPayloadDecoders.decodeDNSApproval(reply("dns.approval", "{\"profileID\":\"\(profileA.rawValue)\"}", selected))
+    }
+
     @Test("an OpenVPN profile's names wait for a yes in the app, which holds at each of its servers until its certificate rules change")
     func openVPN() async throws {
         let rig = try DNSFixture()
@@ -2309,11 +2328,30 @@ struct RouteSliceDNSApprovalTests {
         #expect(await eventually { sliceStatus(rig.fixture, lease)?.network?.dnsLastStart == .init(digest: first.digest, end: .configured) })
         try await connectOpenVPN(rig, lease, attempt: 2, launch: 1, host: "backup.example.com")
         #expect(await eventually { sliceStatus(rig.fixture, lease, attempt: 2)?.network?.dns == .configured } && approval(rig)?.proposal == nil)
+        // An app without OpenVPN cannot read that yes, so it is not told of it.
+        let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion, openVPN = PrivilegedIPCWireContract.openVPNProtocolVersion
+        #expect(try asked(rig, by: [slice, openVPN], selected: openVPN).approvals.map(\.gateways) == [first.gateways])
+        #expect(try asked(rig, by: [slice], selected: slice) == DNSApprovalResult(approvals: [], proposal: nil))
         // A new file with other rules: the yes is gone, and the names wait.
         try await connectOpenVPN(rig, lease, attempt: 3, launch: 2, rules: "0b")
         let again = try #require(approval(rig)?.proposal)
         #expect(again.gateways.keys != first.gateways.keys && approval(rig)?.approvals.isEmpty == true)
         #expect(sliceStatus(rig.fixture, lease, attempt: 3)?.network?.dns != .configured && rig.store.keys.isEmpty)
+    }
+
+    @Test("an OpenVPN profile without the server's names has no DNS, though the user has approved them")
+    func openVPNWithoutTheNames() async throws {
+        let rig = try DNSFixture()
+        let lease = try rig.fixture.lease(profileA, 1)
+        try await connectOpenVPN(rig, lease, attempt: 1, launch: 0)
+        let first = try #require(approval(rig)?.proposal)
+        #expect(approve(rig, lease, first.digest) == .starting)
+        for (n, usesNames) in [(2, true), (3, false), (4, true)] {
+            _ = try await startOpenVPNSlice(rig.fixture, lease, metadata: pushed, attempt: n, launch: n - 1, usesNames: usesNames)
+            let wanted: EngineNetworkReport.DNSState = usesNames ? .configured : .notApplied
+            #expect(await eventually { sliceStatus(rig.fixture, lease, attempt: n)?.network?.dns == wanted })
+            #expect(sliceStatus(rig.fixture, lease, attempt: n)?.engineState == .up && rig.store.keys.isEmpty == !usesNames)
+        }
     }
 
     /// The same profile, server, port, DNS servers and names, and no list of

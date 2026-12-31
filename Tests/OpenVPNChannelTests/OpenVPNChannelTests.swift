@@ -318,6 +318,22 @@ import VPNCore
         #expect(throws: OpenVPNChannelError.closed) { _ = try OpenVPNChannel.receiveQuestion(from: ends[0], until: soon) }
     }
 
+    @Test func aRangeWaitsInTheChannel() throws {
+        var ends: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
+        defer { close(ends[0]) }
+        let longest = String(repeating: "r", count: OpenVPNChannel.maximumRangeBytes)
+        for text in ["", longest + "r"] {
+            #expect(throws: OpenVPNChannelError.notSendable) { try OpenVPNChannel.leave(range: text, on: ends[1], until: soon) }
+        }
+        try OpenVPNChannel.leave(range: longest, on: ends[1], until: soon)
+        #expect(write(ends[1], [0, 0, 0xFF, 0xFF] as [UInt8], 4) == 4)
+        close(ends[1])
+        #expect(try OpenVPNChannel.receiveRange(from: ends[0], until: soon) == longest)
+        #expect(throws: OpenVPNChannelError.tooLarge) { _ = try OpenVPNChannel.receiveRange(from: ends[0], until: soon) }
+        #expect(throws: OpenVPNChannelError.closed) { _ = try OpenVPNChannel.receiveRange(from: ends[0], until: soon) }
+    }
+
     @Test func aStartWithOtherKeysThanTheSettingsIsNotSendable() throws {
         func refused(_ record: OpenVPNRecord, client: String? = "key", control: String? = "key") -> Bool {
             do {

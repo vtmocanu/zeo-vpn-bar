@@ -14,6 +14,7 @@ private let ineligible: [RuntimeFailureCause] = [
     .engineCrashed, .engineExited, .helperStopped, .invalidMetadata, .sessionRejected, .invalidAuthResult,
     .importUnusable, .keychainLocked, .keyPassphrase, .helperTooOld, .serverCertificate, .clientCertificate, .noCommonCipher, .serverTooOld, .serverCompression,
     .handshakeFailed, .serverEnded,
+    .exclusionUnreadable(range: "a.example.com"),
 ]
 
 private func report(

@@ -241,6 +241,7 @@ enum RuntimeText {
         case .serverCompression: return "the server demands compression that this profile does not allow"
         case .handshakeFailed: return "the server answered, but no connection came about"
         case .serverEnded: return "the server ended the connection, or it was unused for too long"
+        case .exclusionUnreadable: return "the server keeps a range out of the VPN that the app cannot read"
         case .networkApplyFailed: return "the route plan failed"
         case .routeSliceBusy: return "Disconnect incompatible connections or let helper recovery finish, then try again."
         }

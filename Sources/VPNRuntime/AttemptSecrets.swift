@@ -64,10 +64,13 @@ public struct AttemptCredentials: ~Copyable, @unchecked Sendable {
     /// What the user was asked for, and what every saved value was saved for.
     /// An engine that reads settings again must not send a value to others.
     public let binding: CredentialBinding
+    /// The OpenVPN import that the user was asked for.
+    public let importID: OpenVPNImportID?
 
-    init(box: AttemptSecrets, binding: CredentialBinding) {
+    init(box: AttemptSecrets, binding: CredentialBinding, importID: OpenVPNImportID? = nil) {
         self.box = box
         self.binding = binding
+        self.importID = importID
     }
 
     /// Drops every value, for an engine that has taken its own copies and still

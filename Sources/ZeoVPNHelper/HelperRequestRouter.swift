@@ -422,7 +422,7 @@ public final class HelperRequestRouter: @unchecked Sendable {
                 }.map(PayloadEncoders.dnsApproveResultPayload)
             case .dnsApproval:
                 answer = engineSupervisor.dnsApproval(profileID: try RequestPayloadDecoders.decodeDNSApproval(payload).profileID, connection: connection)
-                    .map(PayloadEncoders.dnsApprovalResultPayload)
+                    .map { PayloadEncoders.dnsApprovalResultPayload(PrivilegedIPCWireContract.hasOpenVPN(negotiatedVersion) ? $0 : $0.pinsOnly) }
             default:
                 answer = engineSupervisor.withdrawDNS(profileID: try RequestPayloadDecoders.decodeDNSWithdraw(payload).profileID, connection: connection)
                     .map(PayloadEncoders.dnsWithdrawResultPayload)

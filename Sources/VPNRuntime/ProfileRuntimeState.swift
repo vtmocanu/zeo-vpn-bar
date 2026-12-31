@@ -69,6 +69,8 @@ public enum RuntimeFailureCause: Equatable, Sendable {
     case serverCompression
     case handshakeFailed
     case serverEnded
+    /// The range in the server's own words, which are untrusted text.
+    case exclusionUnreadable(range: String?)
     case networkApplyFailed
     /// The helper refused the engine start: another routed engine is active.
     case routeSliceBusy

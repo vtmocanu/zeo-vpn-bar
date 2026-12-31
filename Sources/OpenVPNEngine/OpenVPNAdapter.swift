@@ -55,7 +55,7 @@ public struct OpenVPNAdapter: EngineAdapter {
     /// for them: the session reads them.
     public func signIn(for profile: VPNProfile) async -> EngineSignIn? {
         guard let record = await record(for: profile) else { return nil }
-        return EngineSignIn(slots: Self.slots(record), binding: CredentialBinding(openVPNSignIn: record.settings))
+        return EngineSignIn(slots: Self.slots(record), binding: CredentialBinding(openVPNSignIn: record.settings), importID: record.importID)
     }
 
     /// In the order of the questions. A code is never remembered.

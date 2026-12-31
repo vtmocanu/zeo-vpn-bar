@@ -146,6 +146,15 @@ struct FailureCopy: Equatable, Sendable {
                 "The server ended the connection, or it was unused for too long.",
                 "Try again. If it happens again, ask your VPN administrator."
             )
+        case .exclusionUnreadable(let range):
+            let name = GatewayDisplayText(range ?? "", maximumCharacters: 96).value
+            // Nothing but signs that cannot be shown is no name either.
+            self.init(
+                (name.allSatisfy { $0 == "\u{FFFD}" } ? "The server wants a range outside the VPN, but the app cannot read it."
+                    : "The server wants “\(name)” outside the VPN, but the app cannot read this range.")
+                    + " The connection was ended, because this traffic could have gone into the VPN.",
+                "Ask your VPN administrator to give this range as an address, not as a name."
+            )
         case .networkApplyFailed:
             // Also when a route went missing or could not be checked later.
             self.init("The VPN stopped because its network setup failed, changed, or could no longer be verified.", Self.tryAgain)

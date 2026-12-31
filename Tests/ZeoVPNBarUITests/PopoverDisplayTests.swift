@@ -30,6 +30,7 @@ struct PopoverDisplayTests {
         .ipChangedOnReconnect, .sessionRejected, .invalidAuthResult, .importUnusable, .keychainLocked, .keyPassphrase, .helperTooOld,
         .serverCertificate, .clientCertificate, .noCommonCipher, .serverTooOld, .serverCompression, .serverNotAnswering, .serverLost,
         .handshakeFailed, .serverEnded,
+        .exclusionUnreadable(range: "a.example.com"),
     ]
 
     static let reasons: [ConnectUnavailableReason] = [

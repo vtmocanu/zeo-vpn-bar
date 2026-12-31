@@ -69,7 +69,7 @@ public enum ReconnectPolicy {
              .interfaceUnavailable, .identityUnavailable, .identityFileFailed, .certificatePassphrase, .launchFailed, .engineCrashed,
              .engineExited, .helperStopped, .invalidMetadata, .sessionRejected, .invalidAuthResult,
              .importUnusable, .keychainLocked, .keyPassphrase, .helperTooOld, .serverCertificate, .clientCertificate, .noCommonCipher,
-             .serverTooOld, .serverCompression, .handshakeFailed, .serverEnded:
+             .serverTooOld, .serverCompression, .handshakeFailed, .serverEnded, .exclusionUnreadable:
             return false
         // Lost or refused routes, or another connection in the way: trying
         // again by itself could repeat it or fight over the routes.

@@ -82,8 +82,9 @@ class Session final : public ClientAPI::OpenVPNClient {
 
     explicit Session(const copenvpn_callbacks &callbacks) : callbacks_(callbacks) {}
 
-    copenvpn_end run(const copenvpn_options &options) {
-        if (started_.exchange(true)) return COPENVPN_END_OTHER;
+    // False when it is not the first call.
+    bool prepare(const copenvpn_options &options) {
+        if (claimed_.exchange(true)) return false;
         ClientAPI::Config config;
         config.content = text(options.configuration);
         config.privateKeyPassword = text(options.key_passphrase);
@@ -103,7 +104,10 @@ class Session final : public ClientAPI::OpenVPNClient {
         const ClientAPI::EvalConfig evaluated = eval_config(config);
         wipe(config.content);
         wipe(config.privateKeyPassword);
-        if (evaluated.error) return stopped_or(COPENVPN_END_INVALID_CONFIGURATION);
+        if (evaluated.error) {
+            prepared_ = true;
+            return true;
+        }
 
         ClientAPI::ProvideCreds credentials;
         credentials.username = text(options.username);
@@ -121,15 +125,25 @@ class Session final : public ClientAPI::OpenVPNClient {
         wipe(credentials.password);
         wipe(credentials.response);
         wipe(credentials.dynamicChallengeCookie);
-        if (provided.error) return stopped_or(COPENVPN_END_INVALID_CONFIGURATION);
+        has_key_passphrase_ = options.key_passphrase.count > 0;
+        connect_timeout_ = std::chrono::seconds(options.connect_timeout_seconds);
+        answer_timeout_ = std::chrono::seconds(options.answer_timeout_seconds);
+        is_usable_ = !provided.error;
+        // Last: from here on a run may read what is above.
+        prepared_ = true;
+        return true;
+    }
 
+    copenvpn_end run() {
+        if (!prepared_ || started_.exchange(true)) return COPENVPN_END_OTHER;
+        if (!is_usable_) return stopped_or(COPENVPN_END_INVALID_CONFIGURATION);
         if (stop_requested_) return COPENVPN_END_STOPPED;
-        deadline_ = Clock::now() + std::chrono::seconds(options.connect_timeout_seconds);
-        answer_deadline_ = Clock::now() + std::chrono::seconds(options.answer_timeout_seconds);
+        deadline_ = Clock::now() + connect_timeout_;
+        answer_deadline_ = Clock::now() + answer_timeout_;
         const ClientAPI::Status status = connect();
         if (ended_) return end_;
         if (stop_requested_) return COPENVPN_END_STOPPED;
-        if (status.error && options.key_passphrase.count > 0
+        if (status.error && has_key_passphrase_
             && status.message.find("PKey::parse_pem") != std::string::npos) {
             return COPENVPN_END_KEY_PASSPHRASE;
         }
@@ -253,9 +267,8 @@ class Session final : public ClientAPI::OpenVPNClient {
             end_with(COPENVPN_END_CIPHER);
         } else if (starts_with(value, "Rejected due to pull-filter: [comp")) {
             end_with(COPENVPN_END_COMPRESSION);
-        } else if (starts_with(value, "exception parsing IPv4 route")
-                   || starts_with(value, "exception parsing IPv6 route")) {
-            callbacks_.omitted(callbacks_.context, COPENVPN_OMITTED_ROUTE);
+        } else if (copenvpn_unread_route route; copenvpn_unread_route_read(&route, value.c_str())) {
+            callbacks_.unread_route(callbacks_.context, &route);
         } else if (starts_with(value, "exception parsing DNS settings")) {
             callbacks_.omitted(callbacks_.context, COPENVPN_OMITTED_DNS);
         } else {
@@ -364,6 +377,10 @@ class Session final : public ClientAPI::OpenVPNClient {
             end_with(COPENVPN_END_SETTINGS_CHANGED);
             return -1;
         }
+        if (descriptor == COPENVPN_UNREAD_EXCLUSION) {
+            end_with(COPENVPN_END_UNREAD_EXCLUSION);
+            return -1;
+        }
         return descriptor;
     }
 
@@ -383,9 +400,16 @@ class Session final : public ClientAPI::OpenVPNClient {
     void external_pki_sign_request(ClientAPI::ExternalPKISignRequest &request) override { request.error = true; }
 
     const copenvpn_callbacks callbacks_;
+    std::atomic<bool> claimed_{false};
+    std::atomic<bool> prepared_{false};
     std::atomic<bool> started_{false};
     std::atomic<bool> stop_requested_{false};
-    // Everything below belongs to the thread that runs the connection.
+    // Everything below belongs to the thread that prepares and runs the
+    // connection.
+    bool is_usable_ = false;
+    bool has_key_passphrase_ = false;
+    std::chrono::seconds connect_timeout_{0};
+    std::chrono::seconds answer_timeout_{0};
     bool ended_ = false;
     copenvpn_end end_ = COPENVPN_END_OTHER;
     bool connected_ = false;
@@ -420,9 +444,17 @@ copenvpn_session *copenvpn_create(const copenvpn_callbacks *callbacks) {
     }
 }
 
-copenvpn_end copenvpn_run(copenvpn_session *session, const copenvpn_options *options) {
+bool copenvpn_prepare(copenvpn_session *session, const copenvpn_options *options) {
     try {
-        return session->client.run(*options);
+        return session->client.prepare(*options);
+    } catch (...) {
+        return false;
+    }
+}
+
+copenvpn_end copenvpn_run(copenvpn_session *session) {
+    try {
+        return session->client.run();
     } catch (...) {
         return COPENVPN_END_OTHER;
     }

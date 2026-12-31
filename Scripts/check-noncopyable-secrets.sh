@@ -178,6 +178,9 @@ permitted_types=(
     # Validated identifiers and value types, none secret-bearing.
     ProfileID LeaseID AttemptID RequestID OperationID ClientIdentityID ChallengePromptID
     CredentialSlotID
+    # The random name of one OpenVPN import, also part of the names of its
+    # Keychain items: a UUID that says nothing about the file and opens nothing.
+    OpenVPNImportID
     # Names one proposal of the helper: 64 hex digits, handed back with a yes.
     DNSProposalDigest
     # The servers a profile lists and the pins of their keys, both public.

@@ -33,6 +33,7 @@ import VPNCore
         let report = try value.report()
         #expect(report.wantsAllTraffic)
         #expect(report.metadata.ipv4SplitInclude.map(\.rawValue) == ["198.51.100.0/24"])
+        #expect(report.metadata.ipv6SplitInclude.isEmpty)
     }
 
     /// An IPv6 route and one that was not readable count, too.
@@ -62,7 +63,7 @@ import VPNCore
         #expect(!otherReport.hasOnlyOwnNetworks)
 
         var unreadable = collector()
-        unreadable.omittedRoute()
+        unreadable.unreadRoute("a.example.com", mask: "", isIPv6: false, isExcluded: false)
         let unreadableReport = try unreadable.report()
         #expect(!unreadableReport.hasOnlyOwnNetworks)
     }
@@ -139,10 +140,76 @@ import VPNCore
 
     @Test func anUnreadableRouteDoesNotDropTheOthers() throws {
         var value = collector()
-        value.omittedRoute()
+        value.unreadRoute("a.example.com", mask: "255.255.255.255", isIPv6: false, isExcluded: false)
+        do {
+            let taken = value.route("203.0.113.0", prefix: 24, isIPv6: false, isExcluded: false)
+            #expect(taken)
+        }
         let report = try value.report()
-        #expect(report.unreadableRoutes == 1)
+        #expect(report.unreadableRoutes == 1 && value.unreadableExclusion == nil)
+        #expect(report.metadata.ipv4SplitInclude.map(\.rawValue) == ["203.0.113.0/24", "198.51.100.0/24"])
         #expect(report.metadata.overflow.isEmpty)
+    }
+
+    /// However many there are of the other kind.
+    @Test func eachKindOfUnreadableExclusionCounts() {
+        var value = collector()
+        for index in 0...EngineNetworkMetadata.maximumPrefixesPerList {
+            value.unreadRoute("a\(index).example.com", mask: "", isIPv6: true, isExcluded: true)
+        }
+        value.unreadRoute("b.example.com", mask: "", isIPv6: false, isExcluded: true)
+        #expect(value.unreadableExclusion == nil)
+        do {
+            let taken = value.route("203.0.113.0", prefix: 24, isIPv6: false, isExcluded: false)
+            #expect(taken)
+        }
+        #expect(value.unreadableExclusion == "b.example.com")
+    }
+
+    /// The server's own address counts only when nothing else can be meant.
+    @Test func anUnclearExclusionOfTheServerEndsTheConnection() {
+        for isPlain in [true, false] {
+            var value = collector()
+            value.unreadRoute(gateway.rawValue, mask: "255.255.255.255", isIPv6: false, isExcluded: true, isPlain: isPlain)
+            do {
+                let taken = value.route("203.0.113.0", prefix: 24, isIPv6: false, isExcluded: false)
+                #expect(taken)
+            }
+            #expect(value.unreadableExclusion == (isPlain ? nil : gateway.rawValue))
+        }
+    }
+
+    /// Only where the server has a route of the same family that is applied.
+    /// Without one it is counted for the warning. The runner does not know the
+    /// user's own routes, so it stays a warning with one of those, too.
+    @Test(arguments: [
+        ("a.example.com", "255.255.255.255", "a.example.com"), ("a.example.com", "", "a.example.com"),
+        ("a.example.com", "255.255.255.0", "a.example.com 255.255.255.0"), ("203.0.113.9", "bad", "203.0.113.9 bad"),
+        // The server of this attempt, whose way the helper keeps outside.
+        ("VPN.example.com", "255.255.255.255", nil), ("vpn.example.com", "default", nil), ("192.0.2.1", "255.255.255.255", nil),
+        // More than the server itself.
+        ("vpn.example.com", "255.255.255.0", "vpn.example.com 255.255.255.0"),
+        ("other.vpn.example.com", "", "other.vpn.example.com"),
+    ] as [(String, String, String?)])
+    func anUnreadableExclusionEndsOnlyWhereItMatters(address: String, mask: String, expected: String?) throws {
+        for (route, matters) in [("203.0.113.0", true), ("2001:db8::", false), (nil, false)] as [(String?, Bool)] {
+            var value = NetworkCollector(gateway: gateway, host: "vpn.example.com")
+            do {
+                let taken = value.address("198.51.100.6", prefix: 24, isIPv6: false)
+                #expect(taken)
+            }
+            value.unreadRoute(address, mask: mask, isIPv6: false, isExcluded: true)
+            // Not applied, so it does not count.
+            value.defaultRoute()
+            if let route {
+                let isIPv6 = route.contains(":")
+                let taken = value.route(route, prefix: isIPv6 ? 32 : 24, isIPv6: isIPv6, isExcluded: false)
+                #expect(taken)
+            }
+            #expect(value.unreadableExclusion == (matters ? expected : nil))
+            let report = try value.report()
+            #expect(report.unreadableRoutes == 1)
+        }
     }
 
     @Test func routesOverTheLimitAreMarked() throws {
