@@ -68,7 +68,7 @@ good() {
     jq '.run_attempt = 2' "$work/first" >"$work/second"
     jq -n --arg head "$head" '
         ["already-tested", "openconnect-stack", "unit-tests", "thread-sanitizer", "compile-checks", "app-and-route-slice",
-         "scans", "gate"]
+         "openvpn-runner", "scans", "gate"]
         | {total_count: length, jobs: map({name: ., run_id: 7, run_attempt: 1, head_sha: $head, status: "completed",
             conclusion: (if . == "openconnect-stack" then "skipped" else "success" end)})}' >"$work/jobs"
 }
