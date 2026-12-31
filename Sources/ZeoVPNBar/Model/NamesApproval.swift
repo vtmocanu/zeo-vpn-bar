@@ -66,20 +66,23 @@ struct KeptNamesApproval: Equatable, Sendable {
 struct NewInProposal: Equatable, Sendable {
     /// In words for the user, in the order of the window.
     enum Kind: String, CaseIterable, Sendable {
-        case dnsServers = "DNS servers", names, servers, keys
+        case dnsServers = "DNS servers", names, servers = "VPN servers", keys
     }
 
     private(set) var servers: Set<IPAddressLiteral> = []
     private(set) var names: Set<DNSDomain> = []
     private(set) var gateways: Set<VPNEndpoint> = []
     private(set) var keys: Set<ServerPin> = []
-    /// What of it stands in the profile. The gateway sent the rest.
+    /// What of it stands in the profile at this moment.
     private(set) var inProfile: [Kind] = []
+    /// What of it the gateway sent.
+    private(set) var fromGateway: [Kind] = []
 
     init() {}
 
-    /// `ownServers` are the DNS servers that the profile sets.
-    init(_ proposal: ApprovedNames, since kept: [ApprovedNames], ownServers: [IPAddressLiteral]) {
+    /// `ownServers` are the DNS servers that the profile sets, `endpoints` the
+    /// VPN servers that it lists.
+    init(_ proposal: ApprovedNames, since kept: [ApprovedNames], ownServers: [IPAddressLiteral], endpoints: [VPNEndpoint]) {
         guard !kept.isEmpty else { return }
         servers = Set(proposal.servers).subtracting(kept.flatMap(\.servers))
         names = Set(proposal.gatewayNames + proposal.addedNames).subtracting(kept.flatMap { $0.gatewayNames + $0.addedNames })
@@ -89,8 +92,15 @@ struct NewInProposal: Equatable, Sendable {
             switch kind {
             case .dnsServers: !servers.isDisjoint(with: ownServers)
             case .names: !names.isDisjoint(with: proposal.addedNames)
-            case .servers: !gateways.isEmpty
+            case .servers: !gateways.isDisjoint(with: endpoints)
             case .keys: !keys.isEmpty
+            }
+        }
+        fromGateway = Kind.allCases.filter { kind in
+            switch kind {
+            case .dnsServers: !servers.isSubset(of: ownServers)
+            case .names: !names.isDisjoint(with: proposal.gatewayNames)
+            case .servers, .keys: false
             }
         }
     }

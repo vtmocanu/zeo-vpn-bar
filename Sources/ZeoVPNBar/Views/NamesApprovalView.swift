@@ -72,20 +72,22 @@ struct NamesApprovalView: View {
         if !proposal.isInUse, proposal.reason == .gateways { Text(verbatim: NamesApprovalText.otherServer).foregroundStyle(StatusColor.warning) }
         if !proposal.isInUse, proposal.reason == .takenBack { Text(verbatim: NamesApprovalText.takenBack) }
         Text(verbatim: NamesApprovalText.meaning)
+        Text(verbatim: NamesApprovalText.howToDecide)
         if review.isUnlisted {
             Text(verbatim: NamesApprovalText.unlisted).foregroundStyle(StatusColor.warning)
         } else if !proposal.names.gateways.isEmpty {
             Text(verbatim: proposal.names.gateways.count == 1 ? NamesApprovalText.oneGateway : NamesApprovalText.gateways)
         }
-        if let new = NamesApprovalText.new(review.new, hasEarlier: review.hasEarlier, isInUse: proposal.isInUse) {
-            Text(verbatim: new).foregroundStyle(review.new.isEmpty ? Color.primary : StatusColor.warning)
+        ForEach(NamesApprovalText.new(review.new, hasEarlier: review.hasEarlier, isInUse: proposal.isInUse), id: \.self) { line in
+            Text(verbatim: line).foregroundStyle(review.new.isEmpty ? Color.primary : StatusColor.warning)
         }
         // A long list scrolls, so that the buttons stay on a small screen.
-        ViewThatFits(in: .vertical) {
-            lists(proposal)
-            ScrollView { lists(proposal) }
+        CappedHeight(maximum: 300) {
+            ViewThatFits(in: .vertical) {
+                lists(proposal)
+                ScrollView { lists(proposal) }
+            }
         }
-        .frame(maxHeight: 300)
         .editorCard()
         if !review.ending.isEmpty { Text(verbatim: NamesApprovalText.ending).foregroundStyle(StatusColor.warning) }
         if !proposal.isInUse { Text(verbatim: NamesApprovalText.nextConnection) }
@@ -111,8 +113,8 @@ struct ApprovedNamesList: View {
             part("DNS servers", Self.lines(names.servers, new: new.servers, text: \.rawValue))
             part("Names the VPN asks for", Self.lines(names.gatewayNames, new: new.names, text: \.rawValue))
             part("Names in the profile", Self.lines(names.addedNames, new: new.names, text: \.rawValue))
-            part("Servers of this VPN", Self.lines(names.gateways, new: new.gateways) { "\($0.host):\($0.port)" })
-            part("Keys of these servers", Self.lines(names.keys, new: new.keys, text: \.rawValue))
+            part("VPN servers", Self.lines(names.gateways, new: new.gateways) { "\($0.host):\($0.port)" })
+            part("Keys that identify these VPN servers", Self.lines(names.keys, new: new.keys, text: \.rawValue))
             part("Approved now, but not in this list", Self.lines(ending, new: [], text: \.rawValue))
         }
         .padding(14)
