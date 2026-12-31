@@ -16,16 +16,24 @@ expect_failure() {
         || fail "control failed outside assertion: $diagnosis"
 }
 
+# LOG_MODE names the build mode; every module gets its defines, as
+# build-live-app.sh gives them.
 write_log() {
     local selected_module="${1:-}" selected_arch="${2:-}" change="${3:-}" module arch flags
     : >"$temp_dir/build.log"
-    for module in HelperClient ZeoVPNBarUI RunnerTrust ZeoVPNHelperCore; do
+    for module in HelperClient ZeoVPNBarUI RunnerTrust ZeoVPNHelperCore PrivilegedIPC; do
         for arch in arm64 x86_64; do
             flags='-D ZEOVPN_LIVE_XPC -DZEO_SIGNED_INTEGRATION'
+            [[ "${LOG_MODE:-normal}" != openvpn* ]] || flags+=' -D ZEOVPN_OPENVPN'
+            [[ "${LOG_MODE:-normal}" != openvpn-proof ]] || flags+=' -DZEOVPN_OPENVPN_PROOF'
             if [[ "$module" == "$selected_module" && "$arch" == "$selected_arch" ]]; then
                 case "$change" in
                     missing-live) flags='-DZEO_SIGNED_INTEGRATION' ;;
                     missing-signed) flags='-DZEOVPN_LIVE_XPC' ;;
+                    openvpn) flags+=' -DZEOVPN_OPENVPN' ;;
+                    proof) flags+=' -D ZEOVPN_OPENVPN_PROOF' ;;
+                    missing-openvpn) flags="${flags/ -D ZEOVPN_OPENVPN/}" ;;
+                    missing-proof) flags="${flags/ -DZEOVPN_OPENVPN_PROOF/}" ;;
                     missing-invocation) continue ;;
                     debug) flags+=' -D DEBUG' ;;
                     adhoc) flags+=' -DZEOVPN_ADHOC_RUNNER' ;;
@@ -37,25 +45,59 @@ write_log() {
     done
 }
 write_log
-"$verifier" --check-live-build-log "$temp_dir/build.log" >/dev/null
+"$verifier" --check-live-build-log "$temp_dir/build.log" normal >/dev/null
 for module in HelperClient ZeoVPNBarUI RunnerTrust ZeoVPNHelperCore; do
     for arch in arm64 x86_64; do
         write_log "$module" "$arch" missing-live
         expect_failure "$module $arch compiler invocation omits ZEOVPN_LIVE_XPC" \
-            "$verifier" --check-live-build-log "$temp_dir/build.log"
+            "$verifier" --check-live-build-log "$temp_dir/build.log" normal
         write_log "$module" "$arch" missing-signed
         expect_failure "$module $arch compiler invocation omits ZEO_SIGNED_INTEGRATION" \
-            "$verifier" --check-live-build-log "$temp_dir/build.log"
+            "$verifier" --check-live-build-log "$temp_dir/build.log" normal
         write_log "$module" "$arch" missing-invocation
         expect_failure "$module $arch compiler invocation is missing" \
-            "$verifier" --check-live-build-log "$temp_dir/build.log"
+            "$verifier" --check-live-build-log "$temp_dir/build.log" normal
         for change in debug adhoc; do
             write_log "$module" "$arch" "$change"
             expect_failure "$module $arch compiler invocation enables debug or ad hoc code" \
-                "$verifier" --check-live-build-log "$temp_dir/build.log"
+                "$verifier" --check-live-build-log "$temp_dir/build.log" normal
         done
     done
 done
+
+# The OpenVPN engine and its proof mode: in every module that has code for them,
+# and in no module of any other build.
+for mode in openvpn openvpn-proof; do
+    LOG_MODE="$mode" write_log
+    "$verifier" --check-live-build-log "$temp_dir/build.log" "$mode" >/dev/null
+    expect_failure 'a normal live build compiler invocation enables ZEOVPN_OPENVPN' \
+        "$verifier" --check-live-build-log "$temp_dir/build.log" normal
+    for module in HelperClient ZeoVPNBarUI ZeoVPNHelperCore PrivilegedIPC; do
+        for arch in arm64 x86_64; do
+            LOG_MODE="$mode" write_log "$module" "$arch" missing-openvpn
+            expect_failure "$module $arch compiler invocation omits ZEOVPN_OPENVPN" \
+                "$verifier" --check-live-build-log "$temp_dir/build.log" "$mode"
+        done
+    done
+done
+for arch in arm64 x86_64; do
+    LOG_MODE=openvpn-proof write_log ZeoVPNBarUI "$arch" missing-proof
+    expect_failure "ZeoVPNBarUI $arch compiler invocation omits ZEOVPN_OPENVPN_PROOF" \
+        "$verifier" --check-live-build-log "$temp_dir/build.log" openvpn-proof
+done
+LOG_MODE=openvpn write_log PrivilegedIPC x86_64 missing-invocation
+expect_failure 'PrivilegedIPC x86_64 compiler invocation is missing' \
+    "$verifier" --check-live-build-log "$temp_dir/build.log" openvpn
+LOG_MODE=openvpn write_log RunnerTrust arm64 proof
+expect_failure 'a openvpn live build compiler invocation enables ZEOVPN_OPENVPN_PROOF' \
+    "$verifier" --check-live-build-log "$temp_dir/build.log" openvpn
+for change in openvpn proof; do
+    write_log RunnerTrust x86_64 "$change"
+    expect_failure 'a normal live build compiler invocation enables ZEOVPN_OPENVPN' \
+        "$verifier" --check-live-build-log "$temp_dir/build.log" normal
+done
+write_log
+expect_failure 'unknown live build mode: route-slice' "$verifier" --check-live-build-log "$temp_dir/build.log" route-slice
 
 write_code() {
     local omitted="${1:-}" extra="${2:-}" marker
@@ -113,7 +155,7 @@ printf 'fixture profile\n' >"$temp_dir/selected.profile"
 cp "$temp_dir/selected.profile" "$toy/Contents/embedded.provisionprofile"
 codesign -f -s - -o runtime "$toy" 2>/dev/null
 printf 'DEVELOPMENT_TEAM = ABCDE12345\nZEO_APP_PROVISIONING_PROFILE = 11111111-2222-3333-4444-555555555555\n' >"$temp_dir/signing"
-expect_failure 'ad hoc signatures are not accepted' "$verifier" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing"
+expect_failure 'ad hoc signatures are not accepted' "$verifier" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing" normal
 
 # Exercise the full --live dispatch with a signature seam. These synthetic
 # claims are not signed-build evidence; real ad hoc rejection is tested above.
@@ -139,11 +181,12 @@ plutil -replace 'com\.apple\.application-identifier' -string PREFIX1234.io.githu
 plutil -replace 'com\.apple\.developer\.team-identifier' -string ABCDE12345 "$APP_REQUIRED_ENTITLEMENTS"
 plutil -replace keychain-access-groups -json '["PREFIX1234.io.github.vtmocanu.zeo-vpn-bar"]' "$APP_REQUIRED_ENTITLEMENTS"
 # The child bundle verifier's own checks run on the real built bundle in
-# test-bundle-verifier.sh. Here it records its arguments, so the dispatch
-# control proves what the parent asks for.
+# test-bundle-verifier.sh (every mode). Here it records the mode it was asked
+# for, so the dispatch controls prove the parent passes the recorded mode.
 cat >"$temp_dir/verifier/verify-app-bundle.sh" <<'STUB'
 #!/bin/bash
 printf '%s\n' "$*" >"$CHILD_ARGS"
+[[ "$1" == --openvpn || "$1" == --openvpn-proof ]] && shift
 [[ "$1" == --signed && "$#" -eq 4 ]]
 STUB
 export CHILD_ARGS="$temp_dir/child-args"
@@ -195,57 +238,76 @@ cp "$temp_dir/empty.xml" "$temp_dir/forbidden.xml"
 plutil -insert 'com\.apple\.security\.get-task-allow' -bool YES "$temp_dir/forbidden.xml"
 for mode in xml absent; do
     env PATH="$temp_dir/tools:$PATH" LH2_MODE="$mode" LH2_TARGET="$toy/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper" LH2_XML="$temp_dir/empty.xml" \
-        "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing" >/dev/null
+        "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing" normal >/dev/null
 done
 expect_failure 'app required entitlements are absent' \
     env PATH="$temp_dir/tools:$PATH" LH2_MODE=absent LH2_TARGET="$toy" \
-    "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing"
+    "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing" normal
 for arch in arm64 x86_64; do
     expect_failure 'app required entitlements are absent' \
         env PATH="$temp_dir/tools:$PATH" LH2_MODE=absent LH2_TARGET="$toy" LH2_SLICE="$arch" \
-        "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing"
+        "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing" normal
     expect_failure 'actual app signing leaf is not authorized by the profile' \
         env PATH="$temp_dir/tools:$PATH" APP_WRONG_CERT_ARCH="$arch" \
-        "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing"
+        "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing" normal
 done
 expect_failure 'runner must have no entitlement blob' \
     env PATH="$temp_dir/tools:$PATH" LH2_MODE=xml LH2_TARGET="$toy/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner" LH2_XML="$temp_dir/empty.xml" \
-    "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing"
+    "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing" normal
 for binary in "$toy" "$toy/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper" \
     "$toy/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner" "$toy/Contents/Helpers/zeovpn"; do
     expect_failure "$binary entitlement output is not a plist" \
         env PATH="$temp_dir/tools:$PATH" LH2_MODE=human LH2_TARGET="$binary" \
-        "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing"
+        "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing" normal
     expect_failure "$binary contains forbidden entitlement com.apple.security.get-task-allow" \
         env PATH="$temp_dir/tools:$PATH" LH2_MODE=xml LH2_TARGET="$binary" LH2_XML="$temp_dir/forbidden.xml" \
-        "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing"
+        "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing" normal
     for mode in failure failure-with-xml; do
         expect_failure "$binary entitlement inspection failed" \
             env PATH="$temp_dir/tools:$PATH" LH2_MODE="$mode" LH2_TARGET="$binary" LH2_XML="$temp_dir/empty.xml" \
-            "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing"
+            "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing" normal
     done
     for arch in arm64 x86_64; do
         expect_failure "$binary contains forbidden entitlement com.apple.security.get-task-allow" \
             env PATH="$temp_dir/tools:$PATH" LH2_MODE=xml LH2_TARGET="$binary" LH2_SLICE="$arch" LH2_XML="$temp_dir/forbidden.xml" \
-            "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing"
+            "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing" normal
     done
 done
-PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing" >"$temp_dir/pass.log"
-grep -Fx 'Signed-artifact requirements, flags, and entitlements verification passed.' "$temp_dir/pass.log" >/dev/null \
-    || fail 'the dispatch did not report success'
-[[ "$(cat "$CHILD_ARGS")" == "--signed ABCDE12345 io.github.vtmocanu.zeo-vpn-bar $toy" ]] || fail 'the dispatch passed other arguments to the bundle verifier'
+PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing" normal >"$temp_dir/pass.log"
+grep -Fx 'Signed-artifact requirements, flags, and entitlements verification passed (build mode: normal).' "$temp_dir/pass.log" >/dev/null \
+    || fail 'normal dispatch did not report success'
+[[ "$(cat "$CHILD_ARGS")" == "--signed ABCDE12345 io.github.vtmocanu.zeo-vpn-bar $toy" ]] || fail 'normal dispatch did not ask the child for the default mode'
 write_log HelperClient x86_64 missing-live
 expect_failure 'HelperClient x86_64 compiler invocation omits ZEOVPN_LIVE_XPC' \
-    env PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing"
+    env PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing" normal
 write_log
 cp "$temp_dir/mixed" "$toy/Contents/MacOS/ZeoVPNBar"
 expect_failure 'live app x86_64 slice omits LiveHelperStatusSource' \
-    env PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing"
+    env PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing" normal
 cp "$temp_dir/live" "$toy/Contents/MacOS/ZeoVPNBar"
 cp "$temp_dir/mixed-helper" "$toy/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper"
 expect_failure 'live helper x86_64 slice omits LiveHelperListener' \
-    env PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing"
+    env PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing" normal
 
+# Full --live dispatch in the other modes; an unknown mode is refused.
+cp "$temp_dir/live" "$toy/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper"
+# The OpenVPN modes also need the second runner, and check its signature too.
+openvpn_runner="$toy/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openvpn-runner"
+for mode in openvpn openvpn-proof; do
+    LOG_MODE="$mode" write_log
+    expect_failure 'embedded OpenVPN runner is missing' \
+        env PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing" "$mode"
+    cp "$temp_dir/live" "$openvpn_runner"
+    PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing" "$mode" >/dev/null
+    [[ "$(cat "$CHILD_ARGS")" == "--$mode --signed ABCDE12345 io.github.vtmocanu.zeo-vpn-bar $toy" ]] || fail "$mode dispatch did not ask the child for its mode"
+    expect_failure 'runner must have no entitlement blob' \
+        env PATH="$temp_dir/tools:$PATH" LH2_MODE=xml LH2_TARGET="$openvpn_runner" LH2_XML="$temp_dir/empty.xml" \
+        "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing" "$mode"
+    rm "$openvpn_runner"
+done
+write_log
+expect_failure 'unknown live build mode: ' \
+    env PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing" ''
 cp "$temp_dir/live" "$toy/Contents/MacOS/ZeoVPNBar"
 cp "$temp_dir/live" "$toy/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper"
 write_log
@@ -270,4 +332,29 @@ for arch in arm64 x86_64; do
         env "${generator_env[@]}" PATH="$temp_dir/native-tools:$PATH" LH2_FAILURE_ARCH="$arch" \
         "$root/Scripts/generate-runner-identity.sh" generate
 done
+# The second runner: only with the switch, the conditions and a signed copy.
+grep -F 'static let openVPN: RunnerCodeIdentity? = nil' "$temp_dir/generated/GeneratedRunnerIdentity.swift" >/dev/null \
+    || fail 'a build without the OpenVPN engine has an identity for its runner'
+signed_openvpn="$temp_dir/SignedOpenVPNRunner/io.github.vtmocanu.zeo-vpn-bar.openvpn-runner"
+mkdir "$temp_dir/SignedOpenVPNRunner"
+cp "$temp_dir/adhoc-marker" "$signed_openvpn"
+codesign -f -s - -o runtime -i "$(basename "$signed_openvpn")" "$signed_openvpn" 2>/dev/null
+openvpn_env=("${generator_env[@]}" ZEO_OPENVPN_ENGINE=YES "ZEO_OPENVPN_SIGNED_RUNNER=$signed_openvpn"
+    'OTHER_SWIFT_FLAGS=-DZEOVPN_LIVE_XPC -D ZEOVPN_OPENVPN')
+env "${openvpn_env[@]}" "$root/Scripts/generate-runner-identity.sh" generate >/dev/null
+[[ "$(grep -c 'kind: .openVPN, teamID: nil' "$temp_dir/generated/GeneratedRunnerIdentity.swift")" == 1 ]] || fail 'the OpenVPN identity is missing'
+for arch in arm64 x86_64; do
+    for runner in "$signed_openvpn" "$toy/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"; do
+        hash="$(codesign -d --verbose=4 --arch "$arch" "$runner" 2>&1 | sed -n 's/^CDHash=//p')"
+        [[ "$(grep -c "hex: \"$hash\"" "$temp_dir/generated/GeneratedRunnerIdentity.swift")" == 1 ]] || fail "the $arch hash of $(basename "$runner") is not there once"
+    done
+done
+expect_failure 'ZEO_OPENVPN_ENGINE needs the condition ZEOVPN_OPENVPN' \
+    env "${openvpn_env[@]}" OTHER_SWIFT_FLAGS=-DZEOVPN_LIVE_XPC "$root/Scripts/generate-runner-identity.sh" generate
+expect_failure 'ZEOVPN_OPENVPN needs ZEO_OPENVPN_ENGINE = YES' \
+    env "${openvpn_env[@]}" ZEO_OPENVPN_ENGINE=NO "$root/Scripts/generate-runner-identity.sh" generate
+expect_failure 'ZEO_OPENVPN_ENGINE must be YES or NO' \
+    env "${openvpn_env[@]}" ZEO_OPENVPN_ENGINE=yes "$root/Scripts/generate-runner-identity.sh" generate
+expect_failure 'runner is missing' \
+    env "${openvpn_env[@]}" ZEO_OPENVPN_SIGNED_RUNNER= "$root/Scripts/generate-runner-identity.sh" generate
 printf '%s\n' 'Live compiler, per-slice code presence, and signing controls passed.'

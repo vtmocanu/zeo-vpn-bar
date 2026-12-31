@@ -1,6 +1,6 @@
 # Third-party components of the OpenVPN runner
 
-The OpenVPN engine (PRD #125) is not finished. No released app contains the runner or any component below. This file, [licenses/](licenses) and [notices/](notices) are what must ship with the runner when it does; until then `Scripts/verify-app-bundle.sh` fails if the app is built with the library or its OpenSSL.
+The OpenVPN engine (PRD #125) is not finished. No released app contains the runner or any component below. A test build that has the runner also has this folder, in `Contents/Resources/ThirdPartyLicenses/openvpn`. `Scripts/verify-app-bundle.sh` fails if a build with the runner lacks a part of it, and if any other build has the library or its OpenSSL.
 
 `Scripts/build-openvpn.sh` builds the components from the pinned sources in [stack.pins](stack.pins). It compares every licence text and notice with the pinned archive and fails on a difference. It also fails if a file of the OpenVPN library that goes into the program, has terms not named here, or if a file of OpenSSL for this system has a further licence text in the usual words that is not in `notices/`. A new release still needs a look by a person.
 

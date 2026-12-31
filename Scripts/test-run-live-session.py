@@ -4084,6 +4084,8 @@ class DNSFixtureTests(CheckTests):
     def test_a_passing_dns_session(self):
         fixture, code, items = self.run_dns()
         self.assertEqual(code, runner.EXIT_PASS, fixture.output)
+        # A test build with the OpenVPN engine is refused.
+        self.assertEqual(fixture.host.run_envs["verify live app"]["ZEOVPN_OPENVPN"], "0")
         manifest = json.loads((fixture.run_dir / "manifest.json").read_text())
         self.assertEqual(manifest["fixtureDNS"], {"stateDirectory": str(fixture.state_dir),
                                                   "profiles": {"A": ID_A, "B": ID_B}})

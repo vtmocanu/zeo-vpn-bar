@@ -2352,7 +2352,8 @@ class Runner:
             raise Stop(EXIT_STOP, "the lane build's output path could not be read")
         self.artifacts = Artifacts(self.args.sha, self.args.app_run, lane_bin, repo=self.repo)
         dns = getattr(self.args, "dns_fixture", False)
-        env = dict(os.environ, ZEOVPN_LIVE_SHA=self.args.sha, ZEOVPN_LIVE_RUN=self.args.app_run)
+        # The verifier then refuses a test build with the OpenVPN engine.
+        env = dict(os.environ, ZEOVPN_LIVE_SHA=self.args.sha, ZEOVPN_LIVE_RUN=self.args.app_run, ZEOVPN_OPENVPN="0")
         verify = host.run("verify live app", [str(self.repo / "Scripts/build-live-app.sh"), "--verify"], 1800, env=env)
         if not verify.ok:
             raise Stop(EXIT_STOP, f"the live app for {self.args.sha} run {self.args.app_run} failed verification"

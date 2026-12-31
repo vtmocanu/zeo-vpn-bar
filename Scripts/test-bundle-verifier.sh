@@ -157,14 +157,93 @@ candidate="$(mutant ExtraHelper)"
 cp "$candidate/$runner_path" "$candidate/Contents/Helpers/extra"
 expect_rejected "$candidate" 'Contents/Helpers holds something other than the runner and the command-line tool' 'extra file beside the runner'
 
-# The unfinished OpenVPN engine: its library or its OpenSSL in a program of the
-# app, and in a file at any other place.
+# The OpenVPN engine in a build without it: its library or its OpenSSL in a
+# program of the app, and in a file at any other place, its licence texts, its
+# runner, and the mark of its proof mode.
 candidate="$(mutant OpenVPNLibrary)"
 planted_executable "$candidate/Contents/MacOS/ZeoVPNBar" "$controls" "$controls OpenVPN core"
-expect_rejected "$candidate" 'the app contains a part of the unfinished OpenVPN engine' 'the OpenVPN library in one slice of the app'
+expect_rejected "$candidate" 'the app contains a part of the OpenVPN engine in another place than expected' 'the OpenVPN library in one slice of the app'
 candidate="$(mutant OpenVPNOpenSSL)"
 printf 'OpenSSL 3.5.10' >"$candidate/Contents/Resources/extra"
-expect_rejected "$candidate" 'the app contains a part of the unfinished OpenVPN engine' 'OpenSSL in a resource file'
+expect_rejected "$candidate" 'the app contains a part of the OpenVPN engine in another place than expected' 'OpenSSL in a resource file'
+
+candidate="$(mutant OpenVPNLicences)"
+mkdir "$candidate/Contents/Resources/ThirdPartyLicenses/openvpn"
+expect_rejected "$candidate" 'the app has the OpenVPN licence texts but not the engine' 'the OpenVPN licence texts without the engine'
+candidate="$(mutant OpenVPNRunnerAlone)"
+cp "$candidate/$runner_path" "$candidate/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openvpn-runner"
+expect_rejected "$candidate" 'Contents/Helpers holds something other than the runner and the command-line tool' 'an OpenVPN runner in a build without the engine'
+candidate="$(mutant OpenVPNProof)"
+planted_executable "$candidate/Contents/MacOS/ZeoVPNBar" "$controls" "$controls ZEOVPN-OPENVPN-PROOF-BUILD-v1"
+expect_rejected "$candidate" 'contains ZEOVPN-OPENVPN-PROOF-BUILD-v1' 'the proof mode in one slice of a build without the engine'
+
+candidate="$(mutant OpenVPNProofElsewhere)"
+planted_executable "$candidate/Contents/Resources/extra" 'nothing' 'nothing ZEOVPN-OPENVPN-PROOF-BUILD-v1'
+expect_rejected "$candidate" 'the OpenVPN proof mode is in another place than expected' 'the proof mode in a program that nothing names'
+
+# A bundle with the engine: a second runner, both hashes of it in every slice of
+# the app and the helper, its licence texts, and the engine nowhere else.
+openvpn_path='Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openvpn-runner'
+openvpn_app="$temp_dir/OpenVPN.app"
+cp -R "$app" "$openvpn_app"
+cp -R "$root/ThirdParty/openvpn" "$openvpn_app/Contents/Resources/ThirdPartyLicenses/openvpn"
+runner_id='io.github.vtmocanu.zeo-vpn-bar.openvpn-runner' planted_runner "$openvpn_app/$openvpn_path" 'OpenVPN core OpenSSL 3.5' -o runtime
+openvpn_hashes=''
+for arch in arm64 x86_64; do
+    hash="$(codesign -d --verbose=4 --arch "$arch" "$openvpn_app/$openvpn_path" 2>&1 | sed -n 's/^CDHash=//p')"
+    [[ "$hash" =~ ^[0-9a-f]{40}$ ]] || fail "could not read the planted OpenVPN runner's $arch CDHash"
+    openvpn_hashes+=" $hash"
+done
+planted_executable "$openvpn_app/Contents/MacOS/ZeoVPNBar" "$controls$openvpn_hashes" "$controls$openvpn_hashes"
+# The helper keeps its bytes; the hashes take the place of a long text of its own.
+for arch in arm64 x86_64; do
+    lipo -thin "$arch" "$openvpn_app/$helper_path" -output "$temp_dir/openvpn-helper-$arch"
+    victim="$(strings -a "$temp_dir/openvpn-helper-$arch" | grep -E "^[A-Za-z][A-Za-z0-9 ,.;:'()-]{81,}\$" | head -n 1 || true)"
+    [[ "${#victim}" -ge 82 ]] || fail "the $arch helper has no text that is long enough"
+    patch_bytes "$temp_dir/openvpn-helper-$arch" "${victim:0:82}" "$openvpn_hashes"
+done
+lipo -create "$temp_dir/openvpn-helper-arm64" "$temp_dir/openvpn-helper-x86_64" -output "$openvpn_app/$helper_path"
+
+# Expects the verifier to accept `$2` in mode `$1`.
+expect_openvpn_accepted() {
+    "$root/Scripts/verify-app-bundle.sh" "$1" "$2" >"$log" 2>&1 || fail "$3 was rejected: $(cat "$log")"
+}
+expect_openvpn_rejected() {
+    if "$root/Scripts/verify-app-bundle.sh" "$1" "$2" >"$log" 2>&1; then fail "$4 was accepted"; fi
+    grep -F -- "$3" "$log" >/dev/null || fail "$4 failed outside the expected assertion: $(cat "$log")"
+}
+openvpn_mutant() {
+    rm -rf "${temp_dir:?}/$1.app"
+    cp -R "$openvpn_app" "$temp_dir/$1.app"
+    printf '%s' "$temp_dir/$1.app"
+}
+expect_openvpn_accepted --openvpn "$openvpn_app" 'a complete OpenVPN bundle'
+expect_openvpn_rejected --openvpn-proof "$openvpn_app" 'lacks positive control ZEOVPN-OPENVPN-PROOF-BUILD-v1' 'an OpenVPN bundle without the proof mode'
+expect_rejected "$openvpn_app" 'Contents/Helpers holds something other than' 'an OpenVPN bundle in the default mode'
+expect_openvpn_rejected --openvpn "$app" 'OpenVPN runner is missing' 'a bundle without the OpenVPN runner'
+
+candidate="$(openvpn_mutant OpenVPNProofBuild)"
+planted_executable "$candidate/Contents/MacOS/ZeoVPNBar" \
+    "$controls$openvpn_hashes ZEOVPN-OPENVPN-PROOF-BUILD-v1" "$controls$openvpn_hashes ZEOVPN-OPENVPN-PROOF-BUILD-v1"
+expect_openvpn_accepted --openvpn-proof "$candidate" 'a complete proof bundle'
+expect_openvpn_rejected --openvpn "$candidate" 'contains ZEOVPN-OPENVPN-PROOF-BUILD-v1' 'the proof mode in an OpenVPN bundle'
+planted_executable "$candidate/Contents/Resources/extra" 'nothing' 'nothing ZEOVPN-OPENVPN-PROOF-BUILD-v1'
+expect_openvpn_rejected --openvpn-proof "$candidate" 'the OpenVPN proof mode is in another place than expected' 'the proof mode also in another program'
+candidate="$(openvpn_mutant OpenVPNNoLicences)"
+rm "$candidate/Contents/Resources/ThirdPartyLicenses/openvpn/licenses/openssl/LICENSE.txt"
+expect_openvpn_rejected --openvpn "$candidate" 'bundled OpenVPN licence texts are missing or differ' 'an OpenVPN bundle without a licence text'
+candidate="$(openvpn_mutant OpenVPNElsewhere)"
+printf 'OpenSSL 3.5.10' >"$candidate/Contents/Resources/extra"
+expect_openvpn_rejected --openvpn "$candidate" 'in another place than expected' 'OpenSSL outside the OpenVPN runner'
+candidate="$(openvpn_mutant OpenVPNEmptyRunner)"
+runner_id='io.github.vtmocanu.zeo-vpn-bar.openvpn-runner' planted_runner "$candidate/$openvpn_path" 'nothing' -o runtime
+expect_openvpn_rejected --openvpn "$candidate" 'or lacks it' 'an OpenVPN runner without the library'
+candidate="$(openvpn_mutant OpenVPNOtherRunner)"
+runner_id='io.github.vtmocanu.zeo-vpn-bar.openvpn-runner' planted_runner "$candidate/$openvpn_path" 'OpenVPN core OpenSSL 3.6' -o runtime
+expect_openvpn_rejected --openvpn "$candidate" 'lacks positive control' 'an OpenVPN runner that the constants were not made from'
+candidate="$(openvpn_mutant OpenVPNWrongName)"
+runner_id='io.example.runner' planted_runner "$candidate/$openvpn_path" 'OpenVPN core OpenSSL 3.5' -o runtime
+expect_openvpn_rejected --openvpn "$candidate" 'slice has an unexpected identifier' 'an OpenVPN runner with another identifier'
 
 # Command-line tool controls (PRD #8).
 cli_path='Contents/Helpers/zeovpn'

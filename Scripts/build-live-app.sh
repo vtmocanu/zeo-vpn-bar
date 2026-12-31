@@ -17,31 +17,57 @@ output="$root/.build/live-app/$sha/$run"
 source="$output/source"
 app="$output/DerivedData/Build/Products/Integration/ZeoVPNBar.app"
 log="$output/build.log"
+mode_record="$output/build-mode"
 temporary="$(mktemp -d "${TMPDIR:-/tmp}/zeo-live-verify.XXXXXX")"
 temporary="$(cd "$temporary" && pwd -P)"
 trap 'rm -rf "$temporary"' EXIT
 
+# The run's mode, recorded at build time: exactly one of these.
+read_mode() {
+    [[ -f "$mode_record" && ! -L "$mode_record" ]] || fail 'build mode record is missing or not a regular file'
+    mode="$(cat "$mode_record")"
+    [[ "$mode" == normal || "$mode" == openvpn || "$mode" == openvpn-proof ]] \
+        || fail 'build mode record is invalid'
+}
+
 verify_run() {
+    read_mode
     [[ -f "$output/artifact-seal.txt" && ! -L "$output/artifact-seal.txt" ]] \
         || fail 'build artifact receipt is missing or not a regular file'
     "$snapshot" --tree "$root" "$sha" "$source" || return 1
     mkdir "$temporary/reviewed" || return 1
     git -C "$root" archive "$sha" | tar -x -C "$temporary/reviewed" || return 1
     "$snapshot" --tree "$root" "$sha" "$temporary/reviewed" || return 1
-    "$temporary/reviewed/Scripts/verify-signed-artifacts.sh" --live "$app" "$log" "$output/app.provisionprofile" "$source/Configurations/LocalSigning.xcconfig" || return 1
-    "$snapshot" --seal "$app" "$source/Configurations/LocalSigning.xcconfig" "$output/app.provisionprofile" "$log" >"$temporary/seal.txt" || return 1
+    "$temporary/reviewed/Scripts/verify-signed-artifacts.sh" --live "$app" "$log" "$output/app.provisionprofile" "$source/Configurations/LocalSigning.xcconfig" "$mode" || return 1
+    "$snapshot" --seal "$app" "$source/Configurations/LocalSigning.xcconfig" "$output/app.provisionprofile" "$mode" "$log" >"$temporary/seal.txt" || return 1
     cmp -s "$output/artifact-seal.txt" "$temporary/seal.txt" || fail 'built artifact or signing copy differs from its receipt'
 }
+
+# PRD #125: ZEOVPN_OPENVPN=1 builds the OpenVPN engine into this signed run only,
+# and ZEOVPN_OPENVPN=proof its mode for the root proof as well. Such a build is
+# for a test, not for an installation. Unset or 0 is a normal run; anything else
+# is refused.
+case "${ZEOVPN_OPENVPN:-0}" in
+    0) requested=normal ;;
+    1) requested=openvpn ;;
+    proof) requested=openvpn-proof ;;
+    *) fail 'ZEOVPN_OPENVPN must be 0, 1 or proof' ;;
+esac
 
 if [[ "${1:-}" == '--verify' ]]; then
     [[ "$#" -eq 1 ]] || fail 'verify mode accepts no arguments'
     [[ -f "$output/source-sha" && "$(cat "$output/source-sha")" == "$sha" ]] \
         || fail 'build source SHA record is missing or different'
-    printf 'Verifying live app at %s (run %s).\n' "$sha" "$run"
+    read_mode
+    # An explicit request must match the recorded mode; the record decides.
+    [[ -z "${ZEOVPN_OPENVPN:-}" || "$requested" == "$mode" ]] \
+        || fail "requested $requested mode, but this run was built in $mode mode"
+    printf 'Verifying live app at %s (run %s) in %s mode.\n' "$sha" "$run" "$mode"
     verify_run
-    printf 'Verified live app at %s (run %s).\n' "$sha" "$run"
+    printf 'Verified live app at %s (run %s) in %s mode.\n' "$sha" "$run" "$mode"
     exit 0
 fi
+mode="$requested"
 [[ "$#" -eq 0 ]] || fail 'build mode accepts no arguments'
 [[ ! -e "$output" ]] || fail 'this run already exists; choose a fresh ZEOVPN_LIVE_RUN to preserve frozen products'
 signing="$root/Configurations/LocalSigning.xcconfig"
@@ -63,12 +89,21 @@ git -C "$root" archive "$sha" | tar -x -C "$source"
 "$snapshot" --copy-profile "$source/Configurations/LocalSigning.xcconfig" "$output/app.provisionprofile"
 "$snapshot" --tree "$root" "$sha" "$source"
 printf '%s\n' "$sha" >"$output/source-sha"
+printf '%s\n' "$mode" >"$mode_record"
 swift_flags='$(inherited) -DZEOVPN_LIVE_XPC -DZEO_SIGNED_INTEGRATION'
+openvpn=()
+case "$mode" in
+    openvpn) swift_flags+=' -DZEOVPN_OPENVPN'; openvpn=(ZEO_OPENVPN_ENGINE=YES) ;;
+    openvpn-proof) swift_flags+=' -DZEOVPN_OPENVPN -DZEOVPN_OPENVPN_PROOF'; openvpn=(ZEO_OPENVPN_ENGINE=YES) ;;
+esac
 
 if ! "$source/Scripts/build-openconnect.sh" >"$output/dependencies.log" 2>&1; then
     fail 'dependency preparation failed; inspect the private dependencies.log in this run'
 fi
-printf 'Building frozen live app at %s (run %s). Build output stays in the private build.log.\n' "$sha" "$run"
+if [[ "${#openvpn[@]}" -gt 0 ]] && ! "$source/Scripts/build-openvpn-runner.sh" >>"$output/dependencies.log" 2>&1; then
+    fail 'the OpenVPN runner was not built; inspect the private dependencies.log in this run'
+fi
+printf 'Building frozen live app at %s (run %s) in %s mode. Build output stays in the private build.log.\n' "$sha" "$run" "$mode"
 if ! xcodebuild \
     -project "$source/ZeoVPNBar.xcodeproj" \
     -scheme ZeoVPNBar-SignedIntegration \
@@ -76,12 +111,12 @@ if ! xcodebuild \
     -destination 'generic/platform=macOS' \
     -derivedDataPath "$output/DerivedData" \
     ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO \
-    "OTHER_SWIFT_FLAGS=$swift_flags" \
+    "OTHER_SWIFT_FLAGS=$swift_flags" ${openvpn[@]+"${openvpn[@]}"} \
     build >"$log" 2>&1; then
     fail 'signed build failed; inspect the private build.log in this run'
 fi
 "$snapshot" --tree "$root" "$sha" "$source"
-"$snapshot" --seal "$app" "$source/Configurations/LocalSigning.xcconfig" "$output/app.provisionprofile" "$log" >"$output/artifact-seal.txt"
+"$snapshot" --seal "$app" "$source/Configurations/LocalSigning.xcconfig" "$output/app.provisionprofile" "$mode" "$log" >"$output/artifact-seal.txt"
 verify_run >"$output/verification.log" 2>&1 \
     || fail 'live artifact verification failed; inspect the private verification.log in this run'
-printf 'Verified frozen live app at %s (run %s). No install or registration performed.\n' "$sha" "$run"
+printf 'Verified frozen live app at %s (run %s) in %s mode. No install or registration performed.\n' "$sha" "$run" "$mode"

@@ -80,7 +80,9 @@ enum AppComposition {
     }
 
     /// The production graph over the given profile-store location.
-    static func make(profileStorePaths: ProfileStorePaths) -> AppDependencies {
+    static func make(
+        profileStorePaths: ProfileStorePaths, credentials: CredentialStore = CredentialStore()
+    ) -> AppDependencies {
         let client = try? PrivilegedHelperClient(transport: transport())
         let leaseService: any HelperLeaseService = client ?? UnavailableHelperLeaseService()
         #if ZEOVPN_OPENVPN
@@ -93,7 +95,6 @@ enum AppComposition {
             identityCheck: .separateProcess(executable: Bundle.main.executableURL),
             presence: presence
         )
-        let credentials = CredentialStore()
         let openConnect = OpenConnectAdapter(profileStore: store, paths: profileStorePaths)
         #if ZEOVPN_OPENVPN
         let adapters: [any EngineAdapter] = [openConnect, OpenVPNAdapter(profiles: store, credentials: credentials)]
