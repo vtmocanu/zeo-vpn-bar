@@ -35,7 +35,7 @@ public struct OpenVPNStartMessage: ~Copyable, Sendable {
         _ record: OpenVPNRecord, clientKey: consuming SecretBytes?, controlKey: consuming SecretBytes?
     ) throws(OpenVPNChannelError) {
         let settings = record.settings
-        let sizes = (clientKey.byteCount, controlKey.byteCount)
+        let sizes = (clientKey.byteCount(), controlKey.byteCount())
         guard settings.servers.count == 1, !record.clientKeyNeedsPassphrase, !settings.asksForPassword, settings.challenge == nil,
               (settings.clientCertificate != nil) == (sizes.0 > 0), (settings.controlKeyKind != nil) == (sizes.1 > 0),
               sizes.0 + sizes.1 <= Self.maximumKeyBytes
@@ -77,12 +77,10 @@ struct OpenVPNStartHeader: Equatable {
 
 extension Optional where Wrapped == SecretBytes {
     /// 0 without a secret.
-    var byteCount: Int {
-        borrowing get {
-            switch self {
-            case .none: 0
-            case .some(let secret): secret.count
-            }
+    borrowing func byteCount() -> Int {
+        switch self {
+        case .none: 0
+        case .some(let secret): secret.count
         }
     }
 }

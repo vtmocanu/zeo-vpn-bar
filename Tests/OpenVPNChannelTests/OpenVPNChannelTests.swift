@@ -1,0 +1,255 @@
+import Darwin
+import Foundation
+import OpenVPNRecordCoding
+import PrivilegedIPC
+import Testing
+import VPNCore
+@testable import OpenVPNChannel
+
+/// The app's half and the runner's half over a real pair of sockets. Every wait
+/// has a thread of its own.
+@Suite(.offCooperativePool) struct OpenVPNChannelTests {
+    /// The app's end and the runner's end.
+    private final class Pair: Sendable {
+        let app: Int32
+        let runner: Int32
+
+        init() throws {
+            var ends: [Int32] = [-1, -1]
+            try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
+            (app, runner) = (ends[0], ends[1])
+        }
+
+        deinit {
+            close(app)
+            close(runner)
+        }
+
+        func hangUp(_ end: Int32) { shutdown(end, SHUT_RDWR) }
+
+        func write(_ bytes: [UInt8], to end: Int32) { #expect(Darwin.send(end, bytes, bytes.count, 0) == bytes.count) }
+
+        /// Whatever has arrived by now, without waiting.
+        func waiting(at end: Int32) -> Int {
+            var count: Int32 = 0
+            return ioctl(end, 0x4004_667F, &count) == 0 ? Int(count) : -1
+        }
+    }
+
+    private static let certificate = "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n"
+    private let lease = LeaseID(), attempt = AttemptID()
+
+    private func greeting(_ byte: UInt8 = 7, lease other: LeaseID? = nil, attempt second: AttemptID? = nil) throws -> OpenVPNGreeting {
+        try #require(OpenVPNGreeting(lease: other ?? lease, attempt: second ?? attempt, number: Array(repeating: byte, count: 32)))
+    }
+
+    private func record(
+        authority: String = certificate, _ change: (inout OpenVPNSettings) -> Void = { _ in }, locked: Bool = false
+    ) throws -> OpenVPNRecord {
+        var settings = OpenVPNSettings(
+            servers: try ["a.example.com", "b.example.com"].map { .init(endpoint: try VPNEndpoint(host: $0, port: 1_194), transport: .udp) },
+            trust: .authority(authority, mark: .extendedKeyUsage, name: nil))
+        settings.clientCertificate = Self.certificate
+        settings.controlKeyKind = .tlsCrypt
+        change(&settings)
+        return OpenVPNRecord(importID: OpenVPNImportID(), settings: settings, clientKeyNeedsPassphrase: locked)
+    }
+
+    private func secret(_ text: String) -> SecretBytes { SecretBytes(copying: Array(text.utf8)) }
+
+    private func message(_ record: OpenVPNRecord, key: String = "client key", control: String = "control key") throws -> OpenVPNStartMessage {
+        try OpenVPNStartMessage(record, server: record.settings.servers[1], clientKey: secret(key), controlKey: secret(control))
+    }
+
+    private var soon: ContinuousClock.Instant { .now + .seconds(20) }
+
+    private func failure(_ body: @Sendable () throws -> Void) async -> OpenVPNChannelError? {
+        do { try body() } catch { return error as? OpenVPNChannelError }
+        return nil
+    }
+
+    // MARK: The normal way
+
+    @Test func theStartArrivesWithOneServerAndBothKeys() async throws {
+        let pair = try Pair()
+        let record = try record()
+        async let sent = failure {
+            try OpenVPNChannel.start(message(record), on: pair.app, expecting: greeting(), until: soon, isCurrent: { true })
+        }
+        try OpenVPNChannel.greet(greeting(), on: pair.runner, until: soon)
+        let received = try OpenVPNChannel.receiveStart(from: pair.runner, until: soon)
+        #expect(await sent == nil)
+        var expected = record.settings
+        expected.servers = [record.settings.servers[1]]
+        #expect(received.record.settings == expected)
+        let keys = [received.clientKey.text(), received.controlKey.text()]
+        #expect(keys == ["client key", "control key"])
+        #expect(pair.waiting(at: pair.runner) == 0)
+
+        // The channel stays open until the app lets go.
+        async let end = failure { try OpenVPNChannel.waitForEnd(of: pair.runner) }
+        pair.hangUp(pair.app)
+        #expect(await end == nil)
+    }
+
+    /// Larger than the socket's own buffer, so both sides have to take turns.
+    @Test func theLargestStartFitsAndOneByteMoreDoesNot() async throws {
+        let pair = try Pair()
+        let half = String(repeating: "k", count: OpenVPNStartMessage.maximumKeyBytes / 2)
+        let record = try record(authority: String(repeating: Self.certificate, count: 480))
+        async let sent = failure {
+            try OpenVPNChannel.start(
+                message(record, key: half, control: half), on: pair.app, expecting: greeting(), until: soon, isCurrent: { true })
+        }
+        try OpenVPNChannel.greet(greeting(), on: pair.runner, until: soon)
+        let received = try OpenVPNChannel.receiveStart(from: pair.runner, until: soon)
+        #expect(await sent == nil)
+        let sizes = received.clientKey.byteCount() + received.controlKey.byteCount()
+        #expect(sizes == OpenVPNStartMessage.maximumKeyBytes)
+        #expect(throws: OpenVPNChannelError.notSendable) { _ = try message(record, key: half, control: half + "k") }
+
+        let largest = OpenVPNRecordCoding.maximumBytes, keys = OpenVPNStartMessage.maximumKeyBytes
+        #expect(try OpenVPNStartHeader(OpenVPNStartHeader(record: largest, clientKey: keys, controlKey: 0).bytes).record == largest)
+        for header in [
+            OpenVPNStartHeader(record: largest + 1, clientKey: 0, controlKey: 0), .init(record: 0, clientKey: 0, controlKey: 0),
+            .init(record: 1, clientKey: keys + 1, controlKey: 0), .init(record: 1, clientKey: 0, controlKey: keys + 1),
+            .init(record: 1, clientKey: keys, controlKey: 1), .init(record: 1, clientKey: 0xFFFF_FFFF, controlKey: 0xFFFF_FFFF),
+        ] {
+            #expect(throws: OpenVPNChannelError.tooLarge) { try OpenVPNStartHeader(header.bytes) }
+        }
+    }
+
+    // MARK: Before the start
+
+    @Test(arguments: ["number", "lease", "attempt", "version"])
+    func aWrongGreetingGetsNothing(part: String) async throws {
+        let pair = try Pair()
+        let record = try record()
+        async let sent = failure {
+            try OpenVPNChannel.start(message(record), on: pair.app, expecting: greeting(), until: soon, isCurrent: { true })
+        }
+        switch part {
+        case "number": try OpenVPNChannel.greet(greeting(8), on: pair.runner, until: soon)
+        case "lease": try OpenVPNChannel.greet(greeting(lease: LeaseID()), on: pair.runner, until: soon)
+        case "attempt": try OpenVPNChannel.greet(greeting(attempt: AttemptID()), on: pair.runner, until: soon)
+        default: pair.write([0, 0, 0, 9] + Array(repeating: 7, count: OpenVPNGreeting.byteCount - 4), to: pair.runner)
+        }
+        #expect(await sent == .wrongGreeting)
+        #expect(pair.waiting(at: pair.runner) == 0)
+    }
+
+    /// The other runner's greeting on this channel: neither start sends a key.
+    @Test func swappedGreetingsGetNothing() async throws {
+        let first = try Pair(), second = try Pair()
+        let record = try record()
+        async let one = failure {
+            try OpenVPNChannel.start(message(record), on: first.app, expecting: greeting(1), until: soon, isCurrent: { true })
+        }
+        async let two = failure {
+            try OpenVPNChannel.start(message(record), on: second.app, expecting: greeting(2), until: soon, isCurrent: { true })
+        }
+        try OpenVPNChannel.greet(greeting(2), on: first.runner, until: soon)
+        try OpenVPNChannel.greet(greeting(1), on: second.runner, until: soon)
+        #expect(await one == .wrongGreeting)
+        #expect(await two == .wrongGreeting)
+        #expect(first.waiting(at: first.runner) == 0 && second.waiting(at: second.runner) == 0)
+    }
+
+    @Test func aGreetingAfterACancelGetsNothing() async throws {
+        let pair = try Pair()
+        let record = try record()
+        try OpenVPNChannel.greet(greeting(), on: pair.runner, until: soon)
+        let sent = await failure {
+            try OpenVPNChannel.start(message(record), on: pair.app, expecting: greeting(), until: soon, isCurrent: { false })
+        }
+        #expect(sent == .notCurrent)
+        #expect(pair.waiting(at: pair.runner) == 0)
+    }
+
+    @Test func aSilentRunnerEndsAtTheTimeLimitAndOneThatLeavesAtOnce() async throws {
+        let pair = try Pair()
+        let record = try record()
+        // A part of a greeting does not start the time again.
+        pair.write([0, 0, 0, 1], to: pair.runner)
+        let silent = await failure {
+            try OpenVPNChannel.start(
+                message(record), on: pair.app, expecting: greeting(), until: .now + .milliseconds(200), isCurrent: { true })
+        }
+        #expect(silent == .timedOut)
+        pair.hangUp(pair.runner)
+        let gone = await failure {
+            try OpenVPNChannel.start(message(record), on: pair.app, expecting: greeting(), until: soon, isCurrent: { true })
+        }
+        #expect(gone == .closed)
+    }
+
+    @Test func aStartThatNeedsASignInIsNotSendable() throws {
+        func refused(_ record: OpenVPNRecord, client: String? = "key", control: String? = "key") -> Bool {
+            do {
+                _ = try OpenVPNStartMessage(
+                    record, server: record.settings.servers[0], clientKey: client.map(secret), controlKey: control.map(secret))
+                return false
+            } catch { return error == .notSendable }
+        }
+        #expect(try !refused(record()))
+        #expect(try refused(record({ $0.asksForPassword = true })))
+        #expect(try refused(record({ $0.challenge = .init(question: "Code", showsAnswer: true) })))
+        #expect(try refused(record(locked: true)))
+        // The keys are exactly those that the settings ask for.
+        #expect(try refused(record(), client: nil))
+        #expect(try refused(record(), control: nil))
+        #expect(try refused(record({ $0.controlKeyKind = nil })))
+        #expect(try refused(record({ $0.clientCertificate = nil })))
+        let other = OpenVPNSettings.Server(endpoint: try VPNEndpoint(host: "c.example.com", port: 1_194), transport: .udp)
+        #expect(throws: OpenVPNChannelError.notSendable) {
+            _ = try OpenVPNStartMessage(record(), server: other, clientKey: secret("key"), controlKey: secret("key"))
+        }
+    }
+
+    // MARK: What the runner refuses
+
+    private func received(_ bytes: [UInt8], closes: Bool = true) async throws -> OpenVPNChannelError? {
+        let pair = try Pair()
+        pair.write(bytes, to: pair.app)
+        if closes { shutdown(pair.app, SHUT_WR) }
+        return await failure { _ = try OpenVPNChannel.receiveStart(from: pair.runner, until: .now + .milliseconds(closes ? 20_000 : 200)) }
+    }
+
+    @Test func aDamagedStartIsRefused() async throws {
+        let record = try record({ $0.servers.removeLast() })
+        let data = Array(try OpenVPNRecordCoding.encode(record))
+        let whole = OpenVPNStartHeader(record: data.count, clientKey: 3, controlKey: 3).bytes + data + Array("keykey".utf8)
+        #expect(try await received(whole) == nil)
+        for count in [0, 3, 15, 16, 16 + data.count, whole.count - 1] {
+            #expect(try await received(Array(whole.prefix(count))) == .closed)
+        }
+        #expect(try await received(Array(whole.dropLast()), closes: false) == .timedOut)
+        #expect(try await received([0, 0, 0, 2] + whole.dropFirst(4)) == .otherVersion)
+        // A key that the settings do not ask for, one too few, more than one
+        // server, and settings that are none.
+        let keys = Array("keykey".utf8)
+        #expect(try await received(OpenVPNStartHeader(record: data.count, clientKey: 6, controlKey: 0).bytes + data + keys) == .malformed)
+        let two = Array(try OpenVPNRecordCoding.encode(self.record()))
+        #expect(try await received(OpenVPNStartHeader(record: two.count, clientKey: 3, controlKey: 3).bytes + two + keys) == .malformed)
+        #expect(try await received(OpenVPNStartHeader(record: 2, clientKey: 3, controlKey: 3).bytes + Array("{}".utf8) + keys) == .malformed)
+    }
+
+    @Test func aWordAfterTheStartIsAFault() async throws {
+        let pair = try Pair()
+        pair.write([1], to: pair.app)
+        #expect(await failure { try OpenVPNChannel.waitForEnd(of: pair.runner) } == .malformed)
+    }
+
+    @Test func aNumberHasOneLength() {
+        #expect(OpenVPNGreeting(lease: lease, attempt: attempt, number: Array(repeating: 1, count: 31)) == nil)
+    }
+}
+
+extension Optional where Wrapped == SecretBytes {
+    fileprivate borrowing func text() -> String {
+        switch self {
+        case .none: ""
+        case .some(let secret): secret.withUnsafeBytes { String(decoding: $0, as: UTF8.self) }
+        }
+    }
+}

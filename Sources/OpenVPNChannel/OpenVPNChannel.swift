@@ -40,7 +40,7 @@ public enum OpenVPNChannel {
         guard isCurrent() else { throw .notCurrent }
 
         let header = OpenVPNStartHeader(
-            record: record.count, clientKey: message.clientKey.byteCount, controlKey: message.controlKey.byteCount)
+            record: record.count, clientKey: message.clientKey.byteCount(), controlKey: message.controlKey.byteCount())
         try send(header.bytes, to: descriptor, until: deadline)
         try send(Array(record), to: descriptor, until: deadline)
         try send(message.clientKey, to: descriptor, until: deadline)
@@ -165,12 +165,17 @@ public enum OpenVPNChannel {
     private static func send(
         _ bytes: UnsafeRawBufferPointer, to descriptor: Int32, until deadline: ContinuousClock.Instant
     ) throws(OpenVPNChannelError) {
+        // Otherwise a peer that has gone would end this program with a signal.
+        // The system refuses the option once the peer has gone.
+        var on: Int32 = 1
+        guard setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            throw errno == EINVAL ? .closed : .ioFailure(errno: errno)
+        }
         var done = 0
         while done < bytes.count {
             try wait(for: POLLOUT, on: descriptor, until: deadline)
             let rest = UnsafeRawBufferPointer(rebasing: bytes[done...])
-            // Without the flag, a runner that has gone would end the app.
-            let count = Darwin.send(descriptor, rest.baseAddress, rest.count, MSG_DONTWAIT | MSG_NOSIGNAL)
+            let count = Darwin.send(descriptor, rest.baseAddress, rest.count, MSG_DONTWAIT)
             if count >= 0 {
                 done += count
                 continue

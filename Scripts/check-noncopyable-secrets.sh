@@ -141,6 +141,8 @@ secret_containers=(
     # Move-only: the keys of an OpenVPN file from its import until they are in
     # the Keychain. Beside them only public settings and certificates.
     VPNCore:ImportedOpenVPN
+    # PRD #125 M3: one import's keys on their way to its runner.
+    OpenVPNChannel:OpenVPNStartMessage
     OpenVPNImport:OpenVPNFile.Parts
     # Private: takes one key out of a closure that returns copyable values only.
     OpenVPNImport:OpenVPNFile.Box
@@ -174,7 +176,7 @@ permitted_types=(
     IPPrefix
     # The settings of an OpenVPN file without its keys, and what is public in
     # its certificates.
-    OpenVPNSettings ImportedCertificate ImportedCertificateSummary
+    OpenVPNSettings OpenVPNRecord ImportedCertificate ImportedCertificateSummary
     OpenConnectAuthGroup VPNUsername VPNEndpoint RunnerFilePath GatewayAuthForm GatewayAuthFieldName
     EngineDiagnosticLine AuthFailureCode PrivilegedIPCTransportErrorCode PrivilegedIPCErrorCode
     FrameOperation HelperFailure
