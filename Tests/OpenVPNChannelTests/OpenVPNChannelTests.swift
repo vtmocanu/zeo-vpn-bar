@@ -257,12 +257,13 @@ import VPNCore
     /// out that the server has no use for.
     @Test func aSignInThatDoesNotFitTheSettingsIsNotSendable() throws {
         func refused(
-            _ record: OpenVPNRecord, _ password: String? = nil, _ code: String? = nil, _ phrase: String? = nil
+            _ record: OpenVPNRecord, _ password: String? = nil, _ code: String? = nil, _ phrase: String? = nil, question: String? = nil
         ) -> Bool {
             do {
                 _ = try OpenVPNStartMessage(
                     record, server: record.settings.servers[0], clientKey: secret("key"), controlKey: secret("key"),
-                    password: password.map(secret), code: code.map(secret), keyPassphrase: phrase.map(secret))
+                    password: password.map(secret), code: code.map(secret), keyPassphrase: phrase.map(secret),
+                    question: question.map(secret))
                 return false
             } catch { return error == .notSendable }
         }
@@ -277,11 +278,44 @@ import VPNCore
         #expect(refused(plain, "p") && refused(plain, nil, "c") && refused(plain, nil, nil, "k"))
         #expect(refused(named) && refused(named, "p", "c") && refused(asks, "p") && refused(asks, nil, "c") && refused(locked))
         #expect(try refused(record({ $0.asksForPassword = true }), "p"))
+        // The answer to a question replaces the password.
+        #expect(!refused(named, nil, "a", question: "q") && !refused(asks, nil, "a", question: "q"))
+        #expect(refused(named, "p", "a", question: "q") && refused(named, nil, nil, question: "q") && refused(plain, nil, "a", question: "q"))
         let longest = String(repeating: "p", count: OpenVPNStartMessage.maximumEntryBytes)
         #expect(!refused(named, longest) && refused(named, longest + "p"))
         #expect(throws: OpenVPNChannelError.tooLarge) {
             try OpenVPNStartHeader(OpenVPNStartHeader(record: 1, clientKey: 0, controlKey: 0, password: longest.utf8.count + 1).bytes)
         }
+    }
+
+    @Test func onlyAQuestionThatWantsAnAnswerIsOne() throws {
+        func read(_ text: String) -> String? {
+            guard let question = OpenVPNQuestion(secret(text)) else { return nil }
+            return "\(question.showsAnswer) \(question.text)"
+        }
+        #expect(read("CRV1:R,E:s:dXNlci5h:Code: now?") == "true Code: now?")
+        #expect(read("CRV1:R:s:dXNlci5h:") == "false ")
+        for text in ["", "CRV1", "CRV1:R:s:dXNlci5h", "CRV2:R:s:dXNlci5h:Code", "CRV1:E:s:dXNlci5h:Code", "CRV1:R::dXNlci5h:Code",
+                     "CRV1:R:s:?:Code", "CRV1:R:s::" + String(repeating: "x", count: OpenVPNQuestion.maximumBytes)] {
+            #expect(read(text) == nil)
+        }
+    }
+
+    /// The app reads it after the runner has gone.
+    @Test func aQuestionWaitsInTheChannel() throws {
+        var ends: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
+        defer { close(ends[0]) }
+        let longest = String(repeating: "q", count: OpenVPNQuestion.maximumBytes)
+        try OpenVPNChannel.leave(question: secret(longest), on: ends[1], until: soon)
+        #expect(throws: OpenVPNChannelError.notSendable) {
+            try OpenVPNChannel.leave(question: secret(longest + "q"), on: ends[1], until: soon)
+        }
+        close(ends[1])
+        let cookie = try OpenVPNChannel.receiveQuestion(from: ends[0], until: soon)
+        let arrived = cookie.withUnsafeBytes { String(decoding: $0, as: UTF8.self) }
+        #expect(arrived == longest)
+        #expect(throws: OpenVPNChannelError.closed) { _ = try OpenVPNChannel.receiveQuestion(from: ends[0], until: soon) }
     }
 
     @Test func aStartWithOtherKeysThanTheSettingsIsNotSendable() throws {

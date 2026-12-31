@@ -50,14 +50,35 @@ final class SignInTests {
         #expect(server.desk?.requests.count == 1)
     }
 
-    @Test func aQuestionOfTheServerEnds() throws {
+    /// The first run ends with the question. The second one answers it, once and
+    /// without the password, also when the server starts over.
+    @Test func aQuestionOfTheServerIsAnsweredOnce() throws {
         let question = "CRV1:R,E:c3RhdGU=:" + Data("user.a".utf8).base64EncodedString() + ":Enter the code"
-        let server = try TestServer(keys, signIn: { _ in .ask(question) })
+        let server = try TestServer(keys, options: ["explicit-exit-notify 1"], signIn: { request in
+            request.password.hasPrefix("CRV1::") ? .accept : .ask(question)
+        })
         defer { server.stop() }
-        let client = try client(server)
-        defer { client.finish() }
-        #expect(client.waitForEnd() == .challenge)
+        let first = try client(server)
+        defer { first.finish() }
+        #expect(first.waitForEnd() == .challenge)
         #expect(server.desk?.requests == [Self.password])
+        let asked = switch first.connection.takeQuestion() {
+        case .none: ""
+        case .some(let cookie): cookie.withUnsafeBytes { String(decoding: $0, as: UTF8.self) }
+        }
+        #expect(asked == question)
+
+        let second = try client(server, code: "654321") {
+            $0.password = nil
+            $0.question = SecretBytes(copying: Array(asked.utf8))
+        }
+        defer { second.finish() }
+        #expect(second.waitForConnection() != nil)
+        let requests = [Self.password, SignInDesk.Request(username: "user.a", password: "CRV1::c3RhdGU=::654321")]
+        #expect(server.desk?.requests == requests)
+        server.restart()
+        #expect(second.waitForEnd() == .signInNeeded)
+        #expect(server.desk?.requests == requests)
     }
 
     /// The server starts over and has given no token, so the library would send

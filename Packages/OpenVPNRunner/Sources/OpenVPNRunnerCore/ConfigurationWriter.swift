@@ -43,8 +43,12 @@ enum ConfigurationWriter {
         guard start.address.family == .ipv4, start.port != 0 else { throw OpenVPNConfigurationError.serverAddress }
         guard start.allowsCBC || !start.cipher.isCBC else { throw OpenVPNConfigurationError.cipherNotAllowed }
         // The library sends a code only once if it had a password to forget.
-        guard start.code == nil || start.username != nil, start.code == nil || start.password.withOptionalBytes({ !$0.isEmpty })
-        else { throw OpenVPNConfigurationError.signIn }
+        // For the answer to a question, the C part gives it one.
+        let sizes = (
+            password: start.password.withOptionalBytes(\.count), code: start.code.withOptionalBytes(\.count),
+            question: start.question.withOptionalBytes(\.count))
+        guard sizes.code == 0 || (start.username != nil && (sizes.password > 0) != (sizes.question > 0)),
+              sizes.question == 0 || sizes.code > 0 else { throw OpenVPNConfigurationError.signIn }
         var lines = [
             "client", "dev tun", "nobind",
             "remote \(start.address.rawValue) \(start.port) \(start.transport.rawValue)",

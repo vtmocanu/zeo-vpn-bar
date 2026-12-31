@@ -17,23 +17,28 @@ public struct OpenVPNStartMessage: ~Copyable, Sendable {
     public let clientKey: SecretBytes?
     public let controlKey: SecretBytes?
     public let password: SecretBytes?
-    /// The answer to the question that the file announces.
+    /// The answer to the question that the file announces, or to `question`.
     public let code: SecretBytes?
     public let keyPassphrase: SecretBytes?
+    /// The cookie of an ``OpenVPNQuestion`` that an earlier runner of this
+    /// attempt brought. It takes the place of the password.
+    public let question: SecretBytes?
 
     /// `server` is the one whose address the helper got. Throws `notSendable`
     /// when the parts do not belong together, or are not exactly those that the
     /// settings ask for.
     public init(
         _ record: OpenVPNRecord, server: OpenVPNSettings.Server, clientKey: consuming SecretBytes?, controlKey: consuming SecretBytes?,
-        password: consuming SecretBytes? = nil, code: consuming SecretBytes? = nil, keyPassphrase: consuming SecretBytes? = nil
+        password: consuming SecretBytes? = nil, code: consuming SecretBytes? = nil, keyPassphrase: consuming SecretBytes? = nil,
+        question: consuming SecretBytes? = nil
     ) throws(OpenVPNChannelError) {
         guard record.settings.servers.contains(server) else { throw .notSendable }
         var settings = record.settings
         settings.servers = [server]
         try self.init(
             OpenVPNRecord(importID: record.importID, settings: settings, clientKeyNeedsPassphrase: record.clientKeyNeedsPassphrase),
-            clientKey: clientKey, controlKey: controlKey, password: password, code: code, keyPassphrase: keyPassphrase)
+            clientKey: clientKey, controlKey: controlKey, password: password, code: code, keyPassphrase: keyPassphrase,
+            question: question)
     }
 
     /// Whether these are the settings that the helper started this runner for:
@@ -46,14 +51,19 @@ public struct OpenVPNStartMessage: ~Copyable, Sendable {
 
     init(
         _ record: OpenVPNRecord, clientKey: consuming SecretBytes?, controlKey: consuming SecretBytes?,
-        password: consuming SecretBytes?, code: consuming SecretBytes?, keyPassphrase: consuming SecretBytes?
+        password: consuming SecretBytes?, code: consuming SecretBytes?, keyPassphrase: consuming SecretBytes?,
+        question: consuming SecretBytes?
     ) throws(OpenVPNChannelError) {
         let settings = record.settings
         let sizes = (clientKey.byteCount(), controlKey.byteCount())
         let entries = (password.byteCount(), code.byteCount(), keyPassphrase.byteCount())
-        guard settings.servers.count == 1, settings.asksForPassword == (entries.0 > 0), (settings.challenge != nil) == (entries.1 > 0),
+        let cookie = question.byteCount()
+        let isAnswer = cookie > 0
+        guard settings.servers.count == 1, (settings.asksForPassword && !isAnswer) == (entries.0 > 0),
+              (settings.challenge != nil || isAnswer) == (entries.1 > 0),
               record.clientKeyNeedsPassphrase == (entries.2 > 0), !settings.asksForPassword || settings.username != nil,
-              settings.challenge == nil || settings.asksForPassword, max(entries.0, entries.1, entries.2) <= Self.maximumEntryBytes,
+              settings.asksForPassword || (settings.challenge == nil && !isAnswer),
+              max(entries.0, entries.1, entries.2) <= Self.maximumEntryBytes, cookie <= OpenVPNQuestion.maximumBytes,
               (settings.clientCertificate != nil) == (sizes.0 > 0), (settings.controlKeyKind != nil) == (sizes.1 > 0),
               sizes.0 + sizes.1 <= Self.maximumKeyBytes
         else { throw .notSendable }
@@ -63,12 +73,13 @@ public struct OpenVPNStartMessage: ~Copyable, Sendable {
         self.password = password
         self.code = code
         self.keyPassphrase = keyPassphrase
+        self.question = question
     }
 }
 
 /// The lengths of the parts, which follow in this order.
 struct OpenVPNStartHeader: Equatable {
-    static let byteCount = 28
+    static let byteCount = 32
 
     let record: Int
     let clientKey: Int
@@ -76,10 +87,13 @@ struct OpenVPNStartHeader: Equatable {
     let password: Int
     let code: Int
     let keyPassphrase: Int
+    let question: Int
 
-    init(record: Int, clientKey: Int, controlKey: Int, password: Int = 0, code: Int = 0, keyPassphrase: Int = 0) {
+    init(
+        record: Int, clientKey: Int, controlKey: Int, password: Int = 0, code: Int = 0, keyPassphrase: Int = 0, question: Int = 0
+    ) {
         (self.record, self.clientKey, self.controlKey) = (record, clientKey, controlKey)
-        (self.password, self.code, self.keyPassphrase) = (password, code, keyPassphrase)
+        (self.password, self.code, self.keyPassphrase, self.question) = (password, code, keyPassphrase, question)
     }
 
     /// Checks every length and their sum before anything is reserved for them.
@@ -90,14 +104,15 @@ struct OpenVPNStartHeader: Equatable {
         }
         guard words[0] == OpenVPNChannel.version else { throw .otherVersion }
         self.init(record: Int(words[1]), clientKey: Int(words[2]), controlKey: Int(words[3]),
-            password: Int(words[4]), code: Int(words[5]), keyPassphrase: Int(words[6]))
+            password: Int(words[4]), code: Int(words[5]), keyPassphrase: Int(words[6]), question: Int(words[7]))
         guard (1...OpenVPNRecordCoding.maximumBytes).contains(record), clientKey <= OpenVPNStartMessage.maximumKeyBytes,
               controlKey <= OpenVPNStartMessage.maximumKeyBytes - clientKey,
-              max(password, code, keyPassphrase) <= OpenVPNStartMessage.maximumEntryBytes else { throw .tooLarge }
+              max(password, code, keyPassphrase) <= OpenVPNStartMessage.maximumEntryBytes,
+              question <= OpenVPNQuestion.maximumBytes else { throw .tooLarge }
     }
 
     var bytes: [UInt8] {
-        OpenVPNChannel.version.bytes + [record, clientKey, controlKey, password, code, keyPassphrase].flatMap { UInt32($0).bytes }
+        OpenVPNChannel.version.bytes + [record, clientKey, controlKey, password, code, keyPassphrase, question].flatMap { UInt32($0).bytes }
     }
 }
 

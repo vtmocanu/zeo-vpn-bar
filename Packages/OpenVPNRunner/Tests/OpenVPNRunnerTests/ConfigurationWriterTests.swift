@@ -45,6 +45,17 @@ private func text(_ value: borrowing SecretBytes) -> String {
         start.password = SecretBytes(copying: [])
         do { _ = try ConfigurationWriter.publicLines(start) } catch { refusals += 1 }
         #expect(refusals == 2)
+        // The answer to a question stands in for it, but not beside it.
+        start.password = nil
+        start.question = SecretBytes(copying: Array("CRV1:R:s:dXNlci5h:Code".utf8))
+        lines = try ConfigurationWriter.publicLines(start)
+        #expect(lines.contains("auth-nocache"))
+        start.password = SecretBytes(copying: Array("password".utf8))
+        do { _ = try ConfigurationWriter.publicLines(start) } catch { refusals += 1 }
+        start.password = nil
+        start.code = nil
+        do { _ = try ConfigurationWriter.publicLines(start) } catch { refusals += 1 }
+        #expect(refusals == 4)
     }
 
     /// The settings file is no proof that the import has checked them.

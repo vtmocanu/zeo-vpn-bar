@@ -12,7 +12,33 @@ actor OpenVPNSession: EngineSession {
     /// The helper ends a start that is not connected after this time.
     private static let startLimit = Duration.seconds(60)
 
+    /// How many questions of the server one attempt shows.
+    private static let maximumQuestions: UInt32 = 8
+    static let answerField: GatewayAuthFieldName = {
+        guard let name = GatewayAuthFieldName(rawValue: "answer") else { preconditionFailure("A fixed name is always valid") }
+        return name
+    }()
+
     private struct Failure: Error { let reason: EngineFailureReason }
+
+    /// Whom this attempt talks to. An answer goes to the same address as the
+    /// password, whatever the name says by then.
+    private struct Target {
+        let server: OpenVPNSettings.Server
+        let address: IPAddressLiteral
+        let trust: OpenVPNTrustDigest
+        let binding: CredentialBinding
+        /// A question can only follow a password.
+        let hasPassword: Bool
+    }
+
+    /// What one start signs in with, apart from the keys of the import.
+    private struct SignIn: ~Copyable {
+        var password: SecretBytes?
+        var code: SecretBytes?
+        var keyPassphrase: SecretBytes?
+        var question: SecretBytes?
+    }
 
     nonisolated let events: AsyncStream<EngineEvent>
     private let output: AsyncStream<EngineEvent>.Continuation
@@ -32,6 +58,12 @@ actor OpenVPNSession: EngineSession {
     /// With the keys, until a runner has been started for it. A stop drops it,
     /// however long the helper takes to answer.
     private var unsent: StartHolder?
+    private var target: Target?
+    /// The runner that brought it has ended. Nothing runs while it is open.
+    private var question: (id: ChallengePromptID, holder: QuestionHolder)?
+    private var questions: UInt32 = 0
+    /// For the start that follows an answer. Gone once the connection is up.
+    private var keyPassphrase: SecretHolder?
     /// The helper has an engine for this attempt, or may have one because its
     /// answer was lost.
     private var mayHaveEngine = false
@@ -63,6 +95,10 @@ actor OpenVPNSession: EngineSession {
         guard !hasStarted, !isStopping else { return }
         hasStarted = true
         do { try await connect(credentials) } catch let failure as Failure { fail(failure.reason) } catch { fail(.engineCrashed) }
+        endStart()
+    }
+
+    private func endStart() {
         startEnded = true
         let waiters = startWaiters
         startWaiters = []
@@ -83,9 +119,27 @@ actor OpenVPNSession: EngineSession {
         guard !isStopping else { return }
         guard let address else { throw Failure(reason: .gatewayUnreachable) }
 
-        unsent = try await startHolder(record, server, credentials)
-        // The helper can take long to answer, and a stop drops only `unsent`.
+        let target = Target(server: server, address: address, trust: trust, binding: credentials.binding,
+            hasPassword: record.settings.asksForPassword)
+        self.target = target
+        var signIn = SignIn()
+        signIn.password = try Self.entry(OpenVPNAdapter.password, record.settings.asksForPassword, credentials)
+        signIn.code = try Self.entry(OpenVPNAdapter.code, record.settings.challenge != nil, credentials)
+        signIn.keyPassphrase = try Self.entry(OpenVPNAdapter.keyPassphrase, record.clientKeyNeedsPassphrase, credentials)
+        // The server can only ask when there is a password.
+        if record.settings.asksForPassword,
+           let kept = try Self.entry(OpenVPNAdapter.keyPassphrase, record.clientKeyNeedsPassphrase, credentials) {
+            keyPassphrase = SecretHolder(kept)
+        }
+        // The helper can take long to answer, and a stop drops only what is here.
         credentials.release()
+        try await launch(record, target, signIn)
+    }
+
+    /// Has the helper start a runner and gives it the settings and the sign-in.
+    private func launch(_ record: OpenVPNRecord, _ target: Target, _ signIn: consuming SignIn) async throws {
+        let (server, address, trust) = (target.server, target.address, target.trust)
+        unsent = try await startHolder(record, server, signIn)
         guard !isStopping else { return unsent = nil }
         guard let (channel, runnerEnd) = RunnerChannel.pair() else { throw Failure(reason: .launchFailed) }
         self.channel = channel
@@ -144,19 +198,16 @@ actor OpenVPNSession: EngineSession {
     }
 
     private func startHolder(
-        _ record: OpenVPNRecord, _ server: OpenVPNSettings.Server, _ entered: borrowing AttemptCredentials
+        _ record: OpenVPNRecord, _ server: OpenVPNSettings.Server, _ signIn: consuming SignIn
     ) async throws -> StartHolder {
         let clientKey = try await key(.client, of: record)
         // Said to nobody: a stopped attempt has no failure.
         guard !isStopping else { throw Failure(reason: .helperStopped) }
         let controlKey = try await key(.control, of: record)
-        let password = try Self.entry(OpenVPNAdapter.password, record.settings.asksForPassword, entered)
-        let code = try Self.entry(OpenVPNAdapter.code, record.settings.challenge != nil, entered)
-        let keyPassphrase = try Self.entry(OpenVPNAdapter.keyPassphrase, record.clientKeyNeedsPassphrase, entered)
         do {
             return StartHolder(try OpenVPNStartMessage(
                 record, server: server, clientKey: clientKey, controlKey: controlKey,
-                password: password, code: code, keyPassphrase: keyPassphrase))
+                password: signIn.password, code: signIn.code, keyPassphrase: signIn.keyPassphrase, question: signIn.question))
         } catch { throw Failure(reason: .importUnusable) }
     }
 
@@ -167,14 +218,18 @@ actor OpenVPNSession: EngineSession {
         guard isAsked else { return nil }
         var copy: SecretBytes?
         let size: Int? = try entered.withSecret(slot) { secret in
-            var builder = try SecretBytesBuilder(capacity: secret.count)
-            try secret.withUnsafeBytes { try builder.append(contentsOf: $0) }
-            copy = builder.finish()
+            copy = try Self.copy(of: secret)
             return secret.count
         }
         // The attempt starts only with an answer to every question.
         guard let size, size > 0 else { throw Failure(reason: .launchFailed) }
         return copy
+    }
+
+    private static func copy(of secret: borrowing SecretBytes) throws -> SecretBytes {
+        var builder = try SecretBytesBuilder(capacity: secret.count)
+        try secret.withUnsafeBytes { try builder.append(contentsOf: $0) }
+        return builder.finish()
     }
 
     /// Nil when the settings need no such key.
@@ -194,23 +249,97 @@ actor OpenVPNSession: EngineSession {
         }
     }
 
+    // MARK: A question of the server
+
+    /// The runner has ended, and what the server asked is in its channel, which
+    /// has room for it, so the runner did not have to wait for this. The helper
+    /// has nothing left of that runner, and nobody asks about it any more: the
+    /// next one can have the same lease and attempt.
+    private func ask() async {
+        guard let channel, target?.hasPassword == true, questions < Self.maximumQuestions, let holder = await channel.question(within: .seconds(5)),
+              let id = ChallengePromptID(rawValue: questions + 1), let form = try? Self.form(holder.question, id: id)
+        else { return fail(.unsupportedForm) }
+        guard !isStopping else { return }
+        channel.hangUp()
+        self.channel = nil
+        questions += 1
+        question = (id, holder)
+        emit(.authenticationChallenge(form))
+    }
+
+    static func form(_ question: borrowing OpenVPNQuestion, id: ChallengePromptID) throws -> GatewayAuthForm {
+        var text = "", bytes = 0
+        for character in question.text {
+            bytes += character.utf8.count
+            guard bytes <= GatewayAuthForm.maximumTextBytes else { break }
+            text.append(character)
+        }
+        guard let formID = GatewayFormID(rawValue: GatewayAuthForm.challengeFormID) else { throw Failure(reason: .unsupportedForm) }
+        return try GatewayAuthForm(
+            promptID: id, formID: formID, message: text.isEmpty ? nil : text, banner: nil, errorText: nil,
+            fields: [.init(name: answerField, label: "Answer", kind: question.showsAnswer ? .text : .password)])
+    }
+
+    /// An answer is good for one start, whatever becomes of it.
+    func submitChallengeResponse(_ response: consuming ChallengeResponse) async -> ChallengeDelivery {
+        guard !isStopping, let open = question, open.id == response.promptID else { return .stalePrompt }
+        guard let answer = Self.answer(in: response) else { return .stalePrompt }
+        question = nil
+        startEnded = false
+        let given = SecretHolder(answer)
+        Task { await self.start(answering: open.holder, with: given) }
+        return .accepted
+    }
+
+    private static func answer(in response: borrowing ChallengeResponse) -> SecretBytes? {
+        guard var builder = try? SecretBytesBuilder(capacity: ChallengeResponse.maximumAnswerBytes) else { return nil }
+        let found: Void?? = try? response.withText(for: answerField) { try builder.append(contentsOf: $0) }
+        guard case .some(.some) = found, builder.count > 0 else { return nil }
+        return builder.finish()
+    }
+
+    private func start(answering question: QuestionHolder, with answer: SecretHolder) async {
+        do { try await connect(answering: question, with: answer) } catch let failure as Failure { fail(failure.reason) } catch {
+            fail(.engineCrashed)
+        }
+        endStart()
+    }
+
+    /// The same server, address and settings, and no password.
+    private func connect(answering question: QuestionHolder, with answer: SecretHolder) async throws {
+        guard !isStopping, let target else { return }
+        let record = try await usableRecord(target.binding)
+        guard !isStopping else { return }
+        var signIn = SignIn()
+        signIn.question = try Self.copy(of: question.question.cookie)
+        signIn.code = try Self.copy(of: answer.secret)
+        if let keyPassphrase { signIn.keyPassphrase = try Self.copy(of: keyPassphrase.secret) }
+        try await launch(record, target, signIn)
+    }
+
+    func cancelChallenge(promptID: ChallengePromptID) async {
+        guard question?.id == promptID else { return }
+        await stop()
+    }
+
     // MARK: Stop
-
-    /// No runner runs while a question is open, so there is none to answer.
-    func submitChallengeResponse(_ response: consuming ChallengeResponse) async -> ChallengeDelivery { .stalePrompt }
-
-    func cancelChallenge(promptID: ChallengePromptID) async {}
 
     func stop() async {
         isStopping = true
         lookup?.cancel()
-        unsent = nil
+        dropSecrets()
         // The runner begins to stop at once, before the helper is asked.
         channel?.hangUp()
         polling?.cancel()
         if hasStarted, !startEnded { await withCheckedContinuation { startWaiters.append($0) } }
         await stopEngine()
         output.finish()
+    }
+
+    private func dropSecrets() {
+        unsent = nil
+        question = nil
+        keyPassphrase = nil
     }
 
     private func stopEngine() async {
@@ -259,11 +388,13 @@ actor OpenVPNSession: EngineSession {
                     emit(.authenticated)
                     emit(.tunnelUp(interfaceName: name))
                     wasUp = true
+                    keyPassphrase = nil
                 }
             case .reconnecting:
                 if last?.engineState != .reconnecting { emit(.reconnecting) }
             // The helper is ending it. Why, it says with "exited".
             case .stopping: break
+            case .exited where !wasUp && Self.isQuestion(status): return await ask()
             // A connection that was up has its sign-in behind it: what the
             // server refuses now is the session.
             case .exited: return fail(wasUp ? .failed(Self.reason(status)) : Self.end(status))
@@ -282,6 +413,10 @@ actor OpenVPNSession: EngineSession {
         }
     }
 
+    private static func isQuestion(_ status: EngineStatusResult) -> Bool {
+        status.exitReason == .sessionRejected && note(status) == .challenge
+    }
+
     private static func note(_ status: EngineStatusResult) -> OpenVPNNote? {
         status.diagnostics.last { OpenVPNNote(rawValue: $0.rawValue) != nil }.flatMap { OpenVPNNote(rawValue: $0.rawValue) }
     }
@@ -293,8 +428,6 @@ actor OpenVPNSession: EngineSession {
         case (.pinMismatch, _): .serverCertificate
         case (.gatewayUnreachable, .noAnswer?): .serverNotAnswering
         case (.sessionRejected, .clientCertificate?): .clientCertificate
-        // Until the questions of a server, later in PRD #125 M4.
-        case (.sessionRejected, .challenge?): .unsupportedForm
         case (.engineExited, .keyPassphrase?): .keyPassphrase
         case (.engineExited, .noCommonCipher?): .noCommonCipher
         case (.engineExited, .serverTooOld?): .serverTooOld
@@ -323,7 +456,7 @@ actor OpenVPNSession: EngineSession {
     private func fail(_ reason: EngineFailureReason) { fail(.failed(reason)) }
 
     private func fail(_ kind: EngineEventKind) {
-        unsent = nil
+        dropSecrets()
         channel?.hangUp()
         polling?.cancel()
         guard !isStopping else { return }

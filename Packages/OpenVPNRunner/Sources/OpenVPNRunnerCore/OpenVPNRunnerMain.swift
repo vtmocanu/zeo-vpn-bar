@@ -78,7 +78,13 @@ public enum OpenVPNRunnerMain {
             tunnel: tunnel, onEvent: voice.say) else { return .other }
         brake.attach(connection)
         defer { brake.detach() }
-        return connection.run(request)
+        let end = connection.run(request)
+        // Before the helper hears of the end: the app reads it then. When this
+        // fails, the app says that it cannot show the question.
+        if end == .challenge, let question = connection.takeQuestion() {
+            try? OpenVPNChannel.leave(question: question, on: channel, until: .now + .seconds(5))
+        }
+        return end
     }
 }
 
@@ -293,6 +299,9 @@ extension OpenVPNStart {
         if settings.asksForPassword { username = settings.username?.rawValue }
         password = try message.password.copied()
         code = try message.code.copied()
+        question = try message.question.copied()
+        // The library takes other texts for a cookie, too.
+        if let cookie = try message.question.copied(), OpenVPNQuestion(cookie) == nil { throw OpenVPNConfigurationError.signIn }
         controlKeyKind = settings.controlKeyKind
         controlKey = try message.controlKey.copied()
         cipher = settings.cipher
