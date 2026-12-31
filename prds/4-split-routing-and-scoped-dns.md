@@ -210,8 +210,13 @@ Acceptance examples (documentation prefixes and `.test` domains):
 
 ### Network monitor (helper)
 
-- A routing-socket listener (address added and removed, interface state, route deleted) catches LAN renumbering, roams and anyone deleting the helper's routes. A dynamic-store watch covers primary-service changes and the helper's resolver keys. Debounced 1 s; each triggers a re-plan and reconcile for every live lease. A runner `metadata` frame (transport reconnect) and a lease release trigger the same.
-- No sleep or wake hooks: wake arrives as network changes.
+As built (2026-12-31); the first design had listeners for routing-socket and dynamic-store events instead.
+
+- The helper listens to no such events. While a VPN is connected, it reads that VPN's split routes and the Mac's local networks every 5 s, inside the network section, so that no takeover, release or reconnect overlaps a read. The checks pause during a transport reconnect.
+- A route whose range a new local network holds is taken out and comes back when that network is gone. Any other route that is gone or replaced ends the VPN, and so do two unreadable reads in a row. Nothing is repaired.
+- A VPN with DNS in place has its approval, resolver entry, guards and host routes checked again every 15 s. A failed check withdraws its DNS and keeps the VPN up.
+- The helper has no sleep or wake hook. The app has one, and it also watches whether there is a network.
+- Open: whether a change of the main network by itself re-points a protection route, as M5's acceptance asks, was not checked.
 
 ### Wire (PrivilegedIPC, codec, HelperClient)
 
