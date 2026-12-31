@@ -77,6 +77,9 @@ final class AppModel {
     /// Fail-closed until the store has been read.
     var manifestInRecovery = true
     var profiles: [VPNProfile] = []
+    /// Kept in the file as they are; this version cannot use them. Whatever
+    /// removes things of deleted profiles must count them as existing.
+    var newerProfiles: [NewerProfile] = []
     /// Nil until the store has been read; every option then counts as off.
     var localPreferences: LocalPreferences?
     var pendingDeletions: [PendingDeletion] = []

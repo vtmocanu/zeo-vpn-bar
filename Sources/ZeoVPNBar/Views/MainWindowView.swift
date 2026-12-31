@@ -108,6 +108,15 @@ struct ProfilesView: View {
                             .tag(SidebarItem.profile(profile.id))
                     }
                 }
+                if !model.newerProfiles.isEmpty {
+                    Section("Needs a newer version") {
+                        ForEach(model.newerProfiles) { profile in
+                            Text(verbatim: DisplayText.sanitize(profile.displayName))
+                                .foregroundStyle(.secondary)
+                                .tag(SidebarItem.newerProfile(profile.id))
+                        }
+                    }
+                }
                 if !model.pendingDeletions.isEmpty {
                     Section("Pending deletion") {
                         ForEach(model.pendingDeletions) { row in
@@ -168,6 +177,12 @@ struct ProfilesView: View {
                     if let opened = model.editor(for: id) { editor = opened }
                 }
                     .id(id)
+            } else {
+                Text("Select a profile.")
+            }
+        case .newerProfile(let id):
+            if let profile = model.newerProfiles.first(where: { $0.id == id }) {
+                NewerProfileView(name: DisplayText.sanitize(profile.displayName))
             } else {
                 Text("Select a profile.")
             }

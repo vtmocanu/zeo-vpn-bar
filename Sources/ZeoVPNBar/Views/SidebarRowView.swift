@@ -3,6 +3,7 @@ import VPNCore
 
 enum SidebarItem: Hashable {
     case profile(ProfileID)
+    case newerProfile(ProfileID)
     case pendingDeletion(ProfileID)
     case helper
     case checks

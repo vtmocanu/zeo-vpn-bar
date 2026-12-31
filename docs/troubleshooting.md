@@ -73,6 +73,10 @@ Then choose Check Again. On start, the new helper attempts to tear down the VPN 
 
 The Helper page in the main window shows "Paused", the popover shows "Helper: paused", `zeovpn status --json` reports `paused`, and `zeovpn helper install` ends refused (exit 5). Removing the helper pauses it first, and the paused mode is kept on disk with the helper's records, which removal does not delete. A helper registered again later starts in that mode, so it refuses new connections until someone resumes it: resuming is always an explicit step. Choose Resume Helper in the app, or run `zeovpn helper resume`; either one leaves the paused mode, and the helper then reads as ready. If the helper refuses because its records need manual recovery, the app says so and offers Check Again; see the message on the Helper page.
 
+## A VPN is listed under "Needs a newer version"
+
+A newer version of the app saved this VPN with a setting that this version does not know. The other VPNs work. This one cannot be connected or changed here, so that no setting is ignored, and its settings, certificate and saved sign-in stay as they are. Update the app to use it again. Restore from Backup clears its checks, as it does for every VPN. Certificate files that no VPN uses any more are not removed while such a VPN is listed.
+
 ## The window says "Your profiles need attention"
 
 A file that the app keeps on this Mac could not be used. The app does not replace a damaged file by itself. Each problem has its own block, and more than one can show at the same time:
