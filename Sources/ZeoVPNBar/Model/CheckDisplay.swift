@@ -282,7 +282,7 @@ struct ChecksSummary: Equatable, Sendable {
     }
 
     init(passed: Int, failed: Int, skipped: Int) {
-        let counts = [(passed, "pass"), (failed, "failed"), (skipped, "skipped")].filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
+        let counts = [(passed, "passed"), (failed, "failed"), (skipped, "skipped")].filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
         text = counts.isEmpty ? nil : counts.joined(separator: ", ")
     }
 }

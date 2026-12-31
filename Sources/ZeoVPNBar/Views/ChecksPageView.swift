@@ -69,12 +69,12 @@ struct ChecksPageView: View {
         if let summary = ChecksSummary(model).text { Text(verbatim: summary).fontWeight(.medium) }
         ForEach(groups) { vpn in
             let scope = CheckDefinition.Scope.profile(vpn.id)
-            group(vpn.name, "runs while connected", add: { openForm(CheckFormRequest(scope: scope, vpn: vpn.name)) }, scope: scope) {
+            group(vpn.name, "only through this VPN", add: { openForm(CheckFormRequest(scope: scope, vpn: vpn.name)) }, scope: scope) {
                 openForm(CheckFormRequest(check: $0, vpn: vpn.name))
             }
         }
         if !groups.isEmpty, !own.isEmpty {
-            group("This Mac", "runs while the app is open", scope: .thisMac) { openForm(CheckFormRequest(check: $0)) }
+            group("This Mac", scope: .thisMac) { openForm(CheckFormRequest(check: $0)) }
         } else if groups.isEmpty, !own.isEmpty {
             CheckListView(model: model, scope: .thisMac) { openForm(CheckFormRequest(check: $0)) }
         } else if own.isEmpty {
@@ -87,22 +87,28 @@ struct ChecksPageView: View {
     }
 
     private func group(
-        _ title: String, _ when: String, add: (() -> Void)? = nil, scope: CheckDefinition.Scope, edit: @escaping (CheckDefinition) -> Void
+        _ title: String, _ way: String? = nil, add: (() -> Void)? = nil, scope: CheckDefinition.Scope, edit: @escaping (CheckDefinition) -> Void
     ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(verbatim: title)
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                Text(verbatim: "· " + when)
-                    .foregroundStyle(.secondary)
-                if let summary = ChecksSummary(model, scope: scope).text { Text(verbatim: "· " + summary).fontWeight(.medium) }
-                Spacer(minLength: 0)
-                if let add {
-                    Button("New Check…", action: add)
-                        .controlSize(.small)
-                        .disabled(!model.canAdd(to: scope))
-                        .accessibilityLabel(Text(verbatim: "New check for " + title))
+        let facts = [way, ChecksSummary(model, scope: scope).text].compactMap(\.self)
+        return VStack(alignment: .leading, spacing: 8) {
+            // A long VPN name shares its line with the button only.
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(verbatim: title)
+                        .font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    if let add {
+                        Button("New Check…", action: add)
+                            .controlSize(.small)
+                            .disabled(!model.canAdd(to: scope))
+                            .accessibilityLabel(Text(verbatim: "New check for " + title))
+                    }
+                }
+                if !facts.isEmpty {
+                    Text(verbatim: facts.joined(separator: " · "))
+                        .foregroundStyle(.secondary)
                 }
             }
             CheckListView(model: model, scope: scope, edit: edit)
