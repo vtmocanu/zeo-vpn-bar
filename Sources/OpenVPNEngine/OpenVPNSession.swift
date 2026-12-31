@@ -180,7 +180,7 @@ actor OpenVPNSession: EngineSession {
         guard !isStopping, let start = unsent else { return }
         unsent = nil
         polling = Task { await self.poll() }
-        guard let greeting = OpenVPNGreeting(lease: lease.leaseID, attempt: attemptID, number: number) else {
+        guard let greeting = OpenVPNGreeting(lease: lease.leaseID, attempt: lease.attemptID, number: number) else {
             throw Failure(reason: .engineCrashed)
         }
         switch await channel.send(start, expecting: greeting, within: Self.startLimit) {
@@ -258,16 +258,17 @@ actor OpenVPNSession: EngineSession {
 
     /// The runner has ended, and what the server asked is in its channel, which
     /// has room for it, so the runner did not have to wait for this. The helper
-    /// has nothing left of that runner, and nobody asks about it any more: the
-    /// next one can have the same lease and attempt.
+    /// has nothing left of that runner.
     private func ask() async {
+        // The start that sent the password returns only now. An answer before
+        // that would let it end the next start's turn. The question is read
+        // afterwards, so a stop in between leaves none in memory.
+        if !startEnded { await withCheckedContinuation { startWaiters.append($0) } }
+        guard !isStopping else { return }
         guard let channel, target?.hasPassword == true, questions < Self.maximumQuestions,
               let id = ChallengePromptID(rawValue: questions + 1), let question = await channel.question(within: .seconds(5))?.take(),
               let form = try? Self.form(question, id: id)
         else { return fail(.unsupportedForm) }
-        // The start that sent the password returns only now. An answer before
-        // that would let it end the next start's turn.
-        if !startEnded { await withCheckedContinuation { startWaiters.append($0) } }
         guard !isStopping else { return }
         channel.hangUp()
         self.channel = nil
@@ -323,6 +324,7 @@ actor OpenVPNSession: EngineSession {
         let record = try await usableRecord(target.binding)
         guard !isStopping else { return }
         if let keyPassphrase { signIn?.keyPassphrase = try Self.copy(of: keyPassphrase.secret) }
+        lease.beginNextStart()
         try await launch(record, target)
     }
 
@@ -405,7 +407,9 @@ actor OpenVPNSession: EngineSession {
                 if last?.engineState != .reconnecting { emit(.reconnecting) }
             // The helper is ending it. Why, it says with "exited".
             case .stopping: break
-            case .exited where !wasUp && Self.isQuestion(status): return await ask()
+            case .exited where !wasUp && Self.isQuestion(status):
+                // Nobody is asked while something of the runner may be left.
+                return status.cleanupComplete ? await ask() : fail(.engineExited)
             // A connection that was up has its sign-in behind it: what the
             // server refuses now is the session.
             case .exited: return fail(wasUp ? .failed(Self.reason(status)) : Self.end(status))

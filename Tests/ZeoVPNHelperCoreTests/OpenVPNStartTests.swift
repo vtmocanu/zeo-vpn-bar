@@ -624,7 +624,67 @@ struct OpenVPNAttemptTests {
         #expect(fixture.status()?.exitReason == .engineCrashed)
     }
 
+    enum Leftover: CaseIterable { case nothing, process, interface, record }
+
+    /// Only this says that the user can be asked while nothing runs, so it is
+    /// never true before the end or when something may be left.
+    @Test(arguments: Leftover.allCases)
+    func theEndSaysWhetherTheCleanupIsProven(leftover: Leftover) async throws {
+        let fixture = try StartFixture()
+        let (_, _) = try await fixture.startedRunner(Ends())
+        #expect(fixture.status()?.cleanupComplete == false)
+        let harness = fixture.harness
+        switch leftover {
+        case .nothing: break
+        case .process:
+            let uid = try #require(harness.processes.launches.last?.uid)
+            harness.processes.stubbornSurvivors = true
+            harness.processes.setSurvivors([7_001], for: uid)
+        case .interface:
+            // The helper's wait for it has a limit, and this clock stands still.
+            let clock = fixture.clock
+            harness.presence.answer { _ in
+                clock.advance(by: .milliseconds(100))
+                return .present
+            }
+        case .record: fixture.engines.sandbox.fileSystem.inject(.rename, times: 1)
+        }
+        _ = try fixture.stop()
+        #expect(await eventually { fixture.status()?.engineState == .exited })
+        #expect(fixture.status()?.cleanupComplete == (leftover == .nothing))
+    }
+
     #if ZEOVPN_ROUTE_SLICE
+    @Test func dnsThatIsLeftIsNoProvenCleanup() async throws {
+        let fixture = try StartFixture()
+        let (_, _) = try await fixture.startedRunner(Ends())
+        let left = LeaseJournalSnapshot.Resolver(
+            token: String(repeating: "a1", count: 16), digest: String(repeating: "0f", count: 32), phase: .published)
+        #expect(fixture.engines.coordinator.updateDNSRecords(
+            leaseID: fixture.lease.leaseID, attemptID: attempt(1), resolvers: [left], guards: nil))
+        _ = try fixture.stop()
+        #expect(await eventually { fixture.status()?.engineState == .exited })
+        #expect(fixture.status()?.cleanupComplete == false)
+    }
+
+    /// The answer to a server's question: the same lease, another attempt.
+    @Test func afterAProvenCleanupTheLeaseTakesTheNextAttempt() async throws {
+        let fixture = try StartFixture()
+        let (_, _) = try await fixture.startedRunner(Ends())
+        _ = try fixture.stop()
+        #expect(await eventually { fixture.status()?.cleanupComplete == true })
+        let ends = try Ends()
+        let answers = try fixture.start(ends, attempt(2))
+        #expect(await eventually { answers.count == 1 && fixture.harness.processes.launches.count == 2 })
+        #expect(answers.number != nil && fixture.status(attempt(2))?.engineState == .starting)
+        // A late call for the first one reaches nothing.
+        #expect(fixture.status() == nil)
+        guard case .failure(let error) = try fixture.stop() else { Issue.record("a late stop was taken"); return }
+        #expect(error.code == .notFound)
+        #expect(fixture.status(attempt(2))?.engineState == .starting)
+        withExtendedLifetime(ends) {}
+    }
+
     /// The routes may take 10 seconds.
     @Test("the time runs out while the routes are applied: the first limit names the reason", arguments: [55, 45])
     func theLimitDuringTheRoutes(seconds: Int) async throws {

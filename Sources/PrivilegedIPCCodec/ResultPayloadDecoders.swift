@@ -140,16 +140,25 @@ public enum ResultPayloadDecoders {
     }
 
     /// A route-slice session requires `network` (object or null); any other
-    /// session refuses it, null included.
-    public static func decodeEngineStatus(_ value: JSONValue, routeSlice: Bool = false) throws -> EngineStatusResult {
-        let version = routeSlice ? PrivilegedIPCWireContract.routeSliceProtocolVersion : 2
+    /// session refuses it, null included. A session with OpenVPN is a
+    /// route-slice session that also requires `cleanupComplete`.
+    public static func decodeEngineStatus(
+        _ value: JSONValue, routeSlice: Bool = false, openVPN: Bool = false
+    ) throws -> EngineStatusResult {
+        let version = openVPN ? PrivilegedIPCWireContract.openVPNProtocolVersion
+            : routeSlice ? PrivilegedIPCWireContract.routeSliceProtocolVersion : 2
         guard let keys = PrivilegedIPCOperation.engineStatus.successResultKeys(protocolVersion: version), value.objectKeys == Set(keys) else {
             throw ResponseDecodeError.malformed
         }
         var network: EngineNetworkReport?
-        if routeSlice, let raw = value.member("network"), raw != .null {
+        if routeSlice || openVPN, let raw = value.member("network"), raw != .null {
             guard let report = EngineNetworkReportCodec.decode(raw) else { throw ResponseDecodeError.malformed }
             network = report
+        }
+        var cleanupComplete = false
+        if openVPN {
+            guard case .bool(let flag)? = value.member("cleanupComplete") else { throw ResponseDecodeError.malformed }
+            cleanupComplete = flag
         }
         let state = try engineState(value)
         guard let interfaceValue = value.member("interfaceName"),
@@ -178,7 +187,8 @@ public enum ResultPayloadDecoders {
                 metadata: metadata,
                 exitReason: exitReason,
                 diagnostics: diagnostics,
-                network: network
+                network: network,
+                cleanupComplete: cleanupComplete
             )
         } catch {
             throw ResponseDecodeError.malformed

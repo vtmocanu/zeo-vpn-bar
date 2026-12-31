@@ -17,6 +17,7 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
     static let number = [UInt8](repeating: 9, count: 32)
 
     struct Start {
+        let attempt: AttemptID
         let server: VPNEndpoint, transport: OpenVPN.Transport, address: IPAddressLiteral, trust: OpenVPNTrustDigest
         let channel: Int32
     }
@@ -40,7 +41,7 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
         _ request: consuming EngineStartOpenVPNRequest, channel: FileHandle
     ) async -> EngineCallOutcome<EngineStartOpenVPNResult> {
         let start = Start(
-            server: request.server, transport: request.transport, address: request.gatewayAddress, trust: request.trustDigest,
+            attempt: request.attemptID, server: request.server, transport: request.transport, address: request.gatewayAddress, trust: request.trustDigest,
             channel: dup(channel.fileDescriptor))
         let failure = lock.withLock {
             _starts.append(start)
@@ -60,11 +61,13 @@ private final class TestHelper: HelperEngineService, @unchecked Sendable {
     }
 
     static func status(
-        _ state: EngineState, reason: EngineExitReason? = nil, metadata: EngineNetworkMetadata? = nil, note: OpenVPNNote? = nil
+        _ state: EngineState, reason: EngineExitReason? = nil, metadata: EngineNetworkMetadata? = nil, note: OpenVPNNote? = nil,
+        cleanupComplete: Bool = false
     ) -> EngineStatusResult {
         try! EngineStatusResult(
             engineState: state, interfaceName: metadata == nil ? nil : TunnelInterfaceName(rawValue: "utun256"), metadata: metadata,
-            exitReason: reason, diagnostics: note.flatMap { EngineDiagnosticLine(rawValue: $0.rawValue) }.map { [$0] } ?? [])
+            exitReason: reason, diagnostics: note.flatMap { EngineDiagnosticLine(rawValue: $0.rawValue) }.map { [$0] } ?? [],
+            cleanupComplete: cleanupComplete)
     }
 }
 
@@ -144,10 +147,10 @@ private struct World {
 
     /// The runner's greeting, with another number if asked.
     func greet(number: [UInt8] = TestHelper.number) throws -> Int32 {
-        let runner = try #require(helper.starts.last).channel
-        let greeting = try #require(OpenVPNGreeting(lease: lease, attempt: attempt, number: number))
-        try OpenVPNChannel.greet(greeting, on: runner, until: .now + .seconds(20))
-        return runner
+        let start = try #require(helper.starts.last)
+        let greeting = try #require(OpenVPNGreeting(lease: lease, attempt: start.attempt, number: number))
+        try OpenVPNChannel.greet(greeting, on: start.channel, until: .now + .seconds(20))
+        return start.channel
     }
 
     /// What the attempt says when it cannot start at all.
@@ -241,7 +244,7 @@ struct OpenVPNSessionTests {
 
     /// A first runner that the server has asked something.
     private func askedWorld(
-        _ cookie: String? = cookie, lookUp: @escaping @Sendable (String) async -> [IPAddressLiteral]
+        _ cookie: String? = cookie, cleanupComplete: Bool = true, lookUp: @escaping @Sendable (String) async -> [IPAddressLiteral]
     ) async throws -> World {
         let world = try await World({
             $0.asksForPassword = true
@@ -258,7 +261,7 @@ struct OpenVPNSessionTests {
             try OpenVPNChannel.leave(question: SecretBytes(copying: Array(cookie.utf8)), on: runner, until: .now + .seconds(20))
         }
         shutdown(runner, SHUT_WR)
-        world.helper.say(TestHelper.status(.exited, reason: .sessionRejected, note: .challenge))
+        world.helper.say(TestHelper.status(.exited, reason: .sessionRejected, note: .challenge, cleanupComplete: cleanupComplete))
         #expect(await eventually { world.heard.kinds.contains { if case .diagnosticsUpdated = $0 { false } else { true } } })
         return world
     }
@@ -289,6 +292,7 @@ struct OpenVPNSessionTests {
         #expect(first == .accepted && second == .stalePrompt)
         #expect(await eventually { world.helper.starts.count == 2 })
         let starts = world.helper.starts
+        #expect(starts[0].attempt == world.attempt && starts[1].attempt != world.attempt)
         #expect(starts[1].address == starts[0].address && starts[1].server == starts[0].server && starts[1].trust == starts[0].trust)
         #expect(lookups.withLock { $0 } == 1)
 
@@ -312,6 +316,14 @@ struct OpenVPNSessionTests {
     func aQuestionThatCannotBeShownEndsTheAttempt(cookie: String?) async throws {
         let world = try await askedWorld(cookie) { _ in [IPAddressLiteral(rawValue: "192.0.2.1")].compactMap(\.self) }
         #expect(await eventually { world.heard.kinds.last == .failed(.unsupportedForm) })
+        await world.finish()
+    }
+
+    /// The helper has not proven that nothing of the runner is left.
+    @Test func nobodyIsAskedWithoutAProvenCleanup() async throws {
+        let world = try await askedWorld(cleanupComplete: false) { _ in [IPAddressLiteral(rawValue: "192.0.2.1")].compactMap(\.self) }
+        #expect(await eventually { world.heard.kinds.last == .failed(.engineExited) })
+        #expect(world.helper.starts.count == 1)
         await world.finish()
     }
 

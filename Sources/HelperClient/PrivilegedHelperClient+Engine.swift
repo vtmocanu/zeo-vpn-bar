@@ -60,7 +60,10 @@ extension PrivilegedHelperClient {
         _ = consume request
         let body = try await sendSecretFrame(frame, requestID: requestID, operation: .engineStatus)
         let routeSlice = PrivilegedIPCWireContract.isRouteSlice(selectedProtocolVersion)
-        let status = try Self.engineResult(body) { try ResultPayloadDecoders.decodeEngineStatus($0, routeSlice: routeSlice) }
+        let openVPN = PrivilegedIPCWireContract.hasOpenVPN(selectedProtocolVersion)
+        let status = try Self.engineResult(body) {
+            try ResultPayloadDecoders.decodeEngineStatus($0, routeSlice: routeSlice, openVPN: openVPN)
+        }
         // A route-slice-only exit reason is malformed outside a route-slice session.
         if status.exitReason?.isRouteSliceOnly == true, !PrivilegedIPCWireContract.isRouteSlice(selectedProtocolVersion) {
             throw PrivilegedHelperClientError.malformedResponse

@@ -151,9 +151,11 @@ public struct OpenVPNStartParameters: Sendable {
 public final class EngineLeaseHandle: @unchecked Sendable {
     public let profileID: ProfileID
     public let leaseID: LeaseID
-    public let attemptID: AttemptID
+    /// The helper's name for the engine of the latest start.
+    public var attemptID: AttemptID { lock.withLock { currentAttempt } }
     private let service: any HelperEngineService
     private let lock = NSLock()
+    private var currentAttempt: AttemptID
     private var capability: LeaseCapability?
 
     public init(
@@ -165,7 +167,7 @@ public final class EngineLeaseHandle: @unchecked Sendable {
     ) {
         self.profileID = profileID
         self.leaseID = leaseID
-        self.attemptID = attemptID
+        currentAttempt = attemptID
         self.service = service
         self.capability = .some(capability)
     }
@@ -187,6 +189,12 @@ public final class EngineLeaseHandle: @unchecked Sendable {
         }
         return await service.engineStart(request)
     }
+
+    /// Before one more start of the same connection, once the engine before it
+    /// has ended and its cleanup is proven. What the helper keeps about an
+    /// engine is kept by this ID, so nothing of the earlier one, nor a late
+    /// call for it, can be taken for the next.
+    public func beginNextStart() { lock.withLock { currentAttempt = AttemptID() } }
 
     public func startOpenVPN(
         _ parameters: OpenVPNStartParameters, channel: FileHandle

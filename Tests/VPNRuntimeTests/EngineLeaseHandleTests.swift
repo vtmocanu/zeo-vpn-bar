@@ -136,6 +136,21 @@ struct EngineLeaseHandleTests {
     }
 
     @Test
+    func theNextStartHasAnAttemptOfItsOwn() async throws {
+        let service = RecordingEngineService(capability: bytes), first = AttemptID()
+        let handle = EngineLeaseHandle(
+            profileID: ProfileID(), leaseID: LeaseID(), attemptID: first, capability: try LeaseCapability(copying: bytes), service: service)
+        _ = await handle.startOpenVPN(try openVPNParameters(), channel: .nullDevice)
+        handle.beginNextStart()
+        let second = handle.attemptID
+        _ = await handle.startOpenVPN(try openVPNParameters(), channel: .nullDevice)
+        _ = await handle.status()
+        _ = await handle.stop()
+        #expect(first != second)
+        #expect(service.calls.map(\.attemptID) == [first, second, second, second])
+    }
+
+    @Test
     func afterRevocationEveryCallIsLeaseReleasedWithoutIO() async throws {
         let service = RecordingEngineService(capability: bytes)
         let handle = EngineLeaseHandle(

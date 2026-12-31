@@ -68,6 +68,7 @@ struct SecretPlacesTests {
 
         shutdown(runner.app, SHUT_WR)
         #expect(runner.waitForEnd() == 0)
+        #expect(runner.hasSaidEverything())
         #expect(Self.found(markers, in: runner.heard) == [])
         let files = try runner.files()
         #expect(files.map(\.lastPathComponent) == [Runner.output])
@@ -88,6 +89,7 @@ private final class Runner: @unchecked Sendable {
     private var exitCode: Int32?
     private let lock = NSLock()
     private var stream = Data()
+    private let isOver = DispatchSemaphore(value: 0)
 
     init(home: URL) throws {
         self.home = home
@@ -127,8 +129,9 @@ private final class Runner: @unchecked Sendable {
         defer { for pointer in pointers { free(pointer) } }
         try #require(posix_spawn(
             &process, program.path, &actions, &attributes, [pointers[0], pointers[1], nil], [pointers[2], pointers[3], nil]) == 0)
-        let thread = Thread { [self] in listen() }
-        thread.start()
+        let source = dup(helper)
+        try #require(source >= 0)
+        Thread.detachNewThread { [self] in listen(to: source) }
     }
 
     func tell(_ command: consuming TunnelRunnerCommand) throws {
@@ -138,11 +141,17 @@ private final class Runner: @unchecked Sendable {
     /// Everything that the helper would have received so far.
     var heard: Data { lock.withLock { stream } }
 
-    private func listen() {
+    /// The runner's stream has been read to its end.
+    func hasSaidEverything() -> Bool { isOver.wait(timeout: .now() + 20) == .success }
+
+    /// `source` is this thread's own.
+    private func listen(to source: Int32) {
+        defer { close(source) }
         var buffer = [UInt8](repeating: 0, count: 4_096)
         while true {
-            let count = read(helper, &buffer, buffer.count)
+            let count = read(source, &buffer, buffer.count)
             if count < 0, errno == EINTR { continue }
+            if count == 0 { isOver.signal() }
             guard count > 0 else { return }
             lock.withLock { stream.append(contentsOf: buffer.prefix(count)) }
         }

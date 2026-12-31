@@ -73,10 +73,12 @@ func routeSliceRequestKeys() {
         #expect(operation.requestPayloadKeys(protocolVersion: 2) == operation.requestPayloadKeys)
         let added = Set(operation.requestPayloadKeys(protocolVersion: slice) ?? []).subtracting(operation.requestPayloadKeys ?? [])
         #expect(added == (operation == .engineStart ? ["excludedRoutes"] : []))
-        // A session with OpenVPN has the base's schemas, unchanged.
+        // A session with OpenVPN has the base's schemas, and one more key.
         let openVPN = PrivilegedIPCWireContract.openVPNProtocolVersion
         #expect(operation.requestPayloadKeys(protocolVersion: openVPN) == operation.requestPayloadKeys(protocolVersion: slice))
-        #expect(operation.successResultKeys(protocolVersion: openVPN) == operation.successResultKeys(protocolVersion: slice))
+        let more = Set(operation.successResultKeys(protocolVersion: openVPN) ?? [])
+            .symmetricDifference(operation.successResultKeys(protocolVersion: slice) ?? [])
+        #expect(more == (operation == .engineStatus ? ["cleanupComplete"] : []))
     }
 }
 
@@ -214,6 +216,10 @@ func engineResultGrammar() throws {
 
     #expect(throws: EngineResultError.inconsistentStatus) {
         try EngineStatusResult(engineState: .up, interfaceName: nil, metadata: nil, exitReason: .engineCrashed, diagnostics: [])
+    }
+    #expect(throws: EngineResultError.inconsistentStatus) {
+        try EngineStatusResult(
+            engineState: .stopping, interfaceName: nil, metadata: nil, exitReason: nil, diagnostics: [], cleanupComplete: true)
     }
     let metadata = try EngineNetworkMetadata(
         ipv4: IPv4Assignment(address: IPAddressLiteral(rawValue: "198.51.100.7")!, netmask: IPAddressLiteral(rawValue: "255.255.255.255")!),
