@@ -8,9 +8,6 @@ public enum ClientIdentityError: Error, Equatable, Sendable {
     /// The identity is referenced by a profile: a second profile may not
     /// reference it, and it may not be removed while referenced.
     case identityInUse
-    /// Certificate import needs macOS 15 or later, where a PKCS#12 file can be
-    /// validated without importing it into a keychain. Nothing was read.
-    case importRequiresMacOS15
     /// No file exists at the path.
     case fileNotFound
     /// The path names a symbolic link, directory, FIFO, device or other

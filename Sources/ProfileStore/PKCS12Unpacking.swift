@@ -10,7 +10,6 @@ import VPNCore
 /// ``ClientIdentityCheckProcess``, whose memory ends with it.
 enum PKCS12Unpacking {
     static func unpack(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> Data {
-        guard #available(macOS 15, *) else { throw ClientIdentityError.importRequiresMacOS15 }
         let found = try PKCS12Validation.identities(contents, passphrase: passphrase)
         guard found.count == 1 else { throw ClientIdentityError.severalIdentities }
         let identity = found[0][kSecImportItemIdentity as String] as! SecIdentity

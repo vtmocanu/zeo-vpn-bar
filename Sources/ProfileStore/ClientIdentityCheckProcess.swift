@@ -224,7 +224,7 @@ struct ClientIdentityCheckReply: Codable, Equatable {
         case .iterationCountTooHigh: self.init(outcome: .iterationCountTooHigh)
         case .unsupportedProtection: self.init(outcome: .unsupportedProtection)
         case .validationFailed(let status): self.init(outcome: .validationFailed, status: status)
-        case .identityInUse, .importRequiresMacOS15, .fileNotFound, .notRegularFile, .fileTooLarge, .fileEmpty,
+        case .identityInUse, .fileNotFound, .notRegularFile, .fileTooLarge, .fileEmpty,
              .readFailed, .passphraseTooLong, .severalIdentities, .checkDidNotFinish:
             return nil
         }

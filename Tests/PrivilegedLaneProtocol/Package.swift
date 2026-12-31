@@ -5,7 +5,7 @@ import PackageDescription
 // privileged launch, network mutation or crypto.
 let package = Package(
     name: "PrivilegedLaneProtocol",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v15)],
     products: [.library(name: "PrivilegedLaneProtocol", targets: ["PrivilegedLaneProtocol"])],
     targets: [.target(name: "PrivilegedLaneProtocol", path: "Sources")]
 )

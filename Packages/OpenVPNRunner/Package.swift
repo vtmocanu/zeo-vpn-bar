@@ -10,7 +10,7 @@ let stack = "\(Context.packageDirectory)/../../.deps/openvpn/active"
 
 let package = Package(
     name: "OpenVPNRunner",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v15)],
     products: [
         .library(name: "OpenVPNRunnerCore", targets: ["OpenVPNRunnerCore"]),
     ],

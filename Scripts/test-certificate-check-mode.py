@@ -60,6 +60,8 @@ def request(contents, passphrase=b"fixture-pass"):
 def main():
     if len(sys.argv) != 2:
         fail("usage: test-certificate-check-mode.py /path/to/ZeoVPNBar.app")
+    if int(platform.mac_ver()[0].split(".")[0]) < 15:
+        fail("Zeo needs macOS 15 or newer")
     executable = Path(sys.argv[1]) / "Contents/MacOS/ZeoVPNBar"
     if not executable.is_file():
         fail("no app executable")
@@ -70,13 +72,6 @@ def main():
     if MODE.encode() not in executable.read_bytes():
         fail("the built app does not know the mode")
 
-    if int(platform.mac_ver()[0].split(".")[0]) < 15:
-        # Certificates cannot be checked there; the app refuses before this.
-        status, reply = run(executable, [MODE], request(fixture("withIdentity")))
-        if status != os.EX_SOFTWARE or reply:
-            fail(f"a check without system support ended with status {status}")
-        print("certificate check mode: ok (not available on this macOS)")
-        return
     status, reply = run(executable, [MODE], request(fixture("withIdentity")))
     if status != 0 or json.loads(reply).get("outcome") != "valid":
         fail(f"a good file was refused (status {status})")

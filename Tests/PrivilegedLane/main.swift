@@ -632,7 +632,7 @@ do {
         }
         if role == .rootCases {
             try await runRootCases(invoking: identity, runner: runner, cancellation: cancellation)
-            if ProcessInfo.processInfo.operatingSystemVersion.majorVersion != 14 { report("macos-14", "blocked", "no-host") }
+            if ProcessInfo.processInfo.operatingSystemVersion.majorVersion != 15 { report("macos-15", "blocked", "no-host") }
             finishLane(0)
         }
         if role == .live {
@@ -648,7 +648,7 @@ do {
         }
     }
     report("entry", "blocked", "case-implementation-pending")
-    if ProcessInfo.processInfo.operatingSystemVersion.majorVersion != 14 { report("macos-14", "blocked", "no-host") }
+    if ProcessInfo.processInfo.operatingSystemVersion.majorVersion != 15 { report("macos-15", "blocked", "no-host") }
     finishLane(69)
 } catch RootRunFailure.interrupted {
     report("root-cases", "fail", "interrupted-owned-resource-cleanup-complete"); finishLane(130)

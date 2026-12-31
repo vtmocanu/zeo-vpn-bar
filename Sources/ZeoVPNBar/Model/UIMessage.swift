@@ -144,7 +144,6 @@ enum UIText {
     static func clientIdentity(_ error: ClientIdentityError) -> String {
         switch error {
         case .identityInUse: return "That client certificate is already referenced by a profile."
-        case .importRequiresMacOS15: return "Importing a client certificate requires macOS 15 or later."
         case .fileNotFound: return "The client certificate file could not be found."
         case .notRegularFile: return "Choose a regular file, rather than a symbolic link or directory."
         case .fileTooLarge: return "The client certificate file exceeds the 30,720-byte limit."
