@@ -89,7 +89,7 @@ public enum LaneAllowlist {
     )
 
     /// The PRD's table for `--root-cases`. A cleanup failure line makes any
-    /// exit a safety stop; the informational `macos-14` line is ignored.
+    /// exit a safety stop; the informational `macos-15` line is ignored.
     @Sendable public static func classifyRootCases(_ exit: Int32, _ reports: [LaneReport]) -> LaneVerdict {
         let cleanupFailed = reports.contains {
             ($0.caseID == "root-cleanup" || $0.caseID == "installed-products") && $0.status == "fail"

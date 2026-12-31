@@ -14,8 +14,6 @@ struct ClientIdentityCheckLauncher: ClientIdentityValidating {
     var timeout: Duration = .seconds(30)
     var didSpawn: (@Sendable (pid_t) -> Void)?
 
-    var isAvailable: Bool { PKCS12Validation.isAvailable }
-
     /// Blocks its thread for as long as the child runs, as the check itself
     /// did. Cancelling the calling task ends the child.
     func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails? {

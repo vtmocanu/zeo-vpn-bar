@@ -38,7 +38,7 @@ Confirm the active Swift toolchain:
 swift --version
 ```
 
-Zeo VPN Bar requires Swift 6.3 or newer and macOS 14 or newer.
+Zeo VPN Bar requires Swift 6.3 or newer and macOS 15 or newer.
 
 ## The Xcode product does not build
 
@@ -131,7 +131,7 @@ root, real-gateway and accessibility checks.
 
 ## A check of a local address fails
 
-macOS 15 and later ask before an app may contact devices on your local network. Without that permission, a check of a local address may fail, for example with "Could not connect" or "The query could not be sent", the same as for a host that is not there. The app cannot tell the two apart. Look in System Settings, Privacy & Security, Local Network, and turn on Zeo VPN Bar.
+macOS asks before an app may contact devices on your local network. Without that permission, a check of a local address may fail, for example with "Could not connect" or "The query could not be sent", the same as for a host that is not there. The app cannot tell the two apart. Look in System Settings, Privacy & Security, Local Network, and turn on Zeo VPN Bar.
 
 ## The checks file is damaged
 

@@ -95,8 +95,8 @@ struct ClientIdentityExpiryTests {
     func card() {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC")!
-        func card(_ details: CertificateCardDisplay.Details?, _ status: CertificateStatus = .saved, canRead: Bool = true) -> CertificateCardDisplay {
-            CertificateCardDisplay(status: status, details: details, canReadDetails: canRead,
+        func card(_ details: CertificateCardDisplay.Details?, _ status: CertificateStatus = .saved) -> CertificateCardDisplay {
+            CertificateCardDisplay(status: status, details: details,
                                    now: date("2026-12-29T12:00:00Z"), calendar: calendar)
         }
         let soon = card(.known(details("2027-02-08T12:00:00Z")))
@@ -109,7 +109,6 @@ struct ClientIdentityExpiryTests {
         #expect(undated.expiry == "Expiry date not available" && !undated.warns && !undated.offersDetails)
         let missing = card(.missing)
         #expect(missing.title == "Client certificate" && missing.expiry == "Details not available" && missing.offersDetails)
-        #expect(!card(.missing, canRead: false).offersDetails)
         #expect(!card(.missing, .chosen(fileName: "new.p12", replacing: true)).offersDetails)
         let unreadable = card(.unreadable)
         #expect(unreadable.expiry == CertificateCardDisplay.unreadable && !unreadable.offersDetails)
@@ -146,7 +145,6 @@ struct ClientCertificateDetailsTests {
     }
 
     private struct Validator: ClientIdentityValidating {
-        var isAvailable = true
         var result: Result<ClientIdentityDetails?, ClientIdentityError>
         func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails? {
             try result.get()
@@ -605,7 +603,6 @@ struct ClientCertificateDetailsTests {
 
     @Test("an import shows its details on the card at once; the other places follow the save")
     func importAndSave() async throws {
-        guard #available(macOS 15, *) else { return }
         for saves in [true, false] {
             let w = try await Self.world(stored: details("2027-02-08T12:00:00Z"))
             defer { w.cleanUp() }
@@ -635,7 +632,6 @@ struct ClientCertificateDetailsTests {
 
     @Test("Show details fills in an earlier certificate without a save")
     func showDetails() async throws {
-        guard #available(macOS 15, *) else { return }
         let found = details("2027-02-08T12:00:00Z")
         let w = try await Self.world(stored: nil, validator: Validator(result: .success(found)))
         defer { w.cleanUp() }
@@ -658,7 +654,6 @@ struct ClientCertificateDetailsTests {
 
     @Test("a wrong passphrase keeps the entry open; an unreadable file is not asked for again")
     func showDetailsRefused() async throws {
-        guard #available(macOS 15, *) else { return }
         let wrong = try await Self.world(stored: nil, validator: Validator(result: .failure(.wrongPassphrase)))
         defer { wrong.cleanUp() }
         var editor = wrong.editor()
@@ -678,7 +673,6 @@ struct ClientCertificateDetailsTests {
 
     @Test("details that could not be saved are shown only in this editor")
     func showDetailsNotSaved() async throws {
-        guard #available(macOS 15, *) else { return }
         let w = try await Self.world(stored: nil, validator: Validator(result: .success(details("2027-02-08T12:00:00Z"))),
                                      storage: ClientIdentityDetailsStorage(write: { _, _ in false }))
         defer { w.cleanUp() }

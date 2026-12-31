@@ -23,7 +23,7 @@ licenses="$root/ThirdParty/licenses"
 cache_root="$HOME/Library/Caches/zeo-vpn-bar/openconnect"
 sources="$cache_root/sources"
 link="$root/.deps/openconnect/active"
-deployment_target='14.0'
+deployment_target='15.0'
 architectures=(arm64 x86_64)
 # The stack's own libraries, in link order. Package.swift names the same set.
 stack_libraries=(openconnect gnutls hogweed nettle gmp tasn1)

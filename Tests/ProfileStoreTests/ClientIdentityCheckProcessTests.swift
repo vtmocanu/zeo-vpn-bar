@@ -42,7 +42,7 @@ private func isGone(_ processID: pid_t) -> Bool {
     kill(processID, 0) == -1 && errno == ESRCH
 }
 
-@Suite("ProfileStore: certificate check in its own process", .enabled(if: PKCS12Validation.isAvailable))
+@Suite("ProfileStore: certificate check in its own process")
 struct ClientIdentityCheckProcessTests {
     private func launcher() throws -> ClientIdentityCheckLauncher {
         ClientIdentityCheckLauncher(executable: try #require(fixtureExecutable))

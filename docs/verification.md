@@ -230,7 +230,7 @@ A native fixed-role launcher runs the fixture with an empty environment and
 the root groups/GID/UID drop passed as root on macOS 26.7. The printed sudo command
 does not execute sudo. Do not treat a build or a self-test as a root-case pass.
 
-- macOS 14: blocked, no host.
+- macOS 15, the oldest supported version: not run yet, no host.
 - Current macOS local root cases 1-8: passed as root on macOS 26.7.0, including
   the rerun at `aa3ea30`, exit 0, with the explained and measured results below.
 - Live GlobalProtect slot alone: passed on macOS 26.7 (real runner, reserved UID,
@@ -401,7 +401,7 @@ they do not require the user to supply root or private credentials.
    password/certificate/reconnect/wrong-passphrase, runner SIGKILL and helper
    kill/restart. A preflight refusal is a finding to resolve with the lead,
    not permission to bypass the check or unregister another helper.
-2. **Real certificate in the app:** on macOS 15 or newer, import the real
+2. **Real certificate in the app:** import the real
    encrypted identity into an idle AnyConnect profile as described in
    [Credentials](credentials.md#client-certificate-import), save, and record
    pass/fail plus the fixed UI error category. If decoding refuses a valid
@@ -448,7 +448,7 @@ they do not require the user to supply root or private credentials.
 | Portal endpoint explanation | Documented; returned unlisted gateway is refused |
 | Partial PID-match record visibility | Follow-up: no existing helper-to-app wire channel |
 | Signed verifier/Keychain/launchd process-group lanes | Still blocked with PRD #1's signed/live daemon work |
-| macOS 14 root lane | Blocked: no macOS 14 host available |
+| Root lane on the oldest supported version (macOS 15; macOS 14 until 2026-12-31) | Not run: no such host available |
 
 Prepared assertions and successful controls do not close a pending hardware
 result. Independent whole-milestone review/audit and G3 remain lead-owned.
@@ -456,7 +456,7 @@ result. Independent whole-milestone review/audit and G3 remain lead-owned.
 ## User-session results, 2026-10-06
 
 These are user-run measurements on macOS 26.7.0. Build and self-test results
-are separate evidence. No macOS 14 host was available.
+are separate evidence. No host with macOS 14, then the oldest supported version, was available.
 
 | Check | Build revision | Measured result |
 |---|---|---|
@@ -493,7 +493,7 @@ Follow-up findings, recorded without fixes:
 
 The hosted AX pass has limited scope: it does not establish Development app
 reachability or coverage of undocumented attributes. Signed helper/live daemon
-lanes and the macOS 14 root lane remain blocked by their existing prerequisites.
+lanes and the root lane on the oldest supported version remain blocked by their existing prerequisites.
 
 ## Final unattended verification, 2026-10-06
 
