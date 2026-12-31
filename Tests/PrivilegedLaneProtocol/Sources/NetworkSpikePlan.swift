@@ -72,7 +72,8 @@ public enum NetworkSpikePlan {
         case .publicationMarker1, .publicationMarker2, .publicationMarker3: [.getaddrinfo]
         case .configuredBoundary1, .configuredBoundary2, .configuredBoundary3: [.getaddrinfo]
         // Measurement 17: every system API the narrower label covers; `bindBypass` does not use the system resolver.
-        case .readinessBoundary1, .readinessBoundary2, .readinessBoundary3, .readinessBoundary4, .readinessBoundary5:
+        // It never added a search domain to a short name in measurement 3 either.
+        case .readinessBoundary1, .readinessBoundary2, .readinessBoundary3, .readinessBoundary4, .readinessBoundary5, .explicitSearch:
             [.getaddrinfo, .dscacheutil, .multiResolver]
         default: APIs
         }
