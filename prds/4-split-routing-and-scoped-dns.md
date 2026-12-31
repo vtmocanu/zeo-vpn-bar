@@ -67,9 +67,9 @@ Acceptance examples (documentation prefixes and `.test` domains):
 | Special domains | Skipped: single-label domains (requires VPN-wide DNS), `local` and below, `localhost` and below (RFC 6761 section 6.3), `home.arpa` and below (RFC 8375), bare `arpa`, `in-addr.arpa`, `ip6.arpa`. Deeper reverse zones are allowed |
 | Families | A route or DNS server of a family the tunnel has no address for is skipped (`familyUnavailable`). Link-local DNS servers and addresses inside the static route-special ranges are rejected as local candidates; structurally invalid literals remain validation errors |
 | Caps | Per lease after dedupe: 512 routes including DNS-server and protection host routes; 64 match domains (excess skipped `tooMany`, not a failure); 3 servers. Helper-wide: 2,048 installed routes of every kind across all leases; a connect that would exceed it fails with `networkPolicyTooLarge` (a large profile can block a later one; the error says so). Planner intermediate work bounded at 4,096 prefixes per lease; exceeding it fails the connect with `networkPolicyTooLarge` |
-| Local network | Any prefix equal to or inside a connected subnet of an up, running, non-loopback, non-point-to-point interface (bridges included, link-local ignored) is skipped |
+| Local network | Any prefix equal to or inside a connected subnet of an up, running, non-loopback, non-point-to-point interface (bridges included, link-local ignored) is skipped; from M5 on only for a private subnet of ordinary size (decision of 2026-12-31) |
 | Profile overlap | Identical prefix or match domain: the earlier-connected owner keeps it and later profiles skip it. When the owner releases it (disconnect or engine exit), remaining leases take it over in connection order. Transport reconnects keep ownership. Nested prefixes and domains are allowed (most specific wins) and shown as informational |
-| DNS server reachability | Decided on the effective global plan: longest-prefix selection across every lease's routes, protection routes and foreign routes, after excludes and LAN. A server is usable only when its effective route is this profile's tunnel, either through an installed route or through a tunnel host route this lease adds when no more specific foreign, protection or other-lease route exists. A server that is excluded, on a local network, equal to a system resolver, or effectively routed elsewhere (for example inside another profile's nested prefix) is unusable. Identical DNS host routes requested by two leases follow the ownership rule. A resolver entry is installed only with at least one usable server; otherwise the domains are skipped `serversUnreachable` |
+| DNS server reachability | Decided on the effective global plan: longest-prefix selection across every lease's routes, protection routes and foreign routes, after excludes and LAN. A server is usable only when its effective route is this profile's tunnel, either through an installed route or through a tunnel host route this lease adds when no more specific foreign, protection or other-lease route exists. A server that is excluded, on a local network that may take a route (from M5 on: a private one of ordinary size, see the local network row), equal to a system resolver, or effectively routed elsewhere (for example inside another profile's nested prefix) is unusable. Identical DNS host routes requested by two leases follow the ownership rule. A resolver entry is installed only with at least one usable server; otherwise the domains are skipped `serversUnreachable` |
 | Resolver | One entry per lease under an opaque per-lease key below `State:/Network/Service/`, written with `SCDynamicStoreAddTemporaryValue` from one long-lived store session; no profile names. The exact entities and members are fixed by the M1a measurements |
 | Foreign state | Never modified. Overlaps with foreign resolver entries or routes are reported in diagnostics. An existing route for a planned prefix (`EEXIST`) is skipped, never replaced |
 | Health | App-side probe; Degraded is a connection detail, not a lifecycle state; never removes state |
@@ -142,6 +142,8 @@ Acceptance examples (documentation prefixes and `.test` domains):
 | 2026-12-29 | An approval the user typed may be reused without asking for 30 days. The administrator command keeps a root-owned record of each typed approval, bound to the user and the profile, all in one file. `renew` then issues exactly those entries, for at most 7 days and never past the 30, without a terminal. It refuses when a record is missing, ended or another user's, when a waiting request differs in endpoint, pin, servers or names, when names compete, or when the approval in place holds another profile or other settings. Reuse never moves the 30 days. `remember` keeps the approval in place for reuse after a typed yes, with no VPN connecting. `revoke` ends all reuse first, in one step, unless `--keep-earlier` is given. A first approval, an ended one and any change still need a typed yes. | The user asked that sessions approve without them and run as unattended as possible, and takes starting a session as consent. | Amends the pilot row's "asks on a terminal". The helper is unchanged: it still compares each live connection with the grant and publishes nothing on a difference. It cannot see a server that answers differently under the same identity and settings, so sessions keep their resolver and route checks. The session issues the grant with every profile disconnected, since a new grant ends publication under the old one. | User; design by lead and peer reviewer |
 | 2026-12-30 | The user can switch off single reported routes of one VPN. A left-out range goes nowhere through that VPN, at the next connect. Traffic to it may use the normal network when no other VPN carries it, and the editor says so next to the switch. Blocking it instead, free entry of ranges and applying while connected are not in this slice. | Two VPNs in daily use overlap; the more specific route wins, and the user wants to choose which VPN carries the addresses. | First slice of M4, extension version 1. An older app refuses a profile file with a policy and leaves the file as it is, so going back needs the routes switched on again or the earlier copy of the file. | User; design by lead and peer reviewer |
 | 2026-12-30 | A tunnel address that is a DNS server or a router of this Mac is refused; other addresses in the local network are not | Refusing the whole local network would end connections that work today, when a VPN hands out the same range as the user's own network | Other devices in the local network stay uncovered | User |
+| 2026-12-31 | When a local network holds all addresses of one of a VPN's routes, the VPN leaves them to the local network, at the connect and while connected, tells the user, and takes them back afterwards. The same limit holds at both moments: only private ranges of ordinary size (IPv4 a /16 or smaller, IPv6 a /64 or smaller); against a larger or public range the VPN gets its route, if the helper can install it. A DNS server inside such a range is judged by its effective route. | Until now this was decided only once, at the connect. A Mac that moves to such a network while connected would lose the devices in it. A larger or public range could be a network that wants to draw the VPN's traffic to itself. | Part of M5. The connection stays up; only that route goes. Narrows the 2026-12-02 design, which named no size. A route that covers this Mac's router is left out unless a more specific route to the router stands outside the tunnel. Known limit: when the route of a larger or public network already stands for exactly the VPN's range, macOS refuses the VPN's route; Zeo lists it as held by another route and sends no notification. | User, recommended by lead and peer reviewer |
+| 2026-12-31 | The report about other programs' routes names only a route for exactly the same range as one of the VPN's. A narrower route of another program is explained in the guide, not reported. | A Mac can have many narrower routes for ordinary reasons, and a long list would hide the one that matters. | Part of M7. Nothing of another program is changed. | User, recommended by lead and peer reviewer |
 
 ## Modules and seams
 
@@ -1002,15 +1004,20 @@ M4, M5 and M6 may run in parallel after M3 when their files are disjoint (editor
 
 ## Where to pick up
 
-**Current (2026-12-30).** Routes and scoped DNS work with two real profiles
+**Current (2026-12-31).** Routes and scoped DNS work with two real profiles
 in route-slice builds (see "DNS pilot: first use with two real profiles"),
-and the code goes to `main` switched off: the normal production helper
+and the code is on `main` switched off: the normal production helper
 environment supplies no route-table or resolver-store access
-(`ProductionNetworkAccessTests`). This PRD stays
-open. Still to do: tests with real gateways through sleep and wake, a restart
-of the Mac and a helper crash; M4 (editable policy), without which extra names
-need the administrator command; then M5 to M7. Remaining M3 acceptance
-evidence and measurement 1's offline half are open too.
+(`ProductionNetworkAccessTests`). Leaving out reported routes, the first slice
+of M4, passed its root case (see "Left-out routes, first root run"). This PRD
+stays open. Still to do:
+
+- With real gateways: sleep and wake, a restart of the Mac, a helper crash,
+  days of use, and a left-out route.
+- M4: routes and names the user adds, other DNS servers and search domains.
+  Until then extra names need the administrator command.
+- M5 to M7: being built, not on `main`, not run as root.
+- The rest of the M3 acceptance evidence, and measurement 1's offline half.
 
 **History (2026-12-22).** The M3 DNS slice of the 2026-12-19 plan is built
 on `feature/prd-4-split-routing-and-scoped-dns` (D1 to D4, last `b3f3096`):
@@ -2714,6 +2721,30 @@ gateways, a script ran these in one pass: each profile alone, both together, a
 network change with both connected, separate disconnects, quitting the app with
 a VPN connected, and both connected again. All passed. Still not run with real
 gateways: the list above, and going back to an earlier build of the app.
+
+### Left-out routes, first root run (2026-12-31)
+
+The case `network-leave-out` ran once as root in the route-slice lane built
+from `c08e414a`, on macOS build `26B131`, and passed. Two fixture profiles
+were connected, one of them with ranges left out. Its record says:
+
+- No route for the left-out ranges was seen on the tunnel of the profile that
+  leaves them out.
+- With the other profile connected, which reports them too, macOS chose that
+  profile's tunnel for one address of each range.
+- No takeover was observed for 3 seconds.
+- The routes of the Mac were as before afterwards, and everything the case
+  made was removed.
+
+Limits: one run, IPv4, fixture gateways on one host. No packet was sent: the
+route table and the choice of macOS for an address are the evidence. Leaving out a route of a
+real VPN has not been tried.
+
+The case for checks bound to one tunnel (`network-bound-check`) ran on the
+same build and ended as inconclusive, with its cleanup complete. The case
+looked up its own packets with an incomplete key, so it could not see that
+the product's questions were under way. That is a fault of the case. It says
+nothing about the product, and the case has to run again.
 
 ### Separate production exhaustion risk
 
