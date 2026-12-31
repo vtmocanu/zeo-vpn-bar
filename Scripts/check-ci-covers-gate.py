@@ -4,9 +4,11 @@
 A target that only calls others counts as run when CI runs all of those. Only
 a step that has nothing but a name, an id and a one-line `run:` counts, and a
 test target counts only when run-checked-tests.py runs it. It also fails when a step or job may fail, or
-when the job `gate` does not wait for every other job and require its success.
+when the job `gate` does not wait for every other job and require its success,
+except the long jobs on main when their files were already tested.
 It does not check the order of the steps.
 """
+import json
 import re
 import sys
 from pathlib import Path
@@ -14,7 +16,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TASK = r"[a-z][a-z0-9:-]*"
 CHECKED = {"test", "test:route-slice", "test:tsan"}
-REQUIRE = """jq -e 'length > 0 and all(.[]; .result == "success")' <<<"$RESULTS" >/dev/null"""
+# Without a run that has tested the same files, the job gate wants success from
+# every job. With one, exactly these may be skipped, and must be.
+SKIPPED = ["app-and-lanes", "compile-checks", "route-slice-tests", "thread-sanitizer", "unit-tests"]
+REQUIRE = f"""          skipped='[]'
+          if [ -n "$TESTED_RUN" ]; then
+            echo "These files were tested by run $TESTED_RUN."
+            skipped='{json.dumps(SKIPPED)}'
+          fi
+          jq -e --argjson skipped "$skipped" 'del(.["already-tested"]) | length > 0
+            and all(to_entries[]; .value.result == (if .key | IN($skipped[]) then "skipped" else "success" end))' <<<"$RESULTS" >/dev/null
+"""
+RUNS_UNLESS_TESTED = ("${{ !cancelled() && needs.openconnect-stack.result == 'success'"
+                      " && needs.already-tested.outputs.run == '' }}")
+RUNS_ALWAYS = "github.event_name == 'workflow_dispatch' || !github.event.repository.private"
 
 
 def targets(text):
@@ -61,10 +76,14 @@ def main():
     jobs = set(re.findall(r"^  ([\w-]+):", body, re.M))
     needs = re.search(r"^  gate:\n(?:    .*\n)*?    needs: \[(.*)\]$", workflow, re.M)
     waited = set(re.split(r",\s*", needs[1])) if needs else set()
-    problems += [f"the job gate does not wait for {name}" for name in sorted(jobs - {"gate"} - waited)]
+    problems += [f"the job gate does not wait for {name}" for name in sorted(jobs - {"gate", "tested-files"} - waited)]
 
-    if f"          {REQUIRE}\n" not in body[body.index("\n  gate:\n"):] + "\n":
+    if REQUIRE not in body[body.index("\n  gate:\n"):] + "\n":
         problems.append("the job gate does not require every job's success")
+    for name in sorted(jobs - {"gate", "tested-files"}):
+        condition = re.search(rf"^  {name}:\n(?:    .*\n)*?    if: (.*)$", body, re.M)
+        if not condition or condition[1] != (RUNS_UNLESS_TESTED if name in SKIPPED else RUNS_ALWAYS):
+            problems.append(f"the job {name} can be skipped for another reason")
 
     if problems:
         sys.exit("\n".join(problems))
