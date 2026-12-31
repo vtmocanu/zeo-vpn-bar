@@ -1,4 +1,6 @@
 import Darwin
+import Foundation
+import Synchronization
 import Testing
 import VPNCore
 @testable import ZeoVPNBarUI
@@ -7,7 +9,9 @@ import VPNCore
 
 private func prefix(_ text: String) -> IPPrefix { IPPrefix(rawValue: text)! }
 private func network(_ bytes: [UInt8], _ length: Int) -> IPPrefix {
-    if bytes[0] == 0xfd { return IPPrefix.typed("\(String(bytes[0], radix: 16))\(bytes[1] < 16 ? "0" : "")\(String(bytes[1], radix: 16))::/\(length)")!.prefix }
+    if bytes[0] == 0xfd || bytes[0] == 0x20 {
+        return IPPrefix.typed("\(String(UInt16(bytes[0]) << 8 | UInt16(bytes[1]), radix: 16))::/\(length)")!.prefix
+    }
     let full = bytes + Array(repeating: 0, count: 4 - bytes.count)
     return IPPrefix.typed(full.map(String.init).joined(separator: ".") + "/\(length)")!.prefix
 }
@@ -70,11 +74,30 @@ struct LocalNetworkHintTests {
                                 ([0xfd, 1], 64)] as [([UInt8], Int)] {
             #expect(LocalNetworkHint.isOrdinary(network(bytes, length)), "\(bytes)/\(length)")
         }
-        for (bytes, length) in [([10], 8), ([10], 15), ([172, 15], 16), ([172, 32], 16), ([192, 169], 16), ([192, 0, 2], 24), ([128], 1),
-                                ([100, 64], 16), ([0xfd, 1], 48)] as [([UInt8], Int)] {
+        for (bytes, length) in [([10], 8), ([10], 15), ([172, 15], 16), ([172, 32], 16), ([192, 169], 16), ([192, 0, 2], 24), ([0], 1), ([128], 1),
+                                ([100, 64], 16), ([0xfd, 1], 48), ([0x20, 1], 64)] as [([UInt8], Int)] {
             #expect(!LocalNetworkHint.isOrdinary(network(bytes, length)), "\(bytes)/\(length)")
         }
-        #expect(!LocalNetworkHint.isOrdinary(prefix("2001:db8:1::/64")))
+    }
+
+    @Test("an editor reads the networks once, also when there are none; the next editor reads them again")
+    @MainActor
+    func once() async throws {
+        let profile = try UIFixtures.profile(UIFixtures.nameA)
+        final class Reads: Sendable { let count = Mutex(0) }
+        let reads = Reads()
+        let h = try await UIHarness.make(profiles: [profile], attachedNetworks: {
+            let isFirst = reads.count.withLock { count in
+                count += 1
+                return count == 1
+            }
+            return isFirst ? [] : [prefix("203.0.113.0/24")]
+        })
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let first = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        #expect(first.attachedNetworks.isEmpty && first.attachedNetworks.isEmpty && reads.count.withLock { $0 } == 1)
+        let second = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        #expect(second.attachedNetworks == [open] && first.attachedNetworks.isEmpty && reads.count.withLock { $0 } == 2)
     }
 }
 
@@ -115,6 +138,30 @@ struct AttachedNetworksTests {
             entry("en1", Self.up, [203, 0, 113, 1], [255, 0, 255, 0]), entry("en1", Self.up, [203, 0, 113, 1], [0, 0, 0, 0]),
             entry("en1", Self.up, [203, 0, 113, 1], []), entry("en1", Self.up, [], []), entry(),
         ]) == [prefix("198.51.100.0/24")])
+    }
+
+    @Test("the system's entries: whole addresses only, and masks also shortened or without a family")
+    func decoding() {
+        func read(_ bytes: [UInt8], _ family: Int32, isMask: Bool = false) -> [UInt8]? {
+            // As long as the longest address, so that nothing reads past it.
+            (bytes + Array(repeating: 9, count: 28 - bytes.count)).withUnsafeBytes {
+                AttachedNetworks.bytes($0.baseAddress!, family: family, isMask: isMask)
+            }
+        }
+        let four = UInt8(AF_INET), six = UInt8(AF_INET6)
+        #expect(read([16, four, 0, 0, 198, 51, 100, 7], AF_INET) == [198, 51, 100, 7])
+        #expect(read([28, six] + Array(repeating: 0, count: 6) + [0x20, 1] + Array(repeating: 0, count: 14), AF_INET6)
+            == [0x20, 1] + Array(repeating: 0, count: 14))
+        // Shortened, or of another family: no address.
+        #expect(read([7, four, 0, 0, 198, 51, 100, 7], AF_INET) == nil && read([16, six, 0, 0, 198, 51, 100, 7], AF_INET) == nil)
+        #expect(read([16, 0, 0, 0, 198, 51, 100, 7], AF_INET) == nil && read([20, UInt8(AF_LINK)], AF_LINK) == nil)
+        // The bytes after a shortened mask are not part of it.
+        #expect(read([7, four, 0, 0, 255, 255, 255, 7], AF_INET, isMask: true) == [255, 255, 255, 0])
+        #expect(read([5, 0, 0, 0, 255], AF_INET, isMask: true) == [255, 0, 0, 0])
+        #expect(read([16, 0] + Array(repeating: 0, count: 6) + Array(repeating: 255, count: 8), AF_INET6, isMask: true)
+            == Array(repeating: 255, count: 8) + Array(repeating: 0, count: 8))
+        #expect(read([7, six, 0, 0, 255, 255, 255], AF_INET, isMask: true) == nil && read([0, 0], AF_INET, isMask: true) == nil)
+        #expect(read([1, 0], AF_INET, isMask: true) == nil && read([29, six], AF_INET6, isMask: true) == nil)
     }
 
     @Test("reading this Mac's own list ends and gives valid ranges")

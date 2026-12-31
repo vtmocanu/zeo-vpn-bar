@@ -375,7 +375,7 @@ struct PopoverRenderTests {
             displayName: "Work VPN", backend: .openConnect, endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443)],
             backendExtension: .openConnect(OpenConnectEditorTests.settings()))
         let h = try await UIHarness.make(
-            profiles: [profile], attachedNetworks: ["198.51.100.0/24", "203.0.113.0/27"].compactMap(IPPrefix.init(rawValue:)))
+            profiles: [profile], attachedNetworks: { ["198.51.100.0/24", "203.0.113.0/27"].compactMap(IPPrefix.init(rawValue:)) })
         defer { try? FileManager.default.removeItem(at: h.base) }
         let small = NSSize(width: 620, height: 480)
         func editor() -> ProfileEditor { ProfileEditor(model: h.model, mode: .edit(profile.id)) }

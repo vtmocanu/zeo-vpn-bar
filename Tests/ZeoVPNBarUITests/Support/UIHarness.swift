@@ -160,7 +160,7 @@ struct UIHarness {
         lookAtServerKey: (@Sendable (VPNEndpoint) async -> Result<ServerKeyReport, ServerKeyLookFailure>)? = nil,
         makeStore: ((ProfileStorePaths) -> ProfileStore)? = nil,
         identityValidator: any ClientIdentityValidating = SystemClientIdentityValidator(),
-        attachedNetworks: [IPPrefix] = [],
+        attachedNetworks: @escaping @Sendable () -> [IPPrefix] = { [] },
         start: Bool = true
     ) async throws -> UIHarness {
         let base = UIFixtures.makeBase()
@@ -210,7 +210,7 @@ struct UIHarness {
         status: FixedHelperStatusSource,
         openVPN: Bool,
         lookAtServerKey: (@Sendable (VPNEndpoint) async -> Result<ServerKeyReport, ServerKeyLookFailure>)? = nil,
-        attachedNetworks: [IPPrefix] = [],
+        attachedNetworks: @escaping @Sendable () -> [IPPrefix] = { [] },
         makeStore: ((ProfileStorePaths) -> ProfileStore)? = nil,
         identityValidator: any ClientIdentityValidating = SystemClientIdentityValidator()
     ) -> UIHarness {
@@ -231,7 +231,7 @@ struct UIHarness {
             )) }
         )
         if openVPN { dependencies.openVPN = OpenVPNProfiles(profiles: profileStore, credentials: credentialStore, presence: OpenVPNPresence(paths: paths)) }
-        dependencies.attachedNetworks = { attachedNetworks }
+        dependencies.attachedNetworks = attachedNetworks
         if let lookAtServerKey { dependencies.lookAtServerKey = lookAtServerKey }
         return UIHarness(
             base: base,

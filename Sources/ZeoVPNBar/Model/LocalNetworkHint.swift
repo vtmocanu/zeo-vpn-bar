@@ -5,12 +5,12 @@ import VPNCore
 /// of the same addresses now. It only informs, names no address, and decides
 /// nothing: the helper reads the networks itself at the connect and later.
 enum LocalNetworkHint: Int, CaseIterable, Comparable {
-    /// The route is wider than the network, whose own route wins.
+    /// The route is wider than the network, whose own route normally wins.
     case includesNetwork
     /// The helper leaves the route to the network, or takes it out later.
     case mayGoToNetwork
-    /// The network is not one the helper gives way to, so the VPN's route
-    /// normally wins.
+    /// The network is not one the helper gives way to. Which of the two gets
+    /// the traffic depends on the routes macOS has.
     case mayHideNetwork
 
     /// The most serious one of all networks. Nil without an overlap, and for a
@@ -30,12 +30,13 @@ enum LocalNetworkHint: Int, CaseIterable, Comparable {
     var text: String {
         switch self {
         case .includesNetwork:
-            "This range includes the local network your Mac is on now. Addresses of that network stay outside this VPN."
+            "This range includes the local network your Mac is on now. Addresses of that network normally stay outside this VPN."
         case .mayGoToNetwork:
             "Your Mac is on a local network with these addresses now. This VPN may not get the route, "
                 + "so traffic to these addresses may go to the local network instead of through the VPN."
         case .mayHideNetwork:
-            "Your Mac is on a network with these addresses now. While this VPN is connected, devices there may not be reachable."
+            "Your Mac is on a network with these addresses now. While this VPN is connected, either devices on that network "
+                + "or the VPN's machines with these addresses may not be reachable."
         }
     }
 
@@ -64,7 +65,8 @@ enum AttachedNetworks {
     }
 
     /// Interfaces of tunnels that present themselves as Ethernet. Every other
-    /// tunnel, Zeo's own included, is a point-to-point interface.
+    /// tunnel, Zeo's own included, is a point-to-point interface. The helper
+    /// counts these two as networks; a hint about another VPN would mislead.
     static let tunnelNames = ["tap", "feth"]
 
     static func read() -> [IPPrefix] { networks(entries()) }
@@ -105,16 +107,26 @@ enum AttachedNetworks {
             let item = pointer.pointee
             guard let address = item.ifa_addr, let mask = item.ifa_netmask else { return nil }
             let family = Int32(address.pointee.sa_family)
-            guard family == AF_INET || family == AF_INET6 else { return nil }
-            return Entry(interface: String(cString: item.ifa_name), flags: Int32(bitPattern: item.ifa_flags),
-                         address: bytes(address, family: family), mask: bytes(mask, family: family))
+            guard let bytes = Self.bytes(address, family: family), let maskBytes = Self.bytes(mask, family: family, isMask: true) else { return nil }
+            return Entry(interface: String(cString: item.ifa_name), flags: Int32(bitPattern: item.ifa_flags), address: bytes, mask: maskBytes)
         }
     }
 
-    /// The address part. The system shortens a mask: what is missing is zero.
-    private static func bytes(_ address: UnsafePointer<sockaddr>, family: Int32) -> [UInt8] {
-        let start = family == AF_INET ? MemoryLayout<sockaddr_in>.offset(of: \.sin_addr)! : MemoryLayout<sockaddr_in6>.offset(of: \.sin6_addr)!
-        let whole = UnsafeRawBufferPointer(start: address, count: Int(address.pointee.sa_len))
-        return (start..<start + (family == AF_INET ? 4 : 16)).map { $0 < whole.count ? whole[$0] : 0 }
+    /// The address part of a `sockaddr`. The system shortens a mask, and may
+    /// leave its family out: what is missing is zero. An address must be whole.
+    static func bytes(_ address: UnsafeRawPointer, family: Int32, isMask: Bool = false) -> [UInt8]? {
+        let start: Int, size: Int, whole: Int
+        switch family {
+        case AF_INET: (start, size, whole) = (MemoryLayout<sockaddr_in>.offset(of: \.sin_addr)!, 4, MemoryLayout<sockaddr_in>.size)
+        case AF_INET6: (start, size, whole) = (MemoryLayout<sockaddr_in6>.offset(of: \.sin6_addr)!, 16, MemoryLayout<sockaddr_in6>.size)
+        default: return nil
+        }
+        // The first two bytes are the length and the family.
+        let length = Int(address.load(as: UInt8.self))
+        guard length >= 2, length <= whole, isMask || length == whole else { return nil }
+        let given = Int32(address.load(fromByteOffset: 1, as: UInt8.self))
+        guard given == family || isMask && given == AF_UNSPEC else { return nil }
+        let bytes = UnsafeRawBufferPointer(start: address, count: length)
+        return (start..<start + size).map { $0 < length ? bytes[$0] : 0 }
     }
 }
