@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import VPNCore
+import VPNRuntime
 
 /// One look at what a VPN asks for, up to the user's yes. The yes counts for
 /// the proposal that was shown and for no other.
@@ -29,6 +30,8 @@ final class NamesApprovalReview: Identifiable {
     private(set) var phase = Phase.reading
     @ObservationIgnored private let model: AppModel
     @ObservationIgnored private var isClosed = false
+    /// The connection that the shown proposal belongs to.
+    @ObservationIgnored private var attempt: AttemptID?
     @ObservationIgnored private var hasStarted = false
 
     init(model: AppModel, profile: VPNProfile) {
@@ -62,8 +65,7 @@ final class NamesApprovalReview: Identifiable {
         case .unavailable: phase = .asking(proposal, .noDialog); return
         }
         phase = .sending(proposal)
-        let attempt = model.runtimeStates[profileID]?.attemptID
-        switch await service.approve(proposal, for: profileID) {
+        switch await service.approve(proposal, for: profileID, attempt: attempt, through: model.coordinator) {
         case .approved:
             phase = .approved(proposal)
             model.namesApprovals[profileID, default: NamesApprovalState()].takeBackProblem = nil
@@ -88,6 +90,7 @@ final class NamesApprovalReview: Identifiable {
     }
 
     private func settle(_ proposal: NamesProposal?, note: Note?) {
+        attempt = model.runtimeStates[profileID]?.attemptID
         phase = proposal.map { .asking($0, note) } ?? .nothingWaits
     }
 
@@ -108,7 +111,7 @@ enum NamesApprovalText {
     static let review = "Review…"
     static let takeBack = "Take Back…"
     static let checkAgain = "Check Again"
-    static let tryAgain = "Try Again"
+    static let takeBackAgain = "Take Back Again"
     static let approve = "Approve…"
     static let meaning = "While this VPN is connected, this Mac asks the DNS servers below about these names and everything below them. Other names are not affected."
     static let howToConfirm = "macOS then asks you to confirm: with Touch ID, your Mac password, or another way it offers, such as Apple Watch. The approval stays until the VPN asks for something else or you take it back."

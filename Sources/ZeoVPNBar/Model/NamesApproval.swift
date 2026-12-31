@@ -1,5 +1,7 @@
 import Foundation
+import PrivilegedIPC
 import VPNCore
+import VPNRuntime
 
 /// The names and DNS servers that one approval covers, as the helper wrote
 /// them down. The app shows them and never fills in its own.
@@ -14,7 +16,7 @@ struct ApprovedNames: Equatable, Sendable {
 /// What waits for the user's yes.
 struct NamesProposal: Equatable, Sendable {
     /// Names this exact proposal to the helper. The app only hands it back.
-    let token: String
+    let token: DNSProposalDigest
     let names: ApprovedNames
     /// An approval with an end date still covers all of it.
     let isInUse: Bool
@@ -36,6 +38,8 @@ struct KeptNamesApproval: Equatable, Sendable {
 struct NamesApprovalReading: Equatable, Sendable {
     var waiting: NamesProposal?
     var kept: KeptNamesApproval?
+    /// False for an older helper, which cannot say what a newer one kept.
+    var isSupported = true
 }
 
 /// Why the helper gave no usable answer.
@@ -59,20 +63,26 @@ enum NamesTakeBackAnswer: Equatable, Sendable {
     case cleaningUp
     /// Nothing proves that the approval is gone.
     case failed
+    /// An older helper, which uses no approval of the app. One that a newer
+    /// helper kept counts again after the next update.
+    case notSupported
 }
 
 /// The helper's side of the approval. Only the app's window asks for one:
 /// the command line tool has no way here.
 protocol NamesApprovalService: Sendable {
     func read(for profileID: ProfileID) async throws(NamesApprovalUnavailable) -> NamesApprovalReading
-    func approve(_ proposal: NamesProposal, for profileID: ProfileID) async -> NamesApprovalAnswer
+    /// `attempt` is the connection whose proposal was shown.
+    func approve(_ proposal: NamesProposal, for profileID: ProfileID, attempt: AttemptID?, through coordinator: RuntimeCoordinator) async -> NamesApprovalAnswer
     func takeBack(for profileID: ProfileID) async -> NamesTakeBackAnswer
 }
 
 /// For graphs without a helper that can keep an approval: nothing waits.
 struct NamesApprovalNotIncluded: NamesApprovalService {
     func read(for profileID: ProfileID) async throws(NamesApprovalUnavailable) -> NamesApprovalReading { .init() }
-    func approve(_ proposal: NamesProposal, for profileID: ProfileID) async -> NamesApprovalAnswer { .unknown }
+    func approve(_ proposal: NamesProposal, for profileID: ProfileID, attempt: AttemptID?, through coordinator: RuntimeCoordinator) async -> NamesApprovalAnswer {
+        .notCurrent
+    }
     func takeBack(for profileID: ProfileID) async -> NamesTakeBackAnswer { .done }
 }
 
@@ -83,8 +93,6 @@ struct NamesApprovalState: Equatable, Sendable {
     var isUnreadable = false
     /// The last try to take the approval back, unless it was done.
     var takeBackProblem: NamesTakeBackAnswer?
-    /// The connection whose names that try had to take away.
-    var takeBackAttempt: AttemptID?
     /// The connection that was up when the user approved names it does not
     /// have. They come with the next one.
     var reconnectFor: AttemptID?
@@ -98,18 +106,20 @@ extension AppModel {
         namesApprovalReads[profileID, default: 0] &+= 1
         let read = namesApprovalReads[profileID]
         var state = NamesApprovalState()
+        var isSupported = true
         do {
             let reading = try await dependencies.namesApproval.read(for: profileID)
             (state.waiting, state.kept) = (reading.waiting, reading.kept)
+            isSupported = reading.isSupported
         } catch {
             state = NamesApprovalState(isUnreadable: true)
         }
         guard namesApprovalReads[profileID] == read, !Task.isCancelled else { return }
         let last = namesApprovals[profileID]
         // Said until it is settled: a failure by an answer that no approval is
-        // left, the names by the connection's own report.
-        let settled = last?.takeBackProblem == .cleaningUp ? namesAreGone(profileID, of: last?.takeBackAttempt) : state.kept == nil && !state.isUnreadable
-        if let last, !settled { (state.takeBackProblem, state.takeBackAttempt) = (last.takeBackProblem, last.takeBackAttempt) }
+        // left, the names by the latest report.
+        let settled = last?.takeBackProblem == .cleaningUp ? namesAreGone(profileID) : state.kept == nil && !state.isUnreadable && isSupported
+        if !settled { state.takeBackProblem = last?.takeBackProblem }
         if let attempt = last?.reconnectFor, attempt == runtimeStates[profileID]?.attemptID, state.isUnreadable || state.kept != nil {
             state.reconnectFor = attempt
         }
@@ -118,28 +128,36 @@ extension AppModel {
 
     /// Needs no Touch ID: it only takes something away.
     func takeBackNamesApproval(_ profileID: ProfileID) async {
-        let attempt = runtimeStates[profileID]?.attemptID
         let answer = await dependencies.namesApproval.takeBack(for: profileID)
-        namesApprovals[profileID, default: NamesApprovalState()].takeBackProblem = answer == .done ? nil : answer
-        namesApprovals[profileID]?.takeBackAttempt = attempt
+        namesApprovals[profileID, default: NamesApprovalState()].takeBackProblem = switch answer {
+        case .done: nil
+        case .cleaningUp: .cleaningUp
+        case .failed, .notSupported: .failed
+        }
         namesApprovals[profileID]?.reconnectFor = nil
         await reloadNamesApproval(profileID)
     }
 
-    /// Whether the report of `attempt` proves its names gone. Without an
-    /// attempt nothing here can prove it; trying again asks the helper.
-    private func namesAreGone(_ profileID: ProfileID, of attempt: AttemptID?) -> Bool {
+    /// Whether the latest report proves that no names of this profile are in
+    /// use. It is always the current connection's, or that of the last one.
+    private func namesAreGone(_ profileID: ProfileID) -> Bool {
         #if ZEOVPN_ROUTE_SLICE
-        guard let attempt, let details = connectionDetails[profileID] else { return false }
-        if let ended = details.endedNetwork, ended.attemptID == attempt { return ended.cleanupConfirmed }
-        guard details.attemptID == attempt, let network = details.network else { return false }
-        return switch network.dns {
-        case .failed, .publicationHeld, .notApplied: true
-        case nil, .configured, .failedCleanupPending, .cleanupPending: false
-        }
+        guard let details = connectionDetails[profileID] else { return false }
+        if details.attemptID == nil { return details.endedNetwork?.cleanupConfirmed == true }
+        return details.network.map(Self.provesNamesGone) ?? false
         #else
         return false
         #endif
+    }
+
+    /// Names held by "another" user of them can be this profile's own, left
+    /// from an earlier connection.
+    static func provesNamesGone(_ report: EngineNetworkReport) -> Bool {
+        switch report.dns {
+        case .failed, .notApplied: true
+        case .publicationHeld: report.dnsHold != .namesHeld
+        case nil, .configured, .failedCleanupPending, .cleanupPending: false
+        }
     }
 
     /// After a deletion, whose own clean-up took the approval back.
@@ -155,7 +173,8 @@ enum NamesApprovalCleanup {
     /// must be able to end; so then there is nothing to wait for.
     static func isGone(_ profileID: ProfileID, approvals: any NamesApprovalService, status: any HelperStatusSource) async -> Bool {
         switch await approvals.takeBack(for: profileID) {
-        case .done, .cleaningUp: return true
+        // A deleted profile's ID comes back only with a restored backup.
+        case .done, .cleaningUp, .notSupported: return true
         case .failed: return [nil, .notRegistered, .notFound].contains(await status.observe().registration)
         }
     }

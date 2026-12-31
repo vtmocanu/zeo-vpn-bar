@@ -142,9 +142,14 @@ struct NamesApprovalCard: View {
             }
             if state.reconnectFor != nil { Text(verbatim: NamesApprovalText.reconnect).foregroundStyle(StatusColor.warning) }
             if let problem = state.takeBackProblem {
-                let isCleaning = problem == .cleaningUp
-                line(isCleaning ? NamesApprovalText.cleaningUp : NamesApprovalText.takeBackFailed, isCleaning ? StatusColor.warning : StatusColor.bad,
-                     isCleaning ? NamesApprovalText.checkAgain : NamesApprovalText.tryAgain) { await model.takeBackNamesApproval(profile.id) }
+                if problem == .cleaningUp {
+                    // Only looks: the user can have approved something new since.
+                    line(NamesApprovalText.cleaningUp, StatusColor.warning, NamesApprovalText.checkAgain) { await model.reloadNamesApproval(profile.id) }
+                } else {
+                    line(NamesApprovalText.takeBackFailed, StatusColor.bad, NamesApprovalText.takeBackAgain) {
+                        await model.takeBackNamesApproval(profile.id)
+                    }
+                }
             }
             if let kept = state.kept {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {

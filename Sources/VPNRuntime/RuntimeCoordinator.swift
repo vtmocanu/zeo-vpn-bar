@@ -366,6 +366,12 @@ public actor RuntimeCoordinator {
         await runtimes[profileID]?.reconnectFrozen(attemptID) ?? false
     }
 
+    /// Hands on the user's yes to the names that a connected attempt waits to
+    /// use. `leaseReleased` when another attempt (or none) is current.
+    public func approveNames(_ digest: DNSProposalDigest, profileID: ProfileID, attemptID: AttemptID) async -> EngineCallOutcome<DNSApproveResult> {
+        await runtimes[profileID]?.approveNames(digest, attemptID: attemptID) ?? .leaseReleased
+    }
+
     /// Ends a connection that receives nothing any more, as a lost one. Does
     /// nothing when another attempt (or none) is current.
     public func endFrozen(profileID: ProfileID, attemptID: AttemptID) async {

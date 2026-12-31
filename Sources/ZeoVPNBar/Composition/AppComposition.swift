@@ -94,7 +94,8 @@ enum AppComposition {
                 NSApplication.shared.terminate(nil)
             },
             lookAtServerKey: { await looker.look(at: $0) },
-            checks: { ChecksModel(store: CheckStore(paths: profileStorePaths), runner: CheckRunner()) }
+            checks: { ChecksModel(store: CheckStore(paths: profileStorePaths), runner: CheckRunner()) },
+            namesApproval: client.map { HelperNamesApproval(helper: $0) } ?? NamesApprovalNotIncluded()
         )
     }
 

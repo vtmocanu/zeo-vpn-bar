@@ -1,5 +1,6 @@
 import Foundation
 import LocalAuthentication
+import PrivilegedIPC
 import ProfileStore
 import Testing
 import VPNCore
@@ -16,6 +17,7 @@ struct NamesApprovalTests {
         var answer = NamesApprovalAnswer.approved
         var takeBackAnswer = NamesTakeBackAnswer.done
         var isSilent = false
+        var isSupported = true
         private(set) var approvals: [NamesProposal] = []
         private(set) var takenBack: [ProfileID] = []
 
@@ -25,10 +27,10 @@ struct NamesApprovalTests {
 
         func read(for profileID: ProfileID) async throws(NamesApprovalUnavailable) -> NamesApprovalReading {
             if isSilent { throw NamesApprovalUnavailable() }
-            return NamesApprovalReading(waiting: proposal, kept: record)
+            return NamesApprovalReading(waiting: proposal, kept: record, isSupported: isSupported)
         }
 
-        func approve(_ proposal: NamesProposal, for profileID: ProfileID) async -> NamesApprovalAnswer {
+        func approve(_ proposal: NamesProposal, for profileID: ProfileID, attempt: AttemptID?, through coordinator: RuntimeCoordinator) async -> NamesApprovalAnswer {
             approvals.append(proposal)
             if answer == .approved {
                 record = KeptNamesApproval(names: proposal.names, term: .since(Date(timeIntervalSince1970: 1_798_700_000)))
@@ -39,7 +41,7 @@ struct NamesApprovalTests {
 
         func takeBack(for profileID: ProfileID) async -> NamesTakeBackAnswer {
             takenBack.append(profileID)
-            if takeBackAnswer != .failed { record = nil }
+            if takeBackAnswer != .failed, takeBackAnswer != .notSupported { record = nil }
             return takeBackAnswer
         }
     }
@@ -61,7 +63,7 @@ struct NamesApprovalTests {
     }
 
     private static func proposal(_ token: String = "a", added: [String] = ["dev.example.com"], inUse: Bool = false) throws -> NamesProposal {
-        NamesProposal(token: token, names: ApprovedNames(
+        NamesProposal(token: try #require(DNSProposalDigest(rawValue: String(repeating: token, count: 64))), names: ApprovedNames(
             servers: [try #require(IPAddressLiteral(rawValue: "192.0.2.53"))],
             gatewayNames: [try #require(DNSDomain(rawValue: "corp.example.com"))],
             addedNames: try added.map { try #require(DNSDomain(rawValue: $0)) }
@@ -244,6 +246,20 @@ struct NamesApprovalTests {
         #expect(b.model.namesApprovals[b.profile.id]?.isEmpty == true)
     }
 
+    @Test("only a report without this profile's names proves them gone")
+    func proof() throws {
+        func report(_ dns: EngineNetworkReport.DNSState?, _ hold: EngineNetworkReport.DNSHold? = nil) throws -> EngineNetworkReport {
+            try EngineNetworkReport(installedRouteCount: 1, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0, skipped: [],
+                                    skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: nil, dns: dns, dnsHold: hold)
+        }
+        for gone in [try report(.failed), try report(.notApplied), try report(.publicationHeld, .notApproved)] {
+            #expect(AppModel.provesNamesGone(gone))
+        }
+        for left in [try report(nil), try report(.publicationHeld, .namesHeld), try report(.failedCleanupPending), try report(.cleanupPending)] {
+            #expect(!AppModel.provesNamesGone(left))
+        }
+    }
+
     @Test("a deletion stays owed until the approval is gone, also after a restart of the app")
     func deletion() async throws {
         let b = try await Self.bench(try Self.proposal())
@@ -296,6 +312,59 @@ struct NamesApprovalTests {
         #expect(Set(all).count == all.count && !all.contains { $0.localizedCaseInsensitiveContains("protected") })
     }
 
+    private struct Kept: HelperNamesService {
+        var reading = EngineCallOutcome<DNSApprovalResult>.failed(.unavailable)
+        var withdrawal = EngineCallOutcome<DNSWithdrawResult>.failed(.unavailable)
+        func namesApproval(of profileID: ProfileID) async -> EngineCallOutcome<DNSApprovalResult> { reading }
+        func withdrawNames(of profileID: ProfileID) async -> EngineCallOutcome<DNSWithdrawResult> { withdrawal }
+    }
+
+    @Test("the helper's answers about what is kept")
+    func helperReading() async throws {
+        let shown = try Self.proposal(inUse: true)
+        let names = try DNSApprovalNames(servers: shown.names.servers, gatewayDomains: shown.names.gatewayNames, profileDomains: shown.names.addedNames)
+        let result = DNSApprovalResult(approval: try .init(names: names, approvedAt: nil, expiresAt: 1_799_300_000),
+                                       proposal: .init(digest: shown.token, names: names, inUse: true))
+        let reading = try await HelperNamesApproval(helper: Kept(reading: .success(result))).read(for: ProfileID())
+        #expect(reading.waiting == shown)
+        #expect(reading.kept == KeptNamesApproval(names: shown.names, term: .until(Date(timeIntervalSince1970: 1_799_300_000))))
+        let older = try await HelperNamesApproval(helper: Kept(reading: .failed(.protocolError(.unknownOperation)))).read(for: ProfileID())
+        #expect(older == NamesApprovalReading(isSupported: false))
+        await #expect(throws: NamesApprovalUnavailable()) { _ = try await HelperNamesApproval(helper: Kept()).read(for: ProfileID()) }
+    }
+
+    @Test("the helper's answers to taking back", arguments: [
+        (EngineCallOutcome<DNSWithdrawResult>.success(.withdrawn), NamesTakeBackAnswer.done), (.success(.absent), .done),
+        (.success(.cleaningUp), .cleaningUp), (.success(.notSaved), .failed), (.failed(.unavailable), .failed),
+        (.failed(.protocolError(.invalidRequest)), .failed), (.failed(.protocolError(.unknownOperation)), .notSupported),
+    ])
+    func helperTakeBack(outcome: EngineCallOutcome<DNSWithdrawResult>, answer: NamesTakeBackAnswer) async {
+        #expect(await HelperNamesApproval(helper: Kept(withdrawal: outcome)).takeBack(for: ProfileID()) == answer)
+    }
+
+    @Test("an older helper ends a deletion, but never says that an approval was taken back")
+    func olderHelper() async throws {
+        let b = try await Self.bench(try Self.proposal())
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        await b.review.start()
+        await b.review.approve()
+        await b.helper.set { $0.takeBackAnswer = .notSupported }
+        #expect(await NamesApprovalCleanup.isGone(b.profile.id, approvals: b.helper, status: FixedHelperStatusSource(FixedHelperStatusSource.ready)))
+        await b.helper.set { $0.record = nil; $0.isSupported = false }
+        await b.model.takeBackNamesApproval(b.profile.id)
+        #expect(b.model.namesApprovals[b.profile.id]?.takeBackProblem == .failed)
+    }
+
+    @Test("without a connection there is nothing to approve")
+    func noAttempt() async throws {
+        let b = try await Self.bench(nil)
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        let live = HelperNamesApproval(helper: Kept())
+        for attempt in [nil, AttemptID()] {
+            #expect(await live.approve(try Self.proposal(), for: b.profile.id, attempt: attempt, through: b.model.coordinator) == .notCurrent)
+        }
+    }
+
     @Test("macOS's answers", arguments: [
         (LAError.userCancel, OwnerConfirmationResult.cancelled), (.systemCancel, .cancelled), (.appCancel, .cancelled),
         (.authenticationFailed, .notConfirmed), (.passcodeNotSet, .noPassword), (.notInteractive, .unavailable), (.invalidContext, .unavailable),
@@ -312,7 +381,7 @@ struct NamesApprovalTests {
         let expected = [
             "service.approve(": ["NamesApprovalReview.swift"], "ownerConfirmation.confirm(": ["NamesApprovalReview.swift"],
             " NamesApprovalReview(": ["ProfileDetailView.swift"], "review.approve()": ["NamesApprovalView.swift", "ServerKeyReviewView.swift"],
-            "namesApproval.approve(": [], "SystemOwnerConfirmation()": ["AppComposition.swift"],
+            "namesApproval.approve(": [], "coordinator.approveNames(": ["HelperNamesApproval.swift"], "SystemOwnerConfirmation()": ["AppComposition.swift"],
         ] as [String: Set<String>]
         var found: [String: Set<String>] = expected.mapValues { _ in [] }
         let files = try #require(FileManager.default.enumerator(at: root.appendingPathComponent("Sources"), includingPropertiesForKeys: nil))

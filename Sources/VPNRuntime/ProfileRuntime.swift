@@ -535,6 +535,11 @@ actor ProfileRuntime {
         return await attempt.session?.reconnect() ?? false
     }
 
+    func approveNames(_ digest: DNSProposalDigest, attemptID: AttemptID) async -> EngineCallOutcome<DNSApproveResult> {
+        guard let attempt = connected(attemptID) else { return .leaseReleased }
+        return await attempt.session?.approveNames(digest) ?? .leaseReleased
+    }
+
     func endFrozen(_ attemptID: AttemptID) async {
         guard let attempt = connected(attemptID), !connectionDetails.isReconnecting else { return }
         await end(attempt, .failure(.stoppedPassingData))
