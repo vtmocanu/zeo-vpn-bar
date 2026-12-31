@@ -181,5 +181,10 @@ struct ChecksRenderTests {
         try await Self.write(CheckFormView(model: model, check: try form.definition()), "check-form-resolver", size: size)
         form.subject = .systemLookup
         try await Self.write(CheckFormView(model: model, check: try form.definition()), "check-form-lookup", size: size)
+        form.subject = .website
+        (form.website, form.websiteExpectation) = ("https://example.org/status", .successOrRedirect)
+        for size in [size, NSSize(width: 520, height: 420)] {
+            try await Self.write(CheckFormView(model: model, check: try form.definition()), "check-form-website-\(Int(size.width))", size: size)
+        }
     }
 }

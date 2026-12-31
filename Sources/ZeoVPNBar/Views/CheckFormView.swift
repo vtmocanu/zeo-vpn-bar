@@ -80,8 +80,10 @@ struct CheckFormView: View {
                 Picker("What to test", selection: $form.subject) {
                     ForEach(form.subjects, id: \.self) { Text(verbatim: $0.title).tag($0) }
                 }
-                .pickerStyle(.segmented)
+                // Four segments are wider than the form.
+                .pickerStyle(.menu)
                 .labelsHidden()
+                .fixedSize()
             }
             switch form.subject {
             case .connection:
