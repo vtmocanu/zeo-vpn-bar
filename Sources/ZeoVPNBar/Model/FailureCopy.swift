@@ -95,12 +95,12 @@ struct FailureCopy: Equatable, Sendable {
             self.init("The result of the sign-in could not be used.", Self.tryAgain)
         case .importUnusable:
             self.init(
-                "The imported settings or keys of this profile are missing, damaged, or were changed during the sign-in.",
+                "The imported settings or keys of this profile are missing or damaged, or a new file was imported in the meantime.",
                 "Try again. If it happens again, import the file again."
             )
         case .keyPassphrase:
             self.init(
-                "The passphrase does not open the private key of this profile. Nothing was sent to the server.",
+                "The passphrase does not open the private key of this profile.",
                 offersReplacement ? "If the saved passphrase is out of date, replace it." : "Check the passphrase, then try again."
             )
         case .keychainLocked:
