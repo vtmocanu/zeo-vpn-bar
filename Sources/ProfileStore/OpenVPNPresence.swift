@@ -35,8 +35,7 @@ public final class OpenVPNPresence: @unchecked Sendable {
     public init(paths: ProfileStorePaths) { self.paths = paths }
 
     deinit {
-        if file >= 0 { close(file) }
-        if importFile >= 0 { close(importFile) }
+        for held in [file, importFile] where held >= 0 { Self.release(held) }
     }
 
     /// The lock was held and is gone, so what was read may be out of date.
@@ -52,21 +51,37 @@ public final class OpenVPNPresence: @unchecked Sendable {
         return announce() == .announced
     }
 
-    /// False while another copy imports or removes keys. After true, call
-    /// ``endImport()``.
-    public func beginImport() -> Bool {
-        guard announceForChange() else { return false }
+    public enum ImportStart: Equatable, Sendable {
+        case begun
+        /// Another import runs, here or in another copy, or that copy removes keys.
+        case busy
+        /// The folder or a lock file cannot be used, so nothing could be saved.
+        case unavailable
+    }
+
+    /// After true, call ``endImport()``.
+    public func beginImport() -> Bool { startImport() == .begun }
+
+    /// After ``ImportStart/begun``, call ``endImport()``.
+    public func startImport() -> ImportStart {
+        guard (try? POSIXFile.ensureDirectory(paths.storeDirectory)) != nil else { return .unavailable }
+        switch announce() {
+        case .announced: break
+        case .busy: return .busy
+        case .unavailable: return .unavailable
+        }
         return lock.withLock {
-            guard importFile < 0 else { return false }
+            guard importFile < 0 else { return .busy }
             let found = Self.openLock(paths.openVPNImportLockFile)
-            guard found >= 0 else { return false }
+            guard found >= 0 else { return .unavailable }
             guard flock(found, LOCK_EX | LOCK_NB) == 0 else {
+                let isTaken = errno == EWOULDBLOCK
                 close(found)
-                return false
+                return isTaken ? .busy : .unavailable
             }
             importFile = found
             importHolders = 1
-            return true
+            return .begun
         }
     }
 
@@ -75,7 +90,7 @@ public final class OpenVPNPresence: @unchecked Sendable {
             guard importFile >= 0 else { return }
             importHolders -= 1
             guard importHolders == 0 else { return }
-            close(importFile)
+            Self.release(importFile)
             importFile = -1
         }
     }
@@ -118,6 +133,13 @@ public final class OpenVPNPresence: @unchecked Sendable {
         guard flock(file, kind | LOCK_NB) == 0 else { return errno == EWOULDBLOCK ? .busy : .unavailable }
         isHeld = true
         return .announced
+    }
+
+    /// A program that is being started has a copy of the descriptor for a moment,
+    /// and the lock would stay with that copy after a mere `close`.
+    private static func release(_ descriptor: Int32) {
+        flock(descriptor, LOCK_UN)
+        close(descriptor)
     }
 
     private static func openLock(_ url: URL) -> Int32 {

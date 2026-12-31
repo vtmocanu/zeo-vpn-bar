@@ -536,8 +536,10 @@ public actor ProfileStore {
         try requireWritable()
         guard catalog.contains(id) else { throw ProfileStoreError.profileNotFound }
         // Before the record: once that exists, the sign-in and the approval go,
-        // also when the profile itself could then not be removed.
-        try requireSameNewerProfiles()
+        // also when the profile itself could then not be removed. Something in
+        // the file's place that is no file is not from another copy: the
+        // deletion is recorded, and finished once the file can be written.
+        if try readProfilesFile() != .notRegularFile { try requireSameNewerProfiles() }
         var nextCatalog = catalog
         nextCatalog.remove(id)
         _ = try Self.encoded(nextCatalog)

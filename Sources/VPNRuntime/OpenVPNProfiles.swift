@@ -49,10 +49,20 @@ public actor OpenVPNProfiles {
 
     // MARK: Import
 
+    /// After it returns, call `presence.endImport()`.
+    private func beginImport() throws(Failure) {
+        guard !isSaving else { throw .busy }
+        switch presence.startImport() {
+        case .begun: return
+        case .busy: throw .busy
+        case .unavailable: throw .notSaved
+        }
+    }
+
     /// Saves an import as a new profile. The profile comes last, so that it is
     /// never there without its settings and keys.
     public func add(_ imported: consuming ImportedOpenVPN, name: String) async throws -> VPNProfile {
-        guard !isSaving, presence.beginImport() else { throw Failure.busy }
+        try beginImport()
         defer { presence.endImport() }
         guard Self.hasItsKeys(imported) else { throw Failure.notSaved }
         isSaving = true
@@ -82,7 +92,7 @@ public actor OpenVPNProfiles {
     /// the profile was deleted meanwhile. A key is removed only when it is
     /// certain which import the file names from now on.
     public func replace(_ id: ProfileID, with imported: consuming ImportedOpenVPN) async throws {
-        guard !isSaving, presence.beginImport() else { throw Failure.busy }
+        try beginImport()
         defer { presence.endImport() }
         guard Self.hasItsKeys(imported) else { throw Failure.notSaved }
         isSaving = true
@@ -124,7 +134,7 @@ public actor OpenVPNProfiles {
 
     /// Gives the profile the servers of its import again.
     public func useImportedServers(_ id: ProfileID) async throws {
-        guard !isSaving, presence.beginImport() else { throw Failure.busy }
+        try beginImport()
         defer { presence.endImport() }
         // A new import in between would get the servers of the old one.
         isSaving = true
