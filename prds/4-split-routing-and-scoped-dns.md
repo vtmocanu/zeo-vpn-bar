@@ -2803,7 +2803,8 @@ The case for checks bound to one tunnel (`network-bound-check`) ran on the
 same build and ended as inconclusive, with its cleanup complete. The case
 looked up its own packets with an incomplete key, so it could not see that
 the product's questions were under way. That is a fault of the case. It says
-nothing about the product, and the case has to run again.
+nothing about the product. The corrected case passed later that day, at
+`efa9f179`; see [the results](../docs/live-helper-verification.md#local-network-silent-gateway-left-out-route-and-bound-check-cases-2026-12-31).
 
 ### Separate production exhaustion risk
 
