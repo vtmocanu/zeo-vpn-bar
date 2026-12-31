@@ -92,6 +92,8 @@ final class ChecksModel {
     @ObservationIgnored var didSleep: @MainActor () -> Bool
     /// How often a sleep was noticed.
     @ObservationIgnored private var sleeps = 0
+    /// What a VPN is called now, for a check that is skipped because of it.
+    @ObservationIgnored var vpnName: @MainActor (ProfileID) -> String? = { _ in nil }
     /// Scheduled runs wait until then after a sleep.
     @ObservationIgnored private var quietUntil: ContinuousClock.Instant?
 

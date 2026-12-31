@@ -153,6 +153,23 @@ struct BoundCheckPlan {
         return counts
     }
 
+    /// What the product's checks did with an address that the system sends
+    /// another way: `sent` is any packet of theirs, wherever it was seen.
+    enum Skipping: Equatable { case skipped, waySaidNothing, used }
+
+    static func skipping(_ ends: [String], sent: [BoundCheckSeen: Int], to destination: [UInt8]) -> Skipping {
+        let own: Set<BoundCheckPacket.Kind> = [.query, .named, .connection]
+        let isSent = sent.keys.contains { own.contains($0.packet.kind) && ($0.packet.destination == destination || $0.packet.meantFor == destination) }
+        guard !isSent, ends.count == 3, ends.allSatisfy({ ["skipped-routed-elsewhere", "skipped-route-unknown"].contains($0) }) else { return .used }
+        return ends.contains("skipped-route-unknown") ? .waySaidNothing : .skipped
+    }
+
+    /// Whether each of the product's sockets was bound and then used. That the
+    /// system sent nothing is a proper end.
+    static func areUsed(_ ends: [String]) -> Bool {
+        ends.count == 2 && zip(ends, ["query", "connection"]).allSatisfy { [$1 + "-used", $1 + "-not-sent"].contains($0) }
+    }
+
     /// At least one packet of every kind of socket, the product's and the plain ones.
     static func hasAll(_ counts: [BoundCheckPacket.Kind: Int]) -> Bool {
         BoundCheckPacket.Kind.allCases.allSatisfy { $0 == .other || counts[$0] ?? 0 > 0 }
@@ -217,6 +234,16 @@ struct BoundCheckPlan {
         guard isComplete(frames), !isComplete(frames, .tunnel(2)), !isComplete(frames, .elsewhere), !isComplete(frames, to: gone),
               frames.indices.allSatisfy({ left in !isComplete(frames.indices.filter { $0 != left }.map { frames[$0] }) }),
               counts(seen(frames + [frames[0]], .tunnel(1)), to: inside, in: 1)[.query] == 2 else { throw GuardFailure.executableUnsafe }
+        let (away, unknown) = ("skipped-routed-elsewhere", "skipped-route-unknown")
+        let all = [away, away, away]
+        guard skipping(all, sent: [:], to: inside) == .skipped, skipping([away, unknown, away], sent: [:], to: inside) == .waySaidNothing,
+              skipping([away, "timed-out", away], sent: [:], to: inside) == .used, skipping([away, away], sent: [:], to: inside) == .used,
+              skipping([away, "skipped-no-route", away], sent: [:], to: inside) == .used,
+              frames.prefix(3).allSatisfy({ skipping(all, sent: seen([$0], .elsewhere), to: inside) == .used }),
+              frames.suffix(2).allSatisfy({ skipping(all, sent: seen([$0], .tunnel(1)), to: inside) == .skipped }),
+              skipping(all, sent: seen(frames, .tunnel(1)), to: gone) == .skipped,
+              areUsed(["query-not-sent", "connection-used"]), !areUsed(["query-not-reached", "connection-used"]),
+              !areUsed(["query-used", "connection-not-reached"]), !areUsed(["query-used", "query-used"]), !areUsed(["query-used"]) else { throw GuardFailure.executableUnsafe }
     }
 }
 
@@ -412,7 +439,8 @@ final class BoundCheckLaneClient {
 /// bound sockets are used with addresses behind their own VPN, behind the
 /// other one and behind none, while A leaves, after it has left and after it
 /// is back. A packet outside the socket's own tunnel is a leak and fails the
-/// case. A packet in the own tunnel, which has no route for it, is recorded
+/// case, and so does a check of the product that is not skipped when the system
+/// sends its address another way. A packet in the own tunnel, which has no route for it, is recorded
 /// and is no leak. An unbound control before and after proves the capture.
 /// Nothing answers in this case. What the system said to each call is
 /// recorded, and whether A came back under the same interface number.
@@ -484,10 +512,32 @@ func rootRouteSliceBoundCheck(
     /// `destination` belongs to this step alone. A connection repeats its first
     /// packet until it is closed, so one can come after the last look here; the
     /// next step then still judges it by the tunnel of this one.
+    ///
+    /// Not routed: the system sends the address another way, so the product's
+    /// checks have to be skipped without a packet. Its sockets are then used
+    /// alone, to see that they too stay in their tunnel.
     func use(_ step: String, slot: Int, tunnel: Int, _ destination: [UInt8], isRouted: Bool) throws {
         plan.allow(destination, only: tunnel)
         let ends = try client.order(.check(slot: slot, address: text(destination))).ends ?? []
         report(name, "measured", "\(step)-product-" + ends.joined(separator: "-"))
+        if !isRouted {
+            let sent = try capture.watch(settle)
+            try require(step + "-skipped", sent)
+            switch BoundCheckPlan.skipping(ends, sent: sent, to: destination) {
+            case .skipped: break
+            case .waySaidNothing: throw inconclusive(step + "-way-not-told")
+            case .used:
+                report(name, "fail", step + "-product-not-skipped")
+                throw RouteSliceMultiFailure.report
+            }
+            let used = try client.order(.sockets(slot: slot, address: text(destination))).ends ?? []
+            report(name, "measured", "\(step)-sockets-" + used.joined(separator: "-"))
+            // A window of its own, so that the plain sockets are not taken for them.
+            let own = try capture.watch(settle)
+            try require(step + "-sockets", own)
+            _ = countsByKind(step + "-sockets", own, destination, in: tunnel)
+            guard BoundCheckPlan.areUsed(used) else { throw inconclusive(step + "-sockets-not-proven") }
+        }
         try client.order(.probe(slot: slot, address: text(destination)))
         let seen = try capture.watch(settle)
         record(step, try client.order(.close).probes)

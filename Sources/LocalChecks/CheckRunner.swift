@@ -70,6 +70,8 @@ public actor CheckRunner {
     private let transport: any CheckTransport
     private let tunnels = TunnelStates()
     private let tunnelSockets: @Sendable (TunnelBinding) -> any CheckSockets
+    /// Nil where no real tunnel is used: the tunnel then has every address.
+    private let route: (@Sendable (IPAddressLiteral) async -> SystemRoute)?
     private let clock: any Clock<Duration>
     private let date: @Sendable () -> Date
     private var isStopped = false
@@ -85,15 +87,16 @@ public actor CheckRunner {
     private var active: [Run] = []
 
     public init() {
-        self.init(transport: SystemCheckTransport(), clock: ContinuousClock())
+        self.init(transport: SystemCheckTransport(), route: RouteQuestion.ask, clock: ContinuousClock())
     }
 
     init(
         transport: any CheckTransport, tunnelSockets: @escaping @Sendable (TunnelBinding) -> any CheckSockets = { TunnelSockets(binding: $0) },
-        clock: any Clock<Duration>, date: @escaping @Sendable () -> Date = { Date() }
+        route: (@Sendable (IPAddressLiteral) async -> SystemRoute)? = nil, clock: any Clock<Duration>, date: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.transport = transport
         self.tunnelSockets = tunnelSockets
+        self.route = route
         self.clock = clock
         self.date = date
     }
@@ -274,8 +277,9 @@ public actor CheckRunner {
                     continue
                 }
                 let sockets = tunnelSockets(TunnelBinding(path: path) { [tunnels] in tunnels.whileCurrent(path, of: profile, $0) })
+                let compared = way(through: path, of: profile)
                 run.task = Task { [weak self] in
-                    let end = await CheckRun.end(of: check, sockets: sockets, clock: clock) { path.leavesOut($0) }
+                    let end = await CheckRun.end(of: check, sockets: sockets, clock: clock, isLeftOut: { path.leavesOut($0) }, way: compared)
                     await self?.ended(token, end)
                 }
             } else {
@@ -285,6 +289,19 @@ public actor CheckRunner {
                 }
             }
             active.append(run)
+        }
+    }
+
+    /// Compares the system's way to an address with this tunnel.
+    private func way(through path: TunnelPath, of profile: ProfileID) -> @Sendable (IPAddressLiteral) async -> CheckRun.Way {
+        { [route, tunnels] address in
+            guard let route else { return .tunnel }
+            switch await route(address) {
+            case .interface(path.interfaceIndex): return .tunnel
+            case .interface(let index): return .elsewhere(tunnels.owner(ofInterface: index, besides: profile))
+            case .none: return .none
+            case .unknown: return .unknown
+            }
         }
     }
 
