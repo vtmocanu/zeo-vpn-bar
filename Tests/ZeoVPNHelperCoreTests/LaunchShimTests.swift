@@ -79,14 +79,14 @@ struct LaunchShimTests {
     @Test
     func invalidMovesAreRefusedWithoutAChild() throws {
         let first = try pipeDescriptors()
-        let second = try pipeDescriptors()
-        defer { [first.read, first.write, second.read, second.write].forEach { close($0) } }
-        let own = [first.read, first.write, second.read, second.write]
+        let second = try pipeDescriptors(), third = try pipeDescriptors()
+        defer { [first.read, first.write, second.read, second.write, third.read, third.write].forEach { close($0) } }
+        let own = [first.read, first.write, second.read, second.write, third.read]
         let cases: [(moves: [zeovpn_descriptor_move], count: Int32)] = [
             ([zeovpn_descriptor_move(source: 2, target: 2)], 1),
             ([zeovpn_descriptor_move(source: -1, target: own[0])], 1),
             ([zeovpn_descriptor_move(source: own[0], target: own[0]), zeovpn_descriptor_move(source: own[0], target: own[0])], 2),
-            (own.map { zeovpn_descriptor_move(source: $0, target: $0) }, 4),
+            (own.map { zeovpn_descriptor_move(source: $0, target: $0) }, Int32(ZEOVPN_MAXIMUM_MOVES) + 1),
             ([zeovpn_descriptor_move(source: own[0], target: own[0])], -1),
         ]
         for (moves, count) in cases {

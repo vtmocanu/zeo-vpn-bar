@@ -91,9 +91,11 @@ public enum OpenVPNChannel {
         _ count: Int, from descriptor: Int32, until deadline: ContinuousClock.Instant
     ) throws(OpenVPNChannelError) -> [UInt8] {
         var bytes = [UInt8](repeating: 0, count: count)
-        try bytes.withUnsafeMutableBytes { buffer throws(OpenVPNChannelError) in
-            try fill(buffer, from: descriptor, until: deadline)
+        var failure: OpenVPNChannelError?
+        bytes.withUnsafeMutableBytes { buffer in
+            do throws(OpenVPNChannelError) { try fill(buffer, from: descriptor, until: deadline) } catch { failure = error }
         }
+        if let failure { throw failure }
         return bytes
     }
 
@@ -159,7 +161,11 @@ public enum OpenVPNChannel {
     private static func send(
         _ bytes: [UInt8], to descriptor: Int32, until deadline: ContinuousClock.Instant
     ) throws(OpenVPNChannelError) {
-        try bytes.withUnsafeBytes { buffer throws(OpenVPNChannelError) in try send(buffer, to: descriptor, until: deadline) }
+        var failure: OpenVPNChannelError?
+        bytes.withUnsafeBytes { buffer in
+            do throws(OpenVPNChannelError) { try send(buffer, to: descriptor, until: deadline) } catch { failure = error }
+        }
+        if let failure { throw failure }
     }
 
     private static func send(
