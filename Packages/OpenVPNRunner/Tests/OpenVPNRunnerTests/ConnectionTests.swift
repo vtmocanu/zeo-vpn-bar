@@ -89,8 +89,10 @@ final class Client: @unchecked Sendable {
     func waitForConnection() -> (OpenVPNNetworkReport, OpenVPNProtection)? {
         let connected: Bool? = wait { events.contains(.connected) ? true : end != nil ? false : nil }
         guard connected == true else { return nil }
-        for case .network(let report, let protection) in events { return (report, protection) }
-        return nil
+        return condition.withLock {
+            for case .network(let report, let protection) in events { return (report, protection) }
+            return nil
+        }
     }
 
     func waitForSecondConnection() -> Bool {
@@ -446,7 +448,7 @@ final class ConnectionTests {
         defer { server.stop() }
         let client = try Client(keys, server, tcp: tcp)
         defer { client.finish() }
-        #expect(client.waitForConnection() != nil)
+        try #require(client.waitForConnection() != nil)
         server.restart()
         #expect(client.waitForSecondConnection())
         #expect(client.networkReports == 1)
@@ -460,7 +462,8 @@ final class ConnectionTests {
         defer { server.stop() }
         let client = try Client(keys, server)
         defer { client.finish() }
-        #expect(client.waitForConnection() != nil)
+        try #require(client.waitForConnection() != nil)
+        try #require(client.isStillInItsFirstConnection)
         server.freeze()
         #expect(client.waitForReconnecting())
         server.thaw()

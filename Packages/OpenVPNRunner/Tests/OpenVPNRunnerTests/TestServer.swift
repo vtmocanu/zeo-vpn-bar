@@ -154,23 +154,23 @@ final class TestServer {
     var logText: String { (try? String(contentsOf: log, encoding: .utf8)) ?? "" }
 
     /// The server starts over inside its process and tells its clients.
-    func restart() { kill(process.processIdentifier, SIGUSR1) }
+    func restart() { #expect(kill(process.processIdentifier, SIGUSR1) == 0) }
 
     /// The server says and hears nothing, as when the network is gone.
-    func freeze() { kill(process.processIdentifier, SIGSTOP) }
-    func thaw() { kill(process.processIdentifier, SIGCONT) }
+    func freeze() { #expect(kill(process.processIdentifier, SIGSTOP) == 0) }
+    func thaw() { #expect(kill(process.processIdentifier, SIGCONT) == 0) }
 
     /// The server reads its configuration again, with one more line.
     func reload(adding line: String) throws {
         let text = try String(contentsOf: configuration, encoding: .utf8)
         try Data((text + line + "\n").utf8).write(to: configuration)
-        kill(process.processIdentifier, SIGHUP)
+        #expect(kill(process.processIdentifier, SIGHUP) == 0)
     }
 
     func stop() {
         guard process.isRunning else { return }
-        // A frozen one would not end.
-        thaw()
+        // A frozen one would not end. It can be gone by now, too.
+        kill(process.processIdentifier, SIGCONT)
         process.terminate()
         process.waitUntilExit()
     }

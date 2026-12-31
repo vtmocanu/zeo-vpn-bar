@@ -112,7 +112,7 @@ final class SignInTests {
         defer { server.stop() }
         let client = try client(server, code: "123456")
         defer { client.finish() }
-        #expect(client.waitForConnection() != nil)
+        try #require(client.waitForConnection() != nil)
         let deadline = ContinuousClock.now + .seconds(40)
         while let desk = server.desk, desk.requests.count < 4, ContinuousClock.now < deadline { usleep(50_000) }
         let requests = try #require(server.desk?.requests)
@@ -128,7 +128,7 @@ final class SignInTests {
         defer { server.stop() }
         let client = try client(server, code: "123456")
         defer { client.finish() }
-        #expect(client.waitForConnection() != nil)
+        try #require(client.waitForConnection() != nil)
         server.restart()
         #expect(client.waitForSecondConnection())
         let requests = try #require(server.desk?.requests)
@@ -173,6 +173,21 @@ final class SignInTests {
         let end = client.waitForEnd()
         #expect(end == .signInNeeded || end == .handshake)
         #expect(server.desk?.requests == [Self.withCode])
+    }
+
+    /// The server answers the reconnect and then leaves it unfinished. That is a
+    /// lost server, not a fault of the settings.
+    @Test func aReconnectThatIsNotFinishedInTimeIsALostServer() throws {
+        let signIns = Counter()
+        let server = try TestServer(keys, options: ["explicit-exit-notify 1"], signIn: { _ in signIns.next() == 1 ? .accept : .wait })
+        defer { server.stop() }
+        let client = try client(server) { $0.reconnectTimeoutSeconds = 8 }
+        defer { client.finish() }
+        try #require(client.waitForConnection() != nil)
+        server.restart()
+        #expect(client.waitForEnd() == .noAnswer)
+        // It got as far as the sign-in.
+        #expect(server.desk?.requests == [Self.password, Self.password])
     }
 
     /// Without a code, the same password is the sign-in of a reconnect, unless

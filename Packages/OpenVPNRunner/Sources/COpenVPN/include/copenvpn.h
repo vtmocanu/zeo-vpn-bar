@@ -23,7 +23,8 @@ enum copenvpn_end {
     /* The address refused the connection or cannot be reached. */
     COPENVPN_END_UNREACHABLE = 2,
     /* Nothing came back. A server with another TLS key looks the same, because
-     * it drops what it cannot check and never says so. */
+     * it drops what it cannot check and never says so. Also a reconnect that
+     * was answered and not finished in its time. */
     COPENVPN_END_NO_ANSWER = 3,
     COPENVPN_END_SERVER_CERTIFICATE = 4,
     COPENVPN_END_CLIENT_CERTIFICATE = 5,

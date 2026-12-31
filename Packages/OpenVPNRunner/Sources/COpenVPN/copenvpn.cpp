@@ -75,6 +75,9 @@ constexpr FatalEvent fatal_events[] = {
 
 class Session final : public ClientAPI::OpenVPNClient {
   public:
+    // Of all time limits.
+    using Clock = AwakeClock;
+
     explicit Session(const copenvpn_callbacks &callbacks) : callbacks_(callbacks) {}
 
     copenvpn_end run(const copenvpn_options &options) {
@@ -143,8 +146,6 @@ class Session final : public ClientAPI::OpenVPNClient {
     }
 
   private:
-    using Clock = AwakeClock;
-
     // A stop explains whatever comes after it.
     copenvpn_end stopped_or(copenvpn_end end) const { return stop_requested_ ? COPENVPN_END_STOPPED : end; }
 
@@ -168,7 +169,9 @@ class Session final : public ClientAPI::OpenVPNClient {
         const auto now = Clock::now();
         const bool unanswered = is_first_ && !answered_ && now >= answer_deadline_;
         if (connected_ || (now < deadline_ && !unanswered)) return false;
-        end_with(answered_ ? COPENVPN_END_HANDSHAKE
+        // In a reconnect the server is known to work, so an unfinished
+        // handshake is a lost server, too.
+        end_with(answered_ && is_first_ ? COPENVPN_END_HANDSHAKE
                            : transport_failed_ ? COPENVPN_END_UNREACHABLE : COPENVPN_END_NO_ANSWER);
         return true;
     }
@@ -406,7 +409,7 @@ void copenvpn_free(copenvpn_session *session) {
 }
 
 uint64_t copenvpn_clock_nanoseconds(void) {
-    return static_cast<uint64_t>(AwakeClock::now().time_since_epoch().count());
+    return static_cast<uint64_t>(Session::Clock::now().time_since_epoch().count());
 }
 
 const char *copenvpn_library_version(void) {
