@@ -25,12 +25,38 @@ struct DNSInventoryTests {
         ], files: [("office.example", "nameserver 192.0.2.55\nport 5353\n")])
         let found = inventory.overlaps([try Self.domain("office.example")])
         #expect(found == [
-            .init(domain: try Self.domain("office.example"), servers: ["192.0.2.53"]),
-            .init(domain: try Self.domain("lab.office.example"), servers: ["192.0.2.54"]),
-            .init(domain: try Self.domain("office.example"), servers: ["192.0.2.55"]),
+            .init(name: "office.example", servers: ["192.0.2.53"]),
+            .init(name: "lab.office.example", servers: ["192.0.2.54"]),
+            .init(name: "office.example", servers: ["192.0.2.55 port 5353"]),
         ])
         #expect(inventory.isComplete && inventory.localServers.isEmpty)
         #expect(inventory.overlaps([]).isEmpty)
+    }
+
+    @Test("a name with an underscore is compared like any other, and an entry's own port is shown")
+    func underscoreAndPort() throws {
+        var service = Self.service(["_msdcs.office.example"], ["192.0.2.53", "192.0.2.54.5354"])
+        service["ServerPort"] = 5353
+        let inventory = DNSInventory(store: [Self.key("a"): service], files: [("office.example", "nameserver 192.0.2.55\nport 53\n")])
+        #expect(inventory.overlaps([try Self.domain("office.example")]) == [
+            .init(name: "_msdcs.office.example", servers: ["192.0.2.53 port 5353", "192.0.2.54 port 5354"]),
+            .init(name: "office.example", servers: ["192.0.2.55"]),
+        ])
+        #expect(inventory.isComplete)
+        service["ServerPort"] = 0
+        let unread = DNSInventory(store: [Self.key("a"): service], files: [("office.example", "nameserver 192.0.2.55\nport none\n")])
+        #expect(!unread.isComplete)
+        #expect(unread.entries == [
+            .init(names: ["_msdcs.office.example"], servers: ["192.0.2.53 (port unknown)", "192.0.2.54 port 5354"]),
+            .init(names: ["office.example"], servers: ["192.0.2.55 (port unknown)"]),
+        ])
+    }
+
+    @Test("a letter that only becomes an ASCII one in lowercase makes no overlap")
+    func kelvinSign() throws {
+        let inventory = DNSInventory(store: [Self.key("a"): Self.service(["\u{212A}.office.example", "K.office.example"], ["192.0.2.53"])], files: [])
+        #expect(inventory.entries.map(\.names) == [["k.office.example"]])
+        #expect(!inventory.isComplete)
     }
 
     @Test("an entry without match names is the network's own and no finding")
@@ -51,7 +77,7 @@ struct DNSInventoryTests {
         let good = Self.service(["office.example"], ["192.0.2.53"])
         #expect(!DNSInventory(store: nil, files: []).isComplete)
         #expect(!DNSInventory(store: [:], files: [], isEveryFile: false).isComplete)
-        let bad: [Any] = ["text", ["SupplementalMatchDomains": 1], Self.service(["under_score.example"], []),
+        let bad: [Any] = ["text", ["SupplementalMatchDomains": 1], Self.service(["under score.example"], []), Self.service(["a..example"], []),
                           Self.service(["a.example"], ["not an address"]), Self.service(["a.example"], Array(repeating: "192.0.2.1", count: DNSInventory.maximumServersPerEntry + 1))]
         for value in bad {
             let inventory = DNSInventory(store: [Self.key("a"): value, Self.key("b"): good], files: [])
@@ -82,8 +108,8 @@ struct DNSInventoryTests {
         let text = "# nameserver 192.0.2.1\n nameserver 192.0.2.2\nnameserver\t192.0.2.53\ndomain lab.example\nsearch other.example\n"
         let inventory = DNSInventory(store: [:], files: [("anything", text), ("office.example", "nameserver 192.0.2.54")])
         #expect(inventory.entries == [
-            .init(domains: [try Self.domain("lab.example")], servers: ["192.0.2.53"]),
-            .init(domains: [try Self.domain("office.example")], servers: ["192.0.2.54"]),
+            .init(names: ["lab.example"], servers: ["192.0.2.53"]),
+            .init(names: ["office.example"], servers: ["192.0.2.54"]),
         ])
     }
 
@@ -91,7 +117,7 @@ struct DNSInventoryTests {
     func commentWithOtherBreaks() throws {
         let text = "# \u{85}nameserver 192.0.2.1\u{B}\u{C}nameserver 192.0.2.2\r\nnameserver 192.0.2.53\r\ndomain lab.example\r\n"
         let inventory = DNSInventory(store: [:], files: [("office.example", text)])
-        #expect(inventory.entries == [.init(domains: [try Self.domain("lab.example")], servers: ["192.0.2.53"])])
+        #expect(inventory.entries == [.init(names: ["lab.example"], servers: ["192.0.2.53"])])
         #expect(inventory.isComplete)
     }
 
