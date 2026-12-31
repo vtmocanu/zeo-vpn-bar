@@ -3,8 +3,8 @@
 - **Issue:** [#45](https://github.com/vtmocanu/zeo-vpn-bar/issues/45)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Medium
-- **Status:** In progress
-- **Depends on:** PRD #41 (the popover). Not startable until #41 is merged.
+- **Status:** In progress. M1 is on `main` (#121) and switched off, until a check on a real screen that includes Command-Tab and Mission Control. M2 is open.
+- **Depends on:** PRD #41 (the popover), merged.
 - **Design mock:** `prds/mockups/40-ux-redesign/popover-password.html`, `popover-signin.html` (static HTML; open in a browser, or start at `index.html`).
 
 Mock contract:
@@ -90,6 +90,8 @@ Blocked by: M1 (shares `PromptSession` and the clearing triggers).
 - **The main window keeps a half-typed answer across an app switch (user, 2026-12-29).** The window stays on screen, and emptying it would break copying a password in two steps, for example from a password manager. It is still emptied on submit, cancel, a replaced or ended prompt, screen lock and sleep. The popover is always emptied. Rejected: the same triggers on both surfaces, as this PRD first said.
 
 ## State of the work and next step
+
+**Now (2026-12-31):** M1 is merged (#121): compiled, tested, used by the popover and the main window, and switched off in the popover. Still to do for M1: the check on a real screen, which must include Command-Tab and Mission Control. Everything below this paragraph is the history of the work up to the merge and is kept for its reasons; where it says that code is not compiled, is used by no view, or waits for the first probe, that was true at the time only.
 
 Remove this section before the PR is merged. Written on 2026-12-29.
 

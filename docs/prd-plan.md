@@ -90,7 +90,7 @@ Product UX and resilience may begin once networking plus at least one production
 
 ### 4. Split routing and split DNS
 
-- **Status:** Split into two PRDs under umbrella [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6). Split-only versus full tunnel is decided: split routing is the default, and full tunnel plus VPN-wide DNS are optional per-profile settings in the second PRD.
+- **Status:** Split into two PRDs under umbrella [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6). Split-only versus full tunnel is decided: split routing is the default, and the second PRD adds one optional choice for the whole app, internet traffic through one VPN, and later all names through one VPN.
 - **Issues:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4) split routing and scoped DNS; [#5](https://github.com/vtmocanu/zeo-vpn-bar/issues/5) optional full-tunnel routing and VPN-wide DNS (blocked by #4)
 - **PRDs:** [prds/4-split-routing-and-scoped-dns.md](../prds/4-split-routing-and-scoped-dns.md), [prds/5-full-tunnel-and-vpn-wide-dns.md](../prds/5-full-tunnel-and-vpn-wide-dns.md)
 - **Dependencies:** Foundation M2 profile, M4 helper transport, M5 lease journal, and M6 runtime interfaces; its engine-to-network metadata and policy contract gates engine networking integration
