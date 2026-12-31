@@ -107,8 +107,9 @@ def main():
     # Without the list of processes the run is still ended, and the script says what it does not know.
     status, output, seconds = run("sleep 40", "blind")
     assert status == 1 and "It is not known" in output and "RESULT" not in output and seconds < 20, (output, seconds)
-    # A process that left the group keeps the output open after the run.
-    detached = f"{sys.executable} -I -c 'import os, time; os.setsid(); time.sleep(12)'"
+    # A process that left the group keeps the output open after the run. Its
+    # parent has ended, so it is not found and not ended, but nothing waits for it.
+    detached = f"{sys.executable} -I -c 'import os, time; os.setsid(); time.sleep(40)'"
     frozen(f"{detached} & exit 0", "real")
     # The test process has a group of its own, and must not outlive the run.
     with tempfile.TemporaryDirectory() as folder:

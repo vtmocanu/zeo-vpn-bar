@@ -45,7 +45,8 @@ env:
   XCODE_BUILD: 27B52
 
 jobs:
-  # Never fails the run: without an answer everything runs.
+  # Without an answer everything runs, also when this job itself fails. The job
+  # `gate` does not count that, but GitHub then marks the whole run as failed.
   already-tested:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
     runs-on: ubuntu-latest
