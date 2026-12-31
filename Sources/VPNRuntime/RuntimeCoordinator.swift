@@ -237,13 +237,12 @@ public actor RuntimeCoordinator {
         guard let adapter = adapters.adapter(for: checked.backend) else {
             throw RuntimeError.backendNotInstalled(checked.backend)
         }
-        guard await adapter.readiness(for: checked) == .ready else {
-            throw RuntimeError.profileIncomplete
-        }
-        // The check may have taken a while. The attempt uses the profile as it
-        // is now, and only when it is still the one that was checked.
+        let readiness = await adapter.readiness(for: checked)
+        // The check may have taken a while. Its answer, and the attempt, are
+        // only for the profile that was checked.
         let profile = try await liveProfile(profileID)
         guard profile.hasSameSettings(as: checked) else { throw RuntimeError.settingsChanged }
+        guard readiness == .ready else { throw RuntimeError.profileIncomplete }
         return try await runtime(for: profileID).connect(
             profile: profile, adapter: adapter, promptingFor: promptingFor, attemptID: attemptID,
             refusingOwedCleanup: refusingOwedCleanup, stillWanted: stillWanted
