@@ -218,12 +218,14 @@ final class LocalTLSServer {
 
     private let process = Process()
     private let output = Pipe()
+    private let ended = DispatchSemaphore(value: 0)
     let port: UInt16
 
     init(_ certificates: TestCertificates, _ name: String, kind: Kind = .new) throws {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         process.arguments = ["-I", "-c", Self.program, certificates.path(name + ".pem"), certificates.path(name + ".key"), kind.rawValue]
         (process.standardOutput, process.standardInput, process.standardError) = (output, FileHandle.nullDevice, FileHandle.nullDevice)
+        process.terminationHandler = { [ended] _ in ended.signal() }
         try process.run()
         guard let line = Self.line(output), let port = UInt16(line) else {
             process.terminate()
@@ -248,8 +250,10 @@ final class LocalTLSServer {
         }
     }
 
+    /// Not `waitUntilExit`: a test goes on after an `await`, maybe on another
+    /// thread than the one that started the server, and can then wait forever.
     deinit {
         process.terminate()
-        process.waitUntilExit()
+        _ = ended.wait(timeout: .now() + 10)
     }
 }
