@@ -116,7 +116,9 @@ actor OpenVPNProof {
         try await store.load()
 
         let servers = try JSONDecoder().decode(Servers.self, from: Data(contentsOf: folder.appending(path: "servers.json")))
-        let profiles = OpenVPNProfiles(profiles: store, credentials: credentials)
+        // The store's own, so that both use the same locks.
+        guard let presence = store.presence else { throw Refusal.other("this build has no OpenVPN profiles") }
+        let profiles = OpenVPNProfiles(profiles: store, credentials: credentials, presence: presence)
         openVPN = try await Self.add("client.ovpn", in: folder, to: profiles)
         silent = try await Self.add("silent.ovpn", in: folder, to: profiles)
         latest = openVPN
