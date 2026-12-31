@@ -11,6 +11,8 @@ enum CredentialSlotDisplay: Equatable, Sendable {
     case state(CredentialState)
     /// An OpenVPN entry of another user name or file.
     case savedForOtherSettings
+    /// See ``AppModel/unaskedSlots``. Nothing is known about what it fits.
+    case savedAndNotAskedFor
     case unreadable(UIMessage)
     case unknown
 
@@ -22,6 +24,7 @@ enum CredentialSlotDisplay: Equatable, Sendable {
         case .persistenceWarning(let status): return "Could not be saved. " + UIText.keychain(status: status)
         case .unreadable(let message): return message.text
         case .unknown: return "Checking…"
+        case .savedAndNotAskedFor: return "Saved in Keychain. This VPN does not ask for it now."
         case .savedForOtherSettings: return "Saved for another username or file of this VPN. It is not used."
         case .state(let state):
             switch state {
@@ -41,7 +44,7 @@ enum CredentialSlotDisplay: Equatable, Sendable {
     /// Whether Forget (or retrying it) is offered.
     var offersForget: Bool {
         switch self {
-        case .forgetFailed, .savedForOtherSettings, .state(.saved), .state(.savedForOtherServer), .state(.savedWithoutServer),
+        case .forgetFailed, .savedForOtherSettings, .savedAndNotAskedFor, .state(.saved), .state(.savedForOtherServer), .state(.savedWithoutServer),
              .state(.deletionPending):
             return true
         default: return false
@@ -51,7 +54,7 @@ enum CredentialSlotDisplay: Equatable, Sendable {
     /// The button's title: a Forget that failed is retried.
     var forgetTitle: String {
         switch self {
-        case .savedForOtherSettings, .state(.saved), .state(.savedForOtherServer), .state(.savedWithoutServer): return "Forget"
+        case .savedForOtherSettings, .savedAndNotAskedFor, .state(.saved), .state(.savedForOtherServer), .state(.savedWithoutServer): return "Forget"
         default: return "Retry Forget"
         }
     }
@@ -78,17 +81,20 @@ extension AppModel {
         let savable = (try? await coordinator.savableSlots(profileID: profileID)) ?? []
         guard let profile = profiles.first(where: { $0.id == profileID }) else { return }
         // The slots and what they are bound to come from the same answer.
-        var slots = signIn?.slots ?? []
-        let binding = signIn?.binding ?? CredentialBinding(profile: profile)
-        // An entry that is not asked for any more can still be forgotten.
+        let slots = signIn?.slots ?? []
+        var unasked: [CredentialSlotDescriptor] = []
         for slot in savable where !slots.contains(where: { $0.id == slot.id }) {
-            switch try? await credentialStore.currentState(profileID: profileID, slotID: slot.id, binding: binding) {
+            // Only whether there is one, so any binding will do.
+            switch try? await credentialStore.currentState(
+                profileID: profileID, slotID: slot.id, binding: signIn?.binding ?? CredentialBinding(profile: profile)) {
             case .absent?, nil: break
-            case .some: slots.append(slot)
+            case .some: unasked.append(slot)
             }
         }
         guard profiles.contains(where: { $0.id == profileID }) else { return }
         if credentialSlots[profileID] != slots { credentialSlots[profileID] = slots }
+        if unaskedSlots[profileID, default: []] != unasked { unaskedSlots[profileID] = unasked }
+        guard let binding = signIn?.binding else { return }
         for slot in slots {
             let key = CredentialKey(profileID: profileID, slotID: slot.id)
             do {
@@ -108,6 +114,7 @@ extension AppModel {
         let key = CredentialKey(profileID: profileID, slotID: slotID)
         if forgetting.contains(key) { return .forgetting }
         if let status = forgetFailures[key] { return .forgetFailed(status: status) }
+        if unaskedSlots[profileID]?.contains(where: { $0.id == slotID }) == true { return .savedAndNotAskedFor }
         if let attemptID = runtimeStates[profileID]?.attemptID,
            memoryOnly.contains(MemoryOnlyCredential(profileID: profileID, attemptID: attemptID, slotID: slotID)) {
             return .memoryOnly
@@ -126,7 +133,7 @@ extension AppModel {
     }
 
     func forgottenSlotsWithoutDescriptor(_ profileID: ProfileID) -> [CredentialSlotID] {
-        let declared = Set((credentialSlots[profileID] ?? []).map(\.id))
+        let declared = Set((credentialSlots[profileID, default: []] + unaskedSlots[profileID, default: []]).map(\.id))
         return forgetFailures.keys.filter { $0.profileID == profileID && !declared.contains($0.slotID) }
             .map(\.slotID).sorted { $0.rawValue < $1.rawValue }
     }
