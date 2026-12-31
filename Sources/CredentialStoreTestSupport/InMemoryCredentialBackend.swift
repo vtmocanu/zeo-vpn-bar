@@ -46,6 +46,7 @@ public final class InMemoryCredentialBackend: CredentialBackend, @unchecked Send
     /// How many more items ``add(_:secret:binding:)`` stores before every
     /// write and deletion fails, as if the app had ended there.
     private var addsBeforeTheEnd: Int?
+    private var beforeNextAdd: (@Sendable () -> Void)?
     /// When set, ``delete(_:)`` and ``deleteAll(forProfile:)`` throw
     /// ``CredentialStore/CredentialStoreError/keychainFailure(status:)`` with this status.
     private var deleteFailure: Int32?
@@ -83,6 +84,10 @@ public final class InMemoryCredentialBackend: CredentialBackend, @unchecked Send
     }
 
     public func add(_ key: CredentialItemKey, secret: borrowing SecretBytes, binding: CredentialBinding) throws {
+        lock.withLock { () -> (@Sendable () -> Void)? in
+            defer { beforeNextAdd = nil }
+            return beforeNextAdd
+        }?()
         lock.lock()
         defer { lock.unlock() }
         log.append(.add(account: key.account))
@@ -145,6 +150,13 @@ public final class InMemoryCredentialBackend: CredentialBackend, @unchecked Send
         lock.lock()
         defer { lock.unlock() }
         writeFailure = status
+    }
+
+    /// Runs once, before the next item is added, while other calls go on.
+    public func setBeforeNextAdd(_ body: @escaping @Sendable () -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        beforeNextAdd = body
     }
 
     /// Nil takes the limit away; failures that it set stay.

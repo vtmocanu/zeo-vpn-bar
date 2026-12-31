@@ -309,14 +309,16 @@ struct OptionReader {
     }
 
     private mutating func addRoute(_ prefix: IPPrefix, gateway: String?) throws(OpenVPNRefusal.Reason) {
-        // As in the runner: a route to most of the internet is the wish for all
-        // traffic, and the helper takes none that wide.
-        guard prefix.length >= (prefix.address.family == .ipv4 ? 8 : 16) else { return note(.notApplied("route")) }
         let isExcluded: Bool
         switch gateway {
         case nil, "default", "vpn_gateway": isExcluded = false
         case "net_gateway": isExcluded = true
         default: throw .unsupportedValue
+        }
+        // As in the runner: a route to most of the internet is the wish for all
+        // traffic, and the helper takes none that wide.
+        guard prefix.length >= (prefix.address.family == .ipv4 ? 8 : 16) else {
+            return note(.notApplied(isExcluded ? "net_gateway" : "route"))
         }
         let known = isExcluded ? draft.excludedRoutes : draft.routes
         guard !known.contains(prefix) else { return }
@@ -463,7 +465,9 @@ struct OptionReader {
             draft.cipher = fallbackCipher
             draft.cbc = !fallbackCipher.isCBC ? .never : newer != nil || list.isEmpty ? .fallback : .required
         } else if let newer {
-            draft.cipher = newer
+            // Clients that negotiate still use an old `cipher` with a server
+            // that does not.
+            if let cipher, cipher.isCBC { (draft.cipher, draft.cbc) = (cipher, .fallback) } else { draft.cipher = newer }
         } else if let old = list.first {
             draft.cipher = old
             draft.cbc = .required
