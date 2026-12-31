@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "ZeoVPNPrivilegedGatewayFixture",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v15)],
     products: [.executable(name: "ZeoVPNPrivilegedGatewayFixture", targets: ["ZeoVPNPrivilegedGatewayFixture"])],
     dependencies: [
         .package(name: "ZeoVPNBar", path: "../.."),

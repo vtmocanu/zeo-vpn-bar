@@ -254,7 +254,7 @@ struct PopoverRenderTests {
         let cards = VStack(alignment: .leading, spacing: 12) {
             ForEach(states, id: \.0) { _, details, status in
                 CertificateCardText(display: CertificateCardDisplay(
-                    status: status, details: details, canReadDetails: true, now: now, calendar: calendar))
+                    status: status, details: details, now: now, calendar: calendar))
                     .padding(14).frame(width: 480, alignment: .leading).editorCard()
             }
         }.padding(16)

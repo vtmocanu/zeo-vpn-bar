@@ -36,7 +36,7 @@ write_log() {
                     adhoc) flags+=' -DZEOVPN_ADHOC_RUNNER' ;;
                 esac
             fi
-            printf 'builtin-SwiftDriver -- /compiler/swiftc -module-name %s %s -target %s-apple-macos14.0 -O\n' \
+            printf 'builtin-SwiftDriver -- /compiler/swiftc -module-name %s %s -target %s-apple-macos15.0 -O\n' \
                 "$module" "$flags" "$arch" >>"$temp_dir/build.log"
         done
     done

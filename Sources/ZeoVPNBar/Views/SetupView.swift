@@ -143,8 +143,5 @@ struct SetupChoiceButton: View {
         .accessibilityValue(Text(verbatim: text))
     }
 
-    private var text: String {
-        if #available(macOS 15, *) { return choice.text(importsCertificates: true, importsOpenVPN: importsOpenVPN) }
-        return choice.text(importsCertificates: false, importsOpenVPN: importsOpenVPN)
-    }
+    private var text: String { choice.text(importsOpenVPN: importsOpenVPN) }
 }

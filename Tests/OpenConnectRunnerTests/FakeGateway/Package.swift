@@ -6,7 +6,7 @@ let root = "\(Context.packageDirectory)/../../.."
 
 let package = Package(
     name: "FakeGateway",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v15)],
     products: [
         .library(name: "OpenConnectRunnerTestSupport", targets: ["OpenConnectRunnerTestSupport"]),
         .library(name: "LiveFixtureGateway", targets: ["LiveFixtureGateway"]),

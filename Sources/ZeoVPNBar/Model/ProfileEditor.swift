@@ -434,7 +434,7 @@ final class ProfileEditor {
 
     var certificateCard: CertificateCardDisplay {
         CertificateCardDisplay(
-            status: certificateStatus, details: draftDetails, canReadDetails: Self.canReadDetails,
+            status: certificateStatus, details: draftDetails,
             now: model.certificateNow, calendar: model.certificateCalendar()
         )
     }
@@ -442,11 +442,6 @@ final class ProfileEditor {
     private var draftDetails: CertificateCardDisplay.Details? {
         guard let identity = draft.openConnect?.clientIdentityID else { return nil }
         return detailsRead[identity] ?? model.certificateDetails[identity].map { .known($0) } ?? .missing
-    }
-
-    private static var canReadDetails: Bool {
-        if #available(macOS 15, *) { return true }
-        return false
     }
 
     /// Whether the passphrase entry of Show details is open.

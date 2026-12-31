@@ -24,7 +24,7 @@ notices="$root/ThirdParty/openvpn/notices"
 cache_root="$HOME/Library/Caches/zeo-vpn-bar/openvpn"
 sources="$cache_root/sources"
 link="$root/.deps/openvpn/active"
-deployment_target='14.0'
+deployment_target='15.0'
 architectures=(arm64 x86_64)
 # In link order.
 stack_libraries=(openvpn3client ssl crypto lz4)

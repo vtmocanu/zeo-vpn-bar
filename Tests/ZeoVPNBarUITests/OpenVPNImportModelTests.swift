@@ -123,7 +123,6 @@ struct OpenVPNImportModelTests {
 
     /// Unpacks in the test's own process, which the app never does.
     private struct UnpackingValidator: ClientIdentityValidating {
-        let isAvailable = true
         func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> ClientIdentityDetails? { nil }
         func unpack(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws -> SecretBytes {
             SecretBytes(copying: Array(try PKCS12Unpacking.unpack(contents, passphrase: passphrase)))

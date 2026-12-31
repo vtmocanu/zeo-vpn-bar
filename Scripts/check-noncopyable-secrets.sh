@@ -470,7 +470,7 @@ done
 # them, since the queries read every module together.
 mkdir -p "$temp_dir/graphs" "$temp_dir/extracted"
 sdk="$(xcrun --show-sdk-path)"
-target="$(uname -m)-apple-macosx14.0"
+target="$(uname -m)-apple-macosx15.0"
 graph_job() {
     local module="${production_modules[$1]}" status=0
     mkdir "$temp_dir/extracted/$module"

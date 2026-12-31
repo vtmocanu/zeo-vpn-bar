@@ -1,6 +1,6 @@
 # Zeo VPN Bar
 
-A native macOS menu bar app for managing multiple concurrent VPN connections. OpenConnect works today; OpenVPN is planned.
+A native macOS menu bar app for managing multiple concurrent VPN connections. OpenConnect works today; OpenVPN is planned. Zeo needs macOS 15 Sequoia or newer.
 
 [![test](https://github.com/vtmocanu/zeo-vpn-bar/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/vtmocanu/zeo-vpn-bar/actions/workflows/test.yml)
 [![release](https://img.shields.io/github/v/release/vtmocanu/zeo-vpn-bar)](https://github.com/vtmocanu/zeo-vpn-bar/releases)

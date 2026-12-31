@@ -44,7 +44,7 @@ Acceptance examples:
 ## Modules and seams
 
 - **`ClientIdentityDetails` (new, in `ProfileStore`).** The certificate's display name and expiry date. The PKCS#12 validation, which already opens the file in memory during import, returns them instead of nothing.
-  - Read from the leaf certificate of the identity (`SecIdentityCopyCertificate`): its subject summary, and its expiry through `SecCertificateCopyNotValidAfterDate`. Both the import and `Show details` need macOS 15, as import does today.
+  - Read from the leaf certificate of the identity (`SecIdentityCopyCertificate`): its subject summary, and its expiry through `SecCertificateCopyNotValidAfterDate`.
   - Only returned entries that hold an identity are counted, not the certificates of a chain. More than one identity gives no details, because the app cannot say which one the engine will use. With exactly one, the details are those of the identity the system reports; the app does not claim to prove that the engine presents the same certificate.
   - A missing name or date is reported as missing, never guessed. With a date and no name, the card shows "Client certificate" and the date. With a name and no date, it shows the name and "Expiry date not available", and nothing warns. After a successful validation that yields no details, the card says that this file's details cannot be read, and `Show details` is not offered again for that attempt.
   - None of this makes an import fail that succeeds today.
