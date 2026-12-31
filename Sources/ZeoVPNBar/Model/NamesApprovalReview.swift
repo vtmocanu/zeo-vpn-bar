@@ -75,6 +75,9 @@ final class NamesApprovalReview: Identifiable {
         case .noPassword: phase = .asking(proposal, .noPassword); return
         case .unavailable: phase = .asking(proposal, .noDialog); return
         }
+        // What a yes would do can change while the dialog is open.
+        guard let latest = await read() else { return }
+        guard latest == proposal, attempt == shownAttempt, isShown(proposal, instead: shown) else { return settle(latest, insteadOf: shown) }
         phase = .sending(proposal)
         switch await service.approve(proposal, for: profileID, attempt: attempt, through: model.coordinator) {
         case .approved:
@@ -172,7 +175,7 @@ enum NamesApprovalText {
     static let reconnect = "Reconnect this VPN to use the names."
     static let cleaningUp = "The approval is gone. The helper has not confirmed yet that the names are gone too."
     static let takeBackFailed = "The helper did not confirm that the approval is gone."
-    static let takeBackMeaning = "This VPN's names stop working, also while it is connected. The VPN itself stays connected. To use the names again, reconnect this VPN and approve them again."
+    static let takeBackMeaning = "This VPN's names stop working, also while it is connected. The VPN itself stays connected. To use the names again, approve them again and reconnect this VPN."
     static let nothingWaits = "This VPN does not ask for an approval now. Connect it, or close this window if its names already work."
     static let ended = "Nothing was approved, because this VPN does not ask for it any more. If it was disconnected, connect it and choose Review… again."
     static let unavailable = "The helper did not answer, so nothing was approved. Try again."

@@ -195,6 +195,19 @@ extension AppModel {
         return EndedRouteDisplay.cleanupWarning(ended)
     }
 
+    /// Whether names of the current connection do not work because they wait
+    /// for the user's yes. From the helper's report alone, so it holds before
+    /// any page was opened.
+    func namesWait(for profileID: ProfileID) -> Bool {
+        guard let state = runtimeStates[profileID], state.isConnected,
+              let report = ProfileStatusDisplay.current(connectionDetails[profileID], for: state)?.network, report.dnsProposal != nil else { return false }
+        return switch report.dnsHold {
+        case .notApproved, .approvalExpired, .approvalChanged: true
+        // Some of them work, or all: an earlier approval can still cover them.
+        default: report.dnsSkippedDomains.contains { $0.reason == .notApproved }
+        }
+    }
+
     /// The ranges of the profile's current connection that a local network has,
     /// since the connect or later, and those that are not back in the VPN yet.
     func localRanges(of profileID: ProfileID) -> Set<IPPrefix> {
@@ -208,6 +221,7 @@ import VPNCore
 
 extension AppModel {
     func popoverWarning(for profileID: ProfileID) -> String? { nil }
+    func namesWait(for profileID: ProfileID) -> Bool { false }
     func localRanges(of profileID: ProfileID) -> Set<IPPrefix> { [] }
 }
 #endif

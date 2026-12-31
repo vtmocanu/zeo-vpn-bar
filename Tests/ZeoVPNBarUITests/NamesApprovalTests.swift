@@ -134,7 +134,7 @@ struct NamesApprovalTests {
         #expect(wider.names.missing(in: try Self.proposal(added: ["example.com"]).names).isEmpty)
         #expect(try Self.proposal(added: ["notexample.com"]).names.missing(in: try Self.proposal(added: ["example.com"]).names).count == 1)
         // Once the profile has them, nothing ends.
-        let whole = try Self.proposal("b", added: ["dev.example.com"], inUse: true)
+        let whole = try Self.proposal("b", added: ["dev.example.com", "lab.example.com"], inUse: true)
         await b.helper.set { $0.proposal = whole }
         await b.review.approve()
         #expect(b.review.phase == .asking(whole, .changed) && b.review.ending.isEmpty)
@@ -168,16 +168,43 @@ struct NamesApprovalTests {
         #expect(await b.helper.approvals.isEmpty)
     }
 
-    @Test("a change that the helper finds after the dialog is asked again, never approved by itself")
+    @Test("an approval in place that changes during the dialog is shown first, and nothing is sent")
+    func endingChangesDuring() async throws {
+        let b = try await Self.bench(try Self.proposal(added: [], inUse: true))
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        await b.review.start()
+        #expect(b.review.ending.isEmpty)
+        let wider = KeptNamesApproval(names: try Self.proposal(added: ["lab.example.com"]).names, term: .until(Date(timeIntervalSince1970: 1_799_300_000)))
+        b.owner.whileOpen = { await b.helper.set { $0.record = wider } }
+        await b.review.approve()
+        #expect(b.review.ending.map(\.rawValue) == ["lab.example.com"])
+        #expect(b.review.phase == .asking(try Self.proposal(added: [], inUse: true), .changed))
+        #expect(await b.helper.approvals.isEmpty)
+    }
+
+    @Test("a yes that the helper refuses as out of date is asked again")
+    func refused() async throws {
+        let shown = try Self.proposal()
+        let b = try await Self.bench(shown)
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        await b.review.start()
+        await b.helper.set { $0.answer = .notCurrent }
+        await b.review.approve()
+        #expect(b.review.phase == .asking(shown, .renewed))
+        #expect(await b.helper.approvals == [shown])
+        #expect(b.model.namesApprovals[b.profile.id]?.kept == nil)
+    }
+
+    @Test("a change during the dialog is asked again, never approved by itself")
     func changedDuring() async throws {
         let first = try Self.proposal("a"), newer = try Self.proposal("b", added: [])
         let b = try await Self.bench(first)
         defer { try? FileManager.default.removeItem(at: b.base) }
         await b.review.start()
-        b.owner.whileOpen = { await b.helper.set { $0.proposal = newer; $0.answer = .notCurrent } }
+        b.owner.whileOpen = { await b.helper.set { $0.proposal = newer } }
         await b.review.approve()
         #expect(b.review.phase == .asking(newer, .changed))
-        #expect(await b.helper.approvals == [first])
+        #expect(await b.helper.approvals.isEmpty)
         #expect(b.model.namesApprovals[b.profile.id]?.kept == nil)
     }
 
@@ -210,7 +237,7 @@ struct NamesApprovalTests {
         let b = try await Self.bench(try Self.proposal())
         defer { try? FileManager.default.removeItem(at: b.base) }
         await b.review.start()
-        b.owner.whileOpen = { await b.helper.set { $0.proposal = nil; $0.answer = .notCurrent } }
+        b.owner.whileOpen = { await b.helper.set { $0.proposal = nil } }
         await b.review.approve()
         #expect(b.review.phase == .ended)
     }
@@ -236,7 +263,7 @@ struct NamesApprovalTests {
         defer { try? FileManager.default.removeItem(at: b.base) }
         await b.review.start()
         let fresh = try Self.proposal("b")
-        b.owner.whileOpen = { await b.helper.set { $0.proposal = fresh; $0.answer = .notCurrent } }
+        b.owner.whileOpen = { await b.helper.set { $0.proposal = fresh } }
         await b.review.approve()
         #expect(b.review.phase == .asking(fresh, .renewed))
     }
@@ -457,6 +484,39 @@ struct NamesApprovalTests {
         await model.takeBackNamesApproval(b.profile.id)
         #expect(model.namesApprovals[b.profile.id]?.takeBackProblem == .failed)
     }
+
+    #if ZEOVPN_ROUTE_SLICE
+    @Test("the popover says that names wait, from the helper's report alone")
+    func popover() async throws {
+        let b = try await Self.bench(nil)
+        defer { try? FileManager.default.removeItem(at: b.base) }
+        let attempt = AttemptID(), digest = try Self.proposal().token
+        let name = try #require(DNSDomain(rawValue: "dev.example.com"))
+        let plan = try EngineNetworkReport.DNSPlan(servers: [try #require(IPAddressLiteral(rawValue: "192.0.2.53"))], matchDomainCount: 1, skippedServers: [])
+        func waits(_ dns: EngineNetworkReport.DNSState?, _ hold: EngineNetworkReport.DNSHold? = nil, proposal: DNSProposalDigest?,
+                   skipped: [EngineNetworkReport.SkippedDNSDomain] = [], state: ProfileRuntimeState? = nil) throws -> Bool {
+            var details = RuntimeConnectionDetails(attemptID: attempt)
+            details.network = try EngineNetworkReport(
+                installedRouteCount: 1, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0, skipped: [],
+                skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: skipped.count, failure: nil, dns: dns, dnsPlan: dns == .configured ? plan : nil,
+                dnsSkippedDomains: skipped, dnsHold: hold, dnsProposal: proposal)
+            b.model.connectionDetails[b.profile.id] = details
+            b.model.runtimeStates[b.profile.id] = state ?? .connected(attempt)
+            return try #require(b.model.popoverRows.first).namesWait
+        }
+        for hold in [EngineNetworkReport.DNSHold.notApproved, .approvalChanged, .approvalExpired] {
+            #expect(try waits(.publicationHeld, hold, proposal: digest))
+            // Nothing that the user could approve, or nothing connected.
+            #expect(try !waits(.publicationHeld, hold, proposal: nil))
+            #expect(try !waits(.publicationHeld, hold, proposal: digest, state: .disconnected))
+        }
+        #expect(try !waits(.publicationHeld, .namesHeld, proposal: digest))
+        // An earlier approval still covers all of them, or only some.
+        #expect(try !waits(.configured, proposal: digest))
+        #expect(try waits(.configured, proposal: digest, skipped: [.init(domain: name, reason: .notApproved)]))
+        #expect(b.model.namesApprovals.isEmpty)
+    }
+    #endif
 
     @Test("the page tells an earlier approval, a change and a first question apart")
     func texts() throws {
