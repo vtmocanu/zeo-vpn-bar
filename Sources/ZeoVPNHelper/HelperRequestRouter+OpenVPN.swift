@@ -115,7 +115,6 @@ extension HelperRequestRouter {
 
     /// The worker's last step. The engine owns `end` only when it is admitted.
     private func finishOpenVPNStart(_ id: UInt64, _ end: RunnerChannelEnd?, supervisor: EngineSupervisor) {
-        supervisor.releaseChannelCheck()
         let (answer, reply, admitted): (Data?, ChannelReply?, Bool) = lock.withLock {
             guard let pending = pendingOpenVPNStart, pending.id == id else { return (nil, nil, false) }
             pendingOpenVPNStart = nil
@@ -134,6 +133,8 @@ extension HelperRequestRouter {
             }
         }
         if !admitted { end?.close() }
+        // Not before: the next start takes the place of the pending one.
+        supervisor.releaseChannelCheck()
         reply?(answer, nil)
     }
 
@@ -144,6 +145,8 @@ extension HelperRequestRouter {
         guard let pending = pendingOpenVPNStart, let engineSupervisor else { return }
         pendingOpenVPNStart = nil
         let answer = failure(pending.frame, operation: .engineStartOpenVPN, version: negotiatedVersion, code: code)
-        engineSupervisor.environment.scheduler.run { pending.reply(answer, nil) }
+        // Only the reply: the pending start owns the lease capability.
+        let reply = pending.reply
+        engineSupervisor.environment.scheduler.run { reply(answer, nil) }
     }
 }

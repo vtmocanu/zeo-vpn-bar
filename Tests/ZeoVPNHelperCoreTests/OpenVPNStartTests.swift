@@ -95,7 +95,26 @@ private final class LimitScheduler: EngineScheduler, @unchecked Sendable {
         for work in due { work() }
     }
 
-    func run(_ work: @escaping @Sendable () -> Void) { TestScheduler().run(work) }
+    private var held: [@Sendable () -> Void]?
+
+    /// Keeps back all new work until `letGo`.
+    func hold() { lock.withLock { held = [] } }
+
+    func letGo() {
+        let work = lock.withLock {
+            defer { held = nil }
+            return held ?? []
+        }
+        for item in work { run(item) }
+    }
+
+    func run(_ work: @escaping @Sendable () -> Void) {
+        let isHeld = lock.withLock {
+            held?.append(work)
+            return held != nil
+        }
+        if !isHeld { TestScheduler().run(work) }
+    }
 
     func run(after delay: Duration, _ work: @escaping @Sendable () -> Void) {
         guard [PendingOpenVPNStart.limit, startLimit].contains(delay) else { return TestScheduler().run(after: delay, work) }
@@ -389,6 +408,28 @@ struct OpenVPNStartTests {
         #expect(taken.number != nil)
     }
 
+    /// Between the end of a check and the answer to its start.
+    @Test
+    func thePlaceIsTakenUntilTheStartIsDecided() async throws {
+        let gate = Gate()
+        let fixture = try StartFixture(before: { gate.wait() })
+        let ends = try Ends(), good = try Ends()
+        let answers = try fixture.start(ends)
+        #expect(await eventually { gate.hasWaiter })
+        let other = try StartFixture.connection(fixture.engines)
+        let early = Answers()
+        try fixture.router.lock.withLock {
+            gate.release()
+            // The worker comes back from the check and waits for this lock.
+            Thread.sleep(forTimeInterval: 0.2)
+            other.handle(try startFrame(fixture.lease, attempt(2)), channel: good.runner) { early.add($0, $1) }
+        }
+        #expect(early.count == 1 && early.code == .conflict)
+        #expect(await eventually { answers.count == 1 })
+        #expect(answers.number != nil)
+        withExtendedLifetime(ends) {}
+    }
+
     @Test
     func theRequestIsGoneOnceItsStartIsCancelled() async throws {
         let gate = Gate()
@@ -398,10 +439,13 @@ struct OpenVPNStartTests {
         #expect(await eventually { gate.hasWaiter })
         weak var request = fixture.router.lock.withLock { fixture.router.pendingOpenVPNStart?.request }
         #expect(request != nil)
+        fixture.scheduler.hold()
         fixture.scheduler.passLimits()
+        // The worker still hangs and the answer is still on its way. Neither
+        // has a reference to it.
+        #expect(request == nil && !ends.isOver && answers.count == 0)
+        fixture.scheduler.letGo()
         #expect(await eventually { answers.count == 1 })
-        // The worker still hangs and has no reference to it.
-        #expect(request == nil && !ends.isOver)
         gate.release()
         #expect(await eventually { ends.isOver })
     }
@@ -581,6 +625,22 @@ struct OpenVPNAttemptTests {
     }
 
     #if ZEOVPN_ROUTE_SLICE
+    /// The routes may take 10 seconds.
+    @Test("the time runs out while the routes are applied: the first limit names the reason", arguments: [55, 45])
+    func theLimitDuringTheRoutes(seconds: Int) async throws {
+        let isOn = Locked(false)
+        let fixture = try StartFixture(configure: { environment, clock in
+            environment.routePublicationProbe = { if isOn.value { clock.advance(by: .seconds(15)) } }
+        })
+        let (runner, _) = try await fixture.startedRunner(Ends())
+        fixture.clock.advance(by: .seconds(seconds))
+        isOn.set(true)
+        runner.push(.tlsConnected)
+        runner.push(.up(try metadata()))
+        #expect(await eventually { fixture.status()?.engineState == .exited })
+        #expect(fixture.status()?.exitReason == (seconds == 55 ? .gatewayUnreachable : .networkApplyFailed))
+    }
+
     @Test("an attempt whose interface is gone or another one ends, also without a route of its own", arguments: [false, true])
     func theInterface(isReplaced: Bool) async throws {
         let fixture = try StartFixture(configure: { environment, _ in environment.routeCheckInterval = .milliseconds(50) })

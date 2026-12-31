@@ -940,10 +940,13 @@ final class EngineSupervisor: @unchecked Sendable {
                 if engine.routeSlice {
                     engine.recordNetworkMetadata(metadata)
                     var deadline = environment.now().advanced(by: environment.networkApplyTimeout)
+                    // Which of the two ended the attempt, the user is told.
+                    let startLimitIsFirst = engine.openVPN.map { $0.deadline <= deadline } ?? false
                     if let openVPN = engine.openVPN { deadline = min(deadline, openVPN.deadline) }
                     // Up (published inside the section) or failed with the
                     // failure recorded; a failure ends the attempt through teardown.
                     guard applyRoutes(engine, metadata: metadata, interface: interface, deadline: deadline, ledger: ledger) else {
+                        if startLimitIsFirst, engine.networkFacts.failure == .deadline { endAfterStartLimit(engine) }
                         end(engine, .networkApplyFailed)
                         return
                     }
