@@ -1017,6 +1017,15 @@ struct RouteSliceScopedDNSTests {
         #expect(rig.status(lease)?.network?.dnsChangedSinceConnect == false && rig.store.keys.count == 1)
     }
 
+    @Test("an approval of the gateway's names and the user's does not cover the user's alone: they wait for a new one")
+    func gatewayNamesOffNeedsApproval() async throws {
+        let rig = try DNSFixture()
+        try rig.grant(own: ["extra.test"])
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed, names: ["extra.test"], usesNames: false)
+        #expect(rig.status(lease)?.engineState == .up && rig.status(lease)?.network?.dns == .publicationHeld)
+        #expect(rig.status(lease)?.network?.dnsHold == .approvalChanged && rig.store.keys.isEmpty)
+    }
+
     @Test("without the gateway's names and with none of the user's there is no DNS and no question")
     func noNameLeft() async throws {
         let rig = try DNSFixture()
