@@ -51,6 +51,8 @@ struct AppDependencies: Sendable {
     var ownerConfirmation: any OwnerConfirmation = NoOwnerConfirmation()
     /// Whether the Mac has a network. Injected graphs default to yes.
     var isOnline: @MainActor @Sendable () -> Bool = { true }
+    /// Another number after every loss of the network; nil without one.
+    var networkPeriod: @MainActor @Sendable () -> UInt64? = { 0 }
 }
 
 /// Builds the production dependency graph. Construction performs no I/O; the
@@ -63,6 +65,7 @@ enum AppComposition {
         dependencies.ownerConfirmation = SystemOwnerConfirmation()
         let network = NetworkPresence()
         dependencies.isOnline = { network.isPresent }
+        dependencies.networkPeriod = { network.period }
         #if ZEOVPN_LIVE_XPC
         dependencies.loginItem = SystemLoginItem()
         #endif

@@ -50,6 +50,8 @@ identity; it does not read a new password from Keychain.
 
 Text typed into a sign-in belongs to one prompt: the profile, the attempt and, for a server's question, that question. It is never sent to another one. If the window and the popover show the same prompt, only one submission at a time is accepted.
 
+Signing in from the popover is built but switched off for now: Enter and Answer open the main window. The popover column says what applies once it is on.
+
 | What happens | Popover | Main window |
 |---|---|---|
 | A submission starts | All fields are emptied | What was submitted is emptied |

@@ -26,8 +26,10 @@ struct RouteCardsDisplay: Equatable, Sendable {
     let names: Card
 
     /// While the attempt is up. `shared` are the addresses that other
-    /// connected VPNs have routes for too.
-    init(_ report: EngineNetworkReport, metadata: EngineNetworkMetadata?, shared: [SharedAddressesDisplay], profileNames: [ProfileID: String]) {
+    /// connected VPNs have routes for too, `largeShare` what the page says
+    /// about a VPN that takes much of all public addresses.
+    init(_ report: EngineNetworkReport, metadata: EngineNetworkMetadata?, shared: [SharedAddressesDisplay], largeShare: String? = nil,
+         profileNames: [ProfileID: String]) {
         let texts = RouteReportDisplay(report, ended: false, profileNames: profileNames)
         let overflow = metadata?.overflow ?? []
         func received(_ title: String, _ lines: [String], always: Bool = false, isCut: Bool = false, isUsed: Bool = true) -> Part? {
@@ -46,6 +48,7 @@ struct RouteCardsDisplay: Equatable, Sendable {
                 received("Excluded by the gateway", (metadata.ipv4SplitExclude + metadata.ipv6SplitExclude).map(\.rawValue)),
             ]
         }
+        routes.state = largeShare
         routes.parts = asked.compactMap(\.self) + routes.parts + shared.map { Part(title: $0.title, lines: $0.lines, notes: $0.notes) }
         routes.notes = (overflow.contains(.routePrefixes) ? ["The gateway sent more ranges than the app keeps."] : []) + ["The number can differ from the list: one range can need several routes, routes to the VPN's DNS servers count too, and a range that was left out adds none."]
             + routes.notes + ["The helper removes what it installed when the connection ends."]

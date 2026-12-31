@@ -4,13 +4,12 @@ import VPNRuntime
 /// Sign-in in the popover. Each function gets the key that the pressed button
 /// was shown with; a press from before the fields were emptied does nothing.
 extension AppModel {
-    /// The password prompt the popover may show for a profile. None while the
+    /// The prompt the popover may show for a profile. None while the
     /// profiles cannot be read, also if the last read failed and the earlier
-    /// list is still shown: Enter then opens the main window.
+    /// list is still shown: Enter and Answer then open the main window.
     func popoverPromptIdentity(_ profileID: ProfileID) -> PromptIdentity? {
-        guard storeStatus == .ready, catalogIsCurrent, profiles.contains(where: { $0.id == profileID }),
-              let identity = promptIdentity(profileID), case .credentials = identity else { return nil }
-        return identity
+        guard storeStatus == .ready, catalogIsCurrent, profiles.contains(where: { $0.id == profileID }) else { return nil }
+        return promptIdentity(profileID)
     }
 
     /// What to say above each field, for the slots that have something to say.
@@ -24,7 +23,7 @@ extension AppModel {
         return promptedSlots(profileID, of: attemptID).contains { context.reasons[$0.id] == .savedForOtherServer }
     }
 
-    /// Shows a profile's password prompt in the popover. False when that is not
+    /// Shows a profile's prompt in the popover. False when that is not
     /// offered or nothing is asked for; the main window is the place then.
     func openPopoverPrompt(_ profileID: ProfileID, in session: PromptSession) -> Bool {
         guard offersPopoverSignIn(in: session), let identity = popoverPromptIdentity(profileID) else { return false }
@@ -34,10 +33,12 @@ extension AppModel {
     }
 
     /// Closes the popover's prompt when its attempt no longer asks for it, the
-    /// profiles can no longer be read, or sign-in is no longer offered there.
+    /// profiles can no longer be read, or sign-in is no longer offered there. A
+    /// new prompt of the same attempt takes its place, with empty fields.
     func followPopoverPrompt(_ session: PromptSession) {
-        guard case .credentials(let profileID, _)? = session.identity else { return }
-        if !offersPopoverSignIn(in: session) || popoverPromptIdentity(profileID) != session.identity { session.show(nil) }
+        guard let shown = session.identity else { return }
+        let next = offersPopoverSignIn(in: session) ? popoverPromptIdentity(shown.profileID) : nil
+        session.show(next?.attemptID == shown.attemptID ? next : nil)
     }
 
     /// Submits every field of the prompt in one go; all of them must be filled.
@@ -49,7 +50,8 @@ extension AppModel {
         from key: PromptSession.Key,
         in session: PromptSession
     ) -> Task<Void, Never>? {
-        guard session.accepts(key), case .credentials(let profileID, let attemptID) = key.identity else {
+        guard case .credentials(let profileID, let attemptID) = key.identity else { return nil }
+        guard session.accepts(key) else {
             // Only for its notice.
             _ = session.begin(key)
             return nil

@@ -98,7 +98,7 @@ final class ProfileEditor {
     /// these IDs. The store's unsavedImports protects them until restart,
     /// when the on-disk catalog and startup sweep decide their ownership.
     @ObservationIgnored private var uncertainImports: Set<ClientIdentityID> = []
-    @ObservationIgnored private let model: AppModel
+    @ObservationIgnored let model: AppModel
     /// What the fields held when the editor opened or last saved the profile.
     private var baseline: Fields?
     /// Names this editor's server list in a drag, so a row dragged from
@@ -148,6 +148,12 @@ final class ProfileEditor {
     func mayWrite(_ id: ProfileID) -> Bool {
         guard !discarded || saving else { return false }
         return mode == .edit(id) || mode == .create && saving
+    }
+
+    /// The saved profile; nil until a new one was saved.
+    var profileID: ProfileID? {
+        if case .edit(let id) = mode { return id }
+        return nil
     }
 
     private struct Fields: Equatable {
@@ -287,8 +293,8 @@ final class ProfileEditor {
               || !savedAddedRoutes.isEmpty || !draft.addedRoutes.isEmpty
               || !savedAddedNames.isEmpty || !draft.addedNames.isEmpty || !savedServers.isEmpty || !draft.dnsServers.isEmpty
               || (savedGatewaySwitches + gatewaySwitches).contains(false)
-        else { return [.general, .signInAndTrust] }
-        return [.general, .signInAndTrust, .routes]
+        else { return [.general, .signInAndTrust, .checks] }
+        return [.general, .signInAndTrust, .routes, .checks]
     }
 
     private var gatewaySwitches: [Bool] { [draft.usesGatewayRoutes, draft.usesGatewayNames] }

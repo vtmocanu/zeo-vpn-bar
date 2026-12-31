@@ -12,8 +12,8 @@ extension AppModel {
     }
 
     /// The popover takes sign-in text only if it can be emptied before sleep and
-    /// whenever the window that shows `session` closes. Otherwise Enter opens the main window, as
-    /// Answer always does.
+    /// whenever the window that shows `session` closes. Otherwise Enter and
+    /// Answer open the main window.
     func offersPopoverSignIn(in session: PromptSession) -> Bool {
         popoverSignInIsProven && sleepIsReported && session.closingIsWatched
     }

@@ -15,6 +15,7 @@ struct PopoverView: View {
     private let probe: PopoverSignInProbe?
     /// Why the line about shared addresses could not be turned off.
     @State private var sameAddressesFailure: String?
+    @State private var largeShareFailures: [ProfileID: String] = [:]
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
 
@@ -43,7 +44,7 @@ struct PopoverView: View {
         // with a Group (seen on a real screen, not in a hosted view). A reader
         // that goes away counts as losing the window.
         VStack(spacing: 0) {
-            if let prompt { signIn(prompt) } else { list }
+            if let prompt { signIn(prompt) } else if let question { answer(question) } else { list }
         }
         .background(PopoverWindowReader(watcher: watcher))
         .onChange(of: isCurrent) { model.followPopoverPrompt(session) }
@@ -53,6 +54,7 @@ struct PopoverView: View {
         .onDisappear {
             asksToQuit = false
             sameAddressesFailure = nil
+            largeShareFailures = [:]
             session.clear(.dismissed)
         }
         .onChange(of: model.quitQuestion == nil) { asksToQuit = false }
@@ -69,7 +71,7 @@ struct PopoverView: View {
 
     /// The prompt still is the one its attempt waits for.
     private var isCurrent: Bool {
-        guard case .credentials(let id, _)? = session.identity else { return false }
+        guard let id = session.identity?.profileID else { return false }
         return model.offersPopoverSignIn(in: session) && model.popoverPromptIdentity(id) == session.identity
     }
 
@@ -95,6 +97,30 @@ struct PopoverView: View {
         .frame(width: PopoverContentView.width)
     }
 
+    private struct Question {
+        let key: PromptSession.Key
+        let profile: VPNProfile
+        let form: GatewayChallengeDisplay
+    }
+
+    private var question: Question? {
+        guard isCurrent, let key = session.key, let form = model.question(key.identity),
+              let profile = model.profiles.first(where: { $0.id == key.identity.profileID }) else { return nil }
+        return Question(key: key, profile: profile, form: form)
+    }
+
+    private func answer(_ question: Question) -> some View {
+        PopoverQuestionView(
+            name: DisplayText.sanitize(question.profile.displayName), form: question.form, session: session,
+            submit: { model.submitAnswers(&$0, selections: $1, for: question.form, from: question.key, in: session, error: &$2) },
+            cancel: { model.cancelTyped(from: question.key, in: session) },
+            back: { model.leavePopoverPrompt(from: question.key, in: session) },
+            shown: { probe?.shown(question.key, $0) }
+        )
+        .id(question.key)
+        .frame(width: PopoverContentView.width)
+    }
+
     private var list: some View {
         PopoverContentView(
             display: model.popoverDisplay,
@@ -109,7 +135,9 @@ struct PopoverView: View {
             keepsEditing: model.hasUnsavedChanges,
             keepRunning: { asksToQuit = false },
             hideSameAddresses: { pair in Task { sameAddressesFailure = await model.hideSameAddresses(pair)?.text } },
-            sameAddressesFailure: sameAddressesFailure
+            sameAddressesFailure: sameAddressesFailure,
+            hideLargeShare: { share in Task { largeShareFailures[share.id] = await model.hideLargeShare(share)?.text } },
+            largeShareFailures: largeShareFailures
         )
     }
 
@@ -179,7 +207,7 @@ struct PopoverContentView: View {
     let perform: (PopoverActions.Action, ProfileID) -> Void
     /// Opens the main window, on what is asked for when given.
     let open: (WindowRequest?) -> Void
-    /// Enter in a row; opens the main window unless it is given.
+    /// Enter or Answer in a row; opens the main window unless it is given.
     var enter: ((ProfileID) -> Void)?
     let quit: () -> Void
     var confirmQuit: () -> Void = {}
@@ -189,6 +217,8 @@ struct PopoverContentView: View {
     var keepRunning: () -> Void = {}
     var hideSameAddresses: (SameAddressesDisplay.Pair) -> Void = { _ in }
     var sameAddressesFailure: String?
+    var hideLargeShare: (LargeShareDisplay) -> Void = { _ in }
+    var largeShareFailures: [ProfileID: String] = [:]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -208,6 +238,10 @@ struct PopoverContentView: View {
                 Divider()
                 sameAddresses(shared)
             }
+            ForEach(display.largeShares) { share in
+                Divider()
+                largeShare(share)
+            }
             if let hidden = display.hidden {
                 Divider()
                 Button { open(nil) } label: { Text(verbatim: hidden) }
@@ -226,6 +260,14 @@ struct PopoverContentView: View {
                 .accessibilityHint("Opens the Checks page")
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
+            }
+            if let newer = display.newerProfiles {
+                Divider()
+                Button { open(nil) } label: { Text(verbatim: newer) }
+                    .buttonStyle(PopoverSmallButtonStyle())
+                    .accessibilityHint("Opens the main window, which lists them")
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
             }
             if let pending = display.pendingDeletions {
                 Divider()
@@ -256,21 +298,35 @@ struct PopoverContentView: View {
     }
 
     private func sameAddresses(_ shared: SameAddressesDisplay) -> some View {
+        addressLine(shared.text, failure: sameAddressesFailure) {
+            Button("Details") { open(.profile(shared.details)) }
+                .accessibilityLabel("Details about the shared addresses")
+            if let pair = shared.pair {
+                Button("Don't show again") { hideSameAddresses(pair) }
+                    .buttonStyle(PopoverSmallButtonStyle(opensWindow: false))
+                    .accessibilityHint("Comes back when the shared addresses change")
+            }
+        }
+    }
+
+    private func largeShare(_ share: LargeShareDisplay) -> some View {
+        addressLine(share.text, failure: largeShareFailures[share.id]) {
+            Button("Details") { open(.profile(share.id)) }
+                .accessibilityLabel("Details about the addresses of this VPN")
+            Button("Don't show again for this VPN") { hideLargeShare(share) }
+                .buttonStyle(PopoverSmallButtonStyle(opensWindow: false))
+                .accessibilityHint("Comes back when the number is clearly higher")
+        }
+    }
+
+    private func addressLine(_ text: String, failure: String?, @ViewBuilder buttons: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: shared.text)
-            if let sameAddressesFailure {
-                Text(verbatim: "The line could not be turned off. " + sameAddressesFailure)
+            Text(verbatim: text)
+            if let failure {
+                Text(verbatim: "The line could not be turned off. " + failure)
                     .foregroundStyle(StatusColor.bad)
             }
-            HStack(spacing: 16) {
-                Button("Details") { open(.profile(shared.details)) }
-                    .accessibilityLabel("Details about the shared addresses")
-                if let pair = shared.pair {
-                    Button("Don't show again") { hideSameAddresses(pair) }
-                        .buttonStyle(PopoverSmallButtonStyle(opensWindow: false))
-                        .accessibilityHint("Comes back when the shared addresses change")
-                }
-            }
+            HStack(spacing: 16) { buttons() }
             .buttonStyle(PopoverSmallButtonStyle())
         }
         .font(.caption)
@@ -487,7 +543,7 @@ struct PopoverRowView: View {
     }
 
     private func run(_ kind: PopoverRowDisplay.Secondary) {
-        if let action = kind.action { perform(action) } else if kind == .enter { enter() } else { open() }
+        if let action = kind.action { perform(action) } else if kind == .enter || kind == .answer { enter() } else { open() }
     }
 
     @ViewBuilder

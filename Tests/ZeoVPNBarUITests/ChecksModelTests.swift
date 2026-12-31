@@ -7,6 +7,8 @@ import VPNCore
 
 /// Answers every connection at once, or when told to.
 private final class InstantTransport: CheckTransport, @unchecked Sendable {
+    func ask(for site: WebsiteAddress, at address: IPAddressLiteral) async -> AttemptOutcome { .failed }
+
     private let lock = NSLock()
     private var addresses: [String] = []
     let outcome: ConnectOutcome
@@ -77,9 +79,9 @@ struct ChecksModelTests {
     func saveAndRun() async throws {
         let transport = InstantTransport()
         let model = model(transport)
-        #expect(!model.canAdd)
+        #expect(!model.canAdd(to: .thisMac))
         await model.start()
-        #expect(model.canAdd && model.checks.isEmpty)
+        #expect(model.canAdd(to: .thisMac) && model.checks.isEmpty)
         let check = try Self.check(1)
         #expect(await model.save(check) == nil)
         await model.run(check)
@@ -204,7 +206,8 @@ struct ChecksModelTests {
     func draft() async throws {
         let model = model(InstantTransport())
         await model.start()
-        #expect(await model.tryOut(try Self.check(1), trial: model.newTrial())?.verdict == .pass)
+        guard case .finished(let result) = await model.tryOut(try Self.check(1), trial: model.newTrial()) else { Issue.record("no result"); return }
+        #expect(result.verdict == .pass)
         #expect(model.checks.isEmpty && model.lastRuns.isEmpty)
     }
 
@@ -215,14 +218,14 @@ struct ChecksModelTests {
         try Data("broken".utf8).write(to: file)
         let model = model(InstantTransport())
         await model.start()
-        #expect(model.state == .unreadable && !model.canAdd)
+        #expect(model.state == .unreadable && !model.canAdd(to: .thisMac))
         #expect(await model.save(try Self.check(1)) == .notSaved)
         #expect(model.problem == .notSaved)
         #expect(try Data(contentsOf: file) == Data("broken".utf8))
         await model.startOver()
         #expect(model.state == .ready([]) && model.problem == nil)
 
-        let newer = Data(#"{"schemaVersion":4}"#.utf8)
+        let newer = Data(#"{"schemaVersion":6}"#.utf8)
         try newer.write(to: file)
         await model.start()
         #expect(model.state == .newerVersion)

@@ -419,8 +419,8 @@ struct ProfileEditorTabsTests {
     func arrowKeys() {
         let tabs = ProfileEditorTab.allCases
         func next(_ tab: ProfileEditorTab, _ forward: Bool) -> ProfileEditorTab? { ProfileEditorView.tab(beside: tab, in: tabs, forward: forward) }
-        #expect(next(.general, true) == .signInAndTrust && next(.routes, false) == .signInAndTrust)
-        #expect(next(.general, false) == nil && next(.routes, true) == nil)
+        #expect(next(.general, true) == .signInAndTrust && next(.routes, false) == .signInAndTrust && next(.routes, true) == .checks)
+        #expect(next(.general, false) == nil && next(.checks, true) == nil)
         #expect(ProfileEditorView.tab(beside: .routes, in: [.general, .signInAndTrust], forward: false) == nil)
     }
 

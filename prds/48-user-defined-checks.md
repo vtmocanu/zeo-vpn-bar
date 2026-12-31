@@ -43,7 +43,7 @@ Acceptance examples:
 
 ## Modules and seams
 
-- **`CheckDefinition` (new, pure, in `VPNCore`).** Type (`tcpConnect`, `resolverQuery`, `systemLookup`), target, optional expectation, timeout (1, 3 or 10 seconds), schedule (off, or every 5, 15 or 60 minutes), scope (this Mac here; PRD #53 adds profile scope).
+- **`CheckDefinition` (new, pure, in `VPNCore`).** Type (`tcpConnect`, `resolverQuery`, `systemLookup`), target, optional expectation, timeout (1, 3 or 10 seconds), schedule (off, or every 1, 5, 15 or 60 minutes), scope (this Mac here; PRD #53 adds profile scope).
   - Expectations: `tcpConnect`: "connects" or "is refused". Lookups: "an address", or "an address within a prefix".
   - Semantics, fixed here: a `tcpConnect` to a name tries the returned addresses in order within one deadline; "connects" passes on the first that connects; "is refused" passes only when the candidate set is not empty and every candidate gave an explicit refusal. A run that hits the deadline, or leaves a candidate untried (at most 8 are tried), is "timed out" or "incomplete", never "refused". A lookup passes "an address" when the answer holds at least one address record, and "within a prefix" when at least one address is inside it; `NXDOMAIN`, `SERVFAIL`, an empty answer and a timeout fail.
   - Validation: host names at most 253 bytes and well formed, addresses and prefixes parsed, port 1 to 65535.
@@ -105,7 +105,7 @@ Blocked by: M1.
 - **Only the end of the alias chain counts.** An address record under any other name in the answer is not a result, and aliases that do not form one chain make the answer malformed.
 - **"Refused" for a name means every address returned during this check refused.** The system's lookup has no final signal, so both address families must have reported and the lookup stays open while addresses are tried. An address that was skipped or not tried, or a family that failed, makes the run "incomplete".
 - **A result belongs to one saved version, and the runner knows which one that is.** Every save makes a new revision, also when it brings back older content. The runner is given the saved list; a request for any other revision changes nothing. So a check has at most one run waiting, and the list of 16 bounds the queue for single requests and Run all now alike. At most 16 requests may wait for one run.
-- **Checks are run only on request by default.** A schedule is set per check; its first run comes one interval after the check is saved or the app starts, so opening the app contacts nothing.
+- **Checks are run only on request by default.** Changed on 2026-12-30 by the user: a new check starts with every minute (PRD #100). A schedule is set per check; its first run comes one interval after the check is saved or the app starts, so opening the app contacts nothing.
 - **The app states why it may need the local network.** `Info.plist` has the usage text Apple recommends, and the page says that macOS may ask. How a refusal looks in a run still needs a live check (#52).
 - **Try it now in the form runs a draft.** The form offers it before a check is saved. The runner has one place for a draft: it runs under an ID of its own with the same limits and deadline, before what waits, and the next draft or a changed or closed form cancels it. Test runs are numbered, so a late end or a late start cannot touch a newer one.
 - **The checks can be reached without a profile.** The setup page and the recovery pages have no sidebar, but checks can run there, so a bar at the bottom opens the page as a sheet.

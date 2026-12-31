@@ -11,12 +11,14 @@ enum ProfileEditorTab: CaseIterable, Hashable {
     case general
     case signInAndTrust
     case routes
+    case checks
 
     var title: String {
         switch self {
         case .general: "General"
         case .signInAndTrust: "Sign-in and trust"
         case .routes: "Routes and DNS"
+        case .checks: "Checks"
         }
     }
 
@@ -200,6 +202,7 @@ struct ProfileEditorView: View {
                 OwnServersSection(editor: editor)
                 if let note = LeftOutRoutesDisplay.applies(whileConnected: editor.routesNeedNewConnection) { EditorNote(note) }
             }
+        case .checks: EditorChecksTab(editor: editor)
         }
     }
 

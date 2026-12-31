@@ -50,13 +50,42 @@ public enum TunnelState: Hashable, Sendable {
 /// The tunnels as they are now, for the runner and for the moment before each
 /// socket is used.
 final class TunnelStates: @unchecked Sendable {
+    private struct Entry {
+        var state = TunnelState.unavailable(.notConnected)
+        /// How often the tunnel broke, as seen where that is known first.
+        var breaks: UInt64 = 0
+    }
+
     /// Only on `queue`, which is the lock. Nothing else runs there.
-    private var states: [ProfileID: TunnelState] = [:]
+    private var entries: [ProfileID: Entry] = [:]
     private let queue = DispatchQueue(label: "zeo.checks.tunnels")
 
     subscript(profile: ProfileID) -> TunnelState {
-        get { queue.sync { states[profile] ?? .unavailable(.notConnected) } }
-        set { queue.sync { states[profile] = newValue } }
+        queue.sync { entries[profile]?.state ?? .unavailable(.notConnected) }
+    }
+
+    /// A usable state holds only if it was read after the last break.
+    func set(_ state: TunnelState, for profile: ProfileID, breaks: UInt64 = 0) {
+        queue.sync {
+            var entry = entries[profile] ?? Entry()
+            entry.state = state
+            if case .usable = state, breaks != entry.breaks { entry.state = .unavailable(.notReady) }
+            entries[profile] = entry
+        }
+    }
+
+    func breaks(of profile: ProfileID) -> UInt64 { queue.sync { entries[profile]?.breaks ?? 0 } }
+
+    /// Returns the new number of breaks, and whether a period ended.
+    func endPeriod(of profile: ProfileID) -> (breaks: UInt64, wasUsable: Bool) {
+        queue.sync {
+            var entry = entries[profile] ?? Entry()
+            entry.breaks += 1
+            var wasUsable = false
+            if case .usable = entry.state { (wasUsable, entry.state) = (true, .unavailable(.notReady)) }
+            entries[profile] = entry
+            return (entry.breaks, wasUsable)
+        }
     }
 
     func path(for profile: ProfileID) -> TunnelPath? {
@@ -68,7 +97,7 @@ final class TunnelStates: @unchecked Sendable {
     /// before `use` has returned, so `use` must not wait for anything.
     func whileCurrent(_ path: TunnelPath, of profile: ProfileID, _ use: () -> Void) -> Bool {
         queue.sync {
-            guard states[profile] == .usable(path) else { return false }
+            guard entries[profile]?.state == .usable(path) else { return false }
             use()
             return true
         }

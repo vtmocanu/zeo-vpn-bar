@@ -139,13 +139,13 @@ struct OpenConnectExtensionTests {
     // MARK: Decode rejections
 
     @Test
-    func anExtensionOnAnOpenVPNProfileIsUnsupported() {
-        #expect(decodeReason(backend: "openVPN", backendExtension: extensionJSON()) == .validationFailed(.unsupportedExtension))
+    func anExtensionWithoutARealVersionOnAnOpenVPNProfileIsUnsupported() {
+        #expect(decodeReason(backend: "openVPN", backendExtension: extensionJSON(schemaVersion: "0")) == .validationFailed(.unsupportedExtension))
     }
 
     @Test
-    func anotherExtensionSchemaVersionIsUnsupported() {
-        #expect(decodeReason(backendExtension: extensionJSON(schemaVersion: "2")) == .validationFailed(.unsupportedExtension))
+    func anExtensionSchemaVersionThatNeverExistedIsUnsupported() {
+        #expect(decodeReason(backendExtension: extensionJSON(schemaVersion: "0")) == .validationFailed(.unsupportedExtension))
         #expect(decodeReason(backendExtension: extensionJSON(schemaVersion: "1.0")) == .validationFailed(.unsupportedExtension))
     }
 

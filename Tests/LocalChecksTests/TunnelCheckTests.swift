@@ -154,13 +154,13 @@ struct TunnelCheckTests {
         let runner = Self.runner(tunnel, transport)
         let check = try Self.connect()
         await runner.use([check])
-        #expect(await runner.run(check) == .skipped(.notConnected))
+        #expect(await runner.run(check).skip == .notConnected)
         await runner.use(.unavailable(.noRoutesInThisBuild), for: Self.profile)
-        #expect(await runner.run(check) == .skipped(.noRoutesInThisBuild))
-        #expect(await runner.tryOut(check, trial: 1) == .skipped(.noRoutesInThisBuild))
+        #expect(await runner.run(check).skip == .noRoutesInThisBuild)
+        #expect(await runner.tryOut(check, trial: 1).skip == .noRoutesInThisBuild)
         // Another VPN's tunnel is of no use to it.
         await runner.use(.usable(try Self.path()), for: ProfileID())
-        #expect(await runner.run(check) == .skipped(.noRoutesInThisBuild))
+        #expect(await runner.run(check).skip == .noRoutesInThisBuild)
         #expect(tunnel.used.isEmpty && transport.attemptCount == 0)
     }
 
@@ -194,7 +194,7 @@ struct TunnelCheckTests {
         await CheckRunnerTests.reach(4, 2, runner)
         let next = try Self.path()
         await runner.use(isReplaced ? .usable(next) : .unavailable(.notConnected), for: Self.profile)
-        #expect(await all.value == Array(repeating: .skipped(isReplaced ? .notReady : .notConnected), count: 5))
+        #expect(await all.value.map(\.skip) == Array(repeating: isReplaced ? .notReady : .notConnected, count: 5))
         #expect(tunnel.used.allSatisfy { !$0.whileCurrent {} })
         for number in 1...4 { tunnel.connection.answer("192.0.2.\(number)", .connected) }
         while own.running.isEmpty { await Task.yield() }
@@ -208,16 +208,57 @@ struct TunnelCheckTests {
         #expect(try CheckRunnerTests.finished(await again.value).period == next.period)
     }
 
+    @Test("a request for another period does not run, and does not join a run")
+    func pinned() async throws {
+        let check = try Self.connect(), path = try Self.path(), tunnel = FakeTunnel(connections: ["192.0.2.1": .connected])
+        let runner = Self.runner(tunnel)
+        await runner.use([check])
+        await runner.use(.usable(path), for: Self.profile)
+        #expect(await runner.run(check, in: TunnelPath.Period()).skip == .notReady)
+        for await (_, outcome) in await runner.runAll([check], in: [Self.profile: TunnelPath.Period()]) { #expect(outcome.skip == .notReady) }
+        #expect(await runner.tryOut(check, trial: 1, in: TunnelPath.Period()).skip == .notReady)
+        #expect(await runner.run(check, in: path.period).skip == nil)
+    }
+
+    @Test("a run that ends right after a break has no result")
+    func brokenWhileRunning() async throws {
+        let check = try Self.connect(), path = try Self.path(), tunnel = FakeTunnel(isSlowToStop: true)
+        let runner = Self.runner(tunnel)
+        await runner.use([check])
+        await runner.use(.usable(path), for: Self.profile)
+        let run = Task { await runner.run(check) }
+        while tunnel.connection.running.isEmpty { await Task.yield() }
+        #expect(runner.isCurrent(path, of: Self.profile))
+        _ = runner.endPeriod(of: Self.profile)
+        #expect(!runner.isCurrent(path, of: Self.profile))
+        tunnel.connection.answer("192.0.2.1", .connected)
+        #expect(await run.value.skip == .notReady)
+    }
+
+    @Test("a break ends the period at once, and an older usable state does not bring it back")
+    func broken() async throws {
+        let check = try Self.connect(), path = try Self.path(), tunnel = FakeTunnel(connections: ["192.0.2.1": .connected])
+        let runner = Self.runner(tunnel)
+        await runner.use([check])
+        await runner.use(.usable(path), for: Self.profile)
+        #expect(runner.endPeriod(of: Self.profile) == 1)
+        #expect(await runner.run(check).skip == .notReady)
+        await runner.use(.usable(path), for: Self.profile, breaks: 0)
+        #expect(await runner.run(check).skip == .notReady)
+        await runner.use(.usable(path), for: Self.profile, breaks: runner.breaks(of: Self.profile))
+        #expect(await runner.run(check).skip == nil)
+    }
+
     @Test("a period cannot end while a socket is bound and used for the first time")
     func revocation() async throws {
         let states = TunnelStates()
         let path = try Self.path()
-        states[Self.profile] = .usable(path)
+        states.set(.usable(path), for: Self.profile)
         let isEnded = OSAllocatedUnfairLock(initialState: false)
         let ender = AsyncStream.makeStream(of: Void.self)
         let isUsed = states.whileCurrent(path, of: Self.profile) {
             Thread.detachNewThread {
-                states[Self.profile] = .unavailable(.notConnected)
+                states.set(.unavailable(.notConnected), for: Self.profile)
                 isEnded.withLock { $0 = true }
                 ender.continuation.yield()
             }

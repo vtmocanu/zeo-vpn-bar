@@ -9,7 +9,8 @@ struct AddedNamesSection: View {
         + "Names already approved can still work. Removing a name needs no approval."
     static let unavailable = "This version of the app cannot add names. What is set here is kept, and has no effect."
     static let useGatewayNames = "Use the names this VPN reports"
-    static let gatewayNamesOff = "Off: the names that this VPN reports are left out. Its DNS servers, or your own if you set them, still answer the names you add below. If you add any, names that an administrator approved for this VPN can work too. "
+    static let gatewayNamesOff = "Off: the names that this VPN reports are left out. Its DNS servers, or your own if you set them, still answer the names you add below. "
+        + "If your approval has names that this VPN reports, the names you add need a new one, which this VPN's page asks for while it is connected. Until then this VPN answers no names. "
         + "The other names use your normal DNS or another VPN's, so internal ones may not be found."
     static let noName = "You added no name, so this VPN answers none."
 
@@ -27,7 +28,7 @@ struct AddedNamesSection: View {
             } else if editor.addedNames.isEmpty, LeftOutRoutesDisplay.isAvailable {
                 EditorNote(Self.noName)
             }
-            EditorNote(LeftOutRoutesDisplay.isAvailable ? Self.approval : Self.unavailable)
+            if !LeftOutRoutesDisplay.isAvailable { EditorNote(Self.unavailable) } else if editor.usesGatewayNames { EditorNote(Self.approval) }
             AddedEntriesCard(entries: editor.addedNames, text: \.rawValue, kind: "name") { editor.removeAddedName($0) }
             if LeftOutRoutesDisplay.isAvailable {
                 HStack {

@@ -46,7 +46,7 @@ struct PopoverPromptView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
+            PopoverPromptHeader(name: name, line: "Needs your password to connect", back: back)
             Divider()
             VStack(alignment: .leading, spacing: 14) {
                 Label("Asked by Zeo VPN Bar on this Mac", systemImage: "lock")
@@ -85,10 +85,11 @@ struct PopoverPromptView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
         }
-        .onAppear {
-            // One turn later, as in the main window's prompt.
-            Task { @MainActor in if focus == nil { focus = slots.first?.id } }
-            shown(connect)
+        .onAppear { shown(connect) }
+        // After a yield, as in the main window's prompt.
+        .task {
+            await Task.yield()
+            if !Task.isCancelled, focus == nil { focus = slots.first?.id }
         }
         // The window can be shown again with the same view.
         .onChange(of: activity) { _, now in
@@ -102,26 +103,6 @@ struct PopoverPromptView: View {
     private func connect() { submit(&entries, remember) }
 
     private var isFilled: Bool { slots.allSatisfy { entries[$0.id]?.isEmpty == false } }
-
-    private var header: some View {
-        HStack(spacing: 10) {
-            Button(action: back) { Image(systemName: "chevron.left") }
-                .accessibilityLabel("Back to all profiles")
-                .help("Back to all profiles")
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: name)
-                    .font(.headline)
-                    .lineLimit(2)
-                    .accessibilityAddTraits(.isHeader)
-                Text("Needs your password to connect")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(StatusColor.warning)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-    }
 
     private var fields: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -171,5 +152,33 @@ struct PopoverPromptView: View {
             .font(.caption)
             .foregroundStyle(StatusColor.bad)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Whose sign-in the popover shows, and the way back to the list.
+struct PopoverPromptHeader: View {
+    /// Sanitized for display.
+    let name: String
+    let line: String
+    let back: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button(action: back) { Image(systemName: "chevron.left") }
+                .accessibilityLabel("Back to all profiles")
+                .help("Back to all profiles")
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: name)
+                    .font(.headline)
+                    .lineLimit(2)
+                    .accessibilityAddTraits(.isHeader)
+                Text(verbatim: line)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(StatusColor.warning)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
     }
 }
