@@ -3,7 +3,7 @@
 - **Issue:** [#133](https://github.com/vtmocanu/zeo-vpn-bar/issues/133)
 - **Umbrella:** [#40](https://github.com/vtmocanu/zeo-vpn-bar/issues/40)
 - **Priority:** Medium
-- **Status:** In progress. M1 is built but not merged: it waits for the interface of PRD #53. M2 has no code.
+- **Status:** In progress. M1 is built but not merged: it waits for the interface of PRD #53. The check for a VPN is now [PRD #138](138-website-check-through-a-vpn.md) (2026-12-31).
 - **Depends on:** PRD #48 (merged) and PRD #53 (its interface is not merged yet).
 
 ## Problem
@@ -21,7 +21,8 @@ Acceptance examples:
 3. An answer 503 shows failed: "Answered with status 503, a server error".
 4. A certificate that has expired, or is for another name, shows failed: "The server's certificate is not trusted", and no request was sent.
 5. A server that accepts the connection and then says nothing shows failed with "timed out" at the check's own limit.
-6. For a VPN (M2): the name is asked only of the resolver that the check names, and every packet of the check leaves through that VPN's tunnel. While the VPN is down the check is skipped.
+
+Example 6, for a VPN, moved to [PRD #138](138-website-check-through-a-vpn.md).
 
 ## Decisions
 
@@ -36,7 +37,7 @@ Acceptance examples:
 - **No proxy.** The check connects directly and sends nothing through a proxy. macOS lets a program prefer a direct connection, not insist on one: if the direct way fails, the system may contact a proxy that is set on this Mac, which then learns the server's address, port and, with `https`, its name. The check asks how each connection was made before it sends the request, and counts one through a proxy as not connected. So on a network that needs a proxy it fails where a browser works. The form's sentence about where the traffic goes says "directly", and that macOS may contact a proxy if that fails.
 - **What can be typed.** At most 1024 bytes. A user name or password, a query (`?`) and a fragment (`#`) are refused with a reason: the checks file is not a place for secrets, and a query can hold one. Control characters and spaces are refused. The request is built from the checked host, port and path, never from the typed text, and a port that is not the usual one is also in its `Host` line. Host and port follow the rules of the existing connection check. Every address the name leads to is judged by the same rule as a typed one.
 - **Time.** The existing limits of 1, 3 or 10 seconds, for all of it: lookup, connection, TLS and answer. Up to 8 addresses are tried, in order, until one accepts the connection; after that there is no change to another address.
-- **It belongs to this Mac.** People will type a page that only a VPN reaches. The check then fails while that VPN is off, can notify, and asks the network the Mac is on for the name. The form and the guide say so. A check that knows its VPN is M2.
+- **It belongs to this Mac.** People will type a page that only a VPN reaches. The check then fails while that VPN is off, can notify, and asks the network the Mac is on for the name. The form and the guide say so. A check that knows its VPN is [PRD #138](138-website-check-through-a-vpn.md).
 - **A changed checks file.** A program of the same user can write the checks file, and so make Zeo ask for any page, also on this Mac or its local network, every minute, with Zeo's own permission for the local network. The answer goes only to Zeo's window. Accepted: such a program can send the request itself.
 - **Schedule, limits, notifications.** As for every other check, so a new one starts with every minute. A page that is asked every minute can show up in that server's log; the form does not warn about it.
 - **Storage.** The checks file is version 5 only while such a check exists, so an older version of the app refuses it and leaves it alone.
@@ -47,16 +48,9 @@ Acceptance examples:
 - The parser of the status line and the header is pure, with fixed limits, and is tested with broken input.
 - `CheckRunner` stays as it is: the same places, deadlines, cancelling and skipping.
 
-## A VPN's own website checks (M2)
+## A VPN's own website checks
 
-The rule of PRD #53 holds without exception: only through that VPN's tunnel, the name asked only of the resolver that the check names, otherwise skipped. The existing checks bind plain sockets to the tunnel. TLS on this Mac comes with Network.framework, which chooses its interface in another way. Four things must be proven before M2 is built, on a live tunnel, with captures on that tunnel, on a second VPN and on the physical interface, and with a positive control that shows that each capture sees traffic:
-
-1. A connection can be required to use exactly this tunnel interface, also when it has only split routes. An address that can be reached only outside the tunnel is not reached.
-2. It connects to a numeric address that was checked before, while TLS and the request use the typed name.
-3. No other traffic leaves: no lookup by the system, and none while the certificate is checked.
-4. The end of the tunnel's period closes the connection at once. Shown by breaking the tunnel and making a new one, with the same interface name, while the connection, TLS or the certificate check is pending: neither a late packet nor a late result.
-
-If one of them fails, VPNs do not get this kind of check, and the form says why. It never falls back to another path.
+Moved to [PRD #138](138-website-check-through-a-vpn.md) with its four proofs.
 
 ## Testing decisions
 
@@ -80,13 +74,10 @@ Blocked by: PRD #53's interface.
 
 ### M2: A VPN
 
-Blocked by: M1, the four proofs above, and the root test of PRD #53.
-
-- The same kind on a VPN's Checks tab. Example 6.
-
-Until M2, the Checks tab does not offer the kind, and the help says that website checks are for this Mac only.
+Moved to [PRD #138](138-website-check-through-a-vpn.md). Until it is done, the Checks tab does not offer the kind, and the help says that website checks are for this Mac only.
 
 ## Decision Log
 
+- **The check for a VPN has its own PRD** (2026-12-31): [#138](https://github.com/vtmocanu/zeo-vpn-bar/issues/138). It waits for proofs that this one does not need. Nothing was dropped.
 - **This Mac first.** Keeping TLS and the certificate check inside one tunnel is not proven yet.
 - **A redirect passes by default.** Many internal pages answer with a redirect to their sign-in page, and that shows that they work.

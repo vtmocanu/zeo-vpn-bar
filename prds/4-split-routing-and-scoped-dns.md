@@ -374,7 +374,7 @@ If a measurement contradicts a decision above, the lead and buddy amend the deci
 | M1b | [ ] **Contracts and one profile's routes.** Contracts frozen (full `NetworkPolicy` value and grammar, plan and skip reasons, `engine.status.network`, failure causes, health detail, journal v3, protocol v3, source-scan rule); network actor; routing-socket client; single-profile plan (pushed includes, broad and special-range rules, LAN precedence, family checks, protection routes for its own gateway and every covered system resolver, with underlying-route selection); journal and startup recovery; details view shows applied and skipped routes; docs | M1a | One profile's routes apply and are removed on disconnect and helper kill (`network-apply-remove`, `network-crash-recovery`); maximal wire goldens; v2 helper refused; `task gate` passes |
 | M2 | [ ] **Several profiles at once.** Cross-lease ownership with takeover on release; protection routes for every live gateway covered by any lease, shared by reference count, with `RTM_CHANGE`; pushed excludes by subtraction; foreign-route skips | M1b | Acceptance examples 3 (routes), 4 and 5; `network-two-profiles`, `network-takeover`, `network-protection-routes` |
 | M3 | [ ] **Scoped DNS.** Resolver store, temporary values, prefix sweep, and nothing re-added after a configd restart (decision of 2026-12-28); match domains, special-domain skips, domain ownership and takeover; DNS server usability and host routes; resolver shown in details | M2 | Acceptance examples 1, 2 and 3 (domains: a name goes to the other profile at its next connect, decision of 2026-12-31); `scutil --dns` returns to baseline after disconnect and helper kill; after the production readiness criterion is met, no query for a matched name leaves the physical interface while the resolver is installed; before it, the disclosed initial-publication interval (decision log, 2026-11-25) applies. The fixed 10 s starts failure handling when readiness is missed; it neither bounds physical exposure nor guarantees a confirmed withdrawal by then, so withdrawal stays verified and guards stay installed until it is confirmed |
-| M4 | [ ] **Editable network policy.** Persistence, validation, editor section; downgrade refusal for unknown extension versions. First slice: the user can leave out reported routes, per VPN. The app has no export or import of profiles; one that comes must carry the policy, and never an approval | M3 | Include, exclude, extra domains, server override and search domains each change the applied plan as specified; round trip and bounds tests |
+| M4 | [ ] **Editable network policy.** Persistence, validation, editor section; downgrade refusal for unknown extension versions. First slice: the user can leave out reported routes, per VPN. The app has no export or import of profiles; one that comes must carry the policy, and never an approval | M3 | Include, exclude, extra domains, server override and search domains each change the applied plan as specified; round trip and bounds tests; the search domains also meet "Search domains" below |
 | M5 | [ ] **Stays correct across change.** Network monitor; reconcile on roam, LAN renumbering, a LAN appearing under an installed route (LAN prefixes derived from assigned addresses and masks), route deletion by others and transport reconnect metadata changes; protection route re-pointing | M3 | Simulated primary change re-points protection routes and re-evaluates LAN precedence; a changed list of pushed routes on reconnect ends the attempt (decision of 2026-12-31), a change of the DNS part alone does not; a complete read that proves one of the attempt's own split routes gone or replaced ends the attempt as `routesLost`, and nothing is put back, except for a route given up to a new local network; losing only the host route of a DNS server withdraws DNS and keeps the tunnel (decision of 2026-12-28); when a new LAN prefix contains an installed, more specific tunnel prefix, reconcile withdraws that tunnel route and verifies LAN route selection for an address the tunnel route captured beforehand (on the IPv4 fixture; real-interface validation stays open); when a new LAN prefix equals an installed tunnel prefix, reconcile withdraws the verified owned tunnel route, does not reinstall it while that LAN assignment stays active, and verifies the connected route and LAN selection return; if they do not, the profile shows **LAN recovery incomplete** with a suggestion to reconnect the interface, and the helper never reassigns addresses or adds interface routes (on the IPv4 fixture; real-interface validation and the reconnect suggestion's effectiveness stay open); a prefix equal to a LAN present at install time is skipped before install; manual roam and sleep results recorded |
 | M6 | [ ] **Health.** App probe and Degraded detail; rescue of a frozen VPN | M3 | Acceptance example 6 with the lane DNS harness; probe paused while connecting, reconnecting and after wake; one rescue per freeze, none while data arrives, and an end with a clear message when it does not help |
 | M7 | [ ] **Replacing an external DNS setup.** Diagnostics report foreign resolver entries, routes and a global DNS override pointing at a local forwarder that overlap a profile; a migration and rollback guide in `docs/` with neutral examples; troubleshooting entry for unprovable protection routes; the `acceptance` issue filed | M3 | A foreign supplemental resolver for a profile's domain is reported, not modified; the guide covers stopping a forwarder and resolver-rewriting scripts, verifying with `scutil --dns` and `netstat -rn`, and rolling back |
@@ -1022,6 +1022,19 @@ M4, M5 and M6 may run in parallel after M3 when their files are disjoint (editor
 | A gateway hostname falls inside another profile's match domain | That profile's auth resolves through another tunnel | Reported as information |
 | Lane collides with live routes or domains | False results | Documentation prefixes, `.test`, marker-filtered baselines |
 
+### Search domains (M4; from PRD #50, 2026-12-31)
+
+The user's own search domains, with their control in the editor. They came here from
+[PRD #50](50-routes-and-dns-editor.md), because a DNS measurement decides how
+they can be written: `explicit-search` in
+[the measurements](../docs/network-measurement-spike.md), which has not run yet.
+
+- [ ] The measurement has run, and its result is recorded with the decision that follows.
+- [ ] Search domains change the applied plan as specified, within the policy's bounds, and survive a round trip.
+- [ ] The Routes and DNS tab has a control for them in its DNS group, as in the mock `editor-routing.html`. A larger deviation is named in the pull request.
+- [ ] Changing the routes choice leaves the search domains unchanged, and a round trip through the tab preserves every other policy field.
+- [ ] The tab says that a change counts the next time the VPN connects. `docs/configuration.md` is updated.
+
 ## Where to pick up
 
 **Current (2026-12-31).** Routes and scoped DNS work with two real profiles
@@ -1053,8 +1066,8 @@ Still to do:
 - M1b: routes and names in every build, not only in route-slice builds.
 - M5: re-point protection routes when the main network changes; see "Network
   monitor (helper)".
-- M4: search domains. First a measurement: macOS may use a match domain as a
-  search domain by itself.
+- M4: search domains, with the criteria under "Search domains" above. First a
+  measurement: macOS may use a match domain as a search domain by itself.
 - With real gateways: sleep and wake, a restart of the Mac, a helper crash,
   days of use, a left-out route, network changes other than the one above, and a
   server that goes silent.
