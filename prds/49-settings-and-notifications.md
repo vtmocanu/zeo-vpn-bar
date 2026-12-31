@@ -33,7 +33,7 @@ Acceptance examples:
 
 ## Out of scope
 
-- Open at login and connect at login (PRD #54).
+- Open at login (PRD #54) and connect at login (PRD #139).
 - Password or code entry inside a notification. Sounds, badges, a notification history.
 - Known `Mock deviations`, each added by a follow-up tracked in #55 once both sides exist: "A check starts failing", the reconnect notifications and the last three notification examples, the checks schedule default, the menu bar letters toggle. Also omitted: "A VPN connects or reconnects" (not an event that needs the user; not scheduled) and "Copy the link command" (not scheduled). The general group shows only the quit confirmation until PRD #54.
 - Further `Mock deviations`, found while building:

@@ -37,7 +37,7 @@ There are three kinds of builds. All of them are built from this source:
 
 How far this has been tried: two OpenConnect tunnels at the same time, and one GlobalProtect password that was saved, used again after a restart of the app, and forgotten, all with builds signed with the project's own Apple account. Building with another Apple account, and installing an app with its own identifier, have not been tried. The records are in [local verification](docs/live-helper-verification.md).
 
-Also in the app: [automatic reconnect](docs/usage.md#automatic-reconnect), [checks](docs/usage.md#checks) that look up a name or open a connection on a schedule, [notifications](docs/usage.md#settings-and-notifications), and the [`zeovpn` command line tool](docs/usage.md#command-line). OpenVPN has no engine yet; profiles for it can be created but not connected. "Everything through this VPN" is planned and cannot be switched on.
+Also in the app: [automatic reconnect](docs/usage.md#automatic-reconnect), [checks](docs/usage.md#checks) that look up a name, open a connection or ask for a web page on a schedule, [notifications](docs/usage.md#settings-and-notifications), and the [`zeovpn` command line tool](docs/usage.md#command-line). OpenVPN has no engine yet; profiles for it can be created but not connected. "Everything through this VPN" is planned and cannot be switched on.
 
 ## Quick Start
 
