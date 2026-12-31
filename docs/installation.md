@@ -3,7 +3,7 @@
 ## Requirements
 
 - macOS 15 Sequoia or newer. On an older version macOS refuses to open the app and names the version that it needs
-- Xcode 26.5 with Swift 6.3 or newer; CI is set up for Xcode 27.2 (Swift 6.4), and the package manifest refuses older Swift toolchains. Xcode 27.2 (Swift 6.4) defaults to the Swift Build system, which does not yet link the OpenConnect test bundle ([#7](https://github.com/vtmocanu/zeo-vpn-bar/issues/7)); until that is fixed, the tasks and scripts choose the native one themselves. If you call Swift yourself, use [Scripts/native-swift/swift](../Scripts/native-swift/swift) in place of `swift`
+- Xcode 27.2 (Swift 6.4), which development and CI use. The package manifest accepts Swift 6.3 or newer, but no other Xcode is tested. Xcode 27.2 defaults to the Swift Build system, which does not yet link the OpenConnect test bundle ([#7](https://github.com/vtmocanu/zeo-vpn-bar/issues/7)); until that is fixed, the tasks and scripts choose the native one themselves. If you call Swift yourself, use [Scripts/native-swift/swift](../Scripts/native-swift/swift) in place of `swift`
 - [`devbox`](https://www.jetify.com/docs/devbox/installing-devbox), which provides `task` and the pinned `pkg-config` the OpenConnect stack build needs (`devbox install`)
 - Rosetta 2 on Apple Silicon, for the OpenConnect stack's x86_64 self-test (`softwareupdate --install-rosetta`)
 

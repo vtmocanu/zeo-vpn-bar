@@ -3,7 +3,7 @@ import Foundation
 import PrivilegedIPC
 import Testing
 import VPNCore
-import VPNRuntime
+@testable import VPNRuntime
 @testable import ZeoVPNBarUI
 
 @Suite("A VPN that takes a large share of all public addresses", .timeLimit(.minutes(1)))
