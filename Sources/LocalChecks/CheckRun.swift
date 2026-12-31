@@ -6,7 +6,7 @@ enum CheckRun {
     private enum Finding: Sendable {
         /// Holds only if it was made before the deadline.
         case decided(CheckObservation)
-        /// What was already known when the deadline came.
+        /// What was known before the deadline, or is true after it too.
         case cutOff(CheckObservation)
         /// Nothing could be sent through the tunnel.
         case skipped(CheckSkip)
@@ -136,23 +136,6 @@ enum CheckRun {
             case .unknown: .routeUnknown
             }
         }
-
-        /// Uses the address only while other programs would use this tunnel for
-        /// it too, and asks again afterwards: what was seen on a way that has
-        /// changed is dropped.
-        func reach<Value: Sendable>(_ address: IPAddressLiteral, _ use: () async -> Value) async -> Reached<Value> {
-            if let reason = await skip(address) { return reason == .noRoute ? .noRoute : .skipped(reason) }
-            let value = await use()
-            if let reason = await skip(address) { return .skipped(reason) }
-            return .answered(value)
-        }
-    }
-
-    private enum Reached<Value: Sendable>: Sendable {
-        case answered(Value)
-        /// There was none before anything was sent.
-        case noRoute
-        case skipped(CheckSkip)
     }
 
     private static func observe(_ check: CheckDefinition, through tunnel: Tunnel, _ isOver: @Sendable () -> Bool) async -> Finding {
@@ -164,11 +147,11 @@ enum CheckRun {
             guard address.family == .ipv4 else { return .skipped(.ipv6) }
             return await connect(toAny: [address], port: endpoint.port, in: check.scope, tunnel, isOver)
         case .resolverQuery(let resolver, let name, _):
-            return await ask(resolver, for: name, check, tunnel)
+            return await ask(resolver, for: name, check, tunnel, isOver)
         case .resolvedConnect(let endpoint, let resolver, _):
             guard let name = DNSDomain(rawValue: endpoint.host) else { return .skipped(.noRoute) }
-            let answer = await ask(resolver, for: name, check, tunnel)
-            guard case .decided(.addresses(let addresses)) = answer else { return answer }
+            let answer = await ask(resolver, for: name, check, tunnel, isOver)
+            guard case .cutOff(.addresses(let addresses)) = answer else { return answer }
             return await connect(toAny: addresses, port: endpoint.port, in: check.scope, tunnel, isOver)
         case .systemLookup, .website:
             // The definition allows them for this Mac only.
@@ -178,55 +161,84 @@ enum CheckRun {
 
     /// Only the resolver's address counts here: what it answers is true whatever
     /// way leads to the addresses in the answer. ``connect`` looks at those.
+    ///
+    /// The way is asked for before the question and again after the answer, and
+    /// what was seen is dropped when it has changed. An answer counts if it came
+    /// before the deadline, however long the second look then takes.
     private static func ask(
-        _ resolver: IPAddressLiteral, for name: DNSDomain, _ check: CheckDefinition, _ tunnel: Tunnel
+        _ resolver: IPAddressLiteral, for name: DNSDomain, _ check: CheckDefinition, _ tunnel: Tunnel, _ isOver: @Sendable () -> Bool
     ) async -> Finding {
         guard resolver.family == .ipv4 else { return .skipped(.ipv6) }
         guard !tunnel.isLeftOut(resolver) else { return .skipped(.localNetwork) }
         let question = DNSQuestion(name: name, type: check.askedFamily == .ipv6 ? .aaaa : .a)
-        switch await tunnel.reach(resolver, { await tunnel.sockets.query(question, resolver: resolver) }) {
-        case .skipped(let reason): return .skipped(reason)
-        case .noRoute, .answered(.notSent): return .skipped(.noRoute)
-        case .answered(.noMatchingReply): return .cutOff(.noMatchingReply)
-        case .answered(let observation): return .decided(observation)
+        if let reason = await tunnel.skip(resolver) { return .skipped(reason) }
+        guard !isOver() else { return .cutOff(.timedOut) }
+        let observation = await tunnel.sockets.query(question, resolver: resolver)
+        let isLate = isOver()
+        if let reason = await tunnel.skip(resolver) { return .skipped(reason) }
+        switch observation {
+        case .notSent: return .skipped(.noRoute)
+        case .noMatchingReply: return .cutOff(observation)
+        default: return .cutOff(isLate ? .timedOut : observation)
         }
     }
 
     /// One after the other. An address that the tunnel does not take was not
     /// tried, so only what the others said is left, and "refused" needs all.
     /// If one of them is left out of the VPN, or has another way, none is tried:
-    /// which one another program would use is not known.
+    /// which one another program would use is not known. For the same reason all
+    /// of them are looked at once more before anything is said.
     private static func connect(
         toAny addresses: [IPAddressLiteral], port: UInt16, in scope: CheckDefinition.Scope, _ tunnel: Tunnel,
         _ isOver: @Sendable () -> Bool
     ) async -> Finding {
         guard !addresses.contains(where: tunnel.isLeftOut) else { return .skipped(.localNetwork) }
-        // An IPv6 address gets no socket, and this Mac's own is refused below.
-        for address in addresses where address.family == .ipv4 && CheckDestination.isAllowed(address, in: scope) {
+        // An answer can hold an address the form would refuse, and an IPv6
+        // address gets no socket.
+        let usable = addresses.filter { $0.family == .ipv4 && CheckDestination.isAllowed($0, in: scope) }
+        var withoutWay: Set<IPAddressLiteral> = []
+        for address in usable {
             guard !isOver() else { return .cutOff(.timedOut) }
-            if let reason = await tunnel.skip(address), reason != .noRoute { return .skipped(reason) }
+            switch await tunnel.skip(address) {
+            case nil: break
+            case .noRoute?: withoutWay.insert(address)
+            case let reason?: return .skipped(reason)
+            }
         }
+        let seen = await attempt(addresses, usable: usable, port: port, in: scope, withoutWay, tunnel, isOver)
+        for address in usable {
+            if let reason = await tunnel.skip(address), reason != .noRoute || !withoutWay.contains(address) { return .skipped(reason) }
+        }
+        return seen
+    }
+
+    private static func attempt(
+        _ addresses: [IPAddressLiteral], usable: [IPAddressLiteral], port: UInt16, in scope: CheckDefinition.Scope,
+        _ withoutWay: Set<IPAddressLiteral>, _ tunnel: Tunnel, _ isOver: @Sendable () -> Bool
+    ) async -> Finding {
         var (refused, failed, notSent) = (0, 0, 0)
         for address in addresses.prefix(CheckRunner.maximumCandidates) {
-            // An answer can hold an address the form would refuse.
             guard CheckDestination.isAllowed(address, in: scope) else { continue }
-            guard !isOver() else { return .cutOff(.timedOut) }
-            guard address.family == .ipv4 else {
+            guard usable.contains(address), !withoutWay.contains(address) else {
                 notSent += 1
                 continue
             }
-            switch await tunnel.reach(address, { await tunnel.sockets.connect(to: address, port: port) }) {
-            case .skipped(let reason): return .skipped(reason)
-            case .answered(.connected): return .decided(.connected(address))
-            case .answered(.refused): refused += 1
-            case .answered(.failed): failed += 1
-            case .noRoute, .answered(.notSent): notSent += 1
-            case .answered(.interrupted): return .decided(.timedOut)
+            // An earlier address can have taken seconds.
+            if refused + failed > 0, let reason = await tunnel.skip(address) { return .skipped(reason) }
+            guard !isOver() else { return .cutOff(.timedOut) }
+            let outcome = await tunnel.sockets.connect(to: address, port: port)
+            guard !isOver() else { return .cutOff(.timedOut) }
+            switch outcome {
+            case .connected: return .cutOff(.connected(address))
+            case .refused: refused += 1
+            case .failed: failed += 1
+            case .notSent: notSent += 1
+            case .interrupted: return .cutOff(.timedOut)
             }
         }
         if notSent == addresses.count { return .skipped(.noRoute) }
-        guard refused + failed == addresses.count else { return .decided(.incomplete) }
-        return .decided(failed == 0 ? .refused(candidates: refused) : .notConnected)
+        guard refused + failed == addresses.count else { return .cutOff(.incomplete) }
+        return .cutOff(failed == 0 ? .refused(candidates: refused) : .notConnected)
     }
 
     /// Tries the one address that was typed, or a name's addresses in the order

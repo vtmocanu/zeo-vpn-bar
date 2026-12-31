@@ -31,39 +31,44 @@ enum RouteQuestion {
     /// The answer comes at once. This only ends a wait for one that is lost.
     private static let patience: UInt64 = 1_000_000_000
 
-    private static let queue = DispatchQueue(label: "zeo.checks.route")
-
-    /// Only IPv4: nothing else gets a socket through a tunnel.
+    /// Only IPv4: nothing else gets a socket through a tunnel. Answers within a
+    /// second, however busy this Mac is with its routes, or as soon as the queue
+    /// comes to it.
     static func ask(_ address: IPAddressLiteral) async -> SystemRoute {
         guard address.family == .ipv4 else { return .unknown }
-        // The read can wait, so it is not for a task's own thread.
+        let deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + patience
+        // The wait below is not for a task's own thread. Every question has a
+        // socket of its own, so none waits for another.
         return await withCheckedContinuation { continuation in
-            queue.async { continuation.resume(returning: answer(for: address)) }
+            DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: answer(for: address, until: deadline)) }
         }
     }
 
-    private static func answer(for address: IPAddressLiteral) -> SystemRoute {
+    private static func answer(for address: IPAddressLiteral, until deadline: UInt64) -> SystemRoute {
         let descriptor = socket(PF_ROUTE, SOCK_RAW, AF_INET)
         guard descriptor >= 0 else { return .unknown }
         defer { close(descriptor) }
-        var limit = timeval(tv_sec: 1, tv_usec: 0)
-        guard fcntl(descriptor, F_SETFD, FD_CLOEXEC) == 0,
-              setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size)) == 0 else { return .unknown }
+        guard fcntl(descriptor, F_SETFD, FD_CLOEXEC) == 0, fcntl(descriptor, F_SETFL, O_NONBLOCK) == 0 else { return .unknown }
         let sequence = Int32.random(in: 1 ... .max), message = question(for: address, sequence: sequence)
         guard write(descriptor, message, message.count) == message.count else {
             // The system says here too that there is no route.
             return errno == ESRCH ? .none : .unknown
         }
         var buffer = [UInt8](repeating: 0, count: 2048)
-        let start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         // Every such socket hears of every change of a route as well.
-        while clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start < patience {
+        while true {
+            let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+            guard now < deadline else { return .unknown }
+            var ready = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+            // Rounded up, so the last millisecond is not a busy loop.
+            let polled = poll(&ready, 1, Int32((deadline - now) / 1_000_000) + 1)
+            if polled < 0, errno == EINTR { continue }
+            guard polled > 0 else { return .unknown }
             let count = read(descriptor, &buffer, buffer.count)
-            if count < 0, errno == EINTR { continue }
+            if count < 0, errno == EINTR || errno == EAGAIN { continue }
             guard count > 0 else { return .unknown }
             if let found = route(in: Array(buffer.prefix(count)), process: getpid(), sequence: sequence) { return found }
         }
-        return .unknown
     }
 
     static func question(for address: IPAddressLiteral, sequence: Int32) -> [UInt8] {
@@ -88,6 +93,8 @@ enum RouteQuestion {
     static func route(in message: [UInt8], process: Int32, sequence: Int32) -> SystemRoute? {
         guard message.count >= Header.size, message[Header.version] == version, message[Header.type] == get else { return nil }
         return message.withUnsafeBytes { bytes in
+            // Not one that was cut off.
+            guard Int(bytes.loadUnaligned(as: UInt16.self)) == message.count else { return nil }
             func number(_ offset: Int) -> Int32 { bytes.loadUnaligned(fromByteOffset: offset, as: Int32.self) }
             guard number(Header.process) == process, number(Header.sequence) == sequence else { return nil }
             switch number(Header.error) {

@@ -244,8 +244,7 @@ struct TunnelCheckTests {
     @Test("what was seen is dropped when the way has changed since, for every step")
     func wayChanges() async throws {
         let tunnel = try Self.willing(), moved = CheckRun.Way.elsewhere(nil)
-        // Asked before all of them, before this one, and after it.
-        #expect(await Self.end(try Self.connect(), tunnel, Ways(["192.0.2.1": [.tunnel, .tunnel, moved]])) == .skipped(.routedElsewhere(nil)))
+        #expect(await Self.end(try Self.connect(), tunnel, Ways(["192.0.2.1": [.tunnel, moved]])) == .skipped(.routedElsewhere(nil)))
         #expect(tunnel.connection.attemptCount == 1)
         #expect(await Self.end(try Self.query(), tunnel, Ways(["198.51.100.53": [.tunnel, moved]])) == .skipped(.routedElsewhere(nil)))
         #expect(tunnel.questions.count == 1)
@@ -253,10 +252,42 @@ struct TunnelCheckTests {
         #expect(await Self.end(try Self.query(), tunnel, Ways(["198.51.100.53": [.tunnel, .none]])) == .skipped(.noRoute))
         // A failure is dropped as well.
         let failing = FakeTunnel(connections: ["192.0.2.1": .failed])
-        #expect(await Self.end(try Self.connect(), failing, Ways(["192.0.2.1": [.tunnel, .tunnel, moved]])) == .skipped(.routedElsewhere(nil)))
+        #expect(await Self.end(try Self.connect(), failing, Ways(["192.0.2.1": [.tunnel, moved]])) == .skipped(.routedElsewhere(nil)))
         let ways = Ways([:])
         #expect(try Self.observation(await Self.end(try Self.connect(), tunnel, ways)) == .connected(try address("192.0.2.1")))
-        #expect(ways.questions == ["192.0.2.1", "192.0.2.1", "192.0.2.1"])
+        #expect(ways.questions == ["192.0.2.1", "192.0.2.1"])
+        // The first address of the name connects; the other one moves meanwhile.
+        let named = try Self.willing()
+        #expect(await Self.end(try Self.named(), named, Ways(["198.51.100.7": [.tunnel, moved]])) == .skipped(.routedElsewhere(nil)))
+        #expect(named.connection.attemptCount == 1)
+        // The first one refuses, and the other one has moved before its turn.
+        let found = CheckObservation.addresses([try address("192.0.2.1"), try address("198.51.100.7")])
+        let refusing = FakeTunnel(answer: found, connections: ["192.0.2.1": .refused, "198.51.100.7": .connected])
+        #expect(await Self.end(try Self.named(), refusing, Ways(["198.51.100.7": [.tunnel, moved]])) == .skipped(.routedElsewhere(nil)))
+        #expect(refusing.connection.attemptCount == 1)
+    }
+
+    @Test("nothing is sent when the question about the way took the rest of the time, and an answer in time counts however long the second one takes")
+    func waysTakeTime() async throws {
+        for check in [try Self.connect(), try Self.query()] {
+            for number in 1...2 {
+                let tunnel = try Self.willing(), clock = ManualClock(), asked = OSAllocatedUnfairLock(initialState: 0)
+                let end = await CheckRun.end(of: check, sockets: tunnel, clock: clock, way: { _ in
+                    let count = asked.withLock { count in
+                        count += 1
+                        return count
+                    }
+                    if count == number { clock.advance(by: .seconds(60)) }
+                    return .tunnel
+                })
+                let seen = try Self.observation(end)
+                if number == 1 {
+                    #expect(seen == .timedOut && tunnel.questions.isEmpty && tunnel.connection.attemptCount == 0)
+                } else {
+                    #expect(seen != .timedOut && tunnel.questions.count + tunnel.connection.attemptCount == 1)
+                }
+            }
+        }
     }
 
     @Test("the runner compares the system's interface with the tunnel, and names another VPN only when the interface is surely its tunnel")
@@ -314,6 +345,7 @@ struct TunnelCheckTests {
         #expect(answer() == .interface(21))
         #expect(answer { $0[Header.sequence] = 8 } == nil && answer { $0[Header.process] = 8 } == nil)
         #expect(answer { $0[Header.type] = 1 } == nil && answer { $0[Header.version] = 6 } == nil && answer { $0.removeLast(17) } == nil)
+        #expect(answer { $0.removeLast() } == nil && answer { $0.append(0) } == nil)
         #expect(answer { $0[Header.error] = UInt8(ESRCH) } == SystemRoute.none && answer { $0[Header.error] = UInt8(EPERM) } == .unknown)
         #expect(answer { $0[Header.index] = 0 } == .unknown)
         // A route that only drops packets leads nowhere.
