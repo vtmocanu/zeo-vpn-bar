@@ -3278,14 +3278,17 @@ same match domain (`matchControl`) shows whether the resolver itself
 answers, so a failed short lookup is not read as suppression on its own.
 All names are under `.test`; the server is a documentation address.
 
-The `explicit-search` batch runs `explicitSearch`: the product's own entry
-with one addition, `SearchDomains` with a single domain below its match
-domain. A second resolver answers for that lower domain from another server.
-Two full names first prove that each server answers for its own domain. Then
-a short name shows which search domain macOS used: an answer of the second
-server means the explicit one, an answer of the first one the match domain.
-Last, a full name outside both domains shows whether macOS also tries it with
-a search domain added. This decides how a user's own search domains can be
+The `explicit-search` batch runs `explicitSearch`: the product's own entry,
+first as it is and then with one addition, `SearchDomains` with a single
+domain below its match domain. A second resolver answers for that lower
+domain from another server. Full names prove that each server answers for its
+own domain, before and after the change; a control that fails makes every
+later answer of that method inconclusive. A short name then shows which
+search domain macOS used: an answer of the second server means the explicit
+one, an answer of the first one the match domain. A name outside both
+domains, with and without the final dot, shows whether macOS also tries it
+with a search domain added: the fixture refuses such a question and counts it
+with its nonce. Every lookup uses a fresh name. This decides how a user's own search domains can be
 written. It has not run yet.
 
 As with every DNS case, the host must have no other VPN, no encrypted DNS

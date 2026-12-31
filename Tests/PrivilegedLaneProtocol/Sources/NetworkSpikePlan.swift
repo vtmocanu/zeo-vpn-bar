@@ -18,6 +18,8 @@ public enum NetworkSpikeVariant: String, Codable, CaseIterable, Sendable {
     case tcpSeedCalibration, tcpRetryCalibration, synCalibrationVerdict
     /// Measurement 12g step 1.
     case sourceProbe
+    /// The explicit search case: before the key is written, and names outside both domains.
+    case searchOmitted, searchOmittedOutside, searchExplicitOutside, searchExplicitAbsolute, searchControl
     /// Measurement 14 steps and verdicts.
     case replacementPreflight, replacementAPublished, replacementBReady, replacementOverlap, replacementARemoved, replacementBRemoved
     case replacementVerdict, readinessFailureVerdict

@@ -58,9 +58,9 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
     /// Lane only: measurement 3's search-domain case with the undocumented
     /// `SupplementalMatchDomainsNoSearch` key. Not a product contract. Shares measurement value 3.
     case matchDomainsNoSearch
-    /// Lane only: the product's entry with one explicit search domain below its
-    /// match domain, beside a second resolver for that domain. Shares
-    /// measurement value 3.
+    /// Lane only: the product's entry without and then with one explicit search
+    /// domain below its match domain, beside a second resolver for that domain.
+    /// Shares measurement value 3.
     case explicitSearch
 
     public var measurement: NetworkSpikeMeasurement {

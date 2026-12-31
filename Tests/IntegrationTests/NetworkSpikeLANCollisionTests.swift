@@ -341,6 +341,16 @@ struct NetworkSpikeLANCollisionTests {
         #expect(NetworkSpikePlan.methods(for: .explicitSearch) == NetworkSpikePlan.APIs)
         let selection = try NetworkSpikeBatchSelection(arguments: ["--batches", "explicit-search", "--online-preflight-confirmed"])
         #expect(selection.online == [.explicitSearch])
+        // A control that failed leaves a later answer inconclusive, a good one too.
+        for outcome in [NetworkSpikeLookupOutcome.firstAnswer, .secondAnswer, .noSuchHost] {
+            func grade(_ prerequisites: Bool) -> NetworkSpikeDisposition {
+                NetworkSpikeInterpretation.disposition(outcome: outcome, receipts: 1, matched: 0, prerequisites: prerequisites, captureCovered: false, requiresCoverage: false)
+            }
+            #expect(grade(false) == .inconclusive && grade(true) == .observed)
+        }
+        // The two names outside differ only in the dot that rules out a search.
+        func asked(_ name: NetworkSpikeLookupName) throws -> NetworkSpikeLookupRequest { try .init(owner: nonce, query: nonce, name: name, method: .getaddrinfo) }
+        #expect(try asked(.unmatched).queryName == asked(.unmatchedRelative).queryName + "." && asked(.unmatched).hostname == asked(.unmatchedRelative).hostname)
     }
 
     // MARK: Measurement 7c
