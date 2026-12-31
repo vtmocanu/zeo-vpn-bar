@@ -189,15 +189,23 @@ final class LeaseStore {
         readPrivateRecord(directory: Self.approvalDirectoryName, name: DNSApproval.fileName(uid: uid, profileID: profileID), limit: DNSApproval.maximumBytes)
     }
 
-    /// Replaces it atomically, making the directory if needed. True only once
-    /// it is on disk; after false the earlier or the new one stands, whole.
-    func writeApproval(_ approval: DNSApproval) -> Bool {
+    enum ApprovalWrite: Equatable, Sendable {
+        /// On disk.
+        case saved
+        /// The earlier state stands.
+        case unchanged
+        /// It counts now, but a power loss could bring the earlier one back.
+        case uncertain
+    }
+
+    /// Replaces it atomically, making the directory if needed.
+    func writeApproval(_ approval: DNSApproval) -> ApprovalWrite {
         let name = DNSApproval.fileName(uid: approval.uid, profileID: approval.profileID), temporary = "approval.new"
-        guard let data = try? approval.encoded(), data.count <= DNSApproval.maximumBytes, let directory = openApprovals(creating: true) else { return false }
+        guard let data = try? approval.encoded(), data.count <= DNSApproval.maximumBytes, let directory = openApprovals() else { return .unchanged }
         defer { fileSystem.close(directory) }
         try? fileSystem.removeFile(in: directory, name: temporary)
         guard let names = try? fileSystem.entries(in: directory), names.contains(name) || names.count < Self.maximumApprovals,
-              let fd = try? fileSystem.createFile(in: directory, name: temporary, mode: Self.fileMode) else { return false }
+              let fd = try? fileSystem.createFile(in: directory, name: temporary, mode: Self.fileMode) else { return .unchanged }
         do {
             defer { fileSystem.close(fd) }
             try data.withUnsafeBytes { try fileSystem.write(fd, bytes: $0) }
@@ -205,38 +213,31 @@ final class LeaseStore {
             try fileSystem.rename(in: directory, from: temporary, to: name)
         } catch {
             try? fileSystem.removeFile(in: directory, name: temporary)
-            return false
+            return .unchanged
         }
-        return (try? fileSystem.synchronize(directory)) != nil
+        return (try? fileSystem.synchronize(directory)) != nil ? .saved : .uncertain
     }
 
     enum TakingBack: Equatable, Sendable { case takenBack, absent, notSaved }
 
-    /// While the administrator's folder exists the decision is written down:
-    /// a grant there, or one renewed later, would count again without it.
-    /// Otherwise the record goes, and the profile is as if never asked.
+    /// The decision is written down, never only deleted: a grant of an
+    /// administrator that is there, or comes back later, would count again
+    /// without it. Nothing is written for a profile that has neither.
     func takeBackApproval(uid: UInt32, profileID: ProfileID, now: Int64) -> TakingBack {
         do {
-            if try fileSystem.status(in: rootFD, name: Self.pilotDirectoryName) != nil {
-                guard let record = DNSApproval(uid: uid, profileID: profileID, decidedAt: now, decision: .takenBack) else { return .notSaved }
-                return writeApproval(record) ? .takenBack : .notSaved
+            if try fileSystem.status(in: rootFD, name: Self.pilotDirectoryName) == nil, readApproval(uid: uid, profileID: profileID) == .absent {
+                return .absent
             }
-            guard try fileSystem.status(in: rootFD, name: Self.approvalDirectoryName) != nil else { return .absent }
-            guard let directory = openApprovals(creating: false) else { return .notSaved }
-            defer { fileSystem.close(directory) }
-            let name = DNSApproval.fileName(uid: uid, profileID: profileID)
-            guard try fileSystem.status(in: directory, name: name) != nil else { return .absent }
-            try fileSystem.removeFile(in: directory, name: name)
-            try fileSystem.synchronize(directory)
-            return .takenBack
         } catch { return .notSaved }
+        guard let record = DNSApproval(uid: uid, profileID: profileID, decidedAt: now, decision: .takenBack) else { return .notSaved }
+        return writeApproval(record) == .saved ? .takenBack : .notSaved
     }
 
-    /// The private directory of the store's owner, or nil.
-    private func openApprovals(creating: Bool) -> Int32? {
+    /// The private directory of the store's owner, made if missing, or nil.
+    private func openApprovals() -> Int32? {
         let name = Self.approvalDirectoryName
         do {
-            if creating, try fileSystem.status(in: rootFD, name: name) == nil {
+            if try fileSystem.status(in: rootFD, name: name) == nil {
                 try fileSystem.makeDirectory(in: rootFD, name: name, mode: Self.directoryMode)
                 try fileSystem.setDirectoryMode(in: rootFD, name: name, mode: Self.directoryMode)
                 try fileSystem.synchronize(rootFD)

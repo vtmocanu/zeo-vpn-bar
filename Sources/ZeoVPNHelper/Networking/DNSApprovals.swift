@@ -88,28 +88,35 @@ extension DNSPilotSubject {
 /// What one running attempt would publish and the user has not approved in
 /// the app. In memory only; it ends with the attempt or after one yes.
 struct WaitingDNSProposal: Sendable {
-    /// After this long without the app asking, an earlier digest no longer
-    /// counts: nobody can still be looking at it.
-    static let idleLimit: Duration = .seconds(600)
+    /// A digest counts this long after the app last read what it names. The
+    /// app's steady status questions do not prolong it.
+    static let limit: Duration = .seconds(600)
 
     let subject: DNSPilotSubject
     let uid: UInt32
     private let context: String
     private(set) var digest: DNSProposalDigest
-    private var lastAsked: ContinuousClock.Instant
+    private var lastRead: ContinuousClock.Instant
 
     init?(subject: DNSPilotSubject, uid: UInt32, leaseID: LeaseID, attemptID: AttemptID, at now: ContinuousClock.Instant) {
         let context = "\(uid)|\(leaseID.rawValue)|\(attemptID.rawValue)|"
         guard uid != 0, let digest = Self.makeDigest(context, subject) else { return nil }
         self.subject = subject; self.uid = uid; self.context = context; self.digest = digest
-        lastAsked = now
+        lastRead = now
     }
 
-    /// The digest as of now: the same while the app keeps asking.
-    mutating func ask(at now: ContinuousClock.Instant) -> DNSProposalDigest {
-        if lastAsked.duration(to: now) >= Self.idleLimit, let fresh = Self.makeDigest(context, subject) { digest = fresh }
-        lastAsked = now
-        return digest
+    func counts(at now: ContinuousClock.Instant) -> Bool { lastRead.duration(to: now) < Self.limit }
+
+    /// The app reads the servers and names: the same digest again while it
+    /// counts, otherwise a new one.
+    mutating func read(at now: ContinuousClock.Instant) {
+        if !counts(at: now) { renew() }
+        lastRead = now
+    }
+
+    /// A yes that is under way no longer counts.
+    mutating func renew() {
+        if let fresh = Self.makeDigest(context, subject) { digest = fresh }
     }
 
     private static func makeDigest(_ context: String, _ subject: DNSPilotSubject) -> DNSProposalDigest? {

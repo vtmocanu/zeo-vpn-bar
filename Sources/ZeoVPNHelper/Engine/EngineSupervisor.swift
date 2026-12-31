@@ -33,6 +33,10 @@ enum EngineServiceAnswer<Value: Sendable>: Sendable {
 /// before either lock and never while holding one.
 final class EngineSupervisor: @unchecked Sendable {
     private let lock = NSLock()
+    #if ZEOVPN_ROUTE_SLICE
+    /// Held through a whole decision of the user about names.
+    private let decisions = NSLock()
+    #endif
     private var engines: [LeaseID: SupervisedEngine] = [:]
     /// Journaled engines being torn down without an in-memory record.
     private var recovering: Set<LeaseID> = []
@@ -193,7 +197,7 @@ final class EngineSupervisor: @unchecked Sendable {
                                                       takeoverFailedPrefixes: facts.takeoverFailedPrefixes,
                                                       dnsLabel: snapshot?.label ?? (engine.dnsFailedAtStart ? .dnsFailed : nil),
                                                       dnsPlan: driver?.reportedPlan, dnsDiagnosis: snapshot?.diagnosis,
-                                                      dnsHold: engine.dnsHold, dnsProposal: engine.askDNSProposal(at: environment.now())?.digest,
+                                                      dnsHold: engine.dnsHold, dnsProposal: engine.dnsProposal?.digest,
                                                       leftOutRoutes: engine.leftOutRoutes,
                                                       addedRoutes: engine.addedRoutes, addedDomains: engine.addedDomains,
                                                       unapprovedDomains: driver?.authorization.unapprovedDomains ?? [], heldDomains: driver?.heldDomains ?? [],
@@ -256,26 +260,37 @@ final class EngineSupervisor: @unchecked Sendable {
 
     #if ZEOVPN_ROUTE_SLICE
     // MARK: The user's approval of names
+    //
+    // One decision at a time (`decisions`, taken before every other lock and
+    // never inside one), so a yes and a taking back never overlap.
 
     /// Keeps the yes to exactly the proposal that `digest` names, for the
     /// user of `connection`. Nothing is published here: a name that is not in
     /// place comes with the next connection.
     func approveDNS(profileID: ProfileID, leaseID: LeaseID, attemptID: AttemptID, digest: DNSProposalDigest,
                     capability: UnsafeRawBufferPointer, connection: EngineConnectionToken) -> EngineServiceAnswer<DNSApproveResult> {
+        decisions.lock()
+        defer { decisions.unlock() }
         switch lookUp(profileID: profileID, leaseID: leaseID, attemptID: attemptID, capability: capability) {
         case .failure(let code):
             return .failure(code)
         case .success(let engine):
-            guard let uid = connection.uid, engine.connection.uid == uid else { return .failure(.notFound) }
+            // The very connection that started it, and its user.
+            guard let uid = connection.uid, engine.connection == connection else { return .failure(.notFound) }
             guard let ledger else { return .failure(.internalFailure) }
-            guard let waiting = engine.askDNSProposal(at: environment.now()) else { return .success(.notWaiting) }
-            guard waiting.digest == digest, waiting.uid == uid else { return .success(.changed) }
-            // Saved outside the engine's lock: it writes to the disk.
-            guard let approval = DNSApproval(uid: uid, profileID: profileID, decidedAt: environment.wallSeconds(), decision: .approved(waiting.subject)),
-                  ledger.saveDNSApproval(approval) else { return .success(.notSaved) }
-            engine.endDNSProposal(digest)
+            guard let waiting = engine.dnsProposal else { return .success(.notWaiting) }
+            guard waiting.digest == digest, waiting.uid == uid, waiting.counts(at: environment.now()) else { return .success(.changed) }
+            // Saved outside the engine's lock: it writes to the disk. A stop
+            // meanwhile changes nothing: the yes is to this exact subject.
+            guard let approval = DNSApproval(uid: uid, profileID: profileID, decidedAt: environment.wallSeconds(), decision: .approved(waiting.subject))
+            else { return .success(.notSaved) }
+            let written = ledger.saveDNSApproval(approval)
+            if written == .unchanged { return .success(.notSaved) }
             // What is in place passes to this approval now, not at the next check.
             dnsDriver(leaseID: leaseID, attemptID: attemptID)?.control.approvalChanged()
+            // It counts, but may not last: the app must not say either.
+            guard written == .saved else { return .failure(.internalFailure) }
+            engine.endDNSProposal(digest)
             return .success(.nextConnection)
         }
     }
@@ -285,8 +300,8 @@ final class EngineSupervisor: @unchecked Sendable {
         guard let uid = connection.uid, let ledger else { return .failure(.internalFailure) }
         let approvals = ledger.dnsApprovals(uid: uid, profileID: profileID, now: environment.wallSeconds())
         guard approvals.user != .unreadable else { return .failure(.internalFailure) }
-        let engine = lock.withLock { engines.values.first { $0.profileID == profileID && $0.connection.uid == uid && !$0.isExited } }
-        let proposal = engine?.askDNSProposal(at: environment.now()).flatMap { waiting in
+        let engine = lock.withLock { engines.values.first { $0.profileID == profileID && $0.connection == connection && !$0.isExited } }
+        let proposal = engine?.readDNSProposal(at: environment.now()).flatMap { waiting in
             waiting.subject.wireNames.map {
                 DNSApprovalResult.Proposal(digest: waiting.digest, names: $0, inUse: approvals.grantCovers(waiting.subject, uid: uid))
             }
@@ -298,14 +313,19 @@ final class EngineSupervisor: @unchecked Sendable {
     /// no lease, and can be asked again: the answer is `cleaningUp` until its
     /// names are proven gone.
     func withdrawDNS(profileID: ProfileID, connection: EngineConnectionToken) -> EngineServiceAnswer<DNSWithdrawResult> {
+        decisions.lock()
+        defer { decisions.unlock() }
         guard let uid = connection.uid, let ledger else { return .failure(.internalFailure) }
         let taken = ledger.takeBackDNSApproval(uid: uid, profileID: profileID, now: environment.wallSeconds())
-        guard taken != .notSaved else { return .success(.notSaved) }
+        // Also when it is not certain to last: it may count now.
         for engine in lock.withLock({ engines.values.filter { $0.profileID == profileID && $0.connection.uid == uid } }) {
+            engine.renewDNSProposal()
             dnsDriver(leaseID: engine.leaseID, attemptID: engine.attemptID)?.control.approvalChanged()
         }
+        guard taken != .notSaved else { return .success(.notSaved) }
         // Asked after the decision is on disk. A connect that read the old
-        // one had written its record before that read, so it is seen here.
+        // one had written its record before that read, so it is seen here,
+        // and its driver reads the decision before its first poll.
         if ledger.hasDNSResolver(profileID: profileID) { return .success(.cleaningUp) }
         return .success(taken == .absent ? .absent : .withdrawn)
     }
@@ -957,6 +977,8 @@ final class EngineSupervisor: @unchecked Sendable {
                         return
                     }
                     // The DNS the attempt was authorized for must still be what the gateway pushed.
+                    // What waits for the user names the old one too.
+                    if !Self.sameDNSPolicy(previous, metadata) { engine.recordDNSProposal(nil) }
                     dnsDriver(leaseID: engine.leaseID, attemptID: engine.attemptID)?.control
                         .reconnected(dnsChanged: !Self.sameDNSPolicy(previous, metadata))
                     continue

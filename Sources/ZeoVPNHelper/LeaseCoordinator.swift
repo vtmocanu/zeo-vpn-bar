@@ -623,10 +623,10 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         return DNSApprovals(user: UserApprovalRead.evaluate(own, uid: uid ?? 0, profileID: profileID), grant: PilotGrantRead.evaluate(grant, now: now))
     }
 
-    func saveDNSApproval(_ approval: DNSApproval) -> Bool {
+    func saveDNSApproval(_ approval: DNSApproval) -> LeaseStore.ApprovalWrite {
         lock.lock()
         defer { lock.unlock() }
-        guard isOperational, let store else { return false }
+        guard isOperational, let store else { return .unchanged }
         return store.writeApproval(approval)
     }
 

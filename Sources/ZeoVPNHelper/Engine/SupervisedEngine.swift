@@ -202,13 +202,20 @@ final class SupervisedEngine: @unchecked Sendable {
     func recordDNSProposal(_ proposal: WaitingDNSProposal?) { lock.withLock { dnsProposalValue = proposal } }
 
     /// What waits for the user, while the attempt runs.
-    func askDNSProposal(at now: ContinuousClock.Instant) -> WaitingDNSProposal? {
+    var dnsProposal: WaitingDNSProposal? {
+        lock.withLock { stage == .exited || stopRequested ? nil : dnsProposalValue }
+    }
+
+    /// The same, for the app to show.
+    func readDNSProposal(at now: ContinuousClock.Instant) -> WaitingDNSProposal? {
         lock.withLock {
             guard stage != .exited, !stopRequested else { return nil }
-            _ = dnsProposalValue?.ask(at: now)
+            dnsProposalValue?.read(at: now)
             return dnsProposalValue
         }
     }
+
+    func renewDNSProposal() { lock.withLock { dnsProposalValue?.renew() } }
 
     /// Answered: one yes uses it up.
     func endDNSProposal(_ digest: DNSProposalDigest) {
