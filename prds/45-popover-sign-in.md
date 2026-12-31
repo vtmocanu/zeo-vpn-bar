@@ -91,7 +91,7 @@ Blocked by: M1 (shares `PromptSession` and the clearing triggers).
 
 ## State of the work and next step
 
-**Now (2026-12-31):** M1 is merged (#121): compiled, tested, used by the popover and the main window, and switched off in the popover. Still to do for M1: the check on a real screen, which must include Command-Tab and Mission Control. Everything below this paragraph is the history of the work up to the merge and is kept for its reasons; where it says that code is not compiled, is used by no view, or waits for the first probe, that was true at the time only.
+**Now (2026-12-31):** M1 is merged (#121): compiled, tested, used by the popover and the main window, and switched off in the popover. Still to do for M1: the check on a real screen, which must include Command-Tab and Mission Control. M2 is written with its tests, not compiled yet: `PopoverQuestionView` around `GatewayChallengeFields`, which draws the server's text for both surfaces, and `submitAnswers`, which sends for both. With it the main window also empties the answers to a server's question on a screen lock and on sleep, as this PRD says; before, it did so for passwords only. M2 stays behind the same switch, and its real-screen check adds that an open list of choices does not count as closing the popover. Everything below this paragraph is the history of the work up to the merge and is kept for its reasons; where it says that code is not compiled, is used by no view, or waits for the first probe, that was true at the time only.
 
 Remove this section before the PR is merged. Written on 2026-12-29.
 

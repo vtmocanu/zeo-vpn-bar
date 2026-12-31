@@ -43,7 +43,7 @@ struct PopoverView: View {
         // with a Group (seen on a real screen, not in a hosted view). A reader
         // that goes away counts as losing the window.
         VStack(spacing: 0) {
-            if let prompt { signIn(prompt) } else { list }
+            if let prompt { signIn(prompt) } else if let question { answer(question) } else { list }
         }
         .background(PopoverWindowReader(watcher: watcher))
         .onChange(of: isCurrent) { model.followPopoverPrompt(session) }
@@ -69,7 +69,7 @@ struct PopoverView: View {
 
     /// The prompt still is the one its attempt waits for.
     private var isCurrent: Bool {
-        guard case .credentials(let id, _)? = session.identity else { return false }
+        guard let id = session.identity?.profileID else { return false }
         return model.offersPopoverSignIn(in: session) && model.popoverPromptIdentity(id) == session.identity
     }
 
@@ -92,6 +92,30 @@ struct PopoverView: View {
             shown: { probe?.shown(prompt.key, $0) }
         )
         .id(prompt.key)
+        .frame(width: PopoverContentView.width)
+    }
+
+    private struct Question {
+        let key: PromptSession.Key
+        let profile: VPNProfile
+        let form: GatewayChallengeDisplay
+    }
+
+    private var question: Question? {
+        guard isCurrent, let key = session.key, let form = model.question(key.identity),
+              let profile = model.profiles.first(where: { $0.id == key.identity.profileID }) else { return nil }
+        return Question(key: key, profile: profile, form: form)
+    }
+
+    private func answer(_ question: Question) -> some View {
+        PopoverQuestionView(
+            name: DisplayText.sanitize(question.profile.displayName), form: question.form, session: session,
+            submit: { model.submitAnswers(&$0, selections: $1, for: question.form, from: question.key, in: session, error: &$2) },
+            cancel: { model.cancelTyped(from: question.key, in: session) },
+            back: { model.leavePopoverPrompt(from: question.key, in: session) },
+            shown: { probe?.shown(question.key, $0) }
+        )
+        .id(question.key)
         .frame(width: PopoverContentView.width)
     }
 
@@ -179,7 +203,7 @@ struct PopoverContentView: View {
     let perform: (PopoverActions.Action, ProfileID) -> Void
     /// Opens the main window, on what is asked for when given.
     let open: (WindowRequest?) -> Void
-    /// Enter in a row; opens the main window unless it is given.
+    /// Enter or Answer in a row; opens the main window unless it is given.
     var enter: ((ProfileID) -> Void)?
     let quit: () -> Void
     var confirmQuit: () -> Void = {}
@@ -476,7 +500,7 @@ struct PopoverRowView: View {
     }
 
     private func run(_ kind: PopoverRowDisplay.Secondary) {
-        if let action = kind.action { perform(action) } else if kind == .enter { enter() } else { open() }
+        if let action = kind.action { perform(action) } else if kind == .enter || kind == .answer { enter() } else { open() }
     }
 
     @ViewBuilder

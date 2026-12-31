@@ -7,6 +7,18 @@ import VPNRuntime
 enum PromptIdentity: Hashable, Sendable {
     case credentials(ProfileID, AttemptID)
     case challenge(ProfileID, AttemptID, ChallengePromptID)
+
+    var profileID: ProfileID {
+        switch self {
+        case .credentials(let profileID, _), .challenge(let profileID, _, _): return profileID
+        }
+    }
+
+    var attemptID: AttemptID {
+        switch self {
+        case .credentials(_, let attemptID), .challenge(_, let attemptID, _): return attemptID
+        }
+    }
 }
 
 /// What one surface shows for its open prompt, without the typed text: that
@@ -109,7 +121,8 @@ final class PromptSession {
 
     /// Starts a submission from what `key` showed; nil if that is gone, which
     /// the notice then says, or if another one is under way. The popover submits all its fields, so all are
-    /// emptied. The window submits one slot and keeps what is typed for others.
+    /// emptied. The window submits one slot and keeps what is typed for others;
+    /// the answers to a server's question are all taken before.
     func begin(_ key: Key) -> Submission? {
         guard accepts(key) else {
             if key.identity != identity {

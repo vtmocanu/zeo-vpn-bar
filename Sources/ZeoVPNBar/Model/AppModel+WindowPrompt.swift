@@ -15,7 +15,8 @@ extension AppModel {
         from key: PromptSession.Key,
         in session: PromptSession
     ) -> Task<Void, Never>? {
-        guard session.accepts(key), case .credentials(let profileID, let attemptID) = key.identity else {
+        guard case .credentials(let profileID, let attemptID) = key.identity else { return nil }
+        guard session.accepts(key) else {
             // Only for its notice.
             _ = session.begin(key)
             return nil
@@ -60,11 +61,17 @@ extension AppModel {
     @discardableResult
     func cancelTyped(from key: PromptSession.Key, in session: PromptSession) -> Task<Void, Never>? {
         // Not `accepts`: Cancel also works while an answer is on its way.
-        guard session.key == key, case .credentials(let profileID, let attemptID) = key.identity else { return nil }
+        guard session.key == key else { return nil }
+        let identity = key.identity, profileID = identity.profileID
         session.clear(.cancelled)
         let starts = attemptsStarted[profileID, default: 0]
         return Task {
-            guard let refusal = await self.cancelCredentialPrompt(profileID: profileID, attemptID: attemptID) else { return }
+            let refusal = switch identity {
+            case .credentials(_, let attemptID): await self.cancelCredentialPrompt(profileID: profileID, attemptID: attemptID)
+            case .challenge(_, let attemptID, let promptID):
+                await self.cancelChallenge(profileID: profileID, attemptID: attemptID, promptID: promptID)
+            }
+            guard let refusal else { return }
             self.reportTyped(CredentialAnswerResult(refusal: refusal), for: profileID, startedAt: starts)
         }
     }
