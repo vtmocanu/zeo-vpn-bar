@@ -108,17 +108,12 @@ final class EngineSupervisor: @unchecked Sendable {
         var dnsSubject: SupervisedEngine.DNSSubject?
         if let endpoint = request.connectURL.endpoint, let gateways = request.gateways,
            let alone = ProfileGateways(endpoints: [endpoint], keys: [request.serverPin]) {
-            #if ZEOVPN_ROUTE_SLICE
-            let isNarrowed = !routeSlice || connection.uid.map { uid in
-                decisions.withLock { ledger.narrowDNSApproval(uid: uid, profileID: profileID, to: gateways) }
-            } ?? true
-            #else
-            let isNarrowed = true
-            #endif
             let isListed = gateways.covers(endpoint, request.serverPin)
-            dnsSubject = .init(endpoint: endpoint, pin: request.serverPin, gateways: isListed ? gateways : alone, isUnlisted: !isListed,
-                               approvalsAreNarrowed: isNarrowed)
+            dnsSubject = .init(endpoint: endpoint, pin: request.serverPin, gateways: isListed ? gateways : alone, isUnlisted: !isListed)
         }
+        #if ZEOVPN_ROUTE_SLICE
+        let listed = routeSlice ? request.gateways : nil
+        #endif
         let leftOutRoutes = request.excludedRoutes, addedRoutes = request.includedRoutes, addedDomains = request.extraDomains
         let ownDNSServers = request.dnsServers
         let engine = SupervisedEngine(
@@ -177,6 +172,13 @@ final class EngineSupervisor: @unchecked Sendable {
             environment.scheduler.run { [self] in run(engine) }
             return .failure(.quiescing)
         }
+        #if ZEOVPN_ROUTE_SLICE
+        // Only an admitted start says what the profile lists now, and before
+        // the engine runs: no DNS starts on an approval that is not shortened.
+        if let listed, let uid = connection.uid {
+            engine.recordApprovals(areNarrowed: decisions.withLock { ledger.narrowDNSApproval(uid: uid, profileID: profileID, to: listed) })
+        }
+        #endif
         environment.scheduler.run { [self] in run(engine) }
         guard let result = try? EngineStartResult(engineState: .starting) else { return .failure(.internalFailure) }
         return .success(result)
@@ -299,6 +301,7 @@ final class EngineSupervisor: @unchecked Sendable {
                 .adding(waiting, profileID: profileID, at: environment.wallSeconds())
             guard let approval = next.approval else { return .success(next.isFull ? .full : .notSaved) }
             let written = ledger.saveDNSApproval(approval)
+            if written == .full { return .success(.full) }
             if written == .unchanged { return .success(.notSaved) }
             // What is in place passes to this approval now, not at the next check.
             dnsDriver(leaseID: leaseID, attemptID: attemptID)?.control.approvalChanged()
@@ -1706,7 +1709,7 @@ final class EngineSupervisor: @unchecked Sendable {
         else { return .skipped(nil) }
         let uid = engine.connection.uid, profileID = engine.profileID
         let readApprovals: @Sendable () -> DNSApprovals = { ledger.dnsApprovals(uid: uid, profileID: profileID, now: wall()) }
-        guard subject.approvalsAreNarrowed else { return .skipped(.approvalUnreadable) }
+        guard engine.approvalsAreNarrowed else { return .skipped(.approvalUnreadable) }
         // Nothing that could authorize or be approved: no further system read
         // in this section.
         guard Self.mayAuthorize(ledger.fixtureActivation(now: wall(), probe: probe), readApprovals())

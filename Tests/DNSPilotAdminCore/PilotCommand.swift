@@ -43,6 +43,7 @@ public struct PilotCommand {
                 return try renew(options.profiles, days: options.days)
             case "revoke" where arguments.count == 1 || arguments.dropFirst() == ["--keep-earlier"]:
                 try PilotStore.open(rootPath: rootPath, owner: owner).revoke(keepingEarlier: arguments.count == 2)
+                guard try saysWhatTheAppAllows() else { return 1 }
                 print("Approval withdrawn. A connected VPN may still be removing its DNS: check in the app that it no longer shows DNS configured or cleanup pending.")
                 return 0
             case "approve":
@@ -82,6 +83,7 @@ public struct PilotCommand {
             print("No approval of yours is in place. Nothing was changed.")
             return 1
         }
+        guard try !refusesForTheApp(grant.entries.map(\.profileID)) else { return 1 }
         print("Approved now. Unattended sessions may approve exactly this again, without asking, for 30 days:")
         grant.entries.forEach(show)
         guard ask("Type yes to allow that: ") == "yes" else {
@@ -96,6 +98,7 @@ public struct PilotCommand {
     /// Issues what the user typed yes to before, exactly, without asking.
     private func renew(_ profiles: [ProfileID], days: Int64) throws(PilotStoreFailure) -> Int32 {
         let store = try PilotStore.open(rootPath: rootPath, owner: owner)
+        guard try !refusesForTheApp(profiles) else { return 1 }
         let grant = try store.renew(profiles, uid: uid, seconds: days * 24 * 60 * 60, now: now())
         print("Approved as you did before, until \(Self.date(grant.expiresAt)):")
         grant.entries.forEach(show)
@@ -140,6 +143,11 @@ public struct PilotCommand {
         case .valid(let grant):
             print("Approved until \(Self.date(grant.expiresAt)), for user \(grant.uid):")
             grant.entries.forEach(show)
+            for entry in grant.entries where grant.uid == uid {
+                if try PilotStore.appDecision(rootPath: rootPath, owner: owner, uid: uid, profileID: entry.profileID) != .none {
+                    print("  Not in use for \(entry.profileID.rawValue): this was decided in the app.")
+                }
+            }
         }
         let waiting = try store.proposals(uid: uid)
         if !waiting.isEmpty {
@@ -175,6 +183,7 @@ public struct PilotCommand {
             entries[index] = extended
         }
         let proposed = Set(entries.map(\.profileID))
+        guard try !refusesForTheApp(entries.map(\.profileID)) else { return 1 }
         let shown = try store.grant(now: now())
         if case .valid(let standing) = shown.grant, standing.uid == uid {
             entries += standing.entries.filter { !proposed.contains($0.profileID) }
@@ -220,6 +229,32 @@ public struct PilotCommand {
         try store.commit(grant, reviewed: reviewed, replacing: shown.bytes, scope: scope, remembering: true, now: issued)
         print("Approved until \(Self.date(grant.expiresAt)). Disconnect and reconnect each VPN to use it.")
         return 0
+    }
+
+    /// A decision in the app stands above this approval, also one to take the
+    /// names back. An approval that would have no effect is not given.
+    private func refusesForTheApp(_ profiles: [ProfileID]) throws(PilotStoreFailure) -> Bool {
+        var refused = false
+        for profile in profiles {
+            guard try PilotStore.appDecision(rootPath: rootPath, owner: owner, uid: uid, profileID: profile) != .none else { continue }
+            print("Decided in the app for VPN profile \(profile.rawValue): only the app can approve its names now. Nothing was changed.")
+            refused = true
+        }
+        return refused
+    }
+
+    /// True when nothing that the app allowed goes on after a withdrawal.
+    private func saysWhatTheAppAllows() throws(PilotStoreFailure) -> Bool {
+        var isAll = true
+        for (profile, decision) in try PilotStore.appDecisions(rootPath: rootPath, owner: owner, uid: uid) {
+            switch decision {
+            case .none, .takenBack: continue
+            case .approved: print("Withdrawn here, but still approved in the app for VPN profile \(profile.rawValue). Take it back there.")
+            case .unreadable: print("Withdrawn here. The decision in the app for VPN profile \(profile.rawValue) cannot be read; no name counts under it.")
+            }
+            isAll = false
+        }
+        return isAll
     }
 
     /// Every value is canonical (its type's parser refuses anything else), so

@@ -165,13 +165,19 @@ struct DNSApprovalCodecTests {
             try #require(DNSDomain(rawValue: "d\($0 + 10)\(String(repeating: "c", count: 60)).\(label).\(label).\(String(repeating: "e", count: 54)).test"))
         }
         let servers = try ["198.51.100.201", "198.51.100.202", "198.51.100.203"].map { try #require(IPAddressLiteral(rawValue: $0)) }
-        // The helper's record holds one such list with the longest servers and
-        // keys, or eight shorter ones: 32 KiB either way.
+        // The helper's record holds 32 KiB: one longest list and some short ones.
         let names = try DNSApprovalNames(servers: servers, gatewayDomains: long, profileDomains: [])
         let endpoints = try (10..<26).map { try VPNEndpoint(host: "d\($0)\(String(repeating: "c", count: 60)).\(label).\(label).\(String(repeating: "e", count: 54)).test", port: 65_000) }
         let keys = try ["A", "B", "C", "D"].map { try #require(ServerPin(rawValue: "pin-sha256:" + String(repeating: $0, count: 42) + "A=")) }
         let most = try #require(ProfileGateways(endpoints: endpoints, keys: keys))
-        let result = DNSApprovalResult(approvals: [try .init(names: names, gateways: most, isCurrent: true, approvedAt: .max, expiresAt: nil)],
+        let one = try #require(ProfileGateways(endpoints: [endpoints[0]], keys: [keys[0]]))
+        let approvals = try [DNSApprovalResult.Approval(names: names, gateways: most, isCurrent: true, approvedAt: .max, expiresAt: nil)] + (0..<7).map {
+            try .init(names: DNSApprovalNames(servers: servers, gatewayDomains: Array(long[($0 * 6)..<($0 * 6 + 6)]), profileDomains: []), gateways: one,
+                      isCurrent: false, approvedAt: .max, expiresAt: nil)
+        }
+        let kept = PayloadEncoders.dnsApprovalResultPayload(DNSApprovalResult(approvals: approvals, proposal: nil))
+        #expect(CanonicalJSONWriter.data(from: kept).count > 32 * 1024 && approvals.count == DNSApprovalResult.maximumApprovals)
+        let result = DNSApprovalResult(approvals: approvals,
                                        proposal: .init(digest: digest, names: names, gateways: most, reason: .settings, inUse: false))
         let frame = WireEnvelopeCodec.encodeResponseFrame(requestID: RequestID(), protocolVersion: PrivilegedIPCWireContract.routeSliceProtocolVersion,
                                                           operation: .dnsApproval, body: .success(PayloadEncoders.dnsApprovalResultPayload(result)))

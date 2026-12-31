@@ -2064,6 +2064,11 @@ struct RouteSliceDNSApprovalTests {
         #expect(approve(rig, lease, try #require(approval(rig)?.proposal?.digest), attempt: 2) == .nextConnection)
         try await connectAgain(rig, lease, attempt: 3, launch: 2, allHosts: ["vpn.example.com"])
         #expect(approval(rig)?.approvals.first?.gateways.endpoints.map(\.host) == ["vpn.example.com"] && approval(rig)?.proposal == nil)
+        // A start that is refused says nothing about the profile.
+        guard case .failure(.conflict) = rig.fixture.supervisor.start(
+            try startRequest(lease, profile: profileA, attempt: attempt(9), host: "backup.example.com", allHosts: ["backup.example.com"]),
+            connection: rig.fixture.connection, routeSlice: true) else { Issue.record("a second start was admitted"); return }
+        #expect(approval(rig)?.approvals.first?.gateways.endpoints.map(\.host) == ["vpn.example.com"])
         try await connectAgain(rig, lease, attempt: 4, launch: 3, host: "backup.example.com", allHosts: both)
         #expect(approval(rig)?.proposal?.reason == .gateways && rig.store.keys.isEmpty)
         // It cannot be written down: nothing counts in this connection.
