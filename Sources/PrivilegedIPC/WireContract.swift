@@ -14,13 +14,15 @@ public enum PrivilegedIPCWireContract {
     /// and the `routeLost` failure (the DNS pilot), and from 0x7F06 when it
     /// gained the `routesLost` and `routesUnverified` failures, and from
     /// 0x7F07 when `engine.start` gained `excludedRoutes` and the report
-    /// `leftOutRoutes` (M4), so mismatched slice builds refuse at
+    /// `leftOutRoutes` (M4), and from 0x7F08 when it gained the skips of a
+    /// local network that came later (M5) and `engine.reconnect` came (M6;
+    /// 0x7F09 was M5 alone and is in no installed build), so mismatched slice builds refuse at
     /// negotiation instead of at a status decode. Only the current value is
     /// offered, so an app and helper from different slice builds negotiate
     /// v2. The helper then serves an ordinary v2 session (no `network`, a
     /// slice engine's status is a conflict, v2 stop still cleans up), and a
     /// slice app does not fall back: it starts no engine on that session.
-    public static let routeSliceProtocolVersion: UInt16 = 0x7F08
+    public static let routeSliceProtocolVersion: UInt16 = 0x7F0A
     #if ZEOVPN_ROUTE_SLICE
     public static let supportedProtocolVersions: [UInt16] = [1, 2, routeSliceProtocolVersion]
     #else
@@ -81,6 +83,7 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
     case engineStart = "engine.start"
     case engineStatus = "engine.status"
     case engineStop = "engine.stop"
+    case engineReconnect = "engine.reconnect"
     case error
 
     public var isRequestOperation: Bool { self != .error }
@@ -90,12 +93,19 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
     /// exactly as an older helper answers an unknown token.
     public var introducedInProtocolVersion: UInt16 {
         switch self {
-        case .engineStart, .engineStatus, .engineStop:
+        case .engineStart, .engineStatus, .engineStop, .engineReconnect:
             2
         case .negotiate, .health, .leaseCreate, .leaseQuery, .leaseRemove, .leaseRecover,
              .lifecycleBeginUnregister, .lifecycleCancelUnregister, .error:
             1
         }
+    }
+
+    /// Whether a session negotiated at `version` has the operation. Where it
+    /// has not, the helper answers `unknownOperation`.
+    public func isAvailable(in version: UInt16) -> Bool {
+        PrivilegedIPCWireContract.operationProfile(of: version) >= introducedInProtocolVersion
+            && (self != .engineReconnect || PrivilegedIPCWireContract.isRouteSlice(version))
     }
 
     public var requestPayloadKeys: [String]? {
@@ -115,7 +125,7 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
                 "attemptID", "capability", "certificatePassphrase", "connectURL", "cookie", "gatewayAddress",
                 "leaseID", "pkcs12Chunks", "profileID", "protocol", "serverPin",
             ]
-        case .engineStatus, .engineStop:
+        case .engineStatus, .engineStop, .engineReconnect:
             ["attemptID", "capability", "leaseID", "profileID"]
         case .error:
             nil
@@ -148,7 +158,7 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
             ["capability", "leaseID", "outcome"]
         case .leaseQuery:
             ["state"]
-        case .leaseRemove, .leaseRecover, .lifecycleCancelUnregister:
+        case .leaseRemove, .leaseRecover, .lifecycleCancelUnregister, .engineReconnect:
             ["outcome"]
         case .lifecycleBeginUnregister:
             ["leases", "outcome"]

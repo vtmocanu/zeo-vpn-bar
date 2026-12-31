@@ -54,6 +54,40 @@ struct ConnectionDetailsTests {
         #expect(log.snapshots.allSatisfy { $0.diagnostics.count <= 16 })
     }
 
+    /// Only the connection that is meant, only while it is up and not already
+    /// reconnecting; its end is a lost connection, not a sign-in that failed.
+    @Test func aFrozenConnectionIsReconnectedOrEndedOnlyWhileItIsTheCurrentOne() async throws {
+        let profile = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
+        let h = try await RuntimeHarness.make(profiles: [profile], slots: [])
+        let coordinator = RuntimeCoordinator(profileStore: h.profileStore, credentialStore: h.credentialStore,
+            helper: h.helper, adapters: EngineAdapterRegistry(adapters: [h.adapter]), clock: h.clock)
+        let attempt = try await coordinator.connect(profileID: profile.id)
+        let session = try #require(h.adapter.session(for: attempt))
+        #expect(await !coordinator.reconnectFrozen(profileID: profile.id, attemptID: attempt))
+        let metadata = try metadata()
+        session.emit(.authenticated)
+        session.emit(.tunnelUp(interfaceName: TunnelInterfaceName(rawValue: "utun256")!))
+        session.emit(.metadataReceived(metadata))
+        #expect(await eventually { await coordinator.connectionDetails(profileID: profile.id).metadata == metadata })
+        #expect(await !coordinator.reconnectFrozen(profileID: profile.id, attemptID: AttemptID()))
+        await coordinator.endFrozen(profileID: profile.id, attemptID: AttemptID())
+        #expect(session.reconnectCount == 0 && session.stopCount == 0)
+        #expect(await coordinator.reconnectFrozen(profileID: profile.id, attemptID: attempt))
+        #expect(session.reconnectCount == 1)
+        session.emit(.reconnecting)
+        #expect(await eventually { await coordinator.connectionDetails(profileID: profile.id).isReconnecting })
+        #expect(await !coordinator.reconnectFrozen(profileID: profile.id, attemptID: attempt))
+        await coordinator.endFrozen(profileID: profile.id, attemptID: attempt)
+        #expect(session.reconnectCount == 1)
+        #expect(await coordinator.state(of: profile.id) == .connected(attempt))
+        session.emit(.metadataReceived(metadata))
+        #expect(await eventually { !(await coordinator.connectionDetails(profileID: profile.id).isReconnecting) })
+        await coordinator.endFrozen(profileID: profile.id, attemptID: attempt)
+        #expect(session.stopCount == 1)
+        guard case .failed(let cause) = await coordinator.state(of: profile.id) else { Issue.record("expected failed"); return }
+        #expect(cause == .stoppedPassingData)
+    }
+
     /// The engine's order at the first up: a connected state never shows
     /// without the settings it came with.
     @Test func settingsThatArriveBeforeTheTunnelIsUpAreKeptForTheSameAttempt() async throws {

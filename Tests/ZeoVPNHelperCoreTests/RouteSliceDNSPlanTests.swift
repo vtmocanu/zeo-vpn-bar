@@ -144,6 +144,17 @@ struct RouteSliceDNSPlanTests {
         #expect(try RouteSliceDNSPlan.make(input(fallback, kernel: [defaultV4, scoped])).serverRoutes == [tunnelRoute("203.0.113.53/32")])
     }
 
+    @Test("this Mac's router is never used as the VPN's DNS server, with or without a tunnel route around it")
+    func router() throws {
+        let server = try metadata(servers: ["192.0.2.1"]), wide = foreignRoute("192.0.0.0/8")
+        for (tunnel, kernel) in [([tunnelRoute("198.51.100.0/24")], [defaultV4]), ([tunnelRoute("198.51.100.0/24")], [defaultV4, wide]),
+                                 ([tunnelRoute("192.0.0.0/16")], [defaultV4, wide]), ([tunnelRoute("192.0.2.1/32")], [defaultV4])] {
+            let plan = try RouteSliceDNSPlan.make(input(server, tunnel: tunnel, kernel: kernel))
+            #expect(!plan.publishes && plan.serverRoutes.isEmpty && plan.pinnedRoutes.isEmpty)
+            #expect(plan.skippedServers == [.init(server: address("192.0.2.1"), reason: .routedElsewhere)])
+        }
+    }
+
     @Test("a server in a range the user leaves out is not used, though a wider tunnel route is there")
     func leftOutServer() throws {
         let plan = try RouteSliceDNSPlan.make(input(try metadata(servers: ["198.51.100.53", "198.51.100.130"]), leftOut: ["198.51.100.0/25"]))

@@ -47,6 +47,8 @@ struct RouteReportDisplay: Equatable, Sendable {
 
     static let maximumProfileNameCharacters = 64
 
+    static let partlyLocal = "Part of this VPN may go outside it (local network with the same addresses)"
+
     /// Only a live `configured` calls its plan configured; once the attempt
     /// ended it is what was last seen. The failure and cleanup states show
     /// their plan as the last attempt.
@@ -124,11 +126,14 @@ struct RouteReportDisplay: Equatable, Sendable {
         case .excluded: "excluded by the gateway"
         case .localNetwork: "overlaps a local network"
         case .familyUnavailable: "no tunnel address of this family"
-        case .unprotectable: "would capture the gateway or a resolver"
+        case .unprotectable: "would capture the gateway, a resolver or this Mac's router"
         case .overCap: "over the route limit"
         case .foreignRoute: "another route already holds it"
         case .ownedByOtherProfile: "used by another profile"
         case .takeoverFailed: "could not take over"
+        case .localNetworkKept: "also your local network: the VPN keeps this range, so local devices in it cannot be reached until you disconnect"
+        case .localNetworkGone: "was your local network and is not back in the VPN yet: Zeo keeps trying, or disconnect and connect again"
+        case .localNetworkUnreachable: "also your local network, which may not be reachable: turn Wi-Fi off and on or reconnect the cable, and if that does not help, disconnect this VPN"
         }
     }
 
@@ -178,10 +183,21 @@ struct EndedRouteDisplay: Equatable, Sendable {
 }
 
 extension AppModel {
-    /// Cleanup the ended attempt may still owe, for the profile's popover row.
+    /// For the profile's popover row: cleanup the ended attempt may still owe,
+    /// or that a part of the connected VPN may go outside it.
     func popoverWarning(for profileID: ProfileID) -> String? {
-        guard let details = connectionDetails[profileID], details.attemptID == nil, let ended = details.endedNetwork else { return nil }
+        guard let details = connectionDetails[profileID], details.attemptID == nil, let ended = details.endedNetwork else {
+            return localRanges(of: profileID).isEmpty ? nil : RouteReportDisplay.partlyLocal
+        }
         return EndedRouteDisplay.cleanupWarning(ended)
+    }
+
+    /// The ranges of the profile's current connection that a local network has,
+    /// since the connect or later, and those that are not back in the VPN yet.
+    func localRanges(of profileID: ProfileID) -> Set<IPPrefix> {
+        guard let state = runtimeStates[profileID], state.isConnected,
+              let report = ProfileStatusDisplay.current(connectionDetails[profileID], for: state)?.network else { return [] }
+        return Set(report.skipped.filter { [.localNetwork, .localNetworkUnreachable, .localNetworkGone].contains($0.reason) }.map(\.prefix))
     }
 }
 #else
@@ -189,5 +205,6 @@ import VPNCore
 
 extension AppModel {
     func popoverWarning(for profileID: ProfileID) -> String? { nil }
+    func localRanges(of profileID: ProfileID) -> Set<IPPrefix> { [] }
 }
 #endif

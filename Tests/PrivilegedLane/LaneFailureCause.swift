@@ -24,6 +24,7 @@ enum LaneFailureCause {
         case .unsupportedForm: "unsupportedForm"
         case .gatewayUnreachable: "gatewayUnreachable"
         case .gatewayRouteUnusable: "gatewayRouteUnusable"
+        case .stoppedPassingData: "stoppedPassingData"
         case .runnerUntrusted: "runnerUntrusted"
         case .interfaceUnavailable: "interfaceUnavailable"
         case .identityUnavailable: "identityUnavailable"
@@ -55,7 +56,7 @@ enum LaneFailureCause {
         "userCancelled", "authenticationRejected", "helperDenied-helper", "helperDenied-leaseIntentNotRecorded",
         "timedOut-connecting", "timedOut-disconnecting", "processExited", "cleanupFailed", "credentialStoreFailure",
         "pinMismatch", "samlRequired", "unsupportedForm", "gatewayUnreachable", "gatewayRouteUnusable",
-        "runnerUntrusted", "interfaceUnavailable", "identityUnavailable", "identityFileFailed", "launchFailed",
+        "stoppedPassingData", "runnerUntrusted", "interfaceUnavailable", "identityUnavailable", "identityFileFailed", "launchFailed",
         "engineCrashed", "engineExited", "helperStopped", "invalidMetadata", "ipChangedOnReconnect",
         "sessionRejected", "invalidAuthResult",
     ]

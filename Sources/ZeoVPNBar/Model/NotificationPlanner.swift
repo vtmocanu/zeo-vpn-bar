@@ -13,8 +13,10 @@ struct NotificationText: Equatable, Sendable {
         case couldNotConnect
         case staysDisconnected
         case reconnected
+        case rescued
         case certificateSoon
         case certificateWithinWeek
+        case partlyLocal
     }
 
     let title: String
@@ -42,6 +44,9 @@ struct NotificationText: Equatable, Sendable {
         case .reconnected:
             title = "\(subject) reconnected"
             body = "Automatic reconnect restored the connection."
+        case .rescued:
+            title = "\(subject) reconnected"
+            body = "Nothing arrived through it any more, so Zeo VPN Bar reconnected it."
         // No number of days that would be wrong tomorrow.
         case .certificateSoon:
             title = "\(subject)'s client certificate expires soon"
@@ -49,6 +54,10 @@ struct NotificationText: Equatable, Sendable {
         case .certificateWithinWeek:
             title = "\(subject)'s client certificate expires within 7 days"
             body = "Open Zeo VPN Bar for details."
+        // "May": Zeo sees whose route a range has, not where traffic goes.
+        case .partlyLocal:
+            title = "Part of \(name == nil ? "a VPN" : subject) may go outside it"
+            body = "The reason is a local network with the same addresses. Open Zeo VPN Bar for details."
         }
     }
 
@@ -73,11 +82,14 @@ struct NotificationPlanner {
         /// An attempt ended with a failure, or automatic reconnect gave up.
         /// Stays until the next attempt.
         case ended
-        /// Automatic reconnect restored the connection. Stays until it ends.
+        /// Automatic reconnect restored the connection, or the app renewed one
+        /// that was frozen. Stays until it ends.
         case reconnected
         /// The profile's client certificate expires soon. Stays until the
         /// notice does not fit any more.
         case certificate
+        /// A local network has some of the VPN's addresses. Stays until none does.
+        case partlyLocal
         /// Checks are failing. Stays until none is.
         case checks
     }
@@ -93,7 +105,7 @@ struct NotificationPlanner {
         func allows(_ kind: Kind) -> Bool {
             switch kind {
             case .needsUser: return needsUser
-            case .ended: return ended
+            case .ended, .partlyLocal: return ended
             case .reconnected: return reconnected
             case .certificate: return certificate
             case .checks: return checks
@@ -201,6 +213,8 @@ struct NotificationPlanner {
         var prompt: Prompt?
         /// Dropped during the hold and is still down. Counted whatever the settings say.
         var isDownSinceHold = false
+        /// The ranges of the current connection that a local network has.
+        var localRanges: Set<IPPrefix> = []
     }
 
     /// How many of the user's VPNs are in trouble during a hold. Numbers only.
@@ -321,6 +335,19 @@ struct NotificationPlanner {
         return withdrawn + post(profileID, .ended, .staysDisconnected)
     }
 
+    /// Call whenever the ranges can have changed that a local network took from
+    /// the profile's current connection; none without a connection. Each new
+    /// one is told, whatever is on screen: no page says it clearly enough.
+    mutating func localRangesChanged(_ profileID: ProfileID, _ ranges: Set<IPPrefix>) -> [Change] {
+        guard isKnown(profileID) else { return [] }
+        let earlier = records[profileID]?.localRanges ?? []
+        guard ranges != earlier else { return [] }
+        records[profileID, default: Record()].localRanges = ranges
+        if ranges.isEmpty { return withdraw(profileID, .partlyLocal) }
+        if ranges.isSubset(of: earlier) { return [] }
+        return withdraw(profileID, .partlyLocal) + post(profileID, .partlyLocal, .partlyLocal)
+    }
+
     /// The connection to call ``connectionHeld(_:_:visible:)`` for once it has
     /// been up for a while.
     func restoredConnection(of profileID: ProfileID) -> AttemptID? { records[profileID]?.restored }
@@ -330,6 +357,13 @@ struct NotificationPlanner {
         guard isKnown(profileID), records[profileID]?.restored == attemptID else { return [] }
         records[profileID]?.restored = nil
         return visible.connectedProfile == profileID ? [] : post(profileID, .reconnected, .reconnected)
+    }
+
+    /// Call when a frozen connection works again because the app had it renewed.
+    mutating func connectionRescued(_ profileID: ProfileID, _ attemptID: AttemptID, visible: Visible) -> [Change] {
+        guard isKnown(profileID), records[profileID]?.newestAttempt == attemptID else { return [] }
+        let withdrawn = withdraw(profileID, .reconnected)
+        return withdrawn + (visible.connectedProfile == profileID ? [] : post(profileID, .reconnected, .rescued))
     }
 
     /// Call whenever the date, a certificate or a profile's choice of one can
@@ -502,7 +536,7 @@ struct NotificationPlanner {
         case .ended: (notification.isGivingUp ? visible.stoppedProfile : visible.endedProfile) == key.profileID
         case .reconnected: visible.connectedProfile == key.profileID
         case .certificate: visible.certificateProfile == key.profileID
-        case .checks: false
+        case .partlyLocal, .checks: false
         }
         if isVisible {
             userWasTold(id)

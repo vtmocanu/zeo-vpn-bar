@@ -326,6 +326,7 @@ extension AppModel {
         case .unsupportedForm: return "unsupportedForm"
         case .gatewayUnreachable: return "gatewayUnreachable"
         case .gatewayRouteUnusable: return "gatewayRouteUnusable"
+        case .stoppedPassingData: return "stoppedPassingData"
         case .runnerUntrusted: return "runnerUntrusted"
         case .interfaceUnavailable: return "interfaceUnavailable"
         case .identityUnavailable: return "identityUnavailable"

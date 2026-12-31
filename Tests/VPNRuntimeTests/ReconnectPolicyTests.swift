@@ -2,7 +2,7 @@ import Testing
 import VPNCore
 import VPNRuntime
 
-private let eligible: [RuntimeFailureCause] = [.gatewayUnreachable, .gatewayRouteUnusable, .ipChangedOnReconnect]
+private let eligible: [RuntimeFailureCause] = [.gatewayUnreachable, .gatewayRouteUnusable, .stoppedPassingData, .ipChangedOnReconnect]
 
 private let ineligible: [RuntimeFailureCause] = [
     .authenticationRejected, .helperDenied(.leaseIntentNotRecorded), .helperDenied(.helper(.unavailable)),

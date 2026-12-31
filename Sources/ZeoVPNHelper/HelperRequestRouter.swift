@@ -144,7 +144,7 @@ public final class HelperRequestRouter: @unchecked Sendable {
                 return handleHealth(frame, disposition)
             case .leaseCreate, .leaseQuery, .leaseRemove, .leaseRecover,
                  .lifecycleBeginUnregister, .lifecycleCancelUnregister,
-                 .engineStart, .engineStatus, .engineStop:
+                 .engineStart, .engineStatus, .engineStop, .engineReconnect:
                 return handleGated(frame, operation: operation, disposition)
             case .error:
                 // `error` is response-only; it is filtered to `.unknown` on decode.
@@ -230,6 +230,8 @@ public final class HelperRequestRouter: @unchecked Sendable {
             return engineStatus(frame, payload)
         case .engineStop:
             return engineStop(frame, payload)
+        case .engineReconnect:
+            return engineReconnect(frame, payload)
         default:
             break
         }
@@ -267,7 +269,7 @@ public final class HelperRequestRouter: @unchecked Sendable {
         guard frame.protocolVersion == negotiatedVersion else {
             return failure(frame, operation: operation, version: negotiatedVersion, code: .protocolVersionMismatch)
         }
-        guard PrivilegedIPCWireContract.operationProfile(of: negotiatedVersion) >= operation.introducedInProtocolVersion else {
+        guard operation.isAvailable(in: negotiatedVersion) else {
             // Byte-identical to an older helper's answer to an unknown token.
             return failure(frame, operation: .error, version: negotiatedVersion, code: .unknownOperation)
         }
@@ -348,6 +350,31 @@ public final class HelperRequestRouter: @unchecked Sendable {
             return success(frame, operation: .engineStop, version: negotiatedVersion, result: PayloadEncoders.engineStopResultPayload(result))
         case .failure(let code):
             return failure(frame, operation: .engineStop, version: negotiatedVersion, code: code)
+        }
+    }
+
+    private func engineReconnect(_ frame: FrameHeader, _ payload: JSONValue) -> Data {
+        let request: EngineReconnectRequest
+        do {
+            request = try RequestPayloadDecoders.decodeEngineReconnect(payload)
+        } catch let error as CodecSemanticError {
+            return failure(frame, operation: .engineReconnect, version: negotiatedVersion, code: error.code)
+        } catch {
+            return failure(frame, operation: .engineReconnect, version: negotiatedVersion, code: .invalidRequest)
+        }
+        guard let engineSupervisor else {
+            return failure(frame, operation: .engineReconnect, version: negotiatedVersion, code: .internalFailure)
+        }
+        let (profileID, leaseID, attemptID) = (request.profileID, request.leaseID, request.attemptID)
+        let answer = request.withCapabilityBytes {
+            engineSupervisor.reconnect(profileID: profileID, leaseID: leaseID, attemptID: attemptID, capability: $0)
+        }
+        switch answer {
+        case .success(let result):
+            return success(frame, operation: .engineReconnect, version: negotiatedVersion,
+                           result: PayloadEncoders.engineReconnectResultPayload(result))
+        case .failure(let code):
+            return failure(frame, operation: .engineReconnect, version: negotiatedVersion, code: code)
         }
     }
 

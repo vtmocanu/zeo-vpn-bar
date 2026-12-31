@@ -148,6 +148,10 @@ public enum PayloadEncoders {
         .object(["engineState": .string(result.engineState.rawValue)])
     }
 
+    public static func engineReconnectResultPayload(_ result: EngineReconnectResult) -> JSONValue {
+        .object(["outcome": .string(result.rawValue)])
+    }
+
     // MARK: Helpers
 
     private static func cleanupResultPayload(_ result: LeaseCleanupResult) -> JSONValue {

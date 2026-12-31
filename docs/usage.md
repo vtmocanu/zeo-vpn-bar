@@ -71,17 +71,23 @@ which are received, not applied.
 In a build with routes, two cards show them instead. **Routes through this VPN**
 has the number of routes the helper installed, the ranges the gateway asked for,
 what the helper left out and why, and the addresses that another connected VPN
-has routes for too. **Names resolved by this VPN** has the state of DNS, the
+has routes for too. A range that a local network uses too can be left out of the
+VPN; the card then says so, and traffic to it may go outside the VPN although
+the VPN shows as connected. **Names resolved by this VPN** has the state of DNS, the
 names the gateway asked for and what was left out. The helper reports how many
 routes and names are in use, not which ones, so the lists say what was asked for.
 Until it has reported, the page says that it waits for the report. After the
 connection ended, the cards show what the helper last reported about it.
 
-If all the addresses of one of the VPN's routes are also in your local network
-when you connect, the VPN leaves that route out. Traffic to those addresses may
-then go outside the VPN, although the VPN shows as connected.
-The card says "overlaps a local network". Look at this list when you are on a
-network you do not trust.
+**Other DNS settings on this Mac** appears below them only when there is
+something to say: another DNS setting lists one of the names this VPN's
+gateway sent, or a name below it; macOS lists a DNS server with a loopback
+address, which is usually a forwarder on this Mac and fine if you still need
+it; or not all settings could be read. The app reads them when you open the
+page or the VPN's names change. It cannot tell which entry macOS uses, and it changes none of
+them. Names that you added yourself can be missing from this comparison. To
+move from your own setup to Zeo, see
+[Replacing your own DNS setup](replacing-other-dns.md).
 
 Diagnostics show the current attempt's bounded lines and clear when it ends.
 Those paths are verified in the separate [local lane](verification.md);
@@ -140,6 +146,16 @@ The VPN engine recovers a brief drop by itself, with or without this option. Whe
 
 The option is kept on this Mac, outside the profile. A successful restore of the profiles from a backup turns it off for every profile.
 
+### A VPN that stops passing data
+
+In a build with routes, the app watches every connected VPN whose names use the VPN's own DNS servers. Every 30 seconds it asks them for one name of the VPN, only through the tunnel.
+
+- **The DNS servers do not answer for 90 seconds.** The profile's page and its row in the popover say "This VPN's DNS servers do not answer. Its names may not work." The VPN stays connected.
+- **Also nothing at all arrives through the tunnel for 3 minutes**, and one of these servers had answered before. The app reconnects the VPN once, with the sign-in it already has. If data arrives again, a notification says so.
+- **Nothing arrives for another 3 minutes after that, and it is at least 90 seconds since something else on this Mac first sent into the VPN in vain.** The app ends the connection and says that the VPN stopped passing data.
+
+This happens with and without automatic reconnect. The times start anew after a wake, while the Mac has no network, and while the VPN engine repairs the connection. A VPN that still receives anything is never interrupted, and one whose DNS servers never answered only gets the warning. A VPN that nobody uses while its DNS servers are down is reconnected once and then keeps the warning. A program that uses the VPN in the background counts as use. If the app cannot ask any DNS server of the VPN, the connection details say that it cannot notice if the VPN stops passing data. This has been tried with a test server only, not yet with a real VPN gateway.
+
 ## Settings and notifications
 
 Settings, under This Mac in the main window's sidebar, has the app's own options. They are kept on this Mac.
@@ -149,7 +165,8 @@ Settings, under This Mac in the main window's sidebar, has the app's own options
 - "Ask before quitting while a VPN is connected" is on by default. Quit in the menu bar popover, and ⌘Q or Quit in the app's menu while the main window is in front, then name the VPNs they disconnect and wait for your answer. Escape keeps the app running, and pressing ⌘Q again changes nothing. Return quits in the popover only. `zeovpn quit`, logging out, restarting and shutting down never ask. Quit and ⌘Q also ask, whatever this option says, while the profile editor or a check form has unsaved changes; Return and Escape then keep the app running. While a form or the Checks sheet is open, ⌘Q asks at its bottom. If a dialog covers the place for a question that is due, ⌘Q only beeps.
 - "A VPN needs me to sign in" notifies you when a VPN waits for a password, an answer or a locked Keychain. The notification goes away when the question does.
 - "A VPN drops or fails to connect" notifies you when a connection ends without your doing. It stays until you connect again. While automatic reconnect tries again, that one notification stays and the tries add none; it goes away when a try connects or asks you something. If you were asked and that try then fails, you get a new one. When automatic reconnect gives up after at least one try, a second notification says that the VPN stays disconnected and takes the place of the first.
-- "A VPN reconnects by itself" notifies you when automatic reconnect has restored a connection and it has held for one minute; time asleep does not count. It goes away when that connection ends. There is none if the connection drops earlier, if the VPN engine is repairing the tunnel at that moment, or if you answered a question for it.
+- In a build with routes, the same option also notifies you when a part of a connected VPN may go outside it, because of a local network with the same addresses: at the connect, or later when you change networks. The profile's row in the popover says so for as long as it lasts, and the routes card lists the ranges. When that network is gone, Zeo puts the VPN's routes back by itself, and the notice goes once they are back. On a network you do not trust, disconnect the VPN and do not use those addresses. Only a private network of ordinary size (IPv4 /16 or smaller, IPv6 /64 or smaller) can take routes this way; against any other the VPN keeps its routes, and the card says so. There are two exceptions. A VPN route that would take the way to this Mac's router is left out. And when such a network has exactly the same range as a VPN route, macOS keeps the network's route. The card then says "another route already holds it", and there is no notification.
+- "A VPN reconnects by itself" notifies you when automatic reconnect has restored a connection and it has held for one minute; time asleep does not count. It goes away when that connection ends. In a build with routes, it also comes when the app has reconnected a [VPN that stopped passing data](#a-vpn-that-stops-passing-data) and data arrives again. There is none if the connection drops earlier, if the VPN engine is repairing the tunnel at that moment, or if you answered a question for it.
 - "A client certificate expires soon" notifies you when the warning on the profile's page starts, 45 days before the expiry, and again at 7 days. Each comes once per certificate, also if you restart the app, and none is new on the last day. A restart of the app removes it from Notification Center; the warning in the app stays.
 - "A check starts failing" notifies you about the [checks](#checks) that have the option for it. There is one notification for all of them. When another check starts failing, a new one takes its place, such as "2 checks are failing", also if you dismissed the first. The number is not changed when some of them recover, and the notification goes away when none is failing any more. It does not say which check, because a check's title contains a host or an address. After a restart of the app the counting starts again.
 - "Show profile names in notifications" is off by default, because notifications can show on the lock screen and while you share your screen. The app never puts a gateway's host, an address or text from the server into a notification. A profile's name is shown as you wrote it, so a profile named after a host shows that host once this option is on.

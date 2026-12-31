@@ -141,7 +141,8 @@ extension DemoScript {
         let installed = metadata.ipv4SplitInclude.filter { route in !leftOut.contains { $0.contains(route) } }
         let servers = metadata.dnsServers
         let reachesDNS = servers.allSatisfy { server in installed.contains { $0.contains(server) } }
-        let plan = usesDNS && reachesDNS ? try? EngineNetworkReport.DNSPlan(servers: servers, matchDomainCount: 1, skippedServers: []) : nil
+        let plan = usesDNS && reachesDNS ? try? EngineNetworkReport.DNSPlan(
+            servers: servers, matchDomainCount: 1, firstMatchDomain: metadata.splitDNSDomains.first ?? metadata.defaultDomain, skippedServers: []) : nil
         return try? EngineNetworkReport(
             installedRouteCount: installed.count, protectionRouteCount: 1, reusedHostRouteCount: 0, retainedProtectionCount: 0,
             skipped: [], skippedOverflow: 0, dnsServersNotApplied: plan == nil ? servers.count : 0,

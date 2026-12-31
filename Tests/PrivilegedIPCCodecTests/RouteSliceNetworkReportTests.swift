@@ -110,15 +110,32 @@ struct RouteSliceNetworkReportTests {
             installedRouteCount: 1, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0,
             skipped: [.owned(prefix("198.51.100.0/24"), by: ownerProfile), .init(prefix: prefix("203.0.113.0/24"), reason: .foreignRoute),
                       .init(prefix: prefix("198.51.100.128/25"), reason: .takeoverFailed)],
-            skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: .takeoverFailed)
+            skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: .takeoverFailed, requestedReconnects: 2)
         let bytes = String(decoding: CanonicalJSONWriter.data(from: EngineNetworkReportCodec.payload(network)), as: UTF8.self)
         #expect(bytes == #"{"dns":null,"dnsDomainsNotApplied":0,"dnsServersNotApplied":0,"failure":"takeoverFailed","installedRouteCount":1,"leftOutRoutes":[],"#
-            + #""protectionRouteCount":0,"retainedProtectionCount":0,"reusedHostRouteCount":0,"#
+            + #""protectionRouteCount":0,"requestedReconnects":2,"retainedProtectionCount":0,"reusedHostRouteCount":0,"#
             + #""skipped":[{"owner":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","prefix":"198.51.100.0/24","reason":"ownedByOtherProfile"},"#
             + #"{"prefix":"203.0.113.0/24","reason":"foreignRoute"},{"prefix":"198.51.100.128/25","reason":"takeoverFailed"}],"#
             + #""skippedOverflow":0}"#)
         #expect(EngineNetworkReportCodec.decode(EngineNetworkReportCodec.payload(network)) == network)
         #expect(network.skipped.map(\.owner) == [ownerProfile, nil, nil])
+    }
+
+    @Test("golden bytes: a local network that may not be reachable is its own reason, and every reason round-trips without an owner")
+    func localNetworkGolden() throws {
+        let network = try EngineNetworkReport(
+            installedRouteCount: 0, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0,
+            skipped: [.init(prefix: prefix("198.51.100.0/24"), reason: .localNetworkUnreachable), .init(prefix: prefix("203.0.113.0/24"), reason: .localNetwork)],
+            skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: nil)
+        let bytes = String(decoding: CanonicalJSONWriter.data(from: EngineNetworkReportCodec.payload(network)), as: UTF8.self)
+        #expect(bytes.contains(#""skipped":[{"prefix":"198.51.100.0/24","reason":"localNetworkUnreachable"},{"prefix":"203.0.113.0/24","reason":"localNetwork"}],"#))
+        for reason in EngineNetworkReport.SkipReason.allCases where reason != .ownedByOtherProfile {
+            let one = try EngineNetworkReport(
+                installedRouteCount: 0, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0,
+                skipped: [.init(prefix: prefix("198.51.100.0/24"), reason: reason)],
+                skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: nil)
+            #expect(EngineNetworkReportCodec.decode(EngineNetworkReportCodec.payload(one)) == one, "\(reason)")
+        }
     }
 
     @Test("dns is null or exactly {state, plan, skippedDomains, diagnosis}; every state round-trips, with a plan where it is allowed")
@@ -180,12 +197,12 @@ struct RouteSliceNetworkReportTests {
 
     @Test("golden bytes: a configured plan with a skipped server and two skipped domains")
     func dnsGolden() throws {
-        let plan = try EngineNetworkReport.DNSPlan(servers: [address("198.51.100.53")], matchDomainCount: 2,
+        let plan = try EngineNetworkReport.DNSPlan(servers: [address("198.51.100.53")], matchDomainCount: 2, firstMatchDomain: DNSDomain(rawValue: "corp.example")!,
                                                    skippedServers: [.init(server: address("192.0.2.1"), reason: .noUsableRoute)])
         let network = try dnsReport(.configured, plan: plan, skippedDomains: [skippedDomain("home.arpa", .specialPurpose),
                                                                                skippedDomain("corp", .requiresVPNWideDNS)])
         let bytes = String(decoding: CanonicalJSONWriter.data(from: EngineNetworkReportCodec.payload(network)), as: UTF8.self)
-        #expect(bytes.hasPrefix(#"{"dns":{"diagnosis":null,"hold":null,"plan":{"matchDomainCount":2,"servers":["198.51.100.53"],"#
+        #expect(bytes.hasPrefix(#"{"dns":{"diagnosis":null,"hold":null,"plan":{"firstMatchDomain":"corp.example","matchDomainCount":2,"servers":["198.51.100.53"],"#
             + #""skippedServers":[{"reason":"noUsableRoute","server":"192.0.2.1"}]},"#
             + #""skippedDomains":[{"domain":"home.arpa","reason":"specialPurpose"},{"domain":"corp","reason":"requiresVPNWideDNS"}],"#
             + #""state":"configured"},"#))
@@ -199,6 +216,11 @@ struct RouteSliceNetworkReportTests {
         }
         #expect(throws: (any Error).self) { try dnsReport(.configured, plan: nil) }
         #expect(throws: (any Error).self) { try dnsReport(nil, plan: plan) }
+        // A name that is in use was not left out.
+        let named = try EngineNetworkReport.DNSPlan(servers: [address("198.51.100.53")], matchDomainCount: 1,
+                                                    firstMatchDomain: DNSDomain(rawValue: "corp")!, skippedServers: [])
+        #expect(try dnsReport(.configured, plan: named).dnsPlan == named)
+        #expect(throws: (any Error).self) { try dnsReport(.configured, plan: named, skippedDomains: [skippedDomain("corp", .requiresVPNWideDNS)]) }
         #expect(throws: (any Error).self) { try dnsReport(nil, skippedDomains: [skippedDomain("corp", .requiresVPNWideDNS)]) }
         let twice = [skippedDomain("corp", .requiresVPNWideDNS), skippedDomain("corp", .specialPurpose)]
         #expect(throws: (any Error).self) { try dnsReport(.notApplied, skippedDomains: twice) }
@@ -246,6 +268,7 @@ struct RouteSliceNetworkReportTests {
             planWith("skippedServers", .array([.object(["server": .string("192.0.2.1"), "reason": .string("gateway"), "extra": .null])])),
             planWith("matchDomainCount", .number("0")), planWith("matchDomainCount", .number("34")), planWith("matchDomainCount", .string("1")),
             planWith("extra", .null), planWith("skippedServers", nil),
+            planWith("firstMatchDomain", nil), planWith("firstMatchDomain", .string("CORP")), planWith("firstMatchDomain", .number("1")),
             dnsWith("skippedDomains", .array([domain("corp", "unknown")])), dnsWith("skippedDomains", .array([domain("CORP", "specialPurpose")])),
             dnsWith("skippedDomains", .array([domain("corp.", "specialPurpose")])),
             dnsWith("skippedDomains", .array((0..<34).map { domain("d\($0).home.arpa", "specialPurpose") })),

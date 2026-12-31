@@ -16,6 +16,14 @@ public protocol HelperEngineService: Sendable {
     func engineStart(_ request: consuming EngineStartRequest) async -> EngineCallOutcome<EngineStartResult>
     func engineStatus(_ request: consuming EngineStatusRequest) async -> EngineCallOutcome<EngineStatusResult>
     func engineStop(_ request: consuming EngineStopRequest) async -> EngineCallOutcome<EngineStopResult>
+    func engineReconnect(_ request: consuming EngineReconnectRequest) async -> EngineCallOutcome<EngineReconnectResult>
+}
+
+extension HelperEngineService {
+    /// For services without engines of their own.
+    public func engineReconnect(_ request: consuming EngineReconnectRequest) async -> EngineCallOutcome<EngineReconnectResult> {
+        .failed(.unavailable)
+    }
 }
 
 /// No engine service: every call fails as unavailable. Used when a helper
@@ -158,6 +166,13 @@ public final class EngineLeaseHandle: @unchecked Sendable {
         guard let copy = duplicateCapability() else { return .leaseReleased }
         return await service.engineStop(
             EngineStopRequest(profileID: profileID, leaseID: leaseID, capability: copy, attemptID: attemptID)
+        )
+    }
+
+    public func reconnect() async -> EngineCallOutcome<EngineReconnectResult> {
+        guard let copy = duplicateCapability() else { return .leaseReleased }
+        return await service.engineReconnect(
+            EngineReconnectRequest(profileID: profileID, leaseID: leaseID, capability: copy, attemptID: attemptID)
         )
     }
 

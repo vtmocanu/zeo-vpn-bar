@@ -19,6 +19,16 @@ public struct EngineNetworkReport: Equatable, Sendable {
         /// The profile that held the key disconnected, and this attempt's
         /// takeover of it failed or did not run: the prefix stays unrouted.
         case takeoverFailed
+        /// A local network that appeared after the connect holds the range,
+        /// and it is not proven that its devices can be reached: the route
+        /// is still on the tunnel, or the system has not put its own back.
+        case localNetworkUnreachable
+        /// A local network that appeared after the connect uses the range
+        /// too, and the VPN kept its route: devices there cannot be reached.
+        case localNetworkKept
+        /// The local network that took the range is gone, and the VPN's
+        /// route is not back yet.
+        case localNetworkGone
     }
 
     public struct Skipped: Equatable, Sendable {
@@ -120,20 +130,24 @@ public struct EngineNetworkReport: Equatable, Sendable {
     }
 
     /// The DNS plan a resolver lifecycle published or last attempted: its
-    /// servers, how many match domains, and the pushed servers it left out.
+    /// servers, how many match domains and the first of them, and the pushed
+    /// servers it left out.
     public struct DNSPlan: Equatable, Sendable {
         public let servers: [IPAddressLiteral]
         public let matchDomainCount: Int
+        /// A name that goes to `servers`, so the app can ask them about it.
+        public let firstMatchDomain: DNSDomain?
         public let skippedServers: [SkippedDNSServer]
 
-        public init(servers: [IPAddressLiteral], matchDomainCount: Int, skippedServers: [SkippedDNSServer]) throws {
+        public init(servers: [IPAddressLiteral], matchDomainCount: Int, firstMatchDomain: DNSDomain? = nil, skippedServers: [SkippedDNSServer]) throws {
             let skipped = skippedServers.map(\.server)
             guard (1...EngineNetworkMetadata.maximumDNSServers).contains(servers.count),
                   servers.count + skipped.count <= EngineNetworkMetadata.maximumDNSServers,
                   Set(servers + skipped).count == servers.count + skipped.count,
                   (1...EngineNetworkReport.maximumDNSDomains).contains(matchDomainCount)
             else { throw EngineResultError.inconsistentStatus }
-            self.servers = servers; self.matchDomainCount = matchDomainCount; self.skippedServers = skippedServers
+            self.servers = servers; self.matchDomainCount = matchDomainCount
+            self.firstMatchDomain = firstMatchDomain; self.skippedServers = skippedServers
         }
     }
 
@@ -238,11 +252,15 @@ public struct EngineNetworkReport: Equatable, Sendable {
     public let dnsDiagnosis: DNSDiagnosis?
     /// Only with `publicationHeld`; nil when no listed reason applies.
     public let dnsHold: DNSHold?
+    /// How many reconnects this attempt has begun because the app asked for
+    /// them (`engine.reconnect`). The engine's own ones do not count.
+    public let requestedReconnects: UInt16
 
     public init(installedRouteCount: Int, protectionRouteCount: Int, reusedHostRouteCount: Int, retainedProtectionCount: Int,
                 skipped: [Skipped], skippedOverflow: Int, dnsServersNotApplied: Int, dnsDomainsNotApplied: Int,
                 failure: Failure?, dns: DNSState? = nil, dnsPlan: DNSPlan? = nil, dnsSkippedDomains: [SkippedDNSDomain] = [],
-                dnsDiagnosis: DNSDiagnosis? = nil, dnsHold: DNSHold? = nil, leftOutRoutes: [IPPrefix] = []) throws {
+                dnsDiagnosis: DNSDiagnosis? = nil, dnsHold: DNSHold? = nil, leftOutRoutes: [IPPrefix] = [],
+                requestedReconnects: Int = 0) throws {
         let counts = [installedRouteCount, protectionRouteCount, reusedHostRouteCount, retainedProtectionCount,
                       dnsServersNotApplied, dnsDomainsNotApplied]
         guard counts.allSatisfy({ (0...Self.maximumCount).contains($0) }), skipped.count <= Self.maximumSkipped,
@@ -251,7 +269,8 @@ public struct EngineNetworkReport: Equatable, Sendable {
               skipped.allSatisfy(\.isConsistent),
               Self.dnsConsistent(dns, plan: dnsPlan, skippedDomains: dnsSkippedDomains),
               Self.diagnosisConsistent(dns, dnsDiagnosis), dnsHold == nil || dns == .publicationHeld,
-              (try? NetworkPolicy.validated(leftOutRoutes)) == leftOutRoutes
+              (try? NetworkPolicy.validated(leftOutRoutes)) == leftOutRoutes,
+              let requestedReconnects = UInt16(exactly: requestedReconnects)
         else { throw EngineResultError.inconsistentStatus }
         self.installedRouteCount = UInt16(installedRouteCount); self.protectionRouteCount = UInt16(protectionRouteCount)
         self.reusedHostRouteCount = UInt16(reusedHostRouteCount); self.retainedProtectionCount = UInt16(retainedProtectionCount)
@@ -264,6 +283,7 @@ public struct EngineNetworkReport: Equatable, Sendable {
         self.dnsSkippedDomains = dnsSkippedDomains
         self.dnsDiagnosis = dnsDiagnosis
         self.dnsHold = dnsHold
+        self.requestedReconnects = requestedReconnects
     }
 
     static func diagnosisConsistent(_ state: DNSState?, _ diagnosis: DNSDiagnosis?) -> Bool {
@@ -277,7 +297,8 @@ public struct EngineNetworkReport: Equatable, Sendable {
 
     static func dnsConsistent(_ state: DNSState?, plan: DNSPlan?, skippedDomains: [SkippedDNSDomain]) -> Bool {
         let domains = skippedDomains.map(\.domain)
-        guard Set(domains).count == domains.count, (plan?.matchDomainCount ?? 0) + domains.count <= maximumDNSDomains else { return false }
+        guard Set(domains).count == domains.count, (plan?.matchDomainCount ?? 0) + domains.count <= maximumDNSDomains,
+              plan?.firstMatchDomain.map(domains.contains) != true else { return false }
         switch state {
         case nil: return plan == nil && skippedDomains.isEmpty
         case .configured: return plan != nil

@@ -356,6 +356,20 @@ public actor RuntimeCoordinator {
         try await runtime.disconnect(expectedAttempt: expectedAttempt)
     }
 
+    /// Asks for a new connection with the sign-in the attempt has, because its
+    /// tunnel receives nothing any more. Whether the engine was told; false,
+    /// too, when another attempt (or none) is current.
+    @discardableResult
+    public func reconnectFrozen(profileID: ProfileID, attemptID: AttemptID) async -> Bool {
+        await runtimes[profileID]?.reconnectFrozen(attemptID) ?? false
+    }
+
+    /// Ends a connection that receives nothing any more, as a lost one. Does
+    /// nothing when another attempt (or none) is current.
+    public func endFrozen(profileID: ProfileID, attemptID: AttemptID) async {
+        await runtimes[profileID]?.endFrozen(attemptID)
+    }
+
     // MARK: Cleanup
 
     /// Deletes a profile: gates new work, ends the active attempt and its owned

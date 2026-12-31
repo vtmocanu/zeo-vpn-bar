@@ -27,6 +27,8 @@ struct ProfileDetailView: View {
     }
 
     #if ZEOVPN_ROUTE_SLICE
+    @State private var otherDNS: (question: OtherDNSQuestion, display: OtherDNSDisplay?)?
+
     /// Display names by profile, for a route another profile holds.
     private var profileNames: [ProfileID: String] { RouteOwnerNames.of(model.profiles) }
     #endif
@@ -51,7 +53,20 @@ struct ProfileDetailView: View {
             PopupSwitch(model: model, profileID: profile.id).id(profile.id)
             if let details {
                 let display = display(of: details)
+                #if ZEOVPN_ROUTE_SLICE
+                // Without the VPN's names in place there is no question, and
+                // with them this view shows their card, so the task has a view.
+                let question = OtherDNSQuestion(details)
+                ConnectionDetailsView(details: display).task(id: question) {
+                    guard let question else { return }
+                    let answer = await question.answer()
+                    guard !Task.isCancelled else { return }
+                    otherDNS = (question, answer)
+                }
+                if let otherDNS, otherDNS.question == question, let found = otherDNS.display { RouteCardView(card: found.card) }
+                #else
                 ConnectionDetailsView(details: display)
+                #endif
                 DiagnosticsView(lines: display.diagnostics).pageCard()
             }
             #if ZEOVPN_ROUTE_SLICE
@@ -106,7 +121,8 @@ struct ProfileDetailView: View {
             display: StatusCardDisplay(
                 state: state, control: model.connectControl(for: profile), details: details,
                 reconnect: model.shownReconnect(profile.id), message: model.profileMessages[profile.id],
-                offersReplacement: model.offersReplacement(profile.id), offersKeyReview: model.offersKeyReview(profile)
+                offersReplacement: model.offersReplacement(profile.id), offersKeyReview: model.offersKeyReview(profile),
+                warning: model.healthWarning(for: profile.id)
             ),
             perform: { action in Task { await perform(action) } },
             retryTitle: { ReconnectStatusView(model: model, profileID: profile.id) },

@@ -89,7 +89,7 @@ enum ResolverEntryError: Error, Equatable {
 /// A helper resolver key: a fixed prefix and an opaque per-publication token,
 /// so the key carries no profile name, host or lease identifier.
 struct ResolverKey: Hashable, Sendable {
-    static let prefix = "State:/Network/Service/io.github.vtmocanu.zeo-vpn-bar.dns."
+    static let prefix = ZeoResolverKeys.prefix
     static let suffix = "/DNS"
 
     let token: String

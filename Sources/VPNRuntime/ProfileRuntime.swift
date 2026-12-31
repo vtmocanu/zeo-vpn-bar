@@ -517,6 +517,26 @@ actor ProfileRuntime {
         }
     }
 
+    // MARK: A frozen connection
+
+    private func connected(_ attemptID: AttemptID) -> Attempt? {
+        guard !deleting, let attempt = current, attempt.id == attemptID else { return nil }
+        switch attempt.phase {
+        case .connected, .connectedWithPersistenceWarning: return attempt
+        default: return nil
+        }
+    }
+
+    func reconnectFrozen(_ attemptID: AttemptID) async -> Bool {
+        guard let attempt = connected(attemptID), !connectionDetails.isReconnecting else { return false }
+        return await attempt.session?.reconnect() ?? false
+    }
+
+    func endFrozen(_ attemptID: AttemptID) async {
+        guard let attempt = connected(attemptID), !connectionDetails.isReconnecting else { return }
+        await end(attempt, .failure(.stoppedPassingData))
+    }
+
     // MARK: Attempt driver
 
     /// Resolves saved credentials, pauses for the user or the Keychain, then

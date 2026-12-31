@@ -62,13 +62,27 @@ extension PrivilegedHelperClient {
         return try Self.engineResult(body, ResultPayloadDecoders.decodeEngineStop)
     }
 
+    /// Only a route-slice session has it.
+    public func reconnectEngine(_ request: consuming EngineReconnectRequest) async throws -> EngineReconnectResult {
+        try requireVersion(for: .engineReconnect)
+        let requestID = RequestID()
+        let frame = try Self.encoded {
+            try WireEnvelopeCodec.encodeEngineReconnectRequest(
+                requestID: requestID, protocolVersion: selectedProtocolVersion, request: request
+            )
+        }
+        _ = consume request
+        let body = try await sendSecretFrame(frame, requestID: requestID, operation: .engineReconnect)
+        return try Self.engineResult(body, ResultPayloadDecoders.decodeEngineReconnect)
+    }
+
     // MARK: Helpers
 
     private func requireVersion(for operation: PrivilegedIPCOperation) throws {
         guard selectedProtocolVersion != PrivilegedIPCWireContract.negotiationProtocolVersion else {
             throw PrivilegedHelperClientError.protocolError(CodecErrorCatalog.payload(for: .notNegotiated))
         }
-        guard PrivilegedIPCWireContract.operationProfile(of: selectedProtocolVersion) >= operation.introducedInProtocolVersion else {
+        guard operation.isAvailable(in: selectedProtocolVersion) else {
             throw PrivilegedHelperClientError.protocolError(CodecErrorCatalog.payload(for: .unknownOperation))
         }
     }

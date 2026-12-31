@@ -246,6 +246,36 @@ public struct EngineStopRequest: ~Copyable, Sendable {
     }
 }
 
+/// Asks one engine for a new connection with the sign-in it has, because its
+/// tunnel receives nothing any more (PRD #4, M6). Route-slice sessions only.
+public struct EngineReconnectRequest: ~Copyable, Sendable {
+    public static let operation = PrivilegedIPCOperation.engineReconnect
+
+    public let profileID: ProfileID
+    public let leaseID: LeaseID
+    public let attemptID: AttemptID
+    private let capability: LeaseCapability
+
+    public init(profileID: ProfileID, leaseID: LeaseID, capability: consuming LeaseCapability, attemptID: AttemptID) {
+        self.profileID = profileID
+        self.leaseID = leaseID
+        self.capability = capability
+        self.attemptID = attemptID
+    }
+
+    public borrowing func withCapabilityBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
+        try capability.withUnsafeBytes(body)
+    }
+}
+
+/// What became of the request, not of the reconnect: that shows in the status.
+public enum EngineReconnectResult: String, CaseIterable, Sendable {
+    /// The engine was told.
+    case requested
+    /// It is not up, or was told only a short time ago.
+    case notNow
+}
+
 public struct EngineStartResult: Equatable, Sendable {
     public let engineState: EngineState
 

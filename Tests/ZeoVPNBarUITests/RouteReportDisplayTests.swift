@@ -212,6 +212,27 @@ struct RouteReportDisplayTests {
         #expect(h.model.popoverRows.first?.warning == nil)
     }
 
+    @Test("the popover row warns while a local network has a part of the connected VPN, and never from another attempt's report")
+    @MainActor func partlyLocalWarning() async throws {
+        let profile = try UIFixtures.profile("Profile A"), range = try #require(IPPrefix(rawValue: "198.51.100.0/24"))
+        let h = try await M8UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.rig.paths.baseDirectory) }
+        let attempt = AttemptID()
+        for (reason, warns) in [(EngineNetworkReport.SkipReason.localNetwork, true), (.localNetworkUnreachable, true), (.localNetworkGone, true),
+                                (.localNetworkKept, false), (.excluded, false)] {
+            var details = RuntimeConnectionDetails(attemptID: attempt)
+            details.network = try report(skipped: [.init(prefix: range, reason: reason)])
+            h.model.connectionDetails[profile.id] = details
+            h.model.runtimeStates[profile.id] = .connected(attempt)
+            #expect(h.model.popoverRows.first?.warning == (warns ? RouteReportDisplay.partlyLocal : nil), "\(reason)")
+            #expect(h.model.localRanges(of: profile.id) == (warns ? [range] : []))
+            h.model.runtimeStates[profile.id] = .connected(AttemptID())
+            #expect(h.model.popoverRows.first?.warning == nil && h.model.localRanges(of: profile.id).isEmpty)
+            h.model.runtimeStates[profile.id] = .disconnected
+            #expect(h.model.localRanges(of: profile.id).isEmpty)
+        }
+    }
+
     @Test("the route failure cause and the busy refusal have their own text")
     func causes() {
         #expect(RuntimeText.failure(.networkApplyFailed) == "the route plan failed")

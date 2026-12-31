@@ -64,6 +64,11 @@ struct FailureCopy: Equatable, Sendable {
                 "There was no usable route to the gateway.",
                 "Check this Mac's network connection and any other VPN on it, then try again."
             )
+        case .stoppedPassingData:
+            self.init(
+                "This VPN stopped passing data. The app reconnected it once, but nothing arrived.",
+                "Try again. If it happens again, ask your VPN administrator."
+            )
         case .runnerUntrusted:
             self.init("The VPN engine's program failed verification.", "Install the app again, then try again.")
         case .interfaceUnavailable:

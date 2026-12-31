@@ -243,6 +243,9 @@ struct EngineEventStreamTests {
         [.tlsConnected, .tlsConnected],
         [.tlsConnected, .up(try! metadata()), .up(try! metadata())],
         [.tlsConnected, .up(try! metadata()), .metadata(try! metadata())],
+        [.tlsConnected, .requestedReconnect(deadline: 17)],
+        // Nobody asked for one.
+        [.tlsConnected, .up(try! metadata()), .requestedReconnect(deadline: 17)],
     ])
     func anOutOfOrderFrameIsEngineCrashed(events: [TunnelRunnerEvent]) async throws {
         let fixture = try EngineFixture()

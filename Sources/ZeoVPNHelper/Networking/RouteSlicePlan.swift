@@ -34,7 +34,8 @@ enum RouteSlicePlan {
 
     enum SkipReason: Equatable, Sendable {
         case requiresFullTunnel, specialPurpose, excluded, localNetwork, familyUnavailable
-        /// Covers the gateway or a system resolver that cannot be protected.
+        /// Covers the gateway or a system resolver that cannot be protected,
+        /// or this Mac's router (`routerCapturing`).
         case unprotectable
         /// Beyond `maximumTunnelRoutes`.
         case overCap
@@ -52,6 +53,8 @@ enum RouteSlicePlan {
         /// Kept apart from the gateway's own facts in `metadata`, and without
         /// a default: no plan may forget them.
         let leftOutRoutes: [IPPrefix]
+        /// Routes a local network took out of the attempt: never planned again.
+        var withheld: Set<IPPrefix> = []
         let tunnelIndex: UInt32
         /// Every helper tunnel, including retained or stale ones; contains
         /// `tunnelIndex`.
@@ -93,6 +96,9 @@ enum RouteSlicePlan {
         /// Present when the input carried a cross-lease context and split
         /// includes (a `noSplitRoutes` plan has none).
         var crossLease: CrossLeasePlan? = nil
+
+        /// The exact routes left out because a local network holds them.
+        var localRanges: Set<IPPrefix> { Set(skipped.filter { $0.reason == .localNetwork }.map(\.prefix)) }
     }
 
     /// `helperRouteLimit` applies only with a cross-lease context: a connect
@@ -137,7 +143,7 @@ enum RouteSlicePlan {
         for decision in decisions {
             for skip in decision.skipped { skipped.append(Skipped(prefix: skip.prefix, reason: reason(skip.reason))) }
             // Different includes can leave identical fragments: keep the first.
-            for route in decision.routes where seen.insert(route).inserted { candidates.append(route) }
+            for route in decision.routes where !input.withheld.contains(route) && seen.insert(route).inserted { candidates.append(route) }
         }
         /// Cutting a range out of a wide route makes several, which can push
         /// routes the user kept over the cap. Dropping those would send their
@@ -154,6 +160,10 @@ enum RouteSlicePlan {
         var budget: ProtectedRouteModel.OperationBudget
         do { budget = try .init(limit: operationLimit) } catch { throw .invalidInput }
         let owned = try helperOwnedRowIDs(kernelRoutes, rows: rows, requests: requests, budget: &budget)
+        let physical = rows.filter { !owned.contains($0.id) && !input.helperTunnelInterfaces.contains($0.interfaceIndex ?? 0) }
+        let capturing = Set(routerCapturing(candidates, rows: physical))
+        skipped += candidates.filter(capturing.contains).map { Skipped(prefix: $0, reason: .unprotectable) }
+        candidates.removeAll(where: capturing.contains)
         if let context = input.crossLease {
             return try checked(crossLeasePlan(
                 input, context: context, candidates: candidates, skipped: skipped,
@@ -191,6 +201,32 @@ enum RouteSlicePlan {
         let tunnelRoutes = capped.map { RouteRequest(prefix: $0, gateway: .link(index: input.tunnelIndex), interfaceIndex: input.tunnelIndex, scoped: false) }
         return try checked(Plan(outcome: .planned, tunnelRoutes: tunnelRoutes, protections: protections, reusedHostRoutes: reused, skipped: skipped,
                                 dnsServersNotApplied: dnsServers, dnsDomainsNotApplied: dnsDomains))
+    }
+
+    /// The candidates that would take the way to this Mac's router into the
+    /// tunnel. One covering the router is safe only when a more specific
+    /// on-link route to it stands on the default route's own interface: the
+    /// local network's, or the system's host route. A learned neighbour entry
+    /// can expire, so it proves nothing. A candidate with exactly the key of
+    /// that route is left to the add, which refuses it as foreign.
+    /// `rows` holds none of the helper's; at most one unscoped default route
+    /// exists per family, so the scan is not charged.
+    static func routerCapturing(_ candidates: [IPPrefix], rows: [ProtectedRouteModel.Route]) -> [IPPrefix] {
+        let unscoped = rows.filter { $0.scope == nil && $0.nextHop != .link }
+        let routers = unscoped.compactMap { row -> (address: IPAddressLiteral, interface: UInt32?)? in
+            guard row.prefix.length == 0, case .address(let address) = row.nextHop else { return nil }
+            return (address, row.interfaceIndex)
+        }
+        return candidates.filter { candidate in
+            routers.contains { router in
+                guard RoutePrefixArithmetic.contains(candidate, address: router.address) else { return false }
+                let covering = unscoped.filter { RoutePrefixArithmetic.contains($0.prefix, address: router.address) }
+                let length = covering.map(\.prefix.length).max() ?? 0
+                return length < candidate.length || !covering.allSatisfy {
+                    $0.prefix.length < length || ($0.onLink && $0.state == .forwarding && $0.interfaceIndex == router.interface)
+                }
+            }
+        }
     }
 
     /// Each journaled record as the journal would validate it (one record at
