@@ -48,7 +48,7 @@ struct LeftOutRoutesTests {
     func addedCap() throws {
         var net = F.Network()
         #expect(throws: RouteSlicePlan.Refusal.limitExceeded) {
-            try net.connect(a, Push(v4: ["198.51.100.0/24", "203.0.113.0/24"], added: ["192.0.2.0/24"]), cap: 2)
+            try net.connect(a, Push(v4: ["198.51.100.0/24", "203.0.113.0/24"], added: ["198.51.100.0/25"]), cap: 2)
         }
         // Also when the gateway reports the added range itself: the user asked for it, so it is never dropped in silence.
         #expect(throws: RouteSlicePlan.Refusal.limitExceeded) {
