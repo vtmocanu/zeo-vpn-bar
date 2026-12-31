@@ -1509,6 +1509,24 @@ struct RouterChangeTests {
         #expect(await eventually { rig.routes.rows == [RouteTableDouble.row(for: defaultRoute)] })
     }
 
+    @Test("the Mac asks a VPN's own DNS server: the helper's host route into the tunnel is meant, another one in its place is not")
+    func ownDNSServer() async throws {
+        let rig = try self.rig([]), a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: [covering])
+        let own = try rig.link(resolver + "/32", a), row = RouteTableDouble.row(for: own)
+        // As a start of names leaves it.
+        rig.routes.place(row)
+        _ = rig.network.withSection { table in table.view.tunnelRoutes.append(.init(owner: a.lease.leaseID, route: own, dnsServer: true)) }
+        set(rig, resolvers: [resolver])
+        #expect(await looks(rig))
+        #expect(rig.status(a)?.engineState == .up && rig.routes.rows.contains(row))
+        // The same address and interface, another next hop.
+        rig.routes.replace(row, with: KernelRoute(prefix: row.prefix, gateway: .address(address("192.0.2.9"), scope: 0),
+                                                  interfaceIndex: row.interfaceIndex, flags: row.flags | UInt32(RTF_GATEWAY)))
+        #expect(await eventually { rig.status(a)?.engineState == .exited })
+        #expect(rig.status(a)?.network?.failure == .routesUnverified)
+    }
+
     @Test("another program's equal route comes just before ours: it is never taken as ours, and never deleted")
     func equalForeignRoute() async throws {
         let rig = try self.rig(), a = try rig.member(1, profileA), theirs = RouteTableDouble.row(for: moved)

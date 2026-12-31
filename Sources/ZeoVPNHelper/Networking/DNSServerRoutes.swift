@@ -98,7 +98,7 @@ enum DNSServerRoutes {
     /// The exact key, ignoring host rows the kernel cloned from this tunnel's
     /// own network route. That an add replaces such a row is not measured
     /// yet; if it does not, the add reports `exists` and DNS is not started.
-    private static func observe(_ route: RouteRequest, in rows: [KernelRoute]) -> ProtectionRouteObservation {
+    static func observe(_ route: RouteRequest, in rows: [KernelRoute]) -> ProtectionRouteObservation {
         ProtectionRouteMatcher.observeTunnelRoute(route, in: rows.filter {
             !($0.prefix == route.prefix && $0.interfaceIndex == route.interfaceIndex && $0.flags & UInt32(RTF_WASCLONED) != 0)
         })

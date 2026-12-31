@@ -46,19 +46,21 @@ extension NetworkOwnership.Table {
             let covering = view.tunnelRoutes.filter { $0.route.prefix.contains(address) }
             guard !covering.isEmpty, let host = IPPrefix(rawValue: "\(address.rawValue)/\(address.bitWidth)") else { continue }
             let owners = gateways.filter { $0.gatewayAddress == address }.map(\.leaseID)
-            // No answer proves nothing: a route of a tunnel covers it.
-            if let selected = try? facts.routes.get(host, scope: nil) {
+            // No answer proves nothing: a route of a tunnel covers it. The
+            // table is read after the kernel's answer.
+            let selected = try? facts.routes.get(host, scope: nil), rows = try? facts.routes.routes(of: address.family)
+            if let selected {
                 guard helperTunnels.contains(selected.interfaceIndex) else { continue }
                 // A VPN's own DNS server that the Mac asks too: exactly the
                 // host route that the helper added for that server is meant.
-                if owners.isEmpty, selected.prefix == host, view.tunnelRoutes.contains(where: {
+                if owners.isEmpty, selected.prefix == host, let rows, view.tunnelRoutes.contains(where: {
                     $0.dnsServer && $0.route.prefix == host && $0.route.interfaceIndex == selected.interfaceIndex
+                        && DNSServerRoutes.observe($0.route, in: rows) == .matching
                 }) { continue }
             }
-            // Read after the kernel's answer. A route scoped to an interface
-            // is a way too, and unreadable counts as one.
-            if let rows = try? facts.routes.routes(of: address.family),
-               !rows.contains(where: { $0.isUp && !helperTunnels.contains($0.interfaceIndex) && $0.prefix.contains(address) }) { continue }
+            // A route scoped to an interface is a way too, and an unreadable
+            // table counts as one.
+            if let rows, !rows.contains(where: { $0.isUp && !helperTunnels.contains($0.interfaceIndex) && $0.prefix.contains(address) }) { continue }
             if let first = before[address], first == observer {
                 ending.formUnion(covering.map(\.owner) + owners)
             }
