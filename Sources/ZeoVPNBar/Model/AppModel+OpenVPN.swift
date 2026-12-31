@@ -55,10 +55,20 @@ extension AppModel {
         }
     }
 
-    func openVPNUsername(_ id: ProfileID) -> String? { openVPNRecord(id)?.settings.username?.rawValue }
+    /// What the profile's page and its editor show of the import. Nil in a
+    /// build without the engine.
+    func openVPNDisplay(_ id: ProfileID) -> OpenVPNProfileDisplay? {
+        openVPNStates[id].map { OpenVPNProfileDisplay($0, now: certificateNow, calendar: certificateCalendar()) }
+    }
 
-    /// Whether the server of this profile asks for a user name.
-    func asksForOpenVPNUsername(_ id: ProfileID) -> Bool { openVPNRecord(id)?.settings.asksForPassword == true }
+    /// When the certificates of the imports expire, for the timer.
+    var openVPNCertificateExpiries: [Date] {
+        openVPNStates.keys.compactMap { id in
+            openVPNRecord(id)?.settings.clientCertificate.flatMap { OpenVPNFile.certificateDetails($0)?.expires }
+        }
+    }
+
+    func openVPNUsername(_ id: ProfileID) -> String? { openVPNRecord(id)?.settings.username?.rawValue }
 
     func setOpenVPNUsername(_ text: String, for id: ProfileID) async {
         guard let username = VPNUsername(rawValue: text) else { return }
@@ -83,12 +93,14 @@ extension AppModel {
     }
 }
 
-/// The page's part about an imported profile.
+/// What the page and the editor say about an imported profile.
 struct OpenVPNProfileDisplay: Equatable, Sendable {
     let servers: [String]
-    /// The certificate's expiry, or nil without one.
-    let certificate: String?
-    let certificateWarns: Bool
+    /// Whether the server of this profile asks for a user name.
+    let asksForUsername: Bool
+    let username: String?
+    /// Nil without a certificate.
+    let certificate: CertificateCardDisplay?
     let oldSettings: String?
     /// What stops the profile from being used.
     let problem: String?
@@ -114,14 +126,13 @@ struct OpenVPNProfileDisplay: Equatable, Sendable {
         }
         servers = record.map { OpenVPNImportDisplay.servers($0.settings) } ?? []
         oldSettings = record.flatMap { OpenVPNImportDisplay.oldSettings($0.settings) }
-        if let text = record?.settings.clientCertificate {
-            let details = OpenVPNFile.certificateDetails(text)
-            let expiry = ClientIdentityExpiry(
-                ClientIdentityDetails(name: details?.name, expires: details?.expires), now: now, calendar: calendar)
-            certificate = "Client certificate: " + (expiry.text(in: calendar.timeZone) ?? CertificateCardDisplay.noExpiry)
-            certificateWarns = expiry.warns
-        } else {
-            (certificate, certificateWarns) = (nil, false)
+        asksForUsername = record?.settings.asksForPassword == true
+        username = record?.settings.username?.rawValue
+        certificate = record?.settings.clientCertificate.map { text in
+            let found = OpenVPNFile.certificateDetails(text)
+            let details = ClientIdentityDetails(name: found?.name, expires: found?.expires)
+            return CertificateCardDisplay(
+                status: .saved, details: details.map { .known($0) } ?? .missing, canReadDetails: false, now: now, calendar: calendar)
         }
     }
 }

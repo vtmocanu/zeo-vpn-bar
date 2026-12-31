@@ -1,5 +1,8 @@
+import AppKit
 import Foundation
+import OpenVPNImport
 @testable import ProfileStore
+import SwiftUI
 import Testing
 import VPNCore
 import VPNRuntime
@@ -61,7 +64,7 @@ struct OpenVPNImportModelTests {
         model.username = ""
         await model.save()
         let id = try #require(harness.model.profiles.first?.id)
-        #expect(harness.model.asksForOpenVPNUsername(id) && harness.model.openVPNUsername(id) == nil)
+        #expect(harness.model.openVPNDisplay(id)?.asksForUsername == true && harness.model.openVPNUsername(id) == nil)
 
         await harness.model.setOpenVPNUsername("user.a", for: id)
         #expect(harness.model.openVPNUsername(id) == "user.a")
@@ -260,8 +263,90 @@ struct OpenVPNImportModelTests {
         #expect(review(model)?.signIn.last == "A code: " + String(repeating: "a", count: 160))
     }
 
-    @Test("without the engine nothing offers an import")
+    private final class Moment {
+        var now: Date
+        init(_ now: Date) { self.now = now }
+    }
+
+    @Test("the page and the editor show the servers, the username, the certificate and the old settings")
+    func shown() async throws {
+        let harness = try await UIHarness.make(openVPN: true, identityValidator: UnpackingValidator())
+        defer { harness.model.certificateTimer?.cancel() }
+        let model = OpenVPNImportModel(app: harness.model)
+        await model.open(try write(Self.text("pkcs12 client.p12", "cipher AES-256-CBC", "comp-lzo"), in: harness))
+        guard case .parts(let parts) = model.stage, let part = parts.first else { Issue.record("no parts"); return }
+        let source = harness.base.appending(path: "client.p12")
+        try M8IdentityFixture.data.write(to: source)
+        await model.add(source, for: part)
+        await model.unlock(SecretBytes(copying: Array(M8IdentityFixture.passphrase.utf8)))
+        model.username = "user.a"
+        await model.save()
+        let id = try #require(harness.model.profiles.first?.id)
+        guard case .complete(let record)? = harness.model.openVPNStates[id] else { Issue.record("not complete"); return }
+        let text = try #require(record.settings.clientCertificate)
+        let expires = try #require(OpenVPNFile.certificateDetails(text)?.expires)
+
+        // Ten days before, then at the expiry itself.
+        let app = harness.model, sleeps = HeldDelays(), start = ContinuousClock.now
+        defer { sleeps.release() }
+        let moment = Moment(expires.addingTimeInterval(-10 * 86_400))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+        app.certificateDate = { moment.now }
+        app.certificateCalendar = { [calendar] in calendar }
+        app.certificateInstant = { start }
+        app.certificateSleep = { await sleeps.sleep(start.duration(to: $0)) }
+        app.refreshCertificateExpiry()
+        // The timer also waits for a certificate that only an import has.
+        #expect(await eventually { sleeps.requested.last.map { $0 > .zero && $0 <= .seconds(86_400) } == true })
+        let editor = ProfileEditor(model: app, mode: .edit(id))
+        let display = try #require(editor.openVPNImport)
+        #expect(display == app.openVPNDisplay(id))
+        #expect(OpenVPNServersNote.lines(editor) == ["vpn.example.com, port 1194, UDP"])
+        #expect(display.asksForUsername && display.username == "user.a" && display.problem == nil)
+        #expect(display.certificate?.warns == true && display.certificate?.offersDetails == false)
+        #expect(display.certificate?.expiry?.hasPrefix("Expires in 10 days, on ") == true)
+        #expect(display.oldSettings?.contains("AES-CBC") == true && display.oldSettings?.contains("compression") == true)
+        moment.now = expires
+        app.refreshCertificateExpiry()
+        #expect(editor.openVPNImport?.certificate?.expiry?.hasPrefix("Expired on ") == true)
+
+        for tab in [ProfileEditorTab.general, .signInAndTrust] {
+            let host = NSHostingView(rootView: ProfileEditorView(editor: editor, tab: tab))
+            host.frame = NSRect(x: 0, y: 0, width: 720, height: 680)
+            host.layoutSubtreeIfNeeded()
+        }
+        #expect(!editor.hasUnsavedChanges)
+    }
+
+    @Test("servers that an older version changed are shown as the profile has them, and a file without a certificate shows none")
+    func shownAfterAChange() async throws {
+        let harness = try await UIHarness.make(openVPN: true)
+        let model = OpenVPNImportModel(app: harness.model)
+        await model.open(try write(Self.text(), in: harness))
+        await model.save()
+        let id = try #require(harness.model.profiles.first?.id)
+        guard case .complete(let record)? = harness.model.openVPNStates[id] else { Issue.record("not complete"); return }
+        let editor = ProfileEditor(model: harness.model, mode: .edit(id))
+        let display = try #require(editor.openVPNImport)
+        #expect(display.certificate == nil && display.oldSettings == nil && display.asksForUsername && display.username == nil)
+        harness.model.openVPNStates[id] = .serversDiffer(record)
+        editor.draft.endpoints[0].host = "b.example.com"
+        #expect(OpenVPNServersNote.lines(editor) == ["b.example.com, port 1194"])
+        harness.model.openVPNStates[id] = .incomplete(.settingsMissing)
+        #expect(editor.openVPNImport?.servers.isEmpty == true && editor.openVPNImport?.problem != nil)
+        #expect(OpenVPNServersNote.lines(editor) == ["b.example.com, port 1194"])
+    }
+
+    @Test("without the engine nothing offers an import or Connect, and Connect says what is missing")
     func switchedOff() async throws {
-        #expect(try await !UIHarness.make().model.importsOpenVPN)
+        let profile = try UIFixtures.profile(UIFixtures.nameA, backend: .openVPN)
+        let harness = try await UIHarness.make(profiles: [profile])
+        #expect(!harness.model.importsOpenVPN && harness.model.openVPNDisplay(profile.id) == nil)
+        let control = harness.model.connectControl(for: profile)
+        #expect(control == .notInstalled(.openVPN))
+        let card = StatusCardDisplay(state: .disconnected, control: control, details: nil)
+        #expect(card.title == "Can't connect: OpenVPN engine not installed")
+        #expect(card.body == ["The OpenVPN engine is not installed in this build, so this profile cannot connect."])
     }
 }

@@ -37,7 +37,7 @@ extension AppModel {
         certificateTimer?.cancel()
         certificateTimer = nil
         guard !isStopped else { return }
-        let upcoming = (certificateDetails.values.compactMap(\.expires) + [draftCertificateExpiry].compactMap(\.self))
+        let upcoming = (certificateDetails.values.compactMap(\.expires) + openVPNCertificateExpiries + [draftCertificateExpiry].compactMap(\.self))
             .filter { $0 > now }
         guard let expiry = upcoming.min() else { return }
         let midnight = certificateCalendar().dateInterval(of: .day, for: now)?.end ?? expiry

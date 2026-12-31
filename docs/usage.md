@@ -112,7 +112,7 @@ A file is refused as a whole, and nothing is saved, if it has something the app 
 
 Save puts the private key and the TLS key into your Keychain. The file still contains them, so delete it if you do not need it. A username and password in the file are not taken.
 
-The servers of such a profile change only with a new import, on the profile's page: "Import New File…". If a part of an import is missing or damaged, or if its servers were changed by an older version of the app, the page says so and offers the next step. After a restore of the profiles from a backup, a deleted OpenVPN profile can come back without its key; import a file for it again. Deleting the profile also deletes its keys.
+The profile's page and its editor show the servers, the username, when the certificate expires, and the warning about old settings. The username is changed on the page. The servers and the certificate of such a profile change only with a new import, on the profile's page: "Import New File…". If a part of an import is missing or damaged, or if its servers were changed by an older version of the app, the page says so and offers the next step. After a restore of the profiles from a backup, a deleted OpenVPN profile can come back without its key; import a file for it again. Deleting the profile also deletes its keys.
 
 ### Connecting with OpenVPN
 

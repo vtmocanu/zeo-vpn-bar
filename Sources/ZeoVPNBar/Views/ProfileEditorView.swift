@@ -236,6 +236,7 @@ struct ProfileEditorView: View {
             }
             if editor.draft.backend == .openVPN, editor.importsOpenVPN {
                 OpenVPNServersNote(editor: editor)
+                if let display = editor.openVPNImport, display.asksForUsername { OpenVPNUsernameNote(username: display.username) }
             } else {
                 ServerListSection(editor: editor)
             }
@@ -282,6 +283,8 @@ struct ProfileEditorView: View {
                         .onSubmit(importCertificate)
                 }
             }
+        } else if let display = editor.openVPNImport {
+            OpenVPNCertificateNote(display: display)
         } else {
             EditorNote("This engine has no sign-in or trust settings.")
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -369,12 +372,49 @@ struct ProfileEditorView: View {
 struct OpenVPNServersNote: View {
     let editor: ProfileEditor
 
+    /// With UDP or TCP only while the import has the servers of the profile.
+    static func lines(_ editor: ProfileEditor) -> [String] {
+        if let display = editor.openVPNImport, display.problem == nil { return display.servers }
+        return editor.draft.endpoints.map { "\($0.host), port \($0.port)" }
+    }
+
     var body: some View {
+        let lines = Self.lines(editor)
         EditorGroup(title: "Servers") {
-            ForEach(editor.draft.endpoints.indices, id: \.self) { index in
-                Text(verbatim: "\(editor.draft.endpoints[index].host), port \(editor.draft.endpoints[index].port)")
-            }
+            ForEach(lines.indices, id: \.self) { Text(verbatim: lines[$0]) }
             EditorNote("They come from the imported file. To change them, use Import New File on the profile's page.")
+            if let old = editor.openVPNImport?.oldSettings { CertificateWarningView(warning: old) }
+        }
+    }
+}
+
+struct OpenVPNUsernameNote: View {
+    let username: String?
+
+    var body: some View {
+        EditorGroup(title: "Username") {
+            Text(verbatim: username.map(DisplayText.sanitize) ?? "No username yet")
+            EditorNote("To change it, use the field on the profile's page. The password is asked when you connect.")
+        }
+    }
+}
+
+struct OpenVPNCertificateNote: View {
+    let display: OpenVPNProfileDisplay
+
+    var body: some View {
+        if let certificate = display.certificate {
+            EditorGroup(title: "Client certificate") {
+                CertificateCardText(display: certificate)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .editorCard()
+                EditorNote("It comes from the imported file. To change it, use Import New File on the profile's page.")
+            }
+        } else {
+            EditorNote(display.problem ?? "The imported file has no client certificate.")
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
