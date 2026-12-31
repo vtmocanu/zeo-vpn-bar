@@ -6,7 +6,7 @@ import Foundation
 /// publication. Unlike a fixture activation it names no owner process: it
 /// ends by its expiry, or when the user revokes it.
 enum PilotGrantRead: Equatable, Sendable {
-    /// The pilot is not armed: nothing changes for any profile.
+    /// There is no administrator's folder. The app can still ask the user.
     case notArmed
     /// Armed, with no grant yet.
     case absent
@@ -20,8 +20,8 @@ enum PilotGrantRead: Equatable, Sendable {
     /// be trusted is never answered with a proposal.
     var approvable: Bool {
         switch self {
-        case .absent, .active, .invalid(.expired): true
-        case .notArmed, .refused, .invalid: false
+        case .notArmed, .absent, .active, .invalid(.expired): true
+        case .refused, .invalid: false
         }
     }
 

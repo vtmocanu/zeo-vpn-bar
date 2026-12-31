@@ -195,6 +195,34 @@ final class SupervisedEngine: @unchecked Sendable {
     var dnsHold: EngineNetworkReport.DNSHold? { lock.withLock { dnsHoldValue } }
     private var dnsHoldValue: EngineNetworkReport.DNSHold?
 
+    #if ZEOVPN_ROUTE_SLICE
+    private var dnsProposalValue: WaitingDNSProposal?
+
+    /// What the connect apply found to be approvable, in place of an earlier one.
+    func recordDNSProposal(_ proposal: WaitingDNSProposal?) { lock.withLock { dnsProposalValue = proposal } }
+
+    /// What waits for the user, while the attempt runs.
+    var dnsProposal: WaitingDNSProposal? {
+        lock.withLock { stage == .exited || stopRequested ? nil : dnsProposalValue }
+    }
+
+    /// The same, for the app to show.
+    func readDNSProposal(at now: ContinuousClock.Instant) -> WaitingDNSProposal? {
+        lock.withLock {
+            guard stage != .exited, !stopRequested else { return nil }
+            dnsProposalValue?.read(at: now)
+            return dnsProposalValue
+        }
+    }
+
+    func renewDNSProposal() { lock.withLock { dnsProposalValue?.renew() } }
+
+    /// Answered: one yes uses it up.
+    func endDNSProposal(_ digest: DNSProposalDigest) {
+        lock.withLock { if dnsProposalValue?.digest == digest { dnsProposalValue = nil } }
+    }
+    #endif
+
     func recordNetworkMetadata(_ metadata: EngineNetworkMetadata) {
         lock.withLock { networkMetadataValue = metadata }
     }

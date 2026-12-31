@@ -108,56 +108,56 @@ struct DNSApprovalStoreTests {
         let opened = try Opened()
         #expect(opened.store.readApproval(uid: 501, profileID: profile) == .absent)
         let first = try approval(subject()), second = try approval(subject(otherProfile)), theirs = try approval(uid: 502, subject())
-        #expect(opened.store.writeApproval(first) && opened.store.writeApproval(second) && opened.store.writeApproval(theirs))
+        #expect(opened.store.writeApproval(first) == .saved && opened.store.writeApproval(second) == .saved && opened.store.writeApproval(theirs) == .saved)
         #expect(opened.read() == first && opened.read(otherProfile) == second && opened.read(uid: 502) == theirs)
         #expect(opened.mode(opened.folder) == 0o700)
         #expect(opened.mode(opened.folder + "/" + DNSApproval.fileName(uid: 501, profileID: profile)) == 0o600)
         let changed = try approval(subject(domains: ["lab.example"]))
-        #expect(opened.store.writeApproval(changed) && opened.read() == changed)
+        #expect(opened.store.writeApproval(changed) == .saved && opened.read() == changed)
         #expect(try FileManager.default.contentsOfDirectory(atPath: opened.folder).count == 3)
     }
 
     @Test("a folder that others can enter is neither read nor written")
     func untrusted() throws {
         let opened = try Opened(), record = try approval(subject())
-        #expect(opened.store.writeApproval(record) && chmod(opened.folder, 0o755) == 0)
+        #expect(opened.store.writeApproval(record) == .saved && chmod(opened.folder, 0o755) == 0)
         #expect(opened.store.readApproval(uid: 501, profileID: profile) == .refused(.wrongMode))
-        #expect(!opened.store.writeApproval(record))
+        #expect(opened.store.writeApproval(record) == .unchanged)
         #expect(opened.store.takeBackApproval(uid: 501, profileID: profile, now: now) == .notSaved)
     }
 
     @Test("a leftover of a write that stopped halfway changes nothing")
     func leftover() throws {
         let opened = try Opened(), record = try approval(subject())
-        #expect(opened.store.writeApproval(record))
+        #expect(opened.store.writeApproval(record) == .saved)
         #expect(FileManager.default.createFile(atPath: opened.folder + "/approval.new", contents: Data("{".utf8)))
         #expect(opened.read() == record)
-        #expect(try opened.store.writeApproval(approval(subject(otherProfile))) && opened.read() == record && opened.read(otherProfile) != nil)
+        #expect(try opened.store.writeApproval(approval(subject(otherProfile))) == .saved && opened.read() == record && opened.read(otherProfile) != nil)
     }
 
     @Test("the number of records is bounded; one that is there can still change")
     func bounded() throws {
         let opened = try Opened(), record = try approval(subject())
-        #expect(opened.store.writeApproval(record))
+        #expect(opened.store.writeApproval(record) == .saved)
         for index in 1..<LeaseStore.maximumApprovals {
             #expect(FileManager.default.createFile(atPath: opened.folder + "/\(index)", contents: Data()))
         }
-        #expect(try !opened.store.writeApproval(approval(subject(otherProfile))))
-        #expect(opened.store.writeApproval(record))
+        #expect(try opened.store.writeApproval(approval(subject(otherProfile))) == .unchanged)
+        #expect(opened.store.writeApproval(record) == .saved)
     }
 
-    @Test("taking back removes the file; with the administrator's folder it is written down, asked before or not")
-    func takingBack() throws {
+    @Test("taking back is always written down; only a profile with neither a record nor the administrator's folder has nothing", arguments: [false, true])
+    func takingBack(armed: Bool) throws {
         let opened = try Opened()
         func takeBack() -> LeaseStore.TakingBack { opened.store.takeBackApproval(uid: 501, profileID: profile, now: now) }
         #expect(takeBack() == .absent && opened.mode(opened.folder) == nil)
-        #expect(try opened.store.writeApproval(approval(subject())))
-        #expect(takeBack() == .takenBack && opened.store.readApproval(uid: 501, profileID: profile) == .absent)
-        #expect(takeBack() == .absent)
-        opened.arm()
+        if armed { opened.arm() } else { #expect(try opened.store.writeApproval(approval(subject())) == .saved) }
         #expect(takeBack() == .takenBack && opened.read()?.decision == .takenBack)
-        #expect(try opened.store.writeApproval(approval(subject())) && opened.read()?.decision == .approved(subject()))
-        #expect(takeBack() == .takenBack && opened.read()?.decision == .takenBack)
+        #expect(takeBack() == .takenBack)
+        // The folder appears only later: the decision is still there.
+        if !armed { opened.arm() }
+        #expect(opened.read()?.decision == .takenBack)
+        #expect(try opened.store.writeApproval(approval(subject())) == .saved && opened.read()?.decision == .approved(subject()))
     }
 }
 #endif

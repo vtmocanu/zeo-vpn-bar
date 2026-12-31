@@ -103,7 +103,8 @@ public enum DNSApproveResult: String, CaseIterable, Sendable {
     case changed
     /// Nothing waits any more. Nothing was approved.
     case notWaiting
-    /// It could not be kept. The proposal still waits.
+    /// It could not be kept. The proposal still waits. An `internalFailure`
+    /// instead means that it is not known.
     case notSaved
 }
 
