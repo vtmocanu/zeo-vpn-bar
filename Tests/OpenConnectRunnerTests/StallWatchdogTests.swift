@@ -84,19 +84,33 @@ private final class Signals: @unchecked Sendable {
     #expect(watchdog.expired && rescued.wait(timeout: .now()) == .timedOut)
 }
 
+/// Timers that the test fires itself.
+private final class HeldTimers: @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: [@Sendable () -> Void] = []
+    var count: Int { lock.withLock { held.count } }
+    func hold(_ work: @escaping @Sendable () -> Void) { lock.withLock { held.append(work) } }
+    func fire(_ index: Int) { lock.withLock { held[index] }() }
+}
+
 /// A reconnect is asked for while one runs whose rescue is used: neither its
 /// limit nor its rescue starts again.
-@Test func aRequestDuringARescuedReconnectChangesNothing() {
-    let signals = Signals(), rescued = DispatchSemaphore(value: 0)
-    let watchdog = StallWatchdog(limit: .milliseconds(500), grace: .milliseconds(50), rescue: { if $0() { rescued.signal() } },
+@Test func aRequestDuringARescuedReconnectChangesNothing() throws {
+    let signals = Signals(), rescued = DispatchSemaphore(value: 0), timers = HeldTimers()
+    let watchdog = StallWatchdog(limit: .seconds(120), grace: .milliseconds(50), rescue: { if $0() { rescued.signal() } },
+                                 timer: { timers.hold($1) },
                                  interrupt: { signals.interrupted.signal() }, abandon: { signals.abandoned.signal() })
     watchdog.arm()
+    try #require(timers.count == 1)
+    timers.fire(0)
     #expect(rescued.wait(timeout: .now() + 10) == .success)
-    let running = watchdog.limitNumber
+    try #require(timers.count == 2 && !watchdog.expired)
     watchdog.arm()
-    #expect(watchdog.limitNumber == running)
+    #expect(timers.count == 2 && !watchdog.expired)
+    timers.fire(1)
+    #expect(watchdog.expired && timers.count == 2)
     #expect(signals.interrupted.wait(timeout: .now() + 10) == .success)
-    #expect(watchdog.expired && rescued.wait(timeout: .now() + 0.7) == .timedOut)
+    #expect(rescued.wait(timeout: .now() + 0.5) == .timedOut)
 }
 
 @Test func aRescueThatBlocksDoesNotHoldUpTheLimit() {
