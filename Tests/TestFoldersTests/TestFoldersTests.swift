@@ -10,7 +10,7 @@ struct TestFoldersTests {
     /// A parent of its own, so that no other test process's folder is touched.
     private func makeParent() throws -> URL {
         let url = TestFolders.run.appendingPathComponent("parent-" + UUID().uuidString)
-        try files.createDirectory(at: url, withIntermediateDirectories: false)
+        try files.createDirectory(at: url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         return url
     }
 
@@ -41,14 +41,14 @@ struct TestFoldersTests {
     @Test("a killed run's folder goes, a running one's and a stranger's stay")
     func leftOvers() throws {
         let parent = try makeParent(), ended = try endedProcess()
-        let gone = try [folder("\(ended)-000000-0a1b2c", in: parent), folder("\(getpid())-000000-0a1b2c", in: parent)]
+        let gone = try [folder("\(ended)-000000-0a1b2c3d4e5f", in: parent), folder("\(getpid())-000000-0a1b2c3d4e5f", in: parent)]
         // Process 1 always runs and belongs to another user.
-        let kept = try [folder("1-000000-0a1b2c", in: parent), folder("\(getppid())-000000-0a1b2c", in: parent),
+        let kept = try [folder("1-000000-0a1b2c3d4e5f", in: parent), folder("\(getppid())-000000-0a1b2c3d4e5f", in: parent),
                        folder("notes", in: parent), folder("\(ended)", in: parent), folder("\(ended)-notes", in: parent)]
         // A link with a name of ours goes, what it points to stays.
-        let link = parent.appendingPathComponent("\(ended)-000000-ffffff")
+        let link = parent.appendingPathComponent("\(ended)-000000-ffffffffffff")
         try files.createSymbolicLink(at: link, withDestinationURL: parent.appendingPathComponent("notes"))
-        TestFolders.removeLeftOvers(in: parent)
+        #expect(TestFolders.removeLeftOvers(in: parent))
         #expect((try? files.destinationOfSymbolicLink(atPath: link.path)) == nil)
         for url in gone { #expect(!files.fileExists(atPath: url.path), "\(url.lastPathComponent)") }
         for url in kept { #expect(files.fileExists(atPath: url.appendingPathComponent("test/file").path), "\(url.lastPathComponent)") }
@@ -66,20 +66,22 @@ struct TestFoldersTests {
         #expect(try files.attributesOfItem(atPath: target.path)[.posixPermissions] as? Int == 0o500)
     }
 
-    @Test("the parent must be a folder of its own that only this user can open")
-    func privateFolder() throws {
-        let parent = try makeParent(), link = parent.appendingPathComponent("link")
-        let target = try folder("target", in: parent)
+    @Test("nothing is removed below a link or below a folder that others can open")
+    func privateParent() throws {
+        let parent = try makeParent(), link = parent.appendingPathComponent("link"), target = parent.appendingPathComponent("target")
+        let left = try folder("\(endedProcess())-000000-0a1b2c3d4e5f", in: target)
         try files.createSymbolicLink(at: link, withDestinationURL: target)
-        #expect(chmod(target.path, 0o700) == 0 && TestFolders.isPrivateFolder(target.path))
-        #expect(!TestFolders.isPrivateFolder(link.path))
-        #expect(chmod(target.path, 0o750) == 0 && !TestFolders.isPrivateFolder(target.path))
-        #expect(!TestFolders.isPrivateFolder(parent.appendingPathComponent("missing").path))
+        #expect(chmod(target.path, 0o700) == 0 && !TestFolders.removeLeftOvers(in: link))
+        #expect(chmod(target.path, 0o750) == 0 && !TestFolders.removeLeftOvers(in: target))
+        #expect(!TestFolders.removeLeftOvers(in: parent.appendingPathComponent("missing")))
+        #expect(files.fileExists(atPath: left.appendingPathComponent("test/file").path))
+        #expect(chmod(target.path, 0o700) == 0 && TestFolders.removeLeftOvers(in: target))
+        #expect(!files.fileExists(atPath: left.path))
     }
 
     @Test("only a name made here has an owner", arguments: [
-        ("12-000000-0a1b2c", 12), ("", nil), ("12", nil), ("12-34", nil), ("12-000000", nil), ("0-000000-0a1b2c", nil),
-        ("-12-000000-0a1b2c", nil), ("12-000000-0A1B2C", nil), ("12-000000-0a1b2c-1", nil), ("99999999999-000000-0a1b2c", nil),
+        ("12-000000-0a1b2c3d4e5f", 12), ("", nil), ("12", nil), ("12-34", nil), ("12-000000", nil), ("0-000000-0a1b2c3d4e5f", nil),
+        ("-12-000000-0a1b2c3d4e5f", nil), ("12-000000-0A1B2C3D4E5F", nil), ("12-000000-0a1b2c3d4e5f-1", nil), ("99999999999-000000-0a1b2c3d4e5f", nil),
     ] as [(String, pid_t?)])
     func owner(name: String, expected: pid_t?) {
         #expect(TestFolders.owner(of: name) == expected)
