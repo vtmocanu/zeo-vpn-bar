@@ -76,8 +76,9 @@ struct SecretPlacesTests {
         let files = try runner.files()
         #expect(files.map(\.lastPathComponent) == [Runner.output])
         for file in files { #expect(Self.found(markers, in: try Data(contentsOf: file)) == []) }
-        // A line of this process, written after the program's end, is found by
-        // the same search: so it works, and the log is complete up to there.
+        // A line of this process is found by the same search, so the search
+        // works. That does not prove that every line of the program was there
+        // to be read: what follows looks through those that the system returns.
         let control = "control-\(UUID().uuidString)"
         Logger(subsystem: "openvpn-runner-tests", category: "control").notice("\(control, privacy: .public)")
         var isFound = false
