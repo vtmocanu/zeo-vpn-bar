@@ -413,6 +413,7 @@ struct NamesApprovalTests {
         #expect(b.review.phase == .unknown)
         #expect(b.model.namesApprovals[b.profile.id]?.kept == [other])
         #expect(b.model.namesApprovals[b.profile.id]?.saysReconnect == false)
+        #expect(b.model.namesApprovals[b.profile.id]?.reconnect?.said == .nothing)
     }
 
     @Test("the hint to reconnect goes when another approval takes the place of its own")
