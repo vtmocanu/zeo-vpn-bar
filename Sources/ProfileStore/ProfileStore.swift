@@ -309,9 +309,12 @@ public actor ProfileStore {
 
     /// Those of `profiles` that were deleted. None while the profile file is
     /// missing or is not the one that was loaded or saved last: the right one may
-    /// come back, and what belongs to its profiles would be gone.
+    /// come back, and what belongs to its profiles would be gone. Throws while the
+    /// deletion is not durable: a crash could still bring the profile back.
     public func deletedProfileIDs(among profiles: Set<ProfileID>) throws -> Set<ProfileID> {
         let existing = try existingProfileIDs()
+        try syncProfiles()
+        try syncCleanupRecords()
         return isProfilesFileCurrent() ? profiles.subtracting(existing) : []
     }
 
