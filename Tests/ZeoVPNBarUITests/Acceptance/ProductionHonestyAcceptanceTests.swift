@@ -16,10 +16,10 @@ struct ProductionHonestyAcceptanceTests {
     /// The production graph with the helper and Keychain swapped for recorders,
     /// so "zero calls" is an observation rather than an assumption.
     private func observedProduction(_ paths: ProfileStorePaths, helper: AccHelper, backend: InMemoryCredentialBackend) -> AppModel {
-        let production = AppComposition.make(profileStorePaths: paths)
+        let production = AppComposition.make(profileStorePaths: paths, credentials: CredentialStore(backend: backend))
         let observed = AppDependencies(
             profileStore: production.profileStore,
-            credentialStore: CredentialStore(backend: backend),
+            credentialStore: production.credentialStore,
             helperLeaseService: helper,
             helperStatusSource: production.helperStatusSource,
             adapters: production.adapters,

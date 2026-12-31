@@ -11,18 +11,11 @@ import VPNCore
 /// the post-start wipe: the box is private to the runtime and only lent to
 /// the engine during `start`.
 ///
-/// The probe engine keeps a reference to the lent box by reading the first
-/// stored property of `AttemptCredentials` through its borrow, a white-box
-/// step a real engine cannot take through the public API. It checks the box
-/// held the secret while lent, so an empty box later is the wipe, not a
-/// misread.
+/// The probe engine keeps a reference to the lent box, which a real engine
+/// cannot get through the public API. It checks the box held the secret while
+/// lent, so an empty box later is the wipe.
 @Test(.timeLimit(.minutes(1)))
 func theSecretBoxIsEmptyOnceStartHasReturned() async throws {
-    // The probe reads the box from the start of `AttemptCredentials`, before
-    // the binding. A new stored property changes its size, so this stops the
-    // test loudly instead of letting it misread the box.
-    try #require(MemoryLayout<AttemptCredentials>.size == MemoryLayout<(AttemptSecrets, CredentialBinding)>.size)
-    try #require(MemoryLayout<AttemptCredentials>.alignment == MemoryLayout<(AttemptSecrets, CredentialBinding)>.alignment)
     let login = FakeEngineAdapter.loginPassword
     let profile = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let base = RuntimeFixtures.makeBase()
@@ -108,12 +101,7 @@ private final class BoxProbeEngine: EngineAdapter, @unchecked Sendable {
         }
 
         func start(credentials: borrowing AttemptCredentials) async {
-            // `AttemptCredentials` begins with a class reference, the box.
-            let box = withUnsafePointer(to: credentials) {
-                UnsafeRawPointer($0).load(as: AttemptSecrets.self)
-            }
-            // Read through the loaded reference, so the check below proves it
-            // is the lent box.
+            let box = credentials.box
             let slots = box.slots
             lock.withLock {
                 kept = box
