@@ -79,6 +79,26 @@ struct PopoverHeightTests {
         #expect(warned.scroll == nil)
     }
 
+    #if ZEOVPN_ROUTE_SLICE
+    @Test("a row with all three warnings shows each one whole and apart from the others, also with a long name")
+    func allWarnings() throws {
+        let certificate = try #require(ClientIdentityExpiry.expires(inDays: 41, on: Date(timeIntervalSince1970: 1_800_000_000)).warning(in: .gmt))
+        let all = [RouteReportDisplay.partlyLocal, AppModel.silentServers, certificate]
+        for name in ["VPN 0", "Work VPN for the northern region, second site"] {
+            func height(_ warnings: [String]) -> CGFloat {
+                Self.measure([PopoverDisplayTests.row(
+                    .connected(PopoverDisplayTests.attempt), .disconnect, name: name,
+                    warning: warnings.isEmpty ? nil : warnings.joined(separator: "\n"))]).minimum
+            }
+            let none = height([])
+            let each = all.map { height([$0]) - none }
+            #expect(each.allSatisfy { $0 >= 13 })
+            // As much as each needs alone, with its distance to the text above.
+            #expect(abs(height(all) - none - each.reduce(0, +)) <= 1)
+        }
+    }
+    #endif
+
     @Test("the question before quitting shows a short text whole and scrolls a long one")
     func quitQuestion() throws {
         let short = Self.measure(Self.rows(1), question: "Quit Zeo VPN Bar? This disconnects Work VPN.")

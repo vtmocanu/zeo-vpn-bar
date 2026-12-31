@@ -207,6 +207,18 @@ struct ClientCertificateDetailsTests {
         ended.endedNetwork = EndedNetworkSummary(attemptID: AttemptID(), report: nil, cleanupConfirmed: false)
         w.model.connectionDetails[w.profile.id] = ended
         #expect(w.model.popoverRows.first?.warning == "Route cleanup not confirmed\n" + text)
+        // While connected, a local network with the same addresses has that place.
+        let attempt = AttemptID()
+        var connected = RuntimeConnectionDetails(attemptID: attempt)
+        connected.network = try EngineNetworkReport(
+            installedRouteCount: 1, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0,
+            skipped: [.init(prefix: try #require(IPPrefix(rawValue: "198.51.100.0/24")), reason: .localNetwork)],
+            skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: nil)
+        let before = w.model.runtimeStates[w.profile.id]
+        w.model.runtimeStates[w.profile.id] = .connected(attempt)
+        w.model.connectionDetails[w.profile.id] = connected
+        #expect(w.model.popoverRows.first?.warnings == [RouteReportDisplay.partlyLocal, text])
+        w.model.runtimeStates[w.profile.id] = before
         w.model.connectionDetails[w.profile.id] = nil
         #endif
 

@@ -185,6 +185,8 @@ struct PopoverDisplayTests {
         for state in [ProfileRuntimeState.disconnected, .failed(.userCancelled), .connected(Self.attempt)] {
             #expect(Self.row(state, .connect, warning: "Example warning").warning == "Example warning")
             #expect(Self.row(state, .connect).warning == nil)
+            #expect(Self.row(state, .connect).warnings.isEmpty)
+            #expect(Self.row(state, .connect, warning: "First\nSecond").warnings == ["First", "Second"])
         }
     }
 
