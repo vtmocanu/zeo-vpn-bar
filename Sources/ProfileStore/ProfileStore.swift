@@ -462,13 +462,22 @@ public actor ProfileStore {
         // also when the profile itself could then not be removed.
         try requireSameNewerProfiles()
 
+        let before = manifest
         var nextManifest = manifest
         nextManifest.record(profileID: id, steps: cleanupSteps)
         try persistManifest(nextManifest)
 
         var nextCatalog = catalog
         nextCatalog.remove(id)
-        try persistProfiles(nextCatalog)
+        do { try persistProfiles(nextCatalog) } catch {
+            // Written by another copy since the look above: the record goes
+            // again, or its steps would remove what that profile still needs.
+            do { try requireSameNewerProfiles() } catch ProfileStoreError.profilesFileChanged {
+                try persistManifest(before)
+                throw ProfileStoreError.profilesFileChanged
+            }
+            throw error
+        }
     }
 
     // MARK: Cleanup manifest (advanced by M6)

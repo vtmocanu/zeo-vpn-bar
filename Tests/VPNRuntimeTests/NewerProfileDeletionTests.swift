@@ -2,7 +2,7 @@ import CredentialStore
 import CredentialStoreTestSupport
 import Foundation
 import os
-import ProfileStore
+@testable import ProfileStore
 import Testing
 import VPNCore
 import VPNRuntime
@@ -17,6 +17,49 @@ struct NewerProfileDeletionTests {
 
     private static func root(_ profiles: [String]) -> Data {
         Data(#"{"profiles":[\#(profiles.joined(separator: ","))],"schemaVersion":1}"#.utf8)
+    }
+
+    @Test("a file that another copy writes during the deletion stays, with the sign-in and the approval")
+    func writtenDuringTheDeletion() async throws {
+        let paths = ProfileStorePaths(baseDirectory: RuntimeFixtures.makeBase())
+        let directory = paths.profilesFile.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let a = Self.json(RuntimeFixtures.idA, name: RuntimeFixtures.nameA, identity: ClientIdentityID())
+        try Self.root([a]).write(to: paths.profilesFile)
+        let theirs = Self.root([a.replacingOccurrences(of: ":99}", with: ":100}")])
+        // The first write is the cleanup record, the second the profiles.
+        let file = paths.profilesFile
+        let writes = OSAllocatedUnfairLock(initialState: 0)
+        let writer = AtomicFileWriter { phase in
+            guard phase == .afterTempWrite, writes.withLock({ $0 += 1; return $0 }) == 2 else { return }
+            try theirs.write(to: file)
+        }
+        let backend = InMemoryCredentialBackend()
+        let credentials = CredentialStore(backend: backend)
+        let slot = try CredentialSlotDescriptor(id: login, kind: .password, persistencePolicy: .allowed, label: "Secret")
+        try await credentials.save(
+            profileID: RuntimeFixtures.idA, descriptor: slot,
+            binding: CredentialBinding(profile: RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)),
+            secret: SecretBytes(copying: RuntimeFixtures.secretA))
+        let store = ProfileStore(paths: paths, migrators: [], writer: writer)
+        try await store.load()
+        let takenBack = OSAllocatedUnfairLock(initialState: 0)
+        let coordinator = RuntimeCoordinator(
+            profileStore: store, credentialStore: credentials, helper: ScriptedHelperLeaseService(),
+            takeBackApproval: { _ in
+                takenBack.withLock { $0 += 1 }
+                return true
+            })
+        await #expect(throws: RuntimeError.profileStore(.profilesFileChanged)) { try await coordinator.deleteProfile(id: RuntimeFixtures.idA) }
+
+        #expect(try Data(contentsOf: file) == theirs)
+        #expect(backend.storedAccounts.count == 1)
+        #expect(takenBack.withLock { $0 } == 0)
+        // Nor at the next start.
+        let next = ProfileStore(paths: paths)
+        try await next.load()
+        #expect(try await next.cleanupEntries().isEmpty)
+        #expect(await next.listing().newer.count == 1)
     }
 
     @Test("one of two goes with its sign-in and approval; the other keeps its record, sign-in, approval and certificate")
