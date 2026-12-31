@@ -388,7 +388,7 @@ struct ReconnectWiringTests {
         try server.start()
         defer { _ = server.stop(timeout: 1, waitingFor: .followers) }
         func reported() async throws -> [ControlProfileStatus] {
-            try await Task.detached { try ControlSocketClient(location: location, answerTimeoutSeconds: 60).status().profiles }.value
+            try await offPoolTask { try ControlSocketClient(location: location, answerTimeoutSeconds: 60).status().profiles }.value
         }
         first.emit(.failed(.gatewayUnreachable))
         #expect(await eventually { !w.delays.requested.isEmpty })
