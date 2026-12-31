@@ -7,7 +7,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 ### Added
 
 - In builds with routes: up to 64 routes of your own for an OpenConnect profile, below the switches of the Routes tab. An older version of the app cannot read a profile that has any. See [Usage](docs/usage.md).
-- In builds with routes: a VPN that stops passing data is noticed, reconnected once, and ended if that does not help. Tried with a test server only. See [A VPN that stops passing data](docs/usage.md#a-vpn-that-stops-passing-data).
+- In builds with routes: Zeo reconnects a VPN once when its DNS servers, which had answered before, and everything else that arrives go silent. It can end the connection if traffic still fails after that. Tried with a test server only. See [A VPN that stops passing data](docs/usage.md#a-vpn-that-stops-passing-data).
 - In builds with routes: a VPN gives a range back to an ordinary private network that uses the same addresses, also when you join that network while connected. A notification and the popover say that this traffic may go outside the VPN. See [Settings and notifications](docs/usage.md#settings-and-notifications).
 - In builds with routes: a VPN's page lists other DNS settings on this Mac for the same names, and a new guide says how to move from your own setup. See [Replacing your own DNS setup](docs/replacing-other-dns.md).
 - A sound when a VPN drops and a softer one when a VPN connects, each with its own switch on the Settings page, both on by default. Covered by automated tests; not yet tried in a signed build. See [Settings and notifications](docs/usage.md#settings-and-notifications).
