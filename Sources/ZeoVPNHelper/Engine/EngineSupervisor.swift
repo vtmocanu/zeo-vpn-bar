@@ -1785,7 +1785,8 @@ final class EngineSupervisor: @unchecked Sendable {
                                      reaped: !engine.hasUnreapedChild, swept: swept, ledger: ledger)
                 && ledger.clearEngine(leaseID: engine.leaseID, attemptID: engine.attemptID, quarantining: swept ? nil : reservation.uid)
         }
-        // `cleared` alone proves this only in route-slice builds.
+        // `cleared` has asked for the absent interface already. The second look
+        // costs little, and the app starts the next runner on this answer.
         var isProven = engine.openVPN != nil && cleared && swept && !engine.hasUnreapedChild
         if isProven, let reservation = engine.currentReservation { isProven = interfaceAbsent(unit: reservation.interfaceUnit) }
         if cleared { releaseRouteSliceEngine(leaseID: engine.leaseID, attemptID: engine.attemptID) }
