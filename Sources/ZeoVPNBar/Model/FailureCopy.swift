@@ -95,7 +95,7 @@ struct FailureCopy: Equatable, Sendable {
             self.init("The result of the sign-in could not be used.", Self.tryAgain)
         case .importUnusable:
             self.init(
-                "The imported settings or keys of this profile are missing or damaged, or a new file was imported in the meantime.",
+                "Zeo could not use the imported settings or keys of this profile.",
                 "Try again. If it happens again, import the file again."
             )
         case .keyPassphrase:
