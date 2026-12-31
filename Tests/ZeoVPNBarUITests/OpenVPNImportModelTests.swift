@@ -430,12 +430,12 @@ struct OpenVPNImportModelTests {
 
     private static let authority = "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n"
 
-    @Test("the approval of names says when the file accepts any server of its authority", arguments: [
-        (OpenVPN.ServerTrust.authority(authority, mark: .extendedKeyUsage, name: nil), true),
-        (.authority(authority, mark: .extendedKeyUsage, name: .name("vpn.example.com")), false),
-        (.fingerprints([fingerprint], mark: nil), false),
+    @Test("the approval of names says when the rules accept any server of an authority, and when they are not those of the file now", arguments: [
+        (OpenVPN.ServerTrust.authority(authority, mark: .extendedKeyUsage, name: nil), NamesApprovalReview.RulesNote?.some(.anyServer)),
+        (.authority(authority, mark: .extendedKeyUsage, name: .name("vpn.example.com")), nil),
+        (.fingerprints([fingerprint], mark: nil), nil),
     ])
-    func approvalOfAnyServer(trust: OpenVPN.ServerTrust, isForAnyServer: Bool) async throws {
+    func approvalOfAnyServer(trust: OpenVPN.ServerTrust, note: NamesApprovalReview.RulesNote?) async throws {
         let harness = try await UIHarness.make(openVPN: true)
         let model = OpenVPNImportModel(app: harness.model)
         await model.open(try write(Self.text(), in: harness))
@@ -444,7 +444,7 @@ struct OpenVPNImportModelTests {
         let settings = OpenVPNSettings(servers: imported.settings.servers, trust: trust)
         let rules = try #require(OpenVPNTrustDigest(trust))
         let other = try #require(OpenVPNTrustDigest(rawValue: OpenVPNTrustDigest.prefix + String(repeating: "0a", count: 32)))
-        for (shown, want) in [(rules, isForAnyServer), (other, false)] {
+        for (shown, want) in [(rules, note), (other, .notInFile)] {
             let names = ApprovedNames(servers: [try #require(IPAddressLiteral(rawValue: "192.0.2.53"))],
                                       gatewayNames: [try #require(DNSDomain(rawValue: "corp.example.com"))],
                                       addedNames: [], gateways: profile.endpoints, rules: [shown])
@@ -456,7 +456,7 @@ struct OpenVPNImportModelTests {
             app.openVPNStates[profile.id] = .complete(OpenVPNRecord(importID: imported.importID, settings: settings, clientKeyNeedsPassphrase: false))
             let review = NamesApprovalReview(model: app, profile: profile)
             await review.start()
-            #expect(review.phase == .asking(proposal, nil) && review.isForAnyServer == want)
+            #expect(review.phase == .asking(proposal, nil) && review.rulesNote == want)
         }
     }
 
