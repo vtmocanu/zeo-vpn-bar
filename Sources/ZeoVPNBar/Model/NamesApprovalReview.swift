@@ -67,23 +67,22 @@ final class NamesApprovalReview: Identifiable {
         }
         phase = .sending(proposal)
         switch await service.approve(proposal, for: profileID, attempt: attempt, through: model.coordinator) {
-        case .approved: recordApproval(of: proposal)
+        case .approved:
+            phase = .approved(proposal)
+            model.namesApprovals[profileID, default: NamesApprovalState()].takeBackProblem = nil
+            if !proposal.isInUse { model.namesApprovals[profileID]?.reconnectFor = attempt }
         case .notCurrent: await show(note: .changed)
         case .notSaved: phase = .asking(proposal, .notSaved)
         case .unknown:
             phase = .unknown
-            // The yes counted if the helper now keeps something new, given in
-            // the app, for these names. Otherwise it stays unknown.
-            if let reading = try? await service.read(for: profileID), let kept = reading.kept, kept != keptBefore, kept.names == proposal.names,
-               case .since = kept.term { recordApproval(of: proposal) }
+            // What the helper keeps does not say which yes it came from, so
+            // this one stays unknown. Whatever is new counts from the next
+            // connection, though, and the page says so.
+            if let kept = try? await service.read(for: profileID).kept, kept != keptBefore, case .since = kept.term, !proposal.isInUse {
+                model.namesApprovals[profileID, default: NamesApprovalState()].reconnectFor = attempt
+            }
         }
         await model.reloadNamesApproval(profileID)
-    }
-
-    private func recordApproval(of proposal: NamesProposal) {
-        phase = .approved(proposal)
-        model.namesApprovals[profileID, default: NamesApprovalState()].takeBackProblem = nil
-        if !proposal.isInUse { model.namesApprovals[profileID]?.reconnectFor = attempt }
     }
 
     /// The window closes. A confirmation after this sends nothing; a yes that

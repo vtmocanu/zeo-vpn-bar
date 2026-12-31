@@ -189,9 +189,9 @@ final class AppModel {
     /// What waits and what is kept, for each profile whose page was opened.
     var namesApprovals: [ProfileID: NamesApprovalState] = [:]
     @ObservationIgnored var namesApprovalReads: [ProfileID: UInt64] = [:]
-    /// The report the app had when the helper said that names are not proven
-    /// gone. It proves nothing about them, whatever it says.
-    @ObservationIgnored var namesReportAtTakeBack: [ProfileID: RuntimeConnectionDetails] = [:]
+    /// What the app knew when the helper said that names are not proven gone.
+    /// It proves nothing about them, whatever it says.
+    @ObservationIgnored var namesEvidenceAtTakeBack: [ProfileID: NamesEvidence] = [:]
 
     // MARK: Automatic reconnect
 

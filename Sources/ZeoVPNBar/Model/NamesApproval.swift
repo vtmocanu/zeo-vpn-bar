@@ -129,7 +129,7 @@ extension AppModel {
     /// Needs no Touch ID: it only takes something away.
     func takeBackNamesApproval(_ profileID: ProfileID) async {
         let answer = await dependencies.namesApproval.takeBack(for: profileID)
-        namesReportAtTakeBack[profileID] = answer == .cleaningUp ? connectionDetails[profileID] : nil
+        namesEvidenceAtTakeBack[profileID] = answer == .cleaningUp ? connectionDetails[profileID].map(NamesEvidence.init) : nil
         namesApprovals[profileID, default: NamesApprovalState()].takeBackProblem = switch answer {
         case .done: nil
         case .cleaningUp: .cleaningUp
@@ -139,33 +139,51 @@ extension AppModel {
         await reloadNamesApproval(profileID)
     }
 
-    /// Whether the latest report proves that no names of this profile are in
-    /// use. It is always the current connection's, or that of the last one.
+    /// Whether the app has seen, since it was told that names are not proven
+    /// gone, that none of this profile are in use.
     private func namesAreGone(_ profileID: ProfileID) -> Bool {
-        #if ZEOVPN_ROUTE_SLICE
-        guard let details = connectionDetails[profileID], details != namesReportAtTakeBack[profileID] else { return false }
-        if details.attemptID == nil { return details.endedNetwork?.cleanupConfirmed == true }
-        return details.network.map(Self.provesNamesGone) ?? false
-        #else
-        return false
-        #endif
-    }
-
-    /// Names held by "another" user of them can be this profile's own, left
-    /// from an earlier connection.
-    static func provesNamesGone(_ report: EngineNetworkReport) -> Bool {
-        switch report.dns {
-        case .failed, .notApplied: true
-        case .publicationHeld: report.dnsHold != .namesHeld
-        case nil, .configured, .failedCleanupPending, .cleanupPending: false
-        }
+        guard let now = connectionDetails[profileID].map(NamesEvidence.init) else { return false }
+        return now.isNews(since: namesEvidenceAtTakeBack[profileID])
     }
 
     /// After a deletion, whose own clean-up took the approval back.
     func forgetNamesApproval(_ profileID: ProfileID) {
         namesApprovalReads[profileID, default: 0] &+= 1
         namesApprovals[profileID] = nil
-        namesReportAtTakeBack[profileID] = nil
+        namesEvidenceAtTakeBack[profileID] = nil
+    }
+}
+
+/// What a connection's details say about its names, and nothing else: any
+/// other change of the details is no news about them.
+struct NamesEvidence: Equatable, Sendable {
+    var attempt: AttemptID?
+    var dns: EngineNetworkReport.DNSState?
+    var hold: EngineNetworkReport.DNSHold?
+    var ended: AttemptID?
+    var isCleanedUp = false
+
+    /// Proof that came after `known`.
+    func isNews(since known: NamesEvidence?) -> Bool { self != known && provesNamesGone }
+
+    var provesNamesGone: Bool {
+        if attempt == nil { return isCleanedUp }
+        return switch dns {
+        case .failed, .notApplied: true
+        // The other holder can be this profile's own earlier connection.
+        case .publicationHeld: hold != .namesHeld
+        case nil, .configured, .failedCleanupPending, .cleanupPending: false
+        }
+    }
+}
+
+extension NamesEvidence {
+    init(_ details: RuntimeConnectionDetails) {
+        self.init(attempt: details.attemptID)
+        #if ZEOVPN_ROUTE_SLICE
+        (dns, hold) = (details.network?.dns, details.network?.dnsHold)
+        (ended, isCleanedUp) = (details.endedNetwork?.attemptID, details.endedNetwork?.cleanupConfirmed == true)
+        #endif
     }
 }
 

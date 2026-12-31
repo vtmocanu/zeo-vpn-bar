@@ -198,17 +198,16 @@ struct NamesApprovalTests {
         #expect(b.model.namesApprovals[b.profile.id] == NamesApprovalState(isUnreadable: true))
     }
 
-    @Test("a yes whose answer was lost counts once the helper shows it, with the next step", arguments: [true, false])
+    @Test("a yes whose answer was lost stays unknown, and the page still says what to do next", arguments: [true, false])
     func lostAnswer(isSaved: Bool) async throws {
-        let shown = try Self.proposal()
-        let b = try await Self.bench(shown)
+        let b = try await Self.bench(try Self.proposal())
         defer { try? FileManager.default.removeItem(at: b.base) }
         let attempt = AttemptID()
         b.model.runtimeStates[b.profile.id] = .connected(attempt)
         await b.review.start()
         await b.helper.set { $0.answer = .unknown; $0.savesSilently = isSaved }
         await b.review.approve()
-        #expect(b.review.phase == (isSaved ? .approved(shown) : .unknown))
+        #expect(b.review.phase == .unknown)
         #expect(b.model.namesApprovals[b.profile.id]?.reconnectFor == (isSaved ? attempt : nil))
     }
 
@@ -281,17 +280,26 @@ struct NamesApprovalTests {
     }
 
     @Test("only a report without this profile's names proves them gone")
-    func proof() throws {
-        func report(_ dns: EngineNetworkReport.DNSState?, _ hold: EngineNetworkReport.DNSHold? = nil) throws -> EngineNetworkReport {
-            try EngineNetworkReport(installedRouteCount: 1, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0, skipped: [],
-                                    skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: nil, dns: dns, dnsHold: hold)
+    func proof() {
+        let up = AttemptID()
+        for gone in [NamesEvidence(attempt: up, dns: .failed), .init(attempt: up, dns: .notApplied),
+                     .init(attempt: up, dns: .publicationHeld, hold: .notApproved), .init(ended: up, isCleanedUp: true)] {
+            #expect(gone.provesNamesGone)
         }
-        for gone in [try report(.failed), try report(.notApplied), try report(.publicationHeld, .notApproved)] {
-            #expect(AppModel.provesNamesGone(gone))
+        for left in [NamesEvidence(), .init(attempt: up), .init(attempt: up, dns: .configured), .init(attempt: up, dns: .cleanupPending),
+                     .init(attempt: up, dns: .failedCleanupPending), .init(attempt: up, dns: .publicationHeld, hold: .namesHeld),
+                     .init(attempt: up, ended: AttemptID(), isCleanedUp: true), .init(ended: up)] {
+            #expect(!left.provesNamesGone)
         }
-        for left in [try report(nil), try report(.publicationHeld, .namesHeld), try report(.failedCleanupPending), try report(.cleanupPending)] {
-            #expect(!AppModel.provesNamesGone(left))
-        }
+    }
+
+    @Test("what the app knew at the take-back is no proof, also when other details change")
+    func freshness() {
+        let known = NamesEvidence(attempt: AttemptID(), dns: .publicationHeld, hold: .notApproved)
+        #expect(!known.isNews(since: known))
+        #expect(NamesEvidence(attempt: known.attempt, dns: .failed).isNews(since: known))
+        #expect(known.isNews(since: nil))
+        #expect(!NamesEvidence(attempt: known.attempt, dns: .configured).isNews(since: known))
     }
 
     @Test("a deletion stays owed until the approval is gone, also after a restart of the app")
