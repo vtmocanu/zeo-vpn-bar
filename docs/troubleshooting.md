@@ -100,6 +100,13 @@ The status card on a failed profile's page gives the cause and a next step:
 - **Waiting for the Keychain.** Unlock this Mac and choose Try again. It does not mean that the saved credential is wrong.
 - **Can't connect yet**, or an engine that is not installed: the card gives the reason instead of a Connect button.
 
+In a build with routes, the VPN's page also says why a route or name is not in use:
+
+- **would capture the gateway or a resolver.** Traffic to the VPN's own server or to a DNS server of this Mac would have gone into the VPN, and the helper found no route that keeps it outside. It left that range out; the other ranges work. See which route leads there now with `route -n get` and the address. The usual causes are another VPN or a script that added routes: disconnect or stop it, then connect again.
+- **the local networks, the routing table or the system resolvers could not be read**, or **the network changed** while the routes were set: no routes were applied. Connect again once the network is stable.
+- **another route already holds it.** Another program added exactly this range. Zeo never replaces it. `netstat -rn -f inet` shows the interface it uses.
+- **Other DNS settings on this Mac** lists settings of other programs for the same names. See [Replacing your own DNS setup](replacing-other-dns.md).
+
 In the verification lane, terminal failures distinguish a wrong pin, rejected
 authentication, unreachable gateway, unusable gateway route, unsupported SAML
 or HIP/CSD, invalid auth result, rejected session and engine exit. Do not retry

@@ -200,7 +200,9 @@ let package = Package(
                 "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "HelperClient", "VPNRuntime",
                 "OpenConnectEngine", "AppControl", "LocalChecks",
             ],
-            path: "Sources/ZeoVPNBar"
+            path: "Sources/ZeoVPNBar",
+            // Read-only use: which DNS settings this Mac has (DNSInventory).
+            linkerSettings: [.linkedFramework("SystemConfiguration")]
         ),
         .testTarget(
             name: "AppControlTests",

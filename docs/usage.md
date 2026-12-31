@@ -77,6 +77,15 @@ routes and names are in use, not which ones, so the lists say what was asked for
 Until it has reported, the page says that it waits for the report. After the
 connection ended, the cards show what the helper last reported about it.
 
+**Other DNS settings on this Mac** appears below them only when there is
+something to say: another DNS configuration lists one of the names this VPN's
+gateway sent, or a name below it; macOS lists a loopback DNS
+server, which is usually a forwarder on this Mac; or not all settings could be read. The app reads them when you open the
+page or the VPN's names change. It cannot tell which entry macOS uses, and it
+changes none of them. Names that you added yourself can be missing from this
+comparison. To move from your own setup to Zeo, see
+[Replacing your own DNS setup](replacing-other-dns.md).
+
 Diagnostics show the current attempt's bounded lines and clear when it ends.
 Those paths are verified in the separate [local lane](verification.md);
 the current Development app does not provide the helper needed to reach them.

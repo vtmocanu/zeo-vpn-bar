@@ -52,6 +52,9 @@ struct ProfileDetailView: View {
             if let details {
                 let display = display(of: details)
                 ConnectionDetailsView(details: display)
+                #if ZEOVPN_ROUTE_SLICE
+                OtherDNSView(details: details).id(profile.id)
+                #endif
                 DiagnosticsView(lines: display.diagnostics).pageCard()
             }
             #if ZEOVPN_ROUTE_SLICE
