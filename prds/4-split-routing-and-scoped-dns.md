@@ -213,7 +213,8 @@ Acceptance examples (documentation prefixes and `.test` domains):
 As built (2026-12-31); the first design had listeners for routing-socket and dynamic-store events instead.
 
 - The helper listens to no such events. While a VPN is connected, it reads that VPN's split routes and the Mac's local networks every 5 s, inside the network section, so that no takeover, release or reconnect overlaps a read. The checks pause during a transport reconnect.
-- A route whose range a new local network holds is taken out and comes back when that network is gone. Any other split route of the VPN that is gone or replaced ends it, and so do two unreadable reads in a row. Nothing is repaired. The host route of a DNS server is not a split route: losing only that withdraws DNS, see the next point.
+- A route is taken out when a new local network holds its whole range, that network is private and of ordinary size (IPv4 /16 or smaller, IPv6 /64 or smaller), and the VPN's DNS servers do not need the route. Otherwise the route stays and the overlap is reported. When the network is gone, the helper plans again and tries to add the route. That can fail and is then tried again; a range that another VPN has by then stays with that VPN until its release.
+- Any other split route of the VPN that is gone or replaced ends it, and so do two unreadable reads in a row. Nothing is repaired. The host route of a DNS server is not a split route: losing only that withdraws DNS, see the next point.
 - A VPN with DNS in place has its approval, resolver entry, guards and host routes checked again every 15 s. A failed check withdraws its DNS and keeps the VPN up.
 - The helper has no sleep or wake hook. The app has one, and it also watches whether there is a network.
 - Open: whether a change of the main network by itself re-points a protection route, as M5's acceptance asks, was not checked.
