@@ -90,7 +90,7 @@ struct LeftOutRoutesTests {
     }
 
     @Test("the user's own DNS servers are known without a connection, and routes that are off count together")
-    func ownServers() async throws {
+    func ownServersWithoutAReport() async throws {
         let own = [IPAddressLiteral(rawValue: "192.0.2.53")!]
         let server = "No route you added leads to the DNS server 192.0.2.53 and the address beside it. Names of this VPN may then not be found."
         for reported in [nil, reported] {
