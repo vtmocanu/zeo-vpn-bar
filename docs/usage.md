@@ -19,7 +19,7 @@ Clicking the icon opens a popover:
 
 - The header counts the connected profiles and those that need you ("1 of 2 connected · 1 needs you"). The + button creates a profile.
 - Each profile has a row with a status mark, its name, its state in plain words, and what you can do now. A switch connects and disconnects; while an attempt runs, Cancel replaces it. A connected row also shows the tunnel's interface, and its address, when the engine has reported them. A profile that cannot connect has a disabled switch and the reason, for example "OpenVPN engine not installed".
-- Enter (a password or certificate passphrase) and Answer (a question from the server) open the sign-in right in the popover; see [Signing in from the popover](#signing-in-from-the-popover). Try again re-reads the Keychain, Retry repeats an owed cleanup, and Details opens the main window on a profile that failed or whose credential was not saved.
+- Enter (a password or certificate passphrase) and Answer (a question from the server) open the main window on that profile; see [Signing in](#signing-in). Try again re-reads the Keychain, Retry repeats an owed cleanup, and Details opens the main window on a profile that failed or whose credential was not saved.
 - A profile whose tunnel dropped and is being restored shows "Reconnecting…" and is not counted as connected. An attempt you cancel shows "Cancelled", not a failure.
 - "Show in menu bar popup" on a profile's page in the main window is on by default. Off hides the profile here while it is idle; it shows while it is connected or connecting, when it needs you or has failed, and while cleanup is owed. "2 hidden" below the rows says how many are left out, and opens the main window, which always lists every profile. The header counts the rows that show. The setting is kept on this Mac, outside the profile.
 - In a build with routes, a line below the rows says when two connected VPNs both have routes for some of the same addresses, and which of them is used. Details opens the first one's page, where "Same addresses as …" in the routes card lists the addresses. "Don't show again" removes the line for these two until the shared addresses change; the page keeps the list. The app does not see routes of other programs, so single addresses can differ.
@@ -94,17 +94,11 @@ Diagnostics show the current attempt's bounded lines and clear when it ends.
 Those paths are verified in the separate [local lane](verification.md);
 the current Development app does not provide the helper needed to reach them.
 
-## Signing in from the popover
+## Signing in
 
-Choose Enter or Answer in a profile's row. The popover then shows only that sign-in, under the profile's name:
+Choose Enter or Answer in a profile's row. The main window opens on that profile with the sign-in. Cancel there ends the connection attempt.
 
-- **Enter** shows a field for each password or passphrase the app needs, with Remember where the app may save it, and says "Asked by Zeo VPN Bar on this Mac". Above each field it says which servers the entry is for and, if a saved one was not used, why. If it says that the server changed and you did not change it, cancel.
-- **Answer** shows the server's own question, with exactly the fields and choices the server sent, and says "Requested by the VPN server". The answer is never saved. A long question scrolls; the profile's name, that line and Cancel stay in view.
-- Cancel ends the connection attempt.
-
-The popover empties its fields as soon as it closes, also when you click another app to look up a code. The attempt keeps waiting: open the popover again and type the answer in one go. If the attempt has ended meanwhile, the row shows its new state. The main window can answer the same sign-in, and keeps a half-typed answer while you are in another app. Use it when you copy a password in several steps.
-
-Both empty their fields when the screen locks or the Mac goes to sleep. If the app cannot find out about sleep, Enter and Answer open the main window instead. That window then empties its fields when the screen locks, but not for sleep alone.
+The attempt waits while you use another app, and the window keeps a half-typed answer. It empties its fields when you choose another profile, when the screen locks or when the Mac goes to sleep. If the app cannot find out about sleep, sleep alone does not empty them.
 
 "That sign-in prompt has already ended. Nothing was sent." means that the sign-in you saw was no longer current when the app handled your answer: the attempt had ended, or it was asking for something else.
 
