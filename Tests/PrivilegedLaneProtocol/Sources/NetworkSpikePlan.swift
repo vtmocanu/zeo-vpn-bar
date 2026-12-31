@@ -19,7 +19,7 @@ public enum NetworkSpikeVariant: String, Codable, CaseIterable, Sendable {
     /// Measurement 12g step 1.
     case sourceProbe
     /// The explicit search case: before the key is written, and names outside both domains.
-    case searchOmitted, searchOmittedOutside, searchExplicitOutside, searchExplicitAbsolute, searchControl, searchNestedControl
+    case searchOmitted, searchOmittedOutside, searchOmittedAbsolute, searchExplicitOutside, searchExplicitAbsolute, searchControl, searchNestedControl
     /// Measurement 14 steps and verdicts.
     case replacementPreflight, replacementAPublished, replacementBReady, replacementOverlap, replacementARemoved, replacementBRemoved
     case replacementVerdict, readinessFailureVerdict
@@ -72,7 +72,8 @@ public enum NetworkSpikePlan {
         case .publicationMarker1, .publicationMarker2, .publicationMarker3: [.getaddrinfo]
         case .configuredBoundary1, .configuredBoundary2, .configuredBoundary3: [.getaddrinfo]
         // Measurement 17: every system API the narrower label covers; `bindBypass` does not use the system resolver.
-        case .readinessBoundary1, .readinessBoundary2, .readinessBoundary3, .readinessBoundary4, .readinessBoundary5:
+        // It never added a search domain to a short name in measurement 3 either.
+        case .readinessBoundary1, .readinessBoundary2, .readinessBoundary3, .readinessBoundary4, .readinessBoundary5, .explicitSearch:
             [.getaddrinfo, .dscacheutil, .multiResolver]
         default: APIs
         }

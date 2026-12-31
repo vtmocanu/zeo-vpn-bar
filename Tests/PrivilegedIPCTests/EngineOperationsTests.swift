@@ -50,6 +50,11 @@ func engineOperationKeyListsAreExact() {
     #expect(PrivilegedIPCOperation.engineStop.requestPayloadKeys == ["attemptID", "capability", "leaseID", "profileID"])
     #expect(PrivilegedIPCOperation.engineReconnect.requestPayloadKeys == ["attemptID", "capability", "leaseID", "profileID"])
     #expect(PrivilegedIPCOperation.engineReconnect.successResultKeys == ["outcome"])
+    #expect(PrivilegedIPCOperation.dnsApprove.requestPayloadKeys == ["attemptID", "capability", "digest", "leaseID", "profileID", "questionVersion"])
+    #expect(PrivilegedIPCOperation.dnsApproval.requestPayloadKeys == ["profileID"])
+    #expect(PrivilegedIPCOperation.dnsWithdraw.requestPayloadKeys == ["profileID"])
+    #expect(PrivilegedIPCOperation.dnsApproval.successResultKeys == ["approval", "proposal"])
+    #expect(PrivilegedIPCOperation.dnsApprove.successResultKeys == ["outcome"] && PrivilegedIPCOperation.dnsWithdraw.successResultKeys == ["outcome"])
     #expect(PrivilegedIPCOperation.engineStart.successResultKeys == ["engineState"])
     #expect(PrivilegedIPCOperation.engineStop.successResultKeys == ["engineState"])
     #expect(PrivilegedIPCOperation.engineStatus.successResultKeys == [
@@ -57,12 +62,13 @@ func engineOperationKeyListsAreExact() {
     ])
 }
 
-@Test("engine.reconnect exists only in a route-slice session; every other operation is as its version says")
-func reconnectIsForRouteSliceSessions() {
+@Test("engine.reconnect and the approval of names exist only in a route-slice session; every other operation is as its version says")
+func routeSliceOnlyOperations() {
+    let only: Set<PrivilegedIPCOperation> = [.engineReconnect, .dnsApproval, .dnsApprove, .dnsWithdraw]
     let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion
     for operation in PrivilegedIPCOperation.allCases {
         #expect(operation.isAvailable(in: slice))
-        #expect(operation.isAvailable(in: 2) == (operation != .engineReconnect))
+        #expect(operation.isAvailable(in: 2) == !only.contains(operation))
         #expect(operation.isAvailable(in: 1) == (operation.introducedInProtocolVersion == 1))
     }
 }
@@ -109,7 +115,7 @@ func extraDomains() throws {
 @Test
 func eachOperationRecordsItsIntroducingVersion() {
     for operation in PrivilegedIPCOperation.allCases {
-        let expected: UInt16 = [.engineStart, .engineStatus, .engineStop, .engineReconnect].contains(operation) ? 2 : 1
+        let expected: UInt16 = [.engineStart, .engineStatus, .engineStop, .engineReconnect, .dnsApproval, .dnsApprove, .dnsWithdraw].contains(operation) ? 2 : 1
         #expect(operation.introducedInProtocolVersion == expected, "\(operation.rawValue)")
     }
     #expect(PrivilegedIPCOperation.allCases.allSatisfy {

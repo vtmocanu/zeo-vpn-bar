@@ -8,7 +8,7 @@ import VPNCore
 /// never coerced. These mirror `PayloadEncoders` one-for-one, so an
 /// encode/decode round trip is total for every operation.
 public enum ResultPayloadDecoders {
-    private static func requireExactKeys(_ value: JSONValue, _ operation: PrivilegedIPCOperation) throws {
+    static func requireExactKeys(_ value: JSONValue, _ operation: PrivilegedIPCOperation) throws {
         guard let keys = operation.successResultKeys, value.objectKeys == Set(keys) else {
             throw ResponseDecodeError.malformed
         }
