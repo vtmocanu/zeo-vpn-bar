@@ -10,7 +10,7 @@ struct AddedNamesSection: View {
     static let unavailable = "This version of the app cannot add names. What is set here is kept, and has no effect."
     static let useGatewayNames = "Use the names this VPN reports"
     static let gatewayNamesOff = "Off: the names that this VPN reports are left out. Its DNS servers, or your own if you set them, still answer the names you add below. "
-        + "An approval that you gave while this was on does not cover that: the names you add need a new one, and until then this VPN answers no names. "
+        + "If your approval has names that this VPN reports, the names you add need a new one, and until then this VPN answers no names. "
         + "The other names use your normal DNS or another VPN's, so internal ones may not be found."
     static let noName = "You added no name, so this VPN answers none."
 
