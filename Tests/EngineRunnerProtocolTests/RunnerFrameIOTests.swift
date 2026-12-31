@@ -179,13 +179,15 @@ struct RunnerFrameIOTests {
     }
 
     @Test(arguments: [RunnerStream.appToAuth, .authToApp, .helperToTunnel, .tunnelToHelper])
-    func aFrameAtTheStreamCapCrossesInPieces(_ stream: RunnerStream) async throws {
+    func aFrameAtTheStreamCapCrossesInPieces(_ stream: RunnerStream) throws {
         let pair = try SocketPair()
         let body = (0..<stream.maximumFrameBytes).map { UInt8(truncatingIfNeeded: $0) }
         let writer = pair.left
         // Written from another thread one small piece at a time, so the reader
-        // sees partial reads of both the prefix and the body.
-        let done = Task.detached {
+        // sees partial reads of both the prefix and the body. It is no task: the
+        // readers block, and one for each stream can hold every thread of the
+        // shared pool, so a writer that needs one of them would never start.
+        Thread.detachNewThread {
             let bytes = prefix(UInt32(body.count)) + body
             var offset = 0
             while offset < bytes.count {
@@ -195,7 +197,6 @@ struct RunnerFrameIOTests {
             }
         }
         #expect(try read(pair.right, stream: stream) == body)
-        await done.value
     }
 
     @Test
