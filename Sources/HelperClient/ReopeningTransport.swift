@@ -32,14 +32,14 @@ public final class ReopeningTransport: PrivilegedIPCTransport, @unchecked Sendab
         return try await transport.send(request)
     }
 
-    /// Only over the connection that is open now: whether the helper has the
-    /// method for a descriptor was agreed on that one, and so was the lease of
-    /// the request. A new one could be to a helper without it.
-    public func send(_ request: Data, channel: FileHandle) async throws -> Data {
-        guard let transport = lock.withLock({ current }) else {
+    public var connectionNumber: UInt64 { lock.withLock { current == nil ? generation + 1 : generation } }
+
+    /// Opens nothing, and does not use a connection that was opened since.
+    public func send(_ request: Data, channel: FileHandle, over connection: UInt64) async throws -> Data {
+        guard let transport = lock.withLock({ generation == connection ? current : nil }) else {
             throw PrivilegedHelperClientError.helperUnavailableOrUntrusted
         }
-        return try await transport.send(request, channel: channel)
+        return try await transport.send(request, channel: channel, over: transport.connectionNumber)
     }
 
     private func transport() -> (any PrivilegedIPCTransport)? {
