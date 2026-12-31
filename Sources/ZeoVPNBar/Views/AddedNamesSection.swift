@@ -23,8 +23,7 @@ struct AddedNamesSection: View {
                 if !editor.usesGatewayNames { EditorNote(Self.gatewayNamesOff) }
             }
             if editor.usesGatewayNames {
-                Text(verbatim: Self.meaning)
-                    .fixedSize(horizontal: false, vertical: true)
+                EditorNote(Self.meaning)
             } else if editor.addedNames.isEmpty, LeftOutRoutesDisplay.isAvailable {
                 EditorNote(Self.noName)
             }
@@ -61,8 +60,7 @@ struct OwnServersSection: View {
 
     var body: some View {
         EditorGroup(title: "DNS servers") {
-            Text(verbatim: Self.meaning)
-                .fixedSize(horizontal: false, vertical: true)
+            EditorNote(Self.meaning)
             if LeftOutRoutesDisplay.isAvailable {
                 EditorNote(Self.route)
                 EditorNote(Self.approval)

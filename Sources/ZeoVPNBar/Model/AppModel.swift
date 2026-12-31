@@ -324,6 +324,12 @@ final class AppModel {
     /// with its value on arrival to tell a helper paused by a removal during
     /// its wait from one paused by an earlier removal.
     @ObservationIgnored var helperRemovalsStarted: UInt64 = 0
+    /// A removal was started and the helper has not been seen ready since: a
+    /// paused helper is then explained by that removal.
+    var helperRemovalUnresolved = false
+    /// The status reads that follow while a cleanup holds the helper; see
+    /// ``CleanupHold``.
+    @ObservationIgnored var helperCleanupCheck: Task<Void, Never>?
     /// The current run of unreachable reads of an enabled registration, if
     /// any; see ``HelperUnresponsiveness``.
     @ObservationIgnored var helperUnresponsive: HelperUnresponsiveEpisode?
@@ -351,7 +357,10 @@ final class AppModel {
     /// The one way to change the removal phase: a status read that started
     /// under the old phase is then discarded instead of published.
     func setHelperRemovalPhase(_ phase: HelperRemovalPhase?) {
-        if phase == .removing { helperRemovalsStarted &+= 1 }
+        if phase == .removing {
+            helperRemovalsStarted &+= 1
+            helperRemovalUnresolved = true
+        }
         helperRemovalPhase = phase
         advanceHelperPhase()
     }
@@ -471,7 +480,7 @@ final class AppModel {
         _ = await helperRegistration?.value
         await helperRefresh?.task.value
         // After the final states, which can have set these.
-        var waits = [certificateTimer, helperWaitLoop, helperUnresponsiveCheck].compactMap(\.self)
+        var waits = [certificateTimer, helperWaitLoop, helperUnresponsiveCheck, helperCleanupCheck].compactMap(\.self)
         if let wait = overlapReading?.wait { waits.append(wait) }
         for wait in waits { wait.cancel() }
         advanceHelperPhase()

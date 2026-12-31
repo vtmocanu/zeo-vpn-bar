@@ -56,6 +56,9 @@ struct AppDependencies: Sendable {
     var isOnline: @MainActor @Sendable () -> Bool = { true }
     /// Another number after every loss of the network; nil without one.
     var networkPeriod: @MainActor @Sendable () -> UInt64? = { 0 }
+    /// The networks the Mac is on now, for a hint in the editor. Injected
+    /// graphs, the demo's too, default to none.
+    var attachedNetworks: @Sendable () -> [IPPrefix] = { [] }
 }
 
 /// Builds the production dependency graph. Construction performs no I/O; the
@@ -69,6 +72,7 @@ enum AppComposition {
         let network = NetworkPresence()
         dependencies.isOnline = { network.isPresent }
         dependencies.networkPeriod = { network.period }
+        dependencies.attachedNetworks = { AttachedNetworks.read() }
         if let presence = dependencies.profileStore.presence {
             dependencies.openVPN = OpenVPNProfiles(profiles: dependencies.profileStore, credentials: dependencies.credentialStore, presence: presence)
         }

@@ -202,6 +202,8 @@ extension AppModel {
         controlHelperWaiters = [:]
         helperUnresponsiveCheck?.cancel()
         helperUnresponsiveCheck = nil
+        // Kept, so that stop() can wait for its end.
+        helperCleanupCheck?.cancel()
     }
 
     static func controlHelperResult(_ result: HelperRemovalResult, state: ControlHelperState) -> ControlHelperResult {

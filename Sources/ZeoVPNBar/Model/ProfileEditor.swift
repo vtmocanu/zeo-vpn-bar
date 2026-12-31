@@ -99,6 +99,8 @@ final class ProfileEditor {
     /// when the on-disk catalog and startup sweep decide their ownership.
     @ObservationIgnored private var uncertainImports: Set<ClientIdentityID> = []
     @ObservationIgnored let model: AppModel
+    /// The networks the Mac was on when the editor opened.
+    @ObservationIgnored let attachedNetworks: [IPPrefix]
     /// Then an OpenVPN profile comes only from a file.
     var importsOpenVPN: Bool { model.importsOpenVPN }
     /// What the fields held when the editor opened or last saved the profile.
@@ -113,6 +115,7 @@ final class ProfileEditor {
     init(model: AppModel, mode: ProfileEditorMode, preset: OpenConnectProtocol? = nil) {
         self.model = model
         self.mode = mode
+        attachedNetworks = model.dependencies.attachedNetworks()
         if case .edit(let id) = mode, let profile = model.profiles.first(where: { $0.id == id }) {
             openedProfile = profile
             hasHadPins = profile.backendExtension != nil
