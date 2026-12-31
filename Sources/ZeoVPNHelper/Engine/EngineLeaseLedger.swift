@@ -87,6 +87,7 @@ protocol EngineLeaseLedger: AnyObject, Sendable {
     /// given in the app, and the administrator's grant. Nil has only the latter.
     func dnsApprovals(uid: UInt32?, profileID: ProfileID, now: Int64) -> DNSApprovals
     func saveDNSApproval(_ approval: DNSApproval) -> LeaseStore.ApprovalWrite
+    func narrowDNSApproval(uid: UInt32, profileID: ProfileID, to gateways: ProfileGateways) -> Bool
     func takeBackDNSApproval(uid: UInt32, profileID: ProfileID, now: Int64) -> LeaseStore.TakingBack
     /// Whether a lease of the profile still has a resolver record: its entry
     /// is published, about to be, or not yet proven gone.

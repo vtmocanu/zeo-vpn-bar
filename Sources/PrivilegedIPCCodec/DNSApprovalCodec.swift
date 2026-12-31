@@ -40,26 +40,28 @@ extension PayloadEncoders {
     public static func dnsApproveResultPayload(_ result: DNSApproveResult) -> JSONValue { .object(["outcome": .string(result.rawValue)]) }
     public static func dnsWithdrawResultPayload(_ result: DNSWithdrawResult) -> JSONValue { .object(["outcome": .string(result.rawValue)]) }
 
-    /// `{approval, proposal}`, each null or its object. `approval` always has
-    /// both times, exactly one of them null.
+    /// `{approvals, proposal}`; the proposal is null or its object. An
+    /// approval always has both times, exactly one of them null.
     public static func dnsApprovalResultPayload(_ result: DNSApprovalResult) -> JSONValue {
         .object([
-            "approval": result.approval.map { approval in
-                .object(names(approval.names).merging([
+            "approvals": .array(result.approvals.map { approval in
+                .object(names(approval.names, approval.gateways).merging([
+                    "current": .bool(approval.isCurrent),
                     "approvedAt": approval.approvedAt.map(CodecScalars.numberToken) ?? .null,
                     "expiresAt": approval.expiresAt.map(CodecScalars.numberToken) ?? .null,
                 ]) { $1 })
-            } ?? .null,
+            }),
             "proposal": result.proposal.map { proposal in
-                .object(names(proposal.names).merging([
-                    "digest": .string(proposal.digest.rawValue), "inUse": .bool(proposal.inUse),
+                .object(names(proposal.names, proposal.gateways).merging([
+                    "digest": .string(proposal.digest.rawValue), "inUse": .bool(proposal.inUse), "reason": .string(proposal.reason.rawValue),
                 ]) { $1 })
             } ?? .null,
         ])
     }
 
-    private static func names(_ names: DNSApprovalNames) -> [String: JSONValue] {
+    private static func names(_ names: DNSApprovalNames, _ gateways: ProfileGateways) -> [String: JSONValue] {
         ["gatewayDomains": .array(names.gatewayDomains.map { .string($0.rawValue) }),
+         "gateways": ProfileGatewaysCodec.payload(gateways),
          "profileDomains": .array(names.profileDomains.map { .string($0.rawValue) }),
          "servers": .array(names.servers.map { .string($0.rawValue) })]
     }
@@ -82,23 +84,27 @@ extension ResultPayloadDecoders {
 
     public static func decodeDNSApproval(_ value: JSONValue) throws -> DNSApprovalResult {
         try requireExactKeys(value, .dnsApproval)
-        guard let approval = value.member("approval"), let proposal = value.member("proposal") else { throw ResponseDecodeError.malformed }
-        return DNSApprovalResult(approval: approval == .null ? nil : try decodeApproval(approval),
+        guard case .array(let approvals)? = value.member("approvals"), approvals.count <= DNSApprovalResult.maximumApprovals,
+              let proposal = value.member("proposal") else { throw ResponseDecodeError.malformed }
+        return DNSApprovalResult(approvals: try approvals.map(decodeApproval),
                                  proposal: proposal == .null ? nil : try decodeProposal(proposal))
     }
 
     private static func decodeApproval(_ value: JSONValue) throws -> DNSApprovalResult.Approval {
-        guard value.objectKeys == ["approvedAt", "expiresAt", "gatewayDomains", "profileDomains", "servers"] else { throw ResponseDecodeError.malformed }
+        guard value.objectKeys == ["approvedAt", "current", "expiresAt", "gatewayDomains", "gateways", "profileDomains", "servers"],
+              case .bool(let current)? = value.member("current"), let gateways = value.member("gateways").flatMap(ProfileGatewaysCodec.decode) else { throw ResponseDecodeError.malformed }
         do {
-            return try .init(names: decodeNames(value), approvedAt: time(value, "approvedAt"), expiresAt: time(value, "expiresAt"))
+            return try .init(names: decodeNames(value), gateways: gateways, isCurrent: current, approvedAt: time(value, "approvedAt"), expiresAt: time(value, "expiresAt"))
         } catch { throw ResponseDecodeError.malformed }
     }
 
     private static func decodeProposal(_ value: JSONValue) throws -> DNSApprovalResult.Proposal {
-        guard value.objectKeys == ["digest", "gatewayDomains", "inUse", "profileDomains", "servers"], case .bool(let inUse)? = value.member("inUse"),
+        guard value.objectKeys == ["digest", "gatewayDomains", "gateways", "inUse", "profileDomains", "reason", "servers"],
+              let gateways = value.member("gateways").flatMap(ProfileGatewaysCodec.decode),
+              let reason = value.member("reason").flatMap(CodecScalars.string(from:)).flatMap(DNSApprovalResult.Reason.init(rawValue:)), case .bool(let inUse)? = value.member("inUse"),
               let digest = value.member("digest").flatMap(CodecScalars.string(from:)).flatMap(DNSProposalDigest.init(rawValue:))
         else { throw ResponseDecodeError.malformed }
-        return .init(digest: digest, names: try decodeNames(value), inUse: inUse)
+        return .init(digest: digest, names: try decodeNames(value), gateways: gateways, reason: reason, inUse: inUse)
     }
 
     private static func decodeNames(_ value: JSONValue) throws -> DNSApprovalNames {
@@ -132,5 +138,34 @@ extension ResultPayloadDecoders {
             return time
         case nil: throw ResponseDecodeError.malformed
         }
+    }
+}
+
+/// `{endpoints: [{host, port}], keys}`, in `engine.start` and `dns.approval`.
+enum ProfileGatewaysCodec {
+    static func payload(_ gateways: ProfileGateways) -> JSONValue {
+        .object([
+            "endpoints": .array(gateways.endpoints.map { .object(["host": .string($0.host), "port": CodecScalars.numberToken($0.port)]) }),
+            "keys": .array(gateways.keys.map { .string($0.rawValue) }),
+        ])
+    }
+
+    /// Nil for anything outside the bounds or not canonical.
+    static func decode(_ value: JSONValue) -> ProfileGateways? {
+        guard value.objectKeys == ["endpoints", "keys"], case .array(let rawEndpoints)? = value.member("endpoints"),
+              rawEndpoints.count <= ProfileGateways.maximumEndpoints, case .array(let rawKeys)? = value.member("keys"),
+              rawKeys.count <= ProfileGateways.maximumKeys else { return nil }
+        let endpoints = rawEndpoints.compactMap { raw -> VPNEndpoint? in
+            guard raw.objectKeys == ["host", "port"], let host = raw.member("host").flatMap(CodecScalars.string(from:)),
+                  let port = raw.member("port").flatMap(CodecScalars.uint16(from:)),
+                  let endpoint = try? VPNEndpoint(host: host, port: Int(port)), endpoint.host == host else { return nil }
+            return endpoint
+        }
+        let keys = rawKeys.compactMap { raw -> ServerPin? in
+            guard let text = CodecScalars.string(from: raw), let key = ServerPin(rawValue: text), key.rawValue == text else { return nil }
+            return key
+        }
+        guard endpoints.count == rawEndpoints.count, keys.count == rawKeys.count else { return nil }
+        return ProfileGateways(endpoints: endpoints, keys: keys)
     }
 }

@@ -62,6 +62,11 @@ final class SupervisedEngine: @unchecked Sendable {
     struct DNSSubject: Equatable, Sendable {
         let endpoint: VPNEndpoint
         let pin: ServerPin
+        /// What an approval in the app is for: all that the profile lists.
+        let gateways: ProfileGateways
+        /// Kept approvals hold for no server or key that the profile no
+        /// longer lists. Without that proof none counts.
+        let approvalsAreNarrowed: Bool
     }
     let dnsSubject: DNSSubject?
     /// The ranges the start request leaves out, for the attempt's whole life:
@@ -200,6 +205,13 @@ final class SupervisedEngine: @unchecked Sendable {
 
     /// What the connect apply found to be approvable, in place of an earlier one.
     func recordDNSProposal(_ proposal: WaitingDNSProposal?) { lock.withLock { dnsProposalValue = proposal } }
+
+    /// What the connection asks for, answered or not.
+    var wantedDNS: DNSPilotSubject? { lock.withLock { stage == .up && !stopRequested ? dnsProposalValue?.subject : nil } }
+
+    /// Since a reconnect, and until the attempt ends.
+    var dnsChangedSinceConnect: Bool { lock.withLock { dnsChangedValue } }
+    private var dnsChangedValue = false
 
     /// What waits for the user, while the attempt is up: during a reconnect
     /// the gateway may just be sending something else.
@@ -468,7 +480,7 @@ final class SupervisedEngine: @unchecked Sendable {
             if let report { networkReportValue = report }
             #if ZEOVPN_ROUTE_SLICE
             // What waits for the user names the old servers or names.
-            if dnsChanged { dnsProposalValue = nil }
+            if dnsChanged { dnsProposalValue = nil; dnsChangedValue = true }
             #endif
             stage = .up
             return true

@@ -1993,18 +1993,65 @@ struct RouteSliceDNSApprovalTests {
     }
 
     /// Ends the first connection and brings up the next one.
-    private func connectAgain(_ rig: DNSFixture, _ lease: CreatedLease, attempt n: Int, launch: Int, names: [String] = []) async throws {
+    private func connectAgain(_ rig: DNSFixture, _ lease: CreatedLease, attempt n: Int, launch: Int, names: [String] = [],
+                              host: String = "vpn.example.com", allHosts: [String]? = nil, pushed: EngineNetworkMetadata? = nil) async throws {
         _ = lease.capabilityBytes.withUnsafeBytes {
             rig.fixture.supervisor.stop(profileID: profileA, leaseID: lease.leaseID, attemptID: attempt(n - 1), capability: $0)
         }
         #expect(await eventually { sliceStatus(rig.fixture, lease, attempt: n - 1)?.engineState == .exited })
-        guard case .success = rig.fixture.supervisor.start(try startRequest(lease, profile: profileA, attempt: attempt(n), names: names),
+        guard case .success = rig.fixture.supervisor.start(try startRequest(lease, profile: profileA, attempt: attempt(n), names: names, host: host, allHosts: allHosts),
                                                            connection: rig.fixture.connection, routeSlice: true) else { throw LeaseTestError.unexpectedBody }
         let runner = try #require(await rig.fixture.launchedRunner(launch))
         _ = await eventually { runner.sentCommands.contains("tunnelStart") }
         runner.push(.tlsConnected)
-        runner.push(.up(pushed))
+        runner.push(.up(pushed ?? self.pushed))
         #expect(await eventually { sliceStatus(rig.fixture, lease, attempt: n)?.engineState == .up })
+    }
+
+    private let both = ["vpn.example.com", "backup.example.com"]
+
+    @Test("one yes holds at every server of the profile; other names there ask once more, and both answers stay")
+    func severalServers() async throws {
+        let rig = try DNSFixture(alsoRendered: ["lab.test"]), lab = try routedMetadata(split: ["lab.test"])
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        // The first connection named only its own server: its yes is for that one.
+        #expect(approve(rig, lease, try #require(rig.status(lease)?.network?.dnsProposal)) == .nextConnection)
+        try await connectAgain(rig, lease, attempt: 2, launch: 1, host: "backup.example.com", allHosts: both)
+        let more = try #require(approval(rig)?.proposal)
+        #expect(more.reason == .gateways && more.gateways.endpoints.map(\.host) == both && rig.store.keys.isEmpty)
+        #expect(approval(rig)?.approvals.map(\.isCurrent) == [false])
+        #expect(approve(rig, lease, more.digest, attempt: 2) == .nextConnection)
+        #expect(approval(rig)?.approvals.map(\.gateways) == [more.gateways] && approval(rig)?.approvals.map(\.isCurrent) == [true])
+        // The other server, the same names: nothing is asked.
+        try await connectAgain(rig, lease, attempt: 3, launch: 2, allHosts: both)
+        #expect(await eventually { sliceStatus(rig.fixture, lease, attempt: 3)?.network?.dns == .configured } && approval(rig)?.proposal == nil)
+        // Other names at the second server: asked once, and both stay.
+        try await connectAgain(rig, lease, attempt: 4, launch: 3, host: "backup.example.com", allHosts: both, pushed: lab)
+        let other = try #require(approval(rig)?.proposal)
+        #expect(other.reason == .settings && approve(rig, lease, other.digest, attempt: 4) == .nextConnection)
+        #expect(approval(rig)?.approvals.map { $0.names.gatewayDomains.map(\.rawValue) } == [["lab.test"], ["corp.test"]])
+        try await connectAgain(rig, lease, attempt: 5, launch: 4, allHosts: both)
+        #expect(await eventually { sliceStatus(rig.fixture, lease, attempt: 5)?.network?.dns == .configured } && approval(rig)?.proposal == nil)
+        #expect(approval(rig)?.approvals.map(\.isCurrent) == [false, true])
+    }
+
+    @Test("a server taken out of the profile loses the yes at the next connect; put back, it asks again")
+    func removedServer() async throws {
+        let rig = try DNSFixture()
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        try await connectAgain(rig, lease, attempt: 2, launch: 1, allHosts: both)
+        #expect(approve(rig, lease, try #require(approval(rig)?.proposal?.digest), attempt: 2) == .nextConnection)
+        try await connectAgain(rig, lease, attempt: 3, launch: 2, allHosts: ["vpn.example.com"])
+        #expect(approval(rig)?.approvals.first?.gateways.endpoints.map(\.host) == ["vpn.example.com"] && approval(rig)?.proposal == nil)
+        try await connectAgain(rig, lease, attempt: 4, launch: 3, host: "backup.example.com", allHosts: both)
+        #expect(approval(rig)?.proposal?.reason == .gateways && rig.store.keys.isEmpty)
+        // It cannot be written down: nothing counts in this connection.
+        let folder = rig.fixture.sandbox.root + "/dns-approvals"
+        #expect(chmod(folder, 0o500) == 0)
+        defer { _ = chmod(folder, 0o700) }
+        try await connectAgain(rig, lease, attempt: 5, launch: 4, host: "backup.example.com", allHosts: ["backup.example.com"])
+        let status = sliceStatus(rig.fixture, lease, attempt: 5)?.network
+        #expect(status?.dnsHold == .approvalUnreadable && status?.dnsProposal == nil && rig.store.keys.isEmpty)
     }
 
     @Test("a Mac without the administrator's folder: asked, approved, published at the next connection, taken back")
@@ -2014,19 +2061,19 @@ struct RouteSliceDNSApprovalTests {
         let digest = try #require(rig.status(lease)?.network?.dnsProposal)
         #expect(rig.status(lease)?.network?.dnsHold == .notApproved && rig.status(lease)?.network?.dnsProposal == digest)
         let waiting = try #require(approval(rig))
-        #expect(waiting.approval == nil && waiting.proposal?.digest == digest && waiting.proposal?.inUse == false)
+        #expect(waiting.approvals.isEmpty && waiting.proposal?.digest == digest && waiting.proposal?.inUse == false)
         #expect(waiting.proposal?.names.servers == [address("198.51.100.53")] && waiting.proposal?.names.gatewayDomains.map(\.rawValue) == ["corp.test"])
         // Another digest, another user, another attempt: nothing is approved.
         let other = try #require(DNSProposalDigest(rawValue: String(repeating: "0", count: 64)))
         #expect(approve(rig, lease, other) == .changed)
         #expect(approve(rig, lease, digest, connection: EngineConnectionToken(uid: 502)) == nil)
         #expect(approve(rig, lease, digest, connection: EngineConnectionToken()) == nil && approve(rig, lease, digest, attempt: 2) == nil)
-        #expect(approval(rig)?.approval == nil && approval(rig, connection: EngineConnectionToken(uid: 502))?.proposal == nil)
+        #expect(approval(rig)?.approvals.isEmpty == true && approval(rig, connection: EngineConnectionToken(uid: 502))?.proposal == nil)
 
         #expect(approve(rig, lease, digest) == .nextConnection && approve(rig, lease, digest) == .notWaiting)
         let kept = try #require(approval(rig))
-        #expect(kept.approval?.names == waiting.proposal?.names && kept.approval?.expiresAt == nil && kept.proposal == nil)
-        #expect(approval(rig, connection: EngineConnectionToken(uid: 502))?.approval == nil)
+        #expect(kept.approvals.first?.names == waiting.proposal?.names && kept.approvals.first?.expiresAt == nil && kept.proposal == nil)
+        #expect(approval(rig, connection: EngineConnectionToken(uid: 502))?.approvals.isEmpty == true)
         // Nothing is put in place under a running connection.
         #expect(rig.store.keys.isEmpty && rig.table.installs == 0 && rig.status(lease)?.network?.dnsProposal == nil)
         #expect(rig.serverHostAdds == 0 && !rig.fixture.harness.routes.operations.contains(.add(partnerHost)))
@@ -2041,7 +2088,7 @@ struct RouteSliceDNSApprovalTests {
 
         #expect(withdraw(rig) == .cleaningUp)
         #expect(await eventually { sliceStatus(rig.fixture, lease, attempt: 2)?.network?.dns == .failed })
-        #expect(await eventually { withdraw(rig) == .withdrawn } && approval(rig)?.approval == nil)
+        #expect(await eventually { withdraw(rig) == .withdrawn } && approval(rig)?.approvals.isEmpty == true)
         #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty && sliceStatus(rig.fixture, lease, attempt: 2)?.engineState == .up)
         // The user changes their mind on the same connection: one more connect, not two.
         let again = try #require(approval(rig)?.proposal)
@@ -2057,7 +2104,7 @@ struct RouteSliceDNSApprovalTests {
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
         #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
         let before = try #require(approval(rig)), proposal = try #require(before.proposal)
-        #expect(proposal.inUse && before.approval?.approvedAt == nil && before.approval?.expiresAt == UInt64(DNSFixture.wall + 600))
+        #expect(proposal.inUse && before.approvals.first?.approvedAt == nil && before.approvals.first?.expiresAt == UInt64(DNSFixture.wall + 600))
         #expect(approve(rig, lease, proposal.digest) == .nextConnection)
         #expect(unlink(rig.fixture.sandbox.root + "/dns-pilot/grant.json") == 0)
         rig.wallOffset.set(700)
@@ -2079,7 +2126,7 @@ struct RouteSliceDNSApprovalTests {
         try await connectAgain(rig, lease, attempt: 2, launch: 1)
         let status = sliceStatus(rig.fixture, lease, attempt: 2)?.network
         #expect(status?.dns == .publicationHeld && status?.dnsHold == .notApproved && status?.dnsProposal != nil && rig.store.keys.isEmpty)
-        #expect(approval(rig)?.approval == nil && approval(rig)?.proposal?.inUse == false)
+        #expect(approval(rig)?.approvals.isEmpty == true && approval(rig)?.proposal?.inUse == false)
     }
 
     @Test("a new name in the profile waits alone; its own yes brings it with the next connection")
@@ -2175,7 +2222,7 @@ struct RouteSliceDNSApprovalTests {
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
         let shown = try #require(approval(rig)?.proposal?.digest)
         _ = withdraw(rig)
-        #expect(approve(rig, lease, shown) == .changed && approval(rig)?.approval == nil)
+        #expect(approve(rig, lease, shown) == .changed && approval(rig)?.approvals.isEmpty == true)
         #expect(approve(rig, lease, try #require(approval(rig)?.proposal?.digest)) == .nextConnection)
     }
 
@@ -2202,11 +2249,17 @@ struct RouteSliceDNSApprovalTests {
         #expect(rig.status(lease)?.network?.dnsProposal == nil && approve(rig, lease, digest) == .notWaiting)
         runner.push(.metadata(pushed))
         #expect(await eventually { rig.status(lease)?.engineState == .up && rig.status(lease)?.network?.dnsProposal == digest })
+        #expect(rig.status(lease)?.network?.dnsChangedSinceConnect == false)
         runner.push(.reconnecting)
         #expect(await eventually { rig.status(lease)?.engineState == .reconnecting })
         runner.push(.metadata(try routedMetadata(split: ["lab.test"])))
         #expect(await eventually { rig.status(lease)?.engineState == .up && rig.status(lease)?.network?.dnsProposal == nil })
         #expect(approve(rig, lease, digest) == .notWaiting)
+        // Until the next connect the app can say why nothing waits.
+        #expect(rig.status(lease)?.network?.dnsChangedSinceConnect == true)
+        try await connectAgain(rig, lease, attempt: 2, launch: 1)
+        let next = sliceStatus(rig.fixture, lease, attempt: 2)?.network
+        #expect(next?.dnsChangedSinceConnect == false && next?.dnsProposal != nil)
     }
 
     @Test("another profile has nothing, and a connection without a user is refused; a profile never approved has nothing to take back")
@@ -2214,7 +2267,7 @@ struct RouteSliceDNSApprovalTests {
         let rig = try DNSFixture()
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
         #expect(rig.status(lease)?.network?.dnsProposal != nil && withdraw(rig) == .absent)
-        #expect(value(rig.fixture.supervisor.dnsApproval(profileID: profileB, connection: fixtureConnection)) == DNSApprovalResult(approval: nil, proposal: nil))
+        #expect(value(rig.fixture.supervisor.dnsApproval(profileID: profileB, connection: fixtureConnection)) == DNSApprovalResult(approvals: [], proposal: nil))
         #expect(value(rig.fixture.supervisor.withdrawDNS(profileID: profileA, connection: EngineConnectionToken())) == nil)
     }
 }

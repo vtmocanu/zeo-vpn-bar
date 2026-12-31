@@ -55,19 +55,43 @@ struct DNSApprovals: Equatable, Sendable {
         }
     }
 
-    /// What is approved for `uid` and the profile, for the app to show. An
-    /// approval taken back is none.
-    func shown(profileID: ProfileID, uid: UInt32) -> DNSApprovalResult.Approval? {
+    /// What is approved for `uid` and the profile, for the app to show.
+    /// `wanted` is what the running connection asks for, if there is one.
+    func shown(profileID: ProfileID, uid: UInt32, wanted: DNSPilotSubject?) -> [DNSApprovalResult.Approval] {
         switch user {
-        case .unreadable: return nil
+        case .unreadable: return []
         case .decided(let approval):
-            guard case .approved(let subject) = approval.decision, let names = subject.wireNames else { return nil }
-            return try? .init(names: names, approvedAt: UInt64(exactly: approval.decidedAt), expiresAt: nil)
+            return approval.yeses.compactMap { yes in
+                guard let names = try? DNSApprovalNames(servers: yes.servers, gatewayDomains: yes.domains, profileDomains: yes.profileDomains) else { return nil }
+                return try? .init(names: names, gateways: yes.gateways, isCurrent: wanted.map(yes.covers) == true,
+                                  approvedAt: UInt64(exactly: yes.approvedAt), expiresAt: nil)
+            }
         case .none:
-            guard case .active(let grant) = grant, grant.uid == uid, let names = grant.entries.first(where: { $0.profileID == profileID })?.wireNames
-            else { return nil }
-            return try? .init(names: names, approvedAt: nil, expiresAt: UInt64(exactly: grant.expiresAt))
+            guard case .active(let grant) = grant, grant.uid == uid, let entry = grant.entries.first(where: { $0.profileID == profileID }),
+                  let names = entry.wireNames, let gateways = ProfileGateways(endpoints: [entry.endpoint], keys: [entry.serverPin]),
+                  let approval = try? DNSApprovalResult.Approval(names: names, gateways: gateways, isCurrent: wanted.map { grant.extraDomains(for: $0, uid: uid) != nil } == true,
+                                                                 approvedAt: nil, expiresAt: UInt64(exactly: grant.expiresAt))
+            else { return [] }
+            return [approval]
         }
+    }
+
+    /// Why `wanted` has to be asked for.
+    func reason(for wanted: DNSPilotSubject) -> DNSApprovalResult.Reason {
+        guard case .decided(let approval) = user, !approval.yeses.isEmpty else { return .first }
+        let same = approval.yeses.contains { $0.isSameList(as: wanted) && Set(wanted.profileDomains).isSubset(of: $0.profileDomains) }
+        return same ? .gateways : .settings
+    }
+
+    /// The user's record with a yes to `waiting`. Nil when it cannot be made;
+    /// `isFull` when only the room is missing.
+    func adding(_ waiting: WaitingDNSProposal, profileID: ProfileID, at time: Int64) -> (approval: DNSApproval?, isFull: Bool) {
+        guard user != .unreadable, let yes = DNSApproval.Yes(waiting.subject, gateways: waiting.gateways, approvedAt: time) else { return (nil, false) }
+        let earlier: DNSApproval? = if case .decided(let approval) = user { approval }
+            else { DNSApproval(uid: waiting.uid, profileID: profileID, decidedAt: time, decision: .approved([])) }
+        guard let earlier else { return (nil, false) }
+        let next = earlier.adding(yes, for: waiting.subject)
+        return (next, next == nil)
     }
 
     /// Whether an earlier approval with an end date covers all of `subject`.
@@ -94,6 +118,8 @@ struct WaitingDNSProposal: Sendable {
     static let limit: Duration = .seconds(600)
 
     let subject: DNSPilotSubject
+    /// The servers and keys that the yes will be for.
+    let gateways: ProfileGateways
     let uid: UInt32
     private let context: String
     private(set) var digest: DNSProposalDigest
@@ -101,10 +127,12 @@ struct WaitingDNSProposal: Sendable {
     var isAnswered: Bool
     private var lastRead: ContinuousClock.Instant
 
-    init?(subject: DNSPilotSubject, uid: UInt32, leaseID: LeaseID, attemptID: AttemptID, isAnswered: Bool, at now: ContinuousClock.Instant) {
+    init?(subject: DNSPilotSubject, gateways: ProfileGateways, uid: UInt32, leaseID: LeaseID, attemptID: AttemptID, isAnswered: Bool, at now: ContinuousClock.Instant) {
+        // Every part has a fixed alphabet without the separators.
         let context = "\(uid)|\(leaseID.rawValue)|\(attemptID.rawValue)|"
+            + gateways.endpoints.map { "\($0.host) \($0.port)" }.joined(separator: ",") + "|" + gateways.keys.map(\.rawValue).joined(separator: ",") + "|"
         guard uid != 0, let digest = Self.makeDigest(context, subject) else { return nil }
-        self.subject = subject; self.uid = uid; self.context = context; self.digest = digest; self.isAnswered = isAnswered
+        self.subject = subject; self.gateways = gateways; self.uid = uid; self.context = context; self.digest = digest; self.isAnswered = isAnswered
         lastRead = now
     }
 

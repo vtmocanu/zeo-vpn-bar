@@ -23,8 +23,23 @@ private func subject(_ id: ProfileID = profile, host: String = "vpn.example.com"
                                         profileDomains: names(own), extraDomains: names(extra)))
 }
 
-private func approval(uid: UInt32 = 501, _ subject: DNSPilotSubject) throws -> DNSApproval {
-    try #require(DNSApproval(uid: uid, profileID: subject.profileID, decidedAt: now, decision: .approved(subject)))
+private let otherPin = ServerPin(rawValue: "pin-sha256:" + String(repeating: "B", count: 42) + "A=")!
+
+private func gateways(_ hosts: [String] = ["vpn.example.com", "backup.example.com"], keys: [ServerPin] = [pin]) throws -> ProfileGateways {
+    try #require(ProfileGateways(endpoints: hosts.map { try VPNEndpoint(host: $0, port: 443) }, keys: keys))
+}
+
+private func yes(_ subject: DNSPilotSubject, _ gateways: ProfileGateways? = nil, at time: Int64 = now) throws -> DNSApproval.Yes {
+    try #require(DNSApproval.Yes(subject, gateways: gateways ?? ownGateway(subject), approvedAt: time))
+}
+
+/// The subject's own server and key alone.
+private func ownGateway(_ subject: DNSPilotSubject) throws -> ProfileGateways {
+    try #require(ProfileGateways(endpoints: [subject.endpoint], keys: [subject.serverPin]))
+}
+
+private func approval(uid: UInt32 = 501, _ subject: DNSPilotSubject, _ gateways: ProfileGateways? = nil) throws -> DNSApproval {
+    try #require(DNSApproval(uid: uid, profileID: subject.profileID, decidedAt: now, decision: .approved([yes(subject, gateways)])))
 }
 
 @Suite("Route slice: names approved in the app")
@@ -42,13 +57,17 @@ struct DNSApprovalTests {
 
     @Test("a record names no root, no other profile and no name that nobody asked for")
     func bounds() throws {
-        let one = try subject()
-        func make(uid: UInt32 = 501, at time: Int64 = now, _ subject: DNSPilotSubject) -> DNSApproval? {
-            DNSApproval(uid: uid, profileID: profile, decidedAt: time, decision: .approved(subject))
-        }
-        #expect(make(one) != nil)
-        #expect(make(uid: 0, one) == nil && make(at: 0, one) == nil)
-        #expect(try make(subject(otherProfile)) == nil && make(subject(extra: ["more.example"])) == nil)
+        let one = try subject(), both = try gateways()
+        #expect(DNSApproval(uid: 501, profileID: profile, decidedAt: now, decision: .approved([try yes(one)])) != nil)
+        #expect(DNSApproval(uid: 0, profileID: profile, decidedAt: now, decision: .takenBack) == nil)
+        #expect(DNSApproval(uid: 501, profileID: profile, decidedAt: 0, decision: .takenBack) == nil)
+        #expect(DNSApproval.Yes(one, gateways: both, approvedAt: now) != nil && DNSApproval.Yes(one, gateways: both, approvedAt: 0) == nil)
+        #expect(try DNSApproval.Yes(subject(extra: ["more.example"]), gateways: both, approvedAt: now) == nil)
+        // A connection that is not one of the servers and keys it is for.
+        #expect(try DNSApproval.Yes(one, gateways: gateways(["backup.example.com"]), approvedAt: now) == nil)
+        #expect(try DNSApproval.Yes(one, gateways: gateways(keys: [otherPin]), approvedAt: now) == nil)
+        // Another profile's connection gets nothing from it.
+        #expect(try approval(one).extraDomains(for: subject(otherProfile)) == nil)
     }
 
     @Test("anything unknown, missing or contradictory is no record")
@@ -59,10 +78,22 @@ struct DNSApprovalTests {
             return DNSApproval.parse(try JSONSerialization.data(withJSONObject: root), uid: 501, profileID: profile)
         }
         #expect(try parsed { _ in } != nil)
-        for key in ["version", "uid", "profileID", "decidedAt", "decision", "subject"] {
+        for key in ["version", "uid", "profileID", "decidedAt", "decision", "yeses"] {
             #expect(try parsed { $0[key] = nil } == nil, "\(key)")
         }
         #expect(try parsed { $0["version"] = 2 } == nil && parsed { $0["more"] = 1 } == nil && parsed { $0["decision"] = "yes" } == nil)
+        func inYes(_ edit: (inout [String: Any]) -> Void) throws -> DNSApproval? {
+            try parsed { root in
+                guard var first = (root["yeses"] as? [[String: Any]])?.first else { return }
+                edit(&first)
+                root["yeses"] = [first]
+            }
+        }
+        for key in ["approvedAt", "domains", "endpoints", "keys", "profileDomains", "servers"] { #expect(try inYes { $0[key] = nil } == nil, "\(key)") }
+        #expect(try inYes { $0["more"] = 1 } == nil && inYes { $0["keys"] = [String]() } == nil && inYes { $0["endpoints"] = [[String: Any]]() } == nil)
+        #expect(try inYes { $0["domains"] = ["CORP.example"] } == nil && inYes { $0["endpoints"] = [["host": "VPN.example.com", "port": 443]] } == nil)
+        // Two for one list: which one counts would be open.
+        #expect(try parsed { root in if let yeses = root["yeses"] as? [Any] { root["yeses"] = yeses + yeses } } == nil)
         // Taken back, yet with something approved.
         #expect(try parsed { $0["decision"] = "takenBack" } == nil)
         let whole = try approval(subject()).encoded()
@@ -81,6 +112,60 @@ struct DNSApprovalTests {
         }
         let taken = try #require(DNSApproval(uid: 501, profileID: profile, decidedAt: now, decision: .takenBack))
         #expect(try taken.extraDomains(for: subject()) == nil)
+    }
+
+    @Test("one yes holds for every server and key the profile listed, and for no other")
+    func allGateways() throws {
+        let record = try approval(subject(), gateways())
+        #expect(try record.extraDomains(for: subject(host: "backup.example.com")) == [])
+        #expect(try record.extraDomains(for: subject(host: "new.example.com")) == nil)
+        // Another list at the second server is not covered by it.
+        #expect(try record.extraDomains(for: subject(host: "backup.example.com", server: "198.51.100.61")) == nil)
+        #expect(try approval(subject(), gateways(keys: [otherPin, pin])).extraDomains(for: subject()) == [])
+    }
+
+    @Test("yeses to different lists stay side by side; a new one for the same list replaces it with its own servers")
+    func sideBySide() throws {
+        let first = try subject(), second = try subject(host: "backup.example.com", domains: ["lab.example"]), both = try gateways()
+        let one = try approval(first, both), two = try #require(one.adding(yes(second, both, at: now + 5), for: second))
+        #expect(two.yeses.map(\.approvedAt) == [now + 5, now] && two.decidedAt == now + 5)
+        #expect(two.extraDomains(for: first) == [] && two.extraDomains(for: second) == [])
+        #expect(DNSApproval.parse(try two.encoded(), uid: 501, profileID: profile) == two)
+        let alone = try gateways(["vpn.example.com"]), again = try #require(two.adding(yes(first, alone, at: now + 9), for: first))
+        #expect(again.yeses.map(\.gateways) == [alone, both])
+        #expect(try again.extraDomains(for: subject(host: "backup.example.com")) == nil && again.extraDomains(for: second) == [])
+    }
+
+    @Test("there is room for eight lists; a ninth is refused and none is dropped")
+    func full() throws {
+        var record = try #require(DNSApproval(uid: 501, profileID: profile, decidedAt: now, decision: .approved([])))
+        for index in 1...DNSApproval.maximumYeses {
+            let next = try subject(domains: ["d\(index).example"])
+            record = try #require(record.adding(yes(next), for: next))
+        }
+        let ninth = try subject(domains: ["d9.example"]), known = try subject(domains: ["d3.example"])
+        #expect(try record.adding(yes(ninth), for: ninth) == nil)
+        #expect(try record.adding(yes(known), for: known)?.yeses.count == DNSApproval.maximumYeses)
+        // Long names use it up earlier.
+        let label = String(repeating: "a", count: 63)
+        func long(_ first: String) throws -> DNSPilotSubject {
+            try subject(domains: (10..<74).map { "\(first)\($0)\(String(repeating: "c", count: 59)).\(label).\(label).\(String(repeating: "e", count: 54)).test" })
+        }
+        let one = try long("x"), two = try long("y")
+        #expect(try approval(one).encoded().count < DNSApproval.maximumBytes && approval(one).adding(yes(two), for: two) == nil)
+    }
+
+    @Test("a server or key that the profile no longer lists is taken out for good; nothing is ever added")
+    func narrowed() throws {
+        let record = try approval(subject(), gateways(keys: [pin, otherPin])), without = record.narrowed(to: try gateways(["vpn.example.com", "new.example.com"]))
+        #expect(without.yeses.map(\.gateways) == [try gateways(["vpn.example.com"])])
+        #expect(without.narrowed(to: try gateways(keys: [pin, otherPin])) == without)
+        #expect(record.narrowed(to: try gateways(["new.example.com", "backup.example.com", "vpn.example.com"], keys: [otherPin, pin])) == record)
+        // Nothing is left: still the user's own decision, so no grant counts.
+        let empty = record.narrowed(to: try gateways(["new.example.com"]))
+        #expect(empty.decision == .approved([]) && DNSApproval.parse(try empty.encoded(), uid: 501, profileID: profile) == empty)
+        let taken = try #require(DNSApproval(uid: 501, profileID: profile, decidedAt: now, decision: .takenBack))
+        #expect(taken.narrowed(to: try gateways()) == taken)
     }
 }
 
@@ -167,7 +252,7 @@ struct DNSApprovalStoreTests {
         // The folder appears only later: the decision is still there.
         opened.arm()
         #expect(opened.read()?.decision == .takenBack)
-        #expect(try opened.store.writeApproval(approval(subject())) == .saved && opened.read()?.decision == .approved(subject()))
+        #expect(try opened.store.writeApproval(approval(subject())) == .saved && opened.read() == approval(subject()))
     }
 }
 #endif

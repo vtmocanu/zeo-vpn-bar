@@ -120,7 +120,7 @@ public struct DNSPilotSubject: Equatable, Sendable {
         return fields
     }
 
-    private static func strings(_ value: JSONValue?) -> [String]? {
+    static func strings(_ value: JSONValue?) -> [String]? {
         guard case .array(let items)? = value else { return nil }
         var result: [String] = []
         for item in items {
