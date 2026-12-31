@@ -121,11 +121,18 @@ struct TunnelCheckTests {
         #expect(try Self.observation(await Self.end(try Self.named(), FakeTunnel(answer: .nameNotFound))) == .nameNotFound)
     }
 
-    @Test("an answer with this Mac's own address is never connected to")
-    func loopbackAnswer() async throws {
-        let tunnel = FakeTunnel(answer: .addresses([try address(loopback)]), connections: [loopback: .connected])
-        #expect(try Self.observation(await Self.end(try Self.named(), tunnel)) == .incomplete)
-        #expect(tunnel.connection.attemptCount == 0)
+    @Test("an answer with an address that never leads into a VPN is skipped before any connection, also beside a good one")
+    func addressOutsideEveryVPN() async throws {
+        for text in [loopback, "0.0.0.0", "224.0.0.1", "255.255.255.255"] {
+            let bad = try address(text), good = try address("198.51.100.7")
+            for found in [[bad], [bad, good], [good, bad]] {
+                let tunnel = FakeTunnel(answer: .addresses(found), connections: [text: .connected, "198.51.100.7": .connected])
+                for check in [try Self.named(), try Self.named(.isRefused)] {
+                    #expect(await Self.end(check, tunnel) == .skipped(.routedElsewhere(nil)), "\(text)")
+                }
+                #expect(tunnel.connection.attemptCount == 0)
+            }
+        }
     }
 
     @Test("what the tunnel does not take is skipped, and an address it did not take leaves the rest incomplete")

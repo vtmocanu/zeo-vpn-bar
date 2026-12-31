@@ -127,8 +127,9 @@ owned is proven gone and no clean-up attempt failed; the cause and the exit
 status follow. The clean-up, after cases that passed too, ends with a comparison
 of the whole route table with the one before the first case (not yet run). A new row that can be the lane's own
 makes the clean-up incomplete. Any other difference is reported as a
-`route-delta` with `none-of-this-lane`: another program changed the table. The
-case that saw it still failed. It does not cover the staged root-owned programs, which are
+`route-delta` with `none-of-this-lane`: no new row is the lane's. Another program
+probably changed the table; removed rows are listed too. The case that saw it
+still failed. It does not cover the staged root-owned programs, which are
 removed afterwards and have a failure record of their own. A non-root invocation refuses
 before installing handlers or touching root state. The live entry ran separately
 and concurrently for both configured real gateways in the user session below.

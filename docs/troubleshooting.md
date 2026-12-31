@@ -162,6 +162,8 @@ The row says why:
 - **"This VPN has no route to the address"**: macOS has no way to it at all, or the tunnel does not take it. Look at the routes on the VPN's page.
 - **"macOS did not say which way other programs would take"**: run the check again.
 
+After you change something, run the check again: the row keeps its reason until the next run.
+
 ## The checks file is damaged
 
 The Checks page then shows no checks and runs none, and the file stays as it is. **Start Over** keeps a copy beside it, named `checks.corrupt-` and an ID, and begins with an empty list. One check that needs a newer version does not count as damage: it is kept, and the others run. Start Over is not offered when the whole file was saved by a newer version, or when it is too large or not a plain file, because the app cannot know what is in it.
