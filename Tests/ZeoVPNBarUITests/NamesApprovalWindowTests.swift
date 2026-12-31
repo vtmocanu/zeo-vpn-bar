@@ -72,8 +72,8 @@ struct NamesApprovalWindowTests {
 
     /// SwiftUI builds the buttons for accessibility only while something reads
     /// the screen, so this looks at the room that is left for them.
-    @Test("the list ends above the buttons, also when it is at its end", arguments: [60, 64])
-    func buttonsStay(count: Int) async throws {
+    @Test("a long list leaves room below it, also when it is at its end", arguments: [60, 64])
+    func roomBelow(count: Int) async throws {
         let (view, base) = try await Self.window(Self.names(count))
         defer { try? FileManager.default.removeItem(at: base) }
         let (host, window) = Self.laidOut(view)
@@ -87,6 +87,8 @@ struct NamesApprovalWindowTests {
         list.contentView.scroll(to: NSPoint(x: 0, y: end))
         list.reflectScrolledClipView(list.contentView)
         host.layoutSubtreeIfNeeded()
+        let last = content.isFlipped ? content.bounds.maxY - 1 : 1
+        #expect(content.visibleRect.contains(NSPoint(x: 1, y: last)), "\(content.visibleRect) of \(content.bounds)")
         #expect(list.convert(list.bounds, to: nil) == before && host.fittingSize.height == height)
     }
 

@@ -201,7 +201,7 @@ struct EngineSecretSnapshotTests {
         sheet.rememberFocus()
         #expect(Self.leaks(accDeepDump(sheet)).isEmpty)
         #expect(window.makeFirstResponder(nil) && field.currentEditor() == nil)
-        await sheet.returnFocus()
+        await sheet.returnFocus().value
         #expect(field.currentEditor() != nil)
         #expect(Self.leaks(accDeepDump(sheet)).isEmpty)
     }

@@ -95,20 +95,42 @@ final class QuitSheet {
     @ObservationIgnored weak var window: NSWindow?
     @ObservationIgnored private weak var focus: NSResponder?
 
+    @ObservationIgnored private var returning: Task<Void, Never>?
+
     /// The question disables the form, which takes the keyboard from its field.
     func rememberFocus() {
-        focus = Self.edited(in: window)
+        // Asked again before the field had the keyboard back: still that field.
+        let isWaiting = returning != nil && window?.firstResponder === window
+        stopReturningFocus()
+        if !isWaiting { focus = Self.edited(in: window) }
     }
 
     /// SwiftUI can take the keyboard away again with an update that is still on
     /// its way, so this looks for a moment whether the field keeps it. A field
-    /// that the user has chosen meanwhile is left alone.
-    func returnFocus() async {
-        guard let focus = self.focus as? NSView else { return }
-        self.focus = nil
+    /// that the user has chosen meanwhile is left alone. `pause` is for tests.
+    @discardableResult
+    func returnFocus(pause: @escaping @MainActor () async -> Void = { try? await Task.sleep(for: .milliseconds(10)) }) -> Task<Void, Never> {
+        returning?.cancel()
+        let task = Task {
+            await keepFocus(pause)
+            // A cancelled one has been replaced, or is over anyway.
+            if !Task.isCancelled { returning = nil }
+        }
+        returning = task
+        return task
+    }
+
+    /// The next question, or the end of the sheet, ends it.
+    func stopReturningFocus() {
+        returning?.cancel()
+        returning = nil
+    }
+
+    private func keepFocus(_ pause: @MainActor () async -> Void) async {
+        guard let focus = focus as? NSView else { return }
         var kept = 0
         for _ in 0..<200 where kept < 20 {
-            guard let window, focus.window === window else { return }
+            guard !Task.isCancelled, let window, focus.window === window else { return }
             if window.firstResponder === window {
                 kept = 0
                 if (focus as? NSControl)?.isEnabled != false { window.makeFirstResponder(focus) }
@@ -117,7 +139,7 @@ final class QuitSheet {
             } else {
                 return
             }
-            try? await Task.sleep(for: .milliseconds(10))
+            await pause()
         }
     }
 
@@ -150,7 +172,7 @@ struct QuitQuestionSheet: ViewModifier {
         .environment(sheet)
         .background(SheetWindowReader(sheet: sheet))
         .onChange(of: isAsking) { _, asks in
-            if !asks { Task { await sheet.returnFocus() } }
+            if asks { sheet.stopReturningFocus() } else { sheet.returnFocus() }
         }
         // A question belongs to what was open when it was asked.
         .onAppear {
@@ -158,6 +180,7 @@ struct QuitQuestionSheet: ViewModifier {
             model.quitSheets.append(sheet)
         }
         .onDisappear {
+            sheet.stopReturningFocus()
             model.asksToQuit = false
             model.quitSheets.removeAll { $0 === sheet }
         }
