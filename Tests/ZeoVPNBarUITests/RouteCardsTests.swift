@@ -18,13 +18,14 @@ struct RouteCardsTests {
     private static func report(
         installed: Int = 3, protection: Int = 0, reused: Int = 0, skipped: [Report.Skipped] = [], overflow: Int = 0,
         failure: Report.Failure? = nil, dns: Report.DNSState? = nil, plan: Report.DNSPlan? = nil,
-        domains: [Report.SkippedDNSDomain] = [], hold: Report.DNSHold? = nil, added: [String] = [], servers: [String] = []
+        domains: [Report.SkippedDNSDomain] = [], hold: Report.DNSHold? = nil, added: [String] = [], servers: [String] = [],
+        usesNames: Bool = true, usesRoutes: Bool = true
     ) throws -> Report {
         try Report(installedRouteCount: installed, protectionRouteCount: protection, reusedHostRouteCount: reused, retainedProtectionCount: 0,
                    skipped: skipped, skippedOverflow: overflow, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: failure,
                    dns: dns, dnsPlan: plan, dnsSkippedDomains: domains, dnsHold: hold,
                    addedDomains: added.map { try #require(DNSDomain(rawValue: $0)) },
-                   ownDNSServers: servers.map { try #require(IPAddressLiteral(rawValue: $0)) })
+                   ownDNSServers: servers.map { try #require(IPAddressLiteral(rawValue: $0)) }, usesGatewayNames: usesNames, usesGatewayRoutes: usesRoutes)
     }
 
     private static func plan(skipping: Bool = false) throws -> Report.DNSPlan {
@@ -58,12 +59,28 @@ struct RouteCardsTests {
         #expect(Self.lines(card, "Left out by the helper") == ["192.0.2.0/24: overlaps a local network", "203.0.113.0/25: used by Lab"])
         #expect(card.parts.last?.lines == ["198.51.100.64/26: Lab is used"])
         #expect(card.parts.last?.notes == shared.notes && !shared.notes.isEmpty)
+        let large = RouteCardsDisplay(report, metadata: metadata, shared: [], largeShare: "It takes much.", profileNames: [:])
+        #expect(large.routes.state == "It takes much." && large.names.state == Self.cards(report, metadata: metadata).names.state)
         // The fixture's DNS settings were cut, not its ranges.
         #expect(!card.notes.contains { $0.contains("than the app keeps") })
         #expect(Self.cards(report, metadata: metadata).names.notes == ["The gateway sent more DNS settings than the app keeps."])
         #expect(card.notes.contains("Beside them: 1 protection route, 2 reused host routes."))
         // No single range is called applied.
         #expect(!card.parts.flatMap(\.lines).contains { $0.contains("applied") })
+    }
+
+    @Test("what the gateway sent and the profile does not use says so, and its names are compared with no other DNS setting", arguments: [true, false])
+    func notUsed(isUsed: Bool) throws {
+        let metadata = try ConnectionDetailsUITests.metadata()
+        let report = try Self.report(dns: .configured, plan: Self.plan(), added: ["dev.example.com"], usesNames: isUsed, usesRoutes: isUsed)
+        let cards = Self.cards(report, metadata: metadata), note = isUsed ? [] : ["Not used: switched off in the profile."]
+        #expect(cards.routes.parts.first { $0.title == "Asked for by the gateway" }?.notes == note)
+        #expect(cards.routes.parts.first { $0.title == "Excluded by the gateway" }?.notes == [])
+        #expect(cards.names.parts.first { $0.title == "Asked for by the gateway" }?.notes == note)
+        var details = RuntimeConnectionDetails(attemptID: AttemptID())
+        (details.metadata, details.network) = (metadata, report)
+        let names = try #require(OtherDNSDisplay.names(details)).map(\.rawValue)
+        #expect(names.contains("dev.example.com") && (names.count > 1) == isUsed)
     }
 
     @Test("a list that the helper cut, a failure, and a report without the gateway's settings")
@@ -100,6 +117,8 @@ struct RouteCardsTests {
             let own = Self.cards(try Self.report(dns: state, plan: state == .configured ? Self.plan() : nil, added: ["a.example", "b.example"], servers: ["198.51.100.53"]), metadata: metadata).names
             #expect(Self.lines(own, "Added by you") == ["a.example", "b.example"])
             #expect(Self.lines(own, "DNS servers set by you") == ["198.51.100.53"])
+            // Also while the names are held, so it claims no use.
+            #expect(own.parts.first { $0.title == "DNS servers set by you" }?.notes == ["Asked for in place of the gateway's."])
             #expect(Self.lines(own, "DNS servers sent by the gateway") == ["192.0.2.53", "2001:db8::53"])
         }
 

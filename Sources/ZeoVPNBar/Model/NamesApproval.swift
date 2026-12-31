@@ -131,6 +131,8 @@ struct NamesApprovalUnavailable: Error, Equatable, Sendable {}
 enum NamesApprovalAnswer: Equatable, Sendable {
     /// Kept. Names that are not in use yet come with the next connection.
     case approved
+    /// Kept, and the helper puts the names in place in this connection now.
+    case starting
     /// The proposal is no longer the one that waits. Nothing was approved.
     case notCurrent
     /// The helper could not keep it. Nothing was approved.
@@ -159,14 +161,14 @@ enum NamesTakeBackAnswer: Equatable, Sendable {
 protocol NamesApprovalService: Sendable {
     func read(for profileID: ProfileID) async throws(NamesApprovalUnavailable) -> NamesApprovalReading
     /// `attempt` is the connection whose proposal was shown.
-    func approve(_ proposal: NamesProposal, for profileID: ProfileID, attempt: AttemptID?, through coordinator: RuntimeCoordinator) async -> NamesApprovalAnswer
+    func approve(_ proposal: NamesProposal, for profileID: ProfileID, attempt: AttemptID?, answer: NamesAnswerID, through coordinator: RuntimeCoordinator) async -> NamesApprovalAnswer
     func takeBack(for profileID: ProfileID) async -> NamesTakeBackAnswer
 }
 
 /// For graphs without a helper that can keep an approval: nothing waits.
 struct NamesApprovalNotIncluded: NamesApprovalService {
     func read(for profileID: ProfileID) async throws(NamesApprovalUnavailable) -> NamesApprovalReading { .init() }
-    func approve(_ proposal: NamesProposal, for profileID: ProfileID, attempt: AttemptID?, through coordinator: RuntimeCoordinator) async -> NamesApprovalAnswer {
+    func approve(_ proposal: NamesProposal, for profileID: ProfileID, attempt: AttemptID?, answer: NamesAnswerID, through coordinator: RuntimeCoordinator) async -> NamesApprovalAnswer {
         .notCurrent
     }
     func takeBack(for profileID: ProfileID) async -> NamesTakeBackAnswer { .done }
@@ -179,14 +181,26 @@ struct NamesApprovalState: Equatable, Sendable {
     var isUnreadable = false
     /// The last try to take the approval back, unless it was done.
     var takeBackProblem: NamesTakeBackAnswer?
-    /// The connection that was up when the user approved names it does not
-    /// have. They come with the next one.
+    /// The connection that was up when the user approved names it did not
+    /// have. They start in it, or come with the next one.
     var reconnect: Reconnect?
 
     struct Reconnect: Equatable, Sendable {
         let attempt: AttemptID
         /// The approval it is about; the page says it beside no other.
         let names: ApprovedNames
+        /// The proposal that the user said yes to, and that yes.
+        let token: DNSProposalDigest
+        let answer: NamesAnswerID
+        var said = Said.nextConnection
+
+        /// What the helper answered.
+        enum Said: Equatable, Sendable {
+            case starting
+            case nextConnection
+            /// The answer was lost. Only the helper's report can tell more.
+            case nothing
+        }
     }
 
     var isEmpty: Bool { waiting == nil && kept.isEmpty && !isUnreadable && takeBackProblem == nil }
@@ -195,9 +209,42 @@ struct NamesApprovalState: Equatable, Sendable {
     /// or another line that already says what to do.
     func asksForNewConnection(_ needed: Bool) -> Bool { needed && waiting == nil && !isUnreadable && !saysReconnect && takeBackProblem == nil }
 
-    /// Said only beside the approval it is about. It is kept through a failed
-    /// reading, but not said then.
-    var saysReconnect: Bool { reconnect.map { hint in kept.contains { $0.names == hint.names } } ?? false }
+    /// The hint, only beside the approval it is about. It is kept through a
+    /// failed reading, but not said then.
+    var shownHint: Reconnect? { reconnect.flatMap { hint in kept.contains { $0.names == hint.names } ? hint : nil } }
+    var saysReconnect: Bool { shownHint.map { $0.said != .nothing } ?? false }
+}
+
+/// How the names of one yes go on, by the helper's report.
+enum NamesStart: Equatable, Sendable {
+    case starting
+    case ended(EngineNetworkReport.DNSLastStart.End)
+    /// The helper said nothing of a start in this connection.
+    case nextConnection
+    /// A later start took its place, so its own end is not known.
+    case superseded
+    /// The helper's answer was lost, and its report says nothing either.
+    case unknown
+
+    /// `answer`: the latest yes that the report is newer than.
+    init(_ hint: NamesApprovalState.Reconnect, report: EngineNetworkReport?, answer: NamesAnswerID?) {
+        if report?.dnsStarting == hint.token {
+            self = .starting
+        } else if answer == hint.answer, let last = report?.dnsLastStart, last.digest == hint.token {
+            // Without the answer it can be the end of an earlier yes to the same proposal.
+            self = .ended(last.end)
+        } else {
+            self = switch hint.said {
+            // An older report cannot know of this start yet.
+            case .starting: answer == hint.answer ? .superseded : .starting
+            case .nextConnection: .nextConnection
+            case .nothing: .unknown
+            }
+        }
+    }
+
+    /// Nothing is left to say about it.
+    var isSettled: Bool { self == .superseded || self == .ended(.configured) }
 }
 
 extension AppModel {
@@ -223,7 +270,10 @@ extension AppModel {
         // left, the names by the latest report.
         let settled = last?.takeBackProblem == .cleaningUp ? namesAreGone(profileID) : state.kept.isEmpty && !state.isUnreadable && isSupported
         if !settled { state.takeBackProblem = last?.takeBackProblem }
-        if let hint = last?.reconnect, hint.attempt == runtimeStates[profileID]?.attemptID, state.isUnreadable || state.kept.contains(where: { $0.names == hint.names }) {
+        // After a lost answer the helper can still be busy with the yes, so an
+        // approval that is not there yet proves nothing.
+        if let hint = last?.reconnect, let start = namesStart(hint, for: profileID), !start.isSettled,
+           hint.said == .nothing || state.isUnreadable || state.kept.contains(where: { $0.names == hint.names }) {
             state.reconnect = hint
         }
         namesApprovals[profileID] = state

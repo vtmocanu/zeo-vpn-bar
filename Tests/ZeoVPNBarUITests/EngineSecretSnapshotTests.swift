@@ -125,7 +125,7 @@ struct EngineSecretSnapshotTests {
             }
         }
         #expect(declarations == names.count)
-        #expect(Set(names) == ["AppModel", "ProfileEditor", "PopoverActions", "PromptSession", "ReconnectSupervisor", "ChecksModel", "NotificationDispatcher", "QuitSheet", "ShownModel", "ServerKeyReview", "HealthMonitor", "OpenVPNImportModel"])
+        #expect(Set(names) == ["AppModel", "ProfileEditor", "PopoverActions", "PromptSession", "ReconnectSupervisor", "ChecksModel", "NotificationDispatcher", "QuitSheet", "ShownModel", "ServerKeyReview", "HealthMonitor", "OpenVPNImportModel", "NamesApprovalReview"])
     }
 
     @Test("a chosen certificate file keeps the passphrase out of the editor before, during, and after a failed and a good import")
@@ -187,7 +187,7 @@ struct EngineSecretSnapshotTests {
 
     /// It remembers which field had the keyboard, never what is in it.
     @Test("a sheet that can ask before quitting keeps nothing of a passphrase that is being typed")
-    func quitSheetSnapshot() throws {
+    func quitSheetSnapshot() async throws {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
@@ -201,7 +201,7 @@ struct EngineSecretSnapshotTests {
         sheet.rememberFocus()
         #expect(Self.leaks(accDeepDump(sheet)).isEmpty)
         #expect(window.makeFirstResponder(nil) && field.currentEditor() == nil)
-        sheet.returnFocus()
+        await sheet.returnFocus().value
         #expect(field.currentEditor() != nil)
         #expect(Self.leaks(accDeepDump(sheet)).isEmpty)
     }

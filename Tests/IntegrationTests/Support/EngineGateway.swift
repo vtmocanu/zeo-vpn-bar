@@ -86,6 +86,40 @@ final class EngineGateway: @unchecked Sendable {
         return fake_gateway_connections(pointer)
     }
 
+    /// The certificate of this gateway's own issuer, which no Mac trusts.
+    func issuer() throws -> Data {
+        var der = [UInt8](repeating: 0, count: 4_096)
+        let count = Int(fake_gateway_copy_ca(pointer, &der, UInt32(der.count)))
+        try #require(count > 0)
+        return Data(der.prefix(count))
+    }
+
+    /// Serves one connection that must end in the TLS handshake: a look at the
+    /// key, or a sign-in that refuses it. The result waits for its end, which
+    /// must come before anything else uses this gateway.
+    func expectNoRequest() -> () throws -> Void {
+        final class Outcome: @unchecked Sendable {
+            let done = DispatchSemaphore(value: 0)
+            var isClean = false
+        }
+        let outcome = Outcome()
+        Thread {
+            var code: Int32 = 0
+            // The fixture waits 10 seconds for a connection; a busy Mac can need more.
+            for _ in 0..<6 {
+                code = fake_gateway_read_request(self.pointer)
+                if code != -ETIMEDOUT { break }
+            }
+            outcome.isClean = code < 0 && fake_gateway_stage(self.pointer) >= 3 && fake_gateway_request_bytes(self.pointer) == 0
+            fake_gateway_close_connection(self.pointer)
+            outcome.done.signal()
+        }.start()
+        return {
+            try #require(outcome.done.wait(timeout: .now() + 15) == .success, "the connection did not end")
+            #expect(outcome.isClean, "the gateway got a request, or no connection")
+        }
+    }
+
     private func read(expected: [String] = []) -> Int32 {
         let code = fake_gateway_read_request(pointer)
         guard code == 0 else { return code }

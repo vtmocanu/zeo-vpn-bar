@@ -1,4 +1,5 @@
 import VPNCore
+import VPNRuntime
 
 /// What a profile's gateway reported at its last connection since the app
 /// started. Kept in memory only.
@@ -65,6 +66,11 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
     static let localNetworks = "A private local network of ordinary size with the same addresses can take a route from this VPN, also while it is connected. "
         + "That traffic may then go outside the VPN. Zeo tries to put the route back when the network is gone."
 
+    static let useGatewayRoutes = "Use the routes this VPN reports"
+    static let gatewayRoutesOff = "Off: this VPN carries only the routes you add below. All other addresses that it reports no longer go through it. "
+        + "They may then use another VPN, or your normal network outside any VPN, or have no route at all. What the VPN excludes stays excluded."
+    static let noRoute = "As set here, this VPN gets no route at its next connection, so nothing would go through it and its names would not work. Add a route, or use the ones it reports."
+
     static let everything = "Everything through this VPN"
     static let everythingPlanned = "Planned, not available yet."
 
@@ -76,10 +82,12 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
     }
 
     /// `shown` are routes that keep their row whatever was reported: the ones
-    /// saved as left out when the editor opened.
+    /// saved as left out when the editor opened. The user's own `servers` take
+    /// the place of the reported ones, and are known without a connection.
     init(reported: ReportedNetwork?, shown: Set<IPPrefix>, leftOut: Set<IPPrefix>, added: Set<IPPrefix> = [],
-         isAvailable: Bool = Self.isAvailable) {
-        let known = Set(reported?.switchable ?? [])
+         servers: [IPAddressLiteral] = [], usesGatewayRoutes: Bool = true, usesDNS: Bool = true, isAvailable: Bool = Self.isAvailable) {
+        // Without the VPN's routes only the ones that are off still count.
+        let known = usesGatewayRoutes ? Set(reported?.switchable ?? []) : []
         let off = NetworkPolicy.inAddressOrder(Array(leftOut))
         rows = NetworkPolicy.inAddressOrder(Array(known.union(shown).union(leftOut))).map { route in
             let isOn = !leftOut.contains(route)
@@ -88,6 +96,8 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
                 note = "Left out too: it lies inside \(wider.rawValue), which is off"
             } else if isOn, leftOut.contains(where: { route.contains($0) }) {
                 note = "Allowed without the smaller routes inside it that are off"
+            } else if !usesGatewayRoutes {
+                note = isOn ? "Not asked for: the routes this VPN reports are not used" : "Also left out of the routes you add"
             } else if reported != nil, !known.contains(route) {
                 note = "Not reported at the last connection"
             } else {
@@ -100,13 +110,15 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
                 "Left out: it lies inside \(wider.rawValue), which is off"
             } else if off.contains(where: { route.contains($0) }) {
                 "Asked for without the smaller routes inside it that are off"
-            } else if reported?.routes.contains(route) == true {
+            } else if usesGatewayRoutes, reported?.routes.contains(route) == true {
                 "The VPN reports this route too"
             } else { nil }
             return AddedRow(route: route, note: note)
         }
         source = if !isAvailable {
             "This version of the app cannot change routes. What is set here is kept, and has no effect."
+        } else if !usesGatewayRoutes {
+            "The routes this VPN reports are not used."
         } else if reported == nil {
             "Connect once to see the routes this VPN reports. The list is empty again each time the app starts; routes you switched off stay."
         } else if known.isEmpty {
@@ -115,12 +127,29 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
             "Last reported by the VPN."
         }
         var warnings: [String] = []
-        if isAvailable, let reported, !leftOut.isEmpty {
+        let servers = servers.isEmpty ? reported?.dnsServers ?? [] : servers
+        if isAvailable, !leftOut.isEmpty {
             if !known.isEmpty, added.isEmpty, known.allSatisfy({ route in leftOut.contains { $0.contains(route) } }) {
                 warnings.append("All routes shown here are excluded.")
             }
-            for server in reported.dnsServers where leftOut.contains(where: { Self.isNeeded($0, by: server) }) {
+            // Without any name to publish, no DNS server is asked.
+            for server in servers where usesDNS && leftOut.contains(where: { Self.isNeeded($0, by: server) }) {
                 warnings.append("The DNS server \(server.rawValue) needs a route that is off. Names of this VPN may then not be found.")
+            }
+        }
+        if isAvailable, !usesGatewayRoutes {
+            let left = added.filter { route in !off.contains { $0.contains(route) } }
+            #if ZEOVPN_ROUTE_SLICE
+            let hasNone = RouteOverlap.leavesNoRoute(added: added, leftOut: leftOut)
+            #else
+            let hasNone = left.isEmpty
+            #endif
+            if hasNone {
+                warnings.append(Self.noRoute)
+            } else if usesDNS {
+                for server in servers where !Self.addresses(for: server).allSatisfy({ address in left.contains { $0.contains(address) } }) {
+                    warnings.append("No route you added leads to the DNS server \(server.rawValue) and the address beside it. Names of this VPN may then not be found.")
+                }
             }
         }
         self.warnings = warnings
@@ -129,11 +158,13 @@ struct LeftOutRoutesDisplay: Equatable, Sendable {
     /// The helper guards an IPv4 server together with the address beside it,
     /// so both have to go through the VPN.
     private static func isNeeded(_ route: IPPrefix, by server: IPAddressLiteral) -> Bool {
-        if route.contains(server) { return true }
-        guard server.family == .ipv4 else { return false }
+        addresses(for: server).contains { route.contains($0) }
+    }
+
+    private static func addresses(for server: IPAddressLiteral) -> [IPAddressLiteral] {
+        guard server.family == .ipv4 else { return [server] }
         var beside = server.bytes
         beside[3] ^= 1
-        guard let address = IPAddressLiteral(rawValue: beside.map(String.init).joined(separator: ".")) else { return false }
-        return route.contains(address)
+        return [server] + [IPAddressLiteral(rawValue: beside.map(String.init).joined(separator: "."))].compactMap(\.self)
     }
 }

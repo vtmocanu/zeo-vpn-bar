@@ -38,6 +38,10 @@ enum AccessibilityRole: String {
     /// The argument is a private folder for pictures.
     case examplesCheck = "--examples-check"
     case examplesHost = "--examples-host"
+    /// The questions about a server's key, new and changed, on a stand-in whose
+    /// server is invented. The argument is a private folder for pictures.
+    case keyApprovalCheck = "--key-approval-check"
+    case keyApprovalHost = "--key-approval-host"
     case rehearsalHost = "--rehearsal-host"
     case rehearsalTool = "--rehearsal-tool"
 }
@@ -127,6 +131,13 @@ do {
     case .examplesHost:
         guard CommandLine.arguments.count == 4, CommandLine.arguments[2].hasPrefix("/"), ["empty", "examples"].contains(CommandLine.arguments[3]) else { exit(64) }
         try runExamplesHost(RehearsalFolder(url: URL(fileURLWithPath: CommandLine.arguments[2])), isEmpty: CommandLine.arguments[3] == "empty")
+    case .keyApprovalCheck:
+        guard CommandLine.arguments.count == 2 || CommandLine.arguments.count == 3 && CommandLine.arguments[2].hasPrefix("/") else { exit(64) }
+        setvbuf(stdout, nil, _IOLBF, 0)
+        exit(LiveCheck.keyApproval(evidence: CommandLine.arguments.count == 3 ? URL(fileURLWithPath: CommandLine.arguments[2]) : nil).rawValue)
+    case .keyApprovalHost:
+        guard CommandLine.arguments.count == 3, CommandLine.arguments[2].hasPrefix("/") else { exit(64) }
+        try runKeyApprovalHost(RehearsalFolder(url: URL(fileURLWithPath: CommandLine.arguments[2])))
     case .rehearsalHost:
         guard CommandLine.arguments.count == 3, CommandLine.arguments[2].hasPrefix("/") else { exit(64) }
         try runRehearsalHost(RehearsalFolder(url: URL(fileURLWithPath: CommandLine.arguments[2])))

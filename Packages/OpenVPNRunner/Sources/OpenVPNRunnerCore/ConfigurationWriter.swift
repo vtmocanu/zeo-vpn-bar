@@ -130,8 +130,11 @@ enum ConfigurationWriter {
     }
 
     private static func timingLines(_ timing: OpenVPN.Timing) throws -> [String] {
+        // The library's own 40 seconds would end a tunnel that nobody uses
+        // again and again when neither the file nor the server asks for pings.
+        // 0 leaves that case to the runner's watch.
         try [
-            ("ping", timing.ping, OpenVPN.Timing.pingRange), ("ping-restart", timing.pingRestart, OpenVPN.Timing.pingRestartRange),
+            ("ping", timing.ping, OpenVPN.Timing.pingRange), ("ping-restart", timing.pingRestart ?? 0, OpenVPN.Timing.pingRestartRange),
             ("reneg-sec", timing.renegotiate, OpenVPN.Timing.renegotiateRange),
         ]
             .compactMap { name, value, range in

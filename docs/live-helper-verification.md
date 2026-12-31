@@ -216,6 +216,28 @@ condition. Port-53 interception and other VPN clients were off; IPv4 only.
 The rerun establishes nothing beyond the run above. By the user's choice the
 route-slice helper stays installed for later PRD #4 live tests.
 
+## Helper removed and installed again (2026-12-31)
+
+On macOS 27.2.1, one session replaced the installed route-slice app and its
+helper with a new Apple Development signed build of `efa9f179`. The output of
+the app's command line tool shows, in this order:
+
+1. Before the root cases, the old app's helper was ready with 0 active leases
+   and was removed. Afterwards it was installed again. It came back paused, as an
+   earlier removal leaves it, was resumed, and was ready.
+2. The app was quit and replaced while that helper was still registered. The
+   script restarted the helper, and the new app read it as ready with 0 active
+   leases.
+3. The new app removed the helper and installed it again. The first try failed:
+   macOS could not register it. On the second it was installed and paused, was
+   resumed, and was ready.
+
+The cause of the failed registration is not known, and the record does not say
+whether macOS asked for an approval. Not shown: a denied approval, what the new
+app says about the old helper without the restart
+([#29](https://github.com/vtmocanu/zeo-vpn-bar/issues/29)), and a removal while a
+lease is active or stale.
+
 ## Route-slice lane cases (2026-11-23)
 
 On macOS 27.2.1 (arm64), the user ran the standalone route-slice test lane as
@@ -286,7 +308,43 @@ teardown, without attributing its removal. Right after startup recovery no
 fixture row of either family remains, the journal is engine-free v2, and
 defaults and marked rows of both families are unchanged.
 
-### Later local network and silent gateway lane cases (not yet run)
+### Local network, silent gateway, left-out route and bound check cases (2026-12-31)
+
+On macOS 27.2.1 (build `26B131`), the user ran these cases as root, with the
+lane built from `efa9f179`. Each passed, with its own resources removed
+afterwards. All use stand-in gateways and documentation addresses, over IPv4.
+
+- **`network-leave-out`: pass.** The left-out ranges were not seen on the tunnel
+  of the profile that leaves them out, and the other profile carried them. It had
+  also passed at `c08e414a` earlier that day.
+- **`network-local-range`: pass.** The route was taken off the tunnel and put
+  back, the VPN and its other route stayed, and the report matched the kernel.
+  Measured: after the fixture's own on-link route had gone, macOS did not put
+  it back by itself.
+- **`network-silent-vpn`: pass.** The second attempt came after 125 seconds and
+  carried sent data with the first sign-in, in the same process, on the same
+  tunnel and routes. Measured: of 20 datagrams the interface counted 20 while the
+  VPN's program was reading, and 1 while it was stopped. At `ac999a3c`, earlier
+  the same day, this case had failed; the runner was corrected in between.
+- **`network-bound-check`: pass.** The sockets of a VPN's checks stayed in their
+  own tunnel or sent nothing. With two VPNs connected, checks of an address
+  behind their own VPN went into its tunnel; the stand-in server does not answer,
+  so they timed out. Checks of an address behind only the other VPN, or behind
+  neither, were skipped and sent nothing. Checks that were under way when the VPN
+  left were skipped as not ready. After the VPN had gone, and after it came back,
+  the old sockets and the old period sent nothing. macOS gave the
+  returning tunnel a new interface number, so a number that is used again was
+  not tested. At `c08e414a` the case had been inconclusive, through a fault of the
+  case itself.
+- **The ordinary root cases: pass**, in the same session, with the lane's normal
+  build of `efa9f179`. macOS 14, then still in the
+  lane's list, was not run for want of a host. macOS 15, the oldest supported
+  version now, was not run either.
+
+Not shown by any of them: a real gateway, sleep and wake, or a real change of
+network. What the first three do is described below.
+
+### What the local network and silent gateway cases do
 
 `Scripts/print-privileged-lane-command.sh --route-slice-cases network-local-range`
 and `... network-silent-vpn` each run one case alone (PRD #4 M5 and M6), with the
@@ -310,7 +368,41 @@ must reach the gateway, with the same process, tunnel and routes. It does not
 show that a real gateway still accepts the first sign-in, how the app decides
 that a VPN is frozen, or that data comes back.
 
-### Left-out routes lane case (not yet run)
+### Names while connected lane case (not yet run)
+
+`Scripts/print-privileged-lane-command.sh --route-slice-cases names-while-connected`
+runs one case alone (PRD #4). A VPN connects without an approval for its DNS,
+so nothing is in place. Then the agent gives the user's yes, as the app does.
+The names must come into place on the same connection: the same process,
+tunnel and route, the resolver entry, the guard and the host routes of the
+server and its neighbour. After the disconnect none of these remains. The
+approval stays, as it should, in the run's own helper store, which is deleted
+with the run's files. The case measures the time from the signal that asks the
+agent for the yes. It reads the system's state and does not
+show that a program's lookup was answered.
+
+### Approved names lane case (not yet run)
+
+`Scripts/print-privileged-lane-command.sh --route-slice-cases names-approved`
+runs one case alone (PRD #4): four connections, one after the other, through
+one helper and one stand-in gateway. Each disconnect must remove the
+connection's resolver entry, guard, routes and tunnel. The gateway and the
+stored approval stay on purpose; the last clean-up removes them.
+
+1. Connected without an approval; the agent gives the yes, and the names come
+   into place.
+2. The names are in place from the start, without a question. Then the agent
+   takes the approval back, as the app does. The resolver entry, the guard and
+   the host routes must go and stay away for 31 seconds, on the same
+   connection.
+3. Nothing is published, and the VPN asks again.
+4. The profile leaves out the gateway's names and has one of its own. After a
+   yes, the resolver entry holds only that one.
+
+Like the case above, it reads the system's state. A helper that starts again
+between two connections and the switch for the gateway's routes are not tested.
+
+### What the left-out routes case does
 
 `Scripts/print-privileged-lane-command.sh --route-slice-cases network-leave-out`
 runs one case alone (PRD #4 M4). Profile A's gateway pushes `198.51.100.0/24`
@@ -334,9 +426,13 @@ could not look, for example because a connection did not come up. In each of
 these the last record says that the cleanup is complete. Any other end says
 nothing about the cleanup. IPv4 only.
 
-### Scoped-DNS lane cases (not yet run)
+### Scoped-DNS lane cases (2026-12-28)
 
-The route-slice lane also runs two scoped-DNS cases (PRD #4 M3 D3c). The lane
+`dns-readback-drift` and `dns-crash-recovery` both passed as root on macOS
+27.2.1, together with the other route-slice cases of that time, with the lane
+built from `e00bf57f`. They passed again in two later sessions of the same day.
+
+The two cases (PRD #4 M3 D3c) are described here. The lane
 gateway pushes `192.0.2.53` for `a.fixture.test` with the `192.0.2.0/24`
 include, and the lane writes the fixture activation record into the journey's
 own helper store, owned by the root lane process.

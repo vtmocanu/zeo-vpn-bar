@@ -26,6 +26,9 @@ public enum ManifestState: Equatable, Sendable {
 public struct ProfileListing: Sendable {
     public let revision: UInt64
     public let result: Result<[VPNProfile], ProfileStoreError>
+    /// The profiles that only a newer version can use. They are kept as they
+    /// are. Empty when `result` is a failure.
+    public var newer: [NewerProfile] = []
 }
 
 /// Serialized, versioned, atomic persistence for the stable profile envelope,
@@ -36,6 +39,8 @@ public struct ProfileListing: Sendable {
 /// before it is considered durable.
 public actor ProfileStore {
     let paths: ProfileStorePaths
+    /// Only in a build that stores OpenVPN profiles.
+    public nonisolated let presence: OpenVPNPresence?
     private let migrators: [ProfileMigrator]
     let writer: AtomicFileWriter
 
@@ -55,6 +60,9 @@ public actor ProfileStore {
     /// byte-identical and the in-memory manifest stays empty until recovery.
     private var manifestCorrupt = false
 
+    /// See ``requireWritable()``.
+    private var isReadUnderLock = false
+
     /// The local preferences as last read or written.
     var localPreferencesFile = LocalPreferencesFile.missing
 
@@ -68,9 +76,9 @@ public actor ProfileStore {
     /// protects them.
     var unsavedImports: Set<ClientIdentityID> = []
 
-    /// True after an in-memory migration, until the next save preserves the
-    /// pre-migration original as the backup.
-    private var pendingMigrationBackup = false
+    /// The file as it was before an in-memory migration, until the next save
+    /// preserves it as the backup.
+    private var migratedOriginal: Data?
     /// A corrupt original preserved by a restore, retained until discarded.
     private var pendingQuarantine: URL?
     /// A corrupt manifest preserved by a manifest restore, retained until
@@ -80,9 +88,10 @@ public actor ProfileStore {
     public init(
         paths: ProfileStorePaths,
         migrators: [ProfileMigrator] = [],
-        identityCheck: ClientIdentityCheck = .inProcess
+        identityCheck: ClientIdentityCheck = .inProcess,
+        presence: OpenVPNPresence? = nil
     ) {
-        self.init(paths: paths, migrators: migrators, writer: AtomicFileWriter(), identityValidator: identityCheck.validator)
+        self.init(paths: paths, migrators: migrators, writer: AtomicFileWriter(), identityValidator: identityCheck.validator, presence: presence)
     }
 
     init(
@@ -90,9 +99,11 @@ public actor ProfileStore {
         migrators: [ProfileMigrator],
         writer: AtomicFileWriter,
         identityValidator: any ClientIdentityValidating = SystemClientIdentityValidator(),
-        detailsStorage: ClientIdentityDetailsStorage = ClientIdentityDetailsStorage()
+        detailsStorage: ClientIdentityDetailsStorage = ClientIdentityDetailsStorage(),
+        presence: OpenVPNPresence? = nil
     ) {
         self.paths = paths
+        self.presence = presence
         self.migrators = migrators
         self.writer = writer
         self.identityValidator = identityValidator
@@ -131,10 +142,15 @@ public actor ProfileStore {
     ///
     /// The manifest is loaded independently: a corrupt manifest sets the manifest
     /// into recovery without blocking access to healthy profiles. The local
-    /// preferences are read even when this throws.
+    /// preferences are read even when this throws. While another copy of the app
+    /// removes keys it throws, because what is read then could bring back a
+    /// profile without its keys; see ``waitForOtherCopies()``.
     public func load() throws {
         guard !closed else { throw ProfileStoreError.notLoaded }
         loadLocalPreferences()
+        let answer = presence?.announce()
+        guard answer != .busy else { throw ProfileStoreError.ioFailure(code: EWOULDBLOCK) }
+        isReadUnderLock = answer == .announced
         try loadProfiles()
         loadManifest()
         loaded = true
@@ -202,7 +218,7 @@ public actor ProfileStore {
                 case .success(let decoded):
                     catalog = decoded
                     recovery = nil
-                    pendingMigrationBackup = migrationSteps > 0
+                    migratedOriginal = migrationSteps > 0 ? data : nil
                 case .failure(let reason):
                     recovery = makeReport(reason, byteCount: data.count, hash: hash, version: version)
                 }
@@ -280,24 +296,44 @@ public actor ProfileStore {
         try requireReady()
         try confirmLastWrite()
         try resolveManifestWrite()
-        let tombstoned = Set(manifest.entries.map(\.profileID.rawValue))
-        return catalog.profiles.filter { !tombstoned.contains($0.id.rawValue) }
+        return catalog.profiles.filter { !manifest.isTombstoned($0.id) }
+    }
+
+    /// The IDs of all profiles that are not pending deletion, also of those that
+    /// only a newer version can use. Whatever removes things of deleted profiles
+    /// must ask here: a profile that ``profiles()`` leaves out may still exist.
+    public func existingProfileIDs() throws -> Set<ProfileID> {
+        _ = try profiles()
+        return catalog.ids.filter { !manifest.isTombstoned($0) }
+    }
+
+    /// Those of `profiles` that were deleted. None while the profile file is
+    /// missing or is not the one that was loaded or saved last: the right one may
+    /// come back, and what belongs to its profiles would be gone. Throws while the
+    /// deletion is not durable: a crash could still bring the profile back.
+    public func deletedProfileIDs(among profiles: Set<ProfileID>) throws -> Set<ProfileID> {
+        let existing = try existingProfileIDs()
+        try syncProfiles()
+        try syncCleanupRecords()
+        return isProfilesFileCurrent() ? profiles.subtracting(existing) : []
     }
 
     /// What ``profiles()`` answers, or why that is not known to be what is
     /// stored, with the order of this answer among the others.
     public func listing() -> ProfileListing {
         let result: Result<[VPNProfile], ProfileStoreError>
+        var newer: [NewerProfile] = []
         do {
             // First, because it can change the catalog.
             try confirmLastWrite()
             result = .success(try profiles())
+            newer = catalog.newer.filter { !manifest.isTombstoned($0.id) }
         } catch let error as ProfileStoreError {
             result = .failure(error)
         } catch {
             result = .failure(.writeVerificationFailed)
         }
-        return ProfileListing(revision: revision, result: result)
+        return ProfileListing(revision: revision, result: result, newer: newer)
     }
 
     public func profile(id: ProfileID) throws -> VPNProfile? {
@@ -320,6 +356,7 @@ public actor ProfileStore {
         try requireLoaded()
         try requireReady()
         try confirmLastWrite()
+        try requireWritable()
         try resolveManifestWrite()
         guard !manifest.isTombstoned(profile.id) else { throw ProfileStoreError.profileDeletionPending }
         var next = catalog
@@ -339,6 +376,8 @@ public actor ProfileStore {
         try requireLoaded()
         try requireReady()
         try confirmLastWrite()
+        try requireWritable()
+        try catalog.requireKnown(expected.id)
         guard let stored = catalog.profiles.first(where: { $0.id == expected.id }) else { throw ProfileStoreError.profileNotFound }
         // The same change again, after it was written but not confirmed.
         if let last = unconfirmedUpdate, last.expected == expected, last.written == stored, try change(stored) == stored {
@@ -369,7 +408,9 @@ public actor ProfileStore {
         try requireReady()
         try requireManifestReady()
         try confirmLastWrite()
+        try requireWritable()
         guard !manifest.isTombstoned(id) else { throw ProfileStoreError.profileDeletionPending }
+        try catalog.requireKnown(id)
         guard let stored = catalog.profiles.first(where: { $0.id == id }) else { throw ProfileStoreError.profileNotFound }
         let renamed = try stored.renamed(to: displayName)
         var next = catalog
@@ -389,6 +430,7 @@ public actor ProfileStore {
         try requireReady()
         try requireManifestReady()
         try confirmLastWrite()
+        try requireWritable()
         try resolveManifestWrite()
         guard !manifest.isTombstoned(profile.id) else { throw ProfileStoreError.profileDeletionPending }
         var next = catalog
@@ -397,20 +439,24 @@ public actor ProfileStore {
     }
 
     /// Whether the profile file is there, can be read and holds exactly the
-    /// profiles in memory. Another program can have replaced it since.
+    /// profiles in memory, also those of a newer version. Another program can
+    /// have replaced it since.
     func isProfilesFileCurrent() -> Bool {
         guard let data = try? primaryBytes(), case .success(let stored) = ProfilesCodec.decodeStrict(data) else { return false }
-        return stored.profiles == catalog.profiles
+        return stored == catalog
     }
 
-    /// The backup's profiles, or nil when it cannot be read. Without a backup
-    /// there are none.
-    func backupProfileIDs() -> Set<ProfileID>? {
-        switch try? POSIXFile.read(at: paths.profilesBackupFile, cap: ProfileStoreLimits.maximumProfilesFileBytes) {
+    /// The backup's profiles, also those of a newer version, or nil when it
+    /// cannot be read. Without a backup there are none.
+    func backupProfileIDs() -> Set<ProfileID>? { profileIDs(in: paths.profilesBackupFile) }
+
+    /// The same for either file, as it is now.
+    func profileIDs(in file: URL) -> Set<ProfileID>? {
+        switch try? POSIXFile.read(at: file, cap: ProfileStoreLimits.maximumProfilesFileBytes) {
         case .missing?: return []
         case .data(let data)?:
-            guard case .success(let backup) = ProfilesCodec.decodeStrict(data) else { return nil }
-            return Set(backup.profiles.map(\.id))
+            guard case .success(let stored) = ProfilesCodec.decodeStrict(data) else { return nil }
+            return stored.ids
         case .oversize?, .notRegularFile?, nil: return nil
         }
     }
@@ -424,7 +470,7 @@ public actor ProfileStore {
         guard profilesWrite.open != nil, let written = try profilesWrite.resolve({ try primaryBytes() }) else { return false }
         catalog = written
         // The file from before the migration is already in the backup.
-        pendingMigrationBackup = false
+        migratedOriginal = nil
         return true
     }
 
@@ -453,6 +499,16 @@ public actor ProfileStore {
         try manifestWrite.confirm { try writer.syncDirectory(paths.storeDirectory) }
     }
 
+    /// Before a recorded deletion removes anything. It has to be able to remove
+    /// the profile as well, if a crash left it in the file.
+    public func prepareCleanup() throws {
+        try requireLoaded()
+        try requireManifestReady()
+        try confirmLastWrite()
+        try requireWritable()
+        try syncCleanupRecords()
+    }
+
     private func primaryBytes() throws -> Data? {
         try bytes(of: paths.profilesFile, cap: ProfileStoreLimits.maximumProfilesFileBytes)
     }
@@ -473,19 +529,51 @@ public actor ProfileStore {
     /// fsynced) before the profile is removed from the catalog, so a crash
     /// between the two leaves the profile present-but-hidden and resumable.
     public func deleteProfile(id: ProfileID, cleanupSteps: [CleanupStep]) throws {
+        try whileNoOtherCopyImports(id) { try deleteNow(id: id, cleanupSteps: cleanupSteps) }
+    }
+
+    /// Refuses with `EWOULDBLOCK` while another copy imports, if this is an
+    /// OpenVPN profile.
+    private func whileNoOtherCopyImports(_ id: ProfileID, _ body: () throws -> Void) throws {
+        guard let presence, catalog.profiles.contains(where: { $0.id == id && $0.backend == .openVPN }) else { return try body() }
+        guard try presence.whileNoOtherCopyImports(body) != nil else { throw ProfileStoreError.ioFailure(code: EWOULDBLOCK) }
+    }
+
+    private func deleteNow(id: ProfileID, cleanupSteps: [CleanupStep]) throws {
         try requireLoaded()
         try requireReady()
         try requireManifestReady()
         try confirmLastWrite()
+        try requireWritable()
         guard catalog.contains(id) else { throw ProfileStoreError.profileNotFound }
-
-        var nextManifest = manifest
-        nextManifest.record(profileID: id, steps: cleanupSteps)
-        try persistManifest(nextManifest)
-
+        // Before the record: once that exists, the sign-in and the approval go,
+        // also when the profile itself could then not be removed. A folder in the
+        // file's place is not from another copy: the deletion is recorded, and
+        // finished once the file can be written.
+        if !POSIXFile.isDirectory(paths.profilesFile) { try requireSameNewerProfiles() }
         var nextCatalog = catalog
         nextCatalog.remove(id)
-        try persistProfiles(nextCatalog)
+        _ = try Self.encoded(nextCatalog)
+
+        let before = manifest
+        var nextManifest = manifest
+        nextManifest.record(profileID: id, steps: cleanupSteps)
+        try Self.requireRoom(for: nextManifest)
+        try persistManifest(nextManifest)
+
+        do { try persistProfiles(nextCatalog) } catch {
+            // Written by another copy since the look above: the record goes
+            // again, or its steps would remove what that profile still needs.
+            // If it cannot go, the next start finishes this deletion, as after
+            // a crash; the caller must not run its steps now.
+            do { try requireSameNewerProfiles() } catch ProfileStoreError.profilesFileChanged {
+                do { try persistManifest(before) }
+                catch ProfileStoreError.savedNotSynced {} // The record is gone from the file.
+                catch { throw ProfileStoreError.deletionNotTakenBack }
+                throw ProfileStoreError.profilesFileChanged
+            }
+            throw error
+        }
     }
 
     // MARK: Cleanup manifest (advanced by M6)
@@ -507,9 +595,14 @@ public actor ProfileStore {
     /// is persisted BEFORE the tombstone is cleared, so a crash can never
     /// resurrect a deleted profile.
     public func removeCleanupEntry(profileID: ProfileID) throws {
+        try whileNoOtherCopyImports(profileID) { try removeEntryNow(profileID: profileID) }
+    }
+
+    private func removeEntryNow(profileID: ProfileID) throws {
         try requireLoaded()
         try requireManifestReady()
         try confirmLastWrite()
+        try requireWritable()
         if catalog.contains(profileID) {
             var nextCatalog = catalog
             nextCatalog.remove(profileID)
@@ -548,6 +641,7 @@ public actor ProfileStore {
         try requireManifestReady()
         guard !manifest.isTombstoned(profileID) else { throw ProfileStoreError.profileDeletionPending }
         guard catalog.contains(profileID) else { throw ProfileStoreError.profileNotFound }
+        try catalog.requireKnown(profileID)
         let intent = LeaseIntent(profileID: profileID, operation: operation)
         if manifest.leaseIntents.contains(intent) { return try syncCleanupRecords() }
         guard manifest.leaseIntents.count < ManifestContract.maximumLeaseIntents else {
@@ -555,6 +649,7 @@ public actor ProfileStore {
         }
         var next = manifest
         guard next.recordIntent(intent) else { throw ProfileStoreError.leaseIntentConflict }
+        try Self.requireRoom(for: next)
         if case .failure(let failure) = try installManifest(next) { throw failure.cause }
     }
 
@@ -700,13 +795,18 @@ public actor ProfileStore {
 
     private func validatedBackup() throws -> ProfileCatalog {
         guard recovery != nil else { throw ProfileStoreError.notInRecovery }
-        guard case .data(let backupData) = try POSIXFile.read(
+        guard let restored = try restorableBackup() else { throw ProfileStoreError.backupUnavailable }
+        return restored
+    }
+
+    /// Nil also for one that could not be written: names are normalized when
+    /// they are read, which can make the file larger than it was.
+    private func restorableBackup() throws -> ProfileCatalog? {
+        guard case .data(let data) = try POSIXFile.read(
             at: paths.profilesBackupFile,
             cap: ProfileStoreLimits.maximumProfilesFileBytes
-        ), case .success(let restored) = ProfilesCodec.decodeStrict(backupData) else {
-            throw ProfileStoreError.backupUnavailable
-        }
-        return restored
+        ), case .success(let catalog) = ProfilesCodec.decodeStrict(data), (try? Self.encoded(catalog)) != nil else { return nil }
+        return catalog
     }
 
     /// Validates the backup, clears every automatic flag in the local
@@ -748,7 +848,7 @@ public actor ProfileStore {
             break
         }
 
-        pendingMigrationBackup = false
+        migratedOriginal = nil
         do {
             try writeProfiles(restored, over: damaged)
         } catch {
@@ -787,7 +887,7 @@ public actor ProfileStore {
         try readCorruptProfilesAgain()
         guard recovery != nil else { throw ProfileStoreError.notInRecovery }
         try POSIXFile.removeIfPresent(paths.profilesFile)
-        pendingMigrationBackup = false
+        migratedOriginal = nil
         profilesWrite = WriteTracker(needsSync: true)
         catalog = ProfileCatalog()
         recovery = nil
@@ -822,14 +922,46 @@ public actor ProfileStore {
         if case .failure(let failure) = try installManifest(next) { try failure.throwUnlessStored() }
     }
 
+    /// Refuses with `profilesFileChanged` when the file has other profiles of a newer
+    /// version than the catalog, or cannot be read as one: another copy of the
+    /// app may have written it since it was read, and what this version does not
+    /// understand would be lost. A file that is gone has nothing to lose, and
+    /// the one that was migrated here is kept as the backup.
+    func requireSameNewerProfiles() throws { try requireSameNewerProfiles(in: primaryBytes()) }
+
+    private func requireSameNewerProfiles(in file: Data?) throws {
+        guard let file, file != migratedOriginal else { return }
+        guard case .success(let stored) = ProfilesCodec.decodeStrict(file), stored.newer == catalog.newer else {
+            throw ProfileStoreError.profilesFileChanged
+        }
+    }
+
+    /// Before a record is added: every step must still be able to say how it
+    /// ended, or the cleanup could not finish.
+    private static func requireRoom(for manifest: CleanupManifest) throws {
+        guard try CleanupManifestCodec.encode(manifest.atItsLargest).count <= ProfileStoreLimits.maximumManifestFileBytes else {
+            throw ProfileStoreError.cleanupRecordsFull
+        }
+    }
+
+    /// The bytes of a profiles file. Throws `profilesTooLarge` for more than
+    /// can be read again.
+    private static func encoded(_ catalog: ProfileCatalog) throws -> Data {
+        let data = try ProfilesCodec.encode(catalog)
+        guard data.count <= ProfileStoreLimits.maximumProfilesFileBytes else { throw ProfileStoreError.profilesTooLarge }
+        return data
+    }
+
     /// Writes the catalog; afterwards the one in memory is the one in the file,
     /// or the write stays open in ``profilesWrite``. `before` is what the file
     /// holds now.
     private func installProfiles(_ next: ProfileCatalog, over before: Data?) throws -> Result<Void, WriteFailure> {
+        try requireSameNewerProfiles(in: before)
+        let attempt = WriteTracker.Attempt(before: before, after: try Self.encoded(next), value: next)
+        // Not after a refusal, which changes nothing.
         unconfirmedUpdate = nil
-        let attempt = WriteTracker.Attempt(before: before, after: try ProfilesCodec.encode(next), value: next)
         do {
-            try writeProfiles(next)
+            try writeProfiles(next, checksNewerProfiles: true)
             catalog = next
             profilesWrite.wrote()
             return .success(())
@@ -864,14 +996,17 @@ public actor ProfileStore {
 
     /// With `damaged`, fails if the file holds something else just before it is
     /// replaced: another copy of the app, or a person, may have repaired it.
-    private func writeProfiles(_ catalog: ProfileCatalog, over damaged: POSIXFile.ReadOutcome? = nil) throws {
-        let data = try ProfilesCodec.encode(catalog)
+    /// With `checksNewerProfiles`, the file is looked at once more at that moment.
+    private func writeProfiles(
+        _ catalog: ProfileCatalog, over damaged: POSIXFile.ReadOutcome? = nil, checksNewerProfiles: Bool = false
+    ) throws {
+        let data = try Self.encoded(catalog)
         try writer.writeAtomically(
             data,
             to: paths.profilesFile,
             backup: paths.profilesBackupFile,
             directory: paths.storeDirectory,
-            preserveExistingPrimaryAsBackup: pendingMigrationBackup,
+            preserveExistingPrimaryAsBackup: migratedOriginal != nil,
             readCap: ProfileStoreLimits.maximumProfilesFileBytes,
             verify: { written in
                 guard case .success(let decoded) = ProfilesCodec.decodeStrict(written), decoded == catalog,
@@ -879,9 +1014,10 @@ public actor ProfileStore {
                 else {
                     throw ProfileStoreError.writeVerificationFailed
                 }
+                if checksNewerProfiles { try requireSameNewerProfiles() }
             }
         )
-        pendingMigrationBackup = false
+        migratedOriginal = nil
     }
 
     /// `damaged` as in ``writeProfiles(_:over:)``.
@@ -924,23 +1060,28 @@ public actor ProfileStore {
         guard recovery == nil else { throw ProfileStoreError.recoveryRequired }
     }
 
+    /// Before a change of the profile file. Another copy may remove keys only
+    /// while this one has no lock, so profiles read without it, or before it was
+    /// lost, are written only if the file still holds exactly them.
+    func requireWritable() throws {
+        guard let presence, !isReadUnderLock || presence.isLost else { return }
+        guard !presence.isLost else { throw ProfileStoreError.profilesFileChanged }
+        guard presence.announceForChange() else { throw ProfileStoreError.ioFailure(code: EWOULDBLOCK) }
+        let isFirst = try catalog == ProfileCatalog() && readProfilesFile() == .missing
+        guard isFirst || isProfilesFileCurrent() else { throw ProfileStoreError.profilesFileChanged }
+        isReadUnderLock = true
+    }
+
     func requireManifestReady() throws {
         guard !manifestCorrupt else { throw ProfileStoreError.manifestRecoveryRequired }
         try resolveManifestWrite()
     }
 
-    /// Whether the backup exists AND decodes, so `backupAvailable` reflects a
-    /// restore that will actually succeed (not a present-but-corrupt or
-    /// pre-migration backup that would throw).
+    /// Whether the backup exists, decodes and can be written, so
+    /// `backupAvailable` reflects a restore that will actually succeed (not a
+    /// present-but-corrupt or pre-migration backup that would throw).
     private func backupIsRestorable() -> Bool {
-        guard case .data(let data)? = try? POSIXFile.read(
-            at: paths.profilesBackupFile,
-            cap: ProfileStoreLimits.maximumProfilesFileBytes
-        ) else {
-            return false
-        }
-        if case .success = ProfilesCodec.decodeStrict(data) { return true }
-        return false
+        (try? restorableBackup()) != nil
     }
 
     /// Writes a file with the same fail-closed 0600 discipline as store

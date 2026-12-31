@@ -19,7 +19,8 @@ private func namesJSON(_ names: String, servers: String = "[]", exclude: String 
     #"{"payload":{"dns":{"extraDomains":\#(names),"servers":\#(servers)},"routes":{"exclude":\#(exclude),"include":\#(include)}},"schemaVersion":\#(version)}"#
 }
 
-private func profile(leavingOut routes: [String], adding added: [String] = [], names: [String] = [], servers: [String] = []) throws -> VPNProfile {
+private func profile(leavingOut routes: [String], adding added: [String] = [], names: [String] = [], servers: [String] = [],
+                     usesRoutes: Bool = true, usesNames: Bool = true) throws -> VPNProfile {
     try VPNProfile(
         id: #require(ProfileID(rawValue: Fixtures.idA)),
         displayName: "Work VPN",
@@ -28,7 +29,8 @@ private func profile(leavingOut routes: [String], adding added: [String] = [], n
         networkPolicyExtension: NetworkPolicy.leavingOut(routes.map { try #require(IPPrefix(rawValue: $0)) },
                                                     adding: added.map { try #require(IPPrefix(rawValue: $0)) },
                                                     names: names.map { try #require(DNSDomain(rawValue: $0)) },
-                                                    servers: servers.map { try #require(IPAddressLiteral(rawValue: $0)) })
+                                                    servers: servers.map { try #require(IPAddressLiteral(rawValue: $0)) },
+                                                    usesGatewayRoutes: usesRoutes, usesGatewayNames: usesNames)
     )
 }
 
@@ -47,7 +49,7 @@ struct NetworkPolicyExtensionTests {
         #expect(try ProfilesCodec.encode(Fixtures.catalog(profile(leavingOut: []))) == fileJSON("null"))
     }
 
-    @Test("an unknown version is refused, whatever the payload", arguments: ["0", "4", "1.0", "\"1\"", "null"])
+    @Test("a version that never existed is refused, whatever the payload", arguments: ["0", "-1", "1.0", "5.0", "\"1\"", "null"])
     func unknownVersion(version: String) {
         #expect(ProfilesCodec.decodeStrict(fileJSON(policyJSON(#"["192.0.2.0/24"]"#, schemaVersion: version))).failureReason
             == .validationFailed(.unsupportedExtension))
@@ -150,6 +152,33 @@ struct NetworkPolicyExtensionTests {
         for bad in ["null", "[1]", #"["dns.example"]"#, #"["2001:db8::53"]"#, #"["0.0.0.0"]"#, #"["198.51.100.53","198.51.100.53"]"#,
                     #"["198.51.100.1","198.51.100.2","198.51.100.3","198.51.100.4"]"#] {
             #expect(ProfilesCodec.decodeStrict(fileJSON(namesJSON("[]", servers: bad))).failureReason == .validationFailed(.invalidExtension), "\(bad)")
+        }
+    }
+
+    private func switchesJSON(_ routes: String, _ names: String, exclude: String = "[]", include: String = "[]", own: String = "[]", version: Int = 4) -> String {
+        #"{"payload":{"dns":{"extraDomains":\#(own),"servers":[],"usePushedDomains":\#(names)},"routes":{"exclude":\#(exclude),"include":\#(include),"usePushed":\#(routes)}},"schemaVersion":\#(version)}"#
+    }
+
+    @Test("a VPN that does not use the gateway's routes or names is version 4 with every member; with both on the older bytes are back")
+    func gatewaySwitches() throws {
+        let one = #"["192.0.2.0/24"]"#, name = #"["corp.example"]"#
+        for (routes, names, added, own, json) in [
+            (false, true, [], [], switchesJSON("false", "true")), (true, false, [], [], switchesJSON("true", "false")),
+            (false, false, ["192.0.2.0/24"], ["corp.example"], switchesJSON("false", "false", include: one, own: name)),
+            (true, true, [], ["corp.example"], namesJSON(name)),
+        ] as [(Bool, Bool, [String], [String], String)] {
+            let catalog = try Fixtures.catalog(profile(leavingOut: [], adding: added, names: own, usesRoutes: routes, usesNames: names))
+            let data = try ProfilesCodec.encode(catalog)
+            #expect(data == fileJSON(json))
+            #expect(try ProfilesCodec.decodeStrict(data).get() == catalog)
+        }
+        // Both on belongs in an older version, and a switch is never a number or missing.
+        for bad in [switchesJSON("true", "true"), switchesJSON("true", "true", own: name), switchesJSON("0", "true"), switchesJSON("false", "null"),
+                    switchesJSON("false", "true", include: #"["0.0.0.0/0"]"#)] {
+            #expect(ProfilesCodec.decodeStrict(fileJSON(bad)).failureReason == .validationFailed(.invalidExtension), "\(bad)")
+        }
+        for unknown in [switchesJSON("false", "true", version: 3), namesJSON(name, version: 4)] {
+            #expect(ProfilesCodec.decodeStrict(fileJSON(unknown)).failureReason == .unknownKeys, "\(unknown)")
         }
     }
 

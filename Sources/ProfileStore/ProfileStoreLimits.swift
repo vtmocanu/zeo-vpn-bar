@@ -4,14 +4,15 @@ import VPNCore
 ///
 /// The byte caps are charged before any structural parse so a tampered or
 /// truncated file cannot force a large allocation. They are derived from the
-/// frozen domain caps (`VPNProfileContract.maximumProfiles`) with generous
-/// slack rather than tuned to the exact worst case.
+/// frozen domain caps (`VPNProfileContract.maximumProfiles`) rather than tuned
+/// to the exact worst case.
 enum ProfileStoreLimits {
-    /// Upper bound on the serialized profiles file, enforced before parsing.
+    /// Upper bound on the serialized profiles file, enforced before parsing,
+    /// and before writing: a larger file could not be read again.
     ///
-    /// A single maximal profile (80-grapheme name, 16 endpoints of 253-byte
-    /// hosts, all keys) stays under ~8 KiB, so 128 profiles fit well under this
-    /// 2 MiB ceiling while still refusing an oversized tampered input.
+    /// Not every catalog fits. By the domain caps a full profile (16 endpoints
+    /// and 32 names of 253 bytes, 128 routes) can take about 19 KiB, so 128 of
+    /// them pass this ceiling, and what a newer version adds has no bound here.
     static let maximumProfilesFileBytes = 2 * 1024 * 1024
 
     /// Upper bound on the serialized cleanup-manifest file.

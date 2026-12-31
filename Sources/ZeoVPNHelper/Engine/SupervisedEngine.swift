@@ -1,4 +1,5 @@
 import EngineRunnerProtocol
+import FixtureDNSRecord
 import Foundation
 import PrivilegedIPC
 import RunnerTrust
@@ -102,9 +103,14 @@ final class SupervisedEngine: @unchecked Sendable {
     let addedDomains: [DNSDomain]
     /// The DNS servers it sets in place of the gateway's, by the same rule.
     let ownDNSServers: [IPAddressLiteral]
+    /// Whether it uses the names, and the routes, that the gateway reports, by
+    /// the same rule.
+    let usesGatewayNames: Bool
+    let usesGatewayRoutes: Bool
     /// What the gateway sent, of the same moment as `metadata`: the status
     /// shows this, everything else uses the other. They differ only when
-    /// `ownDNSServers` took the place of the gateway's.
+    /// `ownDNSServers` took the place of the gateway's, or the gateway's names
+    /// or routes are not used.
     private var sentMetadata: EngineNetworkMetadata?
     private var networkReportValue: RouteSliceApplier.Report?
     /// What the route plan installed in this attempt, refreshed by every
@@ -218,18 +224,19 @@ final class SupervisedEngine: @unchecked Sendable {
 
     /// DNS failed before any driver existed: the attempt ended with it, or
     /// stayed up without scoped DNS.
-    var dnsFailedAtStart: Bool { lock.withLock { dnsFailedAtStartValue } }
     private var dnsFailedAtStartValue = false
     /// Why the connect apply deliberately did not publish DNS.
     func recordDNSHold(_ hold: EngineNetworkReport.DNSHold?) { lock.withLock { dnsHoldValue = hold } }
-    var dnsHold: EngineNetworkReport.DNSHold? { lock.withLock { dnsHoldValue } }
     private var dnsHoldValue: EngineNetworkReport.DNSHold?
 
     #if ZEOVPN_ROUTE_SLICE
     private var dnsProposalValue: WaitingDNSProposal?
 
-    /// What the connect apply found to be approvable, in place of an earlier one.
-    func recordDNSProposal(_ proposal: WaitingDNSProposal?) { lock.withLock { dnsProposalValue = proposal } }
+    /// What the connect apply found to be approvable, in place of an earlier
+    /// one. A start of names that is over replaces nothing.
+    func recordDNSProposal(_ proposal: WaitingDNSProposal?, for start: NamesStart? = nil) {
+        lock.withLock { if start == nil || namesStart == start { dnsProposalValue = proposal } }
+    }
 
     /// What the connection asks for, answered or not.
     var wantedDNS: DNSPilotSubject? { lock.withLock { stage == .up && !stopRequested ? dnsProposalValue?.subject : nil } }
@@ -241,7 +248,6 @@ final class SupervisedEngine: @unchecked Sendable {
     private var approvalsAreNarrowedValue = false
 
     /// Since a reconnect, and until the attempt ends.
-    var dnsChangedSinceConnect: Bool { lock.withLock { dnsChangedValue } }
     private var dnsChangedValue = false
 
     /// What waits for the user, while the attempt is up: during a reconnect
@@ -259,9 +265,11 @@ final class SupervisedEngine: @unchecked Sendable {
         }
     }
 
-    /// The user took their decision back: it waits again.
+    /// The user took their decision back: it waits again. A start of names
+    /// that its yes began is over in the same step, for good.
     func reopenDNSProposal() {
         lock.withLock {
+            endStart(.held(.notApproved))
             dnsProposalValue?.isAnswered = false
             dnsProposalValue?.renew()
         }
@@ -271,6 +279,151 @@ final class SupervisedEngine: @unchecked Sendable {
     func answerDNSProposal(_ digest: DNSProposalDigest) {
         lock.withLock { if dnsProposalValue?.digest == digest { dnsProposalValue?.isAnswered = true } }
     }
+
+    // MARK: Names started while connected
+    //
+    // One yes begins at most one start, and one start has at most one end. A
+    // start is over when its names are configured or failed, when nothing was
+    // put in place, or when the user took the yes back.
+
+    /// One start of names, tied to the yes that began it: the same names
+    /// approved again make another one.
+    struct NamesStart: Equatable, Sendable {
+        fileprivate let id: UInt64
+        fileprivate let digest: DNSProposalDigest
+    }
+
+    private var namesStartsBegun: UInt64 = 0
+    private var namesStart: NamesStart?
+    private var namesLastStart: EngineNetworkReport.DNSLastStart?
+    /// The start was stopped by a reconnect with nothing left behind, and goes
+    /// on once after it.
+    private var namesStartWaits = false
+    private var namesStartResumed = false
+    /// Closed for good when the teardown begins: no start writes after it.
+    private var startPermitIsClosed = false
+
+    /// Everything a status says about names, except what a driver knows.
+    struct DNSFacts {
+        let hold: EngineNetworkReport.DNSHold?
+        let proposal: DNSProposalDigest?
+        let changedSinceConnect: Bool
+        let failedAtStart: Bool
+        let starting: DNSProposalDigest?
+        let lastStart: EngineNetworkReport.DNSLastStart?
+    }
+
+    var dnsFacts: DNSFacts {
+        lock.withLock {
+            DNSFacts(hold: dnsHoldValue, proposal: stage != .up || stopRequested || dnsProposalValue?.isAnswered == true ? nil : dnsProposalValue?.digest,
+                     changedSinceConnect: dnsChangedValue, failedAtStart: dnsFailedAtStartValue,
+                     starting: isEnding ? nil : namesStart?.digest, lastStart: namesLastStart)
+        }
+    }
+
+    /// Under the lock.
+    private var isEnding: Bool { stopRequested || decided != nil || stage == .exited }
+
+    /// Answers the proposal and begins the start of its names, in one step;
+    /// nil, with nothing changed, when this connection can begin none.
+    func beginNamesStart(_ digest: DNSProposalDigest) -> NamesStart? {
+        lock.withLock {
+            guard !startPermitIsClosed, stage == .up, !isEnding, namesStart == nil, dnsProposalValue?.digest == digest else { return nil }
+            dnsProposalValue?.isAnswered = true
+            namesStartsBegun += 1
+            let start = NamesStart(id: namesStartsBegun, digest: digest)
+            namesStart = start
+            namesLastStart = nil
+            namesStartWaits = false
+            namesStartResumed = false
+            dnsHoldValue = nil
+            dnsFailedAtStartValue = false
+            return start
+        }
+    }
+
+    /// The connection that `start` may write in, as the count of reconnects;
+    /// nil when it may not write now.
+    func connection(for start: NamesStart) -> UInt64? {
+        lock.withLock { mayWrite(start) ? reconnectsSeen : nil }
+    }
+
+    /// Asked right before each write.
+    func stands(_ start: NamesStart, in connection: UInt64) -> Bool {
+        lock.withLock { mayWrite(start) && reconnectsSeen == connection }
+    }
+
+    /// Under the lock.
+    private func mayWrite(_ start: NamesStart) -> Bool {
+        !startPermitIsClosed && stage == .up && !isEnding && namesStart == start
+    }
+
+    /// Whether a reconnect began since `connection`.
+    func hasReconnected(since connection: UInt64) -> Bool { lock.withLock { reconnectsSeen != connection } }
+
+    /// `start` could not write and left nothing behind. After a reconnect it
+    /// waits for its end, once; otherwise it is over. Inside the network
+    /// section, so the end of the reconnect comes after it.
+    func interrupt(_ start: NamesStart) {
+        lock.withLock {
+            guard namesStart == start else { return }
+            if stage == .reconnecting, !namesStartResumed { namesStartWaits = true } else { endStart(.held(nil)) }
+        }
+    }
+
+    /// The start that waited for the reconnect that is over now.
+    func resumeNamesStart() -> NamesStart? {
+        lock.withLock {
+            guard namesStartWaits, !startPermitIsClosed, stage == .up, !isEnding else { return nil }
+            namesStartWaits = false
+            namesStartResumed = true
+            return namesStart
+        }
+    }
+
+    /// Ends `start` before any driver existed.
+    func end(_ start: NamesStart, _ end: EngineNetworkReport.DNSLastStart.End) {
+        lock.withLock { if namesStart == start { endStart(end) } }
+    }
+
+    /// Whether `start` was not taken back or ended otherwise.
+    func isCurrent(_ start: NamesStart) -> Bool { lock.withLock { namesStart == start } }
+
+    /// What the driver that `start` registered says. The first word on how the
+    /// names stand ends the start, and never another one.
+    func namesReport(_ state: EngineNetworkReport.DNSState?, of start: NamesStart) {
+        lock.withLock {
+            guard namesStart == start else { return }
+            switch state {
+            case nil, .publicationHeld?, .notApplied?: break
+            case .configured?: endStart(.configured, hasDriver: true)
+            case .failed?, .failedCleanupPending?, .cleanupPending?: endStart(.failed, hasDriver: true)
+            }
+        }
+    }
+
+    /// Under the lock. A connection that ends says nothing about its start.
+    private func endStart(_ end: EngineNetworkReport.DNSLastStart.End, hasDriver: Bool = false) {
+        guard let start = namesStart else { return }
+        namesStart = nil
+        namesStartWaits = false
+        guard !isEnding else { return }
+        namesLastStart = .init(digest: start.digest, end: end)
+        guard !hasDriver else { return }
+        switch end {
+        case .configured: break
+        case .failed: dnsFailedAtStartValue = true
+        case .held(let hold): dnsHoldValue = hold
+        }
+    }
+
+    /// The start of names added these host routes. Inside the network section.
+    func recordDNSServerRoutes(_ routes: [RouteRequest]) {
+        lock.withLock { networkReportValue?.dnsServerRoutes = routes }
+    }
+
+    func closeStartPermit() { lock.withLock { startPermitIsClosed = true } }
+    var startPermitClosed: Bool { lock.withLock { startPermitIsClosed } }
     #endif
 
     func recordNetworkMetadata(_ metadata: EngineNetworkMetadata) {
@@ -299,6 +452,8 @@ final class SupervisedEngine: @unchecked Sendable {
         addedRoutes: [IPPrefix] = [],
         addedDomains: [DNSDomain] = [],
         ownDNSServers: [IPAddressLiteral] = [],
+        usesGatewayNames: Bool = true,
+        usesGatewayRoutes: Bool = true,
         openVPN: OpenVPNStart? = nil
     ) {
         self.openVPN = openVPN
@@ -308,6 +463,8 @@ final class SupervisedEngine: @unchecked Sendable {
         self.addedRoutes = addedRoutes
         self.addedDomains = addedDomains
         self.ownDNSServers = ownDNSServers
+        self.usesGatewayNames = usesGatewayNames
+        self.usesGatewayRoutes = usesGatewayRoutes
         self.leaseID = leaseID
         self.profileID = profileID
         self.attemptID = attemptID
@@ -334,8 +491,9 @@ final class SupervisedEngine: @unchecked Sendable {
 
     /// The settings this attempt uses, from what the gateway sent. Never the
     /// gateway's DNS servers when the user set others: nil then ends it.
+    /// Without its names or routes if the user does not use them.
     func used(_ sent: EngineNetworkMetadata) -> EngineNetworkMetadata? {
-        try? sent.using(dnsServersOf: ownDNSServers)
+        try? sent.using(dnsServersOf: ownDNSServers, gatewayRoutes: usesGatewayRoutes, gatewayNames: usesGatewayNames)
     }
 
     /// The wire status. Never waits.
@@ -535,7 +693,8 @@ final class SupervisedEngine: @unchecked Sendable {
             if let report { networkReportValue = report }
             #if ZEOVPN_ROUTE_SLICE
             // What waits for the user names the old servers or names.
-            if dnsChanged { dnsProposalValue = nil; dnsChangedValue = true }
+            // So does a yes whose names are still being put in place.
+            if dnsChanged { dnsProposalValue = nil; dnsChangedValue = true; endStart(.held(nil)) }
             #endif
             stage = .up
             return true

@@ -48,7 +48,18 @@ final class LaneChild: @unchecked Sendable {
 
     /// Only for an agent that was told to listen for it: asks for one new
     /// connection, as the app does when a VPN passes nothing any more.
-    func requestReconnect() throws {
+    func requestReconnect() throws { try ask() }
+
+    /// Only for an agent that was told to listen for it: gives the user's yes
+    /// to the names that its VPN waits with, as the app does.
+    func requestApproval() throws { try ask() }
+
+    /// Only for an agent that was told to listen for it: takes back what was
+    /// approved for its VPN, as the app does.
+    func requestTakeBack() throws { try ask() }
+
+    /// An agent listens for one of the three, never for more.
+    private func ask() throws {
         try lock.withLock {
             guard try pollLocked() == nil, Darwin.kill(pid, SIGUSR1) == 0 else { throw LaneChildError.signalFailed }
         }

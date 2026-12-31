@@ -188,7 +188,7 @@ extension ProfileStore {
     /// cleanup step, and discarding an import that will not be saved.
     ///
     /// Refused with `identityInUse` while a profile that is not pending
-    /// deletion references it. The file is unlinked relative to `identities/`
+    /// deletion references it, or one of a newer version may. The file is unlinked relative to `identities/`
     /// opened without following a symbolic link. A file or directory already
     /// gone counts as removed.
     public func removeClientIdentity(_ identity: ClientIdentityID) throws {
@@ -198,9 +198,11 @@ extension ProfileStore {
         // A deleted profile no longer holds its copy, once that is durable.
         // Records that need recovery name no deleted profile.
         if manifestState == .ready { try syncCleanupRecords() }
-        if let holder = catalog.profile(referencing: identity), !manifest.isTombstoned(holder.id) {
+        guard catalog.holders(of: identity).allSatisfy(manifest.isTombstoned) else {
             throw ClientIdentityError.identityInUse
         }
+        // One that is only in the file may use it, too.
+        try requireSameNewerProfiles()
         let directory: Int32
         do {
             directory = try ClientIdentityFileReader.openDirectory(
@@ -223,6 +225,11 @@ extension ProfileStore {
     /// Removes every identity file no profile references and returns the IDs
     /// removed, in directory order.
     ///
+    /// Removes nothing while the catalog has a profile of a newer version: which
+    /// files that one uses is not known here. The same when the profile file is
+    /// missing, because it may come back, and when it no longer holds this
+    /// catalog, because another copy of the app wrote it.
+    ///
     /// Runs only with a loaded, ready catalog and a readable manifest: in
     /// recovery the catalog is empty, so every file would look unreferenced.
     /// Identities imported in this session and not yet saved are kept. Only
@@ -236,6 +243,7 @@ extension ProfileStore {
         try requireReady()
         try requireManifestReady()
         try syncProfiles()
+        guard catalog.newer.isEmpty, isProfilesFileCurrent() else { return [] }
 
         let fd = paths.identitiesDirectory.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else {

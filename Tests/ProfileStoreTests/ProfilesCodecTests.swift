@@ -149,8 +149,8 @@ func rejectsAnExtensionWhosePayloadIsNotAnObject() {
 }
 
 @Test
-func rejectsUnknownBackendRawValue() {
-    let json = rootJSON(profiles: [profileObjectJSON(id: Fixtures.idA, backend: "wireGuard")])
+func rejectsABackendThatIsNoName() {
+    let json = rootJSON(profiles: [profileObjectJSON(id: Fixtures.idA, backend: "open-connect")])
     #expect(ProfilesCodec.decodeStrict(Data(json.utf8)).failureReason == .validationFailed(.invalidBackend))
 }
 

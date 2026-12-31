@@ -125,6 +125,9 @@ struct ProfileCheckRestoreTests {
         await #expect(throws: ProfileStoreError.savedNotSynced) { try await next.removeUnreferencedClientIdentities() }
         #expect(FileManager.default.fileExists(atPath: files.paths.identityFile(copy).path))
         failing.withLock { $0 = false }
+        // The discard leaves no profile file, so the copy goes only once there is one again.
+        #expect(try await next.removeUnreferencedClientIdentities().isEmpty)
+        try await next.upsert(Fixtures.profile())
         #expect(try await next.removeUnreferencedClientIdentities() == [copy])
     }
 
@@ -157,7 +160,7 @@ struct ProfileCheckRestoreTests {
     }
 
     @Test("a checks file that cannot be cleared refuses the restore, and nothing changes", arguments: [
-        ("not json", CheckClearingError.unreadable), (#"{"schemaVersion":4}"#, .newerVersion),
+        ("not json", CheckClearingError.unreadable), (#"{"schemaVersion":6}"#, .newerVersion),
         (String(repeating: " ", count: CheckStore.maximumFileBytes + 1), .blocked),
     ])
     func refused(text: String, error: CheckClearingError) async throws {

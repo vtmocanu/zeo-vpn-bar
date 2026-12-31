@@ -11,15 +11,15 @@ private let canonicalUUID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 func wireContractFreezesEnvelopeAndLimits() {
     #expect(PrivilegedIPCWireContract.wireEnvelopeVersion == 1)
     #expect(PrivilegedIPCWireContract.negotiationProtocolVersion == 0)
-    // A route-slice build also offers the provisional slice version (0x7F0C
+    // A route-slice build also offers the provisional slice version (0x7F0E
     // since the app can approve a VPN's names); a normal build offers exactly v1 and v2.
     // One with OpenVPN too offers the flavour beside its base.
-    #expect(PrivilegedIPCWireContract.routeSliceProtocolVersion == 0x7F0C)
-    #expect(PrivilegedIPCWireContract.openVPNProtocolVersion == 0x7F8C)
+    #expect(PrivilegedIPCWireContract.routeSliceProtocolVersion == 0x7F0E)
+    #expect(PrivilegedIPCWireContract.openVPNProtocolVersion == 0x7F8E)
     #if ZEOVPN_ROUTE_SLICE && ZEOVPN_OPENVPN
-    #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2, 0x7F0C, 0x7F8C])
+    #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2, 0x7F0E, 0x7F8E])
     #elseif ZEOVPN_ROUTE_SLICE
-    #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2, 0x7F0C])
+    #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2, 0x7F0E])
     #else
     #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2])
     #endif

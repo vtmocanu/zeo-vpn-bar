@@ -706,6 +706,8 @@ func startRequest(
     added: [String] = [],
     names: [String] = [],
     servers: [String] = [],
+    usesNames: Bool = true,
+    usesRoutes: Bool = true,
     host: String = "vpn.example.com",
     allHosts: [String]? = nil
 ) throws -> EngineStartRequest {
@@ -730,7 +732,9 @@ func startRequest(
         includedRoutes: added.map { IPPrefix(rawValue: $0)! },
         extraDomains: names.map { DNSDomain(rawValue: $0)! },
         dnsServers: servers.map { IPAddressLiteral(rawValue: $0)! },
-        gateways: gateways
+        gateways: gateways,
+        usesGatewayNames: usesNames,
+        usesGatewayRoutes: usesRoutes
     )
 }
 

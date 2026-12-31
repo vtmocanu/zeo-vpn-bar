@@ -88,13 +88,31 @@ public struct EngineNetworkReport: Equatable, Sendable {
         case ownServerUnusable
     }
 
+    /// How the latest start of names after a yes ended, in a connection that
+    /// was already up.
+    public struct DNSLastStart: Equatable, Sendable {
+        public enum End: Equatable, Sendable {
+            case configured
+            case failed
+            /// Nothing was put in place; nil when no listed reason applies.
+            case held(DNSHold?)
+        }
+
+        /// The proposal that the user answered.
+        public let digest: DNSProposalDigest
+        public let end: End
+
+        public init(digest: DNSProposalDigest, end: End) { self.digest = digest; self.end = end }
+    }
+
     /// The attempt's scoped DNS, as `network.dns.state` (protocol 0x7F04).
     /// `publicationHeld` and `notApplied` come from the connect apply and the
     /// metadata; the others are the resolver lifecycle's labels. Neither DNS
     /// protection label exists on the wire.
     public enum DNSState: String, CaseIterable, Sendable {
-        /// The connect route apply succeeded, the gateway pushed a server and
-        /// at least one accepted domain, and publication is disabled. No
+        /// The connect route apply succeeded and there are a DNS server and at
+        /// least one accepted name, from the gateway or the profile, but the
+        /// names are not published; the hold says why when it is known. No
         /// claim that any server is eligible.
         case publicationHeld
         /// The connect route apply succeeded and the gateway pushed DNS, but
@@ -250,6 +268,10 @@ public struct EngineNetworkReport: Equatable, Sendable {
     /// The DNS servers the user set in place of the gateway's for this
     /// attempt, in their order; empty when it uses the gateway's.
     public let ownDNSServers: [IPAddressLiteral]
+    /// Whether this attempt was started to use the names, and the routes,
+    /// that the gateway reports.
+    public let usesGatewayNames: Bool
+    public let usesGatewayRoutes: Bool
     /// Skipped entries omitted beyond `maximumSkipped`.
     public let skippedOverflow: UInt32
     public let dnsServersNotApplied: UInt16
@@ -278,6 +300,11 @@ public struct EngineNetworkReport: Equatable, Sendable {
     /// Nothing waits for an approval then; the next connection asks. Only
     /// with a DNS state.
     public let dnsChangedSinceConnect: Bool
+    /// The answered proposal whose names are being put in place now. Only with
+    /// a DNS state, and never the proposal that waits.
+    public let dnsStarting: DNSProposalDigest?
+    /// The latest such start that ended in this attempt. Only with a DNS state.
+    public let dnsLastStart: DNSLastStart?
     /// How many reconnects this attempt has begun because the app asked for
     /// them (`engine.reconnect`). The engine's own ones do not count.
     public let requestedReconnects: UInt16
@@ -285,8 +312,10 @@ public struct EngineNetworkReport: Equatable, Sendable {
     public init(installedRouteCount: Int, protectionRouteCount: Int, reusedHostRouteCount: Int, retainedProtectionCount: Int,
                 skipped: [Skipped], skippedOverflow: Int, dnsServersNotApplied: Int, dnsDomainsNotApplied: Int,
                 failure: Failure?, dns: DNSState? = nil, dnsPlan: DNSPlan? = nil, dnsSkippedDomains: [SkippedDNSDomain] = [],
-                dnsDiagnosis: DNSDiagnosis? = nil, dnsHold: DNSHold? = nil, dnsProposal: DNSProposalDigest? = nil, dnsChangedSinceConnect: Bool = false, leftOutRoutes: [IPPrefix] = [], addedRoutes: [IPPrefix] = [],
-                addedDomains: [DNSDomain] = [], ownDNSServers: [IPAddressLiteral] = [], requestedReconnects: Int = 0) throws {
+                dnsDiagnosis: DNSDiagnosis? = nil, dnsHold: DNSHold? = nil, dnsProposal: DNSProposalDigest? = nil, dnsChangedSinceConnect: Bool = false,
+                dnsStarting: DNSProposalDigest? = nil, dnsLastStart: DNSLastStart? = nil, leftOutRoutes: [IPPrefix] = [], addedRoutes: [IPPrefix] = [],
+                addedDomains: [DNSDomain] = [], ownDNSServers: [IPAddressLiteral] = [],
+                usesGatewayNames: Bool = true, usesGatewayRoutes: Bool = true, requestedReconnects: Int = 0) throws {
         let counts = [installedRouteCount, protectionRouteCount, reusedHostRouteCount, retainedProtectionCount,
                       dnsServersNotApplied, dnsDomainsNotApplied]
         guard counts.allSatisfy({ (0...Self.maximumCount).contains($0) }), skipped.count <= Self.maximumSkipped,
@@ -296,6 +325,8 @@ public struct EngineNetworkReport: Equatable, Sendable {
               Self.dnsConsistent(dns, plan: dnsPlan, skippedDomains: dnsSkippedDomains),
               Self.diagnosisConsistent(dns, dnsDiagnosis), dnsHold == nil || dns == .publicationHeld,
               dnsProposal == nil || dns != nil && !dnsChangedSinceConnect, !dnsChangedSinceConnect || dns != nil,
+              dnsStarting == nil || dns != nil && dnsStarting != dnsProposal && dnsStarting != dnsLastStart?.digest,
+              dnsLastStart == nil || dns != nil,
               (try? NetworkPolicy.validated(leftOutRoutes)) == leftOutRoutes,
               (try? NetworkPolicy.validatedIncluded(addedRoutes)) == addedRoutes, Set(addedRoutes).isDisjoint(with: leftOutRoutes),
               (try? NetworkPolicy.validatedExtra(addedDomains)) == addedDomains,
@@ -311,6 +342,8 @@ public struct EngineNetworkReport: Equatable, Sendable {
         self.addedRoutes = addedRoutes
         self.addedDomains = addedDomains
         self.ownDNSServers = ownDNSServers
+        self.usesGatewayNames = usesGatewayNames
+        self.usesGatewayRoutes = usesGatewayRoutes
         self.dns = dns
         self.dnsPlan = dnsPlan
         self.dnsSkippedDomains = dnsSkippedDomains
@@ -318,6 +351,8 @@ public struct EngineNetworkReport: Equatable, Sendable {
         self.dnsHold = dnsHold
         self.dnsProposal = dnsProposal
         self.dnsChangedSinceConnect = dnsChangedSinceConnect
+        self.dnsStarting = dnsStarting
+        self.dnsLastStart = dnsLastStart
         self.requestedReconnects = requestedReconnects
     }
 

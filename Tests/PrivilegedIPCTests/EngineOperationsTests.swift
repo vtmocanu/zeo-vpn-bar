@@ -59,7 +59,7 @@ func engineOperationKeyListsAreExact() {
     #expect(PrivilegedIPCOperation.dnsApprove.successResultKeys == ["outcome"] && PrivilegedIPCOperation.dnsWithdraw.successResultKeys == ["outcome"])
     #expect(PrivilegedIPCOperation.engineStartOpenVPN.requestPayloadKeys == [
         "attemptID", "capability", "dnsServers", "excludedRoutes", "extraDomains", "gatewayAddress", "gateways", "host", "includedRoutes",
-        "leaseID", "port", "profileID", "transport", "trustDigest",
+        "leaseID", "port", "profileID", "transport", "trustDigest", "usesGatewayNames", "usesGatewayRoutes",
     ])
     #expect(PrivilegedIPCOperation.engineStartOpenVPN.successResultKeys == ["engineState", "number"])
     #expect(PrivilegedIPCOperation.engineStart.successResultKeys == ["engineState"])
@@ -87,7 +87,8 @@ func routeSliceRequestKeys() {
     for operation in PrivilegedIPCOperation.allCases {
         #expect(operation.requestPayloadKeys(protocolVersion: 2) == operation.requestPayloadKeys)
         let added = Set(operation.requestPayloadKeys(protocolVersion: slice) ?? []).subtracting(operation.requestPayloadKeys ?? [])
-        #expect(added == (operation == .engineStart ? ["dnsServers", "excludedRoutes", "extraDomains", "gateways", "includedRoutes"] : []))
+        #expect(added == (operation == .engineStart ? ["dnsServers", "excludedRoutes", "extraDomains", "gateways", "includedRoutes",
+                                                     "usesGatewayNames", "usesGatewayRoutes"] : []))
         // A session with OpenVPN has the base's schemas, and one more key.
         let openVPN = PrivilegedIPCWireContract.openVPNProtocolVersion
         #expect(operation.requestPayloadKeys(protocolVersion: openVPN) == operation.requestPayloadKeys(protocolVersion: slice))

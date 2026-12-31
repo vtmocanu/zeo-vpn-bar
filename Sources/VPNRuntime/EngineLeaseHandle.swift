@@ -73,6 +73,8 @@ public struct EngineStartParameters: ~Copyable, Sendable {
     private let extraDomains: [DNSDomain]
     private let dnsServers: [IPAddressLiteral]
     private let gateways: ProfileGateways?
+    private let usesGatewayNames: Bool
+    private let usesGatewayRoutes: Bool
     private let cookie: SecretBytes
     private let clientIdentity: EngineClientIdentity?
 
@@ -88,7 +90,9 @@ public struct EngineStartParameters: ~Copyable, Sendable {
         includedRoutes: [IPPrefix] = [],
         extraDomains: [DNSDomain] = [],
         dnsServers: [IPAddressLiteral] = [],
-        gateways: ProfileGateways? = nil
+        gateways: ProfileGateways? = nil,
+        usesGatewayNames: Bool = true,
+        usesGatewayRoutes: Bool = true
     ) throws {
         try EngineStartRequest.validateCookie(cookie)
         let excludedRoutes = try EngineStartRequest.validateExcludedRoutes(excludedRoutes)
@@ -108,6 +112,8 @@ public struct EngineStartParameters: ~Copyable, Sendable {
         self.extraDomains = extraDomains
         self.dnsServers = dnsServers
         self.gateways = gateways
+        self.usesGatewayNames = usesGatewayNames
+        self.usesGatewayRoutes = usesGatewayRoutes
         self.cookie = cookie
         self.clientIdentity = clientIdentity
     }
@@ -130,6 +136,7 @@ public struct EngineStartParameters: ~Copyable, Sendable {
         let extraDomains = self.extraDomains
         let dnsServers = self.dnsServers
         let gateways = self.gateways
+        let usesGatewayNames = self.usesGatewayNames, usesGatewayRoutes = self.usesGatewayRoutes
         let cookie = self.cookie
         let clientIdentity = self.clientIdentity
         return try EngineStartRequest(
@@ -147,7 +154,9 @@ public struct EngineStartParameters: ~Copyable, Sendable {
             includedRoutes: includedRoutes,
             extraDomains: extraDomains,
             dnsServers: dnsServers,
-            gateways: gateways
+            gateways: gateways,
+            usesGatewayNames: usesGatewayNames,
+            usesGatewayRoutes: usesGatewayRoutes
         )
     }
 }
@@ -277,7 +286,8 @@ public final class EngineLeaseHandle: @unchecked Sendable {
                 transport: parameters.transport, gatewayAddress: parameters.gatewayAddress, trustDigest: parameters.trustDigest,
                 excludedRoutes: parameters.policy?.excludedRoutes ?? [], includedRoutes: parameters.policy?.includedRoutes ?? [],
                 extraDomains: parameters.policy?.extraDomains ?? [], dnsServers: parameters.policy?.dnsServers ?? [],
-                gateways: parameters.gateways)
+                gateways: parameters.gateways, usesGatewayNames: parameters.policy?.usesGatewayNames ?? true,
+                usesGatewayRoutes: parameters.policy?.usesGatewayRoutes ?? true)
         } catch { return .failed(.protocolError(.invalidArgument)) }
         return await service.engineStartOpenVPN(request, channel: channel)
     }

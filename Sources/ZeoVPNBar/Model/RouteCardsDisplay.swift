@@ -26,14 +26,17 @@ struct RouteCardsDisplay: Equatable, Sendable {
     let names: Card
 
     /// While the attempt is up. `shared` are the addresses that other
-    /// connected VPNs have routes for too.
-    init(_ report: EngineNetworkReport, metadata: EngineNetworkMetadata?, shared: [SharedAddressesDisplay], profileNames: [ProfileID: String]) {
+    /// connected VPNs have routes for too, `largeShare` what the page says
+    /// about a VPN that takes much of all public addresses.
+    init(_ report: EngineNetworkReport, metadata: EngineNetworkMetadata?, shared: [SharedAddressesDisplay], largeShare: String? = nil,
+         profileNames: [ProfileID: String]) {
         let texts = RouteReportDisplay(report, ended: false, profileNames: profileNames)
         let overflow = metadata?.overflow ?? []
-        func received(_ title: String, _ lines: [String], always: Bool = false, isCut: Bool = false) -> Part? {
+        func received(_ title: String, _ lines: [String], always: Bool = false, isCut: Bool = false, isUsed: Bool = true) -> Part? {
             guard always || !lines.isEmpty else { return nil }
             let shown = lines.map { GatewayDisplayText($0, maximumCharacters: 253).value }
-            return Part(title: title, lines: shown.isEmpty ? [isCut ? "No entries retained" : "None received"] : shown)
+            return Part(title: title, lines: shown.isEmpty ? [isCut ? "No entries retained" : "None received"] : shown,
+                        notes: isUsed || lines.isEmpty ? [] : ["Not used: switched off in the profile."])
         }
 
         var routes = Self.routes(report, texts, title: "Routes through this VPN", summary: "\(report.installedRouteCount) applied")
@@ -41,10 +44,11 @@ struct RouteCardsDisplay: Equatable, Sendable {
         if let metadata {
             asked = [
                 received("Asked for by the gateway", (metadata.ipv4SplitInclude + metadata.ipv6SplitInclude).map(\.rawValue),
-                         always: true, isCut: overflow.contains(.routePrefixes)),
+                         always: true, isCut: overflow.contains(.routePrefixes), isUsed: report.usesGatewayRoutes),
                 received("Excluded by the gateway", (metadata.ipv4SplitExclude + metadata.ipv6SplitExclude).map(\.rawValue)),
             ]
         }
+        routes.state = largeShare
         routes.parts = asked.compactMap(\.self) + routes.parts + shared.map { Part(title: $0.title, lines: $0.lines, notes: $0.notes) }
         routes.notes = (overflow.contains(.routePrefixes) ? ["The gateway sent more ranges than the app keeps."] : []) + ["The number can differ from the list: one range can need several routes, routes to the VPN's DNS servers count too, and a range that was left out adds none."]
             + routes.notes + ["The helper removes what it installed when the connection ends."]
@@ -56,7 +60,8 @@ struct RouteCardsDisplay: Equatable, Sendable {
             let split = metadata.splitDNSDomains.map(\.rawValue)
             let standard = metadata.defaultDomain.map(\.rawValue).flatMap { split.contains($0) ? nil : $0 }
             names.parts = [
-                received("Asked for by the gateway", split + [standard].compactMap(\.self), always: true, isCut: overflow.contains(.splitDNSDomains)),
+                received("Asked for by the gateway", split + [standard].compactMap(\.self), always: true, isCut: overflow.contains(.splitDNSDomains),
+                         isUsed: report.usesGatewayNames),
                 received("DNS servers sent by the gateway", metadata.dnsServers.map(\.rawValue)),
             ].compactMap(\.self) + names.parts
         }
@@ -91,7 +96,7 @@ struct RouteCardsDisplay: Equatable, Sendable {
     private static func names(_ report: EngineNetworkReport, _ texts: RouteReportDisplay, title: String) -> Card {
         let added = (report.addedDomains.isEmpty ? [] : [Part(title: "Added by you", lines: report.addedDomains.map(\.rawValue))])
             + (report.ownDNSServers.isEmpty ? [] : [Part(title: "DNS servers set by you", lines: report.ownDNSServers.map(\.rawValue),
-                                                         notes: ["Used in place of the gateway's."])])
+                                                         notes: ["Asked for in place of the gateway's."])])
         return Card(
             title: title, state: texts.dnsState ?? texts.dnsNotApplied ?? "No DNS state reported",
             parts: added + (texts.dnsSkipped.isEmpty ? [] : [Part(title: "Left out by the helper", lines: texts.dnsSkipped)])

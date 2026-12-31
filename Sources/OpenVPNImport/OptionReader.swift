@@ -151,7 +151,9 @@ struct OptionReader {
         case "data-ciphers", "ncp-ciphers":
             try count(1...1)
             guard cipherList == nil else { throw .repeated }
-            cipherList = try Self.cipherList(arguments[0])
+            let list = try Self.cipherList(arguments[0])
+            cipherList = list.found
+            if list.leavesOut { note(.notApplied("data-ciphers")) }
         case "data-ciphers-fallback": try count(1...1); fallbackCipher = try Self.cipher(arguments[0])
         case "auth":
             try count(1...1)
@@ -163,6 +165,8 @@ struct OptionReader {
                 throw .unsupportedValue
             }
             draft.requiresTLS13 = arguments[0] == "1.3"
+            // Zeo's own minimum is 1.2.
+            if ["1.0", "1.1"].contains(arguments[0]) { note(.notApplied(name)) }
         case "key-direction": try count(1...1); keyDirection = try number(0, 0...1)
         case "comp-lzo":
             try count(0...1)
@@ -358,15 +362,21 @@ struct OptionReader {
     }
 
     /// Ciphers that Zeo does not use are left out of a list: the server picks
-    /// one, and a list needs only one that both sides know.
-    private static func cipherList(_ text: String) throws(OpenVPNRefusal.Reason) -> [OpenVPN.Cipher] {
-        var found: [OpenVPN.Cipher] = []
+    /// one, and a list needs only one that both sides know. `leavesOut` says so,
+    /// but not for a cipher with "?", which the file itself makes optional.
+    private static func cipherList(_ text: String) throws(OpenVPNRefusal.Reason) -> (found: [OpenVPN.Cipher], leavesOut: Bool) {
+        var found: [OpenVPN.Cipher] = [], leavesOut = false
         for name in text.uppercased().split(separator: ":") {
-            if name == "DEFAULT" { found += [.aes256GCM, .aes128GCM, .chaCha20Poly1305] }
-            if let cipher = OpenVPN.Cipher(rawValue: String(name.first == "?" ? name.dropFirst() : name)) { found.append(cipher) }
+            if name == "DEFAULT" {
+                found += [.aes256GCM, .aes128GCM, .chaCha20Poly1305]
+            } else if let cipher = OpenVPN.Cipher(rawValue: String(name.first == "?" ? name.dropFirst() : name)) {
+                found.append(cipher)
+            } else if name.first != "?" {
+                leavesOut = true
+            }
         }
         guard !found.isEmpty else { throw .weakCipher }
-        return found
+        return (found, leavesOut)
     }
 
     static func maskLength(_ mask: String) -> UInt8? {

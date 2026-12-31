@@ -55,6 +55,8 @@ struct AppDependencies: Sendable {
     var ownerConfirmation: any OwnerConfirmation = NoOwnerConfirmation()
     /// Whether the Mac has a network. Injected graphs default to yes.
     var isOnline: @MainActor @Sendable () -> Bool = { true }
+    /// Another number after every loss of the network; nil without one.
+    var networkPeriod: @MainActor @Sendable () -> UInt64? = { 0 }
 }
 
 /// Builds the production dependency graph. Construction performs no I/O; the
@@ -67,9 +69,10 @@ enum AppComposition {
         dependencies.ownerConfirmation = SystemOwnerConfirmation()
         let network = NetworkPresence()
         dependencies.isOnline = { network.isPresent }
-        #if ZEOVPN_OPENVPN
-        dependencies.openVPN = OpenVPNProfiles(profiles: dependencies.profileStore, credentials: dependencies.credentialStore)
-        #endif
+        dependencies.networkPeriod = { network.period }
+        if let presence = dependencies.profileStore.presence {
+            dependencies.openVPN = OpenVPNProfiles(profiles: dependencies.profileStore, credentials: dependencies.credentialStore, presence: presence)
+        }
         #if ZEOVPN_LIVE_XPC
         dependencies.loginItem = SystemLoginItem()
         #endif
@@ -82,9 +85,15 @@ enum AppComposition {
     ) -> AppDependencies {
         let client = try? PrivilegedHelperClient(transport: transport())
         let leaseService: any HelperLeaseService = client ?? UnavailableHelperLeaseService()
+        #if ZEOVPN_OPENVPN
+        let presence: OpenVPNPresence? = OpenVPNPresence(paths: profileStorePaths)
+        #else
+        let presence: OpenVPNPresence? = nil
+        #endif
         let store = ProfileStore(
             paths: profileStorePaths,
-            identityCheck: .separateProcess(executable: Bundle.main.executableURL)
+            identityCheck: .separateProcess(executable: Bundle.main.executableURL),
+            presence: presence
         )
         let openConnect = OpenConnectAdapter(profileStore: store, paths: profileStorePaths)
         #if ZEOVPN_OPENVPN

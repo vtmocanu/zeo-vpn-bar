@@ -159,6 +159,7 @@ struct UIHarness {
         beforeLoad: ((URL) async throws -> Void)? = nil,
         openVPN: Bool = false,
         lookAtServerKey: (@Sendable (VPNEndpoint) async -> Result<ServerKeyReport, ServerKeyLookFailure>)? = nil,
+        makeStore: ((ProfileStorePaths) -> ProfileStore)? = nil,
         identityValidator: any ClientIdentityValidating = SystemClientIdentityValidator(),
         notifications: FakeDelivery? = nil,
         start: Bool = true
@@ -179,6 +180,7 @@ struct UIHarness {
             status: FixedHelperStatusSource(helperObservation),
             openVPN: openVPN,
             lookAtServerKey: lookAtServerKey,
+            makeStore: makeStore,
             identityValidator: identityValidator,
             notifications: notifications
         )
@@ -215,12 +217,14 @@ struct UIHarness {
         status: FixedHelperStatusSource,
         openVPN: Bool,
         lookAtServerKey: (@Sendable (VPNEndpoint) async -> Result<ServerKeyReport, ServerKeyLookFailure>)? = nil,
+        makeStore: ((ProfileStorePaths) -> ProfileStore)? = nil,
         identityValidator: any ClientIdentityValidating = SystemClientIdentityValidator(),
         notifications: FakeDelivery? = nil
     ) -> UIHarness {
         let paths = ProfileStorePaths(baseDirectory: base)
         let credentialStore = CredentialStore(backend: backend)
-        let profileStore = ProfileStore(paths: paths, migrators: [], writer: AtomicFileWriter(), identityValidator: identityValidator)
+        let profileStore = makeStore?(paths)
+            ?? ProfileStore(paths: paths, migrators: [], writer: AtomicFileWriter(), identityValidator: identityValidator)
         var dependencies = AppDependencies(
             profileStore: profileStore,
             credentialStore: credentialStore,
@@ -229,9 +233,11 @@ struct UIHarness {
             adapters: EngineAdapterRegistry(adapters: [engine]),
             clock: ContinuousClock(),
             timeouts: .default,
-            checks: { ChecksModel(store: CheckStore(paths: paths), runner: CheckRunner(transport: SampleTransport(), clock: ContinuousClock())) }
+            checks: { ChecksModel(store: CheckStore(paths: paths), runner: CheckRunner(
+                transport: SampleTransport(), tunnelSockets: { _ in SampleTunnel() }, clock: ContinuousClock()
+            )) }
         )
-        if openVPN { dependencies.openVPN = OpenVPNProfiles(profiles: profileStore, credentials: credentialStore) }
+        if openVPN { dependencies.openVPN = OpenVPNProfiles(profiles: profileStore, credentials: credentialStore, presence: OpenVPNPresence(paths: paths)) }
         if let lookAtServerKey { dependencies.lookAtServerKey = lookAtServerKey }
         if let notifications { dependencies.notifications = { notifications } }
         let model = AppModel(dependencies: dependencies).ignoringUnresponsiveHelper()

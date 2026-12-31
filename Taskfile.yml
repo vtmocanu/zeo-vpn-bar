@@ -74,6 +74,7 @@ tasks:
       - task: check:ci-covers-gate
       - task: test:public-content-scanner
       - task: check:public-content
+      - task: check:tracked-objects
       - task: scan:secrets
       - task: check:integration-settings
       - task: check:signed-verifier-controls
@@ -150,10 +151,13 @@ tasks:
 
   test:
     desc: Run the unit tests
+    # At most 32 at once, here, in test:route-slice and in test:openvpn. Unbounded, thousands of
+    # tests in one process open more than 1024 descriptors for a moment, and
+    # OpenConnect, which waits with select(), then loses its connection.
     cmds:
       - python3 -B Scripts/test-check-test-folders.py
       - task: test:engine-driver
-      - Scripts/check-test-folders.py Scripts/native-swift/swift test
+      - SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-32}" Scripts/check-test-folders.py Scripts/native-swift/swift test
       - task: test:live-session-runner
 
   test:tsan:
@@ -180,13 +184,13 @@ tasks:
     desc: Build with the opt-in route slice compiled in and run its suites plus the journal and coordinator suites it changes
     cmds:
       - task: test:engine-driver
-      - Scripts/check-test-folders.py Scripts/native-swift/swift test --scratch-path .build/route-slice -Xswiftc -DZEOVPN_ROUTE_SLICE --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenConnectEngineTests|ZeoVPNBarUITests|AppControlTests|OpenConnectEndToEndTests|OpenConnectRunnerTests'
+      - SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-32}" Scripts/check-test-folders.py Scripts/native-swift/swift test --scratch-path .build/route-slice -Xswiftc -DZEOVPN_ROUTE_SLICE --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenConnectEngineTests|ZeoVPNBarUITests|AppControlTests|OpenConnectEndToEndTests|OpenConnectRunnerTests'
 
   test:openvpn:
     desc: Build with the OpenVPN switch and the route slice it needs, and run the suites that the switch changes
     cmds:
       - task: deps:openconnect
-      - Scripts/check-test-folders.py Scripts/native-swift/swift test --scratch-path .build/openvpn -Xswiftc -DZEOVPN_ROUTE_SLICE -Xswiftc -DZEOVPN_OPENVPN --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenVPNEngineTests|OpenVPNImportTests|OpenVPNChannelTests|ZeoVPNBarUITests|AppControlTests'
+      - SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-32}" Scripts/check-test-folders.py Scripts/native-swift/swift test --scratch-path .build/openvpn -Xswiftc -DZEOVPN_ROUTE_SLICE -Xswiftc -DZEOVPN_OPENVPN --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenVPNEngineTests|OpenVPNImportTests|OpenVPNChannelTests|ZeoVPNBarUITests|AppControlTests'
 
   build:live-xpc:
     desc: Build modules and tests with the live XPC lane compiled in, in the scratch path check:forged-removal uses
@@ -221,6 +225,12 @@ tasks:
     cmds:
       - Scripts/check-public-content.sh
 
+  check:tracked-objects:
+    desc: Refuse tracked links and submodules, which the signed live build refuses too, and copies that differ from their original
+    cmds:
+      - Scripts/test-tracked-objects.sh
+      - Scripts/check-tracked-objects.sh
+
   check:integration-settings:
     desc: Verify the Integration build settings
     cmds:
@@ -245,6 +255,7 @@ tasks:
       - Scripts/test-live-app-verifier.sh
       - Scripts/test-live-app-builder.sh
       - Scripts/test-live-app-snapshot.sh
+      - Scripts/check-live-app-snapshot.sh --commit .
       - Scripts/test-renew-app-profile.sh
       - Scripts/test-helper-journal-check.sh
 

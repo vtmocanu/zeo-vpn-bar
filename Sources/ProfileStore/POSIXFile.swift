@@ -114,6 +114,16 @@ enum POSIXFile {
         guard result == 0 else { throw ProfileStoreError.ioFailure(code: errno) }
     }
 
+    /// A real one, not a symbolic link to one.
+    static func isDirectory(_ url: URL) -> Bool {
+        var status = stat()
+        let result = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return lstat(path, &status)
+        }
+        return result == 0 && (status.st_mode & S_IFMT) == S_IFDIR
+    }
+
     /// Ensures the directory exists and is owner-only (0700), failing closed if
     /// the leaf is a symlink (not a real directory) or the permissions cannot be
     /// set.

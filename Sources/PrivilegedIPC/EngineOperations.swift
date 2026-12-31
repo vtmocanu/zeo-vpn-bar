@@ -162,6 +162,11 @@ public struct EngineStartRequest: ~Copyable, Sendable {
     /// also because it is over the bounds: an approval is then for this
     /// connection's server and key alone.
     public let gateways: ProfileGateways?
+    /// Whether this attempt uses the names, and the routes, that the gateway
+    /// reports. If not, only the user's are used; the gateway's excludes hold
+    /// either way.
+    public let usesGatewayNames: Bool
+    public let usesGatewayRoutes: Bool
     private let capability: LeaseCapability
     private let cookie: SecretBytes
     private let clientIdentity: EngineClientIdentity?
@@ -181,7 +186,9 @@ public struct EngineStartRequest: ~Copyable, Sendable {
         includedRoutes: [IPPrefix] = [],
         extraDomains: [DNSDomain] = [],
         dnsServers: [IPAddressLiteral] = [],
-        gateways: ProfileGateways? = nil
+        gateways: ProfileGateways? = nil,
+        usesGatewayNames: Bool = true,
+        usesGatewayRoutes: Bool = true
     ) throws {
         try Self.validateCookie(cookie)
         let excludedRoutes = try Self.validateExcludedRoutes(excludedRoutes)
@@ -205,6 +212,8 @@ public struct EngineStartRequest: ~Copyable, Sendable {
         self.extraDomains = extraDomains
         self.dnsServers = dnsServers
         self.gateways = gateways
+        self.usesGatewayNames = usesGatewayNames
+        self.usesGatewayRoutes = usesGatewayRoutes
         self.cookie = cookie
         self.clientIdentity = clientIdentity
     }
@@ -295,6 +304,8 @@ public struct EngineStartOpenVPNRequest: ~Copyable, Sendable {
     /// All servers of the profile, with its rules. Nil when they do not fit in
     /// one list. An approval of names is for these.
     public let gateways: ProfileGateways?
+    public let usesGatewayNames: Bool
+    public let usesGatewayRoutes: Bool
     private let capability: LeaseCapability
 
     public init(
@@ -310,7 +321,9 @@ public struct EngineStartOpenVPNRequest: ~Copyable, Sendable {
         includedRoutes: [IPPrefix] = [],
         extraDomains: [DNSDomain] = [],
         dnsServers: [IPAddressLiteral] = [],
-        gateways: ProfileGateways? = nil
+        gateways: ProfileGateways? = nil,
+        usesGatewayNames: Bool = true,
+        usesGatewayRoutes: Bool = true
     ) throws {
         guard gatewayAddress.family == .ipv4 else { throw EngineRequestError.unsupportedGateway }
         // No server sends this client on to another one.
@@ -329,6 +342,8 @@ public struct EngineStartOpenVPNRequest: ~Copyable, Sendable {
         self.trustDigest = trustDigest
         self.excludedRoutes = excludedRoutes
         self.gateways = gateways
+        self.usesGatewayNames = usesGatewayNames
+        self.usesGatewayRoutes = usesGatewayRoutes
     }
 
     public borrowing func withCapabilityBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {

@@ -85,6 +85,9 @@ actor OpenVPNSession: EngineSession {
     #if ZEOVPN_ROUTE_SLICE
     private nonisolated let network = NetworkSnapshotBox()
     private var lastReport: EngineNetworkReport?
+    /// The latest answered yes, and the one that a report was last newer than.
+    private var namesAnswer: NamesAnswerID?
+    private var reportedNamesAnswer: NamesAnswerID?
     nonisolated var networkSnapshot: EngineNetworkSnapshot { network.snapshot }
     #endif
 
@@ -409,9 +412,14 @@ actor OpenVPNSession: EngineSession {
 
     // MARK: Stop
 
-    func approveNames(_ digest: DNSProposalDigest) async -> EngineCallOutcome<DNSApproveResult> {
+    func approveNames(_ digest: DNSProposalDigest, answer: NamesAnswerID) async -> EngineCallOutcome<DNSApproveResult> {
         guard mayHaveEngine, !isStopping else { return .leaseReleased }
-        return await lease.approveNames(digest)
+        let outcome = await lease.approveNames(digest)
+        #if ZEOVPN_ROUTE_SLICE
+        // Also when the reply was lost: the helper may have taken the yes.
+        namesAnswer = answer
+        #endif
+        return outcome
     }
 
     func stop() async {
@@ -458,6 +466,11 @@ actor OpenVPNSession: EngineSession {
         var last: EngineStatusResult?
         var wasUp = false
         while !isStopping {
+            #if ZEOVPN_ROUTE_SLICE
+            // Read before the question: a status that is on its way already
+            // can be older than the yes.
+            let yes = namesAnswer
+            #endif
             let answer = await lease.status()
             guard !isStopping else { return }
             let status: EngineStatusResult
@@ -469,6 +482,12 @@ actor OpenVPNSession: EngineSession {
             // Before any change of state, so that the details are complete
             // when it is shown.
             publish(status)
+            #if ZEOVPN_ROUTE_SLICE
+            if let yes, yes != reportedNamesAnswer, status.network != nil {
+                reportedNamesAnswer = yes
+                emit(.namesAnswerReported(yes))
+            }
+            #endif
             switch status.engineState {
             case .starting: break
             case .up:

@@ -94,10 +94,10 @@ struct RouteSliceSessionTests {
         #expect(try negotiate(HelperRequestRouter(), [1, 2, slice]) == slice)
         // An older or unflagged app offers only v1 and v2.
         #expect(try negotiate(HelperRequestRouter(), [1, 2]) == 2)
-        // An app from an earlier slice build (0x7F0B, before the approval in the app; 0x7F0A, before the names the user adds; 0x7F09, M5 without engine.reconnect; 0x7F08, before both; 0x7F07, before left-out routes; 0x7F06, before the lost-route failures; 0x7F05, before the DNS hold reasons; 0x7F04, before the DNS diagnosis;
+        // An app from an earlier slice build (0x7F0C, before the switches for what the gateway reports; 0x7F0B, before the approval in the app; 0x7F0A, before the names the user adds; 0x7F09, M5 without engine.reconnect; 0x7F08, before both; 0x7F07, before left-out routes; 0x7F06, before the lost-route failures; 0x7F05, before the DNS hold reasons; 0x7F04, before the DNS diagnosis;
         // 0x7F03, before the DNS plan and skips; 0x7F02, before network.dns)
         // falls to v2, as does one from a later build.
-        #expect(slice == 0x7F0C)
+        #expect(slice == 0x7F0E)
         #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F02]) == 2)
         #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F03]) == 2)
         #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F04]) == 2)
@@ -108,6 +108,7 @@ struct RouteSliceSessionTests {
         #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F09]) == 2)
         #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F0A]) == 2)
         #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F0B]) == 2)
+        #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F0C]) == 2)
         #expect(try negotiate(HelperRequestRouter(), [1, 2, 0x7F0D]) == 2)
     }
 

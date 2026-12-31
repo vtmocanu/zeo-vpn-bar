@@ -188,12 +188,15 @@ struct SystemCheckTransportTests {
             "import VPNCore", "import Darwin", "import Dispatch", "import dnssd",
             "import struct Foundation.Date", "import struct Foundation.UUID",
         ]
+        // The request for a page needs TLS and the system's trust settings.
+        let forWebsites: Set<String> = ["import Network", "import Security", "import struct Foundation.Data"]
         for file in files {
             let text = try String(contentsOf: file, encoding: .utf8)
+            let allowed = file.lastPathComponent == "WebsiteRequest.swift" ? allowed.union(forWebsites) : allowed
             for line in text.split(separator: "\n") where line.contains("import ") && !line.hasPrefix("//") {
                 #expect(allowed.contains(String(line)), "\(file.lastPathComponent): \(line)")
             }
-            for token in ["Process(", "posix_spawn", "fork(", "exec", "system(", "popen(", "getaddrinfo", "gethostby", "dlopen", "NSXPC"] {
+            for token in ["Process(", "posix_spawn", "fork(", "exec", "system(", "popen(", "getaddrinfo", "gethostby", "dlopen", "NSXPC", "SecItem", "SecKey", "SecIdentity", "SecPKCS12"] {
                 #expect(!text.contains(token), "\(file.lastPathComponent): \(token)")
             }
         }

@@ -14,6 +14,8 @@ public struct OpenVPNNetworkReport: Equatable, Sendable {
     public let unreadableRoutes: Int
     /// Proxy settings and WINS servers that were left out.
     public let otherOmissions: Int
+    /// The server wants IPv4, IPv6 or DNS outside the VPN blocked. Not applied.
+    public let wantsBlocking: Bool
 }
 
 /// Collects one set of settings from the library's calls. A value that has no
@@ -36,6 +38,7 @@ struct NetworkCollector {
     private var wantsAllTraffic = false
     private var unreadableRoutes = 0
     private var otherOmissions = 0
+    private var wantsBlocking = false
 
     init(gateway: IPAddressLiteral) { self.gateway = gateway }
 
@@ -103,6 +106,7 @@ struct NetworkCollector {
     mutating func omittedDNS() { overflow.insert(.dnsServers) }
     mutating func omittedDomain() { overflow.insert(.splitDNSDomains) }
     mutating func omittedOther() { otherOmissions += 1 }
+    mutating func omittedBlock() { wantsBlocking = true }
 
     mutating func report() throws -> OpenVPNNetworkReport {
         // The tunnel's own network is a route like any other here. With it the
@@ -120,7 +124,7 @@ struct NetworkCollector {
         )
         return OpenVPNNetworkReport(
             metadata: metadata, wantsAllTraffic: wantsAllTraffic, hasOnlyOwnNetworks: hasOnlyOwnNetworks,
-            unreadableRoutes: unreadableRoutes, otherOmissions: otherOmissions)
+            unreadableRoutes: unreadableRoutes, otherOmissions: otherOmissions, wantsBlocking: wantsBlocking)
     }
 
     /// In OpenVPN the narrower route wins. The helper takes every excluded

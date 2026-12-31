@@ -163,6 +163,60 @@ struct QuitConfirmationTests {
         }
     }
 
+    private static func sheetWithField() throws -> (sheet: QuitSheet, window: NSWindow, field: NSTextField, other: NSTextField) {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 100, height: 24)), other = NSTextField(frame: NSRect(x: 0, y: 40, width: 100, height: 24))
+        for one in [field, other] { window.contentView?.addSubview(one) }
+        let sheet = QuitSheet()
+        sheet.window = window
+        try #require(window.makeFirstResponder(field) && field.currentEditor() != nil)
+        sheet.rememberFocus()
+        try #require(window.makeFirstResponder(nil) && field.currentEditor() == nil)
+        return (sheet, window, field, other)
+    }
+
+    @Test("a late update that takes the keyboard from the field again does not win")
+    func focusIsKept() async throws {
+        let (sheet, window, field, _) = try Self.sheetWithField()
+        defer { window.close() }
+        let turns = Counter()
+        await sheet.returnFocus {
+            turns.count += 1
+            if turns.count == 5 { #expect(field.currentEditor() != nil && window.makeFirstResponder(nil)) }
+        }.value
+        #expect(turns.count > 6 && field.currentEditor() != nil)
+    }
+
+    @Test("a field that the user chose meanwhile keeps the keyboard")
+    func otherFieldIsLeftAlone() async throws {
+        let (sheet, window, field, other) = try Self.sheetWithField()
+        defer { window.close() }
+        let turns = Counter()
+        await sheet.returnFocus {
+            turns.count += 1
+            if turns.count == 2 { #expect(window.makeFirstResponder(other)) }
+        }.value
+        #expect(turns.count == 2 && other.currentEditor() != nil && field.currentEditor() == nil)
+    }
+
+    @Test("a new question stops it, and the field gets the keyboard after that one")
+    func askedAgain() async throws {
+        let (sheet, window, field, _) = try Self.sheetWithField()
+        defer { window.close() }
+        let turns = Counter()
+        let first = sheet.returnFocus {
+            turns.count += 1
+            guard turns.count == 2 else { return }
+            #expect(window.makeFirstResponder(nil))
+            sheet.rememberFocus()
+        }
+        await first.value
+        #expect(turns.count == 2 && field.currentEditor() == nil)
+        await sheet.returnFocus {}.value
+        #expect(field.currentEditor() != nil)
+    }
+
     @Test("the question shows under the form, which stays as it is, and goes with the form")
     func formKeepsItsText() async throws {
         let h = try await UIHarness.make(profiles: [try UIFixtures.profile("Work VPN")])
@@ -184,7 +238,8 @@ struct QuitConfirmationTests {
         #expect(h.model.quitFromAppMenu(questionIsCovered: false))
         #expect(await eventually { host.layoutSubtreeIfNeeded(); return host.fittingSize.height > before + 40 && !field.isEnabled })
         h.model.asksToQuit = false
-        #expect(await eventually { host.layoutSubtreeIfNeeded(); return host.fittingSize.height == before && field.currentEditor() != nil })
+        let isBack = await eventually { host.layoutSubtreeIfNeeded(); return host.fittingSize.height == before && field.currentEditor() != nil }
+        #expect(isBack, "height \(host.fittingSize.height), was \(before); field enabled \(field.isEnabled), edited \(field.currentEditor() != nil), shown \(field.window != nil); key \(window.isKeyWindow)")
         #expect(editor.typedName == "Lab" && h.model.hasUnsavedChanges)
 
         // As after a save that ends while the question is open.

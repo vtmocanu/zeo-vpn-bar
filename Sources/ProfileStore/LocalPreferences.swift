@@ -53,13 +53,20 @@ public struct LocalPreferences: Equatable, Sendable {
         tree.dismissedOverlap(a, b)
     }
 
+    /// The share of all public addresses, in percent, at which the user turned
+    /// off the warning about this profile.
+    public func dismissedShare(of profileID: ProfileID) -> Int? {
+        tree.dismissedShare(of: profileID)
+    }
+
     public func isOn(_ preference: AppPreference) -> Bool {
         tree.appPreference(preference)
     }
 
-    /// The schedule that the form of a new check starts with. Nil, the
-    /// default, runs a check only when asked.
-    public var newCheckSchedule: CheckDefinition.Schedule? { tree.newCheckSchedule }
+    /// The schedule that the form of a new check starts with: every minute by
+    /// default. Nil runs a check only when asked, also while it cannot be read
+    /// what the user chose.
+    public var newCheckSchedule: CheckDefinition.Schedule? { condition == .ready ? tree.newCheckSchedule : nil }
 
     /// The last notice the user got about this profile's certificate, which
     /// can be one that has been replaced since.
@@ -103,6 +110,7 @@ struct LocalPreferencesTree: Equatable, Sendable {
         static let menuBarLabel = "menuBarLabel"
         static let hiddenInPopup = "hiddenInPopup"
         static let dismissedOverlaps = "dismissedOverlaps"
+        static let dismissedShare = "dismissedShare"
         static let certificateNotice = "certificateNotice"
         static let certificate = "certificate"
         static let stage = "stage"
@@ -140,9 +148,7 @@ struct LocalPreferencesTree: Equatable, Sendable {
     }
 
     func encoded() -> Data {
-        var bytes: [UInt8] = []
-        Self.append(.object(root), to: &bytes)
-        return Data(bytes)
+        JSONValue.object(root).written
     }
 
     /// A value of the wrong type reads as the default.
@@ -176,15 +182,17 @@ struct LocalPreferencesTree: Equatable, Sendable {
         root[Key.app] = .object(app)
     }
 
-    /// In minutes. A value that this build does not know reads as absent.
+    /// In minutes; 0 is only when asked. A value that this build does not know
+    /// reads as that too, so it never starts traffic nobody chose.
     var newCheckSchedule: CheckDefinition.Schedule? {
         get {
-            guard case .number(let token)? = Self.object(root[Key.app])[Key.newCheckSchedule] else { return nil }
+            guard let value = Self.object(root[Key.app])[Key.newCheckSchedule] else { return .one }
+            guard case .number(let token) = value else { return nil }
             return integerValue(from: token).flatMap { CheckDefinition.Schedule(rawValue: $0) }
         }
         set {
             var app = Self.object(root[Key.app])
-            app[Key.newCheckSchedule] = newValue.map { .number(String($0.rawValue)) }
+            app[Key.newCheckSchedule] = .number(String(newValue?.rawValue ?? 0))
             root[Key.app] = .object(app)
         }
     }
@@ -231,6 +239,20 @@ struct LocalPreferencesTree: Equatable, Sendable {
         dismissed[other] = .string(digest)
         entry[Key.dismissedOverlaps] = .object(dismissed)
         profiles[holder] = .object(entry)
+    }
+
+    /// A value of the wrong type reads as absent.
+    func dismissedShare(of profileID: ProfileID) -> Int? {
+        guard case .object(let entry)? = profiles[profileID.rawValue],
+              case .number(let token)? = entry[Key.dismissedShare], let percent = integerValue(from: token),
+              (0...100).contains(percent) else { return nil }
+        return percent
+    }
+
+    mutating func setDismissedShare(_ percent: Int, of profileID: ProfileID) {
+        var entry = Self.object(profiles[profileID.rawValue])
+        entry[Key.dismissedShare] = .number(String(percent))
+        profiles[profileID.rawValue] = .object(entry)
     }
 
     private static func ordered(_ a: ProfileID, _ b: ProfileID) -> (holder: String, other: String) {
@@ -286,51 +308,5 @@ struct LocalPreferencesTree: Equatable, Sendable {
         case nil, .object?: return true
         default: return false
         }
-    }
-
-    // MARK: Encoding
-
-    /// Compact, with sorted keys. Number tokens are written as they were read.
-    private static func append(_ value: JSONValue, to out: inout [UInt8]) {
-        switch value {
-        case .null: out += Array("null".utf8)
-        case .bool(let flag): out += Array((flag ? "true" : "false").utf8)
-        case .number(let token): out += Array(token.utf8)
-        case .string(let text): append(string: text, to: &out)
-        case .array(let elements):
-            out.append(UInt8(ascii: "["))
-            for (index, element) in elements.enumerated() {
-                if index > 0 { out.append(UInt8(ascii: ",")) }
-                append(element, to: &out)
-            }
-            out.append(UInt8(ascii: "]"))
-        case .object(let members):
-            out.append(UInt8(ascii: "{"))
-            for (index, member) in members.sorted(by: { $0.key < $1.key }).enumerated() {
-                if index > 0 { out.append(UInt8(ascii: ",")) }
-                append(string: member.key, to: &out)
-                out.append(UInt8(ascii: ":"))
-                append(member.value, to: &out)
-            }
-            out.append(UInt8(ascii: "}"))
-        }
-    }
-
-    private static func append(string: String, to out: inout [UInt8]) {
-        out.append(UInt8(ascii: "\""))
-        for byte in string.utf8 {
-            switch byte {
-            case UInt8(ascii: "\""): out += Array(#"\""#.utf8)
-            case UInt8(ascii: "\\"): out += Array(#"\\"#.utf8)
-            case 0x08: out += Array(#"\b"#.utf8)
-            case 0x09: out += Array(#"\t"#.utf8)
-            case 0x0A: out += Array(#"\n"#.utf8)
-            case 0x0C: out += Array(#"\f"#.utf8)
-            case 0x0D: out += Array(#"\r"#.utf8)
-            case 0..<0x20: out += Array(#"\u00"#.utf8) + (byte < 0x10 ? [UInt8(ascii: "0")] : []) + Array(String(byte, radix: 16).utf8)
-            default: out.append(byte)
-            }
-        }
-        out.append(UInt8(ascii: "\""))
     }
 }

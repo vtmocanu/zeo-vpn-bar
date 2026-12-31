@@ -17,7 +17,7 @@ struct NamesApprovalView: View {
             case .sending(let proposal):
                 question(proposal, note: nil)
                 progress("Saving the approval…")
-            case .approved(let proposal): Text(verbatim: NamesApprovalText.approved(proposal, work: review.namesWork))
+            case .approved(let proposal): Text(verbatim: NamesApprovalText.approved(proposal, work: review.namesWork, start: review.namesStart, changed: review.policyChanged))
             case .nothingWaits: Text(verbatim: NamesApprovalText.nothingWaits)
             case .ended: Text(verbatim: NamesApprovalText.ended).foregroundStyle(StatusColor.warning)
             case .unavailable: Text(verbatim: NamesApprovalText.unavailable).foregroundStyle(StatusColor.bad)
@@ -82,8 +82,9 @@ struct NamesApprovalView: View {
         ForEach(NamesApprovalText.new(review.new, hasEarlier: review.hasEarlier, isInUse: proposal.isInUse), id: \.self) { line in
             Text(verbatim: line).foregroundStyle(review.new.isEmpty ? Color.primary : StatusColor.warning)
         }
-        // A long list scrolls, so that the buttons stay on a small screen.
-        CappedHeight(maximum: 300) {
+        // A long list scrolls, so that the buttons stay on a small screen. It
+        // gets less room when more is said above and below it.
+        CappedHeight(maximum: review.new.isEmpty && review.ending.isEmpty ? 300 : 230) {
             ViewThatFits(in: .vertical) {
                 lists(proposal)
                 ScrollView { lists(proposal) }
@@ -91,7 +92,7 @@ struct NamesApprovalView: View {
         }
         .editorCard()
         if !review.ending.isEmpty { Text(verbatim: NamesApprovalText.ending).foregroundStyle(StatusColor.warning) }
-        if !proposal.isInUse { Text(verbatim: NamesApprovalText.nextConnection) }
+        if !proposal.isInUse { Text(verbatim: NamesApprovalText.whenTheyStart(changed: review.policyChanged)) }
         EditorNote(NamesApprovalText.howToConfirm)
     }
 
@@ -188,7 +189,10 @@ struct NamesApprovalCard: View {
             if state.asksForNewConnection(model.namesNeedNewConnection(for: profile.id)) {
                 Text(verbatim: NamesApprovalText.needsNewConnection).foregroundStyle(StatusColor.warning)
             }
-            if state.saysReconnect { Text(verbatim: NamesApprovalText.reconnect).foregroundStyle(StatusColor.warning) }
+            // Not beside a question: its answer comes first.
+            if state.waiting == nil, let start = state.shownHint.flatMap({ model.namesStart($0, for: profile.id) }), let text = NamesApprovalText.start(start, changed: model.policyChangedSinceConnect(profile.id)) {
+                Text(verbatim: text).foregroundStyle(start == .starting ? Color.primary : StatusColor.warning)
+            }
             if let problem = state.takeBackProblem {
                 if problem == .cleaningUp {
                     // Only looks: the user can have approved something new since.

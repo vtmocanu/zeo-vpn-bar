@@ -107,6 +107,38 @@ struct ServerKeyLookerTests {
         #expect(try opinion(leafOnly, host: "localhost") == .notChecked)
     }
 
+    enum Certificate: CaseIterable { case sound, expired, notYetValid, otherName }
+
+    /// The issuer is trusted in every case, so only the certificate decides. A
+    /// certificate that macOS refuses is shown all the same, with its dates.
+    @Test(.timeLimit(.minutes(3)), arguments: Certificate.allCases)
+    func aCertificateThatIsNotValidIsShownAsNotTrusted(certificate: Certificate) async throws {
+        let gateway = try Gateway()
+        let day: Int64 = 86_400
+        let (name, starts, ends): (String?, Int64, Int64) = switch certificate {
+        case .sound: (nil, -day, day)
+        case .expired: (nil, -2 * day, -day)
+        case .notYetValid: (nil, day, 2 * day)
+        case .otherName: ("vpn.example.com", -day, day)
+        }
+        try #require(fake_gateway_change_certificate(gateway.pointer, name, starts, ends) == 0)
+        let issuer = SecCertificateCopyData(try gateway.root()) as Data
+        let begun = Date.now
+        gateway.start()
+        let looker = ServerKeyLooker(launcher: try DriverFixture.shared.get().real, timeLimit: Self.ample) { endpoint, sighting in
+            SecCertificateCreateWithData(nil, issuer as CFData).flatMap {
+                ServerKeyReport(endpoint: endpoint, sighting: sighting, anchors: [$0])
+            }
+        }
+        let report = try await looker.look(at: gateway.endpoint).get()
+        #expect(report.opinion == (certificate == .sound ? .trusted : .notTrusted))
+        #expect(report.pin == gateway.pin)
+        // Within a minute: the certificate was made just before.
+        #expect(abs(report.notBefore.timeIntervalSince(begun) - Double(starts)) < 60)
+        #expect(abs(report.notAfter.timeIntervalSince(begun) - Double(ends)) < 60)
+        #expect(try gateway.applicationBytes() == 0)
+    }
+
     /// Nothing is added to this Mac here: the test names both lists.
     @Test(.timeLimit(.minutes(3)))
     func trustThatNeedsAnAddedIssuerIsReported() async throws {

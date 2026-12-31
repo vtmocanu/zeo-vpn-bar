@@ -1,4 +1,5 @@
 import Foundation
+import LocalChecks
 import ProfileStore
 import VPNCore
 
@@ -7,8 +8,8 @@ import VPNCore
 struct CheckDisplay: Equatable, Sendable {
     /// The empty Checks page, with the schedule a new check starts with.
     static func noChecks(newCheckSchedule schedule: CheckDefinition.Schedule?) -> String {
-        guard let schedule else { return "No checks yet. A new check runs only when you ask, unless you give it a schedule." }
-        return "No checks yet. A new check runs every \(schedule.rawValue) minutes, unless you choose something else."
+        guard let schedule else { return "No checks of this Mac yet. A new check runs only when you ask, unless you give it a schedule." }
+        return "No checks of this Mac yet. A new check runs \(CheckForm.title(schedule).lowercased()), unless you choose something else."
     }
 
     let title: String
@@ -39,11 +40,27 @@ struct CheckDisplay: Equatable, Sendable {
             title = "Connect to \(endpoint.host):\(endpoint.port), asked of \(resolver.rawValue)"
             expectation = Self.text(expect, seconds)
             thisMacEgress = Self.tunnelEgress
+        case .website(let site, let expect):
+            title = "Ask for " + site.text
+            expectation = switch expect {
+            case .successOrRedirect?: "Expect success or a redirect within \(seconds) s"
+            case .success?: "Expect success within \(seconds) s"
+            case nil: Self.noExpectation
+            }
+            let isName = IPAddressLiteral(rawValue: site.endpoint.host) == nil
+            thisMacEgress = (isName ? "The name is looked up with this Mac's normal resolver, then the page" : "The page")
+                + " is asked for the way this Mac uses at that moment, without a proxy."
+                + (site.isEncrypted ? "" : " The request is not encrypted.")
+                + " If that fails, macOS may contact a proxy that is set on this Mac, which then learns the server but not the page."
         }
-        egress = check.scope == .thisMac ? thisMacEgress : Self.tunnelEgress
+        let sendsName = if case .tcpConnect = check.kind { false } else { true }
+        let runs = check.schedule.map { " It runs \(CheckForm.title($0).lowercased()) while the app is open, also when this Mac is on another network." }
+        egress = check.scope == .thisMac ? thisMacEgress + (runs ?? "") : Self.tunnelEgress + (sendsName ? Self.tunnelName : "")
     }
 
     static let tunnelEgress = "Sent only through this VPN's tunnel. Skipped when the VPN is not connected."
+
+    static let tunnelName = " The name in it is sent unencrypted, so this VPN's network can read it."
 
     private static func text(_ expect: CheckDefinition.ConnectExpectation?, _ seconds: Int) -> String {
         switch expect {
@@ -62,6 +79,19 @@ struct CheckDisplay: Equatable, Sendable {
         case .anyAddress?: return "Expect an address"
         case .addressWithin(let prefix)?: return "Expect an address in \(prefix.rawValue)"
         case nil: return noExpectation
+        }
+    }
+}
+
+extension CheckSkip {
+    var text: String {
+        switch self {
+        case .notConnected: return "Skipped: this VPN is not connected"
+        case .notReady: return "Skipped: this VPN's tunnel is not ready"
+        case .noRoutesInThisBuild: return "Skipped: this version of the app sends no traffic through a VPN"
+        case .noRoute: return "Skipped: this VPN has no route to the address"
+        case .localNetwork: return "Skipped: an address of this check is in a local network that this VPN leaves out, so other programs may not reach it through the VPN"
+        case .ipv6: return "Skipped: IPv6 addresses cannot be checked through a VPN yet"
         }
     }
 }
@@ -90,15 +120,16 @@ struct CheckResultDisplay: Equatable, Sendable {
         case nil: mark = .observed
         }
         let time = " · " + Self.text(elapsed)
+        let isOwn = check.scope == .thisMac
         var detail: String?
         switch observation {
         case .connected(let address):
-            text = "Connected to \(address.rawValue)" + time
+            text = "Connected to \(address.rawValue)" + (isOwn ? "" : " through this VPN") + time
         case .refused(let candidates):
             text = (candidates == 1 ? "Refused" : "Refused by all \(candidates) addresses returned during this check") + time
         case .notConnected:
             text = "Could not connect" + time
-            detail = "The host may be unreachable, or macOS may not allow this app on the local network. The two cannot be told apart here."
+            detail = !isOwn ? "This check could not connect through this VPN." : "The host may be unreachable, or macOS may not allow this app on the local network. The two cannot be told apart here."
         case .incomplete:
             text = "Incomplete" + time
             detail = "Not every address of the name could be found or tried."
@@ -130,10 +161,35 @@ struct CheckResultDisplay: Equatable, Sendable {
         case .notSent:
             text = "The query could not be sent"
             detail = "The resolver may be unreachable, or macOS may not allow this app on the local network. The two cannot be told apart here."
+        case .answered(let status, let redirect):
+            text = "Answered with status \(status)" + Self.words(status, redirect) + time
+        case .certificateNotTrusted:
+            text = "The server's certificate is not trusted" + time
+            detail = "It may have expired, be for another name, or come without the certificate of its issuer, which a browser would fetch. The page was not asked for."
+        case .encryptionFailed:
+            text = "No encrypted connection" + time
+            detail = "The server may not use encryption on this port, or only an old version of it."
+        case .noResponse:
+            text = "The server ended the connection without an answer" + time
+        case .invalidResponse:
+            text = "Not a valid answer" + time
+            detail = "What the server sent is not the beginning of a web page's answer."
         case .timedOut:
             text = "Timed out after \(check.timeout.rawValue) s"
         }
         self.detail = detail
+    }
+
+    private static func words(_ status: Int, _ redirect: CheckObservation.Redirect?) -> String {
+        switch (redirect, status) {
+        case (.host(let host)?, _): return ", a redirect to \(host) that was not followed"
+        case (.unnamed?, _): return ", a redirect that was not followed"
+        case (nil, 401): return ", the page needs a sign-in"
+        case (nil, 403): return ", the page is not allowed"
+        case (nil, 404): return ", the page was not found"
+        case (nil, 500...): return ", a server error"
+        default: return ""
+        }
     }
 
     /// At most four, with one that met the expectation first.
@@ -169,19 +225,27 @@ struct CheckRowDisplay: Equatable, Sendable {
     let expectation: String
     /// Nil while there is no result.
     let mark: CheckResultDisplay.Mark?
+    /// The check of a VPN did not run, which is no result.
+    let isSkipped: Bool
     let result: String
     let detail: String?
     /// The schedule and the last run.
     let timing: String
 
     @MainActor
-    init(_ check: CheckDefinition, last: ChecksModel.LastRun?, isRunning: Bool, now: Date) {
+    init(_ check: CheckDefinition, in model: ChecksModel, now: Date) {
+        self.init(check, last: model.lastRuns[check.id], isRunning: model.isRunning(check), skip: model.skip(of: check), now: now)
+    }
+
+    @MainActor
+    init(_ check: CheckDefinition, last: ChecksModel.LastRun?, isRunning: Bool, skip: CheckSkip? = nil, now: Date) {
         let display = CheckDisplay(check)
         (title, expectation) = (display.title, display.expectation)
         let shown = last.map { CheckResultDisplay(check, observation: $0.result.observation, elapsed: $0.result.elapsed) }
         mark = isRunning ? nil : shown?.mark
         detail = isRunning ? nil : shown?.detail
-        result = isRunning ? "Running…" : shown.map(Self.verdict) ?? "Not run yet"
+        isSkipped = !isRunning && skip != nil
+        result = isRunning ? "Running…" : skip?.text ?? shown.map(Self.verdict) ?? "Not run yet"
         timing = CheckForm.title(check.schedule) + (last.map { " · Last run " + Self.age(now.timeIntervalSince($0.result.ended)) } ?? "")
     }
 
@@ -202,6 +266,29 @@ struct CheckRowDisplay: Equatable, Sendable {
     }
 }
 
+/// How many checks passed, failed and were skipped: the line above the lists,
+/// and the result of one VPN's checks or of this Mac's.
+struct ChecksSummary: Equatable, Sendable {
+    /// Nil while there is nothing to count.
+    let text: String?
+
+    /// The checks of `hidden` have no row, so they are not counted either.
+    @MainActor
+    init(_ model: ChecksModel, scope: CheckDefinition.Scope? = nil, without hidden: Set<ProfileID> = []) {
+        let checks = (scope.map { model.checks(of: $0) } ?? model.checks).filter { check in !hidden.contains { $0 == check.scope.profile } }
+        let verdicts = checks.compactMap { model.lastRuns[$0.id]?.result.verdict }
+        self.init(
+            passed: verdicts.count { $0 == .pass }, failed: verdicts.count { $0 == .failed },
+            skipped: checks.count { model.skip(of: $0) != nil }
+        )
+    }
+
+    init(passed: Int, failed: Int, skipped: Int) {
+        let counts = [(passed, "passed"), (failed, "failed"), (skipped, "skipped")].filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
+        text = counts.isEmpty ? nil : counts.joined(separator: ", ")
+    }
+}
+
 /// The Checks entry in the sidebar: the last results, in numbers.
 struct ChecksSidebarDisplay: Equatable, Sendable {
     let text: String
@@ -219,10 +306,11 @@ struct ChecksSidebarDisplay: Equatable, Sendable {
             (text, showsMark) = ("", false)
         case .unreadable?, .blocked?, .newerVersion?:
             (text, showsMark) = ("Not available", true)
-        case .ready(let checks)?:
+        case .ready(let checks, let newer)?:
+            let saved = checks.count + newer.count
             let passed = verdicts.count { $0 == .pass }, failed = verdicts.count { $0 == .failed }
             let counts = [passed > 0 ? "\(passed) passed" : nil, failed > 0 ? "\(failed) failed" : nil].compactMap(\.self)
-            text = !counts.isEmpty ? counts.joined(separator: ", ") : checks.isEmpty ? "None yet" : "\(checks.count) saved"
+            text = !counts.isEmpty ? counts.joined(separator: ", ") : saved == 0 ? "None yet" : "\(saved) saved"
             showsMark = failed > 0
         }
     }

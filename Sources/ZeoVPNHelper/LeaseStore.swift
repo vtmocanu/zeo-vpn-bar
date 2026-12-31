@@ -1,7 +1,8 @@
 import Darwin
 import Foundation
-import PrivilegedIPC
 import FixtureDNSRecord
+import PrivilegedIPC
+import VPNCore
 
 /// The helper's on-disk lease state beneath one compiled-in root.
 ///
@@ -177,6 +178,19 @@ final class LeaseStore {
         return true
     }
 
+    /// Removes this user's proposal for the profile, and nothing that does
+    /// not read as one. Never waits, like the write; what stays is safe, it
+    /// only has to be answered.
+    func removePilotProposal(uid: UInt32, profileID: ProfileID) {
+        let name = DNSPilotProposal.fileName(for: profileID.rawValue)
+        guard let directory = try? fileSystem.openDirectory(in: rootFD, name: Self.pilotDirectoryName) else { return }
+        defer { fileSystem.close(directory) }
+        guard Self.isPrivateDirectory(try? fileSystem.status(of: directory), owner: expectedOwnerUID), fileSystem.tryLock(directory),
+              case .bytes(let data) = readPrivateRecord(directory: Self.pilotDirectoryName, name: name, limit: DNSPilotProposal.maximumBytes),
+              let proposal = DNSPilotProposal.parse(data), proposal.uid == uid, proposal.subject.profileID == profileID else { return }
+        try? fileSystem.removeFile(in: directory, name: name)
+    }
+
     // MARK: Approvals of names in the app
 
     static let approvalDirectoryName = "dns-approvals"
@@ -224,7 +238,8 @@ final class LeaseStore {
         return (try? fileSystem.synchronize(directory)) != nil ? .saved : .uncertain
     }
 
-    enum TakingBack: Equatable, Sendable { case takenBack, absent, notSaved }
+    /// `uncertain`: it counts now, but may be gone after a power loss.
+    enum TakingBack: Equatable, Sendable { case takenBack, uncertain, absent, notSaved }
 
     /// Whether an administrator's grant can count for the profile.
     enum GrantConcern: Equatable, Sendable { case none, named, unknown }
@@ -237,7 +252,11 @@ final class LeaseStore {
     func takeBackApproval(uid: UInt32, profileID: ProfileID, now: Int64, grant: GrantConcern) -> TakingBack {
         if grant == .none, readApproval(uid: uid, profileID: profileID) == .absent { return .absent }
         guard let record = DNSApproval(uid: uid, profileID: profileID, decidedAt: now, decision: .takenBack) else { return .notSaved }
-        return writeApproval(record, always: grant == .named) == .saved ? .takenBack : .notSaved
+        return switch writeApproval(record, always: grant == .named) {
+        case .saved: .takenBack
+        case .uncertain: .uncertain
+        case .unchanged, .full: .notSaved
+        }
     }
 
     /// The private directory of the store's owner, made if missing, or nil.

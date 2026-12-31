@@ -817,6 +817,20 @@ deletes that check, and expects the icon's text to change with it. Whether the b
 itself can be seen on the icon is for a person to judge from the two pictures in FOLDER,
 which must be private and need Screen Recording. It ends with the exit statuses above.
 
+`--key-approval-check [FOLDER]` is for the two questions about a server's key (PRD #118).
+Its stand-in has one invented profile and an invented server, whose certificate the check
+changes while it runs; nothing opens a connection. It never uses the pointer: the stand-in
+opens its window itself, and keys and presses go to that program only. For a new profile without a pin it
+expects the warning about a certificate that macOS does not trust, and an approval that
+stays switched off until the box is ticked. Return and Escape must close the question and
+store nothing, also with the box ticked, and leave the editor with its text. An approval
+stores the profile. For a changed key it lets the profile's sign-in be refused, opens the
+review, and expects no approval for a key that macOS does not trust. With a trusted one
+Return and Escape must keep the saved pin, and the approval must replace it and ask for the
+saved password again. FOLDER is for three pictures, as above. That a real server's
+certificate leads to these answers is for the unit and integration tests, which use a local
+gateway. It ends with the exit statuses above.
+
 Not covered on the installed app: importing a certificate, dragging a server, ⌘Q, ⌘O, tab order, many
 profiles, Enter, reconnecting, a credential that could not be saved, which letter the icon shows
 and its frame, the question before quitting, the setup page, and cleanup owed.

@@ -140,6 +140,12 @@ enum RouteSliceLaneGate {
     }
 }
 
+/// Lets a case ask its connected agent for the user's yes to the names.
+final class RootAgentApproval {
+    /// Set once the tunnel is up.
+    var send: (() throws -> Void)?
+}
+
 /// What one S7 case adds to the synthetic journey: the split includes the
 /// fixture pushes, and checks once the tunnel is up (with the live runner's
 /// pid and UID) and after teardown. Each check gets the lane files root.
@@ -183,6 +189,8 @@ struct RootRouteSliceJourney {
     /// connected, and the relay reports each timed exchange here.
     var statusSampling = false
     var observeExchange: (@Sendable (RelayExchange) throws -> Void)? = nil
+    /// The agent approves the waiting names when the case asks for it.
+    var approval: RootAgentApproval? = nil
 }
 
 /// The route outcome from the journey's own authenticated `engine.status`
@@ -761,6 +769,10 @@ enum RouteSliceOptIn {
     case localRange
     /// PRD #4 M6: a VPN whose gateway does not answer any more.
     case silentVPN
+    /// PRD #4: names that start while the VPN is connected.
+    case namesWhileConnected
+    /// PRD #4: an approval that later connections use, until it is taken back.
+    case namesApproved
 #endif
 }
 
@@ -879,6 +891,33 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
             }
             try cleanup()
             report("route-slice-cases", "pass", "network-silent-vpn-and-owned-resource-cleanup")
+            return
+        }
+        if case .namesWhileConnected? = selection {
+            let name = "names-while-connected"
+            try run(name) {
+                try rootRouteSliceNamesCase(name, owner: resources, cancellation: cancellation) { baseline in
+                    try rootSyntheticJourney(certificate: false, invoking: invoking, source: source, owner: resources, fixture: fixture,
+                        runner: runner, identity: identity, cancellation: cancellation, routes: rootRouteSliceNamesWhileConnected(baseline))
+                }
+            }
+            try cleanup()
+            report("route-slice-cases", "pass", name + "-and-owned-resource-cleanup")
+            return
+        }
+        if case .namesApproved? = selection {
+            let name = "names-approved"
+            try run(name) {
+                try rootRouteSliceNamesCase(name, owner: resources, cancellation: cancellation) { baseline in
+                    try rootRouteSliceMultiJourney(invoking: invoking, source: source, owner: resources, fixture: fixture, runner: runner,
+                        identity: identity, cancellation: cancellation, members: RootRouteSliceMultiCases.namesApproved) { lane in
+                        try rootRouteSliceNamesApproved(lane, baseline: baseline, cancellation: cancellation)
+                    }
+                    report(name, "pass", rootRouteSliceNamesApprovedReason)
+                }
+            }
+            try cleanup()
+            report("route-slice-cases", "pass", name + "-and-owned-resource-cleanup")
             return
         }
         if case .readiness(let readiness)? = selection {

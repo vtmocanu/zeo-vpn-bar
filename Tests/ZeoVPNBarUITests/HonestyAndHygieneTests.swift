@@ -306,7 +306,9 @@ struct HonestyAndHygieneTests {
                      "Model/PopoverRowDisplay.swift", "Model/MenuBarIconDisplay.swift", "Model/AppModel+Popover.swift"] {
             let texts = Self.captures(literal, in: try #require(files[path]))
             #expect(!texts.isEmpty, "\(path)")
-            #expect(texts.filter(PopoverDisplayTests.overclaims) == [], "\(path)")
+            // The one exception says what the settings leave out, not what was applied.
+            let allowed = path == "Model/AppModel+Popover.swift" ? [AppModel.noRoute] : []
+            #expect(texts.filter(PopoverDisplayTests.overclaims) == allowed, "\(path)")
         }
     }
 
