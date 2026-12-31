@@ -22,11 +22,19 @@ struct NamesApprovalWindowTests {
         func takeBack(for profileID: ProfileID) async -> NamesTakeBackAnswer { .done }
     }
 
+    /// Half from the gateway and half from the profile, as neither may have all.
     private static func names(_ count: Int, added: [String] = [], server: String = "192.0.2.53") throws -> ApprovedNames {
+        let own = (0..<(count / 2)).map { "team-\($0).example.com" } + added
+        #expect(count - count / 2 <= EngineNetworkMetadata.maximumSplitDNSDomains && own.count <= NetworkPolicy.maximumExtraDomains
+            && count + added.count <= DNSApprovalNames.maximumNames)
+        return try names(gateway: count - count / 2, own: own, server: server)
+    }
+
+    private static func names(gateway: Int, own: [String], server: String) throws -> ApprovedNames {
         ApprovedNames(
             servers: [try #require(IPAddressLiteral(rawValue: server))],
-            gatewayNames: try (0..<count).map { try #require(DNSDomain(rawValue: "department-\($0).corp.example.com")) },
-            addedNames: try added.map { try #require(DNSDomain(rawValue: $0)) },
+            gatewayNames: try (0..<gateway).map { try #require(DNSDomain(rawValue: "department-\($0).corp.example.com")) },
+            addedNames: try own.map { try #require(DNSDomain(rawValue: $0)) },
             gateways: [try VPNEndpoint(host: "vpn.example.com", port: 443)],
             keys: [try #require(ServerPin(rawValue: "pin-sha256:" + Data(repeating: 7, count: 32).base64EncodedString()))]
         )
@@ -51,10 +59,52 @@ struct NamesApprovalWindowTests {
         (view as? NSScrollView) ?? view.subviews.lazy.compactMap(scrollView).first
     }
 
+    /// The buttons that a person can reach, by title, where they are on the screen.
+    private static func buttons(in element: Any, depth: Int = 0) -> [String: NSRect] {
+        guard depth < 40, let item = element as? any NSAccessibilityProtocol else { return [:] }
+        var found: [String: NSRect] = [:]
+        if item.accessibilityRole() == .button {
+            let title = [item.accessibilityLabel(), item.accessibilityTitle()].compactMap { $0 }.first { !$0.isEmpty }
+            if let title { found[title] = item.accessibilityFrame() }
+        }
+        for child in item.accessibilityChildren() ?? [] { found.merge(buttons(in: child, depth: depth + 1)) { first, _ in first } }
+        return found
+    }
+
+    @Test("the buttons are below the list, inside the window, also when the list is at its end", arguments: [60, 64])
+    func buttonsStay(count: Int) async throws {
+        let (view, base) = try await Self.window(Self.names(count))
+        defer { try? FileManager.default.removeItem(at: base) }
+        let host = NSHostingView(rootView: view)
+        host.frame = NSRect(origin: .zero, size: host.fittingSize)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        let list = try #require(Self.scrollView(in: host)), content = try #require(list.documentView)
+        let listFrame = window.convertToScreen(list.convert(list.bounds, to: nil))
+        for atEnd in [false, true] {
+            if atEnd {
+                let end = content.isFlipped ? content.frame.height - list.contentSize.height : 0
+                list.contentView.scroll(to: NSPoint(x: 0, y: end))
+                list.reflectScrolledClipView(list.contentView)
+                host.layoutSubtreeIfNeeded()
+                #expect(content.visibleRect.contains(NSPoint(x: 1, y: content.isFlipped ? content.bounds.maxY - 1 : 1)))
+            }
+            let found = Self.buttons(in: host)
+            for title in ["Cancel", NamesApprovalText.approve] {
+                let frame = try #require(found[title], "\(title) is missing, found \(found.keys.sorted())")
+                #expect(frame.width > 20 && frame.height > 10 && window.frame.contains(frame), "\(title): \(frame)")
+                #expect(frame.maxY <= listFrame.minY, "\(title) must be below the list")
+            }
+        }
+    }
+
     @Test("a list that is too long scrolls, and the window grows no further")
     func scrolls() async throws {
         var heights: [Int: CGFloat] = [:]
-        for count in [2, 60, 90] {
+        for count in [2, 60, 64] {
             let (view, base) = try await Self.window(Self.names(count))
             defer { try? FileManager.default.removeItem(at: base) }
             let host = NSHostingView(rootView: view)
@@ -69,13 +119,13 @@ struct NamesApprovalWindowTests {
             #expect(list.frame.height > 250 && list.frame.height <= 300, "\(count) names")
         }
         let short = try #require(heights[2]), long = try #require(heights[60])
-        #expect(short < long && heights[90] == long && long <= 800, "\(heights)")
+        #expect(short < long && heights[64] == long && long <= 800, "\(heights)")
     }
 
     @Test("with a new name, a missing one and a new DNS server the window still fits a small screen")
     func longest() async throws {
-        let kept = try Self.names(60, added: ["lab.example.com"], server: "192.0.2.54")
-        let (view, base) = try await Self.window(Self.names(60, added: ["dev.example.com"]), kept: [kept])
+        let kept = try Self.names(62, added: ["lab.example.com"], server: "192.0.2.54")
+        let (view, base) = try await Self.window(Self.names(62, added: ["dev.example.com"]), kept: [kept])
         defer { try? FileManager.default.removeItem(at: base) }
         let height = NSHostingView(rootView: view).fittingSize.height
         #expect(height <= 800, "\(height)")
