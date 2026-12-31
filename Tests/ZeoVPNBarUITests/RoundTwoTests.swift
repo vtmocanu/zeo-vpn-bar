@@ -263,7 +263,9 @@ struct RoundTwoTests {
         #expect(h.model.offersReplacement(a.id))
 
         h.status.set(HelperObservation(registration: .requiresApproval, probe: nil))
-        await h.model.refreshHelperStatus()
+        // The failed attempt starts a read of its own, which may still be out
+        // with the status from before.
+        await h.model.refreshHelperStatus(startingNewRead: true)
         #expect(!h.model.offersReplacement(a.id))
         let creates = h.helper.calls.count
         await h.model.replaceSavedCredential(a.id)

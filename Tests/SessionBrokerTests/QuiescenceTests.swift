@@ -853,11 +853,9 @@ final class FakeQuiescenceSources: QuiescenceSources, @unchecked Sendable {
         // Not `waitUntilExit`: this test goes on after a sleep, maybe on another
         // thread than the one that launched the child, and that wait has no limit.
         defer {
-            for signal in [SIGTERM, SIGKILL] where process.isRunning {
-                kill(process.processIdentifier, signal)
-                let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-                while process.isRunning, ContinuousClock.now < deadline { usleep(10_000) }
-            }
+            process.terminate()
+            let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+            while process.isRunning, ContinuousClock.now < deadline { usleep(10_000) }
             #expect(!process.isRunning, "the child did not end")
         }
         // Started for good (its image loaded) before the file goes.
