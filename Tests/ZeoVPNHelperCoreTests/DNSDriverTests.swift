@@ -238,6 +238,8 @@ struct DNSDriverTests {
         /// The wall clock the authorization reads; can move backward.
         let wall = Locked<Int64>(wallNow)
         let attemptCurrent = Locked(true)
+        /// How often the driver itself read the clock; not the reader, and not a test.
+        let driverReads = Locked(0)
         /// Sessions the driver opened after a store loss, in order.
         let restartSessions = Locked<[ResolverStoreDouble.Session]>([])
         /// Prepares each restart session before the driver uses it.
@@ -274,7 +276,7 @@ struct DNSDriverTests {
             let sections = self.sections, outsideWrites = self.outsideWrites, inside = Locked(false), onSection = self.onSection
             let wall = self.wall, attemptCurrent = self.attemptCurrent, restartSessions = self.restartSessions
             let onRestartSession = self.onRestartSession, store = self.store, refusals = self.sectionRefusals
-            let table = self.table, pilot = self.pilot, decision = self.decision
+            let table = self.table, pilot = self.pilot, decision = self.decision, driverReads = self.driverReads
             table.onWrite = { if !inside.value { outsideWrites.set(outsideWrites.value + 1) } }
             session = store.session()
             let lifecycle = ResolverLifecycle(attempt: DNSDriverTests.attempt, tunnelIndex: DNSDriverTests.tunnel, session: session,
@@ -293,7 +295,7 @@ struct DNSDriverTests {
                 reader: withholdKill
                     ? ResolverRenderingReader(executable: scriptPath, now: { clock.now }, signal: { _, _ in 0 }, reapGrace: .milliseconds(50))
                     : ResolverRenderingReader(executable: scriptPath, now: { clock.now }),
-                dependencies: .init(now: { clock.now }, wallNow: { wall.value }, readActivation: { reads.value?() ?? activation.value },
+                dependencies: .init(now: { driverReads.update { $0 += 1 }; return clock.now }, wallNow: { wall.value }, readActivation: { reads.value?() ?? activation.value },
                                     readApprovals: { .init(user: decision.value, grant: pilot.value) },
                                     routes: routes, guardTable: table, inSection: { work in
                                         // One step: a test's reset must not be overwritten.
@@ -328,6 +330,24 @@ struct DNSDriverTests {
                 usleep(10_000)
             }
             return true
+        }
+
+        /// Waits until the driver only waits, and returns its steps so far. A
+        /// waiting driver reads the clock once for each slice of its wait; one
+        /// that spins takes a step again after a few reads. So the reads count
+        /// from the last step. Nil if that never comes to an end.
+        func stepsOnceIdle() -> Int? {
+            var steps = driver.steps, first = driverReads.value
+            let isIdle = self.await(within: 20) {
+                // Read before the steps, so that none of them is missed.
+                let reads = driverReads.value, now = driver.steps
+                guard now == steps else {
+                    (steps, first) = (now, driverReads.value)
+                    return false
+                }
+                return reads - first >= 30
+            }
+            return isIdle ? steps : nil
         }
 
         deinit { try? FileManager.default.removeItem(at: directory) }
@@ -417,9 +437,7 @@ struct DNSDriverTests {
         rig.wall.set(wallNow + 700)
         rig.clock.advance(.seconds(700))
         #expect(rig.await { rig.driver.steps > 0 && rig.driver.label == .dnsConfigured })
-        usleep(200_000)
-        let steps = rig.driver.steps
-        usleep(300_000)
+        let steps = try #require(rig.stepsOnceIdle())
         #expect(rig.driver.steps == steps && rig.driver.label == .dnsConfigured && rig.store.keys.count == 1)
         // No clock moves here: only the wake can bring this about.
         rig.decision.set(try decided(.takenBack))
