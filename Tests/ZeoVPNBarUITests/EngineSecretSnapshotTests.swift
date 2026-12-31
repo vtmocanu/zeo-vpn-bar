@@ -125,7 +125,7 @@ struct EngineSecretSnapshotTests {
             }
         }
         #expect(declarations == names.count)
-        #expect(Set(names) == ["AppModel", "ProfileEditor", "PopoverActions", "PromptSession", "ReconnectSupervisor", "ChecksModel", "NotificationDispatcher", "QuitSheet", "ShownModel", "ServerKeyReview"])
+        #expect(Set(names) == ["AppModel", "ProfileEditor", "PopoverActions", "PromptSession", "ReconnectSupervisor", "ChecksModel", "NotificationDispatcher", "QuitSheet", "ShownModel", "ServerKeyReview", "HealthMonitor"])
     }
 
     @Test("a chosen certificate file keeps the passphrase out of the editor before, during, and after a failed and a good import")

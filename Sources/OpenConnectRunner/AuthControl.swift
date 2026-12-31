@@ -25,7 +25,16 @@ final class AuthControl: @unchecked Sendable {
     private var responseReady = false
     private var commandPipe: Int32 = -1
     private var interruptSocket: Int32 = -1
-    private var pauseWritten = false
+    enum Pause: Equatable {
+        /// A reconnect that stalled is tried anew.
+        case stalled
+        /// The helper's command, which its deadline names.
+        case requested(deadline: UInt64)
+    }
+    /// Written, and not yet taken by the loop.
+    private var pauseWritten: Pause?
+    /// Connected, and no repair of the connection has begun.
+    private var isStanding = false
     private var wakeReader: Int32 = -1
     private var wakeWriter: Int32 = -1
     // Charged only on the library thread; excess diagnostics never reach I/O.
@@ -118,6 +127,9 @@ final class AuthControl: @unchecked Sendable {
                         switch consume command {
                         case .stop: self.endInput(protocolViolation: false)
                         case .tunnelStart: self.endInput(protocolViolation: true)
+                        case .reconnect(let deadline):
+                            self.pauseStanding(until: deadline)
+                            continue
                         }
                         return
                     }
@@ -194,21 +206,43 @@ final class AuthControl: @unchecked Sendable {
 
     /// Lets the running loop return, to be run again once. `stillDue` is asked
     /// right before the write. Nothing after a cancel.
-    func pause(if stillDue: () -> Bool) {
+    func pause(_ kind: Pause = .stalled, if stillDue: () -> Bool) {
         condition.lock(); defer { condition.unlock() }
         guard !finished, !cancelled, commandPipe >= 0, stillDue() else { return }
+        // The limit and the helper can both ask. A second byte would stop the
+        // next loop, which nothing allows to run again.
+        if pauseWritten != nil { return trace("pausePending") }
         let result = copenconnect_pause(commandPipe)
-        pauseWritten = pauseWritten || result == 0
-        trace("watchdog.pauseWrite=\(result)")
+        pauseWritten = result == 0 ? kind : nil
+        trace("pauseWrite=\(result)")
+    }
+
+    /// The helper's request. A repair that is under way is left alone: a pause
+    /// would break it and begin another one. After the deadline the silence
+    /// it was made for may be over.
+    func pauseStanding(until deadline: UInt64) {
+        pause(.requested(deadline: deadline), if: {
+            if !isStanding { trace("pauseNotStanding") }
+            let isInTime = RunnerClock.nanoseconds < deadline
+            if !isInTime { trace("pauseTooLate") }
+            return isStanding && isInTime
+        })
+    }
+
+    /// The library's thread tells when the connection is made, when a repair
+    /// begins, and when it is done.
+    func setStanding(_ standing: Bool) {
+        condition.lock(); defer { condition.unlock() }
+        isStanding = standing
     }
 
     /// Whether the loop may run again: one written pause allows it once, and
     /// a cancel or a protocol violation never does.
-    func takePause() -> Bool {
+    func takePause() -> Pause? {
         condition.lock(); defer { condition.unlock() }
-        guard pauseWritten, !finished, !cancelled, !violation else { return false }
-        pauseWritten = false
-        return true
+        guard !finished, !cancelled, !violation else { return nil }
+        defer { pauseWritten = nil }
+        return pauseWritten
     }
 
     func abortProtocol() { endInput(protocolViolation: true) }

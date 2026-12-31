@@ -265,8 +265,9 @@ private func tunnelEvent(_ runner: TunnelRunnerFixture, includeDiagnostics: Bool
     }
 }
 
-private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
-    let command = TunnelRunnerCommand.stop
+private func stopTunnel(_ runner: TunnelRunnerFixture) throws { try send(.stop, to: runner) }
+
+private func send(_ command: consuming TunnelRunnerCommand, to runner: TunnelRunnerFixture) throws {
     let frame = try RunnerFrameCodec.encode(command)
     try RunnerFrameIO.writeFrame(frame, to: runner.helper, stream: .helperToTunnel)
 }
@@ -1014,6 +1015,33 @@ func tlsNegotiationStartsAReconnectOnlyForAnyConnect(engineProtocol: OpenConnect
     try runner.finish(); try gateway.finish()
 }
 
+/// The helper asks because nothing arrives any more: the gateway did not
+/// close anything. The tunnel makes a new connection with the cookie it has,
+/// and a stop still ends it.
+@Test func aReconnectAskedForByTheHelperMakesANewConnection() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.startGlobalProtect(reconnect: .answered)
+    runner.start(globalProtectTLSOnly: true)
+    try startTunnel(runner, gateway, engineProtocol: .globalProtect)
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    guard case .up = try tunnelEvent(runner) else { Issue.record("expected up"); return }
+    try send(.reconnect(deadline: .max), to: runner)
+    // The runner says that this reconnect is the one asked for.
+    #expect(try tunnelEvent(runner) == .requestedReconnect(deadline: .max))
+    #expect(try tunnelEvent(runner) == .reconnecting)
+    // Only now does the gateway leave the first connection and take another.
+    gateway.triggerReconnect()
+    try gateway.waitForReconnect()
+    guard case .metadata = try tunnelEvent(runner) else { Issue.record("expected metadata; \(runner.transitions())"); return }
+    #expect(runner.transitions().contains("pauseWrite=0"))
+    try stopTunnel(runner)
+    #expect(try tunnelEvent(runner) == .exited(.engineExited))
+    try runner.finish(); try gateway.finish()
+}
+
 /// Another server key at the rescue's connection gets no cookie, as in
 /// every reconnect.
 @Test func aSecondSilenceARefusedCookieOrAnotherKeyEndsTheRescue() throws {
@@ -1051,7 +1079,7 @@ func tlsNegotiationStartsAReconnectOnlyForAnyConnect(engineProtocol: OpenConnect
     gateway.triggerReconnect()
     #expect(try tunnelEvent(runner) == .reconnecting)
     Thread.sleep(forTimeInterval: 4)
-    #expect(runner.transitions().contains("watchdog.pauseWrite=0"))
+    #expect(runner.transitions().contains("pauseWrite=0"))
     let started = ContinuousClock.now
     try stopTunnel(runner)
     #expect(try tunnelEvent(runner) == .exited(.engineExited))
@@ -1123,8 +1151,9 @@ func tlsNegotiationStartsAReconnectOnlyForAnyConnect(engineProtocol: OpenConnect
 }
 
 /// A pause that a confirmed session still consumes: the reconnect it causes
-/// is reported and limited, although the library announces nothing.
-@Test func aPauseConsumedAfterTheConfirmationReportsAndLimitsTheReconnect() throws {
+/// is reported and limited, although the library announces nothing. One that
+/// the helper asked for is told apart first.
+@Test(arguments: [false, true]) func aPauseConsumedAfterTheConfirmationReportsAndLimitsTheReconnect(isRequested: Bool) throws {
     let runner = try TunnelRunnerFixture()
     defer { withExtendedLifetime(runner) {} }
     let control = try AuthControl(descriptor: runner.runner)
@@ -1138,8 +1167,9 @@ func tlsNegotiationStartsAReconnectOnlyForAnyConnect(engineProtocol: OpenConnect
     let expired = DispatchSemaphore(value: 0), rescued = DispatchSemaphore(value: 0)
     let watchdog = StallWatchdog(limit: .milliseconds(200), rescue: { _ in rescued.signal() }, interrupt: { expired.signal() }, abandon: {})
     context.watchdog = watchdog
-    context.resumeAfterPause()
+    context.resume(after: isRequested ? .requested(deadline: 17) : .stalled)
     #expect(context.reconnecting)
+    if isRequested { #expect(try tunnelEvent(runner) == .requestedReconnect(deadline: 17)) }
     #expect(try tunnelEvent(runner) == .reconnecting)
     #expect(expired.wait(timeout: .now() + 10) == .success && rescued.wait(timeout: .now()) == .timedOut)
     watchdog.finish()
@@ -1349,6 +1379,7 @@ func tlsNegotiationStartsAReconnectOnlyForAnyConnect(engineProtocol: OpenConnect
             expectMetadataFieldsExclude(value, markers: markers)
             up = true
             gateway.triggerReconnect()
+        case .requestedReconnect: Issue.record("nobody asked for a reconnect")
         case .reconnecting: #expect(up)
         case .metadata(let value):
             #expect(up)

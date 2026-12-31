@@ -99,10 +99,10 @@ enum TunnelSession {
         var result = openconnect_mainloop(vpn, reconnectTimeout, reconnectInterval)
         trace("tunnel.mainloop.return=\(result)")
         // The loop returns zero after a pause, with its connections closed,
-        // and then starts with a reconnect. Each pause the watchdog wrote
-        // allows that once.
-        while result == 0, context.failure == nil, !watchdog.expired, control.takePause() {
-            context.resumeAfterPause()
+        // and then starts with a reconnect. Each pause that the watchdog wrote
+        // or the helper asked for allows that once.
+        while result == 0, context.failure == nil, !watchdog.expired, let pause = control.takePause() {
+            context.resume(after: pause)
             result = openconnect_mainloop(vpn, reconnectTimeout, reconnectInterval)
             trace("tunnel.mainloop.return=\(result)")
         }
@@ -159,6 +159,7 @@ enum TunnelSession {
         guard !context.control.isCancelled else { return }
         do {
             let metadata = try context.metadata()
+            context.control.setStanding(true)
             try context.control.send(.up(metadata))
             context.applied = metadata
         } catch { context.fail(.invalidMetadata) }
@@ -174,6 +175,7 @@ enum TunnelSession {
                 return
             }
             try context.beginReconnect()
+            context.control.setStanding(true)
             try context.control.send(.metadata(metadata))
             context.applied = metadata
             context.reconnecting = false
@@ -249,9 +251,12 @@ final class TunnelLibraryContext {
     }
 
     /// The next loop starts with a reconnect that no message announces.
-    func resumeAfterPause() {
+    func resume(after pause: AuthControl.Pause) {
         watchdog?.armAfterRescue()
-        do { try beginReconnect() } catch { control.abortProtocol() }
+        do {
+            if case .requested(let deadline) = pause { try control.send(.requestedReconnect(deadline: deadline)) }
+            try beginReconnect()
+        } catch { control.abortProtocol() }
     }
 
     func metadata() throws -> EngineNetworkMetadata {
@@ -271,6 +276,7 @@ final class TunnelLibraryContext {
         }
         reconnectTimes.append(now)
         reconnecting = true
+        control.setStanding(false)
         try control.send(.reconnecting)
     }
 }

@@ -42,11 +42,23 @@ func engineOperationKeyListsAreExact() {
     ])
     #expect(PrivilegedIPCOperation.engineStatus.requestPayloadKeys == ["attemptID", "capability", "leaseID", "profileID"])
     #expect(PrivilegedIPCOperation.engineStop.requestPayloadKeys == ["attemptID", "capability", "leaseID", "profileID"])
+    #expect(PrivilegedIPCOperation.engineReconnect.requestPayloadKeys == ["attemptID", "capability", "leaseID", "profileID"])
+    #expect(PrivilegedIPCOperation.engineReconnect.successResultKeys == ["outcome"])
     #expect(PrivilegedIPCOperation.engineStart.successResultKeys == ["engineState"])
     #expect(PrivilegedIPCOperation.engineStop.successResultKeys == ["engineState"])
     #expect(PrivilegedIPCOperation.engineStatus.successResultKeys == [
         "diagnostics", "engineState", "exitReason", "interfaceName", "metadata",
     ])
+}
+
+@Test("engine.reconnect exists only in a route-slice session; every other operation is as its version says")
+func reconnectIsForRouteSliceSessions() {
+    let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion
+    for operation in PrivilegedIPCOperation.allCases {
+        #expect(operation.isAvailable(in: slice))
+        #expect(operation.isAvailable(in: 2) == (operation != .engineReconnect))
+        #expect(operation.isAvailable(in: 1) == (operation.introducedInProtocolVersion == 1))
+    }
 }
 
 @Test("only engine.start on a route-slice session has excludedRoutes")
@@ -72,7 +84,7 @@ func excludedRoutes() throws {
 @Test
 func eachOperationRecordsItsIntroducingVersion() {
     for operation in PrivilegedIPCOperation.allCases {
-        let expected: UInt16 = [.engineStart, .engineStatus, .engineStop].contains(operation) ? 2 : 1
+        let expected: UInt16 = [.engineStart, .engineStatus, .engineStop, .engineReconnect].contains(operation) ? 2 : 1
         #expect(operation.introducedInProtocolVersion == expected, "\(operation.rawValue)")
     }
     #expect(PrivilegedIPCOperation.allCases.allSatisfy {

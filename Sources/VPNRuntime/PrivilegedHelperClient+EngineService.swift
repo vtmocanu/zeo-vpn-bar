@@ -19,6 +19,11 @@ extension PrivilegedHelperClient: HelperEngineService {
         catch { return .failed(Self.engineFailure(error)) }
     }
 
+    public func engineReconnect(_ request: consuming EngineReconnectRequest) async -> EngineCallOutcome<EngineReconnectResult> {
+        do { return .success(try await reconnectEngine(request)) }
+        catch { return .failed(Self.engineFailure(error)) }
+    }
+
     private static func engineFailure(_ error: any Error) -> HelperFailure {
         guard let error = error as? PrivilegedHelperClientError else { return .unavailable }
         return switch error {

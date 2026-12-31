@@ -19,6 +19,12 @@ struct TunnelHealthTests {
             }
         }
 
+        /// Rounds that end with a request, and the reconnect that follows it.
+        mutating func rescued(after count: Int) {
+            rounds(count)
+            health.rescueRan()
+        }
+
         var acts: [TunnelHealth.Step] { steps.filter { $0 != .none } }
     }
 
@@ -55,6 +61,7 @@ struct TunnelHealthTests {
         #expect(rig.acts.isEmpty)
         rig.rounds(1)
         #expect(rig.steps.last == .reconnect)
+        rig.health.rescueRan()
         rig.rounds(5)
         #expect(rig.acts == [.reconnect])
         rig.rounds(1)
@@ -64,7 +71,7 @@ struct TunnelHealthTests {
     @Test("the pause of the reconnect itself starts the time again, but gives no second rescue")
     func pausedByReconnect() {
         var rig = Rig()
-        rig.rounds(7)
+        rig.rescued(after: 7)
         #expect(rig.acts == [.reconnect])
         rig.health.pause()
         rig.rounds(6)
@@ -76,10 +83,17 @@ struct TunnelHealthTests {
     @Test("a sign of life after the rescue makes the next freeze a new one", arguments: [true, false])
     func lifeAfterRescue(byAnswer: Bool) {
         var rig = Rig()
-        rig.rounds(7)
+        rig.rescued(after: 7)
         rig.rounds(1, answered: byAnswer, packetsEach: byAnswer ? 0 : 1)
         rig.rounds(6)
         #expect(rig.acts == [.reconnect, .reconnect])
+    }
+
+    @Test("a reconnect that never began is asked for again, and nothing ends")
+    func rescueThatNeverRan() {
+        var rig = Rig()
+        rig.rounds(7 + 6 * 5)
+        #expect(rig.acts == Array(repeating: .reconnect, count: 6) && !rig.health.isRescued)
     }
 
     @Test("a pause forgets the silence before it")
@@ -122,7 +136,7 @@ struct TunnelHealthTests {
         // The same before the end; the rescue stays used.
         rig.packets = 50
         rig.rounds(1, answered: true)
-        rig.rounds(6)
+        rig.rescued(after: 6)
         #expect(rig.acts == [.reconnect, .reconnect])
         rig.rounds(5)
         interrupt()

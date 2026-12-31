@@ -7,7 +7,7 @@ import VPNCore
 public enum EngineNetworkReportCodec {
     static let keys: Set<String> = [
         "dns", "dnsDomainsNotApplied", "dnsServersNotApplied", "failure", "installedRouteCount", "leftOutRoutes", "protectionRouteCount",
-        "retainedProtectionCount", "reusedHostRouteCount", "skipped", "skippedOverflow",
+        "requestedReconnects", "retainedProtectionCount", "reusedHostRouteCount", "skipped", "skippedOverflow",
     ]
 
     public static func payload(_ report: EngineNetworkReport) -> JSONValue {
@@ -22,6 +22,7 @@ public enum EngineNetworkReportCodec {
             "installedRouteCount": CodecScalars.numberToken(report.installedRouteCount),
             "leftOutRoutes": .array(report.leftOutRoutes.map { .string($0.rawValue) }),
             "protectionRouteCount": CodecScalars.numberToken(report.protectionRouteCount),
+            "requestedReconnects": CodecScalars.numberToken(report.requestedReconnects),
             "retainedProtectionCount": CodecScalars.numberToken(report.retainedProtectionCount),
             "reusedHostRouteCount": CodecScalars.numberToken(report.reusedHostRouteCount),
             "skipped": .array(report.skipped.map(skippedPayload)),
@@ -34,7 +35,7 @@ public enum EngineNetworkReportCodec {
               let installed = count(value, "installedRouteCount"), let protections = count(value, "protectionRouteCount"),
               let reused = count(value, "reusedHostRouteCount"), let retained = count(value, "retainedProtectionCount"),
               let overflow = overflow(value), let servers = count(value, "dnsServersNotApplied"),
-              let domains = count(value, "dnsDomainsNotApplied"),
+              let domains = count(value, "dnsDomainsNotApplied"), let reconnects = count(value, "requestedReconnects"),
               case .array(let rawSkipped)? = value.member("skipped"), rawSkipped.count <= EngineNetworkReport.maximumSkipped,
               case .array(let rawLeftOut)? = value.member("leftOutRoutes"), rawLeftOut.count <= NetworkPolicy.maximumExcludedRoutes,
               let failureValue = value.member("failure"), let dnsValue = value.member("dns")
@@ -73,7 +74,7 @@ public enum EngineNetworkReportCodec {
                                         retainedProtectionCount: retained, skipped: skipped, skippedOverflow: overflow,
                                         dnsServersNotApplied: servers, dnsDomainsNotApplied: domains, failure: failure, dns: dns,
                                         dnsPlan: dnsPlan, dnsSkippedDomains: dnsSkippedDomains, dnsDiagnosis: dnsDiagnosis, dnsHold: dnsHold,
-                                        leftOutRoutes: leftOut)
+                                        leftOutRoutes: leftOut, requestedReconnects: reconnects)
     }
 
     /// `owner` is present exactly for `ownedByOtherProfile`, as a canonical
@@ -97,7 +98,8 @@ public enum EngineNetworkReportCodec {
 
     /// `dns` is `{state, plan, skippedDomains, diagnosis, hold}`; `hold` is null
     /// or a reason; `plan` is null or
-    /// `{servers, matchDomainCount, skippedServers}`; `diagnosis` is null or
+    /// `{servers, matchDomainCount, firstMatchDomain, skippedServers}`, the
+    /// first domain null when unknown; `diagnosis` is null or
     /// `{failure, added, gradedPolls, evidenceMisses, ungradedPolls,
     /// lastPollReasons}`, where `lastPollReasons` is null before any graded
     /// poll and empty when the last one passed. Literals and domains must be
@@ -113,6 +115,7 @@ public enum EngineNetworkReportCodec {
                 .object([
                     "servers": .array(plan.servers.map { .string($0.rawValue) }),
                     "matchDomainCount": CodecScalars.numberToken(UInt16(plan.matchDomainCount)),
+                    "firstMatchDomain": plan.firstMatchDomain.map { .string($0.rawValue) } ?? .null,
                     "skippedServers": .array(plan.skippedServers.map {
                         .object(["server": .string($0.server.rawValue), "reason": .string($0.reason.rawValue)])
                     }),
@@ -200,12 +203,19 @@ public enum EngineNetworkReportCodec {
         switch planValue {
         case .null: return (state, nil, domains, diagnosis)
         default:
-            guard planValue.objectKeys == ["matchDomainCount", "servers", "skippedServers"],
+            guard planValue.objectKeys == ["firstMatchDomain", "matchDomainCount", "servers", "skippedServers"],
                   case .array(let rawServers)? = planValue.member("servers"), rawServers.count <= EngineNetworkMetadata.maximumDNSServers,
                   case .array(let rawSkipped)? = planValue.member("skippedServers"),
                   rawSkipped.count <= EngineNetworkMetadata.maximumDNSServers,
-                  let matchCount = count(planValue, "matchDomainCount")
+                  let matchCount = count(planValue, "matchDomainCount"), let firstValue = planValue.member("firstMatchDomain")
             else { return nil }
+            let first: DNSDomain?
+            switch firstValue {
+            case .null: first = nil
+            default:
+                guard let domain = canonicalDomain(firstValue) else { return nil }
+                first = domain
+            }
             var servers: [IPAddressLiteral] = []
             for raw in rawServers {
                 guard let server = canonicalLiteral(raw) else { return nil }
@@ -219,7 +229,7 @@ public enum EngineNetworkReportCodec {
                 else { return nil }
                 skipped.append(.init(server: server, reason: reason))
             }
-            guard let plan = try? EngineNetworkReport.DNSPlan(servers: servers, matchDomainCount: matchCount, skippedServers: skipped)
+            guard let plan = try? EngineNetworkReport.DNSPlan(servers: servers, matchDomainCount: matchCount, firstMatchDomain: first, skippedServers: skipped)
             else { return nil }
             return (state, plan, domains, diagnosis)
         }

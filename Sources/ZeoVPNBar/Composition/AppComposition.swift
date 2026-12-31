@@ -44,6 +44,8 @@ struct AppDependencies: Sendable {
     var loginItem: any LoginItemService = LoginItemNotIncluded()
     /// Injected graphs default to none, so no test opens a dialog.
     var systemActions: any SystemActions = NoSystemActions()
+    /// Whether the Mac has a network. Injected graphs default to yes.
+    var isOnline: @MainActor @Sendable () -> Bool = { true }
 }
 
 /// Builds the production dependency graph. Construction performs no I/O; the
@@ -53,6 +55,8 @@ enum AppComposition {
         var dependencies = make(profileStorePaths: .production)
         dependencies.notifications = { SystemNotificationDelivery() }
         dependencies.systemActions = LiveSystemActions()
+        let network = NetworkPresence()
+        dependencies.isOnline = { network.isPresent }
         #if ZEOVPN_LIVE_XPC
         dependencies.loginItem = SystemLoginItem()
         #endif
