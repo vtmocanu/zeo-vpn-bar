@@ -36,6 +36,8 @@ final class StallWatchdog: @unchecked Sendable {
     /// Runs the work when a limit is over; nil means on `queue`.
     typealias Timer = @Sendable (_ limit: DispatchTimeInterval, _ work: @escaping @Sendable () -> Void) -> Void
     private let timer: Timer?
+    /// The same for the grace; nil means on `escalation`.
+    private let graceTimer: Timer?
     private let interrupt: @Sendable () -> Void
     private let report: (@Sendable () -> Void)?
     private let reportLimit: DispatchTimeInterval
@@ -48,12 +50,14 @@ final class StallWatchdog: @unchecked Sendable {
     private var finished = false
 
     init(limit: DispatchTimeInterval, grace: DispatchTimeInterval = .seconds(5), rescue: Rescue? = nil, timer: Timer? = nil,
+         graceTimer: Timer? = nil,
          interrupt: @escaping @Sendable () -> Void, report: (@Sendable () -> Void)? = nil,
          reportLimit: DispatchTimeInterval = .seconds(1), abandon: @escaping @Sendable () -> Void) {
         self.limit = limit
         self.grace = grace
         self.rescue = rescue
         self.timer = timer
+        self.graceTimer = graceTimer
         self.interrupt = interrupt
         self.report = report
         self.reportLimit = reportLimit
@@ -125,7 +129,7 @@ final class StallWatchdog: @unchecked Sendable {
 
     private func expire() {
         // Held strongly: the process must still end if the session does not.
-        escalation.asyncAfter(deadline: .now() + grace) {
+        let end: @Sendable () -> Void = {
             // Under the lock to the end, see `finish`. So neither `report` nor
             // `abandon` may call this watchdog.
             self.lock.withLock {
@@ -137,6 +141,7 @@ final class StallWatchdog: @unchecked Sendable {
                 self.abandon()
             }
         }
+        if let graceTimer { graceTimer(grace, end) } else { escalation.asyncAfter(deadline: .now() + grace, execute: end) }
         interrupt()
     }
 }
@@ -147,11 +152,13 @@ final class TunnelEnding: @unchecked Sendable {
     private let lock = NSLock()
     private var noted: TunnelExitCode?
     private var isInLoop = false
+    private var isClaimed = false
 
-    /// The reason that the session found, for example a refused cookie.
+    /// The reason that the session found, for example a refused cookie. After
+    /// the claim it stays as it is.
     var failure: TunnelExitCode? {
         get { lock.withLock { noted } }
-        set { lock.withLock { noted = newValue } }
+        set { lock.withLock { if !isClaimed { noted = newValue } } }
     }
 
     /// Runs the library's loop. Only a reconnect inside it can stand for a
@@ -162,9 +169,18 @@ final class TunnelEnding: @unchecked Sendable {
         return body()
     }
 
-    /// What to say for a session that did not end by itself. A noted reason
+    /// Decides, once and for good, what to say for a session that did not end
+    /// by itself: what the session finds afterwards changes nothing. A noted reason
     /// always comes first: the app tries again after `gatewayUnreachable`, and
     /// it must not do so after a refusal. Nil when the library has returned
     /// and only the clean-up hangs: then nothing is known.
-    var abandonedReason: TunnelExitCode? { lock.withLock { noted ?? (isInLoop ? .gatewayUnreachable : nil) } }
+    func claimReason() -> TunnelExitCode? {
+        lock.withLock {
+            if !isClaimed {
+                isClaimed = true
+                if noted == nil, isInLoop { noted = .gatewayUnreachable }
+            }
+            return noted
+        }
+    }
 }

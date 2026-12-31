@@ -214,18 +214,19 @@ final class AuthControl: @unchecked Sendable {
         try tunnelFrames.withLock { try RunnerFrameIO.writeFrame(body, to: descriptor, stream: .tunnelToHelper) }
     }
 
-    /// The last frame of a session that did not end by itself, if it can go out
-    /// at once: not beside a frame that is being written, and without waiting
-    /// for a helper that does not read. The process ends right after it. The
+    /// Tries to send the last frame of a session that did not end by itself:
+    /// not beside a frame that is being written, and without waiting for a
+    /// helper that does not read. A part of a frame counts as none there. The
+    /// reason is asked for right before the write. The process ends after it. The
     /// thread that reads commands shares the socket and then sees no data
     /// instead of waiting; that is harmless, because the session can no longer
     /// get past the watchdog's `finish`.
-    func sendLast(_ reason: TunnelExitCode) {
+    func sendLast(_ claimReason: () -> TunnelExitCode?) {
         guard tunnelFrames.try() else { return trace("lastFrame.busy") }
         defer { tunnelFrames.unlock() }
         let flags = fcntl(descriptor, F_GETFL)
         guard flags >= 0, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0,
-              let body = try? RunnerFrameCodec.encode(TunnelRunnerEvent.exited(reason)) else { return }
+              let reason = claimReason(), let body = try? RunnerFrameCodec.encode(TunnelRunnerEvent.exited(reason)) else { return }
         do { try RunnerFrameIO.writeFrame(body, to: descriptor, stream: .tunnelToHelper) } catch { trace("lastFrame.failed") }
     }
 

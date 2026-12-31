@@ -172,16 +172,25 @@ private final class HeldTimers: @unchecked Sendable {
 /// The app tries again after `gatewayUnreachable` only, so a refusal that the
 /// session has noted must never turn into it.
 @Test func aNotedReasonComesBeforeAnUnreachableGateway() {
-    let ending = TunnelEnding()
-    #expect(ending.abandonedReason == nil)
-    #expect(ending.loop { ending.abandonedReason == .gatewayUnreachable ? 1 : 0 } == 1)
-    // The library returned, and only the clean-up hangs.
-    #expect(ending.abandonedReason == nil)
     for reason in TunnelExitCode.allCases {
-        ending.failure = reason
-        #expect(ending.abandonedReason == reason)
-        #expect(ending.loop { ending.abandonedReason == reason ? 1 : 0 } == 1)
+        let inside = TunnelEnding(), outside = TunnelEnding()
+        inside.failure = reason; outside.failure = reason
+        #expect(inside.loop { inside.claimReason() == reason ? 1 : 0 } == 1)
+        #expect(outside.claimReason() == reason)
     }
+}
+
+/// Without a noted reason only a library that is still in its loop counts as
+/// an unreachable gateway, not a clean-up that hangs after it. What was
+/// claimed stays, also when the session finds a reason later.
+@Test func theClaimedReasonIsFinal() {
+    let stuck = TunnelEnding(), cleaning = TunnelEnding()
+    #expect(stuck.loop { stuck.claimReason() == .gatewayUnreachable ? 1 : 0 } == 1)
+    #expect(cleaning.loop { 7 } == 7)
+    #expect(cleaning.claimReason() == nil)
+    stuck.failure = .sessionRejected; cleaning.failure = .sessionRejected
+    #expect(stuck.claimReason() == .gatewayUnreachable && stuck.failure == .gatewayUnreachable)
+    #expect(cleaning.claimReason() == nil)
 }
 
 @Test func theReasonIsReportedBeforeTheEnd() {
@@ -208,25 +217,30 @@ private final class HeldTimers: @unchecked Sendable {
 
 /// A session that ended writes its own last frame: no report, and no timer
 /// that could cut that frame off.
-@Test func aSessionThatEndedIsNeitherReportedNorEnded() {
+@Test func aSessionThatEndedIsNeitherReportedNorEnded() throws {
     let interrupted = DispatchSemaphore(value: 0), reported = DispatchSemaphore(value: 0), abandoned = DispatchSemaphore(value: 0)
-    let watchdog = StallWatchdog(limit: .milliseconds(50), grace: .seconds(1), interrupt: { interrupted.signal() },
+    let graces = HeldTimers()
+    let watchdog = StallWatchdog(limit: .milliseconds(50), graceTimer: { graces.hold($1) }, interrupt: { interrupted.signal() },
                                  report: { reported.signal() }, reportLimit: .milliseconds(50), abandon: { abandoned.signal() })
     watchdog.arm()
     #expect(interrupted.wait(timeout: .now() + 10) == .success)
+    try #require(graces.count == 1)
     watchdog.finish()
-    #expect(reported.wait(timeout: .now() + 2) == .timedOut)
-    #expect(abandoned.wait(timeout: .now()) == .timedOut)
+    graces.fire(0)
+    #expect(reported.wait(timeout: .now()) == .timedOut)
+    #expect(abandoned.wait(timeout: .now() + 0.5) == .timedOut)
 }
 
 /// While the end runs, a session that returns after all waits in `finish`.
 @Test func aSessionThatReturnsDuringTheEndWaits() {
-    let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0), finished = DispatchSemaphore(value: 0)
+    let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+    let arrived = DispatchSemaphore(value: 0), finished = DispatchSemaphore(value: 0)
     let watchdog = StallWatchdog(limit: .milliseconds(50), grace: .milliseconds(50), interrupt: {},
                                  report: { entered.signal(); release.wait() }, abandon: {})
     watchdog.arm()
     #expect(entered.wait(timeout: .now() + 10) == .success)
-    Thread { watchdog.finish(); finished.signal() }.start()
+    Thread { arrived.signal(); watchdog.finish(); finished.signal() }.start()
+    #expect(arrived.wait(timeout: .now() + 10) == .success)
     #expect(finished.wait(timeout: .now() + 0.5) == .timedOut)
     release.signal()
     #expect(finished.wait(timeout: .now() + 10) == .success)
@@ -243,14 +257,23 @@ private func bytesWaiting(_ descriptor: Int32) -> Int32 {
     return ioctl(descriptor, FIONREAD, &count) == 0 ? count : -1
 }
 
-@Test func theLastFrameGoesOutWholeOrNotAtAll() throws {
+@Test func theLastFrameNeitherMixesWithAnotherOneNorWaitsForIt() throws {
     let sockets = try runnerSockets()
     defer { close(sockets.runner); close(sockets.helper) }
+    var timeout = timeval(tv_sec: 10, tv_usec: 0)
+    try #require(setsockopt(sockets.helper, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0)
     let control = try AuthControl(descriptor: sockets.runner)
-    // Another frame is being written: nothing may come between its two parts.
-    control.tunnelFrames.withLock { control.sendLast(.gatewayUnreachable) }
+    let done = DispatchSemaphore(value: 0)
+    // Another frame is being written.
+    control.tunnelFrames.lock()
+    Thread { control.sendLast { .gatewayUnreachable }; done.signal() }.start()
+    let returned = done.wait(timeout: .now() + 10)
     #expect(bytesWaiting(sockets.helper) == 0)
-    control.sendLast(.sessionRejected)
+    control.tunnelFrames.unlock()
+    try #require(returned == .success)
+    control.sendLast { nil }
+    #expect(bytesWaiting(sockets.helper) == 0)
+    control.sendLast { .sessionRejected }
     var budget = RunnerStreamBudget()
     let frame = try RunnerFrameIO.readFrame(from: sockets.helper, stream: .tunnelToHelper, budget: &budget)
     #expect(try frame.withUnsafeBytes { try RunnerFrameCodec.decodeTunnelEvent($0) } == .exited(.sessionRejected))
@@ -270,7 +293,7 @@ private func bytesWaiting(_ descriptor: Int32) -> Int32 {
     try #require(errno == EAGAIN && fcntl(sockets.runner, F_SETFL, flags) == 0)
     let waiting = bytesWaiting(sockets.helper)
     let started = ContinuousClock.now
-    control.sendLast(.gatewayUnreachable)
+    control.sendLast { .gatewayUnreachable }
     // A write that waits would take its limit of 5 seconds.
     #expect(started.duration(to: .now) < .seconds(4))
     #expect(bytesWaiting(sockets.helper) == waiting)

@@ -28,8 +28,7 @@ enum TunnelSession {
         let watchdog = StallWatchdog(limit: stallLimit, rescue: { control.pause(if: $0) }, interrupt: { control.interrupt() },
                                      report: { [ending = context.ending] in
             // No look at the route here, as in a normal end: it could block.
-            guard !control.hasViolation, let reason = ending.abandonedReason else { return }
-            control.sendLast(reason)
+            control.sendLast { control.hasViolation ? nil : ending.claimReason() }
         }, abandon: { _exit(70) })
         let tlsOnly = start.engineProtocol == .globalProtect && globalProtectTLSOnly
         // Not for GlobalProtect with ESP: its periodic HIP check opens HTTPS
