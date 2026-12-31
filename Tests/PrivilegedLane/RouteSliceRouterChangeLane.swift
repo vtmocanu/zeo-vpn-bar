@@ -50,8 +50,10 @@ private final class LaneWayOut {
 /// First the way out moves to another router on the other interface, with no
 /// VPN coming or going: within 15 seconds the helper points the protection at
 /// it, in place. Every readable dump holds exactly one of the two routes.
-/// Then that interface loses its address, as when a network goes. What the
-/// kernel does with the routes is a measurement, and so is how long the
+/// Then that interface loses its address, as when a network goes, and the
+/// case takes its own route along if the kernel kept it; the Mac's default
+/// route, if it has one, is the way out meanwhile. What the kernel does with
+/// the routes is a measurement, and so is how long the
 /// address was routed into a tunnel. With a way out again, the protection
 /// must name it within 15 seconds, and both VPNs stay. At the end no
 /// protection is left.
@@ -125,6 +127,9 @@ func rootRouteSliceRouterChange(_ lane: RootRouteSliceMulti, cancellation: LaneC
 
         test.step = "network-left"
         guard zeovpn_lane_feth_remove_address(feths[0].unit, feths[0].index) == 0 else { throw test.end(.inconclusive, "address-not-removed") }
+        let isWayKept = try way.stands()
+        // The case's own route goes with its network, also when macOS kept it.
+        if isWayKept { try way.remove() }
         // Longer than one look of the helper.
         let left = ContinuousClock.now
         var captured: ContinuousClock.Instant?, longest = Duration.zero, sawProtectionGo = false
@@ -137,7 +142,7 @@ func rootRouteSliceRouterChange(_ lane: RootRouteSliceMulti, cancellation: LaneC
             } else { captured = nil }
             return false
         }
-        report(test.name, "measured", "kernel-\(sawProtectionGo ? "removed" : "kept")-the-protection-and-\(try way.stands() ? "kept" : "removed")-the-way-out"
+        report(test.name, "measured", "kernel-\(sawProtectionGo ? "removed" : "kept")-the-protection-and-\(isWayKept ? "kept" : "removed")-the-way-out"
                + "-longest-time-in-a-tunnel-\(longest.components.seconds * 1_000 + longest.components.attoseconds / 1_000_000_000_000_000)-ms"
                + "-of-\((ContinuousClock.now - left).components.seconds)-s")
 

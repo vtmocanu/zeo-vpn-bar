@@ -46,15 +46,19 @@ extension NetworkOwnership.Table {
             let covering = view.tunnelRoutes.filter { $0.route.prefix.contains(address) }
             guard !covering.isEmpty, let host = IPPrefix(rawValue: "\(address.rawValue)/\(address.bitWidth)") else { continue }
             let owners = gateways.filter { $0.gatewayAddress == address }.map(\.leaseID)
-            do {
-                guard let selected = try facts.routes.get(host, scope: nil), helperTunnels.contains(selected.interfaceIndex) else { continue }
-                // A VPN's own DNS server that the Mac asks too: its host
-                // route into the tunnel is meant.
-                if owners.isEmpty, selected.prefix == host, !view.protections.contains(where: { $0.record.destination == host.rawValue }) { continue }
-                // Read after the kernel's answer; unreadable counts as a way.
-                if let rows = try? facts.routes.routes(of: address.family),
-                   !rows.contains(where: { !$0.isScoped && $0.isUp && !helperTunnels.contains($0.interfaceIndex) && $0.prefix.contains(address) }) { continue }
-            } catch {}
+            // No answer proves nothing: a route of a tunnel covers it.
+            if let selected = try? facts.routes.get(host, scope: nil) {
+                guard helperTunnels.contains(selected.interfaceIndex) else { continue }
+                // A VPN's own DNS server that the Mac asks too: exactly the
+                // host route that the helper added for that server is meant.
+                if owners.isEmpty, selected.prefix == host, view.tunnelRoutes.contains(where: {
+                    $0.dnsServer && $0.route.prefix == host && $0.route.interfaceIndex == selected.interfaceIndex
+                }) { continue }
+            }
+            // Read after the kernel's answer. A route scoped to an interface
+            // is a way too, and unreadable counts as one.
+            if let rows = try? facts.routes.routes(of: address.family),
+               !rows.contains(where: { $0.isUp && !helperTunnels.contains($0.interfaceIndex) && $0.prefix.contains(address) }) { continue }
             if let first = before[address], first == observer {
                 ending.formUnion(covering.map(\.owner) + owners)
             }
@@ -68,7 +72,7 @@ extension NetworkOwnership.Table {
         var result = ProtectionFollow()
         /// Every protection that is needed stands, so an old one may go.
         var isComplete = true
-        guard !view.tunnelRoutes.isEmpty, let resolvers = facts.snapshot.systemResolvers() else { return result }
+        guard !view.tunnelRoutes.isEmpty || !view.protections.isEmpty, let resolvers = facts.snapshot.systemResolvers() else { return result }
         // Usually no VPN's route covers a server, and there is nothing to read.
         let targets = live.map(\.gatewayAddress) + resolvers
         guard !view.protections.isEmpty || targets.contains(where: { target in view.tunnelRoutes.contains { $0.route.prefix.contains(target) } }),
@@ -124,10 +128,11 @@ extension NetworkOwnership.Table {
             guard proceed(outcome, holder: holder, references: planned.references) else { return result }
             if outcome == .placed { adopt(shared: [], new: [planned]) }
         }
-        // Only what protected a resolver goes: a VPN's own server keeps its
-        // route until its release. An empty list is a network in between.
+        // What no tunnel route covers any more, as when a local network took
+        // the range, needs no protection; it comes back with that route. An
+        // empty list of resolvers is a network in between.
         let gateways = Set(live.map { "\($0.gatewayAddress.rawValue)/\($0.gatewayAddress.bitWidth)" })
-        for deletion in resolvers.isEmpty || !isComplete ? [] : plan.deletions where !gateways.contains(deletion.record.destination) {
+        for deletion in isComplete ? plan.deletions : [] where !resolvers.isEmpty || gateways.contains(deletion.record.destination) {
             guard let attempt = attempt(of: deletion.holder) else { continue }
             let holder = NetworkOwnership.Attempt(leaseID: deletion.holder, attemptID: attempt)
             let all = facts.ledger.protectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID)
@@ -158,17 +163,23 @@ extension NetworkOwnership {
         case unresolved
     }
 
-    /// `repoint` for a look that may come again: a refusal before the first
-    /// journal write left everything as it was, and a change that the kernel
-    /// refused, proven by the old row still standing, is taken back.
+    /// `repoint` for a look that may come again. The record goes back when
+    /// nothing of ours was written: no change was sent, because the old row
+    /// had gone or could not be read, or the kernel refused it. A refusal is
+    /// proven by the old row still standing or by an empty key, since a
+    /// change never creates a route.
     static func move(_ repoint: RouteSlicePlan.CrossLeasePlan.Repoint, holder: Attempt, facts: ReleaseFacts) -> Placement {
         guard let failure = self.repoint(repoint, holder: holder, ledger: facts.ledger, routes: facts.routes) else { return .placed }
         var left = facts.ledger.protectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID)
         if left.contains(repoint.current) { return .nothingWritten }
-        guard case .routeWrite = failure, let request = repoint.current.request,
-              let index = left.firstIndex(of: repoint.target.changing(from: repoint.current)),
-              let rows = try? facts.routes.routes(of: request.prefix.address.family),
-              ProtectionRouteMatcher.observe(request, in: rows) == .matching else { return .unresolved }
+        guard let index = left.firstIndex(of: repoint.target.changing(from: repoint.current)) else { return .unresolved }
+        switch failure {
+        case .replacedBeforeChange: break
+        case .routeWrite:
+            guard let request = repoint.current.request, let rows = try? facts.routes.routes(of: request.prefix.address.family),
+                  ProtectionRouteMatcher.observe(request, in: rows) != .foreign else { return .unresolved }
+        default: return .unresolved
+        }
         left[index] = repoint.current
         return facts.ledger.updateProtectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID, routes: left) ? .nothingWritten : .unresolved
     }
