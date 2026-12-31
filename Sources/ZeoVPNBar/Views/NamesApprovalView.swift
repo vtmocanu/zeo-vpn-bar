@@ -81,8 +81,9 @@ struct NamesApprovalView: View {
         ForEach(NamesApprovalText.new(review.new, hasEarlier: review.hasEarlier, isInUse: proposal.isInUse), id: \.self) { line in
             Text(verbatim: line).foregroundStyle(review.new.isEmpty ? Color.primary : StatusColor.warning)
         }
-        // A long list scrolls, so that the buttons stay on a small screen.
-        CappedHeight(maximum: 220) {
+        // A long list scrolls, so that the buttons stay on a small screen. It
+        // gets less room when more is said above and below it.
+        CappedHeight(maximum: review.new.isEmpty && review.ending.isEmpty ? 300 : 230) {
             ViewThatFits(in: .vertical) {
                 lists(proposal)
                 ScrollView { lists(proposal) }

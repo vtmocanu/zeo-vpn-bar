@@ -55,55 +55,38 @@ struct NamesApprovalWindowTests {
         return (NamesApprovalView(review: review), h.base)
     }
 
+    /// The view at the size it asks for, in a window that is never on the screen.
+    private static func laidOut(_ view: some View) -> (NSView, NSWindow) {
+        let host = NSHostingView(rootView: view), size = host.fittingSize
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.layoutIfNeeded()
+        host.layoutSubtreeIfNeeded()
+        return (host, window)
+    }
+
     private static func scrollView(in view: NSView) -> NSScrollView? {
         (view as? NSScrollView) ?? view.subviews.lazy.compactMap(scrollView).first
     }
 
-    /// The buttons that a person can reach, by title, where they are on the screen.
-    private static func buttons(in element: Any, depth: Int = 0) -> [String: NSRect] {
-        guard depth < 40, let item = element as? any NSAccessibilityProtocol else { return [:] }
-        var found: [String: NSRect] = [:]
-        if item.accessibilityRole() == .button {
-            let title = [item.accessibilityLabel(), item.accessibilityTitle()].compactMap { $0 }.first { !$0.isEmpty }
-            if let title { found[title] = item.accessibilityFrame() }
-        }
-        for child in item.accessibilityChildren() ?? [] { found.merge(buttons(in: child, depth: depth + 1)) { first, _ in first } }
-        return found
-    }
-
-    @Test("the buttons are below the list, inside the window, also when the list is at its end", arguments: [60, 64])
+    /// SwiftUI builds the buttons for accessibility only while something reads
+    /// the screen, so this looks at the room that is left for them.
+    @Test("the list ends above the buttons, also when it is at its end", arguments: [60, 64])
     func buttonsStay(count: Int) async throws {
         let (view, base) = try await Self.window(Self.names(count))
         defer { try? FileManager.default.removeItem(at: base) }
-        let host = NSHostingView(rootView: view)
-        host.frame = NSRect(origin: .zero, size: host.fittingSize)
-        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
+        let (host, window) = Self.laidOut(view)
         defer { window.close() }
-        host.layoutSubtreeIfNeeded()
         let list = try #require(Self.scrollView(in: host)), content = try #require(list.documentView)
-        // SwiftUI fills the list and its accessibility tree some turns later.
-        #expect(await eventually {
-            host.layoutSubtreeIfNeeded()
-            return content.frame.height > list.contentSize.height && Self.buttons(in: host).count >= 2
-        })
-        let listFrame = window.convertToScreen(list.convert(list.bounds, to: nil))
-        for atEnd in [false, true] {
-            if atEnd {
-                let end = content.isFlipped ? content.frame.height - list.contentSize.height : 0
-                list.contentView.scroll(to: NSPoint(x: 0, y: end))
-                list.reflectScrolledClipView(list.contentView)
-                host.layoutSubtreeIfNeeded()
-                #expect(content.visibleRect.contains(NSPoint(x: 1, y: content.isFlipped ? content.bounds.maxY - 1 : 1)))
-            }
-            let found = Self.buttons(in: host)
-            for title in ["Cancel", NamesApprovalText.approve] {
-                let frame = try #require(found[title], "\(title) is missing, found \(found.keys.sorted())")
-                #expect(frame.width > 20 && frame.height > 10 && window.frame.contains(frame), "\(title): \(frame)")
-                #expect(frame.maxY <= listFrame.minY, "\(title) must be below the list")
-            }
-        }
+        let before = list.convert(list.bounds, to: nil)
+        // The note, the buttons, two spaces and the padding are below it.
+        #expect(before.minY > 24 + 20 + 16 + 14 + 16 && before.maxY < window.frame.height)
+        let end = content.isFlipped ? content.frame.height - list.contentSize.height : 0
+        list.contentView.scroll(to: NSPoint(x: 0, y: end))
+        list.reflectScrolledClipView(list.contentView)
+        host.layoutSubtreeIfNeeded()
+        #expect(list.convert(list.bounds, to: nil) == before && host.fittingSize.height == window.frame.height)
     }
 
     @Test("a list that is too long scrolls, and the window grows no further")
@@ -112,20 +95,15 @@ struct NamesApprovalWindowTests {
         for count in [2, 60, 64] {
             let (view, base) = try await Self.window(Self.names(count))
             defer { try? FileManager.default.removeItem(at: base) }
-            let host = NSHostingView(rootView: view)
-            host.frame = NSRect(origin: .zero, size: host.fittingSize)
-            host.layoutSubtreeIfNeeded()
+            let (host, window) = Self.laidOut(view)
+            defer { window.close() }
             heights[count] = host.fittingSize.height
             let scroll = Self.scrollView(in: host)
             guard count > 2 else { #expect(scroll == nil); continue }
             let list = try #require(scroll)
             let content = try #require(list.documentView)
-            // SwiftUI fills the list some turns later.
-            #expect(await eventually {
-                host.layoutSubtreeIfNeeded()
-                return content.frame.height > list.contentSize.height + 200
-            }, "\(count) names")
-            #expect(list.frame.height > 180 && list.frame.height <= 220, "\(count) names")
+            #expect(content.frame.height > list.contentSize.height + 200, "\(count) names")
+            #expect(list.frame.height > 250 && list.frame.height <= 300, "\(count) names")
         }
         let short = try #require(heights[2]), long = try #require(heights[60])
         #expect(short < long && heights[64] == long && long <= 800, "\(heights)")
