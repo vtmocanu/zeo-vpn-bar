@@ -101,7 +101,9 @@ A restore keeps a copy of the damaged file. Once the normal window with your pro
 ## VPN connections
 
 In an unsigned build, OpenConnect profiles can be configured, but Connect is
-unavailable. In every build, OpenVPN reports that its engine is not installed.
+unavailable. OpenVPN reports that its engine is not installed, except in a test
+build that has it; for that build see
+[OpenVPN: if it does not work](openvpn.md#if-it-does-not-work).
 An incomplete OpenConnect profile needs its marked settings saved first.
 
 The status card on a failed profile's page gives the cause and a next step:

@@ -6,6 +6,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Added
 
+- In signed test builds made with `ZEOVPN_OPENVPN=1`: OpenVPN. Zeo imports an `.ovpn` file, says what it does not use, and is written to connect with a certificate, a password or a code. Only the VPN's own networks go through it. So far only the part that talks to the server has run, with certificates and a test server on the same Mac, and its last corrections have not. Passwords, codes and the app's own connection have not been tried, and no real VPN server has. See [OpenVPN](docs/openvpn.md).
 - GlobalProtect VPNs send their data through HTTPS only, without the faster ESP way, because a broken connection then reconnects more reliably. This can be slower; it was not measured. See [Configuration](docs/configuration.md).
 - The popover and a VPN's page say when the VPN has routes for 5% or more of all public IPv4 addresses. See [Usage](docs/usage.md).
 - Two switches in the Routes and DNS tab, so that a VPN uses only your own routes, or only your own names, and not what it reports. An earlier version of the app cannot read a profile with one of them off. See [Usage](docs/usage.md).
@@ -96,7 +97,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 ### Known limitations
 
-- OpenVPN profiles cannot connect: only the OpenConnect engine exists.
+- OpenVPN profiles connect only in a test build with the OpenVPN engine. All other builds have only the OpenConnect engine.
 - Default builds omit the live privileged helper, so no profile can connect in them. The explicit signed local build enables it; see [local verification](docs/live-helper-verification.md).
 - A VPN's names and DNS servers are used only after your approval.
 - Distribution signing and notarization are not done, and some acceptance checks of the live helper are still open; see [local verification](docs/live-helper-verification.md) and the PRD's ["M8 lane ledger"](prds/1-secure-application-foundation.md#m8-lane-ledger-2026-09-24).

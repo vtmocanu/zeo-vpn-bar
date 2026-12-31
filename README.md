@@ -1,6 +1,6 @@
 # Zeo VPN Bar
 
-A native macOS menu bar app for managing multiple concurrent VPN connections. OpenConnect works today; OpenVPN is planned. Zeo needs macOS 15 Sequoia or newer.
+A native macOS menu bar app for managing multiple concurrent VPN connections. OpenConnect works today. OpenVPN is in special test builds only; see [OpenVPN](docs/openvpn.md). Zeo needs macOS 15 Sequoia or newer.
 
 [![test](https://github.com/vtmocanu/zeo-vpn-bar/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/vtmocanu/zeo-vpn-bar/actions/workflows/test.yml)
 [![release](https://img.shields.io/github/v/release/vtmocanu/zeo-vpn-bar)](https://github.com/vtmocanu/zeo-vpn-bar/releases)
@@ -27,16 +27,17 @@ There is no ready download yet. You can build Zeo on your own Mac and sign it wi
 
 ## What works today
 
-There are two kinds of builds, both from this source:
+There are three kinds of builds, all from this source:
 
 | Build | What it can do |
 |---|---|
 | Unsigned (Quick Start below) | Look around: add and edit profiles, import a client certificate, define checks, and see example VPNs. **It cannot connect to a VPN.** |
 | [Signed with your own Apple account](docs/build-it-yourself.md) | Connects AnyConnect-compatible and GlobalProtect VPNs, also at the same time, and saves passwords in the Keychain if you ask for it. It installs the VPN's routes that pass its checks, and applies the VPN's DNS settings once you have [approved them](docs/approve-names.md). |
+| Signed, as a test build with OpenVPN | The same, and it is written to import `.ovpn` files and connect with them. **Not tried with a real VPN server.** See [OpenVPN](docs/openvpn.md). In every other build OpenVPN profiles cannot connect. |
 
 How far this has been tried: two OpenConnect tunnels at the same time, and one GlobalProtect password that was saved, used again after a restart of the app, and forgotten, all with builds signed with the project's own Apple account. Building with another Apple account, and installing an app with its own identifier, have not been tried. The records are in [local verification](docs/live-helper-verification.md).
 
-Also in the app: [automatic reconnect](docs/usage.md#automatic-reconnect), [checks](docs/usage.md#checks) that look up a name, open a connection or ask for a web page on a schedule, [notifications](docs/usage.md#settings-and-notifications), and the [`zeovpn` command line tool](docs/usage.md#command-line). OpenVPN has no engine yet; profiles for it can be created but not connected. "Everything through this VPN" is planned and cannot be switched on.
+Also in the app: [automatic reconnect](docs/usage.md#automatic-reconnect), [checks](docs/usage.md#checks) that look up a name, open a connection or ask for a web page on a schedule, [notifications](docs/usage.md#settings-and-notifications), and the [`zeovpn` command line tool](docs/usage.md#command-line). "Everything through this VPN" is planned and cannot be switched on.
 
 ## Quick Start
 
@@ -95,6 +96,7 @@ The Apple Development fixture and live daemon lanes have separate acceptance con
 - [Architecture](docs/architecture.md)
 - [Credential storage](docs/credentials.md)
 - [Usage](docs/usage.md)
+- [OpenVPN: import a file and connect](docs/openvpn.md)
 - [Troubleshooting](docs/troubleshooting.md)
 - [Replacing your own DNS setup](docs/replacing-other-dns.md)
 - [Signed verification](docs/signed-verification.md)
@@ -107,3 +109,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 ## License
 
 Zeo VPN Bar is available under the [MIT License](LICENSE).
+
+The app also contains code by others, under their own licenses: the libraries of the [OpenConnect engine](ThirdParty/LICENSES.md) and, in a build that has it, of the [OpenVPN engine](ThirdParty/openvpn/LICENSES.md). Both lists say where the source code is. The app has the same lists and texts in `Contents/Resources/ThirdPartyLicenses`.
+
+"OpenVPN" is a trademark of OpenVPN Inc. Zeo is not affiliated with OpenVPN Inc.
