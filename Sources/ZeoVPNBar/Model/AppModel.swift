@@ -398,6 +398,7 @@ final class AppModel {
             }
         )
         endEvents = { continuation.finish() }
+        checks?.vpnName = { [weak self] id in self?.profiles.first { $0.id == id }.map { DisplayText.sanitize($0.displayName) } }
         drain = Task { [weak self] in
             for await event in events {
                 guard let self else { return }

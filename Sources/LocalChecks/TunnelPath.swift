@@ -47,6 +47,11 @@ public enum CheckSkip: Hashable, Sendable {
     case noRoute
     /// An address it needs is in a local network that the VPN leaves out.
     case localNetwork
+    /// Other programs' traffic to an address it needs would not go through this
+    /// tunnel. The other VPN is named only when the way is surely its tunnel.
+    case routedElsewhere(ProfileID?)
+    /// The system did not say which way other programs' traffic would take.
+    case routeUnknown
     /// Not yet known to stay inside the tunnel.
     case ipv6
 }
@@ -100,6 +105,17 @@ final class TunnelStates: @unchecked Sendable {
     func path(for profile: ProfileID) -> TunnelPath? {
         if case .usable(let path) = self[profile] { return path }
         return nil
+    }
+
+    /// The only other VPN whose usable tunnel this interface is.
+    func owner(ofInterface index: UInt32, besides profile: ProfileID) -> ProfileID? {
+        let owners = queue.sync {
+            entries.filter { id, entry in
+                guard id != profile, case .usable(let path) = entry.state else { return false }
+                return path.interfaceIndex == index && path.isPresent
+            }
+        }
+        return owners.count == 1 ? owners.first?.key : nil
     }
 
     /// Does `use` if the period of `path` still lasts. The period cannot end
