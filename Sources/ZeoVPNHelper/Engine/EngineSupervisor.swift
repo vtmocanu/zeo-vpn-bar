@@ -280,8 +280,9 @@ final class EngineSupervisor: @unchecked Sendable {
             guard let ledger else { return .failure(.internalFailure) }
             guard let waiting = engine.dnsProposal else { return .success(.notWaiting) }
             guard waiting.digest == digest, waiting.uid == uid, waiting.counts(at: environment.now()) else { return .success(.changed) }
-            // Saved outside the engine's lock: it writes to the disk. A stop
-            // meanwhile changes nothing: the yes is to this exact subject.
+            // Saved outside the engine's lock: it writes to the disk. A stop or
+            // a reconnect meanwhile changes nothing: the yes is to exactly the
+            // servers and names the user saw, for a later connection.
             guard let approval = DNSApproval(uid: uid, profileID: profileID, decidedAt: environment.wallSeconds(), decision: .approved(waiting.subject))
             else { return .success(.notSaved) }
             let written = ledger.saveDNSApproval(approval)
@@ -958,11 +959,11 @@ final class EngineSupervisor: @unchecked Sendable {
                     // Up again inside the section, keeping the current report:
                     // serialized with every takeover's refresh, never writing
                     // an older report back over one.
-                    let deadline = environment.now().advanced(by: environment.networkApplyTimeout)
+                    let deadline = environment.now().advanced(by: environment.networkApplyTimeout), dnsChanged = !Self.sameDNSPolicy(previous, metadata)
                     // First, no range the user leaves out may be on the tunnel.
                     let up: Result<Bool, RouteSliceApplier.Failure>? = network.withSection(until: deadline, now: environment.now) { _ in
                         if let failure = leftOutFailure(engine, metadata: metadata) { return .failure(failure) }
-                        return .success(engine.markRoutedUp(metadata: metadata, sent: sent, report: nil))
+                        return .success(engine.markRoutedUp(metadata: metadata, sent: sent, report: nil, dnsChanged: dnsChanged))
                     }
                     switch up {
                     case .success(true)?: break
@@ -977,10 +978,8 @@ final class EngineSupervisor: @unchecked Sendable {
                         return
                     }
                     // The DNS the attempt was authorized for must still be what the gateway pushed.
-                    // What waits for the user names the old one too.
-                    if !Self.sameDNSPolicy(previous, metadata) { engine.recordDNSProposal(nil) }
                     dnsDriver(leaseID: engine.leaseID, attemptID: engine.attemptID)?.control
-                        .reconnected(dnsChanged: !Self.sameDNSPolicy(previous, metadata))
+                        .reconnected(dnsChanged: dnsChanged)
                     continue
                 }
                 #endif
@@ -1335,7 +1334,11 @@ final class EngineSupervisor: @unchecked Sendable {
         leftNames += skippedDomains.map { .init(domain: $0.domain, reason: wireDomainReason($0.reason)) }
         leftNames += unapprovedDomains.map { .init(domain: $0, reason: .notApproved) }
         var listed = Set(publishedDomains)
-        leftNames = Array(leftNames.filter { listed.insert($0.domain).inserted }.prefix(EngineNetworkReport.maximumDNSDomains))
+        leftNames.removeAll { !listed.insert($0.domain).inserted }
+        // One that waits for the user comes first, before the held ones: the
+        // app asks while it sees one, so a full list must not hide them all.
+        if let waiting = leftNames.firstIndex(where: { $0.reason == .notApproved }) { leftNames.insert(leftNames.remove(at: waiting), at: 0) }
+        leftNames = Array(leftNames.prefix(EngineNetworkReport.maximumDNSDomains))
         let shown = Array((all.filter(isLocal) + all.filter { !isLocal($0) }).prefix(EngineNetworkReport.maximumSkipped))
         return try? EngineNetworkReport(
             installedRouteCount: report.map { $0.installed.count + $0.dnsServerRoutes.count } ?? 0,

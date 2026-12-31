@@ -1854,7 +1854,7 @@ struct RouteSliceScopedDNSTests {
         }
     }
 
-    @Test("names another VPN has are listed first, also when the list is longer than the wire allows")
+    @Test("one name that waits is listed first, then those another VPN has, also when the list is longer than the wire allows")
     func heldNamesReported() throws {
         let metadata = try routedMetadata(split: ["corp.test", "printer.local"])
         func names(_ count: Int, _ label: String) -> [DNSDomain] { (0..<count).map { DNSDomain(rawValue: "\(label)\($0).test")! } }
@@ -1864,7 +1864,8 @@ struct RouteSliceScopedDNSTests {
         for (held, waiting) in [(1, 1), (64, 32)] {
             let report = try #require(EngineSupervisor.networkReport(applied, failure: nil, metadata: metadata, retained: 0,
                                                                      unapprovedDomains: names(waiting, "w"), heldDomains: names(held, "h")))
-            #expect(report.dnsSkippedDomains.prefix(held).allSatisfy { $0.reason == .heldByOtherVPN })
+            #expect(report.dnsSkippedDomains.first?.reason == .notApproved)
+            #expect(report.dnsSkippedDomains.dropFirst().prefix(held).allSatisfy { $0.reason == .heldByOtherVPN })
             #expect(report.dnsSkippedDomains.count == min(held + 1 + waiting, EngineNetworkReport.maximumDNSDomains))
         }
     }
@@ -2195,7 +2196,14 @@ struct RouteSliceDNSApprovalTests {
         let rig = try DNSFixture()
         let (lease, runner) = try await startSlice(rig.fixture, metadata: pushed)
         let digest = try #require(rig.status(lease)?.network?.dnsProposal)
+        // Nothing can be approved while the VPN reconnects; the same question is back when nothing changed.
         runner.push(.reconnecting)
+        #expect(await eventually { rig.status(lease)?.engineState == .reconnecting })
+        #expect(rig.status(lease)?.network?.dnsProposal == nil && approve(rig, lease, digest) == .notWaiting)
+        runner.push(.metadata(pushed))
+        #expect(await eventually { rig.status(lease)?.engineState == .up && rig.status(lease)?.network?.dnsProposal == digest })
+        runner.push(.reconnecting)
+        #expect(await eventually { rig.status(lease)?.engineState == .reconnecting })
         runner.push(.metadata(try routedMetadata(split: ["lab.test"])))
         #expect(await eventually { rig.status(lease)?.engineState == .up && rig.status(lease)?.network?.dnsProposal == nil })
         #expect(approve(rig, lease, digest) == .notWaiting)

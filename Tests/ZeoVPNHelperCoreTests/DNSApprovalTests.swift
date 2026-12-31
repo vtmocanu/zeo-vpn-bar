@@ -123,7 +123,7 @@ struct DNSApprovalStoreTests {
         #expect(opened.store.writeApproval(record) == .saved && chmod(opened.folder, 0o755) == 0)
         #expect(opened.store.readApproval(uid: 501, profileID: profile) == .refused(.wrongMode))
         #expect(opened.store.writeApproval(record) == .unchanged)
-        #expect(opened.store.takeBackApproval(uid: 501, profileID: profile, now: now) == .notSaved)
+        #expect(opened.store.takeBackApproval(uid: 501, profileID: profile, now: now, grant: .none) == .notSaved)
     }
 
     @Test("a leftover of a write that stopped halfway changes nothing")
@@ -146,26 +146,26 @@ struct DNSApprovalStoreTests {
         #expect(opened.store.writeApproval(record) == .saved)
         // Another user has room of their own.
         #expect(try opened.store.writeApproval(approval(uid: 502, subject())) == .saved)
-        // An old decision to take back makes room; a recent one and an approval do not.
-        let later = now + LeaseStore.takenBackKept, third = try #require(ProfileID(rawValue: "00000000-0000-4000-8000-0000000000c3"))
-        let retaken = try #require(DNSApproval(uid: 501, profileID: profile, decidedAt: now, decision: .takenBack))
-        #expect(opened.store.writeApproval(retaken) == .saved)
-        #expect(try opened.store.writeApproval(#require(DNSApproval(uid: 501, profileID: third, decidedAt: later, decision: .takenBack))) == .unchanged)
-        #expect(opened.read()?.decision == .takenBack)
-        #expect(try opened.store.writeApproval(#require(DNSApproval(uid: 501, profileID: third, decidedAt: later + 1, decision: .takenBack))) == .saved)
-        #expect(opened.read() == nil && opened.read(third) != nil)
+        // No decision to take back is dropped, and one that a grant names still fits.
+        let third = try #require(ProfileID(rawValue: "00000000-0000-4000-8000-0000000000c3"))
+        func retake(_ id: ProfileID, _ grant: LeaseStore.GrantConcern) -> LeaseStore.TakingBack { opened.store.takeBackApproval(uid: 501, profileID: id, now: now, grant: grant) }
+        #expect(retake(profile, .none) == .takenBack && retake(third, .unknown) == .notSaved && retake(third, .named) == .takenBack)
+        #expect(try opened.store.writeApproval(approval(subject(otherProfile))) == .unchanged)
+        #expect(opened.read()?.decision == .takenBack && opened.read(third)?.decision == .takenBack)
     }
 
-    @Test("taking back is always written down; only a profile with neither a record nor the administrator's folder has nothing", arguments: [false, true])
-    func takingBack(armed: Bool) throws {
+    @Test("taking back is written down for a profile with a decision or a grant, and only for those", arguments: [LeaseStore.GrantConcern.none, .named, .unknown])
+    func takingBack(grant: LeaseStore.GrantConcern) throws {
         let opened = try Opened()
-        func takeBack() -> LeaseStore.TakingBack { opened.store.takeBackApproval(uid: 501, profileID: profile, now: now) }
-        #expect(takeBack() == .absent && opened.mode(opened.folder) == nil)
-        if armed { opened.arm() } else { #expect(try opened.store.writeApproval(approval(subject())) == .saved) }
+        func takeBack() -> LeaseStore.TakingBack { opened.store.takeBackApproval(uid: 501, profileID: profile, now: now, grant: grant) }
+        if grant == .none {
+            #expect(takeBack() == .absent && opened.mode(opened.folder) == nil)
+            #expect(try opened.store.writeApproval(approval(subject())) == .saved)
+        }
         #expect(takeBack() == .takenBack && opened.read()?.decision == .takenBack)
         #expect(takeBack() == .takenBack)
         // The folder appears only later: the decision is still there.
-        if !armed { opened.arm() }
+        opened.arm()
         #expect(opened.read()?.decision == .takenBack)
         #expect(try opened.store.writeApproval(approval(subject())) == .saved && opened.read()?.decision == .approved(subject()))
     }
