@@ -96,13 +96,14 @@ public struct ServerKeyReport: Equatable, Sendable {
                   SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess
             else { return nil }
         }
-        // Its answer is false also when macOS could not evaluate at all, so
-        // only the result below counts.
-        _ = SecTrustEvaluateWithError(trust, nil)
+        // The answer is false also when macOS could not evaluate at all, and
+        // reading the result can evaluate again. Only if both agree does the
+        // check count.
+        let isTrusted = SecTrustEvaluateWithError(trust, nil)
         var result = SecTrustResultType.invalid
-        guard SecTrustGetTrustResult(trust, &result) == errSecSuccess, result != .invalid, result != .otherError
+        guard SecTrustGetTrustResult(trust, &result) == errSecSuccess, result != .invalid, result != .otherError,
+              isTrusted == (result == .proceed || result == .unspecified)
         else { return nil }
-        let isTrusted = result == .proceed || result == .unspecified
         let used = SecTrustCopyCertificateChain(trust) as? [SecCertificate]
         return Evaluation(isTrusted: isTrusted, end: used?.last.map { SecCertificateCopyData($0) as Data })
     }
