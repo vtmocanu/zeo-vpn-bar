@@ -180,7 +180,9 @@ final class LeaseStore {
     // MARK: Approvals of names in the app
 
     static let approvalDirectoryName = "dns-approvals"
-    /// For each user, far above the VPNs one has; a bound on what an app can fill.
+    /// For each user, far above the VPNs one approves in a lifetime; a bound
+    /// on what an app can fill. None is ever dropped: a decision to take back
+    /// has to stand when an administrator's grant comes back.
     static let maximumApprovals = 256
 
     /// One user's decision about one profile, under the same checks. Only a
@@ -205,7 +207,8 @@ final class LeaseStore {
         guard let data = try? approval.encoded(), data.count <= DNSApproval.maximumBytes, let directory = openApprovals() else { return .unchanged }
         defer { fileSystem.close(directory) }
         try? fileSystem.removeFile(in: directory, name: temporary)
-        guard let names = try? fileSystem.entries(in: directory), always || names.contains(name) || makeRoom(for: approval, among: names, in: directory),
+        guard let names = try? fileSystem.entries(in: directory), always || names.contains(name)
+                  || names.count(where: { $0.hasPrefix("approval-\(approval.uid)-") }) < Self.maximumApprovals,
               let fd = try? fileSystem.createFile(in: directory, name: temporary, mode: Self.fileMode) else { return .unchanged }
         do {
             defer { fileSystem.close(fd) }
@@ -217,24 +220,6 @@ final class LeaseStore {
             return .unchanged
         }
         return (try? fileSystem.synchronize(directory)) != nil ? .saved : .uncertain
-    }
-
-    /// Without an administrator's folder no grant can count for a profile, so
-    /// decisions to take back go when there is no room. With one they all stay.
-    private func makeRoom(for approval: DNSApproval, among names: [String], in directory: Int32) -> Bool {
-        let prefix = "approval-\(approval.uid)-", own = names.filter { $0.hasPrefix(prefix) }
-        guard own.count >= Self.maximumApprovals else { return true }
-        guard let pilot = try? fileSystem.status(in: rootFD, name: Self.pilotDirectoryName), pilot == nil else { return false }
-        var removed = 0
-        for name in own {
-            guard let profileID = ProfileID(rawValue: String(name.dropFirst(prefix.count).dropLast(".json".count))),
-                  name == DNSApproval.fileName(uid: approval.uid, profileID: profileID),
-                  case .bytes(let data) = readApproval(uid: approval.uid, profileID: profileID),
-                  let old = DNSApproval.parse(data, uid: approval.uid, profileID: profileID), old.decision == .takenBack,
-                  (try? fileSystem.removeFile(in: directory, name: name)) != nil else { continue }
-            removed += 1
-        }
-        return own.count - removed < Self.maximumApprovals
     }
 
     enum TakingBack: Equatable, Sendable { case takenBack, absent, notSaved }

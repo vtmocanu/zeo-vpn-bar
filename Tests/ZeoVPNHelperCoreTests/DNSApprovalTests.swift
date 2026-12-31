@@ -146,16 +146,12 @@ struct DNSApprovalStoreTests {
         #expect(opened.store.writeApproval(record) == .saved)
         // Another user has room of their own.
         #expect(try opened.store.writeApproval(approval(uid: 502, subject())) == .saved)
-        // Without the administrator's folder decisions to take back make room;
-        // with it they all stay, and one that a grant names still fits.
+        // No decision to take back is dropped, and one that a grant names still fits.
         let third = try #require(ProfileID(rawValue: "00000000-0000-4000-8000-0000000000c3"))
         func retake(_ id: ProfileID, _ grant: LeaseStore.GrantConcern) -> LeaseStore.TakingBack { opened.store.takeBackApproval(uid: 501, profileID: id, now: now, grant: grant) }
-        #expect(retake(profile, .none) == .takenBack)
-        opened.arm()
-        #expect(try opened.store.writeApproval(approval(subject(otherProfile))) == .unchanged && retake(third, .unknown) == .notSaved)
-        #expect(retake(third, .named) == .takenBack && opened.read()?.decision == .takenBack)
-        #expect(rmdir(opened.sandbox.root + "/dns-pilot") == 0)
-        #expect(try opened.store.writeApproval(approval(subject(otherProfile))) == .saved && opened.read() == nil && opened.read(third) == nil)
+        #expect(retake(profile, .none) == .takenBack && retake(third, .unknown) == .notSaved && retake(third, .named) == .takenBack)
+        #expect(try opened.store.writeApproval(approval(subject(otherProfile))) == .unchanged)
+        #expect(opened.read()?.decision == .takenBack && opened.read(third)?.decision == .takenBack)
     }
 
     @Test("taking back is written down for a profile with a decision or a grant, and only for those", arguments: [LeaseStore.GrantConcern.none, .named, .unknown])
