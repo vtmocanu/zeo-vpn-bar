@@ -83,7 +83,7 @@ struct OpenConnectRuntimeStack {
     let tunnelFrames: TunnelFrameCapture
     let identityFiles: LaneIdentityFileSystem
     let sentinels: LaneProfileSentinels
-    /// The route-slice helper's in-memory routing table.
+    /// The helper's in-memory routing table.
     var routes: IntegrationRouteTable?
 
     @MainActor
@@ -123,7 +123,7 @@ struct OpenConnectRuntimeStack {
                 processes: processes, channels: CapturingTunnelChannels(capture: tunnelFrames), scheduler: ThreadEngineScheduler()
             )
             environment.networkServices = IntegrationNetworkServices()
-            // A route-slice helper proves its gateway's route and applies
+            // The helper proves its gateway's route and applies
             // pushed routes before it reports up.
             let presence = IntegrationInterfacePresence(interfaces: interfaces)
             let routes = IntegrationRouteTable(isOpen: { presence.isOpen(index: $0) })

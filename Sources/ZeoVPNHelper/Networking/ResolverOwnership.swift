@@ -2,7 +2,7 @@ import Foundation
 
 /// Route slice: the ownership and recovery contract for one helper
 /// resolver key. Startup recovery uses it on journal v6 records with the
-/// system store (M3 D2a); publication stays held in every route-slice build.
+/// system store (M3 D2a).
 ///
 /// The contract:
 /// - A record (key, value digest, phase) is committed before every store

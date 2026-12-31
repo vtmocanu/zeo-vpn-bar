@@ -92,7 +92,7 @@ struct RouteSliceTeardownTests {
         #expect(coordinator.currentHealth().mode == .quiescing)
     }
 
-    @Test("a sweep that leaves survivors keeps the record and its routes in route-slice builds")
+    @Test("a sweep that leaves survivors keeps the record and its routes")
     func startupHoldsUnsweptIdentity() throws {
         let harness = EngineHarness()
         let request = try #require(protectionRoute().request)

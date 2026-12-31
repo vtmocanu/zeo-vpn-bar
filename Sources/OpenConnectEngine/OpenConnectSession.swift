@@ -180,8 +180,7 @@ actor OpenConnectSession: EngineSession {
                         let passphrase = try Self.copyCredential(credentials, slot: OpenConnectAdapter.certificatePassphrase, maximum: 1_024)
                         identity = try EngineClientIdentity(passphrase: passphrase, pkcs12: pkcs12)
                     } else { identity = nil }
-                    // Only a route-slice helper applies routes and DNS, so
-                    // only it is told what the user changed about them.
+                    // What the user changed about routes and DNS.
                     let excludedRoutes = profile.networkPolicyExtension?.excludedRoutes ?? []
                     let includedRoutes = profile.networkPolicyExtension?.includedRoutes ?? []
                     let extraDomains = profile.networkPolicyExtension?.extraDomains ?? []

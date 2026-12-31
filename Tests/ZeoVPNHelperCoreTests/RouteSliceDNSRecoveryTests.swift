@@ -263,7 +263,7 @@ struct RouteSliceUnrecordedKeyTests {
         #expect(defaults.engineSupervisor.unrecordedResolverKeys == .unavailable)
     }
 
-    @Test("production wires the system store session and guard table in route-slice builds")
+    @Test("production wires the system store session and guard table")
     func productionWiring() {
         let environment = EngineEnvironment.production(runnerSource: "/nonexistent")
         #expect(environment.guardTable is SystemResolverGuardTable)

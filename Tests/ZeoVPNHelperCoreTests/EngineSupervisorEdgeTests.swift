@@ -231,7 +231,7 @@ struct EngineLaunchAndSweepEdgeTests {
         fixture.harness.processes.listingFailure = true
         _ = fixture.stop(lease, profileA, attempt(1))
         #expect(await eventually { fixture.state(lease, profileA, attempt(1)) == .exited })
-        // Route-slice builds keep the unproven engine record instead.
+        // The unproven engine record is kept.
         #expect(try journalSnapshot(fixture.sandbox).leases.first?.engine?.engineUID == 34_000)
         #expect(fixture.coordinator.currentHealth().mode == .quiescing)
     }

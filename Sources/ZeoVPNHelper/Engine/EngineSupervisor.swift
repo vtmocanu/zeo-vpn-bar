@@ -439,8 +439,8 @@ final class EngineSupervisor: @unchecked Sendable {
     }
 
     /// Recovery phase 1 for one journaled engine: signal, sweep, remove the
-    /// identity file and prove the engine released (in route-slice builds,
-    /// its interface absent). No protection route is touched.
+    /// identity file and prove the engine released (its
+    /// interface absent). No protection route is touched.
     private func quiesceJournaled(leaseID: LeaseID, record: LeaseJournalSnapshot.Engine,
                                   ledger: any EngineLeaseLedger) -> (released: Bool, swept: Bool) {
         // Pending from the start: a record kept by any later failure, the
@@ -494,12 +494,12 @@ final class EngineSupervisor: @unchecked Sendable {
     /// journaled engine from before this start remains: here when every
     /// record was cleared, otherwise when the last one is.
     ///
-    /// Route-slice builds recover in two phases: every journaled engine is
+    /// Recovery has two phases: every journaled engine is
     /// quiesced and its interface proven absent before any protection route
     /// is deleted. Tunnel routes are not journaled, so while any interface
     /// survives the helper cannot tell what it still covers: every record
     /// holding protections is kept, cleanup pending; records holding none
-    /// are cleared. Other builds tear each engine down in turn.
+    /// are cleared.
     func recoverAtStartup(journaled: [(leaseID: LeaseID, record: LeaseJournalSnapshot.Engine)]) {
         guard let ledger else { return }
         lock.withLock { previousHelperEngines = Set(journaled.map(\.leaseID)) }
@@ -1631,7 +1631,7 @@ final class EngineSupervisor: @unchecked Sendable {
     }
 
     /// Whether an engine's record may be cleared: its protection routes are
-    /// removed by the guarded cleanup, and in route-slice builds only once
+    /// removed by the guarded cleanup, and only once
     /// the helper's child is reaped, the UID sweep found no survivors and
     /// the interface is proven absent.
     /// Otherwise the record is kept (with whatever routes remain committed)
@@ -1648,14 +1648,13 @@ final class EngineSupervisor: @unchecked Sendable {
         return releaseProtections(leaseID: leaseID, attemptID: attemptID, ledger: ledger)
     }
 
-    /// Route-slice builds: the child reaped, the UID swept and the interface
+    /// The child reaped, the UID swept and the interface
     /// proven absent, polled here, before the network section is entered.
     private func released(unit: Int, reaped: Bool, swept: Bool) -> Bool {
         return reaped && swept && interfaceAbsent(unit: unit)
     }
 
-    /// Records or withdraws phase-1 evidence for one attempt. Only route-slice
-    /// builds use it, so other builds keep nothing.
+    /// Records or withdraws phase-1 evidence for one attempt.
     private func recordQuiesced(leaseID: LeaseID, attemptID: AttemptID, proven: Bool) {
         let attempt = NetworkOwnership.Attempt(leaseID: leaseID, attemptID: attemptID)
         _ = lock.withLock { proven ? quiesced.insert(attempt).inserted : quiesced.remove(attempt) != nil }

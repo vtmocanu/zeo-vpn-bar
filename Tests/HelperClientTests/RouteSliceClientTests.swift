@@ -84,7 +84,7 @@ struct RouteSliceClientTests {
         await #expect(throws: PrivilegedHelperClientError.malformedResponse) { try await client.engineStatus(statusRequest()) }
     }
 
-    @Test("a route-slice app never falls back: against a v2 helper it sends no engine.start")
+    @Test("the app never falls back: against a v2 helper it sends no engine.start")
     func noFallbackStart() async throws {
         let transport = AnsweringTransport(selected: 2)
         let client = try PrivilegedHelperClient(transport: transport)

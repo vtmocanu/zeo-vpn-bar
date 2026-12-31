@@ -223,7 +223,7 @@ struct RouteSliceProtectionCleanupTests {
         let intent = EngineIntent(leaseID: lease.leaseID, attemptID: attempt(1), interfaceUnit: 256, uid: 34_000, gid: 34_000)
         #expect(fixture.coordinator.reserveEngine(intent) == .reserved)
         #expect(!fixture.coordinator.updateProtectionRoutes(leaseID: lease.leaseID, attemptID: attempt(2), routes: [route()]))
-        // An invalid list is refused without changing state, in every build.
+        // An invalid list is refused without changing state.
         #expect(!fixture.coordinator.updateProtectionRoutes(leaseID: lease.leaseID, attemptID: attempt(1), routes: [route(), route()]))
         #expect(!fixture.coordinator.updateProtectionRoutes(leaseID: lease.leaseID, attemptID: attempt(1), routes: [route("203.0.113.0/24")]))
         #expect(fixture.coordinator.updateProtectionRoutes(leaseID: lease.leaseID, attemptID: attempt(1), routes: [route()]))
