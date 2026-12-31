@@ -136,6 +136,16 @@ struct FailureCopy: Equatable, Sendable {
             self.init("The server is too old for a safe connection.", "Ask your VPN administrator to update the server.")
         case .serverCompression:
             self.init("The server demands compression that this profile does not allow.", "Ask your VPN administrator for a new file.")
+        case .handshakeFailed:
+            self.init(
+                "The server answered, but no connection came about.",
+                "Try again. If it happens again, ask your VPN administrator."
+            )
+        case .serverEnded:
+            self.init(
+                "The server ended the connection.",
+                "Try again. If it happens again, ask your VPN administrator."
+            )
         case .networkApplyFailed:
             // Also when a route went missing or could not be checked later.
             self.init("The VPN stopped because its network setup failed, changed, or could no longer be verified.", Self.tryAgain)

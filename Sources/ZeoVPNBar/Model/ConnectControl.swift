@@ -239,6 +239,8 @@ enum RuntimeText {
         case .noCommonCipher: return "the server and this profile have no common encryption"
         case .serverTooOld: return "the server is too old"
         case .serverCompression: return "the server demands compression that this profile does not allow"
+        case .handshakeFailed: return "the server answered, but no connection came about"
+        case .serverEnded: return "the server ended the connection"
         case .networkApplyFailed: return "the route plan failed"
         case .routeSliceBusy: return "Disconnect incompatible connections or let helper recovery finish, then try again."
         }

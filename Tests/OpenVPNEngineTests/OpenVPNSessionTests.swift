@@ -579,6 +579,9 @@ struct OpenVPNSessionTests {
         (.gatewayUnreachable, .noAnswer, .serverNotAnswering), (.gatewayUnreachable, .unreachable, .gatewayUnreachable),
         (.sessionRejected, .clientCertificate, .clientCertificate), (.engineExited, .noCommonCipher, .noCommonCipher),
         (.engineExited, .serverTooOld, .serverTooOld), (.engineExited, .serverCompression, .serverCompression),
+        (.engineExited, .handshake, .handshakeFailed), (.engineExited, .endedByServer, .serverEnded),
+        (.engineExited, .invalidConfiguration, .importUnusable), (.engineExited, .other, .engineExited),
+        (.helperStopped, .endedByServer, .helperStopped), (.engineCrashed, .handshake, .engineCrashed),
         // A note never changes the helper's reason into another one.
         (.helperStopped, .noCommonCipher, .helperStopped), (.engineCrashed, .noAnswer, .engineCrashed),
     ] as [(EngineExitReason, OpenVPNNote, EngineFailureReason)])
@@ -587,6 +590,23 @@ struct OpenVPNSessionTests {
         let status = try EngineStatusResult(
             engineState: .exited, interfaceName: nil, metadata: nil, exitReason: exit, diagnostics: [line])
         #expect(OpenVPNSession.reason(status) == expected)
+    }
+
+    /// The server may end the connection while the user does.
+    @Test func aStopByTheUserIsNotCalledAnEndByTheServer() async throws {
+        let world = try await World()
+        async let started: Void = world.start()
+        #expect(await eventually { world.helper.starts.count == 1 })
+        _ = try OpenVPNChannel.receiveStart(from: world.greet(), until: .now + .seconds(20))
+        await started
+        world.helper.say(TestHelper.status(.up, metadata: try metadata()))
+        #expect(await eventually { world.heard.kinds.count == 3 })
+        async let stopped: Void = world.session.stop()
+        #expect(await eventually { world.helper.stops == 1 })
+        world.helper.say(TestHelper.status(.exited, reason: .engineExited, note: .endedByServer, cleanupComplete: true))
+        await stopped
+        await world.finish()
+        #expect(world.heard.kinds.count == 3)
     }
 
     /// Everything that was asked for reaches the runner, and nothing of it the
