@@ -33,6 +33,17 @@ struct NewerProfileUITests {
         #expect(h.model.popoverRows.map(\.name) == ["Profile A"])
     }
 
+    @Test("it can be deleted, which leaves the other newer one as it was")
+    func delete() async throws {
+        let other = Self.json(id: "33333333-3333-4333-8333-333333333333", name: "Profile C", policy: #"{"payload":{"later":1.0},"schemaVersion":99}"#)
+        let h = try await harness([Self.newer, other])
+        await h.model.deleteProfile(try #require(ProfileID(rawValue: Self.newerID)))
+        #expect(h.model.newerProfiles.map(\.displayName) == ["Profile C"])
+        #expect(h.model.pendingDeletions.isEmpty)
+        #expect(h.model.notice == .profileDeleted(name: "Profile B"))
+        #expect(try Data(contentsOf: h.paths.profilesFile) == Data(#"{"profiles":[\#(other)],"schemaVersion":1}"#.utf8))
+    }
+
     @Test("alone it keeps the normal window, so that nobody thinks the VPN is gone")
     func alone() async throws {
         let h = try await harness([Self.newer])

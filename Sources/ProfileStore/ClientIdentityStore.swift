@@ -205,7 +205,8 @@ extension ProfileStore {
     /// removed, in directory order.
     ///
     /// Removes nothing while the catalog has a profile of a newer version: which
-    /// files that one uses is not known here.
+    /// files that one uses is not known here. The same when the file no longer
+    /// holds this catalog, because another copy of the app wrote it.
     ///
     /// Runs only with a loaded, ready catalog and a readable manifest: in
     /// recovery the catalog is empty, so every file would look unreferenced.
@@ -220,7 +221,7 @@ extension ProfileStore {
         try requireReady()
         try requireManifestReady()
         try syncProfiles()
-        guard catalog.newer.isEmpty else { return [] }
+        guard catalog.newer.isEmpty, (try? fileMatchesCatalog()) == true else { return [] }
 
         let fd = paths.identitiesDirectory.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else {

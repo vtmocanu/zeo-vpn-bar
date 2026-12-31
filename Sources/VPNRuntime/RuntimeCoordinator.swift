@@ -390,7 +390,11 @@ public actor RuntimeCoordinator {
         try await requireManifestReady()
         let existing = try await cleanupEntry(for: id)
         if existing == nil {
-            _ = try await liveProfile(id)
+            // Also one that only a newer version can use: it can be deleted,
+            // though nothing else here can be done with it.
+            do {
+                guard try await profileStore.existingProfileIDs().contains(id) else { throw RuntimeError.profileNotFound }
+            } catch { throw Self.mapStore(error) }
         }
 
         let runtime = runtime(for: id)

@@ -1,0 +1,65 @@
+import CredentialStore
+import CredentialStoreTestSupport
+import Foundation
+import os
+import ProfileStore
+import Testing
+import VPNCore
+import VPNRuntime
+
+@Suite("Runtime: deletion of a profile that needs a newer version", .timeLimit(.minutes(1)))
+struct NewerProfileDeletionTests {
+    private static func json(_ id: ProfileID, name: String, identity: ClientIdentityID) -> String {
+        #"{"backend":"openConnect","backendExtension":null,"displayName":"\#(name)","#
+            + #""endpoints":[{"host":"vpn.example.com","port":443}],"id":"\#(id.rawValue)","#
+            + #""networkPolicyExtension":{"payload":{"later":"\#(identity.rawValue)"},"schemaVersion":99}}"#
+    }
+
+    private static func root(_ profiles: [String]) -> Data {
+        Data(#"{"profiles":[\#(profiles.joined(separator: ","))],"schemaVersion":1}"#.utf8)
+    }
+
+    @Test("one of two goes with its sign-in and approval; the other keeps its record, sign-in, approval and certificate")
+    func oneOfTwo() async throws {
+        let paths = ProfileStorePaths(baseDirectory: RuntimeFixtures.makeBase())
+        let directory = paths.profilesFile.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let (certificateA, certificateB) = (ClientIdentityID(), ClientIdentityID())
+        let a = Self.json(RuntimeFixtures.idA, name: RuntimeFixtures.nameA, identity: certificateA)
+        let b = Self.json(RuntimeFixtures.idB, name: RuntimeFixtures.nameB, identity: certificateB)
+        try Self.root([a, b]).write(to: paths.profilesFile)
+        try FileManager.default.createDirectory(at: paths.identityFile(certificateA).deletingLastPathComponent(), withIntermediateDirectories: true)
+        for certificate in [certificateA, certificateB] { try Data([1]).write(to: paths.identityFile(certificate)) }
+
+        let backend = InMemoryCredentialBackend()
+        let credentials = CredentialStore(backend: backend)
+        let slot = try CredentialSlotDescriptor(id: login, kind: .password, persistencePolicy: .allowed, label: "Secret")
+        for (id, name) in [(RuntimeFixtures.idA, RuntimeFixtures.nameA), (RuntimeFixtures.idB, RuntimeFixtures.nameB)] {
+            try await credentials.save(profileID: id, descriptor: slot, binding: CredentialBinding(profile: RuntimeFixtures.profile(id, name: name)),
+                                       secret: SecretBytes(copying: RuntimeFixtures.secretA))
+        }
+
+        let store = ProfileStore(paths: paths)
+        try await store.load()
+        let takenBack = OSAllocatedUnfairLock<[ProfileID]>(initialState: [])
+        let coordinator = RuntimeCoordinator(
+            profileStore: store, credentialStore: credentials, helper: ScriptedHelperLeaseService(),
+            takeBackApproval: { id in
+                takenBack.withLock { $0.append(id) }
+                return true
+            })
+        try await coordinator.deleteProfile(id: RuntimeFixtures.idA)
+
+        #expect(try Data(contentsOf: paths.profilesFile) == Self.root([b]))
+        #expect(try await store.cleanupEntries().isEmpty)
+        #expect(backend.storedAccounts == ["\(RuntimeFixtures.idB.rawValue):\(login.rawValue)"])
+        #expect(takenBack.withLock { $0 } == [RuntimeFixtures.idA])
+        #expect(FileManager.default.fileExists(atPath: paths.identityFile(certificateB).path))
+
+        // With the last one gone, nothing keeps the files of either any more.
+        try await coordinator.deleteProfile(id: RuntimeFixtures.idB)
+        #expect(!FileManager.default.fileExists(atPath: paths.identityFile(certificateA).path))
+        #expect(!FileManager.default.fileExists(atPath: paths.identityFile(certificateB).path))
+        await #expect(throws: RuntimeError.profileNotFound) { try await coordinator.deleteProfile(id: RuntimeFixtures.idB) }
+    }
+}

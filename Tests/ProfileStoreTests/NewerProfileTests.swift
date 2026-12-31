@@ -150,7 +150,7 @@ struct NewerProfileTests {
 
     @Test("every part that can say that it is newer is understood as such", arguments: [
         profileObjectJSON(id: Fixtures.idB, backendExtension: #"{"payload":{},"schemaVersion":2}"#),
-        profileObjectJSON(id: Fixtures.idB, networkPolicyExtension: #"{"payload":[1],"schemaVersion":5000000}"#),
+        profileObjectJSON(id: Fixtures.idB, networkPolicyExtension: #"{"payload":{},"schemaVersion":5000000}"#),
         profileObjectJSON(id: Fixtures.idB, backend: "later"),
         profileObjectJSON(id: Fixtures.idB, backend: "later", backendExtension: #"{"payload":{"a":1},"schemaVersion":1}"#),
         profileObjectJSON(id: Fixtures.idB, backend: "openVPN", backendExtension: #"{"payload":{},"schemaVersion":1}"#),
@@ -170,6 +170,8 @@ struct NewerProfileTests {
         newerJSON(policy: #"{"payload":{},"schemaVersion":"99"}"#),
         newerJSON(policy: #"{"payload":{},"schemaVersion":99,"extra":1}"#),
         newerJSON(policy: #"{"schemaVersion":99}"#),
+        newerJSON(policy: #"{"payload":null,"schemaVersion":99}"#),
+        newerJSON(policy: #"{"payload":[1],"schemaVersion":99}"#),
         profileObjectJSON(id: Fixtures.idB, backend: "later", backendExtension: #"{"payload":{},"schemaVersion":0}"#),
         profileObjectJSON(id: Fixtures.idB, backend: "later", backendExtension: "[]"),
         profileObjectJSON(id: Fixtures.idB, backend: ""),
@@ -190,7 +192,7 @@ struct NewerProfileTests {
         #expect(decode(json, profileObjectJSON(id: Fixtures.idA)).failureReason != nil)
     }
 
-    @Test("adding, changing, renaming and deleting others leaves it unchanged, to the byte and in its place")
+    @Test("adding, changing, renaming and deleting others leaves every value of it unchanged, and its place")
     func editsOfOthers() async throws {
         let kept = try Kept()
         let store = try await kept.open()
@@ -243,6 +245,34 @@ struct NewerProfileTests {
         #expect(try kept.files.readProfiles() == before)
     }
 
+    @Test("a known and a newer profile with one certificate fail the file, in either order")
+    func sharedCertificate() {
+        let identity = ClientIdentityID()
+        let known = profileObjectJSON(id: Fixtures.idA, backendExtension: openConnectJSON(identity: identity))
+        let newer = newerJSON(policy: #"{"payload":{"file":"\#(identity.rawValue)"},"schemaVersion":99}"#)
+        #expect(decode(known, newer).failureReason == .validationFailed(.duplicateClientIdentity))
+        #expect(decode(newer, known).failureReason == .validationFailed(.duplicateClientIdentity))
+    }
+
+    @Test("one that another copy of the app wrote after the file was read is not overwritten, and no certificate file is removed")
+    func writtenMeanwhile() async throws {
+        let kept = try Kept()
+        let known = profileObjectJSON(id: Fixtures.idA, displayName: "Profile A")
+        try kept.files.writeProfiles(rootJSON(profiles: [known]))
+        let identity = try kept.addIdentityFile()
+        let store = try await kept.reopen()
+        try kept.files.writeProfiles(rootJSON(profiles: [known, newerJSON()]))
+        let before = try kept.files.readProfiles()
+
+        #expect(try await store.removeUnreferencedClientIdentities().isEmpty)
+        #expect(kept.hasFile(identity))
+        await #expect(throws: ProfileStoreError.profileChanged) {
+            try await store.rename(#require(ProfileID(rawValue: Fixtures.idA)), to: "Other", admit: { _ in true })
+        }
+        await #expect(throws: ProfileStoreError.profileChanged) { try await store.upsert(Fixtures.profile(id: Fixtures.idC)) }
+        #expect(try kept.files.readProfiles() == before)
+    }
+
     @Test("it counts for the limit")
     func limit() throws {
         var catalog = try decode(newerJSON()).get()
@@ -267,6 +297,18 @@ struct NewerProfileTests {
         try await store.removeCleanupEntry(profileID: kept.newerID)
         #expect(try decodeFile(kept).newer.isEmpty)
         #expect(try decodeFile(kept).profiles.count == 2)
+    }
+
+    @Test("the deletion of one of two newer profiles leaves the rest of the file as it was, byte for byte")
+    func deleteOneOfTwo() async throws {
+        let kept = try Kept()
+        let known = profileObjectJSON(id: Fixtures.idA, displayName: "Profile A")
+        let other = newerJSON(id: Fixtures.idC, name: "Profile C", policy: #"{"payload":{"later":2.50},"schemaVersion":99}"#)
+        try kept.files.writeProfiles(rootJSON(profiles: [known, newerJSON(), other]))
+        let store = try await kept.reopen()
+        try await store.deleteProfile(id: kept.newerID, cleanupSteps: [])
+        #expect(try kept.files.readProfiles() == Data(rootJSON(profiles: [known, other]).utf8))
+        #expect(await store.listing().newer.map(\.id.rawValue) == [Fixtures.idC])
     }
 
     @Test("a backup with a newer profile can be restored, and keeps it")

@@ -2,7 +2,8 @@ import StrictJSON
 import VPNCore
 
 /// A profile that a newer version of the app wrote, with a part that this
-/// version does not know. It is kept in the file as it is, and never connected
+/// version does not know. It is kept in the file with every value as it was read
+/// (only spaces, the order of keys and escapes are written anew), never connected
 /// or changed: it is not a ``VPNProfile``, so nothing can run it without the
 /// part that is not understood.
 public struct NewerProfile: Identifiable, Equatable, Sendable {

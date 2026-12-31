@@ -182,7 +182,9 @@ struct ProfilesView: View {
             }
         case .newerProfile(let id):
             if let profile = model.newerProfiles.first(where: { $0.id == id }) {
-                NewerProfileView(name: DisplayText.sanitize(profile.displayName))
+                NewerProfileView(name: DisplayText.sanitize(profile.displayName), message: model.profileMessages[id]?.text,
+                                 canDelete: model.profileEditingBlock == nil) { Task { await model.deleteProfile(id) } }
+                    .id(id)
             } else {
                 Text("Select a profile.")
             }

@@ -309,8 +309,10 @@ enum ProfilesCodec {
     }
 
     /// Whether the value is an extension envelope of a version above `known`.
+    /// Its payload is an object in every version; what is in it is not looked at.
     private static func isNewerEnvelope(_ value: JSONValue?, than known: Int) -> Bool {
         guard case .object(let envelope)? = value, Set(envelope.keys) == Set(VPNProfileContract.extensionKeys),
+              case .object? = envelope["payload"],
               case .number(let token)? = envelope["schemaVersion"], let version = integerValue(from: token)
         else { return false }
         return version > known

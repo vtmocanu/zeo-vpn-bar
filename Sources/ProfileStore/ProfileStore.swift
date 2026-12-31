@@ -803,11 +803,22 @@ public actor ProfileStore {
         if case .failure(let failure) = try installManifest(next) { try failure.throwUnlessStored() }
     }
 
+    /// Whether the file still holds the catalog that is in memory.
+    func fileMatchesCatalog() throws -> Bool {
+        guard let data = try primaryBytes() else { return catalog.entries.isEmpty }
+        return try ProfilesCodec.decodeStrict(data).get() == catalog
+    }
+
     /// Writes the catalog; afterwards the one in memory is the one in the file,
     /// or the write stays open in ``profilesWrite``. `before` is what the file
     /// holds now.
     private func installProfiles(_ next: ProfileCatalog, over before: Data?) throws -> Result<Void, WriteFailure> {
         unconfirmedUpdate = nil
+        // Another copy of the app may have written the file since it was read.
+        // A newer version's profile in it cannot be merged here, only lost.
+        if let before, case .success(let stored) = ProfilesCodec.decodeStrict(before), stored.newer != catalog.newer {
+            throw ProfileStoreError.profileChanged
+        }
         let attempt = WriteTracker.Attempt(before: before, after: try ProfilesCodec.encode(next), value: next)
         do {
             try writeProfiles(next)

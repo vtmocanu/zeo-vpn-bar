@@ -536,6 +536,7 @@ extension AppModel {
             && storeMessage == nil
             && !pendingDeletions.contains { $0.id == id }
             && !profiles.contains { $0.id == id }
+            && !newerProfiles.contains { $0.id == id }
     }
 
     // MARK: Profile store recovery
